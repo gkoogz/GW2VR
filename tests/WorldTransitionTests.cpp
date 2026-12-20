@@ -1,0 +1,657 @@
+// Game-side capture, worker calibration, shared D3D11 transfers and native
+// stereo run together here. Only GW2, Nexus and the OpenXR runtime are fake.
+// No input hooks, window, headset or game process are involved.
+#include "Session.h"
+#include "TestDevice.h"
+#include "SessionResources.h"
+#include "FakeXR.h"
+#include "LabControl.h"
+#include "DrawFixture.h"
+#include <dxgi1_2.h>
+#include <cstdio>
+
+namespace {
+using namespace vr;
+using drawfixture::expect;
+using drawfixture::width;
+using drawfixture::height;
+using drawfixture::fixtureCount;
+NexusLinkData_t linkData{};
+void* links(const char* key) {
+    return std::strcmp(key,DL_NEXUS_LINK)==0 ? &linkData : nullptr;
+}
+void logLine(ELogLevel,const char*,const char* line) {std::puts(line);}
+
+enum class Frame { World, Opening, MapBit, Covered, NoCamera, NoDepth, Loading, Closing, NoHeartbeat };
+struct Host {
+    drawfixture::Fixture scene;
+    AddonAPI_t api{};
+    lab::Control control;
+    Session xr;
+    Settings settings;
+    ComPtr<IDXGISwapChain1> chain;
+    ComPtr<ID3D11Texture2D> color;
+    ComPtr<ID3D11RenderTargetView> back;
+    ComPtr<ID3D11DepthStencilView> measuredDepth;
+    ComPtr<ID3D11Texture2D> tile;
+    ComPtr<ID3D11ShaderResourceView> tex;
+    ComPtr<ID3D11PixelShader> material;
+    ComPtr<ID3D11SamplerState> sampler;
+    alignas(uint32_t) unsigned char data[5460]{};
+    uint32_t serial{},map=50,shard=9,instance=2,process=GetCurrentProcessId(),ui=8;
+    unsigned visits{},panelDraws=3;
+    bool customZoom{};
+    uint64_t wheel{};
+    void reach(float metres) {
+        // The fixture camera is stationary, so translate the avatar
+        // along its axis to give the measured orbit the requested length.
+        std::memcpy(data+16,&metres,sizeof(metres));
+    }
+    void put(size_t at,uint32_t value) {std::memcpy(data+at,&value,4);}
+
+    explicit Host(ID3D11Device* gpu):scene(gpu) {
+        ComPtr<IDXGIDevice> dev;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> factory;
+        check(gpu->QueryInterface(IID_PPV_ARGS(&dev)),"source DXGI");
+        check(dev->GetAdapter(&adapter),"source adapter");
+        check(adapter->GetParent(IID_PPV_ARGS(&factory)),"source factory");
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width=width;desc.Height=height;
+        desc.Format=ledger::observer ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BufferCount=2;desc.SampleDesc.Count=1;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        check(factory->CreateSwapChainForComposition(gpu,&desc,nullptr,&chain),"offscreen swapchain");
+        check(chain->GetBuffer(0,IID_PPV_ARGS(&color)),"swapchain buffer");
+        check(gpu->CreateRenderTargetView(color.Get(),nullptr,&back),"color view");
+        auto* c=scene.ctx.Get();
+        for(unsigned i=0;i<2;++i) c->DrawIndexed(fixtureCount,3+i*fixtureCount,1);
+        c->OMSetRenderTargets(1,back.GetAddressOf(),nullptr);
+        // The calibration fixture draws linear depth. Add a textured colour
+        // pass over those same panels so both eyes can replay the material.
+        auto program=drawfixture::compile(
+            "Texture2D<float4> tex:register(t0); SamplerState samp:register(s0);"
+            "float4 main(float4 p:SV_Position):SV_Target{return tex.Sample(samp,p.xy/64);}","ps_5_0");
+        check(gpu->CreatePixelShader(program->GetBufferPointer(),program->GetBufferSize(),nullptr,&material),"pixel shader");
+        drawsurvey::batch.pixel(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
+        if(auto* log=ledger::observer) {
+            log->program(scene.vs.Get(),scene.code->GetBufferPointer(),scene.code->GetBufferSize());
+            log->program(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=width;d.Height=height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+            ComPtr<ID3D11Texture2D> z;
+            check(gpu->CreateTexture2D(&d,nullptr,&z),"measured world Z");
+            check(gpu->CreateDepthStencilView(z.Get(),nullptr,&measuredDepth),"measured world DSV");
+            c->OMSetRenderTargets(1,back.GetAddressOf(),measuredDepth.Get());
+        }
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width=t.Height=t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE;t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        const UINT texel=0xff439adbu;
+        const D3D11_SUBRESOURCE_DATA initial{&texel,4,0};
+        check(gpu->CreateTexture2D(&t,&initial,&tile),"material texture");
+        check(gpu->CreateShaderResourceView(tile.Get(),nullptr,&tex),"material resource");
+        D3D11_SAMPLER_DESC sd{};
+        sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sd.MaxAnisotropy=1;sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        check(gpu->CreateSamplerState(&sd,&sampler),"material sampler");
+        c->PSSetShader(material.Get(),nullptr,0);
+        c->PSSetSamplers(0,1,sampler.GetAddressOf());
+        c->PSSetShaderResources(0,1,tex.GetAddressOf());
+        scene.camera.position[1]=1.9f;
+        const float avatar[]{0,0,2.8f};
+        std::memcpy(data+8,avatar,sizeof avatar);
+        put(1104,48);
+        api.SwapChain=static_cast<IDXGISwapChain*>(chain.Get());
+        api.DataLink_Get=links;
+        api.Log=logLine;
+        // Supply the registered synthetic VS and input layout directly.
+        // The render-thread callbacks below replace the Nexus hook service.
+        control.initialized=true;
+        drawsurvey::watching=gpu;
+        drawsurvey::installed=true;
+        scene.registerInputs(drawsurvey::batch);
+        lab::avatarDistance=2.8f;
+        lab::avatarHeight=1.9f;
+        settings.immersive=settings.lockHeading=settings.desk=true;
+        settings.stereo=true;
+        settings.renderScale=.5f;
+        settings.hud=settings.cursor=false;
+        const auto id=adapterId(gpu);
+        fake::reset(id);
+        geometry();
+        xr.start(id,settings);
+        const auto start=GetTickCount64();
+        while(!xr.capturing()) {
+            expect(xr.active() && GetTickCount64()-start<5000,"No simulated headset");
+            Sleep(2);
+        }
+    }
+    ~Host() {
+        xr.requestStop();xr.join();
+        drawsurvey::stop();
+        drawsurvey::batch.join();
+        takeBatch();
+        drawsurvey::batch.releaseExports();
+    }
+    void geometry() {control.selectGeometry();xr.selectGeometry(control.wantsGeometry());}
+    void depth() {control.selectDepth();xr.selectGeometry(control.wantsGeometry());}
+    void post(Frame frame) {
+        const bool mapUI=frame==Frame::Opening || frame==Frame::Closing || frame==Frame::MapBit;
+        linkData.IsGameplay=frame!=Frame::Loading && frame!=Frame::NoHeartbeat;
+        put(4,++serial);put(1136,map);put(1144,shard);put(1148,instance);
+        put(1156,mapUI?(ui|1u):ui);put(1188,process);
+        auto* ctx=scene.ctx.Get();
+        const float rgb[]{mapUI||frame==Frame::Covered ? .7f : .08f,frame==Frame::Loading ? .9f : .2f,
+                          map%2 ? .85f : .35f,1.f};
+        ctx->ClearRenderTargetView(back.Get(),rgb);
+        if(measuredDepth) ctx->ClearDepthStencilView(measuredDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        const bool sceneVisible=frame==Frame::World || frame==Frame::NoHeartbeat;
+        if(sceneVisible) for(unsigned i=0;i<2;++i) ctx->DrawIndexed(fixtureCount,3+i*fixtureCount,1);
+        if(frame!=Frame::Covered && frame!=Frame::Loading) {
+            auto m=scene.moment;
+            good_render::Map overlay{};
+            overlay.transition=frame==Frame::Opening ? good_render::MAP_OPENING : good_render::MAP_CLOSING;
+            if(mapUI && frame!=Frame::MapBit) m.map=&overlay;
+            if(frame==Frame::NoCamera) m.camera=nullptr;
+            if(frame==Frame::NoDepth) m.linear_depth=nullptr;
+            m.mumble_link=reinterpret_cast<const Mumble::Data*>(data);
+            if(sceneVisible && control.waiting && drawsurvey::arming.load()==ctx) {
+                drawsurvey::Drawing withinQuery;
+                expect(control.acceptsWorld(m),"Nested opaque calibration callback was dropped");
+                control.observe(m);
+                m.moment=good_render::MOMENT_AFTER_DECALS;
+                expect(control.acceptsWorld(m),"Nested decal boundary was dropped");
+                control.observe(m);
+                m.moment=good_render::MOMENT_WORLD_FINISHED;
+                expect(!control.acceptsWorld(m),"Nested query can retire the active draw");
+            } else control.observe(m);
+            if(sceneVisible && !control.mapPaused && (control.waiting || ledger::observer)) {
+                if(control.waiting) ++drawsurvey::markers;
+                // Model the linear-depth marker that Nexus supplies before
+                // the game colour pass, even on the non-capture intervals.
+                if(ledger::observer && control.waiting && drawsurvey::phase==drawsurvey::Phase::WaitingForDepth)
+                    drawsurvey::phase=drawsurvey::Phase::Color;
+                for(unsigned i=0;i<panelDraws;++i) {
+                    drawsurvey::Command measurement(ctx,fixtureCount,true,false);
+                    if(ledger::observer) {
+                        const UINT first=3+(i%2)*fixtureCount;
+                        if(!drawsurvey::inspect(ctx,fixtureCount,first,1))
+                            drawsurvey::surfaceCopy(ctx,fixtureCount,[](auto*){},fixtureCount,first,1);
+                    } else if(control.waiting) {
+                        drawsurvey::batch.sample(ctx,scene.vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+                        ++drawsurvey::eligible;
+                    }
+                    measurement.finish();
+                }
+                if(ledger::observer) {
+                    m.moment=good_render::MOMENT_SURFACE_END;
+                    control.observe(m);
+                }
+            }
+            m.moment=good_render::MOMENT_WORLD_FINISHED;
+            control.observe(m);
+            xr.bridge.onWorld(m);
+        }
+        const auto display=xr.status();
+        if(display.error) throw std::runtime_error(display.message);
+        const bool pending=control.pendingStart;
+        control.tick(&api,xr.capturing(),settings.immersive && display.worldReady);
+        control.updateZoom(customZoom,display.projected,std::exchange(wheel,0ull));
+        if(pending && control.walking()) ++visits;
+        xr.selectGeometry(control.wantsGeometry());
+        if(control.withholdWorld(linkData.IsGameplay)) {
+            xr.bridge.discardWorld();
+            xr.bridge.suspendDesk();
+        }
+        if(control.pendingStart) xr.bridge.recenterDesk();
+        xr.bridge.publish(color.Get(),-1,-1,control.walking()?DeskDrag::Relative:DeskDrag::Disabled);
+        if(!control.withholdWorld(linkData.IsGameplay)) control.afterBridge();
+        if(ledger::observer)
+            ledger::observer->post(control.walking() && !control.mapPaused && !control.parked && !control.changes);
+        // A nested call or a second overlay must not get another turn
+        // at the same event. Advance the driver exactly as a host would.
+        if(control.walking() && !control.mapPaused) {
+            expect(!drawsurvey::batch.afterBridge(ctx),"One scene scheduled twice at the bridge");
+            if(drawsurvey::phase==drawsurvey::Phase::Off && !drawsurvey::afterOpaque) {
+                drawsurvey::Drawing scope;
+                drawsurvey::batch.nextDraw(ctx);
+                expect(!drawsurvey::batch.nextDraw(ctx),"Repeated draw checked the GPU twice");
+            }
+        }
+        ctx->Flush();
+        expect(xr.active() && fake::valid(),"Runtime rejected a submitted layer");
+    }
+    template<class Check> void until(Frame frame,Check done,const char* desc,bool selected=true) {
+        const auto start=GetTickCount64();
+        do {
+            post(frame);
+            if(control.wantsGeometry()!=selected || GetTickCount64()-start>5500) {
+                std::fprintf(stderr,"post %u, selected %d, pending %d, paused %d, closed %d: %s / %s\n",
+                    serial,control.wantsGeometry(),control.pendingStart,control.mapPaused,control.closed,
+                    control.reason?control.reason:"",xr.status().message.c_str());
+                control.trace(&api,"timed out");
+                throw std::runtime_error(desc);
+            }
+            if(done()) return;
+            Sleep(5);
+        } while(true);
+    }
+    fake::Frame picture(Frame frame,fake::Layer layer,fake::Head pose={},bool selected=true) {
+        const int token=fake::setHead(pose);
+        fake::Frame result;
+        until(frame,[&]{
+            result=fake::lastFrame();
+            return result.token==token && result.layer==layer;
+        },"Requested image missing",selected);
+        return result;
+    }
+    uint64_t flat(Frame frame) {
+        const auto previous=xr.bridge.copied.load();
+        until(frame,[&]{return xr.bridge.copied>=previous+2 && !xr.status().projected && !lab::shown &&
+                              fake::lastFrame().layer==fake::Layer::Mono;},
+              "Did not enter the map or loading screen");
+        const int projected=fake::projectionFrames(), stereo=fake::stereoFrames();
+        auto a=picture(frame,fake::Layer::Mono);
+        auto b=picture(frame,fake::Layer::Mono,{.31f,-.18f,.12f});
+        expect(a.left && a.left==b.left && !control.canSteer(true),"Game screen or steering moved under map");
+        expect(fake::projectionFrames()==projected && fake::stereoFrames()==stereo,
+               "A world projection slipped through the map");
+        return a.left;
+    }
+    void play(unsigned minimum=1) {
+        until(Frame::World,[&]{
+            return control.currentPair() && lab::shown>=minimum && lab::avatarActive && xr.status().projected;
+        },"No fresh native pair");
+        const auto scenePair=picture(Frame::World,fake::Layer::Projection);
+        const bool walking=control.walking(),steerable=control.canSteer(true);
+        const unsigned shown=lab::shown.load(),through=lab::mapThrough.load(),failed=lab::failed.load();
+        if(!walking || !steerable || shown<=through || !scenePair.left || !scenePair.right ||
+           scenePair.left==scenePair.right || failed) {
+            control.trace(&api,"pair check");
+            std::fflush(stdout);
+            std::fprintf(stderr,"map %u visit %u post %u minimum %u, walking %d steerable %d, "
+                "shown %u through %u failed %u, anchor %d age %u limit %u, left %llx right %llx\n",
+                map,visits,serial,minimum,walking,steerable,shown,through,failed,
+                int(lab::avatarActive.load()),lab::ageMs.load(),lab::staleAfterMs.load(),
+                scenePair.left,scenePair.right);
+            throw std::runtime_error("Missing native stereo pair or character anchor");
+        }
+    }
+};
+void travelSoak(ID3D11Device* gpu) {
+    // Explicit opt-in, WARP only. Same process, scene, fake runtime and
+    // headset throughout. Repeatedly change instance and calibrated inputs.
+    Host h(gpu);
+    const float lens=h.scene.camera.fov;
+    const auto fallback=SessionResources::read(nullptr);
+    expect(fallback.localMiB==-1 && fallback.privateMiB>0 && fallback.handles>0,
+           "Resource sampling requires neither an adapter nor sensors");
+    for(unsigned trip=0;trip<40;++trip) {
+        h.flat(Frame::Loading);
+        h.map=trip%2 ? 350 : 24;
+        h.ui=trip%2 ? 24 : 8;
+        ++h.instance;
+        h.scene.camera.fov=lens*(1.f-.02f*(trip%4));
+        // Keep the normal startup deadline and check delivery again during
+        // playback. A one-core WARP run may take longer than one startup
+        // deadline to render twenty complete scene updates.
+        h.play(3);
+        const auto visits=h.visits;
+        h.play(10);
+        h.play(20);
+        expect(h.visits==visits && visits==trip+1,"Unexpected additional map calibration");
+        const auto r=SessionResources::read(gpu);
+        expect(r.privateMiB>0 && r.residentMiB>0 && r.handles>0 && r.commitMiB>0 &&
+               r.limitMiB>=r.commitMiB && SUCCEEDED(r.deviceStatus),"No WARP process counters");
+        char line[320];
+        r.report(line,sizeof line);
+        std::printf("Trip %u. %s\n",trip+1,line);
+        std::fflush(stdout);
+    }
+    h.xr.requestStop();h.xr.join();
+    const auto totals=h.xr.status();
+    expect(!totals.error && fake::clean(),"Travel loop left an XR object");
+    expect(totals.projectionPairs==uint64_t(fake::projectionFrames()) &&
+           totals.projectionPixels==fake::projectionPixels() && totals.presented>totals.projectionPairs,
+           "Map or loading screen counted as a projection");
+    std::printf("PASS: 40 world loads, %u calibrations, %u posts, %d headset frames.\n",h.visits,h.serial,fake::frames());
+}
+// Cover the observed length of the uninterrupted lobby session in
+// capture count. Keep the game fixture entirely stationary.
+void idleSoak(ID3D11Device* gpu) {
+    Host h(gpu);
+    h.map=350;h.ui=24;
+    h.play(8);
+    const auto started=GetTickCount64();
+    const auto before=fake::projectionFrames();
+    // Watch the time to the next fresh scene. A batch deadline can
+    // hide individual stalls and also fails on steady, slow software GPUs.
+    auto lastProgress=started;
+    auto lastSequence=lab::shown.load();
+    ULONGLONG longest{};
+    for(unsigned step=1;step<=34;++step) {
+        while(lab::shown<step*250 || !h.control.currentPair()) {
+            h.post(Frame::World);
+            const auto now=GetTickCount64();
+            const auto shown=lab::shown.load();
+            longest=std::max(longest,now-lastProgress);
+            if(!h.control.wantsGeometry() || lab::failed || h.visits!=1 || now-lastProgress>5500) {
+                h.control.trace(&h.api,"stationary check");
+                std::fflush(stdout);
+                std::fprintf(stderr,"visit %u, post %u, last %u now %u, gap %llu ms, age %u ms\n",
+                    h.visits,h.serial,lastSequence,shown,now-lastProgress,lab::ageMs.load());
+                throw std::runtime_error("Stationary Geometry stalled or recalibrated");
+            }
+            if(shown>lastSequence) {lastProgress=now;lastSequence=shown;}
+            Sleep(12);
+        }
+        char line[320];
+        const auto r=SessionResources::read(gpu);
+        expect(r.handles>0 && r.privateMiB>0 && SUCCEEDED(r.deviceStatus),"Idle process failed");
+        r.report(line,sizeof line);
+        std::printf("Idle %u. %s Longest update gap %llu ms.\n",lab::shown.load(),line,longest);
+        std::fflush(stdout);
+    }
+    const auto finalCount=lab::shown.load();
+    h.xr.requestStop();h.xr.join();
+    const auto totals=h.xr.status();
+    expect(!totals.error && fake::clean(),"Idle loop left an XR object");
+    expect(totals.projectionPairs==uint64_t(fake::projectionFrames()) &&
+           totals.projectionPixels==fake::projectionPixels() && totals.projectionPixels>0,
+           "Stationary projection totals lost or wrapped");
+    std::printf("PASS: %u stationary captures, %u calibrations, %u posts, %d projections, %llu ms.\n",
+                finalCount,h.visits,h.serial,fake::projectionFrames()-before,GetTickCount64()-started);
+}
+
+void exerciseWorldTransitions(ID3D11Device* gpu) {
+    Host h(gpu);
+    auto& c=h.control;
+    const auto loading=h.flat(Frame::Loading);
+    // No Present at all for longer than the ordinary game-frame expiry.
+    // The retained screen has no pose, depth, steering or stale world.
+    const auto empty=fake::emptyFrames();
+    Sleep(1150);
+    const auto frozen=fake::lastFrame();
+    expect(frozen.layer==fake::Layer::Mono && frozen.left==loading && fake::emptyFrames()==empty &&
+           !h.xr.status().worldReady && !c.canSteer(true),"A stalled load blanked the map or exposed depth");
+    const int projected=fake::projectionFrames();
+    h.until(Frame::World,[&]{return c.captures==1;},"No calibration after loading");
+    expect(h.xr.status().worldReady && !h.xr.status().projected && fake::projectionFrames()==projected,
+           "Initial calibration briefly entered Live Depth");
+    h.post(Frame::Opening);
+    expect(c.closed && c.pendingStart,"Map cancelled initial calibration");
+    const auto chart=h.flat(Frame::Covered);
+    expect(loading!=chart,"Map showed stale loading pixels");
+    h.post(Frame::Closing);
+    // Two draws can form one static mesh but cannot establish a reusable
+    // calibration. The real fit needs at least three independent inputs.
+    for(unsigned draws:{0u,2u}) {
+        const auto attempt=h.visits;
+        h.panelDraws=draws;
+        h.until(Frame::World,[&]{return h.visits>attempt && c.pendingStart;},"Sparse arrival did not wait for scenery");
+        expect(c.closed && !lab::shown && !lab::failed && !lab::basicGeometry &&
+               fake::projectionFrames()==projected,"Unusable first frame flashed or disabled optional effects");
+    }
+    h.panelDraws=3;
+    h.play(3);
+    std::puts("PASS: selection through initial load, interrupted calibration and delayed scenery.");
+    const auto first=h.visits;
+    const auto monoCount=fake::monoFrames(), viewCount=fake::projectionFrames();
+    const auto dip=GetTickCount64();
+    do {
+        h.post(Frame::NoHeartbeat);
+        expect(!c.mapPaused && c.continuity.holding && !c.canSteer(true),
+               "Fresh frames went flat or steering remained active during a heartbeat dip");
+        Sleep(5);
+    } while(GetTickCount64()-dip<105);
+    h.play(3);
+    expect(fake::monoFrames()==monoCount && fake::projectionFrames()>viewCount,
+           "Short heartbeat loss flashed a panel or stopped projection");
+    h.until(Frame::NoHeartbeat,[&]{return c.mapPaused;},"Long heartbeat loss never suspended");
+    h.flat(Frame::Covered); h.play(3);
+    for(int repeat=0;repeat<4;++repeat) {
+        auto m=h.scene.moment;
+        good_render::Map map{};
+        m.map=&map;
+        bool accepted=false;
+        if(repeat%2) {
+            std::thread wrong([&]{accepted=c.acceptsWorld(m);});
+            wrong.join();
+        } else {
+            drawsurvey::Drawing nested;
+            accepted=c.acceptsWorld(m);
+        }
+        expect(!accepted && !c.mapPaused && c.changes.load(),"Map callback cancelled a live producer");
+        h.post(Frame::Covered);
+        expect(c.mapPaused && !c.canSteer(true),"Deferred map notification missed PostRender");
+        h.flat(Frame::Covered); h.play(3);
+    }
+    std::puts("PASS: short Nexus loss stays projected, long loss pauses, nested and foreign callbacks defer.");
+    for(Frame f:{Frame::Opening,Frame::MapBit,Frame::NoCamera,Frame::NoDepth,Frame::Covered}) {
+        h.post(f);
+        expect(c.mapPaused && !c.canSteer(true),"Interrupted view remained steerable");
+        const unsigned through=lab::mapThrough.load();
+        h.flat(Frame::Covered);
+        h.post(Frame::Closing);
+        h.play(through+1);
+        expect(first==h.visits && !c.pendingStart,"Same map discarded its calibration");
+    }
+    std::puts("PASS: opening, map bit, missing camera/depth, lost heartbeat and fully covered world.");
+    h.post(Frame::Opening);
+    h.flat(Frame::Loading);
+    // Cross the bridge's idle trim threshold to exercise the replacement
+    // of both shared world textures before a different zone starts.
+    for(unsigned i=0;i<96;++i) h.post(Frame::Loading);
+    c.refreshHz=37;
+    lab::levelHorizon=false;
+    ++h.map;
+    h.until(Frame::World,[&]{return c.pendingStart && h.xr.status().worldReady;},"No new world arriving");
+    const auto previous=fake::projectionFrames();
+    for(int i=0;i<4;++i) {
+        ++h.instance;
+        h.post(Frame::World);
+        expect(c.pendingStart && c.closed && !c.canSteer(true),"Unstable instance restarted capture");
+    }
+    h.until(Frame::World,[&]{return c.walking();},"Map change did not rearm capture");
+    expect(c.captures==1 && !lab::shown && !lab::historyViews && !lab::shadowLayers &&
+           !lab::historyDraws && !lab::hasLighting && !lab::mapThrough && fake::projectionFrames()==previous,
+           "A previous world or Live Depth reached the next calibration");
+    h.play(3);
+    expect(!lab::levelHorizon && c.refreshHz==37,"New calibration overwrote user preferences");
+    lab::levelHorizon=true;
+    ++h.shard;
+    h.post(Frame::World);
+    expect(c.closed && c.pendingStart,"Direct shard hop missed");
+    h.play(2);
+    ++h.instance;
+    h.post(Frame::World);
+    expect(c.closed && c.pendingStart,"Direct instance hop missed");
+    h.play(2);
+    expect(h.visits==first+3,"Wrong number of map calibrations");
+    std::puts("PASS: direct map, shard and instance changes start fresh, including rapid hops.");
+    // The explicit Ctrl+Alt+B screen has precedence until the player
+    // returns. World data can arrive during that interval.
+    h.settings.immersive=false;
+    h.xr.configure(h.settings);
+    h.picture(Frame::World,fake::Layer::Stereo);
+    h.post(Frame::Opening);
+    ++h.map;
+    h.picture(Frame::World,fake::Layer::Stereo);
+    expect(c.closed && c.pendingStart && !h.xr.status().worldReady,"Manual Screen lost the waiting selection");
+    h.settings.immersive=true;
+    h.xr.configure(h.settings);
+    h.play(2);
+    expect(h.visits==first+4,"Screen return failed to rearm once");
+    std::puts("PASS: zone change during manual Screen waits for the player to return.");
+    h.post(Frame::Loading);
+    h.map=0;
+    h.flat(Frame::World);
+    h.map=53;
+    h.process=GetCurrentProcessId()+1;
+    h.flat(Frame::World);
+    expect(!c.canSteer(true) && c.mapPaused,"Invalid or foreign world entered capture");
+    h.process=GetCurrentProcessId();
+    h.post(Frame::World);
+    expect(c.pendingStart,"New valid world did not rearm");
+    h.depth();
+    h.until(Frame::World,[&]{return h.xr.status().projected && !lab::shown;},"Explicit Live Depth ignored",false);
+    const auto depth=h.picture(Frame::World,fake::Layer::Projection,{},false);
+    expect(depth.left && !c.wantsGeometry(),"User could not cancel recovery");
+    h.geometry();
+    h.play(3);
+    h.post(Frame::Opening);
+    h.depth();
+    h.post(Frame::Closing);
+    h.until(Frame::World,[&]{return h.xr.status().projected && !lab::shown;},"Depth ignored on open map",false);
+    expect(!c.pendingStart && !c.mapPaused && !c.reason,"Explicit depth resurrected a paused capture or warning");
+    h.geometry();
+    h.play(2);
+    h.depth();
+    expect(c.parked,"Healthy Geometry was not parked");
+    h.post(Frame::Opening);
+    ++h.map;
+    h.until(Frame::World,[&]{return h.xr.status().projected && !lab::shown;},"Parked geometry returned after travel",false);
+    expect(c.closed && !c.pendingStart && !c.reason,"Parked geometry reported an involuntary fallback");
+    h.geometry();
+    h.play(3);
+    // A new map can report gameplay before its projection settles. Then
+    // the first fitted frame may already be out of date by refresh #2.
+    h.map=24;
+    h.play(3);
+    h.post(Frame::Opening);
+    h.flat(Frame::Loading);
+    h.map=350;h.ui=8|16;
+    const auto initialFov=h.scene.camera.fov;
+    const unsigned beforeLobby=h.visits;
+    h.until(Frame::World,[&]{return c.pendingStart && c.arrival.first;},"Missing arrival window");
+    const auto begin=GetTickCount64();
+    for(unsigned step=1;GetTickCount64()-begin<470;++step) {
+        h.scene.camera.fov=initialFov*(step%2 ? .89f : .96f);
+        h.post(Frame::World);
+        expect(c.closed && c.pendingStart && !c.canSteer(true) && !lab::shown,
+               "A changing lens started a stale survey");
+        Sleep(15);
+    }
+    h.scene.camera.fov=initialFov;
+    for(float zoom : {.85f,.94f}) {
+        h.until(Frame::World,[&]{return c.walking() && c.captures==2;},"No first refresh after port");
+        h.scene.camera.fov=zoom*initialFov;
+        h.until(Frame::World,[&]{return c.pendingStart;},"A second incompatible refresh cancelled Geometry");
+        expect(c.closed && !c.startup.recovered && !lab::basicGeometry && !c.canSteer(true),
+            "A changed lens was mistaken for an effects failure");
+    }
+    h.play(4);
+    expect(h.visits==beforeLobby+3 && !c.startup.basic && !c.pendingStart &&
+           c.sceneryDelay==lab::WorldArrival::settleMs && !lab::failed,
+           "Lobby did not return to full Geometry automatically");
+    std::puts("PASS: map 24 to 350, animated arrival lens and two incompatible refresh sequences. Stereo resumed automatically.");
+    // Resize both actual projection swapchains while replaying the same world.
+    const auto count=h.visits;
+    for(const float scale : {.42f,.65f,.42f}) {
+        h.settings.renderScale=scale;
+        h.xr.configure(h.settings);
+        h.until(Frame::World,[&]{
+            const auto state=h.xr.status();
+            return c.currentPair() && state.projected && state.width==unsigned(448*scale) &&
+                   state.height==unsigned(400*scale);
+        },"The projection did not adopt the selected resolution");
+        h.play(2);
+        expect(h.visits==count && c.currentPair(),"Resolution change lost the live Geometry scene");
+    }
+    std::puts("PASS: automatic geometry at 42%, 65% and 42% with paired projection swapchains.");
+    h.customZoom=true;
+    lab::avatarDistance=8.f;
+    h.reach(2.8f);
+    h.play(c.captures+4);
+    const auto initial=h.picture(Frame::World,fake::Layer::Projection);
+    h.wheel=GetTickCount64();
+    h.reach(1.4f);
+    h.until(Frame::World,[]{return std::abs(lab::wheelRatio.load()-.5f)<.001f;},
+            "Lobby wheel failed to reach the Geometry pair");
+    const auto began=GetTickCount64();
+    h.until(Frame::World,[&]{return GetTickCount64()-began>=450 && c.currentPair();},
+            "Scene lost while the zoom was settling");
+    const auto closer=h.picture(Frame::World,fake::Layer::Projection);
+    expect(closer.left!=closer.right && closer.left!=initial.left && closer.right!=initial.right,
+           "One or both eye images failed to update on zoom");
+    auto held=[] {return std::abs(lab::wheelRatio.load()-.5f)<.001f;};
+    h.ui|=32;
+    h.wheel=GetTickCount64();h.reach(2.8f);
+    h.play(c.captures+2);
+    h.ui&=~32u;
+    h.play(c.captures+2);
+    expect(held(),"A chat scroll changed the seat");
+    h.wheel=GetTickCount64();
+    h.flat(Frame::MapBit);
+    h.play(c.captures+3);
+    expect(held(),"World map scroll changed the seat");
+    ++h.instance;
+    h.post(Frame::World);
+    h.play(3);
+    expect(lab::wheelRatio==1.f,"New instance inherited the old orbit");
+    h.customZoom=false;
+    h.post(Frame::World);
+    expect(!lab::wheelRatio,"Disabling zoom failed to restore the fixed seat");
+    std::puts("PASS: measured wheel in lobby changed both eye images, held through chat and map, reset on travel.");
+    h.xr.requestStop();h.xr.join();
+    expect(!h.xr.status().error && fake::clean(),"Shutdown leaked an XR object");
+    std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
+                h.serial,h.visits,fake::frames());
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    // WARP-only integration fixture for the actual producer, worker and
+    // stereo journal. Refuse reuse of the output directory.
+    const bool journal=(argc==4 || argc==5) && !std::strcmp(argv[1],"--warp") &&
+                       !std::strcmp(argv[argc-2],"--journal");
+    struct Close { ~Close(){ledger::close();} } close;
+    if(journal) {
+        const auto dir=std::filesystem::absolute(std::filesystem::u8path(argv[argc-1]));
+        expect(std::filesystem::create_directory(dir),"journal directory exists");
+        ledger::observer=new ledger::Observer(dir);
+        captureOverlays=true;
+        argc-=2;
+    }
+    const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
+    const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
+    const bool warp=vr::test::software((soak || idle) ? 2 : argc,argv);
+    const auto sample=[](const char* phase) {
+        char line[320];
+        SessionResources::read(nullptr).report(line,sizeof line);
+        std::printf("%s. %s\n",phase,line);
+    };
+    if(soak || idle) sample("Before WARP");
+    vr::ComPtr<ID3D11Device> gpu;
+    UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    if(journal) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
+    if(!vr::test::create(warp,nullptr,flags,&gpu,nullptr) ||
+       gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
+        return 77;
+    if(idle) idleSoak(gpu.Get());
+    else if(soak) travelSoak(gpu.Get());
+    else exerciseWorldTransitions(gpu.Get());
+    if(ledger::observer) {
+        ledger::observer->stop();
+        expect(!ledger::observer->stopped(),"worker failed during a Geometry transition");
+        ledger::close();
+    }
+    if(soak || idle) {
+        // First count after normal host teardown. Then release the
+        // process-lifetime shader registry and let WARP retire its jobs.
+        sample("After session");
+        drawsurvey::batch.finish();
+        gpu.Reset();
+        sample("After registry release");
+        Sleep(5000);
+        sample("After worker retirement");
+    }
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"FAIL: %s\n",e.what());
+    return 1;
+}

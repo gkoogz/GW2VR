@@ -1,0 +1,134 @@
+#include "AuditRun.h"
+#include "FrameLens.h"
+#include "StudyGuard.h"
+#include "MotionAudit.h"
+#include "ShorelineAudit.h"
+#include <fstream>
+#include <stdexcept>
+
+namespace fs=std::filesystem;
+using namespace vr::audit;
+void expect(bool ok,const char* message) {
+    if(!ok) throw std::runtime_error(message);
+}
+int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--check-study-recorder") {
+        expect(StudyGuard::live(),"Study recorder absent or stale");
+        std::puts("Study recorder handshake OK.");
+        return 0;
+    }
+    using namespace std::chrono_literals;
+    // Check against SteamVR's independent projection matrix. A swapped
+    // vertical sign silently inflates high-angle coverage over the ground.
+    struct Angles { float l,r,u,d; };
+    for(int i=0;i<2;++i) {
+        const auto f=frameLenses[i].angles<Angles>();
+        const float l=std::tan(f.l),r=std::tan(f.r),u=std::tan(f.u),d=std::tan(f.d);
+        auto matrixClose=[](float v,float wanted) { return std::abs(v-wanted)<.00001f; };
+        expect(matrixClose(2.f/(r-l),i?.69356298f:.69168091f) &&
+               matrixClose((r+l)/(r-l),i?.15676248f:-.17914572f) &&
+               matrixClose(2.f/(u-d),i?.68972963f:.68827456f) &&
+               matrixClose((u+d)/(u-d),i?-.18911166f:-.19918394f),
+               "Frame view angles no longer reproduce the measured projection");
+    }
+    expect(std::abs(frameLenses[1].x-frameLenses[0].x-.06403978f)<1e-6f,
+           "Frame interpupillary separation changed");
+    expect(!StudyGuard::recent(0,0) && !StudyGuard::recent(90,89) &&
+        StudyGuard::recent(100,1850) && !StudyGuard::recent(100,1851),"Stale recorder accepted");
+    float turned=0,previousYaw=0;
+    for(unsigned t=0;t<=MotionCheck::duration;t+=10) {
+        const auto h=MotionCheck::revolution(t);
+        const float delta=std::remainder(h.yaw-previousYaw,6.2831853f);
+        expect(delta>=-1e-5f && delta<.011f && std::abs(h.pitch)<.4f && !h.x,
+               "Discontinuous or translated full turn");
+        previousYaw=h.yaw;
+        turned+=delta;
+    }
+    expect(std::abs(turned-6.2831853f)<.001f &&
+           std::abs(MotionCheck::revolution(5900).yaw-3.14159265f)<1e-4f &&
+           MotionCheck::revolution(5900).yaw==MotionCheck::revolution(6600).yaw &&
+           std::abs(MotionCheck::revolution(13200).yaw)<1e-6f,
+           "Full sweep skipped the rear view or failed to return");
+    const auto& schedule=MotionCheck::times;
+    expect(MotionCheck::skyline(5000).pitch>.65f && MotionCheck::skyline(5000).yaw<-.98f &&
+           MotionCheck::skyline(10700).yaw>.98f && MotionCheck::skyline(0).pitch==0 &&
+           MotionCheck::skyline(50000).pitch==MotionCheck::skyline(MotionCheck::duration).pitch,
+           "Upward skyline scan does not pause over both shoulders");
+    expect(MotionCheck::materials(schedule[5]).yaw==0 && MotionCheck::materials(schedule[5]).pitch==0 &&
+           MotionCheck::materials(schedule[11]).yaw==0 && MotionCheck::materials(schedule[11]).pitch==.18f &&
+           MotionCheck::materials(2200).yaw<-.4f && MotionCheck::materials(7200).yaw>.4f,
+           "Material comparison requires two centred views with different elevation");
+    MotionCheck::Pan pan;
+    int count=0,turns=0;
+    float minDesk=0,maxDesk=0,lateral=0.f;
+    for(unsigned t=0;t<=MotionCheck::duration;t+=10) {
+        const auto view=MotionCheck::head(t,true);
+        expect(MotionCheck::head(t,false).x==0.f && std::abs(view.yaw)<1,"Invalid combined view");
+        const auto step=pan.advance(t);
+        lateral=std::max(lateral,std::abs(view.x));
+        minDesk=std::min(minDesk,pan.body);maxDesk=std::max(maxDesk,pan.body);
+        expect(pan.advance(t).desk==0.f,"Spent a pan more than once");
+        if(step.direction) ++turns;
+        if(count<int(MotionCheck::snapshots) && t>=schedule[count]) ++count;
+    }
+    expect(minDesk<-.19f && maxDesk>.19f && lateral>.69f && turns>90 && !pan.requested &&
+        count==int(MotionCheck::snapshots) && MotionCheck::head(MotionCheck::duration,true).yaw==0 &&
+        MotionCheck::deadline*1000>MotionCheck::duration,"Unbounded or inactive observer motion");
+    std::puts("PASS: combined head, pan and lateral camera motion, 12 samples and one bounded end.");
+    unsigned full=0;
+    for(unsigned i=0;i<Shoreline::count;++i) {
+        const auto head=Shoreline::pose(i);
+        expect(std::abs(head.x)<=.28f && std::abs(head.yaw)<=.195f &&
+               std::abs(head.pitch+.195f)<.045f,"Shore motion beyond expected bounds");
+        expect(Shoreline::save(i,0,"recovered") && Shoreline::save(i,0,"native-depth") &&
+               Shoreline::save(i,0,"refracted-depth"),"Missing compact shore evidence");
+        expect(!Shoreline::save(i,1,"native") && !Shoreline::save(i,0,"fx"),
+               "Extra readback requested");
+        full+=Shoreline::save(i,0,"native") && Shoreline::save(i,0,"reference-depth");
+    }
+    expect(full==3 && Shoreline::pose(16).x==0 && Shoreline::pose(16).pitch==Shoreline::pose(0).pitch &&
+        !Shoreline::save(17,0,"recovered"),"Shore sweep did not close or exceeded its capture budget");
+    std::puts("PASS: closed shore sweep, 17 depth pairs and 3 replay inputs.");
+    const auto dir=fs::temp_directory_path()/("GW2VR-audit-test-"+
+        std::to_string(Run::Clock::now().time_since_epoch().count()));
+    expect(fs::create_directory(dir),"Test work directory already exists");
+    constexpr std::time_t seconds=1'800'000'000;
+    expect(!claim(dir,seconds),"Recorder armed without a request");
+    for(const auto* bad:{"","1800000001","1799999819","xyz","1800000000 extra","11111111111111111111"}) {
+        std::ofstream(dir/"run.once")<<bad;
+        expect(!claim(dir,seconds),"Invalid or expired request started recorder");
+    }
+    std::ofstream(dir/"run.once")<<seconds<<'\n';
+    expect(claim(dir,seconds) && !claim(dir,seconds),"Launch was not single use");
+    std::ofstream(dir/"run.once")<<seconds;
+    expect(!claim(dir,seconds),"Previously consumed request replayed");
+    fs::remove(dir/"run.once");
+    fs::remove(dir/"run-1800000000.claimed");
+    fs::remove(dir);
+    Run run;
+    const auto now=Run::Clock::now();
+    run.begin(now);
+    expect(!run.finished(now+104s) && run.finished(now+105s),"Deadline did not stop a stalled run");
+    run.done=true;
+    expect(run.finished(now),"Completed take kept rendering");
+    run.begin(now);
+    expect(!run.finished(now),"State leaked to a new run");
+    const auto t0=Run::Clock::now();
+    run.wait();
+    for(int i=0;i<15;++i) {
+        const auto before=run.next;
+        run.wait();
+        expect(Run::Clock::now()>=before,"Frame started ahead of the cap");
+    }
+    expect(Run::Clock::now()-t0>=500ms,"Recorder exceeded 30 Hz");
+    std::this_thread::sleep_for(65ms);
+    const auto late=Run::Clock::now();
+    run.wait();
+    run.wait();
+    expect(Run::Clock::now()-late>=Run::interval,"Back-to-back catch-up frames");
+    std::puts("PASS: one-use launch, refusal after restart, 30 Hz cap, stall and completion stop.");
+    return 0;
+} catch(const std::exception& error) {
+    std::fprintf(stderr,"%s\n",error.what());
+    return 1;
+}

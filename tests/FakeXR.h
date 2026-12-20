@@ -1,0 +1,58 @@
+#pragma once
+
+#include <windows.h>
+#include <cstdint>
+
+// The session worker owns XR. In Geometry it can delegate xrWaitFrame
+// to one helper and join the request before its next XR call. The test
+// thread can poll counters. Reset only once both workers have stopped.
+namespace fake {
+struct Head {
+    float yaw = 0, pitch = 0; // radians about +Y, then local +X
+    float x = 0, y = 0, z = 0; // metres in LOCAL space
+    bool valid = true;
+    float turnSeconds = 0; // positive for a simulated full turn
+};
+enum class Layer { Empty, Mono, Stereo, Projection };
+struct Frame {
+    int token = 0;
+    Layer layer = Layer::Empty;
+    uint64_t left = 0, right = 0; // GPU image checksums for projection frames
+    float lit = 0; // fraction of samples above the dark periphery across both eyes
+    float meanDifference = 0, changed = 0; // fractions, measured over the common stereo FOV
+};
+struct PoseStats {
+    int token = 0;
+    int counts[4]{}; // indexed by Layer
+    Frame samples[4]{}; // first sample for each nonempty layer
+};
+// Each request is latched at xrWaitFrame. The token disambiguates a frame
+// that was already in flight when the test changed the tracking state.
+int setHead(Head head);
+// A desktop-streamed game may remain visible without XR input focus.
+enum class Display { Hidden, Visible, Focused };
+void display(Display state);
+#ifdef GW2VR_EYE_AUDIT
+// Called on the XR worker. Retire after submitting the last complete pair.
+void finishAudit();
+#endif
+float currentYaw();
+float currentPitch();
+int currentToken(); // Frame thread only after xrWaitFrame
+Frame lastFrame();
+#ifdef GW2VR_TEST_HANDOFF
+// Test-only rendezvous after both swapchain images have been submitted.
+void onNextPair(void (*deliver)());
+void onNextWait(void (*deliver)());
+#endif
+PoseStats stats(int token);
+void reset(LUID adapter);
+int frames();
+int stereoFrames();
+int monoFrames();
+int projectionFrames();
+uint64_t projectionPixels();
+int emptyFrames();
+bool valid();
+bool clean();
+}

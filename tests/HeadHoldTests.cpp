@@ -1,0 +1,949 @@
+// Exercise the real free-look hold with an in-memory Nexus record and
+// relative-motion sink. No game, headset, desktop or user32 calls.
+#ifndef GW2VR_OFFLINE_HEAD_TEST
+#error HeadHoldTests requires the offline platform boundary.
+#endif
+#include "LabHeadInput.h"
+#include "DragAxis.h"
+#include "DeskTurn.h"
+#include "Settings.h"
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using vr::headSample;
+constexpr float rad=.017453292519943295f;
+void require(bool ok,const char* message) {
+    if(!ok) throw std::runtime_error(message);
+}
+void storedGain() {
+    namespace fs=std::filesystem;
+    const auto folder=fs::temp_directory_path()/("gw2vr-grip-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    require(fs::create_directory(folder),"Cannot isolate settings test");
+    const auto path=folder/"settings.txt";
+    {
+        std::ofstream old(path);
+        old<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1\n";
+    }
+    auto settings=vr::Settings::read(path);
+    require(settings.arrowTurn && settings.turnSensitivity==100 && settings.behind==15.3f &&
+        settings.above==9.2f && settings.worldCursor && settings.detail==2 && settings.wheelZoom,"Previous settings changed");
+    {
+        std::ofstream old(path,std::ios::app);
+        old<<" 125\n";
+    }
+    settings=vr::Settings::read(path);
+    require(settings.turnSensitivity==125 && settings.wheelZoom && settings.behind==15.3f &&
+        settings.above==9.2f,"Pre-wheel settings did not migrate");
+    for(float value:{25.f,167.f,200.f,-5.f,401.f}) {
+        settings.turnSensitivity=value;
+        settings.wheelZoom=!settings.wheelZoom;
+        require(settings.write(path),"Unable to persist mouse scale");
+        const auto saved=vr::Settings::read(path);
+        require(saved.arrowTurn && saved.behind==15.3f && saved.worldCursor &&
+            saved.wheelZoom==settings.wheelZoom &&
+            saved.turnSensitivity==std::clamp(value,25.f,200.f),"Right-drag gain round trip");
+    }
+    settings.turnSensitivity=std::numeric_limits<float>::quiet_NaN();
+    settings.clamp();
+    require(settings.turnSensitivity==100.f,"Invalid mouse scale");
+    require(fs::remove(path) && fs::remove(folder),"Unable to remove test fixture");
+}
+struct World {
+    uint64_t ms{1000};
+    uint32_t tick{60},map{50},ui{8},process{749};
+    uint8_t type{5},mount{};
+    bool held{},hidden{},focus{true},capture{},dropBeforeSend{},reject{},keep{},latched{};
+    bool orbiting{},acceptMask{},pointing{};
+    bool right{},allowSplit{},shift{};
+    int rawX{},arrow{},keyPresses{};
+    unsigned orbitMoves{},starts{};
+    unsigned droppedStarts{},silentStarts{};
+    float response{},pending{},gain=.2394f;
+    unsigned sent{},attempted{},buttonChecks{};
+    int totalX{},totalY{};
+    float camera{},pitch{},body{},walked{};
+    NexusLinkData_t nexus{};
+    std::byte mumble[1300]{};
+
+    template<class T> void put(size_t offset,const T& v) {
+        std::memcpy(mumble+offset,&v,sizeof(v));
+    }
+    void write() {
+        const float forward[]{-std::sin(camera*rad)*std::cos(pitch*rad),std::sin(pitch*rad),
+                              std::cos(camera*rad)*std::cos(pitch*rad)};
+        const float character[]{-std::sin(body*rad),0.f,std::cos(body*rad)};
+        put(4,tick); put(16,walked); put(20,character); put(568,forward);
+        put(1136,map); put(1140,type); put(1156,ui); put(1188,process); put(1192,mount);
+    }
+} w;
+void* link(const char* name) {
+    if(!std::strcmp(name,DL_NEXUS_LINK)) return &w.nexus;
+    if(!std::strcmp(name,DL_MUMBLE_LINK)) return w.mumble;
+    return nullptr;
+}
+struct Fake {
+    static uint32_t pid() {return 749;}
+    static uint64_t now() {return w.ms;}
+    static double seconds() {return .001*w.ms;}
+    static bool held() {return w.held && (!w.dropBeforeSend || !w.buttonChecks++);}
+    static bool keep(bool) {w.keep=true;return true;}
+    static bool latched(bool) {return w.latched;}
+    static void release() {w.keep=w.latched=false;}
+    static bool captured() {return w.capture;}
+    static void permit(bool on) {w.allowSplit=on;}
+    static bool grip(bool window) {return window && w.right && w.allowSplit;}
+    static bool preparingGrip(bool) {return false;}
+    static unsigned gripId() {return 1;}
+    static uint64_t stroke() {return 0;}
+    static int motion() {int x=w.rawX;w.rawX=0;return x;}
+    static bool canTurn(bool window,unsigned) {return window && w.right && w.allowSplit && w.hidden && w.orbiting;}
+    static void turn(int step,unsigned=0) {
+        if(step) require(w.right && w.allowSplit && w.hidden && w.focus && w.orbiting && !w.capture,
+            "Turn key without focused free look");
+        if(step && w.arrow!=step) ++w.keyPresses;
+        w.arrow=step;
+    }
+    static bool idleButtons() {return !w.held;}
+    static bool window(AddonAPI_t* host) {return host!=nullptr;}
+    static bool game(bool window) {return window && w.focus;}
+    static bool focused(bool window) {return window && w.focus;}
+    static bool turning() {return w.held && !w.pointing;}
+    static bool nativeFreeLook(bool) {return w.held && !w.right && w.hidden && !w.orbiting;}
+    static bool shiftOnly(bool) {return w.shift && !w.right;}
+    static bool hidden() {return w.hidden;}
+    static bool visible() {return !w.hidden;}
+    static bool ready(bool window) {return game(window) && !w.held;}
+    static bool owns(bool) {return w.orbiting;}
+    static void cancel() {if(w.orbiting) w.hidden=false;w.orbiting=false;}
+    static bool orbit(bool window,int x,int y,bool begin) {
+        require(ready(window) && !w.capture && !w.held,"Automatic motion outside gameplay");
+        ++w.orbitMoves;
+        if(begin) {
+            ++w.starts;
+            if(w.starts>w.droppedStarts) w.orbiting=w.hidden=true;
+            return true;
+        }
+        require(w.hidden && w.orbiting,"Relative motion before game capture");
+        if(w.starts<=w.silentStarts) return true;
+        if(w.response) {w.pending-=x*w.gain;w.pitch-=y*w.gain;return true;}
+        if(w.acceptMask || w.orbiting) {
+            w.camera-=x*.1f;
+            w.pitch-=y*.1f;
+        }
+        return true;
+    }
+    static bool send(INPUT& m) {
+        require(w.focus && (w.held||w.latched) && w.hidden && !w.capture,"Move outside hold");
+        require(m.type==INPUT_MOUSE && m.mi.dwFlags==MOUSEEVENTF_MOVE && !m.mi.mouseData &&
+                (m.mi.dx || m.mi.dy) && std::abs(m.mi.dx)<=64 && std::abs(m.mi.dy)<=64,
+                "Unexpected event type, flags or counts");
+        ++w.attempted;
+        if(w.reject) return false;
+        w.totalX+=m.mi.dx; w.totalY+=m.mi.dy; ++w.sent;
+        return true;
+    }
+};
+struct Run {
+    vr::lab::HeadInputFor<Fake> input;
+    AddonAPI_t api{};
+    Run() {
+        w=World{};
+        w.nexus.IsGameplay=true;
+        api.DataLink_Get=&link;
+        require(!input.on() && !headSample.enabled(),"Input not initially disabled");
+    }
+    ~Run() { input.stop(); }
+    void frame(float yaw=0,float pitch=0,const char* blocked=nullptr,bool updateCamera=true,bool pose=true) {
+        w.ms+=16;
+        w.buttonChecks=0;
+        if(updateCamera) ++w.tick;
+        if(w.nexus.IsMoving) w.walked+=.04f;
+        w.write();
+        if(pose && headSample.enabled()) {
+            const float y=yaw*rad*.5f,p=pitch*rad*.5f;
+            const float cy=std::cos(y),sy=std::sin(y),cp=std::cos(p),sp=std::sin(p);
+            headSample.publish(headSample.ticket(),w.ms-2,0,cy*sp,sy*cp,-sy*sp,cy*cp,int64_t(w.ms)*1000000);
+        }
+        input.tick(&api,blocked,{.9f,.7f});
+    }
+    void release() {
+        w.held=w.hidden=false;
+        frame();
+        require(!headSample.enabled() && !input.tracking(),"Release kept tracking active");
+    }
+    void begin(float angle=0) {
+        input.setEnabled(true);
+        release();
+        w.held=true;
+        frame();
+        require(headSample.enabled() && !input.tracking(),"Acquisition must not freeze camera turns");
+        w.hidden=true;
+        for(unsigned i=0;i<6;++i) frame(angle);
+        require(input.tracking(),"Active headset look must hold the desk axis");
+    }
+    void latched(const char* why) {
+        require(!headSample.enabled() && !input.tracking(),why);
+        const unsigned sent=w.sent;
+        w.focus=true;w.hidden=true;w.reject=false;w.dropBeforeSend=false;w.ui=8;w.mount=0;w.type=5;w.process=749;
+        w.nexus.IsGameplay=true;
+        for(unsigned i=0;i<12;++i) frame(float(i));
+        require(w.sent==sent && !headSample.enabled(),"Failed hold resumed without a fresh press");
+    }
+};
+
+void horizontal() {
+    RAWINPUT event{};
+    event.header.dwType=RIM_TYPEMOUSE;
+    event.header.dwSize=sizeof(event);
+    auto& mouse=event.data.mouse;
+    mouse.lLastX=-137;mouse.lLastY=255;
+    mouse.usButtonFlags=RI_MOUSE_WHEEL;
+    mouse.usButtonData=120;
+    const auto before=event;
+    auto filter=[&](bool focus,bool right,bool left,bool hidden,UINT n=sizeof(RAWINPUT),UINT cmd=RID_INPUT) {
+        return vr::horizontalDrag(&event,n,cmd,sizeof(RAWINPUTHEADER),focus,right,left,hidden);
+    };
+    require(!filter(false,true,false,true) && !filter(true,false,false,true)
+            && !filter(true,true,false,false) && !filter(true,true,false,true,0)
+            && !filter(true,true,false,true,UINT(-1)) && !filter(true,true,false,true,sizeof(RAWINPUT),RID_HEADER)
+            && !std::memcmp(&before,&event,sizeof(event)),"Changed a blocked raw input packet");
+    event.header.dwType=RIM_TYPEKEYBOARD;
+    require(!filter(true,true,false,true),"Keyboard changed");
+    event=before; event.header.wParam=RIM_INPUTSINK;
+    require(!filter(true,true,false,true),"Background input changed");
+    event=before;mouse.usFlags=MOUSE_MOVE_ABSOLUTE;
+    require(!filter(true,true,false,true),"Absolute input changed");
+    event=before;mouse.usButtonFlags=RI_MOUSE_RIGHT_BUTTON_UP;
+    require(!filter(true,true,false,true),"Release changed");
+    event=before;
+    auto expected=event;expected.data.mouse.lLastY=0;
+    require(filter(true,true,false,true) && !std::memcmp(&event,&expected,sizeof(event)),
+            "Right drag must preserve every byte except vertical motion");
+    event=before;
+    require(filter(true,false,true,true) && !std::memcmp(&event,&expected,sizeof(event)),
+            "Left drag must preserve every byte except vertical motion");
+    event=before;
+    require(filter(true,true,true,true) && !std::memcmp(&event,&expected,sizeof(event)),
+            "Both-button movement leaked vertical motion");
+    for(int flags:{RI_MOUSE_LEFT_BUTTON_DOWN,RI_MOUSE_RIGHT_BUTTON_DOWN,
+                      RI_MOUSE_LEFT_BUTTON_UP,RI_MOUSE_RIGHT_BUTTON_UP}) {
+        event=before;mouse.usButtonFlags=USHORT(flags);
+        auto chord=event;chord.data.mouse.lLastY=0;
+        require(filter(true,true,true,true) && !std::memcmp(&event,&chord,sizeof(event)),
+                "Button handoff lost transitions or let pitch through");
+    }
+    event=before;mouse.usButtonFlags=RI_MOUSE_LEFT_BUTTON_UP;
+    require(!filter(true,false,true,true),"Left release changed");
+}
+void cameraPitch() {
+    const HWND game=reinterpret_cast<HWND>(uintptr_t(1));
+    const RECT layouts[]={{0,0,2560,1440},{10,39,1399,1002},{-2010,-1131,-10,-2}};
+    for(auto bounds:layouts) {
+        float pitch=-12,turn=0;
+        vr::DragPitch check;
+        check.observe(pitch,false,0,0,0);
+        const LONG centre=(bounds.top+bounds.bottom)/2;
+        for(int frame=0;frame<240;++frame) {
+            const int dx=frame%3==0?-3:6;
+            const int dy=frame<120?-42:51;
+            MSG move{};
+            move.hwnd=game;move.message=WM_MOUSEMOVE;move.wParam=frame%2?MK_RBUTTON:MK_LBUTTON;
+            move.pt={500,600};
+            move.lParam=MAKELPARAM(500+dx,centre-bounds.top+dy);
+            auto old=move;
+            require(!vr::levelCameraMove(move,game,false,true,bounds) &&
+                    !vr::levelCameraMove(move,game,true,false,bounds) &&
+                    !vr::levelCameraMove(move,nullptr,true,true,bounds) && move.lParam==old.lParam,
+                    "Unfocused, visible or wrong-window motion changed");
+            move.wParam=MK_LBUTTON|MK_RBUTTON;
+            require(vr::levelCameraMove(move,game,true,true,bounds) &&
+                    move.wParam==(MK_LBUTTON|MK_RBUTTON) && LOWORD(move.lParam)==LOWORD(old.lParam) &&
+                    bounds.top+short(HIWORD(move.lParam))==centre,"Both-button movement leaked pitch");
+            move=old;
+            move.wParam=old.wParam|MK_SHIFT;
+            require(vr::levelCameraMove(move,game,true,true,bounds) &&
+                    move.wParam==(old.wParam|MK_SHIFT) && LOWORD(move.lParam)==LOWORD(old.lParam) &&
+                    bounds.top+short(HIWORD(move.lParam))==centre,"Shift moved pitch or lost mouse flags");
+            move=old;
+            move.message=WM_MOUSEWHEEL;
+            require(!vr::levelCameraMove(move,game,true,true,bounds),"Wheel changed");
+            move.message=WM_MOUSEMOVE;
+            require(vr::levelCameraMove(move,game,true,true,bounds),"Missed recenter move");
+            require(LOWORD(move.lParam)==LOWORD(old.lParam) && move.wParam==old.wParam &&
+                    move.pt.y==old.pt.y && move.pt.x==old.pt.x,"Changed horizontal motion or physical point");
+            pitch+=float(bounds.top+short(HIWORD(move.lParam))-centre)*.15f;
+            turn+=float(int(LOWORD(move.lParam))-500)*.15f;
+            require(!check.observe(pitch,true,0,1,0),"Ended in mid-drag");
+        }
+        require(!check.observe(pitch,false,0,0,0) && check.observe(pitch,false,0,0,0) &&
+                check.peak==0 && check.moves==240 && turn>100,"Vertical motion leaked or turn lost");
+        check.observe(-10,true,4,0,1);
+        check.observe(-8,false,0,0,0);
+        require(check.observe(-12,false,0,0,0) && check.peak==4 && check.raw==4 && check.missed==1,
+                "Missed a transient camera pitch excursion");
+    }
+    std::puts("PASS: 720 diagonal moves on three layouts, horizontal turn, zero pitch drift, delayed drift detected.");
+}
+void walk() {
+    Run r;
+    w.nexus.IsMoving=true;
+    r.begin();
+    // A moving player looks around, checks the ground and returns. Camera
+    // feedback follows the previous frame's counts. Body remains forward.
+    for(int i=1;i<=480;++i) {
+        const int step=i<=240?i:480-i;
+        w.camera=-.15f*w.totalX; w.pitch=-.15f*w.totalY;
+        r.frame(1.5f*step,-.3f*std::min(50,step));
+        require(headSample.enabled() && w.totalX==-10*step && w.totalY==2*std::min(50,step),
+                "Uncoupled walking turn drifted or stopped");
+    }
+    require(w.walked>19.f && !w.body && w.sent==480,"Walking sweep incomplete");
+    const auto ticket=headSample.ticket();
+    r.release();
+    headSample.publish(ticket,w.ms,0,0,0,0,1);
+    require(!headSample.read().valid,"Late pose survived release");
+    r.begin(117);
+    require(w.sent==480,"Head moved on re-engagement");
+    r.frame(118.5f);
+    require(w.totalX==-10 && w.sent==481,"Hold did not reset its neutral angle");
+    r.input.setEnabled(false);
+    require(!headSample.enabled() && !r.input.on(),"Disabling input left it armed");
+}
+void preconditions() {
+    Run r;
+    w.held=true;
+    r.frame();
+    r.input.setEnabled(true);
+    r.frame();
+    require(!headSample.enabled(),"Existing press started a hold");
+    r.release(); w.capture=true; w.held=true; r.frame();
+    r.latched("Panel click armed input");
+    w.capture=false;
+    r.release(); w.hidden=true; r.frame(); w.held=true; r.frame();
+    r.latched("Hidden starting cursor armed input");
+    r.release(); w.held=true; r.frame();
+    for(int i=0;i<95;++i) r.frame(float(i));
+    r.latched("Free-look timeout failed");
+    require(!w.attempted,"Movement during acquisition");
+}
+template<class Change> void interrupt(Change change) {
+    Run r;
+    r.begin();
+    r.frame(1.5f);
+    require(w.sent==1,"First move missing");
+    change();
+    r.frame(3);
+    r.latched("Interrupted hold stayed active");
+    require(w.sent==1,"Movement after interruption");
+}
+void latchedLook() {
+    Run r;
+    r.input.levelMouse(true);
+    r.begin();
+    r.frame(2,4);
+    require(w.totalX && !w.totalY,"Left hold introduced pitch");
+    r.release();
+    w.totalX=w.totalY=w.sent=0;
+    r.input.setLatch();
+    w.hidden=true;
+    for(int i=0;i<30;++i) r.frame(5);
+    require(!r.input.tracking() && !w.sent && !w.keep,"Started without real drag");
+    auto begin=[&] {
+        w.hidden=w.held=false;r.frame();
+        w.held=w.hidden=true;
+        for(int i=0;i<30;++i) r.frame();
+        require(w.keep && !r.input.tracking(),"Did not arm on deliberate drag");
+        w.held=false;r.frame();r.frame();
+        require(w.keep && !r.input.tracking(),"Polled release raced game messages");
+        w.latched=true;r.frame();
+    };
+    w.hidden=false;r.frame();w.held=w.hidden=true;
+    for(int i=0;i<6;++i) r.frame();
+    w.held=false;r.frame();
+    require(!w.keep && !r.input.tracking(),"Short click latched");
+    begin();
+    require(r.input.tracking() && !w.sent,"No free look on physical release");
+    for(int i=1;i<=120;++i) {
+        w.camera=-.15f*w.totalX; w.pitch=-.15f*w.totalY;
+        r.frame(std::min(i,50)*.9f,-.3f*std::min(i,40));
+    }
+    require(r.input.tracking(),r.input.message());
+    require(std::abs(w.camera-45)<1 && std::abs(w.pitch+12)<1 && !w.body,"Free camera missed head pose");
+    const auto n=w.sent;
+    w.held=true; r.frame(47);
+    w.held=false;
+    for(int i=0;i<24;++i) r.frame();
+    require(!r.input.tracking() && w.sent==n,"Steering resumed during mouse use");
+    begin();
+    require(r.input.tracking(),"Rearming failed");
+    const auto beforeFocusLoss=w.sent;
+    w.focus=false; r.frame(5);
+    require(!r.input.tracking() && !w.latched && w.sent==beforeFocusLoss,"Steering sent movement after focus loss");
+}
+void interruptions() {
+    interrupt([]{w.focus=false;});
+    interrupt([]{w.hidden=false;});
+    interrupt([]{w.map=51;});
+    interrupt([]{w.nexus.IsGameplay=false;});
+    interrupt([]{w.ui|=64u;});
+    interrupt([]{w.ui|=16u;});
+    interrupt([]{w.ui|=1u;});
+    interrupt([]{w.ui|=32u;});
+    interrupt([]{w.mount=1;});
+    interrupt([]{w.type=2;});
+    interrupt([]{w.process=99;});
+    interrupt([]{w.tick=2;});
+    interrupt([]{headSample.invalidate();});
+    interrupt([]{w.camera=9.f;w.body=9.f;});
+    interrupt([]{w.dropBeforeSend=true;});
+    interrupt([]{w.reject=true;});
+    Run r;
+    r.begin();
+    r.frame(3,0,"Stale scene");
+    r.latched("Stale scene kept input active");
+    r.begin();
+    for(int i=0;i<9;++i) r.frame(0,0,nullptr,false);
+    r.latched("Stale game tick accepted");
+    r.begin();
+    for(int i=0;i<7;++i) r.frame(0,0,nullptr,true,false);
+    r.latched("Stale headset accepted");
+    r.begin();
+    for(int i=1;i<=16;++i) r.frame(float(i*4));
+    r.latched("Unresponsive camera accepted");
+}
+void automaticOrbit(bool mask) {
+    Run r;
+    w.acceptMask=mask;
+    w.nexus.IsMoving=true;
+    w.mount=3;
+    r.input.automaticAim();
+    for(int i=0;i<30;++i) r.frame(0,0);
+    require(!w.orbitMoves && !w.starts,"Stationary aligned view generated input");
+    for(int i=0;i<170;++i) {
+        if(r.input.needsPatch()) r.input.patch(i>64);
+        if(i<=64) require(!w.starts,"Orbit started over an obscured scene");
+        r.frame(40,-10);
+    }
+    require(!w.held && !w.sent && r.input.tracking() && std::abs(w.camera-40)<1 &&
+            std::abs(w.pitch+10)<1 && w.starts==1,"No automatic game camera response");
+    const auto before=w.orbitMoves;
+    w.held=true;
+    r.frame(30,-10);
+    require(!w.orbiting && !r.input.tracking() && w.orbitMoves==before,"Mouse takeover failed");
+    w.held=false; w.camera=65;
+    r.input.heading(25*rad); // 40 deg head yaw plus 25 deg of physical turn.
+    for(int i=0;i<110;++i) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(-20,-10);
+    }
+    require(r.input.tracking() && std::abs(w.camera-5)<1,"Manual turn double-counted headset yaw");
+    w.capture=true;r.frame();
+    require(!w.orbiting && !r.input.tracking(),"Camera stayed active over menu");
+    require(r.input.activity()==vr::ConeOverlap::Activity::Panel,"Menu was scored as active tracking");
+    w.capture=false;w.focus=false;
+    const auto paused=w.orbitMoves;
+    for(int i=0;i<80;++i) r.frame(55);
+    require(w.orbitMoves==paused,"Motion crossed into another window");
+    require(r.input.activity()==vr::ConeOverlap::Activity::Inactive,"Focus loss was scored as turn lag");
+}
+void stableLensHandoff() {
+    Run r;
+    const auto optics=vr::StereoFraming::from(-1.0498f,.861f,-1.045f,.866f);
+    const auto aim=optics.aim(2.63f,-3.f,70*rad);
+    r.input.automaticAim();r.input.heading(0);r.input.frameStereo(aim);
+    auto track=[&](float yaw,float pitch) {
+        for(int i=0;i<200;++i) {
+            if(r.input.needsPatch()) r.input.patch(true);
+            r.frame(yaw,pitch);
+        }
+        const auto correction=aim.offset(yaw*rad,pitch*rad);
+        require(std::abs(w.camera-(yaw+correction.yaw/rad))<1 &&
+                std::abs(w.pitch-(pitch+correction.pitch/rad))<1,
+                "camera missed the requested lens centre");
+        require(!w.orbiting && !r.input.tracking(),"calibrated steady gaze kept the cursor");
+        const auto asked=w.starts;
+        for(int i=0;i<80;++i) r.frame(yaw,pitch);
+        require(w.starts==asked,"lens correction repeatedly grabbed a quiet cursor");
+    };
+    track(0,0);
+    track(45,30);
+    w.focus=false;r.frame(-40,-15);
+    require(r.input.activity()==vr::ConeOverlap::Activity::Inactive,"focus guard not classified");
+    w.focus=true;
+    track(-40,-15);
+    r.input.frameStereo({});
+    for(int i=0;i<140;++i) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame();
+    }
+    require(std::abs(w.camera)<1 && std::abs(w.pitch)<1 && !w.orbiting,
+            "exact camera retained the fitted observer correction");
+}
+void worldFocusAndLobby() {
+    Run r;
+    r.input.automaticAim();
+    r.input.splitSteering(true);
+    r.input.heading(0);
+    auto frames=[&](int count,float yaw) {
+        while(count-->0) {
+            if(r.input.needsPatch()) r.input.patch(true);
+            r.frame(yaw,0);
+        }
+    };
+    w.map=24;
+    w.nexus.IsMoving=true;
+    frames(130,40);
+    require(r.input.tracking() && std::abs(w.camera-40)<1,"No initial field tracking");
+    w.nexus.IsGameplay=false;
+    frames(18,-90);
+    require(!w.orbiting && !w.allowSplit && !w.arrow,"Camera moved while loading");
+    w.nexus.IsGameplay=true;
+    w.map=350;
+    w.ui=8|16;
+    w.nexus.IsMoving=true;
+    frames(170,-76);
+    require(r.input.tracking() && w.allowSplit && std::abs(w.camera+76)<1,
+        "Focused competitive lobby suspended headset and right grip");
+    w.right=true;
+    const auto start=w.starts;
+    for(int k=1;k<=140;++k) {
+        w.ui=8|16|(k&1 ? 64:0)|6;
+        frames(1,-76.f-k*.69f);
+    }
+    frames(55,-172);
+    require(r.input.tracking() && w.starts==start && std::abs(w.camera+172)<1 &&
+            !w.keyPresses && !w.arrow,"Looking behind turned the character or lost the grip");
+    w.right=false;
+    for(auto flags : {24u|1u,24u|32u,16u,16u|64u}) {
+        const auto moves=w.orbitMoves;
+        w.ui=flags;frames(22,70);
+        require(!w.orbiting && !w.allowSplit && !w.arrow && w.orbitMoves==moves,
+                "Map, chat or background window permitted head motion");
+        const float target=w.camera<-150.f ? -128.f : -169.f;
+        w.ui=24;frames(145,target);
+        require(r.input.tracking() && std::abs(w.camera-target)<1 && w.orbitMoves>moves,
+                "Focus restoration left steering idle");
+    }
+    w.process=750;
+    frames(10,-100);
+    require(!r.input.tracking() && !w.allowSplit,"Foreign process allowed camera steering");
+    std::puts("PASS: field to competitive lobby, held strafe to -172 degrees, combat, map, chat, focus, PID.");
+}
+void walkingTurns() {
+    Run r;
+    w.nexus.IsMoving=true;
+    r.input.automaticAim();
+    vr::DeskTurn desk;
+    w.camera=170.f;
+    auto frame=[&](float yaw) {
+        r.input.heading(desk.yaw);
+        if(r.input.needsPatch()) r.input.patch(true);
+        const auto actual=w.camera*rad;
+        r.frame(yaw,-10);
+        const auto mode=r.input.holdsHeading()?vr::DeskDrag::FreeLook:vr::DeskDrag::Relative;
+        desk.sample(mode,-std::sin(actual),std::cos(actual));
+    };
+    auto error=[&](float a,float b){return std::abs(std::remainder(a-b,360.f));};
+    for(int i=0;i<96;++i) frame(38);
+    require(r.input.tracking() && error(w.camera,208)<1.f,"Initial independent head turn failed");
+    float expected=170;
+    for(int pass=0;pass<8;++pass) {
+        const auto moves=w.orbitMoves;
+        const auto ticket=headSample.ticket();
+        w.held=true;
+        const float delta=(pass&1)?-1.5f:2.f;
+        for(int i=0;i<165;++i) {
+            w.camera+=delta;w.body=w.camera;
+            expected+=delta;
+            frame(38.f*std::cos(i*.07f));
+            require(!w.orbiting && !r.input.tracking() && w.orbitMoves==moves,"Head fought a walking drag");
+            require(ticket && ticket==headSample.ticket() && headSample.read().stamp==w.ms-2,"Manual drag discarded fresh pose");
+            require(error(desk.yaw/rad,expected)<.05f,"Mouse yaw lost or applied twice");
+        }
+        w.held=false;
+        const float look=(pass&1)?38.f:-32.f;
+        for(int i=0;i<100;++i) {
+            frame(look);
+            if(i==4) require(w.orbitMoves>moves+1,"No steering within five ticks after a walking drag");
+            require(error(desk.yaw/rad,expected)<.05f,"Desk snapped when orbit resumed");
+        }
+        require(r.input.tracking() && error(w.camera,expected+look)<1.f,"Gaze did not resume at new heading");
+    }
+    require(w.walked>80.f,"Motion simulation did not run");
+    std::printf("PASS: 8 sustained moving turns, %.1f simulated metres, no headset commands during 1320 held frames.\n",w.walked);
+}
+void recheckSeparation(bool reallyLinked) {
+    Run r;
+    w.nexus.IsMoving=true;
+    r.input.automaticAim();r.input.splitSteering(true);r.input.heading(0);
+    auto frame=[&](float yaw) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(yaw);
+    };
+    for(int i=0;i<12;++i) frame(0);
+    w.right=true;
+    for(int i=0;i<20;++i) frame(0);
+    require(w.orbiting,"Recheck fixture failed to acquire camera");
+    frame(22);
+    w.camera=6.3f;w.body=13.7f;frame(22);
+    require(!w.orbiting && !w.arrow && !r.input.tracking(),"First coupling warning did not stop input");
+    const auto moves=w.orbitMoves,starts=w.starts;
+    for(int i=0;i<12;++i) {
+        w.rawX=18;
+        frame(22);
+        require(w.orbitMoves==moves && !w.arrow,"Movement during guarded pause");
+    }
+    for(int i=0;i<80;++i) {
+        if(reallyLinked) w.body=13.7f+w.camera-6.3f;
+        frame(45);
+    }
+    require(!w.keyPresses && w.starts==starts+1,"Recheck retried or replayed turns");
+    if(reallyLinked) {
+        const unsigned stopped=w.orbitMoves;
+        for(int i=0;i<200;++i) frame(75);
+        require(!w.orbiting && !r.input.tracking() && w.orbitMoves==stopped,
+                "Repeated coupling did not stop steering");
+        w.right=false;w.held=true;w.hidden=true;
+        for(int i=0;i<15;++i) {w.camera+=2;w.body+=2;frame(75);}
+        w.held=w.hidden=false;
+        for(int i=0;i<40;++i) frame(75);
+        require(w.orbitMoves==stopped,"Native coupled movement released the stop");
+        w.held=w.hidden=true;
+        for(int i=0;i<16;++i) {w.camera+=2;frame(75);}
+        require(w.orbitMoves==stopped,"Motion during an intentional physical drag");
+        w.held=w.hidden=false;
+        for(int i=0;i<100;++i) frame(75);
+        require(w.orbiting && std::abs(w.camera-75)<1,"Physical evidence did not release the stop");
+    } else {
+        require(w.orbiting && r.input.tracking() && std::abs(w.camera-45)<1 && w.body==13.7f,
+                "Single independent character turn permanently disabled steering");
+        // Later free motion earned another single recheck. Duplicate
+        // movement inside a recovery must never earn one.
+        frame(65);w.camera+=9;w.body+=9;frame(65);
+        require(!w.orbiting,"Second independent warning missed");
+        for(int i=0;i<80;++i) frame(75);
+        require(r.input.tracking() && std::abs(w.camera-75)<1 && w.starts==starts+2,
+                "Proven free look did not restore recovery");
+    }
+    std::printf("PASS: guarded camera recheck, real coupling %d. No replayed steering.\n",int(reallyLinked));
+}
+void skyRecovery() {
+    for(float angle:{-71.64f,33.29f,72.f}) {
+        Run r;
+        w.nexus.IsMoving=true;
+        w.pitch=angle;w.camera=74.595f;w.body=139.065f;
+        w.shift=true;
+        r.input.automaticAim();r.input.splitSteering(true);r.input.heading(w.body*rad);
+        auto frame=[&]{
+            if(r.input.needsPatch()) r.input.patch(true);
+            r.frame(0,-6);
+        };
+        for(int i=0;i<30;++i) frame();
+        require(!w.orbitMoves && w.allowSplit,"Shift either made a click or prevented a later right hold");
+        w.right=true;
+        for(int i=0;i<150;++i) frame();
+        require(w.orbiting && r.input.tracking() && !w.keyPresses && std::abs(w.camera-w.body)<1 &&
+                std::abs(w.pitch+6)<1 && w.body==139.065f,"Camera stayed aimed above or below the VR view");
+        std::printf("PASS: Shift then right. Camera pitch %.2f -> %.2f, yaw %.2f, no character movement.\n",
+            angle,w.pitch,w.camera);
+    }
+}
+void straightStrafe(float blend) {
+    Run r;
+    r.input.automaticAim();
+    r.input.splitSteering(true);
+    vr::GripTrace measured;
+    for(int i=0;i<100;++i) {
+        const float start=-.92f,offset=float(i)*.05f;
+        measured.put(std::cos(start)*offset,std::sin(start)*offset,start,.2f,start+.19f,start,false);
+    }
+    require(measured.count==100 && std::abs(measured.lateral-4.95f)<.0001f &&
+        measured.maxForward<.0001f && measured.peakError<.0101f,"Grip measurement axes");
+    measured.view(.4f,.92f,63);
+    measured.view(.25f,1.f,47);
+    measured.view(.9f,-1.f,150);
+    measured.put(0,0,-179*rad,0,0,179*rad,false);
+    measured.put(0,0,1.f,0,0,1.f,false);
+    require(measured.measured==2 && measured.below95==1 && measured.oldest==63 &&
+        measured.leastCentre==.92f && measured.peakScene==.4f &&
+        std::abs(measured.bodyError-2*rad)<.0001f && measured.lastBodyError==0,"Grip coverage or wrapped body alignment");
+    vr::DeskTurn desk;
+    vr::GripTrace sweep;
+    sweep.put(1,2,0,170*rad,170*rad,0,false);
+    sweep.put(2.5f,2,0,179*rad,178*rad,0,false);
+    sweep.put(4,2,0,-155*rad,-156*rad,0,false);
+    sweep.put(2.5f,2,0,179*rad,178*rad,0,false);
+    sweep.put(1,2,0,170*rad,170*rad,0,false);
+    require(std::abs(sweep.headChange/rad-35)<.001f && std::abs(sweep.cameraChange/rad-34)<.001f &&
+        sweep.maxLateral==3 && !sweep.maxForward && !sweep.bodySpan,"A return through north hid an excursion");
+    w.camera=w.body=174.f;
+    w.nexus.IsMoving=true;w.response=blend;w.gain=.2394f;
+    float left{},ahead{},peak{},sum{};unsigned samples{};
+    auto frame=[&](float yaw,float pitch,int mouse=0,const char* blocked=nullptr) {
+        w.camera+=w.response*w.pending;
+        w.pending*=1-w.response;
+        w.body+=w.arrow*2.4f;
+        w.rawX+=mouse;
+        r.input.heading(desk.yaw);
+        if(r.input.needsPatch()) r.input.patch(true);
+        const auto actual=w.camera*rad;
+        r.frame(yaw,pitch,blocked);
+        desk.steer(r.input.takeDeskMotion());
+        desk.sample(r.input.holdsHeading()?vr::DeskDrag::FreeLook:vr::DeskDrag::Relative,
+                    -std::sin(actual),std::cos(actual));
+        return std::abs(std::remainder(w.camera-w.body-yaw,360.f));
+    };
+    for(int i=0;i<30;++i) frame(0,0);
+    w.right=true;
+    for(int i=0;i<24;++i) frame(0,0);
+    require(w.orbiting && !w.arrow,"Stationary right hold must own free look");
+    const auto starts=w.starts;
+    for(int i=0;i<720;++i) {
+        const auto yaw=95.f*std::sin(i*6.28318530718f/240.f);
+        float error=frame(yaw,18.f*std::sin(i*6.28318530718f/180.f));
+        const float offset=(w.body-174.f)*rad;
+        left+=.04f*std::cos(offset);ahead+=.04f*std::sin(offset);
+        require(w.orbiting && !w.keyPresses && w.starts==starts,"Free look dropped or commanded a body turn");
+        require(std::abs(std::remainder(desk.yaw/rad-174.f,360.f))<.01f,"Head yaw leaked into desk");
+        peak=std::max(peak,error);sum+=error;++samples;
+    }
+    require(left>28.7f && std::abs(ahead)<.0001f && peak<14.f && sum/samples<5.f,"Straight strafe tracking failed");
+    std::printf("PASS: %.2f m straight strafe, %.4f m forward drift. 3 x +/-95 deg shoulder sweeps, response %.3f, mean error %.2f, peak %.2f deg, %u commands.\n",
+        left,ahead,blend,sum/samples,peak,w.orbitMoves);
+    for(int i=0;i<52;++i) frame(0,0);
+    const auto before=w.body;
+    for(int i=0;i<95;++i) frame(40.f*std::sin(i*.023f),-6,i<42?-9:0);
+    const float positive=w.body;
+    require(positive-before>40 && positive-before<122 && !w.arrow,"No measured turn under free look or key stuck");
+    for(int i=0;i<125;++i) frame(42,-10,i<40?9:0);
+    require(positive-w.body>40 && !w.arrow,"Opposite mouse direction failed");
+    require(std::abs(std::remainder(desk.yaw/rad-w.body,360.f))<.05f,"Mouse steering and desk disagree");
+    require(std::abs(w.camera-w.body-42)<1.2f && std::abs(w.pitch+10)<1.f,"Combined turn did not settle");
+    frame(42,-10,-40);
+    require(w.arrow==1,"Fresh drag failed");
+    w.right=false;frame(42,-10);
+    require(!w.arrow && w.orbiting,"Physical release retained key or dropped free look");
+    w.right=true;frame(42,-10,30);require(w.arrow==-1,"Quick regrip failed");
+    frame(42,-10,0,"Map open.");
+    require(!w.arrow && !w.allowSplit && !w.orbiting,"Map kept turn or camera");
+    const int beforeResume=w.keyPresses;
+    for(int i=0;i<90;++i) frame(-30,12);
+    require(w.orbiting && w.allowSplit && w.keyPresses==beforeResume &&
+        std::abs(std::remainder(w.camera-w.body+30,360.f))<1.5f,"Grip lost through temporary interruption");
+    for(int i=0;i<3;++i) {
+        headSample.invalidate();
+        r.input.tick(&r.api,nullptr,{.9f,.7f});
+        require(!w.allowSplit && !w.arrow && !w.orbiting,"Stale headset kept turn permissions");
+        for(int k=0;k<90;++k) frame(i==1?-25.f:30.f,-10);
+        require(w.orbiting && w.allowSplit && !w.arrow &&
+             std::abs(std::remainder(w.camera-w.body-(i==1?-25.f:30.f),360.f))<1.5f,
+             "No fresh gaze after tracking interruption during hold");
+    }
+    std::printf("PASS: independent physical turns %.1f and %.1f deg, %d key presses, release, regrip and map.\n",
+                positive-before,w.body-positive,w.keyPresses);
+}
+void gripAfterFailure() {
+    Run r;
+    r.input.automaticAim();r.input.heading(0);r.input.splitSteering(true);
+    w.nexus.IsMoving=true;w.droppedStarts=4;
+    for(int i=0;i<200 && w.starts<4;++i) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(30);
+    }
+    require(w.starts==4,"Missing the fourth failed attempt");
+    for(int i=0;i<14;++i) r.frame(30);
+    w.right=true;
+    for(int i=0;i<6;++i) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(30);
+    }
+    require(w.orbiting && w.orbitMoves>5 && !w.keyPresses,"Right grip inherited an old retry delay");
+    std::puts("PASS: right grip reacquired free look after four previous capture failures.");
+}
+void clickThrough() {
+    Run r; r.input.automaticAim(); r.input.heading(0);
+    auto frame=[&](float yaw) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(yaw);
+    };
+    for(int i=0;i<14;++i) frame(35);
+    require(r.input.tracking(),"Did not enter tracking before press");
+    const auto before=w.orbitMoves;
+    w.held=w.pointing=true;
+    for(int i=0;i<5;++i) {
+        w.camera+=.9f;
+        frame(57);
+        require(w.orbitMoves==before && r.input.holdsHeading() && !w.orbiting,
+                "Pointing added residual head motion to the desk");
+    }
+    w.held=w.pointing=false;
+    for(int i=0;i<5;++i) {
+        frame(57);
+        require(r.input.holdsHeading(),"Desktop heading moved upon a target click");
+    }
+    require(w.orbitMoves>before+1,"Failed to resume from a held gaze after click");
+    w.held=true;w.focus=false;
+    frame(70);
+    require(!headSample.enabled() && !w.orbiting,"Held input kept the pose feed after lost focus");
+    std::puts("PASS: point vs drag, stale head travel ignored on click and live pose during mouse handoff.");
+}
+void pressLatency() {
+    Run r;
+    r.input.automaticAim();
+    r.input.heading(0);
+    for(int i=0;i<24;i++) r.frame(0,0);
+    r.frame(-15);
+    require(!w.starts && r.input.needsPatch() && r.input.patch(true),"No safe start on first look");
+    w.held=true;
+    r.input.tick(&r.api,nullptr,{.9f,.7f});
+    require(!w.starts && !w.orbitMoves,"Late physical click lost to head motion");
+    w.held=false;
+    r.frame(-16);
+    require(r.input.patch(true),"Late click consumed permission on next frame");
+    r.input.tick(&r.api,nullptr,{.9f,.7f});
+    require(w.starts==1 && w.orbitMoves==1 && w.orbiting,"Used a second post-render to start the drag");
+    r.frame(-19);
+    require(w.orbitMoves==2 && w.camera<0,"No movement on first confirmed hidden frame");
+    w.held=true;
+    r.frame(20);
+    require(!w.orbiting && w.orbitMoves==2,"Late drag fought user");
+    std::puts("PASS: rechecked same-frame orbit, last-moment press and next-tick first movement.");
+}
+void quietCursor() {
+    Run r;
+    r.input.automaticAim();
+    r.input.heading(0);
+    auto frame=[&](float yaw) {
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(yaw,-7);
+    };
+    for(int i=0;i<110;i++) frame(35);
+    require(!w.orbiting && !w.hidden && headSample.enabled() && w.starts==1 &&
+            std::abs(w.camera-35)<1,"Settled camera did not release the cursor");
+    for(int i=0;i<90;i++) frame(35.4f);
+    require(w.starts==1,"Jitter kept seizing the cursor");
+    for(int i=0;i<95;i++) frame(-32);
+    require(w.starts==2 && !w.orbiting && std::abs(w.camera+32)<1,"No reacquisition after quiet release");
+    w.nexus.IsMoving=true;
+    for(int i=0;i<85;i++) frame(-60);
+    require(w.starts==3 && w.orbiting && std::abs(w.camera+60)<1,"Walking lost independent look");
+    w.held=true;
+    frame(-70);
+    require(!w.orbiting && !w.hidden,"A held mouse button did not get the camera");
+    w.held=false;
+    for(int i=0;i<9;i++) frame(-78);
+    require(w.orbiting && w.starts==4,"Mouse handoff delayed reacquisition");
+    std::puts("PASS: cursor release while still, jitter, walking hold, mouse takeover and reacquisition.");
+}
+void reacquire(bool hidden) {
+    Run r;r.input.automaticAim();r.input.heading(0);
+    if(hidden) w.silentStarts=2;else w.droppedStarts=2;
+    w.nexus.IsMoving=true;
+    auto tick=[&](float yaw) {
+        r.frame(yaw);
+        if(r.input.needsPatch() && r.input.patch(true)) r.input.tick(&r.api,nullptr,{.9f,.7f});
+    };
+    for(int i=0;i<17;++i) tick(0);
+    const auto token=headSample.ticket();
+    for(int i=0;i<134;++i) {
+        tick(32);
+        require(headSample.ticket()==token,"Missed capture stopped the warm pose feed");
+    }
+    require(w.starts==3 && r.input.tracking() && std::abs(w.camera-32)<1,
+            "Two missed captures required a mouse or head movement");
+    w.held=true;tick(39);
+    w.held=false;w.capture=true;
+    const auto starts=w.starts;
+    for(int i=0;i<170;++i) tick(55);
+    require(!w.orbiting && w.starts==starts,"Retry started over a panel");
+    std::printf("PASS: two %s attempts, stationary gaze recovered at %.1f degrees.\n",hidden?"silent":"uncaptured",w.camera);
+}
+void repeatedFailure() {
+    Run r;r.input.automaticAim();r.input.heading(0);w.droppedStarts=1000;
+    for(int i=0;i<625;++i) {
+        r.frame(30);
+        if(r.input.needsPatch() && r.input.patch(true)) r.input.tick(&r.api,nullptr,{.9f,.7f});
+    }
+    require(w.starts>=3 && w.starts<=10 && !w.orbiting && w.orbitMoves==w.starts,"Missing bounded capture backoff");
+    std::printf("PASS: persistent capture loss, %u attempts in 10 s, no motion delivered.\n",w.starts);
+}
+void warmTurns(float gain,float blend) {
+    Run r;r.input.automaticAim();r.input.heading(0);
+    w.nexus.IsMoving=true;w.response=blend;w.gain=gain;
+    auto tick=[&](float yaw) {
+        const float delta=w.pending*w.response;
+        w.camera+=delta;w.pending-=delta;
+        r.frame(yaw);
+        if(r.input.needsPatch() && r.input.patch(true)) r.input.tick(&r.api,nullptr,{.9f,.7f});
+    };
+    for(int i=0;i<82;++i) tick(std::min(i*.8f,38.f));
+    require(r.input.tracking() && std::abs(w.camera-38)<1,"Cold moving camera did not settle");
+    float peak=0;unsigned first=0;
+    for(unsigned pass=0;pass<6;++pass) {
+        const float sign=(pass&1)?-1.f:1.f;
+        const auto moves=w.orbitMoves;
+        w.held=true;
+        for(int i=0;i<22;++i) {
+            w.camera+=sign*.45f; w.body+=sign*.45f;
+            r.input.heading(w.body*rad);
+            tick(sign*(38.f-std::max(i-12,0)*2.2f));
+            require(w.orbitMoves==moves && !w.orbiting,"Generated motion inside a held drag");
+        }
+        w.held=false;
+        for(int i=0;i<60;++i) {
+            const float yaw=sign*std::max(-38.f,38.f-(10+i)*2.2f);
+            tick(yaw);
+            if(w.orbitMoves==moves+2) first=std::max(first,unsigned(i+1));
+            if(i==2) require(w.orbitMoves>=moves+2,"No relative motion after drag release");
+            peak=std::max(peak,std::abs(w.camera-w.body-yaw));
+        }
+        require(r.input.tracking() && std::abs(w.camera-w.body+sign*38)<1.f,
+                "Moving turn lost camera or rotated the desk");
+    }
+    std::printf("PASS: 6 walking turns at %.3f deg/count, %.3f response. First correction within %u ticks, peak %.1f deg.\n",gain,blend,first,peak);
+}
+void delayedStart() {
+    Run r;
+    r.input.setLatch();
+    r.frame();
+    w.held=true;
+    // A real press can precede the first mouse movement by several frames.
+    for(int i=0;i<16;i++) r.frame(30,-12);
+    w.hidden=true;
+    for(int i=0;i<14;i++) r.frame(30,-12);
+    require(w.keep && !w.sent,"Late drag with off-centre head failed to arm");
+    w.held=false;w.latched=true;
+    r.frame(30,-12);
+    w.nexus.IsMoving=true;
+    for(int i=0;i<540;++i) {
+        w.camera=-.15f*w.totalX;w.pitch=-.15f*w.totalY;
+        r.frame(std::min(390.f,30.f+i*.8f),-12);
+    }
+    require(r.input.tracking() && std::abs(w.camera-390.f)<1 && std::abs(w.pitch+12)<1 &&
+            w.walked>20.f && !w.body,"Off-centre walking sweep failed");
+    char report[400]{};
+    r.input.report(report,sizeof report);
+    require(std::strstr(report,"Cone steering tracking")!=nullptr,"Active steering not reported");
+    std::puts(report);
+    w.capture=true;
+    r.frame();
+    require(!w.keep && !w.latched && !r.input.tracking(),"Panel kept latched mouse");
+}
+}
+int main() try {
+    storedGain();
+    horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
+    recheckSeparation(false);recheckSeparation(true);skyRecovery();
+    gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();pressLatency();quietCursor();
+    reacquire(true);reacquire(false);repeatedFailure();
+    for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
+    std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"FAIL: %s\n",e.what());
+    return 1;
+}

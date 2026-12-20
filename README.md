@@ -1,0 +1,46 @@
+# GW2VR
+
+An experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+
+[Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
+
+## Choose a view
+
+| Mode | What you see |
+| --- | --- |
+| **Depth Mode** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
+| **True VR Mode** | A separate view of the world for each eye, with head tracking and two third-person camera choices. The world HUD is still in development. |
+
+Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** places the eyes at GW2’s camera and follows its orbit and zoom. Fixed Mode also offers wheel zoom, fixed sliders and a steadier zoom option in **Settings**.
+
+## Build the headset add-on
+
+Use Windows x64, Visual Studio 2022 with Desktop development with C++, the Windows SDK, and CMake 3.24 or later. Run these commands from the checkout in PowerShell.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+cmake --build build --config Release --target GW2VRLab HeadsetCheck
+```
+
+The first configure downloads a pinned OpenXR SDK. The loader is linked into the DLL. Keep `BUILD_TESTING` enabled because the material renderer and its shared test infrastructure live together. The smaller `GW2VR` target and the simulated headset targets have different capabilities and share the Nexus signature.
+
+## Start a session
+
+1. Connect your headset to a PC OpenXR runtime that supports Direct3D 11. You can run `build/Release/HeadsetCheck.exe` to check the display in a standalone courtyard. Close it before starting the game.
+2. With GW2 closed, install [Nexus](https://raidcore.gg/Nexus) and [GW2 Good Render](https://github.com/HasKha/gw2-good-render). Keep a backup of any previous version outside the game folder. Copy only `build/Release/GW2VRLab.dll` into the game’s `addons` directory. Leave the Nexus loader in place.
+3. Launch GW2 with Good Render and **GW2 VR Material Lab** enabled from startup. Enter the world, face your keyboard, press **Ctrl+Alt+V** and choose a mode. If you just enabled an add-on, restart the client so the renderer sees shaders as they load.
+4. **Ctrl+Alt+C** recenters the headset. **Ctrl+Alt+B** brings up a screen for menus. Use **Stop VR** in **Ctrl+Alt+V** to end the session. To remove the add-on, exit GW2 and move its DLL out of `addons`.
+
+In True VR Mode, left drag looks around your character. Right drag steers while you move. Independent strafing expects A/D to strafe and the left/right arrow keys to turn. The headset can look sideways while your character continues moving. See the [desk controls](docs/Desk.md) for the settings and current limitations.
+
+## Before playing
+
+This is an independent prototype. It intercepts graphics calls, uses camera and depth data from Good Render and can send camera and steering input to GW2. Review [ArenaNet’s third-party program policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs) before using it. It has no endorsement from ArenaNet.
+
+GW2 decides what to draw for a single camera. True VR Mode replays available geometry, steers that camera and can retain recent stationary scenery. Distant objects can still disappear and fast effects can be missing or misplaced. A fresh headset pose can use an older world capture. Loading screens, the full map and interruptions may temporarily use a panel. Native headset performance, all graphics settings and all maps remain open test cases.
+
+## Development
+
+* [Renderer and controls](docs/Development.md) covers the main entry points, test targets, and the distinction between game and headset timing.
+* [Rendering review](docs/Review49.md) records the latest comparisons and known limitations. Older notes under `docs` describe earlier builds and use their original mode names.
+* [Third-party notices](THIRD_PARTY.md) lists the included interfaces and dependencies. The source tree excludes game assets, captures, local settings, per-session observations and runtime binaries.

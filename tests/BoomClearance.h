@@ -1,0 +1,146 @@
+#pragma once
+#include "WalkAnchor.h"
+#include <array>
+#include <cstdint>
+
+namespace vr {
+
+// Test the requested boom, even while using a shorter one. Casting from
+// the avatar outwards finds the near face of a thick wall and avoids
+// repeatedly extending into it as soon as the avatar is visible again.
+struct BoomRay {
+    static constexpr unsigned side=65;
+    static constexpr float xSlope=.95f,ySlope=.34f;
+    static constexpr float start=1.8f;
+    static constexpr float clearance=.70f;
+    float pivot[3]{},axis[3]{},length{};
+    Eye eye{};
+
+    static BoomRay from(const good_render::Camera& scene,const WalkObserver& requested) noexcept {
+        if(!requested.valid) return {};
+        BoomRay ray;
+        for(int k=0;k<3;++k) {
+            ray.pivot[k]=requested.avatar[k]+(k==1?1.65f:0.f);
+            ray.axis[k]=requested.pos[k]-ray.pivot[k];
+        }
+        auto& f=ray.axis;
+        ray.length=std::hypot(f[0],f[1],f[2]);
+        if(!(ray.length>start+clearance && ray.length<36.f)) return {};
+        for(float& v:f) v/=ray.length;
+        const float flat=std::hypot(f[0],f[2]);
+        if(!(flat>.05f)) return {};
+        WalkObserver cast;
+        cast.valid=true;
+        float origin[3]{};
+        for(int k=0;k<3;++k) {
+            origin[k]=ray.pivot[k]+start*f[k];cast.forward[k]=f[k];
+            cast.up[k]=k==1?flat:-f[k]*f[1]/flat;
+        }
+        // The probe has no dependence on a particular headset's IPD,
+        // view tangents or look direction. Include adjacent bearings so
+        // a turn can still use an earlier result without another GPU wait.
+        ray.eye.left=-xSlope;ray.eye.right=xSlope;
+        ray.eye.down=-ySlope;ray.eye.up=ySlope;
+        if(!cast.place(scene,origin) || !cast.apply(scene,ray.eye)) return {};
+        return ray;
+    }
+    bool matches(const BoomRay& next) const noexcept {
+        float dot=0,distance=0;
+        for(int k=0;k<3;++k) {
+            dot+=axis[k]*next.axis[k];
+            float d=next.pivot[k]-pivot[k];
+            distance+=d*d;
+        }
+        return dot>.86f && distance<4.f && length>0 && next.length>0;
+    }
+
+    bool shorten(const good_render::Camera& scene,float reach,WalkObserver& out) const noexcept {
+        if(!(reach>=start && reach<length)) return false;
+        float position[3]{};
+        for(int k=0;k<3;++k) position[k]=pivot[k]+reach*axis[k];
+        return out.place(scene,position,80.f);
+    }
+};
+
+// Recover a small local point cloud. Test only the tube around the
+// requested path, never the minimum depth across the whole fan.
+class BoomField {
+    struct Point {float xyz[3];};
+    std::array<Point,BoomRay::side*BoomRay::side> points_{};
+    BoomRay source_{};
+    unsigned count_{};
+    uint64_t at_{};
+public:
+    void clear() noexcept {source_={};at_=0;count_=0;}
+    bool read(const BoomRay& ray,const void* bytes,unsigned pitch,uint64_t at) noexcept {
+        clear();
+        constexpr auto n=BoomRay::side;
+        const float* f=ray.axis;
+        float flat=std::hypot(f[0],f[2]);
+        if(!bytes || pitch<n*sizeof(float) || !at || !(ray.length>0 && flat>.05f)) return false;
+        const float right[]{f[2]/flat,0,-f[0]/flat};
+        const float up[]{-f[0]*f[1]/flat,flat,-f[2]*f[1]/flat};
+        const auto* row=static_cast<const unsigned char*>(bytes);
+        for(unsigned y=0;y<n;++y,row+=pitch) {
+            const float v=(1.f-2.f*(y+.5f)/n)*BoomRay::ySlope;
+            for(unsigned x=0;x<n;++x) {
+                float depth{};
+                std::memcpy(&depth,row+x*sizeof(float),sizeof(float));
+                if(!(depth>=0 && depth<=1)) {clear();return false;}
+                if(depth<=.002f) continue;
+                const float u=(2.f*(x+.5f)/n-1.f)*BoomRay::xSlope;
+                const float z=.08f/depth;
+                auto& p=points_[count_++];
+                for(int i=0;i<3;++i)
+                    p.xyz[i]=(BoomRay::start+z)*f[i]+z*(u*right[i]+v*up[i]);
+            }
+        }
+        source_=ray;at_=at;
+        return true;
+    }
+    float distance(const BoomRay& ray,uint64_t now) const noexcept {
+        if(!at_ || now<at_ || now-at_>340 || !source_.matches(ray)) return 0;
+        float offset[3];
+        for(int i=0;i<3;++i) offset[i]=source_.pivot[i]-ray.pivot[i];
+        // Several supporting rays reject a single sliver or a fringe.
+        // The radius also gives room for eye separation and ordinary lean.
+        float hits[]{40.f,40.f,40.f,40.f,40.f};
+        for(unsigned j=0;j<count_;++j) {
+            const auto* p=points_[j].xyz;
+            const float x=p[0]+offset[0],y=p[1]+offset[1],z=p[2]+offset[2];
+            const float t=x*ray.axis[0]+y*ray.axis[1]+z*ray.axis[2];
+            if(t<BoomRay::start || t>=hits[4]) continue;
+            const float radius=std::clamp(.11f*t,.32f,.84f);
+            if(x*x+y*y+z*z-t*t>radius*radius) continue;
+            int k=4;
+            for(;k && t<hits[k-1];--k) hits[k]=hits[k-1];
+            hits[k]=t;
+        }
+        return hits[4]>=40?40.f:std::max(BoomRay::start,hits[4]-BoomRay::clearance);
+    }
+};
+
+class BoomLimit {
+    float limit_{40.f},current_{40.f};
+    uint64_t sample_{},advance_{},hold_{};
+public:
+    void measured(float reach,uint64_t now) noexcept {
+        if(!(reach>=BoomRay::start && reach<=40.f) || now<sample_) return;
+        sample_=now;
+        if(reach<=limit_) {
+            limit_=reach;
+            hold_=now+380;
+        } else if(now>=hold_) limit_=reach;
+    }
+    float distance(float desired,uint64_t now) noexcept {
+        // Contract on positive evidence. Never pull back abruptly or
+        // let a single missed mesh cause an in/out oscillation.
+        if(now<advance_) *this={};
+        const auto dt=advance_?std::min<uint64_t>(now-advance_,50):0;
+        advance_=now;
+        if(now>sample_ && now-sample_>900) limit_=40.f;
+        current_=std::min(limit_,current_+float(dt)*.0027f);
+        return std::min(desired,current_);
+    }
+};
+} // namespace vr

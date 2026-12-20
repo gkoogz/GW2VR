@@ -1,0 +1,62 @@
+#pragma once
+#include <d3d11.h>
+#include "ViewportScale.h"
+#include <vector>
+#include <memory>
+#include <cstdint>
+#include <array>
+namespace vr {
+struct LightTicket;
+struct BlockTicket;
+struct PixelProgram {
+    std::vector<uint8_t> code;
+    unsigned textures{},samplers{},constants{};
+    unsigned cubes{},screenSamples{};
+    std::vector<ViewportScale> viewport;
+    // A rejected PS is never placed in executable code. Keep it only for
+    // disassembly on the private worker before substituting a diffuse pass.
+    bool needsDiffuse{};
+    // Positive evidence from the accepted program, never assumed for
+    // translated, unknown or manually constructed pixel shaders.
+    bool fixedCoverage{};
+    bool colorOnly{}; // Verified RGB shader without sampled resources.
+#ifdef GW2VR_EYE_AUDIT
+    unsigned serial{};
+    std::shared_ptr<PixelProgram> original;
+#endif
+    std::vector<uint8_t> diffuseSource;
+};
+struct TransientImage {
+    UINT w{},h{},pitch{},level{};
+    DXGI_FORMAT format{};
+    std::vector<uint8_t> pixels;
+    bool pendingCopy{}; // Valid mapping during capture only. Cleared before publishing.
+    // Mutually exclusive with pixels. A one-shot GPU light publication,
+    // containing no game device COM references.
+    std::shared_ptr<LightTicket> light;
+    // Coordinates in 4x4 blocks in a one-shot shared UINT texture.
+    std::shared_ptr<BlockTicket> blocks;
+    UINT blockX{},blockY{};
+    // One stacked readback. Face-major, with successively smaller mip
+    // rectangles at a fixed row pitch. Zero identifies a regular 2D image.
+    UINT cubeMips{};
+};
+struct Material {
+    std::shared_ptr<PixelProgram> program;
+    std::array<std::shared_ptr<TransientImage>,16> textures;
+    std::array<D3D11_SAMPLER_DESC,16> samplers{};
+    std::array<std::vector<uint8_t>,4> constants;
+    // Belongs to the binding. A byte-identical ordinary texture can share
+    // the same private SRV, and a screen light can arrive via CPU staging.
+    bool viewLight14{},viewLight13{};
+    // On the transparent pass, these are samples of the *pre-pass*
+    // scene. Recreate the inputs for the current eye on its device.
+    enum : unsigned {reflection=1u<<10, softDepth=1u<<12, background=1u<<14};
+    // Planar materials are opaque depth writers that consume the previous
+    // scene. Never confuse these attachments with a lighting texture.
+    bool refractive{};
+    std::shared_ptr<LightTicket> mirror;
+    unsigned screenInputs{};
+    UINT sourceW{},sourceH{};
+};
+}

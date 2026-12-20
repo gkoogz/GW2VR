@@ -1,0 +1,57 @@
+#pragma once
+
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cstddef>
+#include <string>
+#include <unordered_map>
+
+namespace vr {
+// Triangle GS for a private position-only raster pass. Bind a 64-byte,
+// row-major float4x4 to GS b0. The output is mul(clipRow, matrix).
+struct ShaderLink {
+    Microsoft::WRL::ComPtr<ID3DBlob> bytecode;
+    UINT positionRegister = ~0u;
+};
+
+// Compile from the reflected VS output signature. Clears out on failure.
+// This requires the D3D compiler. Keep it off the rendering hot path.
+bool buildShaderLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason = nullptr);
+// Check the original pixel shader before inserting a geometry stage. This
+// stage preserves VS outputs only, so a PS requiring SV_PrimitiveID is unsafe.
+bool supportsMaterialInputs(const void* ps, std::size_t size) noexcept;
+// GS b0 for the material pass. The second matrix maps (clip.xyw,1) to
+// metres from the captured avatar's feet in world axes. Zero disables it.
+struct MaterialTransform {
+    float clip[16]{};
+    float avatar[16]{};
+    // Positive only for a linked late surface with a measured directional
+    // backdrop. Geometry projected at this clip plane is already in the sky.
+    float skyPlane[4]{};
+};
+static_assert(sizeof(MaterialTransform)==144);
+// Preserve the original typed interpolants and position register for a
+// private material pass. Does not alter the original vertex program.
+bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason = nullptr);
+
+// Owned by one private scene builder. Distinct game programs can have
+// identical output layouts and use the same verified geometry shader.
+class MaterialLinkCache {
+    std::unordered_map<std::string,ShaderLink> links_;
+public:
+    bool get(const void* vs,std::size_t size,ShaderLink& out);
+};
+
+// Same layout check as buildShaderLink. Position and material programs
+// have different outputs and must never share a bytecode cache.
+class PositionLinkCache {
+    std::unordered_map<std::string,ShaderLink> links_;
+public:
+    bool get(const void* vs,std::size_t size,ShaderLink& out);
+};
+
+// Check structural linkage and the GS resource layout. Reflection does not
+// establish the meaning of a VS output or prove arbitrary shader behaviour.
+bool verifyShaderLink(const void* vs, std::size_t vsSize, const void* gs, std::size_t gsSize,
+                      std::string* reason = nullptr);
+} // namespace vr

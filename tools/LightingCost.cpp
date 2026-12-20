@@ -1,0 +1,160 @@
+// Timing on the same opaque pre-HUD input, at its actual capture size.
+// This tool builds a WARP device only. It times a warmed eye, excluding
+// shader creation, file reads, initial uploads, measurement and readback.
+// Results compare software paths on one PC. They are not headset FPS.
+#include "LitStereo.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace vr;
+using Clock=std::chrono::steady_clock;
+void require(bool ok,const char* reason) {if(!ok) throw std::runtime_error(reason);}
+std::istringstream row(const char* name,unsigned id,bool stereo) {
+    std::ifstream f(name);
+    for(std::string line;std::getline(f,line);) {
+        std::istringstream s(line);
+        unsigned pose,eye;
+        if(s>>pose && pose==id && (!stereo || ((s>>eye) && !eye))) return s;
+    }
+    throw std::runtime_error("Missing eye metadata");
+}
+struct Cost {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11Query> done;
+    LitStereo light;
+    explicit Cost() {
+        check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,
+            D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,nullptr,0,D3D11_SDK_VERSION,
+            &device,nullptr,&ctx),"WARP");
+        light.init(device.Get());
+        D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
+        check(device->CreateQuery(&d,&done),"completion query");
+    }
+    void finish() {
+        ctx->End(done.Get());
+        ctx->Flush();
+        const auto limit=Clock::now()+std::chrono::seconds(20);
+        for(;;) {
+            auto hr=ctx->GetData(done.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if(hr==S_OK) return;
+            require(hr==S_FALSE && Clock::now()<limit,"WARP completion");
+            SwitchToThread();
+        }
+    }
+    ComPtr<ID3D11Texture2D> texture(UINT w,UINT h,DXGI_FORMAT fmt,UINT bind,const void* pixels=nullptr) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=w;d.Height=h;d.MipLevels=d.SampleDesc.Count=d.ArraySize=1;d.BindFlags=bind;d.Format=fmt;
+        D3D11_SUBRESOURCE_DATA initial{pixels,w*4};
+        ComPtr<ID3D11Texture2D> tex;
+        check(device->CreateTexture2D(&d,pixels?&initial:nullptr,&tex),"timing texture");
+        return tex;
+    }
+    ComPtr<ID3D11ShaderResourceView> srv(ID3D11Texture2D* tex,DXGI_FORMAT fmt) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+        d.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;d.Texture2D.MipLevels=1;d.Format=fmt;
+        ComPtr<ID3D11ShaderResourceView> view;
+        check(device->CreateShaderResourceView(tex,&d,&view),"timing input");return view;
+    }
+    void run(unsigned id,unsigned count) {
+        std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
+        Sample scene{};
+        scene.separated=true;
+        auto& s=scene.info;
+        int mode;
+        auto a=row("eyes.tsv",id,true),b=row("camera.tsv",id,false);
+        Eye eye{};
+        a>>s.sequence>>s.width>>s.height>>s.zFar>>s.lens.tanX>>s.lens.tanY>>scene.effectSlope>>scene.effectOffset;
+        for(auto& q:eye.orientation) a>>q;
+        for(auto& p:eye.position) a>>p;
+        a>>eye.left>>eye.right>>eye.down>>eye.up>>mode;
+        b>>s.camera.position[1];
+        for(unsigned i=0;i<3;i++) b>>s.camera.front[i];
+        for(unsigned i=0;i<3;i++) b>>s.camera.up[i];
+        b>>s.camera.position[0]>>s.camera.position[2]>>s.capturedMs;
+        require(a && b && mode>=4 && mode<=6 && s.capturedMs && s.sequence,"incomplete timed pose");
+        auto color=[&](const char* file,UINT& w,UINT& h,DXGI_FORMAT fmt) {
+            std::ifstream f(prefix+file,std::ios::binary);std::string magic;
+            unsigned x=0,y=0,maximum=0;
+            f>>magic>>x>>y>>maximum;
+            require(f && f.get()=='\n' && maximum==255 && magic=="P6" && x && y && x<=4096 && y<=4096 &&
+                    (!w || x==w) && (!h || y==h),"colour input");
+            w=x;h=y;
+            std::vector<uint8_t> pixels(size_t(w)*h*3);
+            require(bool(f.read(reinterpret_cast<char*>(pixels.data()),pixels.size())),"short colour");
+            std::vector<uint32_t> rgba(size_t(w)*h);
+            for(size_t i=0;i<rgba.size();i++)
+                rgba[i]=0xff000000u|pixels[i*3]|(pixels[i*3+1]<<8)|(pixels[i*3+2]<<16);
+            if(fmt==DXGI_FORMAT_R8G8B8A8_TYPELESS) {
+                ComPtr<ID3D11UnorderedAccessView> uav;
+                require(LitStereo::incidentTexture(device.Get(),w,h,scene.world,uav,rgba.data()),"incident texture");
+                return ComPtr<ID3D11Texture2D>{};
+            }
+            return texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,rgba.data());
+        };
+        auto depth=[&](const char* file,UINT w,UINT h,DXGI_FORMAT fmt) {
+            std::ifstream f(prefix+file,std::ios::binary);
+            std::vector<float> d(size_t(w)*h);
+            require(bool(f.read(reinterpret_cast<char*>(d.data()),d.size()*sizeof(float))),"short depth");
+            return texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,d.data());
+        };
+        constexpr auto rgb=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        constexpr auto zf=DXGI_FORMAT_R32_FLOAT;
+        constexpr auto bits=DXGI_FORMAT_R32_TYPELESS;
+        color("clean.ppm",s.width,s.height,DXGI_FORMAT_R8G8B8A8_TYPELESS);
+        scene.depth=srv(depth("depth.f32",s.width,s.height,zf).Get(),zf);
+        UINT w=0,h=0;
+        auto native=color("native.ppm",w,h,rgb);
+        auto nz=depth("native-depth.f32",w,h,bits);
+        auto ref=color("reference.ppm",w,h,rgb);
+        auto rz=srv(depth("reference-depth.f32",w,h,zf).Get(),zf);
+        auto rt=texture(w,h,rgb,D3D11_BIND_RENDER_TARGET);
+        auto z=texture(w,h,bits,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE);
+        auto in=srv(z.Get(),zf);
+        ComPtr<ID3D11RenderTargetView> target;
+        check(device->CreateRenderTargetView(rt.Get(),nullptr,&target),"timing target");
+        D3D11_DEPTH_STENCIL_VIEW_DESC desc{};
+        desc.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;desc.Format=DXGI_FORMAT_D32_FLOAT;
+        ComPtr<ID3D11DepthStencilView> depthTarget;
+        check(device->CreateDepthStencilView(z.Get(),&desc,&depthTarget),"timing DSV");
+        require(light.measureReference(ctx.Get(),target.Get(),w,h,scene,[&](auto* view,const auto&){
+            ComPtr<ID3D11Resource> t;view->GetResource(&t);
+            ctx->CopyResource(t.Get(),ref.Get());return rz.Get();
+        }),"timing reference");
+        const auto layer=std::filesystem::exists(prefix+"refracted-depth.f32")
+            ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
+        for(unsigned i=0;i<count+2;++i) {
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+            finish();
+            const auto start=Clock::now();
+            require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
+            finish();
+            double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+            if(i>=2) std::printf("%u,%u,%u,%u,%.4f\n",id,w,h,i-2,ms);
+        }
+    }
+};
+}
+int main(int argc,char** argv) try {
+    if(argc<3) throw std::runtime_error("LightingCost repeats pose [pose ...] in a capture folder");
+    DWORD_PTR mask{},all{};
+    require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
+            SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
+    auto repeats=std::stoul(argv[1]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
+    Cost app;
+    std::puts("pose,width,height,repeat,ms");
+    for(int i=2;i<argc;++i) {
+        auto pose=std::stoul(argv[i]);require(pose<100,"pose");
+        app.run(pose,repeats);
+    }
+    return 0;
+} catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

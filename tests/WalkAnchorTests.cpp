@@ -1,0 +1,784 @@
+#include "WalkAnchor.h"
+#include "FrameLens.h"
+#include "BoomClearance.h"
+#include "CameraTrack.h"
+#include "ViewHistory.h"
+#include "ConeOverlap.h"
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace DirectX;
+using namespace vr;
+void require(bool ok,const char* text) {if(!ok) throw std::runtime_error(text);}
+XMVECTOR vec(const float* p) {return XMVectorSet(p[0],p[1],p[2],0);}
+void store(float* p,FXMVECTOR v) {
+    XMFLOAT3 xyz;
+    XMStoreFloat3(&xyz,v);
+    p[0]=xyz.x;p[1]=xyz.y;p[2]=xyz.z;
+}
+void same(FXMVECTOR v,FXMVECTOR u,const char* what) {
+    require(XMVector3NearEqual(v,u,XMVectorReplicate(.0001f)),what);
+}
+XMVECTOR world(const good_render::Camera& c,FXMVECTOR v) {
+    const auto up=vec(c.up),f=vec(c.front),r=XMVector3Cross(up,f);
+    return XMVectorAdd(XMVectorScale(r,XMVectorGetX(v)),
+        XMVectorSubtract(XMVectorScale(up,XMVectorGetY(v)),XMVectorScale(f,XMVectorGetZ(v))));
+}
+good_render::Camera camera(const WalkAvatar& a,float pitch,float yaw,float reach) {
+    const auto axes=XMMatrixRotationRollPitchYaw(pitch,yaw,0);
+    good_render::Camera c{};
+    c.aspect=16.f/9.f;c.fov=XMConvertToRadians(70.f);
+    store(c.front,axes.r[2]);store(c.up,axes.r[1]);
+    auto pivot=XMVectorAdd(vec(a.position),XMVectorSet(0,1.9f,0,0));
+    store(c.position,XMVectorSubtract(pivot,XMVectorScale(axes.r[2],reach)));
+    return c;
+}
+void boomAngles() {
+    WalkAvatar avatar{{29,5,6},true};
+    WalkAnchor anchor;
+    for(int i=-180;i<=180;i+=6) {
+        float angle=XMConvertToRadians(float(i));
+        auto c=camera(avatar,.62f*std::sin(angle),angle*1.8f,12.f);
+        auto seat=anchor.measure(c,avatar,15.3f,9.2f,angle);
+        const auto ray=BoomRay::from(c,seat);
+        require(ray.length>16.f && ray.matches(ray),"Invalid camera ray");
+        const auto actual=XMVectorAdd(vec(c.position),world(c,vec(ray.eye.position)));
+        const auto requested=XMVectorAdd(vec(ray.pivot),XMVectorScale(vec(ray.axis),BoomRay::start));
+        same(actual,requested,"Camera test did not start near the avatar");
+        const auto q=ray.eye.orientation;
+        auto heading=XMVector3Rotate(XMVectorSet(0,0,-1,0),XMVectorSet(q[0],q[1],q[2],q[3]));
+        same(world(c,heading),vec(ray.axis),"Line test changed with capture pitch or azimuth");
+        const auto facing=vec(seat.forward);
+        require(ray.shorten(c,8,seat),"Contact rejected");
+        same(vec(seat.forward),facing,"Camera collision changed heading");
+        same(vec(seat.pos),XMVectorAdd(vec(ray.pivot),XMVectorScale(vec(ray.axis),8)),"Shortened path");
+        Eye left,right;
+        left.position[0]=-.032f;right.position[0]=.032f;
+        require(seat.apply(c,left) && seat.apply(c,right),"Collision failed eye transform");
+        auto centre=XMVectorScale(XMVectorAdd(vec(left.position),vec(right.position)),.5f);
+        same(XMVectorAdd(vec(c.position),world(c,centre)),vec(seat.pos),"Stale contact transform");
+        require(std::abs(XMVectorGetX(XMVector3Length(XMVectorSubtract(vec(right.position),vec(left.position))))-.064f)<1e-5f,
+                "Contact altered IPD");
+    }
+    BoomLimit limit;
+    limit.measured(8,500);
+    require(limit.distance(16,500)==8,"No contact");
+    limit.measured(40,620);
+    require(limit.distance(16,620)==8,"Single miss released obstruction");
+    limit.measured(40,879);
+    require(limit.distance(16,879)==8,"Did not retain the wall during a turn");
+    limit.measured(40,900);
+    require(limit.distance(16,900)>8 && limit.distance(16,900)<8.06f,"Instant camera rebound");
+    limit.measured(5,916);
+    require(limit.distance(16,916)==5 && limit.distance(3,916)==3,"Contact missed or extended zoom");
+    BoomField field;
+    const auto c=camera(avatar,0,0,12);
+    const auto ray=BoomRay::from(c,anchor.measure(c,avatar,15,1.65f,0));
+    const auto turned=BoomRay::from(c,anchor.measure(c,avatar,15,1.65f,.28f));
+    constexpr auto stride=BoomRay::side+1;
+    std::array<float,stride*BoomRay::side> depth{};
+    const auto submit=[&](){return field.read(ray,depth.data(),stride*sizeof(float),1000);};
+    constexpr auto middle=BoomRay::side/2;
+    depth[middle*stride+middle]=.08f;
+    require(submit() && field.distance(ray,1010)==40.f,"One ray blocked the seat");
+    for(float& v:depth) v=.01f;
+    require(submit() && std::abs(field.distance(ray,1010)-9.1f)<1e-4f,"Wrong reversed-Z distance");
+    require(field.distance(ray,1350)==0 && field.distance(ray,950)==0,"Stale wall");
+    depth.fill(0);
+    for(unsigned y=middle-3;y<=middle+3;++y)
+        for(unsigned x=middle-14;x<middle-9;++x) depth[y*stride+x]=.01f;
+    require(submit() && field.distance(ray,1010)==40.f,"Unrelated side wall blocked camera");
+    require(field.distance(turned,1010)>9 && field.distance(turned,1010)<10,"Turn outran the sampled wall");
+    depth[33]=std::numeric_limits<float>::quiet_NaN();
+    require(!submit() && field.distance(ray,1010)==0,"Invalid depth treated as obstruction");
+}
+void wheelSeat() {
+    WalkAvatar a{{29,5,6},true};
+    WalkAnchor custom;
+    WheelZoom zoom;
+    uint64_t now=5000;
+    auto frame=[&](float reach,bool event=false,float pitch=0.f,float yaw=0.f,int dt=33) {
+        const auto c=camera(a,pitch,yaw,reach);
+        now+=dt;
+        const auto orbit=OrbitSample::read(c.position,c.front,a.position);
+        zoom.observe(orbit,now,event?now-5:0);
+        return custom.measure(c,a,15.3f,9.2f,0,0,nullptr,zoom.ratio());
+    };
+    // Pitch, shoulder offset and strafing do not change reach. The
+    // test repeats a scroll over UI that never zooms the native camera.
+    for(int i=0;i<400;++i) {
+        a.position[0]+=.03f;
+        const float yaw=.05f*i,pitch=1.44f*std::sin(.24f*i);
+        const auto obs=frame(12,i%5==1,pitch,yaw);
+        require(obs.valid && zoom.ratio()==1.f,"Head turning looked like a wheel zoom");
+        same(vec(obs.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,9.2f,-15.3f,0)),
+             "Aiming changed the stationary seat");
+        auto c=camera(a,pitch,yaw,12);
+        c.position[0]+=.5f*std::cos(yaw);c.position[2]-=.5f*std::sin(yaw);
+        const auto offset=OrbitSample::read(c.position,c.front,a.position);
+        require(offset.valid && std::abs(offset.reach-12.f)<.0001f && std::abs(offset.side-.5f)<.0001f,
+                "Shoulder offset changed reach");
+    }
+    zoom.pause();
+    frame(12);
+    for(float d:{10.f,4.f,1.f,7.f,12.f}) frame(d);
+    require(zoom.ratio()==1.f,"Camera collision without a wheel event moved the seat");
+    frame(12,true);
+    frame(4);
+    frame(12);
+    require(zoom.ratio()==1.f,"A single incompatible camera packet changed the zoom");
+    frame(12,false,0,0,280);
+    for(int trip=0;trip<100;++trip) {
+        for(int i=0;i<=20;++i) {
+            const auto seat=frame(12-.3f*i,i%4==0,.9f*std::cos(float(i)),.27f*i);
+            require(seat.valid,"Lost seat during quick scroll and head turn");
+        }
+        const auto nearer=frame(6);
+        same(vec(nearer.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,5.425f,-7.65f,0)),
+             "Wheel zoom did not preserve seat angle");
+        frame(6,false,0,0,210);
+        frame(6,true);frame(8);frame(10);frame(12);
+        frame(12,false,0,0,180);
+        require(std::abs(zoom.ratio()-1.f)<.00003f,"Round trip zoom drift");
+    }
+    frame(12,true);frame(20);
+    const auto farthest=frame(24);
+    require(farthest.valid && std::abs(farthest.pos[2]-a.position[2]+24)<.001f &&
+            farthest.pos[1]-a.position[1]<=15,"Maximum seat has no wheel headroom");
+    frame(24,true);frame(.1f);
+    const auto close=frame(.1f);
+    require(close.valid && std::abs(close.pos[2]-a.position[2]+1.f)<.001f,"First person swallowed the seat");
+    const auto held=zoom.ratio();
+    zoom.pause();
+    frame(10,true);frame(13);frame(13);
+    require(zoom.ratio()==held,"A menu event survived a world gap");
+    zoom.reset();
+    frame(12);
+    frame(12,true);
+    frame(6,false,0,0,330);
+    frame(6);
+    require(zoom.ratio()==1.f,"Stale wheel survived loading");
+    auto src=camera(a,0,0,10);
+    auto exact=custom.measure(src,a,8,5,0,2,nullptr,.3f);
+    auto steady=custom.measure(src,a,8,5,0,1,nullptr,.3f);
+    same(vec(exact.pos),vec(src.position),"Custom wheel changed exact mode");
+    same(vec(steady.pos),vec(src.position),"Custom wheel changed steady mode");
+    ZoomSmoothing easing;
+    float previous=easing.pair(1.f,now);
+    for(int i=0;i<40;++i) {
+        const float v=easing.pair(.6f,now+=13);
+        require(v<=previous && v>=.6f && previous-v<.12f && easing.pair(.6f,now)==v,
+                "Stereo pair smoothing overshot or changed between eyes");
+        previous=v;
+    }
+    require(previous==.6f && easing.pair(0,now)==1.f,"Wheel off must restore the configured seat");
+    std::puts("PASS: measured wheel zoom, oblique head turns, 100 return trips, collision, pause and mode isolation.");
+}
+
+void viewFit() {
+    // Real slider values from the report. Compare the two seats under a
+    // perfect source aim so control lag cannot hide an origin error.
+    WalkAvatar player{{22,3,-7},true};
+    WalkAnchor anchor;
+    unsigned samples{},outside{},after{};
+    double beforeClose{},afterClose{},beforeCentre{},afterCentre{};
+    for(float degrees:{54.f,70.f,78.f}) for(float arm:{5.f,9.f,14.f,18.f})
+    for(float zoom:{.65f,1.f,1.6f}) {
+        SeatFit fit;
+        WalkObserver initial{};
+        for(int i=0;i<360;++i) {
+            auto c=camera(player,1.44f*std::sin(.11f*i),i*.0174532925f,arm);
+            c.fov=XMConvertToRadians(degrees);
+            auto original=anchor.measure(c,player,15.3f,9.2f,0,0,nullptr,zoom);
+            auto view=original;
+            fit.apply(c,view,zoom);
+            require(view.valid && view.margin>=SeatFit::reserve-.001f,"guard allowed an exposed view origin");
+            if(i) same(vec(initial.pos),vec(view.pos),"Turning the head moved the seat");
+            else initial=view;
+            const float v=std::tan(c.fov*.5f),h=c.aspect*v;
+            for(float eyeOffset:{-.035f,.035f}) {
+                auto observe=[&](const WalkObserver& obs) {
+                    Eye eye;
+                    const auto& shift=obs.local.translation;
+                    eye.position[0]=shift[0]+eyeOffset;eye.position[1]=shift[1];eye.position[2]=-shift[2];
+                    eye.left=-1.16f+eyeOffset;eye.right=1.16f+eyeOffset;eye.down=-1.1f;eye.up=1.1f;
+                    return ConeOverlap::measure(eye,h,v);
+                };
+                auto a=observe(original),b=observe(view);
+                require(a.central() && b.central() && b.centre>.999f,"central view missed with aligned head");
+                ++samples;outside+=!original.margin;after+=!view.margin;
+                beforeClose+=a.close;afterClose+=b.close;
+                beforeCentre+=a.centre;afterCentre+=b.centre;
+            }
+        }
+    }
+    require(!after && outside>samples/2 && afterClose>beforeClose && afterCentre>beforeCentre,
+            "seat did not improve projection support");
+    std::printf("View fit %u eyes | exposed seats %u -> %u | 5m coverage %.3f -> %.3f | central 20m %.3f -> %.3f\n",
+        samples,outside,after,beforeClose/samples,afterClose/samples,beforeCentre/samples,afterCentre/samples);
+    SeatFit fit;
+    auto sample=[&](float distance) {
+        auto src=camera(player,0,0,distance);
+        auto v=anchor.measure(src,player,15.3f,9.2f,0,0);
+        fit.apply(src,v,1.f);
+        return player.position[2]-v.pos[2];
+    };
+    const float a=sample(16),b=sample(8),c=sample(16);
+    require(a==b && b==c && c==sample(0),"Native camera collision displaced the stable seat");
+    fit.reset();
+    require(sample(8)<a,"new world inherited a zoom limit");
+    fit.reset();
+    auto sweep=[&](float reach,float rise,float pitch,float yaw,float zoom,float desk) {
+        auto src=camera(player,pitch,yaw,reach);
+        src.position[1]+=rise-1.9f;
+        auto v=anchor.measure(src,player,15.3f,9.2f,desk,0,nullptr,zoom);
+        fit.apply(src,v,zoom);
+        require(v.valid,"lost stereo seat");
+        return v;
+    };
+    // The stairs changed the orbit's pivot as well as its radius. Keep
+    // using that moving source to reconstruct a fixed world-space eye.
+    auto first=sweep(15.24f,7.08f,.227f,0,1,0);
+    auto back=[&](const WalkObserver& v) {
+        return std::hypot(v.pos[0]-player.position[0],v.pos[2]-player.position[2]);
+    };
+    require(back(first)>=2.8f && back(first)<3.5f &&
+            first.pos[1]-player.position[1]<back(first)+.8f,
+            "High pivot hid the character at level head pitch");
+    for(int i=0;i<420;++i) {
+        float t=float(i)*.037f,desk=i<210 ? 0.f : .33f*std::sin(t);
+        auto v=sweep(i%3?4.8f:15.24f,i%3?4.1f:7.08f,1.35f*std::sin(t),t,1,desk);
+        require(std::abs(back(v)-back(first))<.0001f && std::abs(v.pos[1]-first.pos[1])<.0001f,
+                "Pivoting at a step changed the seat radius or height");
+        if(i<210) same(vec(first.pos),vec(v.pos),"Head yaw moved the VR origin");
+        auto src=camera(player,1.35f*std::sin(t),t,i%3?4.8f:15.24f);
+        src.position[1]+=(i%3?4.1f:7.08f)-1.9f;
+        Eye e{};
+        require(v.apply(src,e),"Pivoting lost the eye");
+        same(XMVectorAdd(vec(src.position),world(src,vec(e.position))),vec(v.pos),
+             "Stable seat reused a stale camera transform");
+    }
+    float distance=0;
+    for(float z:{.1f,.4f,.6f,.8f,1.f,1.2f,1.5f,2.f}) {
+        auto v=sweep(5.f,4.f,.31f,1.5f,z,0);
+        require(back(v)>distance,"Wheel zoom no longer changes the fitted seat");
+        distance=back(v);
+    }
+    same(vec(sweep(4.8f,4.1f,.3f,.8f,1,0).pos),vec(first.pos),"Zoom round trip drift");
+    fit.reset();
+    const float initial=back(sweep(0,1.65f,0,0,1,0));
+    require(initial>=.84f && back(sweep(12,4,0,0,2,0))>initial,"Zoom stuck after short initial boom");
+    std::puts("PASS: changing orbit radius and elevation, fixed seat, desk yaw, explicit zoom and world reset.");
+}
+
+void headsetFit() {
+    const auto& lenses=vr::audit::frameLenses;
+    const auto f=StereoFraming::from(std::atan(lenses[0].down),std::atan(lenses[0].up),
+                                     std::atan(lenses[1].down),std::atan(lenses[1].up));
+    const float rad=StereoFraming::rad;
+    require(f.lowerSlope>1.57f && f.lowerSlope<1.59f &&
+            std::abs((f.top-f.bottom)/rad-109.762f)<.01f,"incorrect Frame limits");
+    require(StereoFraming::from(NAN,.6f,-.5f,.6f).lowerSlope==0 &&
+            StereoFraming::from(-.6f,.6f,-.5f,0).lowerSlope==0,
+            "invalid view calibrated the camera");
+    WalkAvatar a{{-120.12f,226.13f,37.57f},true};
+    WalkAnchor anchor;
+    SeatFit fit;
+    auto pose=[&](float reach,float pivot,float yaw,float pitch,float zoom,StereoFraming optics) {
+        auto c=camera(a,-pitch,-yaw,reach);
+        c.position[1]+=pivot-1.9f;
+        auto o=anchor.measure(c,a,15.3f,9.2f,0,0,nullptr,zoom);
+        require(o.valid,"invalid observer");
+        fit.apply(c,o,zoom,optics);
+        return o;
+    };
+    auto orig=pose(14.85f,7.17f,0,-13*rad,1,f);
+    const auto back=a.position[2]-orig.pos[2],height=orig.pos[1]-a.position[1];
+    require(back>2.50f && back<3.2f && height<4.65f && height>3.9f &&
+            height<=back*f.lowerSlope+.001f,"feet cropped or calibrated seat misplaced");
+    auto target=fit.aim(orig,1,70*rad);
+    auto wide=StereoFraming::from(-1.05f,.86f,-1.046f,.865f,-1.04f,1.032f);
+    const auto room=wide.aim(2.63f,-2.94f,70*rad,16.f/9.f,15.24f);
+    const auto down=room.offset(2.4f,-20*rad);
+    require(std::abs(down.pitch)<1e-5f && room.offset(0,0).pitch< -9.f*rad,
+            "lost distant skyline or level calibration");
+    // The desktop must continue to follow pitch, including when
+    // recovering the horizon on a downhill view.
+    for(int i=0;i<360;i+=5) {
+        const float yaw=i*rad;
+        float lastAim=-56.f*rad+room.offset(yaw,-56.f*rad).pitch;
+        for(int deg=-55;deg<=45;++deg) {
+            const float pitch=deg*rad;
+            const float aimPitch=pitch+room.offset(yaw,pitch).pitch;
+            require(aimPitch>=lastAim+.44f*rad && aimPitch<=lastAim+1.6f*rad,
+                    "horizon adjustment pinned or reversed the vertical axis");
+            if(deg<0) require(aimPitch<=pitch+.00001f && aimPitch>=pitch-10.001f*rad,
+                             "downhill correction exceeded the field margin");
+            lastAim=aimPitch;
+        }
+    }
+    const auto wall=wide.aim(2.63f,-2.94f,70*rad,16.f/9.f,3.f);
+    const auto broad=wide.aim(2.63f,-2.94f,70*rad,2.65f,15.24f);
+    for(float dir:{1.f,-1.f}) {
+        const float yaw=dir*1.72f,pitch=-.2f;
+        const auto still=room.offset(yaw,pitch);
+        StereoFraming::Sweep sweep;
+        uint64_t t=20;
+        sweep.update(room,0,pitch,0,t,1);
+        for(float rate:{0.f,.10f,-.1f,NAN}) {
+            auto v=sweep.update(room,dir*.0005f,pitch,rate,t+=15,1);
+            require(sweep.advance==0.f && v.yaw==room.offset(dir*.0005f,pitch).yaw,
+                    "head jitter engaged extra steering");
+        }
+        for(int k=1;k<=80;++k)
+            sweep.update(room,yaw*float(k)/80,pitch,dir*1.1f,t+=16,1);
+        auto moving=sweep.update(room,yaw,pitch,dir*1.1f,t+=16,1);
+        require(moving.pitch==still.pitch && moving.yaw*dir>5*rad &&
+                moving.yaw*dir<=8*rad,"lost leading visibility or changed pitch");
+        for(int k=0;k<150;++k) {
+            auto held=sweep.update(room,yaw,pitch,0,t+=16,1);
+            require(held.yaw==moving.yaw && held.pitch==moving.pitch,
+                    "stopping a turn pulled the game view back");
+        }
+        require(wall.cover(yaw,pitch,dir).yaw==still.yaw &&
+                broad.cover(yaw,pitch,dir).yaw==still.yaw,"no room to turn the game lens");
+        for(int k=1;k<=12;++k)
+            sweep.update(room,yaw-dir*k*rad,pitch,-dir,t+=16,1);
+        require(sweep.advance*dir<0,"old leading edge survived a reversal");
+        require(sweep.update(room,yaw,pitch,dir,t+=16,2).yaw==still.yaw,
+                "recenter inherited an old gaze direction");
+        float x=yaw;
+        for(int k=0;k<94;++k) {
+            x=std::remainder(x+dir*rad,360.f*rad);
+            sweep.update(room,x,pitch,dir,t+=16,2);
+        }
+        require(sweep.advance*dir>=7.99f*rad,"lost leading edge across signed wrap");
+        sweep.update(room,x,pitch,0,t+=160,2);
+        require(!sweep.advance,"stale pose retained leading edge");
+    }
+    for(int i=0;i<360;++i) {
+        const float yaw=i*rad;
+        for(float pitch:{-.75f,-.3f,0.f,.3f,.75f}) for(float dir:{1.f,-1.f}) {
+            const auto base=room.offset(yaw,pitch);
+            const auto led=room.cover(yaw,pitch,dir*8.f*rad);
+            if(base.yaw==led.yaw) continue;
+            require((led.yaw-base.yaw)*dir>=0.f && led.pitch==base.pitch &&
+                    std::abs(led.yaw)<=8*rad,"new edge shifted in the wrong direction");
+            // Independently project an eye corner from world coordinates
+            // into the commanded desktop orbit, including the IPD margin.
+            const float extent=dir>0?room.right:room.left;
+            const float right=dir*(28.f*std::tan(extent)+.1f);
+            const float x=right*std::cos(yaw)-28.f*std::sin(yaw)*std::cos(pitch);
+            const float z=right*std::sin(yaw)+28.f*std::cos(yaw)*std::cos(pitch)-room.back;
+            const float y=room.abovePivot+28.f*std::sin(pitch);
+            const float aimYaw=yaw+led.yaw,aimPitch=pitch+led.pitch;
+            const float side=std::cos(aimYaw)*x+std::sin(aimYaw)*z;
+            const float depth=room.reach+std::cos(aimPitch)*(std::cos(aimYaw)*z-std::sin(aimYaw)*x)+std::sin(aimPitch)*y;
+            require(dir*side<depth*std::tan(room.halfGame-1.49f*rad),
+                    "advance lost the reserved trailing ray");
+        }
+    }
+    require(target.offset(0,0).pitch<0.f && target.offset(1,0).yaw==0.f &&
+            f.aim(back,1,115*rad).budget==0 && f.aim(back,1,44*rad).budget==0,
+            "unnecessary or unsafe lens steering");
+    float last=0;
+    for(int i=0;i<720;++i) {
+        const float yaw=(i-360)*rad,pitch=1.4f*std::sin(4*yaw);
+        const auto v=pose(i%2?3.5f:14.85f,i%2?3.43f:7.17f,yaw,pitch,1,i%3?f:StereoFraming{});
+        same(vec(orig.pos),vec(v.pos),"head turn, collision or stale lens changed a locked seat");
+        const auto shift=fit.aim(v,1,70*rad).offset(yaw,pitch);
+        const auto ref=target.offset(yaw,pitch);
+        require(shift.yaw==ref.yaw && shift.pitch==ref.pitch &&
+                std::abs(shift.yaw)<=4*rad && std::abs(shift.pitch)<=10*rad,
+                "native orbit collision or turn changed the alignment guide");
+        const float z=.2f+.002f*i;
+        const auto zoomed=pose(8,5,yaw,pitch,z,f);
+        const float distance=a.position[2]-zoomed.pos[2];
+        require(distance+.0002f>=last,"wheel zoom reversed the camera");
+        last=distance;
+    }
+    same(vec(orig.pos),vec(pose(4,4,2,1,1,f).pos),"headset fitting drifted after wheel motion");
+    fit.reset();
+    require(fit.aim(orig,1,70*rad).budget==0.f,"another map inherited the lens correction");
+    std::printf("Frame seat %.3f m back, %.3f m up. 720 pivots, no shift at fixed zoom.\n",back,height);
+}
+
+void cameraModes() {
+    WalkAvatar a{{29,5,6},true};
+    WalkAnchor steady,exact;
+    for(float distance:{15.f,7.f,2.f,.25f}) {
+        for(int i=0;i<36;++i) {
+            auto c=camera(a,i?.55f*std::sin(i*.4f):0.f,i*.1745329f,distance);
+            const auto shared=exact.measure(c,a,8,5,0,2);
+            const auto level=steady.measure(c,a,8,5,0,1);
+            require(shared.valid && level.valid,"Camera mode unavailable");
+            same(vec(shared.pos),vec(c.position),"Exact origin mismatch");
+            same(vec(shared.local.translation),XMVectorZero(),"Exact mode translated twice");
+            same(vec(level.pos),XMVectorSet(29,6.9f,6-distance,0),"Head movement changed steady seat");
+            Eye eye;eye.position[0]=.032f;eye.position[2]=-.13f;
+            require(shared.apply(c,eye),"Exact pose failed");
+            same(world(c,vec(eye.position)),XMVectorSet(.032f,0,.13f,0),"Exact mode dropped IPD or lean");
+        }
+    }
+    auto c=camera(a,0,0,12);
+    c.position[0]+=.6f;
+    same(vec(steady.measure(c,a,8,5,0,1).pos),vec(c.position),"Shoulder offset lost");
+    require(!steady.measure(c,a,8,5,0,3).valid,"Unknown policy accepted");
+}
+void cameraTimeline() {
+    CameraTrack t;
+    WalkAvatar a{{29,5,6},true};
+    WalkAnchor exact;
+    const auto capture=camera(a,0,.05f,14);
+    auto start=camera(a,0,-.08f,14),end=camera(a,0,.08f,14);
+    t.record(21,100,start.position,3.12f,.3f,.25f);
+    t.record(21,116,end.position,-3.12f,.43f,.15f);
+    auto middle=t.at(21,124);
+    require(middle.valid && std::abs(std::abs(middle.desk)-3.14159265f)<1.e-5f,
+            "Interpolated yaw took the long way round");
+    same(vec(middle.position),XMVectorLerp(vec(start.position),vec(end.position),.5f),"Position and yaw differ in time");
+    require(middle.x==.43f && middle.y==.15f,"Camera smoothing changed an input pixel");
+    require(!t.at(20,124).valid && !t.at(21,115).valid && !t.at(21,217).valid,"Invalid camera clock accepted");
+    float last=0,peak=0;
+    for(unsigned i=0;i<=16;++i) {
+        auto pose=t.at(21,116+i);
+        auto observer=exact.measure(capture,a,10,4,pose.desk,2,pose.position);
+        require(observer.valid,"Interpolated observer lost");
+        Eye eye;eye.position[0]=-.032f;
+        require(observer.apply(capture,eye),"Late observer transform failed");
+        const auto actual=XMVectorAdd(vec(capture.position),world(capture,vec(eye.position)));
+        const auto expected=XMVectorAdd(vec(pose.position),XMVectorSet(-.032f*std::cos(pose.desk),0,-.032f*std::sin(pose.desk),0));
+        same(actual,expected,"Late observer used the wrong basis");
+        if(i) peak=std::max(peak,std::abs(observer.pos[0]-last));
+        last=observer.pos[0];
+        const auto fixed=exact.measure(capture,a,10,4,0,0,pose.position);
+        same(vec(fixed.pos),XMVectorSet(29,9,-4,0),"Later game camera dragged the fixed seat");
+    }
+    require(peak<.15f,"Exact camera stepped with capture rate");
+    t.record(21,132,capture.position,0,-1,-1);
+    same(vec(t.at(21,132).position),vec(capture.position),"Rapid cut mixed two poses");
+    t.record(21,220,end.position,0,-1,-1);
+    same(vec(t.at(21,220).position),vec(end.position),"Stall mixed two poses");
+    t.record(22,236,start.position,0,-1,-1);
+    same(vec(t.at(22,236).position),vec(start.position),"Generation change retained an origin");
+    const float otherMap[]{5000,2000,-3000};
+    same(vec(exact.measure(capture,a,10,4,0,2,otherMap).pos),vec(capture.position),"Implausible origin");
+    t.record(22,252,nullptr,0,-1,-1);
+    require(!t.at(22,252).valid,"Old camera survived an opening map");
+    std::puts("PASS: late observer with a wrapped pivot, 64 mm stereo, direct pointer, map and clock cuts.");
+}
+void sample() {
+    struct Record {uint32_t version=2,tick=350;float avatar[3]={13,22,31};} record;
+    good_render::Camera c{};
+    good_render::Moment m{};
+    m.camera=&c;
+    require(!WalkAvatar::read(m).valid,"Null MumbleLink accepted");
+    m.mumble_link=reinterpret_cast<const Mumble::Data*>(&record);
+    const auto a=WalkAvatar::read(m);
+    require(a.valid,"Good avatar rejected");
+    same(vec(a.position),vec(record.avatar),"Incorrect Mumble offset");
+    record.avatar[0]=50;
+    require(!WalkAvatar::read(m).valid,"Unrelated camera accepted");
+    record.avatar[0]=std::numeric_limits<float>::quiet_NaN();
+    require(!WalkAvatar::read(m).valid,"Invalid position accepted");
+    m.camera=nullptr;
+    require(!WalkAvatar::read(m).valid,"Missing camera accepted");
+}
+void sweep() {
+    WalkAvatar a{{102,-4,21},true};
+    WalkAnchor anchor;
+    const auto first=camera(a,0,0,15.f);
+    const auto distant=WalkAnchor{}.measure(first,a,16,10);
+    require(distant.valid && !WalkAnchor{}.measure(first,a,16.1f,10).valid &&
+            !WalkAnchor{}.measure(first,a,16,10.1f).valid,"Extended boom limits");
+    same(vec(distant.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,10,-16,0)),"Extended camera misplaced");
+    auto neutral=anchor.measure(first,a);
+    require(neutral.valid && std::abs(neutral.advance-12.2f)<.0001f &&
+            std::abs(neutral.margin-12.2f*std::sin(.5f*first.fov))<.0001f,"Cone margin");
+    for(int i=0;i<360;++i) {
+        a.position[2]+=.1f;
+        a.position[1]+=.01f;
+        const float yaw=XMConvertToRadians(float(i));
+        const auto source=camera(a,.9f*std::sin(yaw),yaw,12.f+3.f*std::cos(yaw));
+        const auto observer=anchor.measure(source,a);
+        require(observer.valid,"Invalid walk observer");
+        const auto origin=XMVectorAdd(vec(a.position),XMVectorSet(0,1.9f,-2.8f,0));
+        same(vec(observer.pos),origin,"Source orbit affected observer");
+        if(i==180) require(observer.margin>0,"Reversed view lost field margin");
+        const auto q=XMQuaternionRotationRollPitchYaw(-.16f,-2*yaw,.1f);
+        const auto look=XMVectorSet(0,0,-1,0);
+        for(float side:{-.032f,.032f}) {
+            Eye eye;
+            const auto lean=XMVector3Rotate(XMVectorSet(side,.12f,-.25f,0),q);
+            store(eye.position,lean);
+            XMFLOAT4 quat;
+            XMStoreFloat4(&quat,q);
+            eye.orientation[0]=quat.x;eye.orientation[1]=quat.y;
+            eye.orientation[2]=quat.z;eye.orientation[3]=quat.w;
+            eye.left=-1.2f;eye.right=.8f;
+            require(observer.apply(source,eye),"Transform failed");
+            same(XMVectorAdd(vec(source.position),world(source,vec(eye.position))),
+                 XMVectorAdd(origin,world(first,lean)),"Eye position drifted");
+            const auto* out=eye.orientation;
+            const auto ray=XMVector3Rotate(look,XMVectorSet(out[0],out[1],out[2],out[3]));
+            same(world(source,ray),world(first,XMVector3Rotate(look,q)),"Head direction drifted");
+            require(eye.left==-1.2f && eye.right==.8f,"Lens changed");
+        }
+    }
+    anchor.reset();
+    const auto reverse=camera(a,.4f,XM_PI,17.f);
+    const auto back=anchor.measure(reverse,a,4,2.5f);
+    same(vec(back.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,2.5f,4,0)),"Recenter");
+    require(!anchor.measure(first,{},4,2).valid && !anchor.measure(first,a,120,2).valid,
+            "Invalid parameters accepted");
+    Eye untouched;untouched.position[1]=1.f;
+    require(!WalkObserver{}.apply(first,untouched) && untouched.position[1]==1.f,"Invalid observer affected eye");
+}
+
+void deskSweep() {
+    WalkAnchor anchor;
+    WalkAvatar avatar{{1.f,-1.f,3.f},true};
+    constexpr float behind=3.1f,height=1.7f;
+    const auto initial=camera(avatar,0,.6f,10.f);
+    require(anchor.measure(initial,avatar).valid,"Desk initial lock failed");
+    // Pass through the signed yaw boundary in both directions. The captured
+    // camera can be pitched, behind on a turn, or aimed at a different angle.
+    for(int direction:{-1,1}) for(int i=0;i<=360;++i) {
+        avatar.position[0]+=.017f;
+        avatar.position[2]+=.025f;
+        const float turn=XMConvertToRadians(float(direction*i));
+        const float yaw=std::remainder(turn,XM_2PI);
+        const auto source=camera(avatar,.24f,-turn+.65f*std::sin(2*turn),14.f);
+        const auto observer=anchor.measure(source,avatar,behind,height,yaw);
+        require(observer.valid,"Desk observer lost in turn");
+        const auto pivot=XMVectorAdd(vec(avatar.position),XMVectorSet(0,height,0,0));
+        const auto heading=XMVectorSet(-std::sin(turn),0,std::cos(turn),0);
+        const auto origin=XMVectorSubtract(pivot,XMVectorScale(heading,behind));
+        same(vec(observer.pos),origin,"Desk observer did not orbit with character");
+        same(vec(observer.forward),heading,"Desk heading changed with camera pitch or lag");
+        for(float gaze:{-.72f,0.f,.72f}) {
+            const auto q=XMQuaternionRotationRollPitchYaw(0,gaze,0);
+            const float look=turn+gaze;
+            const auto ray=XMVectorSet(-std::sin(look),0,std::cos(look),0);
+            const auto right=XMVectorSet(std::cos(look),0,std::sin(look),0);
+            for(float side:{-.032f,.032f}) {
+                Eye eye;
+                store(eye.position,XMVector3Rotate(XMVectorSet(side,0,0,0),q));
+                for(UINT k=0;k<4;++k) eye.orientation[k]=XMVectorGetByIndex(q,k);
+                require(observer.apply(source,eye),"Desk eye transform failed");
+                const auto center=XMVectorAdd(vec(source.position),world(source,vec(eye.position)));
+                same(center,XMVectorAdd(origin,XMVectorScale(right,side)),"Desk eye separation drifted");
+                const auto* o=eye.orientation;
+                const auto forward=XMVector3Rotate(XMVectorSet(0,0,-1,0),XMVectorSet(o[0],o[1],o[2],o[3]));
+                same(world(source,forward),ray,"Head yaw did not add exactly once to desk heading");
+            }
+        }
+    }
+    const auto source=camera(avatar,.2f,.4f,9.f);
+    const auto steered=anchor.measure(source,avatar,behind,height,1.3f);
+    require(steered.valid && !anchor.measure(source,{},behind,height,-.6f).valid,
+            "Desk lost-avatar handling failed");
+    const auto held=anchor.measure(source,avatar,behind,height);
+    require(held.valid,"Failed to retain a valid heading");
+    same(vec(held.forward),vec(steered.forward),"Fallback adopted an invalid frame's heading");
+    anchor.reset();
+    const auto fresh=anchor.measure(source,avatar);
+    require(fresh.valid,"Desk reset failed");
+    same(vec(fresh.forward),vec(camera(avatar,0,.4f,9.f).front),"Reset did not clear the desk override");
+}
+
+void coneCases() {
+    auto check=[](const Eye& eye,float h,float v,float d,float expected) {
+        const float f=ConeOverlap::fraction(eye,h,v,d);
+        require(f>=0 && f<=1 && std::abs(f-expected)<.00003f,"Incorrect analytical eye-plane overlap");
+    };
+    check(Eye{},1,1,5,1);
+    check(Eye{},.5f,.75f,100,.375f);
+    Eye corner;
+    corner.position[0]=5;corner.position[1]=-5;
+    check(corner,1,1,5,.25f);
+    Eye rotated;
+    auto rotate=[&](float pitch,float yaw,float roll) {
+        const auto q=XMQuaternionRotationRollPitchYaw(pitch,yaw,roll);
+        for(UINT k=0;k<4;++k) rotated.orientation[k]=XMVectorGetByIndex(q,k);
+    };
+    rotate(0,0,XM_PIDIV4);
+    check(rotated,1,1,5,2*std::sqrt(2.f)-2); // Four corners of a rotated square.
+    const auto level=ConeOverlap::measure(rotated,1,1);
+    require(level.central() && level.angle<.001f && level.centre==1.f,"Roll looked like a gaze change");
+    rotate(0,XM_PIDIV4,0);
+    const auto edge=ConeOverlap::measure(rotated,1,1);
+    const auto stereo=ConeOverlap::both(level,edge);
+    require(stereo.central() && std::abs(stereo.angle-XM_PIDIV4)<.001f &&
+        std::abs(stereo.centre-.5f)<.00003f,"Central overlap should halve at the side plane");
+    Eye narrow;
+    narrow.left=-.2f;
+    require(!ConeOverlap::both(level,ConeOverlap::measure(narrow,1,1)).central(),"Missing central region fabricated");
+    for(float sign:{-1.f,1.f}) {
+        // Side gaze admits x in [.5,1], |y|<=x (or reflected/transposed).
+        // Integrating the strip and dividing by the full area gives 3/16.
+        rotate(0,sign*XM_PIDIV2,0);
+        check(rotated,2,1,5,3.f/16);
+        rotate(sign*XM_PIDIV2,0,0);
+        check(rotated,1,2,100,3.f/16);
+    }
+    rotate(0,XM_PI,0);
+    check(rotated,1,1,5,0);
+    const WalkAvatar avatar{{10,1,7},true};
+    const auto source=camera(avatar,0,.7f,15);
+    const auto observer=WalkAnchor{}.measure(source,avatar);
+    require(observer.apply(source,rotated),"Rear observer transform failed");
+    // With 15 m zoom and a 2.8 m boom, the rear 5 m plane is still
+    // 7.2 m ahead of the source. Half-height 3.6 m admits 72% of the eye.
+    check(rotated,1,.5f,5,.72f);
+    check(rotated,1,.5f,100,0);
+    const auto rear=ConeOverlap::measure(rotated,1,.5f);
+    require(rear.central() && rear.angle>3.14f && rear.centre==0.f,"Rear view falsely aligned");
+    require(rear.valid() && std::abs(rear.close-.72f)<.00003f && rear.distant==0,
+            "Close and distant samples used the wrong depths");
+    const auto pair=ConeOverlap::both(rear,{.55f,.32f});
+    require(pair.valid() && pair.close==.55f && pair.distant==0 && !ConeOverlap::both(rear,{}).valid(),
+            "Stereo overlap did not use the weaker eye at each depth");
+
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    for(float bad:{0.f,-1.f,nan,std::numeric_limits<float>::infinity()}) {
+        require(ConeOverlap::fraction(Eye{},bad,1,5)==-1 &&
+                ConeOverlap::fraction(Eye{},1,bad,5)==-1 &&
+                ConeOverlap::fraction(Eye{},1,1,bad)==-1,"Invalid cone or distance accepted");
+    }
+    auto invalid=[](Eye e) {
+        require(ConeOverlap::fraction(e,1,1,5)==-1,"Invalid eye accepted by cone overlap");
+    };
+    Eye bad;
+    bad.left=bad.right;invalid(bad);
+    bad=Eye{};bad.down=bad.up+1;invalid(bad);
+    bad=Eye{};bad.up=nan;invalid(bad);
+    bad=Eye{};bad.position[2]=nan;invalid(bad);
+    bad=Eye{};bad.orientation[0]=nan;invalid(bad);
+    bad=Eye{};bad.orientation[3]=0;invalid(bad);
+}
+
+// Independent reference: sample the original eye in world space, before
+// WalkObserver::apply. Pixels lie on a plane, not a sphere of constant range.
+void coneOrbit() {
+    constexpr float heading=.8f;
+    const WalkAvatar avatar{{11.f,-4.f,2.f},true};
+    WalkAnchor lock;
+    const auto neutral=camera(avatar,0,heading,2.8f);
+    require(lock.measure(neutral,avatar).valid,"Cone heading lock failed");
+    const auto q=XMQuaternionRotationRollPitchYaw(.31f,-.55f,.47f);
+    for(float yaw:{-.91f,.25f,1.63f}) {
+        const auto source=camera(avatar,-.24f,heading+yaw,11.f);
+        const auto observer=lock.measure(source,avatar);
+        const auto up=vec(source.up),front=vec(source.front),right=XMVector3Cross(up,front);
+        const float v=std::tan(.5f*source.fov),h=v*source.aspect;
+        for(float side:{-.032f,.032f}) {
+            Eye e;
+            e.left=-1.25f+side;e.right=.82f+side;e.down=-.84f;e.up=1.07f;
+            const auto p=XMVectorAdd(XMVectorSet(.18f,.04f,-.12f,0),XMVector3Rotate(XMVectorSet(side,0,0,0),q));
+            store(e.position,p);
+            for(UINT k=0;k<4;++k) e.orientation[k]=XMVectorGetByIndex(q,k);
+            const auto offset=XMVectorSubtract(XMVectorAdd(vec(neutral.position),world(neutral,p)),vec(source.position));
+            require(observer.apply(source,e),"Oblique observer transform failed");
+            for(float depth:{5.f,100.f}) {
+                constexpr int n=320;
+                int inside=0;
+                for(int j=0;j<n;++j) for(int i=0;i<n;++i) {
+                    const float x=e.left+(e.right-e.left)*(float(i)+.5f)/n;
+                    const float y=e.down+(e.up-e.down)*(float(j)+.5f)/n;
+                    const auto ray=XMVector3Rotate(XMVectorSet(x*depth,y*depth,-depth,0),q);
+                    const auto d=XMVectorAdd(offset,world(neutral,ray));
+                    const float z=XMVectorGetX(XMVector3Dot(d,front));
+                    inside+=std::abs(XMVectorGetX(XMVector3Dot(d,right)))<=h*z &&
+                            std::abs(XMVectorGetX(XMVector3Dot(d,up)))<=v*z;
+                }
+                const float fraction=ConeOverlap::fraction(e,h,v,depth);
+                require(fraction>=0 && fraction<=1 && std::abs(fraction-float(inside)/(n*n))<.004f,
+                        "Asymmetric stereo overlap disagrees with world-space reference");
+            }
+        }
+    }
+}
+
+// Project through the same signed-W transform used for both the primary and
+// earlier source views. A held point may be behind the latest game camera.
+XMVECTOR project(const good_render::Camera& c,const Eye& e,FXMVECTOR point,const CameraDelta* delta) {
+    const auto up=vec(c.up),forward=vec(c.front),right=XMVector3Cross(up,forward);
+    const auto d=XMVectorSubtract(point,vec(c.position));
+    const auto clip=XMVectorSet(XMVectorGetX(XMVector3Dot(d,right)),
+        XMVectorGetX(XMVector3Dot(d,up)),.08f,XMVectorGetX(XMVector3Dot(d,forward)));
+    float m[16];
+    require(eyeClipMatrix({{1,1},1,0,.08f},e,m,delta),"Bad history transform");
+    const XMFLOAT4X4 rows(m);
+    return XMVector4Transform(clip,XMLoadFloat4x4(&rows));
+}
+
+void orbit() {
+    WalkAnchor lock;
+    constexpr float heading=1.17f;
+    const WalkAvatar start{{3.f,10.f,-7.f},true};
+    const auto initial=camera(start,.18f,heading,17.f);
+    const auto side=camera(start,-.41f,heading+XM_PIDIV2,15.f);
+    const auto neutral=camera(start,0,heading,0);
+    require(lock.measure(initial,start).valid,"Failed to lock the initial azimuth");
+    const WalkAvatar moved{{4.3f,10.7f,-5.f},true};
+    const auto expected=XMVectorAdd(vec(moved.position),world(neutral,XMVectorSet(0,1.9f,2.8f,0)));
+    const auto point=XMVectorAdd(expected,world(neutral,XMVectorSet(-2.5f,2.f,-9.f,0)));
+    // Both eyes have head-relative IPD and a common room-scale lean. Vary
+    // their orientation independently of the full game-camera orbit.
+    for(int turn : {0,90,177,185,265,359}) {
+        const auto yaw=XMConvertToRadians(float(turn));
+        const auto current=camera(moved,.38f*std::cos(yaw),heading+yaw,17.f);
+        const auto observer=lock.measure(current,moved);
+        require(observer.valid,"Lost orbit anchor");
+        same(vec(observer.pos),expected,"Game orbit moved the locked observer");
+        same(vec(observer.forward),vec(neutral.front),"Game orbit changed world yaw");
+        CameraDelta held{},cached{};
+        require(relativeCamera(initial,current,held) && relativeCamera(side,current,cached),
+                "Missing cached camera delta");
+        if(turn==177) {
+            require(ViewHistory::distance(held)>30 && !ViewHistory::step(held,1000,1200),
+                    "Ordinary camera history accepted a jump");
+            require(ViewHistory::step(held,1000,1200,start,moved) &&
+                    ViewHistory::valid(held,1000,13000,start,moved),"Camera orbit expired a stationary view");
+            auto jump=moved; jump.position[2]+=12;
+            require(!ViewHistory::step(held,1000,1100,start,jump) &&
+                    !ViewHistory::valid(held,1000,13001,start,moved) &&
+                    !ViewHistory::valid(held,1000,1100,start,{}),"History crossed a jump or stale sample");
+            jump.position[2]+=15;
+            require(!ViewHistory::valid(held,1000,1100,start,jump),"Avatar travel exceeded 25 m");
+        }
+        const auto q=XMQuaternionRotationRollPitchYaw(-.17f,.24f+.38f*std::sin(yaw),.09f);
+        XMVECTOR left=XMVectorZero();
+        for(float ipd:{-.032f,.032f}) {
+            Eye eye;
+            eye.left=-1.02f+ipd;eye.right=.91f+ipd;eye.down=-.92f;eye.up=.89f;
+            const auto offset=XMVectorAdd(XMVectorSet(.09f,.04f,-.18f,0),
+                                           XMVector3Rotate(XMVectorSet(ipd,0,0,0),q));
+            store(eye.position,offset);
+            for(UINT k=0;k<4;++k) eye.orientation[k]=XMVectorGetByIndex(q,k);
+            const auto expectedEye=XMVectorAdd(expected,world(neutral,offset));
+            auto original=neutral;
+            store(original.position,expected);
+            const auto reference=project(original,eye,point,nullptr);
+            require(observer.apply(current,eye),"Failed to align orbited eye");
+            const auto actual=XMVectorAdd(vec(current.position),world(current,vec(eye.position)));
+            same(actual,expectedEye,"Orbited eye centre moved");
+            if(ipd<0) left=actual;
+            else require(std::abs(XMVectorGetX(XMVector3Length(XMVectorSubtract(left,actual)))-.064f)<.00002f,
+                         "Orbited stereo separation changed");
+            for(const auto v:{project(initial,eye,point,&held),project(side,eye,point,&cached),
+                              project(current,eye,point,nullptr)})
+                require(XMVector4NearEqual(v,reference,XMVectorReplicate(.0001f)),
+                        "Held side geometry drifted during a turn");
+        }
+    }
+}
+}
+int main() {
+    try {boomAngles();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
+    std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
+}

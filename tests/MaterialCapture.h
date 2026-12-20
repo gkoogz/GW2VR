@@ -1,0 +1,934 @@
+#pragma once
+#include "Material.h"
+#include "SharedLight.h"
+#include "SharedBlocks.h"
+#include "Snapshot.h"
+#include "Diffuse.h"
+#include "ShaderLink.h"
+#include "StagePool.h"
+#include "ImmutableImages.h"
+#include "EyeInputs.h"
+#include <wrl/client.h>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include <cstring>
+#include <sstream>
+#include <mutex>
+#include <unordered_map>
+#ifdef GW2VR_EYE_AUDIT
+#include <unordered_set>
+#endif
+#include <algorithm>
+
+namespace vr {
+// 0 keeps the legacy 256-pixel selection. Normal and High spend spare
+// compressed GPU capacity on one sharper mip, at most 512 pixels.
+inline std::atomic<unsigned> textureQuality{1};
+
+// Captures only a bounded subset of texture-using programs. These
+// GPU copies are ephemeral inputs of a separate renderer, never file data.
+class MaterialCapture {
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    struct Entry {Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;};
+    struct Plane {
+        Ptr<ID3D11ShaderResourceView> source;
+        Ptr<ID3D11Texture2D> staging;
+        std::shared_ptr<TransientImage> result;
+        UINT rows{};
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        bool light{},immutable{};
+    };
+    std::mutex guard_;
+    std::unordered_map<ID3D11PixelShader*,Entry> programs_;
+    // Single worker, between launch and join. These are immutable CPU programs
+    // from the shader registries, never game COM objects. Cache misses that
+    // fail compilation too, so unsupported signatures are tried only once.
+    struct DiffusePair {
+        std::shared_ptr<Program> vs;
+        std::shared_ptr<PixelProgram> source,replacement;
+    };
+    std::vector<DiffusePair> diffusePairs_;
+    std::vector<Plane> planes_;
+    StagePool pool_;
+    ImmutableImages immutable_;
+    // Retain only scratch capacity. The last image owner can be the XR
+    // worker, the private builder or the game thread. Never recycle storage
+    // still referenced by NativeStereo's exact-content check.
+    struct Scratch {
+        std::mutex mutex;
+        std::vector<std::vector<uint8_t>> unused;
+        size_t total{};
+        void acquire(std::vector<uint8_t>& out,size_t size) {
+            std::lock_guard guard(mutex);
+            for(auto i=unused.size();i>0;--i) if(unused[i-1].capacity()==size) {
+                total-=size;
+                out.swap(unused[i-1]);
+                if(i!=unused.size()) unused[i-1].swap(unused.back());
+                unused.pop_back();
+                return;
+            }
+        }
+        void put(std::vector<uint8_t>& data) noexcept {
+            try {
+                const auto n=data.capacity();
+                if(n<4096) return;
+                std::lock_guard guard(mutex);
+                if(n+total>64u*1024*1024 || unused.size()>=2048) return;
+                data.clear();
+                unused.emplace_back(std::move(data));
+                total+=n;
+            } catch(...) {} // caching is optional during teardown
+        }
+    };
+    std::shared_ptr<Scratch> scratch_=std::make_shared<Scratch>();
+    size_t codeBytes_{}, bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
+    unsigned registered_{},unsupported_{};
+    size_t diffusePrograms_{},diffuseDraws_{},diffuseStaged_{};
+    size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
+    LightPublisher lighting_,reflections_,atlasPublisher_;
+    Ptr<ID3D11ShaderResourceView> mirrorInput_;
+    std::shared_ptr<LightTicket> mirrorCopy_;
+    Ptr<ID3D11ShaderResourceView> atlasView_;
+    std::shared_ptr<TransientImage> atlasImage_;
+    Ptr<ID3D11ShaderResourceView> comparisonView_;
+    std::shared_ptr<TransientImage> comparisonImage_;
+    // Freeze authored material tiles within one pass. A full-detail
+    // primary binding and a reduced mask can request different mips from
+    // one SRV. The owning planes keep these keys alive. Never let the
+    // primary pass seed the transparent pass or the next packet.
+    using Tiles=std::unordered_map<ID3D11ShaderResourceView*,size_t>;
+    Tiles primaryTiles_[2],surfaceTiles_;
+    void clearTiles() noexcept {
+        for(auto& tiles:primaryTiles_) tiles.clear();
+        surfaceTiles_.clear();
+    }
+    size_t tileHits_{};
+    BlockPublisher blocks_;
+    size_t gpuBytes_{},gpuFallbacks_{};
+    UINT quality_{};
+    size_t upgraded_{},extraBytes_{};
+    bool pressured_{};
+    // GPU-only BC tiles have a separate fixed page capacity. Charge them
+    // against the scene total, never against the CPU staging allowance
+    // for the transparent pass. Reserve room for a single RG32F atlas.
+    static constexpr size_t stagingLimit=16u<<20,sceneLimit=160u<<20,atlasLimit=32u<<20;
+    size_t overlayBytes_{};
+    // A staging-only lane may borrow the immutable program directory.
+    // It never borrows main-frame page locks, textures or readback state.
+    size_t intervalLimit_{},intervalConstants_{};
+    bool fits(size_t size,bool surface,bool atlas) const {
+        if(intervalLimit_) return !atlas && bytes_+size+intervalConstants_<=intervalLimit_;
+        const auto reserve=surface && !atlas && !atlasImage_ ? atlasLimit : 0;
+        return size+bytes_+immutable_.saved()+reserve<=sceneLimit;
+    }
+    D3D11_TEXTURE2D_DESC lightDescription_{};
+    static bool slot(const std::string& line, const char* prefix, unsigned maxCount,unsigned& mask) {
+        const auto pos=line.find(prefix);
+        if(pos==std::string::npos) return false;
+        const auto p=line.c_str()+pos+std::strlen(prefix);
+        char* tail=nullptr;
+        const auto n=std::strtoul(p,&tail,10);
+        if(p==tail || n>=maxCount) return false;
+        mask|=1u<<n;
+        return true;
+    }
+    static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false) {
+        if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return false;
+        Ptr<ID3DBlob> blob;
+        if(FAILED(D3DDisassemble(code,len,0,nullptr,&blob))) return false;
+        std::istringstream in(std::string(static_cast<const char*>(blob->GetBufferPointer()),blob->GetBufferSize()));
+        bool body=false,fixedCoverage=true;
+        ViewportUse use;
+        for(std::string line;std::getline(in,line);) {
+            if(!body) { body=line.rfind("ps_",0)==0; continue; }
+            if(line.find("discard")!=std::string::npos || line.find("oMask")!=std::string::npos ||
+               line.find("oCoverage")!=std::string::npos || line.find("oStencilRef")!=std::string::npos)
+                fixedCoverage=false;
+            use.inspect(line,result.viewport);
+            if(use.declared() && line.find("sample")!=std::string::npos) {
+                if(line.find(" t10.")!=std::string::npos) result.screenSamples|=Material::reflection;
+                if(line.find(" t12.")!=std::string::npos) result.screenSamples|=Material::softDepth;
+                if(line.find(" t14.")!=std::string::npos) result.screenSamples|=Material::background;
+            }
+            if(line.find("dcl_resource")!=std::string::npos) {
+                const bool cube=allowCube && line.find("dcl_resource_texturecube ")!=std::string::npos;
+                if((!cube && line.find("dcl_resource_texture2d ")==std::string::npos) ||
+                   !slot(line," t",16,result.textures)) return false;
+                if(cube && !slot(line," t",16,result.cubes)) return false;
+            } else if(line.find("dcl_sampler")!=std::string::npos) {
+                if(!slot(line," s",16,result.samplers)) return false;
+            } else if(line.find("dcl_constantbuffer")!=std::string::npos) {
+                if(!slot(line," CB",4,result.constants)) return false;
+            } else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
+                      line.find("dcl_function")!=std::string::npos || line.find("loop")!=std::string::npos ||
+                      line.find("call")!=std::string::npos || line.find("oDepth")!=std::string::npos) return false;
+        }
+        if(!body || !supportsMaterialInputs(code,len)) return false;
+        if(!result.textures) {
+            // Procedural colour and vertex tint need no diffuse binding.
+            // Exclude screen-generated masks and depth-only programs.
+            Ptr<ID3D11ShaderReflection> shader;
+            D3D11_SHADER_DESC desc{};
+            D3D11_SIGNATURE_PARAMETER_DESC output{};
+            if(result.samplers || FAILED(D3DReflect(code,len,IID_PPV_ARGS(&shader))) ||
+               FAILED(shader->GetDesc(&desc)) || desc.OutputParameters!=1 ||
+               FAILED(shader->GetOutputParameterDesc(0,&output)) || output.Register ||
+               output.SystemValueType!=D3D_NAME_TARGET || (output.Mask&7)!=7 ||
+               output.ComponentType!=D3D_REGISTER_COMPONENT_FLOAT32) return false;
+            for(UINT i=0;i<desc.InputParameters;++i) {
+                D3D11_SIGNATURE_PARAMETER_DESC input{};
+                if(FAILED(shader->GetInputParameterDesc(i,&input)) ||
+                   (input.SystemValueType==D3D_NAME_POSITION && input.ReadWriteMask)) return false;
+            }
+            result.colorOnly=true;
+        }
+        // Texture.Load uses integer addressing and does not declare a sampler.
+        result.fixedCoverage=fixedCoverage;
+        return true;
+    }
+    static bool shape(DXGI_FORMAT f,UINT w,UINT h,UINT& pitch,UINT& rows) {
+        rows=h;
+        switch(f) {
+        case DXGI_FORMAT_BC1_UNORM:case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC4_UNORM:case DXGI_FORMAT_BC4_SNORM: pitch=((w+3)/4)*8; rows=(h+3)/4; break;
+        case DXGI_FORMAT_BC2_UNORM:case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_UNORM:case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC5_UNORM:case DXGI_FORMAT_BC5_SNORM:
+        case DXGI_FORMAT_BC7_UNORM:case DXGI_FORMAT_BC7_UNORM_SRGB:
+        case DXGI_FORMAT_BC6H_UF16:case DXGI_FORMAT_BC6H_SF16: pitch=((w+3)/4)*16; rows=(h+3)/4; break;
+        case DXGI_FORMAT_R8_UNORM:case DXGI_FORMAT_A8_UNORM: pitch=w; break;
+        case DXGI_FORMAT_R8G8_UNORM:case DXGI_FORMAT_R16_FLOAT:case DXGI_FORMAT_R16_UNORM: pitch=w*2; break;
+        case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R32_FLOAT:case DXGI_FORMAT_R16G16_FLOAT:case DXGI_FORMAT_R10G10B10A2_UNORM: pitch=w*4; break;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:case DXGI_FORMAT_R16G16B16A16_UNORM:
+        case DXGI_FORMAT_R32G32_FLOAT:pitch=w*8; break;
+        default:return false;
+        }
+        return true;
+    }
+    static bool diffuseFormat(DXGI_FORMAT format) noexcept {
+        switch(format) {
+        case DXGI_FORMAT_BC1_UNORM:case DXGI_FORMAT_BC1_UNORM_SRGB:
+        case DXGI_FORMAT_BC2_UNORM:case DXGI_FORMAT_BC2_UNORM_SRGB:
+        case DXGI_FORMAT_BC3_UNORM:case DXGI_FORMAT_BC3_UNORM_SRGB:
+        case DXGI_FORMAT_BC7_UNORM:case DXGI_FORMAT_BC7_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return true;
+        default: return false;
+        }
+    }
+    std::shared_ptr<TransientImage> cube(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view) {
+        if(!view) return {};
+        for(auto& p:planes_) if(p.source.Get()==view && p.result->cubeMips) return p.result;
+        if(planes_.size()>=2048) return {};
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE ||
+           (srv.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM &&
+            srv.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) return {};
+        Ptr<ID3D11Resource> res;view->GetResource(&res);
+        Ptr<ID3D11Texture2D> tex;
+        if(!res || FAILED(res.As(&tex))) return {};
+        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+        const UINT top=srv.TextureCube.MostDetailedMip,levels=d.MipLevels;
+        if(top>=levels || !d.Width || d.Width!=d.Height || d.ArraySize!=6 ||
+           d.SampleDesc.Count!=1 || !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE) ||
+           d.BindFlags!=D3D11_BIND_SHADER_RESOURCE) return {};
+        const UINT side=std::max(1u,d.Width>>top),mips=std::min(levels-top,srv.TextureCube.MipLevels);
+        if(side>512 || !mips) return {};
+        UINT rows=0;
+        for(UINT l=0;l<mips;++l) rows+=6*std::max(1u,side>>l);
+        const size_t bytes=size_t(side)*4*rows;
+        if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
+        Plane p;
+        d.Width=side;d.Height=rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
+        d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Ptr<ID3D11Device> dev;c->GetDevice(&dev);
+        if(!pool_.texture(dev.Get(),d,bytes,p.staging)) return {};
+        auto img=std::make_shared<TransientImage>();
+        img->cubeMips=mips;img->format=srv.Format;img->w=img->h=side;img->pitch=side*4;
+        p.result=img;p.source=view;p.rows=rows;
+        UINT row=0;
+        for(UINT face=0;face<6;++face) for(UINT l=0;l<mips;++l) {
+            c->CopySubresourceRegion(p.staging.Get(),0,0,row,0,tex.Get(),face*levels+top+l,nullptr);
+            row+=std::max(1u,side>>l);
+        }
+        bytes_+=bytes;overlayBytes_+=bytes;
+        planes_.push_back(std::move(p));
+        return img;
+    }
+    // A shadow atlas is depth from a light, not depth from the viewer.
+    // Preserve the raw depth and the shader's sampler for both eyes.
+    // Reject scene depth, layered resources, and ambiguous second maps.
+    std::shared_ptr<TransientImage> comparisonMap(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view,
+        ID3D11Texture2D* source,const D3D11_SHADER_RESOURCE_VIEW_DESC& srv,D3D11_TEXTURE2D_DESC d) {
+        if(intervalLimit_ || srv.Texture2D.MostDetailedMip || srv.Texture2D.MipLevels!=1 ||
+           d.Format!=DXGI_FORMAT_R24G8_TYPELESS || d.Width!=d.Height || d.Width<64 || d.Width>2048 ||
+           d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 || d.SampleDesc.Quality ||
+           d.Usage!=D3D11_USAGE_DEFAULT || d.CPUAccessFlags || d.MiscFlags ||
+           d.BindFlags!=(D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE)) return {};
+        D3D11_VIEWPORT vp{};
+        UINT count=1;
+        c->RSGetViewports(&count,&vp);
+        if(count!=1 || !vp.Width || !vp.Height || (vp.Width==d.Width && vp.Height==d.Height)) return {};
+        if(comparisonView_) return comparisonView_.Get()==view?comparisonImage_:nullptr;
+        const auto bytes=4ull*d.Width*d.Height;
+        if(planes_.size()>=2048 || !fits(bytes,false,false)) return {};
+        Ptr<ID3D11Device> device;
+        c->GetDevice(&device);
+        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Plane p;
+        if(!pool_.texture(device.Get(),d,bytes,p.staging)) return {};
+        auto img=std::shared_ptr<TransientImage>(new TransientImage,[pool=scratch_](TransientImage* t) {
+            pool->put(t->pixels);delete t;
+        });
+        img->format=srv.Format;img->w=d.Width;img->h=d.Height;img->pitch=4*d.Width;
+        p.source=view;p.result=img;p.rows=d.Height;
+        c->CopyResource(p.staging.Get(),source);
+        planes_.push_back(std::move(p));
+        comparisonView_=view;comparisonImage_=img;
+        bytes_+=bytes;
+        return img;
+    }
+    std::shared_ptr<TransientImage> stage(ID3D11DeviceContext* c, ID3D11ShaderResourceView* view,UINT index,
+                                          bool diffuse,bool overlay,bool& viewLight14,bool& viewLight13,bool surface) {
+        if(!view) return {};
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        view->GetDesc(&srv);
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) return {};
+        if(diffuse && (index!=0 || !diffuseFormat(srv.Format))) return {};
+        const auto detailRequest=overlay?0u:colorQuality(quality_,index,srv.Format);
+        auto& tiles=surface?surfaceTiles_:primaryTiles_[detailRequest!=0];
+        if(!overlay || surface) {
+            const auto it=tiles.find(view);
+            if(it!=tiles.end()) {
+                ++tileHits_;
+                return planes_.at(it->second).result;
+            }
+        }
+        Ptr<ID3D11Resource> resource;
+        view->GetResource(&resource);
+        Ptr<ID3D11Texture2D> tex;
+        if(!resource || FAILED(resource.As(&tex))) return {};
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        if(srv.Format==DXGI_FORMAT_R24_UNORM_X8_TYPELESS && !diffuse && !overlay && index<10)
+            return comparisonMap(c,view,tex.Get(),srv,d);
+        // Some devices cannot share R32G32_FLOAT. Try a keyed GPU
+        // copy, then use the existing bounded staging path if unavailable.
+        // Freeze one map per scene, never alias another resource.
+        const bool atlas=srv.Format==DXGI_FORMAT_R32G32_FLOAT;
+        if(atlas) {
+            if((overlay && !surface) || index!=15 || d.Width!=d.Height || d.MipLevels!=1 ||
+               d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || d.Usage!=D3D11_USAGE_DEFAULT) return {};
+            if(atlasView_) return atlasView_.Get()==view?atlasImage_:nullptr;
+        }
+        if(overlay && (d.BindFlags&D3D11_BIND_RENDER_TARGET)) return {};
+        // An authored, mipmapped colour tile cannot be a render target,
+        // generated mip chain, dynamic map or single-level screen image.
+        // Repeated animated quads often read one such mask hundreds of
+        // times. One copy per pass leaves room for the rest of the scene.
+        const bool chain=d.MipLevels>1 && srv.Texture2D.MipLevels>1 && d.ArraySize==1 &&
+            d.SampleDesc.Count==1 && (srv.Format==DXGI_FORMAT_B8G8R8A8_UNORM ||
+            srv.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || srv.Format==DXGI_FORMAT_R8G8B8A8_UNORM ||
+            srv.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        const bool materialTile=(!overlay || surface) && d.BindFlags==D3D11_BIND_SHADER_RESOURCE &&
+            d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
+            (chain || blockSize(srv.Format,d.Format) || srv.Format==DXGI_FORMAT_BC7_UNORM ||
+             srv.Format==DXGI_FORMAT_BC7_UNORM_SRGB || srv.Format==DXGI_FORMAT_BC6H_SF16 ||
+             srv.Format==DXGI_FORMAT_BC6H_UF16);
+        // One frozen per-view lighting input per distinct view in this
+        // color pass. Never borrow a mutable screen image across captures.
+        const bool light=index>=13 && srv.Format==DXGI_FORMAT_B8G8R8A8_UNORM && d.MipLevels==1;
+        // Identify the actual t14 binding before a t13 alias, a second
+        // distinct view or an unavailable shared surface forces CPU staging.
+        if(index==14) viewLight14=LightPublisher::eligible(index,srv.Format,d);
+        // The same screen-sized light can also arrive at t13. Record
+        // provenance before the per-view cache resolves an alias. A real
+        // material texture in that slot must keep its original sampling.
+        if(index==13) viewLight13=(d.BindFlags&D3D11_BIND_RENDER_TARGET) && LightPublisher::viewImage(srv.Format,d);
+        if(light && intervalLimit_) return {};
+        if(light && index==14 && !lightDescription_.Width) lightDescription_=d;
+        if(light) ++lightBinds_;
+        const bool immutable=!intervalLimit_ && !light && d.Usage==D3D11_USAGE_IMMUTABLE;
+        if(immutable)
+            if(auto cached=immutable_.find(view,160u*1024*1024-bytes_-immutable_.saved())) return cached;
+        if(light || d.Usage==D3D11_USAGE_IMMUTABLE)
+            for(auto& p:planes_) if(p.source.Get()==view && (!light || p.light)) return p.result;
+        if(planes_.size()>=2048) return {};
+        UINT level=srv.Texture2D.MostDetailedMip;
+        if(d.ArraySize!=1 || d.SampleDesc.Count!=1 || level>=d.MipLevels ||
+            d.BindFlags&(D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_UNORDERED_ACCESS) ||
+            d.MiscFlags & ~(D3D11_RESOURCE_MISC_GENERATE_MIPS)) return {};
+        const UINT end=level+std::min(d.MipLevels-level,srv.Texture2D.MipLevels);
+        while(level+1<end && ((d.Width>>level)>256 || (d.Height>>level)>256)) ++level;
+        d.Width=std::max(1u,d.Width>>level);d.Height=std::max(1u,d.Height>>level);
+        const UINT limit=light?4096:2048;
+        if(d.Width>limit || d.Height>limit) return {};
+        Plane p;
+        auto img=std::shared_ptr<TransientImage>(new TransientImage,[pool=scratch_](TransientImage* t){
+            pool->put(t->pixels); delete t;
+        });
+        img->w=d.Width;img->h=d.Height;img->level=level-srv.Texture2D.MostDetailedMip;
+        img->format=srv.Format;
+        if(!shape(img->format,img->w,img->h,img->pitch,p.rows)) return {};
+        size_t size=size_t(p.rows)*img->pitch;
+        if(!fits(size,surface,atlas)) return {};
+        if(overlay && !surface && (size+overlayBytes_>stagingLimit ||
+           size+bytes_+immutable_.saved()>128u*1024*1024))
+            return {};
+        if(light && LightPublisher::eligible(index,srv.Format,d)) {
+            // Keep only one export surface per capture. Subsequent distinct
+            // views and unsupported devices use the normal capped CPU path.
+            if(!gpuBytes_) img->light=lighting_.publish(c,tex.Get());
+            if(img->light) gpuBytes_+=size;
+            else ++gpuFallbacks_;
+        }
+        if(atlas && !level) img->light=atlasPublisher_.publish(c,tex.Get(),DXGI_FORMAT_R32G32_FLOAT);
+        if(!img->light) {
+            // Prefer base colour, leaving masks, normals, overlays and
+            // screen-space buffers on their existing path. Keep 48 MiB
+            // available for later draws even on a sudden camera turn.
+            const bool room=!pressured_ && !overlay &&
+                bytes_+immutable_.saved()+(512u*512u)<=112u*1024*1024;
+            const UINT detail=room ? detailRequest : 0;
+            if(!intervalLimit_ && blocks_.stage(c,tex.Get(),level,*img,detail)) {
+                if(img->w!=d.Width) {
+                    const size_t actual=size_t(img->pitch)*(img->h/4);
+                    ++upgraded_;extraBytes_+=actual-size;
+                    size=actual;
+                    p.rows=img->h/4;
+                }
+            } else {
+                if(surface && !atlas && size+overlayBytes_>stagingLimit) return {};
+                d.MipLevels=1; d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                d.BindFlags=d.MiscFlags=0;
+                Ptr<ID3D11Device> dev;
+                c->GetDevice(&dev);
+                if(!pool_.texture(dev.Get(),d,size,p.staging)) return {};
+                c->CopySubresourceRegion(p.staging.Get(),0,0,0,0,tex.Get(),level,nullptr);
+            }
+        }
+        bytes_+=size;
+        if(atlas) {atlasView_=view;atlasImage_=img;}
+        else if(overlay && (!surface || !img->blocks)) overlayBytes_+=size;
+        p.source=view;
+        p.light=light;
+        p.immutable=immutable;
+        if(light) ++lightPlanes_;
+        p.result=img;
+        planes_.push_back(std::move(p));
+        if(materialTile) tiles.emplace(view,planes_.size()-1);
+        return img;
+    }
+public:
+    // A high-detail map can introduce over a thousand small PS variants
+    // before the first camera revolution. Budget the actual code, with
+    // a separate bound on retained COM references for tiny programs.
+    static constexpr bool programFits(size_t entries,size_t used,size_t incoming) noexcept {
+        constexpr size_t limit=24u<<20;
+        return entries<8192 && used<=limit && incoming<=limit-used;
+    }
+#ifdef GW2VR_EYE_AUDIT
+#ifdef GW2VR_FRAME_AUDIT
+    // Slot failures only. Count descriptors without retaining pointer
+    // values, resource contents or a shader dump. One row per program,
+    // slot and binding type sampled at the existing audit boundary.
+    struct Loss {
+        unsigned issue{},format{},width{},height{},levels{},binds{},usage{},seen{};
+        uint64_t program{};
+    };
+    std::unordered_map<uint64_t,Loss> misses_;
+    void lost(const PixelProgram& p,ID3D11ShaderResourceView* v,UINT slot,bool surface,UINT issue) {
+        if(intervalLimit_ || misses_.size()>=1024) return;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        if(v) v->GetDesc(&srv);
+        issue|=surface?16:0;
+        issue|=p.needsDiffuse?32:0;
+        const uint64_t key=(uint64_t(p.serial)<<32)|(uint64_t(srv.Format)<<16)|(issue<<8)|slot;
+        auto& r=misses_[key];
+        if(r.seen++) return;
+        r.format=unsigned(srv.Format);r.issue=issue;
+        uint64_t h=14695981039346656037ull;
+        for(uint8_t ch:p.needsDiffuse?p.diffuseSource:p.code) h=(h^ch)*1099511628211ull;
+        r.program=h;
+        Ptr<ID3D11Resource> res;
+        Ptr<ID3D11Texture2D> t;
+        if(v) v->GetResource(&res);
+        if(res && SUCCEEDED(res.As(&t))) {
+            D3D11_TEXTURE2D_DESC d{};
+            t->GetDesc(&d);
+            r.width=d.Width;r.height=d.Height;r.levels=d.MipLevels;r.binds=d.BindFlags;r.usage=unsigned(d.Usage);
+        }
+    }
+#endif
+    struct SurfaceAudit {
+        size_t attempted{},missing{},unsupported{},staged{},lost[16]{};
+    } audit_;
+    void auditBudget(FILE* out,UINT sequence) {
+#ifdef GW2VR_FRAME_AUDIT
+        FILE* trace=nullptr;
+        if(!misses_.empty() && !fopen_s(&trace,GW2VR_AUDIT_DIR "loss.tsv","a") && trace) {
+            for(const auto& item:misses_) {
+                const auto& v=item.second;
+                std::fprintf(trace,"%u %016llx %u %u %u %u %u %u %u %u %u\n",sequence,v.program,UINT(item.first&255),
+                    v.issue,v.format,v.width,v.height,v.levels,v.binds,v.usage,v.seen);
+            }
+            std::fclose(trace);
+        }
+#endif
+        size_t programs,code;
+        { std::lock_guard guard(guard_);programs=programs_.size();code=codeBytes_; }
+        std::fprintf(out,"%u %zu %zu %zu %zu %zu %zu %zu %zu",sequence,bytes_+immutable_.saved(),
+                     overlayBytes_,blocks_.bytes(),planes_.size(),lostSlot_[0],lostSlot_[1],lostSlot_[15],tileHits_);
+        std::fprintf(out," %zu %zu %zu %zu %zu %zu %zu",programs,code,missingProgram_,
+                     audit_.attempted,audit_.missing,audit_.unsupported,audit_.staged);
+        for(auto missed:audit_.lost) std::fprintf(out," %zu",missed);
+        std::fputc('\n',out);
+    }
+#endif
+    static UINT colorQuality(UINT quality,UINT slot,DXGI_FORMAT format) noexcept {
+        if(!quality || quality>2 || slot>3) return 0;
+        switch(format) {
+        case DXGI_FORMAT_BC1_UNORM_SRGB: case DXGI_FORMAT_BC2_UNORM_SRGB: case DXGI_FORMAT_BC3_UNORM_SRGB:
+            return quality;
+        case DXGI_FORMAT_BC1_UNORM: case DXGI_FORMAT_BC2_UNORM: case DXGI_FORMAT_BC3_UNORM:
+            return !slot || quality==2 ? quality : 0;
+        default:return 0;
+        }
+    }
+    struct Pending {
+        std::shared_ptr<Material> data;
+        std::array<Ptr<ID3D11Buffer>,4> buffers;
+    };
+    void program(ID3D11PixelShader* ps,const void* bytes,SIZE_T len) {
+        if(!ps) return;
+        auto item=std::make_shared<PixelProgram>();
+        bool good=describe(bytes,len,*item);
+        std::lock_guard guard(guard_);
+        ++registered_;
+#ifdef GW2VR_EYE_AUDIT
+        item->serial=unsigned(registered_);
+#endif
+        if(!good) {
+            ++unsupported_;
+            if(!bytes || len<32 || len>256*1024 || std::memcmp(bytes,"DXBC",4)) return;
+            item->needsDiffuse=true;
+            item->textures=item->samplers=1;
+            item->constants=0;
+        }
+        if(!programFits(programs_.size(),codeBytes_,len) || programs_.count(ps)) return;
+        const auto* code=static_cast<const uint8_t*>(bytes);
+        auto& data=good?item->code:item->diffuseSource;
+        data.assign(code,code+len);
+        codeBytes_+=len;
+        std::shared_ptr<PixelProgram> surface;
+        if(!good) {
+            auto exact=std::make_shared<PixelProgram>();
+            if(describe(bytes,len,*exact,true) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+                exact->code.assign(code,code+len);
+                codeBytes_+=len;
+#ifdef GW2VR_EYE_AUDIT
+                exact->serial=item->serial;
+#endif
+                surface=std::move(exact);
+            }
+        }
+        programs_[ps]={ps,item,surface};
+        if(!good) ++diffusePrograms_;
+    }
+    // Translucent materials require the actual alpha computation. Never
+    // substitute a diffuse approximation, depth texture or screen-space map.
+    bool overlayProgram(ID3D11PixelShader* ps) {
+        std::lock_guard guard(guard_);
+        const auto it=programs_.find(ps);
+        if(it==programs_.end()) return false;
+        const auto& p=*it->second.program;
+        return !p.needsDiffuse && p.textures && !(p.textures&~255u) && p.samplers;
+    }
+#ifdef GW2VR_EYE_AUDIT
+    lab::EyeInputs inputAudit_;
+    std::unordered_set<unsigned> inspected_;
+    void inspectBindings(ID3D11DeviceContext* c,const PixelProgram& p,const PixelProgram* exact) {
+        if(exact && (exact->textures&(1u<<10)) && exact->cubes && (exact->screenSamples&Material::softDepth))
+            inputAudit_.request(c);
+        if(!inspected_.insert(p.serial).second || inspected_.size()>250) return;
+        FILE* f=nullptr;
+        if(fopen_s(&f,GW2VR_AUDIT_DIR "bindings.tsv","a") || !f) return;
+        std::fprintf(f,"shader %u %u %u %u %u %llu\n",p.serial,exact?exact->textures:0,exact?exact->cubes:0,
+            exact?exact->screenSamples:0,exact?exact->samplers:0,GetTickCount64());
+        for(unsigned i=0;i<16;++i) {
+            if(exact && !(exact->textures&(1u<<i))) continue;
+            Ptr<ID3D11ShaderResourceView> v;
+            c->PSGetShaderResources(i,1,&v);
+            if(!v) continue;
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
+            Ptr<ID3D11Resource> res;v->GetResource(&res);
+            Ptr<ID3D11Texture2D> tex;
+            if(!res || FAILED(res.As(&tex))) continue;
+            D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+            std::fprintf(f,"source %u %u %u %u %u %u %u %u %u %u %u %u %u\n",p.serial,i,UINT(srv.ViewDimension),UINT(srv.Format),
+                d.Width,d.Height,d.MipLevels,d.ArraySize,UINT(d.Format),UINT(d.Usage),d.BindFlags,d.MiscFlags,d.SampleDesc.Count);
+        }
+        std::fclose(f);
+    }
+#endif
+    // Refraction may be a depth-writing pass, before the late transparent
+    // list. Recognise it by its actual colour/depth dependencies. Regular
+    // opaque lighting also uses t14. A texture in t12 is often a small mask.
+    static bool sceneReader(ID3D11DeviceContext* c,const PixelProgram& program) {
+        constexpr unsigned scene=Material::softDepth|Material::background;
+        if((program.screenSamples&scene)!=scene || (program.cubes&scene)) return false;
+        D3D11_VIEWPORT vp{};
+        UINT count=1;
+        c->RSGetViewports(&count,&vp);
+        if(count!=1 || vp.TopLeftX || vp.TopLeftY || vp.Width<1 || vp.Height<1 ||
+           vp.Width>4096 || vp.Height>4096) return false;
+        for(UINT i:{12u,14u}) {
+            Ptr<ID3D11ShaderResourceView> v;
+            c->PSGetShaderResources(i,1,&v);
+            if(!v) return false;
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
+            Ptr<ID3D11Resource> res;v->GetResource(&res);
+            Ptr<ID3D11Texture2D> tex;
+            if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || !res || FAILED(res.As(&tex))) return false;
+            D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+            if(!(d.BindFlags&D3D11_BIND_RENDER_TARGET) || d.Width!=vp.Width || d.Height!=vp.Height ||
+               d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1 || srv.Texture2D.MostDetailedMip ||
+               (i==12 ? srv.Format!=DXGI_FORMAT_R32_FLOAT || d.Format!=srv.Format :
+                        !LightPublisher::eligible(i,srv.Format,d))) return false;
+        }
+        return true;
+    }
+    void limitInterval(size_t bytes) noexcept {intervalLimit_=bytes;}
+    void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
+                MaterialCapture* programsFrom=nullptr) {
+#ifdef GW2VR_EYE_AUDIT
+        if(surface) ++audit_.attempted;
+#endif
+        if(!visited_) quality_=textureQuality.load(std::memory_order_relaxed);
+        ++visited_;
+        Ptr<ID3D11PixelShader> ps;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        std::shared_ptr<PixelProgram> program,opaque;
+        {
+            auto& owner=programsFrom?*programsFrom:*this;
+            std::lock_guard guard(owner.guard_);
+            auto it=owner.programs_.find(ps.Get());
+#ifdef GW2VR_EYE_AUDIT
+            if(surface && it==owner.programs_.end()) ++audit_.missing;
+#endif
+            if(it==owner.programs_.end()) {++missingProgram_;return;}
+            program=surface && it->second.surface ? it->second.surface : it->second.program;
+            if(!overlay && !surface) opaque=it->second.surface ? it->second.surface : program;
+#ifdef GW2VR_EYE_AUDIT
+            if(!overlay && program->needsDiffuse) inspectBindings(c,*program,it->second.surface.get());
+#endif
+        }
+#ifdef GW2VR_EYE_AUDIT
+        if(surface && program->needsDiffuse) ++audit_.unsupported;
+#endif
+        if(surface && program->needsDiffuse) {
+#ifdef GW2VR_FRAME_AUDIT
+            lost(*program,nullptr,255,surface,1);
+#endif
+            return;
+        }
+        if(intervalLimit_ && (!surface || !overlay || program->cubes)) return;
+        if(!surface && program->colorOnly) return;
+        const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
+        if(refractive) program=std::move(opaque);
+        ++matched_;
+        if(program->needsDiffuse) ++diffuseDraws_;
+        auto data=std::make_shared<Material>();
+        data->program=program;
+        data->refractive=refractive;
+        Ptr<ID3D11DeviceContext1> newer;
+        if(program->constants) c->QueryInterface(IID_PPV_ARGS(&newer));
+        for(UINT i=0;i<4;++i) if(program->constants&(1u<<i)) {
+            Ptr<ID3D11Buffer> cb;
+            UINT first{},count{};
+            if(newer) newer->PSGetConstantBuffers1(i,1,&cb,&first,&count);
+            else c->PSGetConstantBuffers(i,1,&cb);
+            if(!cb || first) return;
+            D3D11_BUFFER_DESC d{};
+            cb->GetDesc(&d);
+            if(!d.ByteWidth || d.ByteWidth>65536 || d.MiscFlags || (count && count*16<d.ByteWidth)) return;
+            Ptr<ID3D11Device> dev;
+            c->GetDevice(&dev);
+            if(intervalLimit_) {
+                if(bytes_+intervalConstants_+d.ByteWidth>intervalLimit_) return;
+                intervalConstants_+=d.ByteWidth;
+            }
+            if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return;
+            c->CopyResource(pending.buffers[i].Get(),cb.Get());
+        }
+        for(UINT slotIndex=0;slotIndex<16;++slotIndex) {
+            // If t13 aliases t14, freeze the light under its primary slot.
+            const UINT i=slotIndex==13 ? 14 : slotIndex==14 ? 13 : slotIndex;
+            if(program->samplers&(1u<<i)) {
+                Ptr<ID3D11SamplerState> sampler;
+                c->PSGetSamplers(i,1,&sampler);
+                if(!sampler) return;
+                sampler->GetDesc(&data->samplers[i]);
+                if(program->needsDiffuse && D3D11_DECODE_IS_COMPARISON_FILTER(data->samplers[i].Filter)) return;
+            }
+            if(program->textures&(1u<<i)) {
+                Ptr<ID3D11ShaderResourceView> v;
+                c->PSGetShaderResources(i,1,&v);
+                if(refractive && i==10 && v && !(program->cubes&Material::reflection)) {
+                    Ptr<ID3D11Resource> res;
+                    v->GetResource(&res);
+                    Ptr<ID3D11Texture2D> src;
+                    if(!res || FAILED(res.As(&src))) return;
+                    D3D11_TEXTURE2D_DESC d{};src->GetDesc(&d);
+                    if(d.BindFlags&D3D11_BIND_RENDER_TARGET) {
+                        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
+                        D3D11_VIEWPORT vp{};UINT count=1;c->RSGetViewports(&count,&vp);
+                        if(count!=1 || vp.Width!=d.Width || vp.Height!=d.Height ||
+                           srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D ||
+                           !LightPublisher::viewImage(srv.Format,d)) return;
+                        if(!mirrorInput_) {
+                            mirrorInput_=v;
+                            mirrorCopy_=reflections_.publish(c,src.Get());
+                        }
+                        if(mirrorInput_.Get()!=v.Get()) return;
+                        data->mirror=mirrorCopy_;
+                        data->screenInputs|=Material::reflection;
+                        continue;
+                    }
+                }
+                if((surface || refractive) && (i==12 || i==14) && v && !(program->cubes&(1u<<i))) {
+                    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
+                    Ptr<ID3D11Resource> res;v->GetResource(&res);
+                    Ptr<ID3D11Texture2D> tex;
+                    if(srv.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D && res && SUCCEEDED(res.As(&tex))) {
+                        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+                        if(d.BindFlags&D3D11_BIND_RENDER_TARGET) {
+                            // Verify the viewport and view type as well as the binding.
+                            // An opaque lighting input may occupy the same slot earlier.
+                            D3D11_VIEWPORT vp{};
+                            UINT count=1;
+                            c->RSGetViewports(&count,&vp);
+                            if(!(program->screenSamples&(1u<<i)) || count!=1 || vp.TopLeftX || vp.TopLeftY ||
+                               vp.Width!=d.Width || vp.Height!=d.Height || d.SampleDesc.Count!=1 || d.ArraySize!=1 ||
+                               d.MipLevels!=1 || srv.Texture2D.MostDetailedMip || d.Width>4096 || d.Height>4096 ||
+                               (i==14 && !LightPublisher::eligible(i,srv.Format,d)) ||
+                               (i==12 && (srv.Format!=DXGI_FORMAT_R32_FLOAT || d.Format!=srv.Format))) return;
+                            data->sourceW=d.Width;data->sourceH=d.Height;
+                            data->screenInputs|=1u<<i;
+                            continue;
+                        }
+                    }
+                }
+                data->textures[i]=(program->cubes&(1u<<i)) ? cube(c,v.Get()) :
+                    stage(c,v.Get(),i,program->needsDiffuse,overlay,data->viewLight14,data->viewLight13,surface);
+                if(!data->textures[i]) {
+#ifdef GW2VR_EYE_AUDIT
+                    if(surface) ++audit_.lost[i];
+#ifdef GW2VR_FRAME_AUDIT
+                    lost(*program,v.Get(),i,surface,!v?2:overlayBytes_>=(15u<<20)?3:4);
+#endif
+#endif
+                    ++lostSlot_[i];return;
+                }
+            }
+        }
+        ++sampled_;
+#ifdef GW2VR_EYE_AUDIT
+        if(surface) ++audit_.staged;
+#endif
+        if(program->needsDiffuse) ++diffuseStaged_;
+        pending.data=std::move(data);
+    }
+    void sealGpu() { blocks_.seal(); }
+    void cancelGpu() noexcept { blocks_.cancel(); }
+    void clearGpu() {
+        clearTiles();
+        atlasImage_.reset();atlasView_.Reset();
+        comparisonView_.Reset();comparisonImage_.reset();
+        lighting_={};atlasPublisher_={};
+        mirrorInput_.Reset();mirrorCopy_.reset();reflections_={};
+        blocks_.clear();
+    }
+    // The producer owns the context and every COM reference in planes_.
+    // A mapped staging resource remains untouched until the copy job ends.
+    // The copy worker reads only addresses and ordinary host-side data.
+    void mapReadback(ID3D11DeviceContext* c) {
+        sealGpu(); // Also supports stand-alone callers without DrawBatch.
+#ifdef GW2VR_EYE_AUDIT
+        inputAudit_.poll(c);
+#endif
+        for(auto& p:planes_) {
+            auto& image=*p.result;
+            if(image.light || image.blocks) continue;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(FAILED(c->Map(p.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
+                ++failed_;continue;
+            }
+            if(!m.pData || m.RowPitch<image.pitch) {
+                c->Unmap(p.staging.Get(),0);
+                ++failed_;continue;
+            }
+            p.mapped=m;
+            image.pendingCopy=true;
+        }
+    }
+    void copyReadback() {
+        for(auto& p:planes_) {
+            if(!p.mapped.pData) continue;
+            auto& image=*p.result;
+            const auto bytes=size_t(image.pitch)*p.rows;
+            if(bytes>=4096) scratch_->acquire(image.pixels,bytes);
+            const auto first=static_cast<const uint8_t*>(p.mapped.pData);
+            if(image.cubeMips) {
+                // Smaller mips occupy only the left side of each staged
+                // row. Ignore uninitialized padding in the byte cache.
+                image.pixels.assign(bytes,0);
+                UINT y=0;
+                for(UINT face=0;face<6;++face) for(UINT level=0;level<image.cubeMips;++level)
+                    for(UINT r=0;r<(image.h>>level);++r,++y)
+                        std::memcpy(image.pixels.data()+size_t(y)*image.pitch,first+size_t(y)*p.mapped.RowPitch,
+                                    (image.w>>level)*4);
+            }
+            else if(p.mapped.RowPitch==image.pitch) image.pixels.assign(first,first+bytes);
+            else {
+                image.pixels.reserve(bytes);
+                for(UINT y=0;y<p.rows;++y) {
+                    const auto row=first+size_t(y)*p.mapped.RowPitch;
+                    image.pixels.insert(image.pixels.end(),row,row+image.pitch);
+                }
+            }
+            image.pendingCopy=false;
+        }
+    }
+    void unmapReadback(ID3D11DeviceContext* c) noexcept {
+        clearTiles();
+        for(auto& p:planes_) if(p.mapped.pData) {
+            c->Unmap(p.staging.Get(),0);
+            p.mapped={};
+            if(!p.result->pendingCopy) try {
+                if(p.immutable) immutable_.add(p.source.Get(),p.result);
+                pool_.recycle(p.staging);
+            } catch(...) {} // Optional caches never prevent later unmaps.
+        }
+        planes_.clear();
+    }
+    void resolve(ID3D11DeviceContext* c) {
+        mapReadback(c);
+        try { copyReadback(); }
+        catch(...) { unmapReadback(c); throw; }
+        unmapReadback(c);
+    }
+    template<class Read> std::shared_ptr<Material> take(ID3D11DeviceContext* c,Pending& p,Read read) {
+        if(!p.data) return {};
+        for(auto& t:p.data->textures) if(t && t->pixels.empty() && !t->pendingCopy && !t->light &&
+            (!t->blocks || t->blocks->state.load()!=BlockTicket::ready)) return {};
+        for(unsigned i=0;i<4;++i)
+            if(p.buffers[i] && !read(c,p.buffers[i].Get(),p.data->constants[i])) return {};
+        for(auto& buffer:p.buffers) pool_.recycle(buffer);
+        ++ready_;
+        return std::move(p.data);
+    }
+    // Called once per resolved batch on the private worker before publishing
+    // it to either replay path. A failed substitution keeps geometry intact.
+    std::string finishDiffuse(std::vector<Snapshot>& batch) {
+        size_t requested=0,compiled=0,hits=0,used=0,limited=0;
+        for(auto& draw:batch) {
+            if(!draw.material || !draw.material->program || !draw.material->program->needsDiffuse) continue;
+            ++requested;
+            auto material=std::move(draw.material);
+            const auto source=material->program;
+            if(!draw.vs || source->diffuseSource.empty() || !material->textures[0] ||
+               !diffuseFormat(material->textures[0]->format) ||
+               (material->textures[0]->pixels.empty() && !material->textures[0]->blocks)) continue;
+            auto entry=std::find_if(diffusePairs_.begin(),diffusePairs_.end(),[&](const DiffusePair& p){
+                return p.vs==draw.vs && p.source==source;
+            });
+            std::shared_ptr<PixelProgram> replacement;
+            if(entry!=diffusePairs_.end()) {
+                ++hits;
+                replacement=entry->replacement;
+            } else {
+                if(diffusePairs_.size()>=512) { ++limited; continue; }
+                auto code=diffuseShader(draw.vs->code,source->diffuseSource);
+                if(!code.empty() && code.size()<=32*1024 && supportsMaterialInputs(code.data(),code.size())) {
+                    replacement=std::make_shared<PixelProgram>();
+                    replacement->textures=replacement->samplers=1;
+                    replacement->code=std::move(code);
+#ifdef GW2VR_EYE_AUDIT
+                    replacement->original=source;
+#endif
+                    ++compiled;
+                }
+                diffusePairs_.push_back({draw.vs,source,replacement});
+            }
+            if(!replacement) continue;
+            // A shared material used by two different VS signatures must not
+            // leak the first replacement into the second draw.
+            if(material.use_count()>1) material=std::make_shared<Material>(*material);
+            material->program=std::move(replacement);
+            draw.material=std::move(material);
+            ++used;
+        }
+        std::ostringstream out;
+        out<<"Diffuse fallback | requested "<<requested<<" | used "<<used<<" | dropped "<<(requested-used)
+           <<" | new programs "<<compiled<<" | cache hits "<<hits<<" | cached pairs "<<diffusePairs_.size()
+           <<" | over limit "<<limited;
+        return out.str();
+    }
+    void restartSurface() {
+        // Previous copies stay in the frame budget until the GPU finishes.
+        // Do not reuse mutable material views across opaque writes.
+        surfaceTiles_.clear();
+    }
+    void nextFrame() {
+#ifdef GW2VR_EYE_AUDIT
+        audit_={};
+#ifdef GW2VR_FRAME_AUDIT
+        misses_.clear();
+#endif
+#endif
+        intervalConstants_=0;
+        clearTiles();tileHits_=0;
+        mirrorInput_.Reset();mirrorCopy_.reset();
+        atlasImage_.reset();atlasView_.Reset();
+        if(visited_) pressured_=bytes_-extraBytes_+immutable_.saved()>112u*1024*1024;
+        comparisonView_.Reset();comparisonImage_.reset();
+        upgraded_=extraBytes_=0;
+        planes_.clear();
+        pool_.nextFrame();
+        immutable_.advance();
+        blocks_.next();
+        bytes_=visited_=matched_=ready_=sampled_=failed_=0;
+        gpuBytes_=gpuFallbacks_=overlayBytes_=0;
+        lightDescription_={};
+        lightPlanes_=lightBinds_=missingProgram_=0;
+        diffuseDraws_=diffuseStaged_=0;
+        for(auto& n:lostSlot_) n=0;
+    }
+    std::string finish() {
+        std::lock_guard guard(guard_);
+        std::ostringstream out;
+        out<<"Pixel programs observed "<<registered_<<" | excluded "<<unsupported_<<" | eligible "<<(programs_.size()-diffusePrograms_)
+            <<" | draws checked "<<visited_<<" | matched "<<matched_<<" | complete "<<sampled_<<" | ready "<<ready_
+            <<" | copied image bytes "<<(bytes_-gpuBytes_-blocks_.bytes())<<" | map failures "<<failed_<<" | material "<<pool_.report();
+        out<<"\nColor pass | missing PS "<<missingProgram_<<" | light views "<<lightPlanes_
+            <<" | light bindings "<<lightBinds_;
+        for(int i=0;i<16;++i) if(lostSlot_[i]) out<<" | missing t"<<i<<" "<<lostSlot_[i];
+        out<<"\nDiffuse capture | excluded programs retained "<<diffusePrograms_
+           <<" | draws "<<diffuseDraws_<<" | staged "<<diffuseStaged_;
+        out<<"\nGPU t14 | views "<<(gpuBytes_?1:0)<<" | bytes "<<gpuBytes_<<" | staged fallback "<<gpuFallbacks_
+           <<" | size "<<lightDescription_.Width<<"x"<<lightDescription_.Height<<" | format "<<lightDescription_.Format
+           <<" | usage "<<lightDescription_.Usage<<" | bind "<<lightDescription_.BindFlags<<" | flags "<<lightDescription_.MiscFlags;
+        out<<"\nGPU BC | views "<<blocks_.count()<<" | bytes "<<blocks_.bytes()<<" | staged fallback "<<blocks_.fallback();
+        out<<" | sharper mips "<<upgraded_<<" | extra GPU bytes "<<extraBytes_;
+        clearGpu();
+        out<<"\n"<<immutable_.report();
+        immutable_={};
+        diffusePairs_.clear(); diffusePrograms_=codeBytes_=0;
+        programs_.clear();planes_.clear();pool_.clear();
+        return out.str();
+    }
+};
+}

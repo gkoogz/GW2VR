@@ -1,0 +1,86 @@
+#include "Settings.h"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <locale>
+#include <windows.h>
+
+namespace vr {
+void Settings::clamp() {
+    const Settings defaults;
+    auto safe = [](float value, float low, float high, float fallback) {
+        return std::isfinite(value) ? std::clamp(value, low, high) : fallback;
+    };
+    width = safe(width, 1.2f, 5.f, defaults.width);
+    distance = safe(distance, 1.f, 4.f, defaults.distance);
+    height = safe(height, -1.f, 1.f, defaults.height);
+    strength = safe(strength, 0.f, 1.f, defaults.strength);
+    focus = safe(focus, 1.f, 20.f, defaults.focus);
+    worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
+    renderScale = safe(renderScale, .42f, 1.f, defaults.renderScale);
+    if(detail>2) detail=defaults.detail;
+    if(cameraOrigin>2) cameraOrigin=defaults.cameraOrigin;
+    behind=safe(behind,1.f,16.f,defaults.behind);
+    above=safe(above,1.f,10.f,defaults.above);
+    turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
+}
+
+Settings Settings::read(const std::filesystem::path& path) {
+    Settings s;
+    std::ifstream in(path);
+    in.imbue(std::locale::classic());
+    int version = 0;
+    if (!(in >> version) || (version < 1 || version > 3) ||
+        !(in >> s.width >> s.distance >> s.height >> s.cursor >> s.stereo >> s.strength >> s.focus))
+        return {};
+    if (version >= 2 && !(in >> s.immersive >> s.worldScale >> s.renderScale >> s.hud)) return {};
+    if (version == 3) {
+        if(!(in >> s.lockHeading >> s.surround)) return {};
+        // Optional field keeps v3 readable by prior builds.
+        bool desk;
+        if(in >> desk) s.desk=desk;
+        bool horizontal;
+        unsigned detail;
+        if(in >> horizontal >> detail) {s.horizontal=horizontal;s.detail=detail;}
+        float back,rise;
+        bool effects;
+        if(in >> back >> rise >> effects) {
+            s.behind=back;s.above=rise;s.effects=effects;
+            unsigned origin;
+            bool pointer;
+            if(in >> origin >> pointer) {
+                s.cameraOrigin=origin;s.worldCursor=pointer;
+                bool arrows;
+                if(in >> arrows) {
+                    s.arrowTurn=arrows;
+                    float sensitivity;
+                    if(in >> sensitivity) {
+                        s.turnSensitivity=sensitivity;
+                        bool zoom;
+                        if(in >> zoom) s.wheelZoom=zoom;
+                    }
+                }
+            }
+        }
+    }
+    s.clamp();
+    return s;
+}
+
+bool Settings::write(const std::filesystem::path& path) const {
+    if (path.empty()) return false;
+    auto tmp = path;
+    tmp += L".tmp";
+    std::ofstream out(tmp, std::ios::trunc);
+    out.imbue(std::locale::classic());
+    out << "3\n" << width << ' ' << distance << ' ' << height << ' ' << cursor
+        << ' ' << stereo << ' ' << strength << ' ' << focus << '\n'
+        << immersive << ' ' << worldScale << ' ' << renderScale << ' ' << hud << '\n'
+        << lockHeading << ' ' << surround << ' ' << desk << ' ' << horizontal << ' ' << detail
+        << ' ' << behind << ' ' << above << ' ' << effects
+        << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
+        << ' ' << wheelZoom << '\n';
+    out.close();
+    return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+}

@@ -1,0 +1,367 @@
+#include "MaterialCapture.h"
+#include "NativeStereo.h"
+#include <cstdio>
+
+namespace {
+using namespace vr;
+void expect(bool ok,const char* reason) {
+    if(!ok) throw std::runtime_error(reason);
+}
+struct Device {
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11Query> event;
+    bool create(IDXGIAdapter* adapter=nullptr) {
+        UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        if(!adapter) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
+        D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
+        return SUCCEEDED(D3D11CreateDevice(adapter,adapter?D3D_DRIVER_TYPE_UNKNOWN:D3D_DRIVER_TYPE_HARDWARE,
+            nullptr,flags,nullptr,0,D3D11_SDK_VERSION,&gpu,nullptr,&ctx)) &&
+            SUCCEEDED(gpu->CreateQuery(&d,&event));
+    }
+    void fence() {
+        ctx->End(event.Get());
+        ctx->Flush();
+        const auto end=GetTickCount64()+3000;
+        HRESULT hr;
+        while((hr=ctx->GetData(event.Get(),nullptr,0,0))==S_FALSE) {
+            expect(GetTickCount64()<end,"Device fence timed out");
+            SwitchToThread();
+        }
+        check(hr,"Device fence");
+    }
+    ComPtr<ID3D11Texture2D> staging(const TransientImage& t) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=t.w;d.Height=t.h;d.Format=t.format;
+        d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> result;
+        check(gpu->CreateTexture2D(&d,nullptr,&result),"Staging texture");
+        return result;
+    }
+    void read(ID3D11Texture2D* stage,const TransientImage& t,BYTE* result) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(ctx->Map(stage,0,D3D11_MAP_READ,0,&m),"Read staging");
+        expect(m.RowPitch>=t.pitch,"Short staging pitch");
+        for(UINT y=0;y<t.h/4;++y)
+            std::memcpy(result+y*t.pitch,static_cast<const BYTE*>(m.pData)+size_t(y)*m.RowPitch,t.pitch);
+        ctx->Unmap(stage,0);
+    }
+    void verify(const BlockViews::Record& r,const std::vector<BYTE>& expected) {
+        expect(r.texture && r.texture->view,"Missing BC texture");
+        ComPtr<ID3D11Device> owner;
+        r.texture->view->GetDevice(&owner);
+        expect(owner.Get()==gpu.Get(),"Private texture belongs to another device");
+        const auto& image=*r.image;
+        D3D11_TEXTURE2D_DESC d{};
+        r.texture->surface->GetDesc(&d);
+        expect(d.Format==image.format && d.Width==image.w && d.Height==image.h && !d.MiscFlags &&
+               r.texture->size==expected.size(),"Wrong private BC descriptor");
+        auto stage=staging(image);
+        ctx->CopyResource(stage.Get(),r.texture->surface.Get());
+        fence();
+        std::vector<BYTE> actual(expected.size());
+        read(stage.Get(),image,actual.data());
+        expect(actual==expected,"Compressed blocks changed across the GPU handoff");
+    }
+};
+struct Source {
+    TransientImage info;
+    ComPtr<ID3D11Texture2D> texture;
+    UINT level;
+    std::vector<BYTE> bytes;
+    Source(Device& device,DXGI_FORMAT format,DXGI_FORMAT storage,UINT w,UINT h,UINT mip):level(mip) {
+        info.format=format;info.w=w;info.h=h;info.pitch=w/4*blockSize(format,storage);info.level=mip;
+        bytes.resize(info.pitch*h/4);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=w<<mip;d.Height=h<<mip;d.Format=storage;
+        d.ArraySize=d.SampleDesc.Count=1;d.MipLevels=mip+1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        check(device.gpu->CreateTexture2D(&d,nullptr,&texture),"Source BC texture");
+        write(device,1);
+    }
+    void write(Device& game,unsigned seed) {
+        for(size_t i=0;i<bytes.size();++i) bytes[i]=BYTE((i*137+seed)^(i>>6));
+        game.ctx->UpdateSubresource(texture.Get(),level,nullptr,bytes.data(),info.pitch,0);
+    }
+};
+void exercise(Device& game,Device& eyes) {
+    BlockPublisher publisher;
+    BlockReader reader;
+    std::vector<Source> sources;
+    const DXGI_FORMAT formats[][2]={
+        {DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC1_UNORM},
+        {DXGI_FORMAT_BC1_UNORM_SRGB,DXGI_FORMAT_BC1_TYPELESS},
+        {DXGI_FORMAT_BC2_UNORM,DXGI_FORMAT_BC2_UNORM},
+        {DXGI_FORMAT_BC2_UNORM_SRGB,DXGI_FORMAT_BC2_TYPELESS},
+        {DXGI_FORMAT_BC3_UNORM,DXGI_FORMAT_BC3_UNORM},
+        {DXGI_FORMAT_BC3_UNORM_SRGB,DXGI_FORMAT_BC3_TYPELESS},
+        {DXGI_FORMAT_BC4_UNORM,DXGI_FORMAT_BC4_TYPELESS},
+        {DXGI_FORMAT_BC4_SNORM,DXGI_FORMAT_BC4_SNORM},
+        {DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC5_UNORM},
+        {DXGI_FORMAT_BC5_SNORM,DXGI_FORMAT_BC5_TYPELESS}
+    };
+    for(const auto& f:formats) sources.emplace_back(game,f[0],f[1],76,52,1);
+    expect(blockSize(DXGI_FORMAT_BC7_UNORM,DXGI_FORMAT_BC7_UNORM)==0 &&
+           blockSize(DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC3_TYPELESS)==0,"Accepted unverified conversion");
+    std::vector<std::vector<BYTE>> expected;
+    auto send=[&](UINT seed) {
+        publisher.next();
+        expected.clear();
+        Snapshot draw;
+        draw.material=std::make_shared<Material>();
+        UINT i=0;
+        for(auto& s:sources) {
+            s.write(game,seed+i*87);
+            expected.push_back(s.bytes);
+            auto& t=draw.material->textures[i++];
+            t=std::make_shared<TransientImage>(s.info);
+            expect(publisher.stage(game.ctx.Get(),s.texture.Get(),s.level,*t) && t->pixels.empty(),
+                   "Compressed publication unexpectedly fell back");
+            s.write(game,seed+i*223);
+        }
+        game.fence();
+        publisher.seal();
+        return std::vector<Snapshot>{draw,draw};
+    };
+    auto first=send(1);
+    auto saved=expected;
+    publisher.next();
+    auto t=sources[0].info;
+    expect(!publisher.stage(game.ctx.Get(),sources[0].texture.Get(),1,t),"Overwrote an outstanding publication");
+    auto old=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),first,nullptr,&reader);
+    expect(old.blocks.tiles.size()==sources.size() && !old.blocks.failures,"Repeated bindings or failed import");
+    for(size_t i=0;i<sources.size();++i) eyes.verify(old.blocks.tiles[i],saved[i]);
+    auto stale=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),first,nullptr,&reader);
+    expect(stale.blocks.tiles.empty() && stale.blocks.failures==sources.size(),"Accepted a stale ticket");
+    auto second=send(227);
+    auto fresh=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),second,nullptr,&reader);
+    expect(!fresh.blocks.reuses && fresh.blocks.tiles.size()==sources.size(),"Reused private views still in flight");
+    for(size_t i=0;i<sources.size();++i) {
+        eyes.verify(fresh.blocks.tiles[i],expected[i]);
+        eyes.verify(old.blocks.tiles[i],saved[i]);
+    }
+    old={};
+    auto third=send(23);
+    auto reused=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),third,nullptr,&reader);
+    expect(reused.blocks.reuses==sources.size(),"Available private views did not recycle");
+    for(size_t i=0;i<sources.size();++i) eyes.verify(reused.blocks.tiles[i],expected[i]);
+    NativeStereo native;
+    native.init(eyes.gpu.Get(),third,{},std::move(reused));
+    expect(native.blockImports()==sources.size() && !native.blockFailures(),"Private batch builder lost textures");
+    std::puts("PASS: all 10 BC1-5 views, full mip-byte comparison, mutable sources, stale and busy rejection, reuse.");
+}
+
+// A real captured PS, one selected mip, both private eyes. The producer
+// context issues only uploads, state setup and copies, never a draw.
+void material(Device& game,Device& eyes) {
+    const char pixel[]=R"(
+        Texture2D<float4> colour:register(t0);
+        SamplerState sampler0:register(s0);
+        float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            return colour.Sample(sampler0,uv);
+        })";
+    const char vertex[]=R"(
+        cbuffer Camera:register(b0) { float4 proj; }
+        struct V { float4 clip:SV_Position; float2 uv:TEXCOORD0; };
+        V main(float3 p:POSITION) {
+            V v; v.clip=float4(p.xy,p.z*proj.x+proj.y,p.z);
+            v.uv=proj.zw; return v;
+        })";
+    ComPtr<ID3DBlob> ps,vs;
+    check(D3DCompile(pixel,sizeof(pixel)-1,nullptr,nullptr,nullptr,"main","ps_5_0",0,0,&ps,nullptr),"Fixture PS");
+    check(D3DCompile(vertex,sizeof(vertex)-1,nullptr,nullptr,nullptr,"main","vs_5_0",0,0,&vs,nullptr),"Fixture VS");
+    ComPtr<ID3D11PixelShader> shader;
+    check(game.gpu->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&shader),"Fixture program");
+    Source source(game,DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC1_UNORM,256,256,1);
+    std::vector<uint64_t> red(64*64,0xf800); // every selector uses the first RGB565 endpoint
+    std::vector<uint64_t> green(128*128,0x07e0);
+    game.ctx->UpdateSubresource(source.texture.Get(),0,nullptr,green.data(),1024,0);
+    game.ctx->UpdateSubresource(source.texture.Get(),1,nullptr,red.data(),512,0);
+    ComPtr<ID3D11ShaderResourceView> srv;
+    check(game.gpu->CreateShaderResourceView(source.texture.Get(),nullptr,&srv),"BC fixture SRV");
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxAnisotropy=1;
+    ComPtr<ID3D11SamplerState> sampler;
+    check(game.gpu->CreateSamplerState(&sd,&sampler),"BC fixture sampler");
+    game.ctx->PSSetShader(shader.Get(),nullptr,0);
+    game.ctx->PSSetShaderResources(0,1,srv.GetAddressOf());
+    game.ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
+    MaterialCapture capture;
+    capture.program(shader.Get(),ps->GetBufferPointer(),ps->GetBufferSize());
+    auto stage=[&](UINT expectedLevel) {
+        capture.nextFrame();
+        MaterialCapture::Pending pending;
+        capture.sample(game.ctx.Get(),pending);
+        game.fence();
+        expect(pending.data && pending.data->textures[0],"No BC fixture texture");
+        const auto& image=pending.data->textures[0];
+        capture.mapReadback(game.ctx.Get());
+        // A nonblocking CPU fallback map can still return WAS_STILL_DRAWING
+        // just after the event. Only this single-plane fixture waits. Never
+        // remap a successful view or enter this loop for a GPU publication.
+        const auto deadline=GetTickCount64()+1000;
+        while(!image->blocks && !image->pendingCopy && GetTickCount64()<deadline) {
+            Sleep(1);
+            capture.mapReadback(game.ctx.Get());
+        }
+        auto data=capture.take(game.ctx.Get(),pending,[](auto*,auto*,auto&){return false;});
+        capture.copyReadback();
+        capture.unmapReadback(game.ctx.Get());
+        if(!data || !data->textures[0] || data->textures[0]->level!=expectedLevel) {
+            std::fprintf(stderr,"BC material read state: %s\n",capture.finish().c_str());
+        }
+        expect(data && data->textures[0] && data->textures[0]->level==expectedLevel,"Lost the selected BC mip");
+        return data;
+    };
+    std::vector<Snapshot> draws(1);
+    auto& s=draws[0];
+    const unsigned savedQuality=textureQuality.exchange(0);
+    s.material=stage(1);
+    expect(s.material->textures[0]->blocks && s.material->textures[0]->pixels.empty(),"Unnecessary CPU readback");
+    textureQuality=1;
+    auto fallback=stage(1); // The GPU publication has not been consumed yet.
+    expect(!fallback->textures[0]->blocks && fallback->textures[0]->pixels.size()==red.size()*8 &&
+           !std::memcmp(red.data(),fallback->textures[0]->pixels.data(),red.size()*8),"Busy-page fallback failed");
+    s.vs=std::make_shared<Program>();
+    const auto* code=static_cast<const BYTE*>(vs->GetBufferPointer());
+    s.vs->code.assign(code,code+vs->GetBufferSize());
+    s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0}};
+    const auto lens=ClipSource::perspective({1,1},1,.1f,100);
+    const float xyz[]={-1,-1,2,1,-1,2,0,1,2}, projection[]={lens.zScale,lens.zBias,.5f,.5f};
+    s.stride=12;s.indices={0,1,2};
+    s.vb.resize(sizeof(xyz));s.cb.resize(sizeof(projection));
+    std::memcpy(s.vb.data(),xyz,sizeof(xyz));std::memcpy(s.cb.data(),projection,sizeof(projection));
+    SurfaceMesh mesh;mesh.parts.push_back({0,lens});
+    NativeStereo native;
+    native.init(eyes.gpu.Get(),draws,mesh,NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),draws));
+    expect(native.count()==1 && native.blockImports()==1 && native.mipViews()==1,"BC material not bound");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=128;
+    d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> view;
+    check(eyes.gpu->CreateTexture2D(&d,nullptr,&target),"Private target");
+    check(eyes.gpu->CreateRenderTargetView(target.Get(),nullptr,&view),"Private RTV");
+    TransientImage point;point.w=point.h=1;point.format=d.Format;
+    auto probe=eyes.staging(point);
+    auto verifyPair=[&](UINT color) {
+      for(float x:{-.032f,.032f}) {
+        Eye eye;eye.position[0]=x;
+        native.draw(eyes.ctx.Get(),view.Get(),128,128,eye);
+        const D3D11_BOX centre{64,64,0,65,65,1};
+        eyes.ctx->CopySubresourceRegion(probe.Get(),0,0,0,0,target.Get(),0,&centre);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(eyes.ctx->Map(probe.Get(),0,D3D11_MAP_READ,0,&mapped),"Read eye pixel");
+        UINT actual{};
+        std::memcpy(&actual,mapped.pData,sizeof(actual));
+        eyes.ctx->Unmap(probe.Get(),0);
+        expect(actual==color,"BC pixel changed in an eye");
+      }
+    };
+    verifyPair(0xff0000ff);
+    auto next=[&](UINT width,UINT color) {
+        s.material=stage(0);
+        const auto& image=*s.material->textures[0];
+        expect(image.blocks && image.pixels.empty() && image.w==width && image.h==width &&
+               image.pitch==width*2,"Wrong GPU detail size or CPU fallback");
+        native.init(eyes.gpu.Get(),draws,mesh,NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),draws));
+        expect(native.count()==1 && native.blockImports()==1 && !native.mipViews(),"Wrong selected BC view");
+        verifyPair(color);
+    };
+    next(512,0xff00ff00);
+    textureQuality=2;
+    next(512,0xff00ff00);
+    // The resource has green mip 0, but the new SRV exposes only red mip 1.
+    D3D11_SHADER_RESOURCE_VIEW_DESC limited{};
+    srv->GetDesc(&limited);
+    limited.Texture2D.MostDetailedMip=1;
+    limited.Texture2D.MipLevels=1;
+    ComPtr<ID3D11ShaderResourceView> lower;
+    check(game.gpu->CreateShaderResourceView(source.texture.Get(),&limited,&lower),"Restricted mip view");
+    game.ctx->PSSetShaderResources(0,1,lower.GetAddressOf());
+    next(256,0xff0000ff);
+    game.ctx->ClearState();
+    textureQuality=savedQuality;
+    std::puts("PASS: GPU BC1 adaptive detail in both eyes, busy-page CPU fallback and SRV mip restriction.");
+}
+using Clock=std::chrono::steady_clock;
+double millis(Clock::time_point start) {return std::chrono::duration<double,std::milli>(Clock::now()-start).count();}
+double median(std::vector<double> x) {std::sort(x.begin(),x.end());return x[x.size()/2];}
+void benchmark(Device& game,Device& eyes) {
+    constexpr unsigned count=960;
+    BlockPublisher publisher;
+    BlockReader reader;
+    std::vector<Source> sources;
+    for(auto f:{DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC3_UNORM,DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC3_UNORM}) {
+        const auto i=sources.size();
+        sources.emplace_back(game,f,f,i==3?128:256,i>=2?128:256,0);
+    }
+    std::vector<ComPtr<ID3D11Texture2D>> stages;
+    std::vector<std::shared_ptr<TransientImage>> images;
+    std::vector<std::vector<BYTE>> cpu;
+    size_t total=0;
+    for(unsigned i=0;i<count;++i) {
+        auto& s=sources[i%4];
+        stages.push_back(game.staging(s.info));
+        images.push_back(std::make_shared<TransientImage>(s.info));
+        cpu.emplace_back(s.bytes.size());
+        total+=s.bytes.size();
+    }
+    std::vector<double> gpuSubmit,gpuImport,cpuSubmit,cpuRead;
+    BlockViews previous[2];
+    for(unsigned frame=0;frame<13;++frame) {
+        auto start=Clock::now();
+        for(unsigned i=0;i<count;++i) game.ctx->CopyResource(stages[i].Get(),sources[i%4].texture.Get());
+        const double stage=millis(start);
+        game.fence();
+        start=Clock::now();
+        for(unsigned i=0;i<count;++i) game.read(stages[i].Get(),sources[i%4].info,cpu[i].data());
+        const double read=millis(start);
+        publisher.next();
+        start=Clock::now();
+        for(unsigned i=0;i<count;++i) {
+            images[i]->blocks.reset();
+            expect(publisher.stage(game.ctx.Get(),sources[i%4].texture.Get(),0,*images[i]),"Benchmark stage");
+        }
+        const auto submit=millis(start);
+        game.fence();
+        start=Clock::now();
+        publisher.seal();
+        const double release=millis(start);
+        auto result=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+        expect(result.bytes==total && result.tiles.size()==count && !result.failures,"Incomplete benchmark import");
+        if(frame>=4) {
+            expect(result.reuses==count,"Benchmark did not reuse every private texture");
+            gpuSubmit.push_back(submit+release);gpuImport.push_back(result.ms);
+            cpuSubmit.push_back(stage);cpuRead.push_back(read);
+        }
+        eyes.fence();
+        previous[frame%2]=std::move(result);
+    }
+    std::printf("Median CPU submit/read %.3f/%.3f ms, GPU submit/import %.3f/%.3f ms, %u views, %zu bytes, fences excluded.\n",
+        median(cpuSubmit),median(cpuRead),median(gpuSubmit),median(gpuImport),count,total);
+}
+}
+int main() try {
+    Device game,eyes;
+    if(!game.create()) return 77;
+    vr::ComPtr<IDXGIDevice> dx;
+    vr::ComPtr<IDXGIAdapter> adapter;
+    vr::check(game.gpu.As(&dx),"Game DXGI device");
+    vr::check(dx->GetAdapter(&adapter),"Game adapter");
+    expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
+    exercise(game,eyes);
+    material(game,eyes);
+    benchmark(game,eyes);
+    vr::check(game.gpu->GetDeviceRemovedReason(),"Game device removed");
+    vr::check(eyes.gpu->GetDeviceRemovedReason(),"Private eye device removed");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"Shared block test failed. %s\n",e.what());
+    return 1;
+}

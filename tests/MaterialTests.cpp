@@ -1,0 +1,1091 @@
+// Synthetic materials on two independent WARP devices. The replay receives
+// only the transient Snapshot, after all source COM objects are released.
+#include "MaterialCapture.h"
+#include "NativeStereo.h"
+#include "Diffuse.h"
+#include <DirectXMath.h>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace vr;
+static_assert(MaterialCapture::programFits(1200,5u<<20,8192));
+static_assert(MaterialCapture::programFits(8191,(24u<<20)-256,256));
+static_assert(!MaterialCapture::programFits(8192,0,256));
+static_assert(!MaterialCapture::programFits(512,(24u<<20)-255,256));
+static_assert(!MaterialCapture::programFits(0,SIZE_MAX,256));
+using Microsoft::WRL::ComPtr;
+constexpr UINT w=500,h=300;
+constexpr Lens lens{1.f,float(h)/w};
+constexpr float n=.1f,f=100.f;
+
+void expect(bool ok,const char* reason) {
+    if(!ok) throw std::runtime_error(reason);
+}
+struct Device {
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<ID3D11DeviceContext> ctx;
+    Device() {
+        expect(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,
+             D3D11_SDK_VERSION,&gpu,nullptr,&ctx)),"Create WARP device");
+    }
+    void wait() {
+        const D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
+        ComPtr<ID3D11Query> fence;
+        expect(SUCCEEDED(gpu->CreateQuery(&d,&fence)),"Create staging fence");
+        ctx->End(fence.Get());
+        ctx->Flush();
+        const auto start=GetTickCount64();
+        HRESULT hr;
+        while((hr=ctx->GetData(fence.Get(),nullptr,0,0))==S_FALSE) {
+            expect(GetTickCount64()-start<5000,"WARP staging timeout");
+            Sleep(1);
+        }
+        expect(hr==S_OK,"WARP staging fence");
+    }
+};
+
+ComPtr<ID3DBlob> compile(const char* text,const char* profile) {
+    ComPtr<ID3DBlob> code,errors;
+    if(FAILED(D3DCompile(text,std::strlen(text),nullptr,nullptr,nullptr,"main",profile,
+                         D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&errors)))
+        throw std::runtime_error(errors ? static_cast<const char*>(errors->GetBufferPointer()) :
+                                 "Material shader compilation failed");
+    return code;
+}
+bool read(ID3D11DeviceContext* c,ID3D11Buffer* buffer,std::vector<uint8_t>& bytes) {
+    D3D11_BUFFER_DESC d{};
+    buffer->GetDesc(&d);
+    bytes.resize(d.ByteWidth);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if(FAILED(c->Map(buffer,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return false;
+    std::memcpy(bytes.data(),m.pData,d.ByteWidth);
+    c->Unmap(buffer,0);
+    return true;
+}
+void assign(std::vector<uint8_t>& bytes,const void* data,size_t nbytes) {
+    const auto* ptr=static_cast<const uint8_t*>(data);
+    bytes.assign(ptr,ptr+nbytes);
+}
+
+ComPtr<ID3DBlob> stripped(const ComPtr<ID3DBlob>& code) {
+    ComPtr<ID3DBlob> result;
+    expect(SUCCEEDED(D3DStripShader(code->GetBufferPointer(),code->GetBufferSize(),
+                                  D3DCOMPILER_STRIP_REFLECTION_DATA,&result)),
+           "Strip pixel shader reflection data");
+    return result;
+}
+
+void rejectPrimitiveId(Device& source, MaterialCapture& capture) {
+    // The caller has all required resources bound. The only incompatible
+    // input is the primitive ID, which our inserted GS cannot supply.
+    auto code=compile(R"(
+        Texture2D<float4> pattern:register(t3);
+        SamplerState textureSampler:register(s2);
+        float4 main(float2 uv:TEXCOORD0, uint id:SV_PrimitiveID):SV_Target {
+            return pattern.Sample(textureSampler,uv)*(1.0+(id&1u));
+        })","ps_5_0");
+    for (const auto& bytes : {code,stripped(code)}) {
+        expect(!supportsMaterialInputs(bytes->GetBufferPointer(),bytes->GetBufferSize()),
+               "Accepted an unforwarded primitive ID");
+        ComPtr<ID3D11PixelShader> ps;
+        expect(SUCCEEDED(source.gpu->CreatePixelShader(bytes->GetBufferPointer(),bytes->GetBufferSize(),
+                                                      nullptr,&ps)), "Primitive ID fixture");
+        capture.program(ps.Get(),bytes->GetBufferPointer(),bytes->GetBufferSize());
+        source.ctx->PSSetShader(ps.Get(),nullptr,0);
+        MaterialCapture::Pending pending;
+        capture.sample(source.ctx.Get(),pending);
+        expect(!pending.data,"Primitive ID shader reached material staging");
+    }
+}
+
+std::shared_ptr<Material> capture() {
+    Device source;
+    auto* c=source.ctx.Get();
+    auto code=compile(R"(
+        Texture2D<float4> pattern:register(t3);
+        SamplerState textureSampler:register(s2);
+        cbuffer Tint:register(b1) { float4 gain; }
+        float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            return gain*pattern.Sample(textureSampler,uv);
+        })","ps_5_0");
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(source.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),
+                                                  nullptr,&ps)),"Source pixel shader");
+    MaterialCapture capture;
+    capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    c->PSSetShader(ps.Get(),nullptr,0);
+
+    // Odd row size forces a compact copy across any driver row padding.
+    constexpr uint32_t red=0xff0000ff,green=0xff00ff00,blue=0xffff0000,magenta=0xffff00ff;
+    const uint32_t colors[3][7]{
+        {green,green,green,green,green,green,green},
+        {magenta,magenta,magenta,magenta,magenta,magenta,magenta},
+        {red,red,red,red,blue,blue,blue}
+    };
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width=7; td.Height=3;
+    td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+    td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA pixels{colors,sizeof(colors[0]),0};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    expect(SUCCEEDED(source.gpu->CreateTexture2D(&td,&pixels,&texture)) &&
+           SUCCEEDED(source.gpu->CreateShaderResourceView(texture.Get(),nullptr,&srv)),"Pattern texture");
+    D3D11_SAMPLER_DESC sd{};
+    sd.AddressU=D3D11_TEXTURE_ADDRESS_WRAP;
+    sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    sd.MaxAnisotropy=1;
+    sd.MaxLOD=D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sampler;
+    expect(SUCCEEDED(source.gpu->CreateSamplerState(&sd,&sampler)),"Pattern sampler");
+    c->PSSetSamplers(2,1,sampler.GetAddressOf());
+
+    const float gain[4]{.5f,.75f,1,1};
+    D3D11_BUFFER_DESC bd{};
+    bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    bd.ByteWidth=sizeof(gain);
+    const D3D11_SUBRESOURCE_DATA constants{gain,0,0};
+    ComPtr<ID3D11Buffer> tint;
+    expect(SUCCEEDED(source.gpu->CreateBuffer(&bd,&constants,&tint)),"Tint constants");
+    c->PSSetConstantBuffers(1,1,tint.GetAddressOf());
+
+    MaterialCapture::Pending missing,pending;
+    capture.sample(c,missing);
+    expect(!missing.data,"Material with a missing texture was accepted");
+    c->PSSetShaderResources(3,1,srv.GetAddressOf());
+    rejectPrimitiveId(source,capture);
+    auto ordinary=stripped(code);
+    expect(supportsMaterialInputs(ordinary->GetBufferPointer(),ordinary->GetBufferSize()),
+           "Rejected compatible stripped pixel shader");
+    c->PSSetShader(ps.Get(),nullptr,0);
+    capture.sample(c,pending);
+    expect(pending.data!=nullptr,"Valid material rejected");
+    expect(pending.data->program->fixedCoverage,"opaque shader missed the depth-only path");
+    auto cutout=stripped(compile(R"(
+        Texture2D<float4> pattern:register(t3);
+        SamplerState textureSampler:register(s2);
+        float4 main(float2 uv:TEXCOORD0):SV_Target {
+            float4 color=pattern.Sample(textureSampler,uv);
+            clip(color.a-.4); return color;
+        })","ps_5_0"));
+    ComPtr<ID3D11PixelShader> cutShader;
+    expect(SUCCEEDED(source.gpu->CreatePixelShader(cutout->GetBufferPointer(),cutout->GetBufferSize(),
+                                                  nullptr,&cutShader)),"cutout pixel shader");
+    capture.program(cutShader.Get(),cutout->GetBufferPointer(),cutout->GetBufferSize());
+    c->PSSetShader(cutShader.Get(),nullptr,0);
+    MaterialCapture::Pending tested;
+    capture.sample(c,tested);
+    expect(tested.data && !tested.data->program->fixedCoverage,"discard shader marked depth-only");
+    // Change both source resources after the copies were scheduled.
+    c->ClearState();
+    const uint32_t blank[3][7]{};
+    c->UpdateSubresource(texture.Get(),0,nullptr,blank,sizeof(blank[0]),0);
+    c->UpdateSubresource(tint.Get(),0,nullptr,blank,0,0);
+    source.wait();
+    capture.resolve(c);
+    expect(!capture.take(c,missing,read),"Materialized a missing texture");
+    auto material=capture.take(c,pending,read);
+    // Repeated BC textures are frozen within a single rendering pass.
+    // An updated DEFAULT texture must be observed on the next capture.
+    const bool enabled=blockTransferEnabled.exchange(false);
+    for(auto format:{DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC7_UNORM,DXGI_FORMAT_BC6H_UF16,
+                     DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB}) {
+        const bool rgba=format==DXGI_FORMAT_B8G8R8A8_UNORM || format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        td.MipLevels=rgba?3:1;
+        const UINT pitch=format==DXGI_FORMAT_BC1_UNORM ? 8u:16u;
+        const UINT bytes=rgba?64:pitch;
+        td.Width=td.Height=4;td.Format=format;
+        ComPtr<ID3D11Texture2D> tile;
+        ComPtr<ID3D11ShaderResourceView> tileView;
+        expect(SUCCEEDED(source.gpu->CreateTexture2D(&td,nullptr,&tile)) &&
+               SUCCEEDED(source.gpu->CreateShaderResourceView(tile.Get(),nullptr,&tileView)),"BC surface material");
+        std::shared_ptr<TransientImage> previous;
+        for(uint64_t generation:{3ull,9ull}) {
+            capture.nextFrame();
+            c->PSSetShader(ps.Get(),nullptr,0);c->PSSetSamplers(2,1,sampler.GetAddressOf());
+            c->PSSetConstantBuffers(1,1,tint.GetAddressOf());
+            const uint64_t first[8]{generation,generation+17};
+            c->UpdateSubresource(tile.Get(),0,nullptr,first,pitch,0);
+            c->PSSetShaderResources(3,1,tileView.GetAddressOf());
+            MaterialCapture::Pending opaque,again;
+            capture.sample(c,opaque);
+            // More binds than the per-frame plane limit must leave room for
+            // a changed resource in the subsequent transparent pass.
+            for(int draw=0;draw<2050;++draw) {
+                MaterialCapture::Pending repeated;
+                capture.sample(c,repeated);
+                expect(opaque.data && repeated.data && opaque.data->textures[3]==repeated.data->textures[3],
+                       "Repeated opaque draws exhausted material budget");
+            }
+            capture.sample(c,again);
+            const uint64_t updated[8]{generation+1,generation+18};
+            c->UpdateSubresource(tile.Get(),0,nullptr,updated,pitch,0);
+            MaterialCapture::Pending a,b;
+            capture.sample(c,a,true,true);capture.sample(c,b,true,true);
+            source.wait();capture.resolve(c);
+            auto op=capture.take(c,opaque,read),op2=capture.take(c,again,read);
+            const auto one=capture.take(c,a,read),two=capture.take(c,b,read);
+            expect(op && op2 && one && op->textures[3]==op2->textures[3] &&
+                   op->textures[3]!=one->textures[3] && op->textures[3]->pixels.size()==bytes &&
+                   !std::memcmp(op->textures[3]->pixels.data(),first,bytes),
+                   "Primary texture leaked across material passes");
+            expect(one && two && one->textures[3]==two->textures[3] && one->textures[3]!=previous,
+                   "Repeated surface texture was not scoped to this pass");
+            previous=one->textures[3];
+            expect(previous && previous->pixels.size()==bytes && !std::memcmp(previous->pixels.data(),updated,bytes),
+                   "Stale compressed material");
+        }
+    }
+    blockTransferEnabled=enabled;
+    std::puts(capture.finish().c_str());
+    expect(material && material->program && material->program->textures==(1u<<3) &&
+           material->program->samplers==(1u<<2) && material->program->constants==(1u<<1),
+           "Incorrect shader register masks");
+    auto image=material->textures[3];
+    expect(image && image->w==7 && image->h==3 && image->pitch==sizeof(colors[0]) &&
+           image->pixels.size()==sizeof(colors) && !std::memcmp(image->pixels.data(),colors,sizeof(colors)),
+           "Incorrect texture staging or row pitch");
+    expect(material->samplers[2].AddressU==D3D11_TEXTURE_ADDRESS_WRAP &&
+           material->constants[1].size()==sizeof(gain) &&
+           !std::memcmp(material->constants[1].data(),gain,sizeof(gain)),"Sampler or constants changed");
+    return material;
+}
+
+Snapshot fixture() {
+    Snapshot s;
+    s.material=capture();
+    auto code=compile(R"(
+        cbuffer Camera:register(b0) { row_major float4x4 lens; }
+        struct V { float4 clip:SV_Position; float2 uv:TEXCOORD0; };
+        V main(float3 p:POSITION,float2 uv:TEXCOORD0) {
+            V v; v.clip=mul(float4(p,1),lens); v.uv=uv; return v;
+        })","vs_5_0");
+    s.vs=std::make_shared<Program>();
+    assign(s.vs->code,code->GetBufferPointer(),code->GetBufferSize());
+    s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0},
+              {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,12}};
+    struct Vertex { float x,y,z,u,v; };
+    std::vector<Vertex> vertices;
+    auto panel=[&](float z,float x,float y,float v) {
+        const auto base=UINT(vertices.size());
+        // U extends from 1 to 2. Only a restored wrap sampler reveals the
+        // red half of the far panel. V selects a different row per surface.
+        for(int i=0;i<4;++i) vertices.push_back({i%2 ? x:-x,i/2 ? -y:y,z,i%2 ? 2.f:1.f,v});
+        for(UINT i:{0u,1u,2u,2u,1u,3u}) s.indices.push_back(base+i);
+    };
+    panel(2,.32f,.32f,1.f/6); // The first panel's green centre must remain visible.
+    panel(4,3.2f,1.6f,5.f/6);
+    s.stride=sizeof(Vertex);
+    assign(s.vb,vertices.data(),vertices.size()*s.stride);
+    DirectX::XMFLOAT4X4 projection;
+    DirectX::XMStoreFloat4x4(&projection,DirectX::XMMatrixPerspectiveFovLH(
+        2*std::atan(lens.tanY),float(w)/h,n,f));
+    assign(s.cb,&projection,sizeof(projection));
+    return s;
+}
+
+struct Pixel { uint8_t r,g,b,a; };
+using Image=std::vector<Pixel>;
+struct Replay:Device {
+    NativeStereo native;
+    ComPtr<ID3D11Texture2D> out,stage;
+    ComPtr<ID3D11RenderTargetView> target;
+    explicit Replay(const std::vector<Snapshot>& draws) {
+        SurfaceMesh mesh;
+        mesh.parts.push_back({0,ClipSource::perspective(lens,1,n,f)});
+        native.init(gpu.Get(),draws,mesh);
+        expect(native.count()==1 && native.images()==1 && !native.failed() && !native.mipViews(),
+               "Material draw was incomplete or rejected");
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width=w; td.Height=h; td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+        td.BindFlags=D3D11_BIND_RENDER_TARGET;
+        expect(SUCCEEDED(gpu->CreateTexture2D(&td,nullptr,&out)) &&
+               SUCCEEDED(gpu->CreateRenderTargetView(out.Get(),nullptr,&target)),"Stereo target");
+        td.BindFlags=0;
+        td.Usage=D3D11_USAGE_STAGING;
+        td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        expect(SUCCEEDED(gpu->CreateTexture2D(&td,nullptr,&stage)),"Stereo readback");
+    }
+    Image draw(float offset,bool skip,NeutralLight* stable=nullptr) {
+        Eye eye;
+        eye.position[0]=offset;
+        eye.down=-lens.tanY; eye.up=lens.tanY;
+        const float black[4]{};
+        ctx->ClearRenderTargetView(target.Get(),black);
+        native.draw(ctx.Get(),target.Get(),w,h,eye,skip,true,false,true,stable);
+        ctx->CopyResource(stage.Get(),out.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&map)),"Map stereo image");
+        Image pixels(w*h);
+        for(UINT y=0;y<h;++y)
+            std::memcpy(&pixels[y*w],static_cast<const BYTE*>(map.pData)+y*map.RowPitch,w*sizeof(Pixel));
+        ctx->Unmap(stage.Get(),0);
+        return pixels;
+    }
+};
+
+void lightDepth(const Snapshot& base) {
+    Device game;
+    Replay xr({base});
+    auto* c=game.ctx.Get();
+    MaterialCapture capture;
+    auto code=compile(R"(
+        Texture2D<float> atlas:register(t2);
+        SamplerComparisonState light:register(s2);
+        float4 main(float2 uv:TEXCOORD0) : SV_Target {
+            float visible=atlas.SampleCmpLevelZero(light,frac(uv),.5);
+            return float4(visible,atlas.Load(int3(4,4,0)),0,1);
+        })","ps_5_0");
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),"Comparison program");
+    capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    D3D11_TEXTURE2D_DESC d{};
+    d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.Width=d.Height=128;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    ComPtr<ID3D11Texture2D> map;
+    ComPtr<ID3D11DepthStencilView> z;
+    ComPtr<ID3D11ShaderResourceView> v;
+    D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+    ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+    srv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels=1;
+    expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,nullptr,&map)) &&
+        SUCCEEDED(game.gpu->CreateDepthStencilView(map.Get(),&ds,&z)) &&
+        SUCCEEDED(game.gpu->CreateShaderResourceView(map.Get(),&srv,&v)),"Comparison resource");
+    D3D11_SAMPLER_DESC sd{};
+    sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
+    sd.ComparisonFunc=D3D11_COMPARISON_LESS;sd.MaxLOD=FLT_MAX;sd.MaxAnisotropy=1;
+    ComPtr<ID3D11SamplerState> sampler;
+    expect(SUCCEEDED(game.gpu->CreateSamplerState(&sd,&sampler)),"Comparison sampler");
+    D3D11_VIEWPORT vp{0,0,128,128,0,1};
+    c->PSSetShader(ps.Get(),nullptr,0);c->PSSetSamplers(2,1,sampler.GetAddressOf());
+    c->PSSetShaderResources(2,1,v.GetAddressOf());
+    c->RSSetViewports(1,&vp);
+    MaterialCapture::Pending screen;
+    capture.sample(c,screen);
+    expect(!screen.data,"Game camera depth was accepted as a shadow atlas");
+    vp.Width=w;vp.Height=h;
+    c->RSSetViewports(1,&vp);
+    SurfaceMesh mesh;
+    mesh.parts.push_back({0,ClipSource::perspective(lens,1,n,f)});
+    for(float depth:{.25f,.75f}) {
+        capture.nextFrame();
+        ID3D11ShaderResourceView* none{};
+        c->PSSetShaderResources(2,1,&none);
+        c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,depth,149);
+        c->PSSetShaderResources(2,1,v.GetAddressOf());
+        MaterialCapture::Pending a,b;
+        capture.sample(c,a);capture.sample(c,b);
+        c->PSSetShaderResources(2,1,&none);
+        c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH,1.f-depth,0);
+        game.wait();capture.resolve(c);
+        auto draw=base;
+        draw.material=capture.take(c,a,read);
+        auto other=capture.take(c,b,read);
+        expect(draw.material && other && draw.material->textures[2] &&
+            draw.material->textures[2]==other->textures[2],"Missing shared light-depth snapshot");
+        xr.native.init(xr.gpu.Get(),{draw},mesh);
+        expect(xr.native.count()==1,"Comparison draw was rejected");
+        for(float side:{-.032f,.032f}) {
+            const auto pixel=xr.draw(side,false)[w*h/2+w/2];
+            expect(pixel.r==(depth>.5f?255:0) && std::abs(int(pixel.g)-depth*255)<2,
+                "Incorrect depth channel, comparison sampler or stale shadow");
+        }
+    }
+    std::puts("PASS: original light-space shadow and comparison sampler, isolated from viewer depth.");
+}
+void retainedViewLight(const Snapshot& original) {
+    Snapshot farPanel=original,nearPanel=original;
+    farPanel.indices.erase(farPanel.indices.begin(),farPanel.indices.begin()+6);
+    nearPanel.indices.resize(6);
+    Snapshot auxiliary=nearPanel;
+    {
+        Device source;
+        MaterialCapture capture;
+        auto* c=source.ctx.Get();
+        // Identical bytes. Only the mutable, single-level bindings qualify.
+        const std::vector<uint32_t> red(512*512,0xffff0000u);
+        auto image=[&](D3D11_USAGE usage) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=d.Height=512;
+            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+            d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Usage=usage;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            if(usage==D3D11_USAGE_DEFAULT) d.BindFlags|=D3D11_BIND_RENDER_TARGET;
+            const D3D11_SUBRESOURCE_DATA data{red.data(),512*4,0};
+            ComPtr<ID3D11Texture2D> texture;
+            ComPtr<ID3D11ShaderResourceView> view;
+            expect(SUCCEEDED(source.gpu->CreateTexture2D(&d,&data,&texture)) &&
+                   SUCCEEDED(source.gpu->CreateShaderResourceView(texture.Get(),nullptr,&view)),
+                   "View-light fixture texture");
+            return view;
+        };
+        auto light=image(D3D11_USAGE_DEFAULT),ordinary=image(D3D11_USAGE_IMMUTABLE);
+        ComPtr<ID3D11SamplerState> sampler;
+        expect(SUCCEEDED(source.gpu->CreateSamplerState(&original.material->samplers[2],&sampler)),
+               "View-light fixture sampler");
+        c->PSSetSamplers(0,1,sampler.GetAddressOf());
+        auto sample=[&](UINT slot,ID3D11ShaderResourceView* view,MaterialCapture::Pending& pending) {
+            const std::string shader="Texture2D<float4> pattern:register(t"+std::to_string(slot)+");"+R"(
+                SamplerState lookup:register(s0);
+                float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                    return pattern.Sample(lookup,pos.xy/512.0+uv*.001);
+                })";
+            auto code=compile(shader.c_str(),"ps_5_0");
+            ComPtr<ID3D11PixelShader> ps;
+            expect(SUCCEEDED(source.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),
+                                                          nullptr,&ps)),"View-light fixture shader");
+            capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+            c->PSSetShader(ps.Get(),nullptr,0);
+            c->PSSetShaderResources(slot,1,&view);
+            capture.sample(c,pending);
+        };
+        MaterialCapture::Pending alias,lit,plain;
+        // t13 is staged on CPU even on devices supporting shared lights.
+        // The same SRV at t14 should inherit the pixels and retain its role.
+        sample(13,light.Get(),alias);
+        sample(14,light.Get(),lit);
+        sample(14,ordinary.Get(),plain);
+        source.wait();
+        capture.resolve(c);
+        nearPanel.material=capture.take(c,lit,read);
+        farPanel.material=capture.take(c,plain,read);
+        expect(alias.data && alias.data->viewLight13 && !alias.data->viewLight14 && nearPanel.material && farPanel.material &&
+               nearPanel.material->viewLight14 && !farPanel.material->viewLight14 &&
+               nearPanel.material->textures[14]==alias.data->textures[13] &&
+               !nearPanel.material->textures[14]->light,"Lost view-light provenance on CPU staging");
+        auxiliary.material=capture.take(c,alias,read);
+    }
+    Replay replay({farPanel});
+    Replay secondary({farPanel});
+    NativeStereo previous;
+    SurfaceMesh mesh;
+    for(unsigned i=0;i<2;++i) mesh.parts.push_back({i,ClipSource::perspective(lens,1,n,f)});
+    previous.init(replay.gpu.Get(),{farPanel,nearPanel},mesh);
+    CameraDelta identity{{1,0,0,0,1,0,0,0,1},{}};
+    expect(previous.count()==2 && replay.native.append(std::move(previous),identity),
+           "Failed to retain CPU-staged light");
+    NativeStereo priorAux;
+    priorAux.init(secondary.gpu.Get(),{farPanel,auxiliary},mesh);
+    expect(priorAux.count()==2 && secondary.native.append(std::move(priorAux),identity),
+           "Failed to retain auxiliary view light");
+    NeutralLight stable;
+    stable.intensity(.25f);
+    for(float offset:{-.032f,.032f}) {
+        auto pixels=replay.draw(offset,false,&stable);
+        const auto a=pixels[w*150+100],b=pixels[w*150+250];
+        expect(a.r==255 && !a.g && !a.b && b.r>=63 && b.r<=64 && b.g==b.r && b.b==b.r &&
+               replay.native.submission().neutralBinds==1,"Retained light leaked or replaced a normal material");
+        const auto raw=replay.draw(offset,false)[w*150+250];
+        expect(raw.r==255 && !raw.g && !raw.b && !replay.native.submission().neutralBinds,
+               "Neutral light persisted without an explicit request");
+        const auto other=secondary.draw(offset,false,&stable);
+        const auto unmodified=other[w*150+100],replaced=other[w*150+250];
+        expect(unmodified.r==255 && !unmodified.g && !unmodified.b && replaced.r>=63 &&
+               replaced.r<=64 && replaced.g==replaced.r && replaced.b==replaced.r &&
+               secondary.native.submission().neutralBinds==1,"Auxiliary screen light survived in one eye");
+    }
+}
+
+double centre(const Image& image,bool nearPanel) {
+    const UINT row=nearPanel ? h/2 : h/2-70;
+    double sum=0;
+    unsigned count=0;
+    for(UINT x=0;x<w;++x) {
+        const auto& p=image[w*row+x];
+        if(nearPanel ? p.g>170 : (p.r>110 || p.b>240)) {
+            sum+=x+.5;
+            ++count;
+        }
+    }
+    expect(count==(nearPanel ? 80u : 400u),"Incorrect panel coverage");
+    return sum/count;
+}
+
+void diffuseFallback(const Snapshot& original) {
+    Snapshot s=original;
+    s.material=std::make_shared<Material>();
+    auto program=s.material->program=std::make_shared<PixelProgram>();
+    program->textures=program->samplers=1;
+    s.material->samplers[0]=original.material->samplers[2];
+    auto image=s.material->textures[0]=std::make_shared<TransientImage>(*original.material->textures[3]);
+    // Alpha on the green panel is zero. The opaque fallback must preserve
+    // the panel, while a shader with an explicit discard should expose red.
+    for(UINT x=0;x<image->w;++x) image->pixels[x*4+3]=0;
+    expect(diffuseShader({}).empty() && diffuseShader(original.material->program->code).empty(),
+           "Accepted missing or non-vertex bytecode");
+    program->code=diffuseShader(s.vs->code);
+    expect(!program->code.empty(),"Could not link TEXCOORD0 diffuse fallback");
+    Replay opaque({s});
+    for(float offset:{-.032f,.032f}) {
+        const auto pixels=opaque.draw(offset,false);
+        const auto a=pixels[w*150+100],b=pixels[w*150+250],c=pixels[w*150+400];
+        expect(a.r>220 && a.g<16 && a.b<16 && c.b>220 && c.r<16 && c.g<16,
+               "Diffuse fallback lost t0, wrap sampler or UV linkage");
+        expect(b.g>220 && b.r<16 && b.b<16 && b.a==255,
+               "Opaque diffuse fallback discarded gloss alpha");
+    }
+    // The exact same valid bytecode is now cached. A pending translation
+    // must never enter replay, even when the cache would otherwise hit.
+    SurfaceMesh mesh;
+    mesh.parts.push_back({0,ClipSource::perspective(lens,1,n,f)});
+    program->needsDiffuse=true;
+    opaque.native.init(opaque.gpu.Get(),{s},mesh);
+    expect(!opaque.native.count() && opaque.native.failed()==1,
+           "Pending diffuse translation reached native replay");
+    program->code.clear();
+
+    auto vs=compile(R"(
+        cbuffer Camera:register(b0) { row_major float4x4 lens; }
+        struct V { float4 clip:SV_Position; float4 uvData:TEXCOORD2; };
+        V main(float3 p:POSITION,float2 uv:TEXCOORD0) {
+            V v; v.clip=mul(float4(p,1),lens); v.uvData=float4(0,0,uv.y,uv.x); return v;
+        })","vs_5_0");
+    auto ps=stripped(compile(R"(
+        Texture2D<float4> diffuse:register(t0);
+        SamplerState surfaceSampler:register(s0);
+        float4 main(float4 pos:SV_Position,float4 uvData:TEXCOORD2):SV_Target {
+            float4 c=diffuse.Sample(surfaceSampler,uvData.wz);
+            clip(c.a-0.4); return c;
+        })","ps_5_0"));
+    s.vs=std::make_shared<Program>();
+    assign(s.vs->code,vs->GetBufferPointer(),vs->GetBufferSize());
+    expect(diffuseShader(s.vs->code).empty(),"Guessed UVs without TEXCOORD0 or a direct t0 sample");
+    assign(program->diffuseSource,ps->GetBufferPointer(),ps->GetBufferSize());
+    MaterialCapture worker;
+    std::vector<Snapshot> batch{s,s,s};
+    batch.back().vs=std::make_shared<Program>();
+    std::puts(worker.finishDiffuse(batch).c_str());
+    expect(batch[0].material && batch[0].material->program && batch[1].material &&
+           !batch[0].material->program->needsDiffuse && !batch[0].material->program->code.empty() &&
+           batch[0].material->program==batch[1].material->program,
+           "Could not link and reuse packed t0 coordinates from stripped shader");
+    expect(!batch[2].material && batch[2].indices==s.indices && s.material->program==program &&
+           program->needsDiffuse && program->code.empty(),"Shared fallback leaked to an invalid VS");
+    Replay cutout({batch.front()});
+    const auto pixels=cutout.draw(0,false);
+    const auto centrePixel=pixels[w*150+250],rightPixel=pixels[w*150+400];
+    expect(centrePixel.r>220 && centrePixel.g<16 && centrePixel.b<16 &&
+           rightPixel.b>220 && rightPixel.g<16 && rightPixel.r<16,
+           "Packed diffuse UVs or alpha cutout changed");
+}
+
+void packedConstants(Replay& replay,const Snapshot& source,const Image& left,const Image& right) {
+    // Force the first VS range to occupy all 4096 shader constants. Its
+    // offscreen projection and black PS tint must never reach later draws.
+    Snapshot hidden=source;
+    hidden.cb.resize(65536,0);
+    const float shift=5;
+    std::memcpy(hidden.cb.data()+8*sizeof(float),&shift,sizeof(shift));
+    hidden.material=std::make_shared<Material>(*source.material);
+    hidden.material->constants[1].assign(16,0);
+    std::vector<Snapshot> batch{hidden,source,source};
+    SurfaceMesh mesh;
+    for(unsigned i=0;i<3;++i) mesh.parts.push_back({i,ClipSource::perspective(lens,1,n,f)});
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    const bool canOffset=SUCCEEDED(replay.gpu->CheckFeatureSupport(
+        D3D11_FEATURE_D3D11_OPTIONS,&options,sizeof(options))) && options.ConstantBufferOffsetting;
+    for(bool packed:{false,true,false}) {
+        replay.native.init(replay.gpu.Get(),batch,mesh,{},packed);
+        expect(replay.native.count()==3 && !replay.native.failed(),"Missing constant-buffer draw");
+        if(packed && canOffset) {
+            expect(replay.native.packedDraws()==3 && replay.native.packedRanges()==4 &&
+                   replay.native.packedBytes()==65536+3*256,"Incorrect alignment, range count or duplicate folding");
+        } else expect(!replay.native.packedDraws() && !replay.native.packedBytes(),
+                      "Legacy constant binding path was bypassed");
+        const auto a=replay.draw(-.032f,false),b=replay.draw(.032f,false);
+        expect(!std::memcmp(a.data(),left.data(),a.size()*sizeof(Pixel)) &&
+               !std::memcmp(b.data(),right.data(),b.size()*sizeof(Pixel)),
+               "Constant ranges changed colour or geometry in a stereo eye");
+    }
+    std::printf("Multi-draw constant offsets supported %u, both eye images identical.\n",unsigned(canOffset));
+}
+void detailBudget() {
+    const auto color=MaterialCapture::colorQuality;
+    expect(!color(0,0,DXGI_FORMAT_BC3_UNORM) && color(1,0,DXGI_FORMAT_BC3_UNORM)==1 &&
+           !color(1,1,DXGI_FORMAT_BC1_UNORM) && color(1,1,DXGI_FORMAT_BC1_UNORM_SRGB)==1 &&
+           color(2,2,DXGI_FORMAT_BC3_UNORM)==2 && !color(2,1,DXGI_FORMAT_BC5_UNORM) &&
+           !color(2,14,DXGI_FORMAT_BC3_UNORM),"Texture detail touched an unrelated binding");
+    for(UINT stride:{8u,16u}) {
+        BlockDetail budget;
+        const UINT height=stride==8?1024:1536;
+        const size_t increase=3u*64*64*stride;
+        expect(budget.allow(1,stride,height,0,128,increase),"No detail on the first capture");
+        budget.upgradedRows=128;
+        expect(!budget.allow(2,stride,height,128,128,increase),"First capture reserved multiple shelves");
+        // A complete page of 256-square ordinary mips gets no upgrades
+        // on the next pass, including for High. Pressure then decays.
+        for(UINT i=0;i<(height/64)*(BlockDetail::width/64);++i) budget.observe(64,64);
+        budget.next();
+        expect(budget.forecast==height && !budget.allow(2,stride,height,0,128,increase),
+               "Dense atlas lost space for ordinary mips");
+        budget.observe(64,64);
+        budget.next();
+        expect(budget.allow(1,stride,height,0,128,increase) &&
+               !budget.allow(2,stride,height,height-128,128,increase),"Incorrect atlas reserve");
+        budget.extra=size_t(3)*stride/8*(1u<<20);
+        expect(!budget.allow(1,stride,height,0,0,increase) && budget.allow(2,stride,height,0,0,increase),
+               "Normal and High transfer limits");
+        budget.extra*=2;
+        expect(!budget.allow(2,stride,height,0,0,increase),"High transfer cap exceeded");
+    }
+}
+void screenPane(const Snapshot& solid,const Snapshot& pane) {
+    Device game;
+    MaterialCapture capture;
+    auto code=compile(R"(
+        Texture2D<float4> scene:register(t14);
+        Texture2D<float> depth:register(t12);
+        SamplerState s:register(s14);
+        cbuffer Screen:register(b0) { float2 viewport;float2 material; };
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float2 at=p.xy*viewport;
+            return float4(scene.Sample(s,at).r,depth.Sample(s,at),material.x*1024,1);
+        })","ps_5_0");
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),"Refraction PS");
+    capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    auto make=[](Device& dev,UINT width,UINT height,DXGI_FORMAT format,const void* pixels=nullptr) {
+        D3D11_TEXTURE2D_DESC d{};d.Width=width;d.Height=height;d.Format=format;
+        d.SampleDesc.Count=d.ArraySize=d.MipLevels=1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> tex;
+        ComPtr<ID3D11ShaderResourceView> view;
+        D3D11_SUBRESOURCE_DATA init{pixels,4*width,0};
+        expect(SUCCEEDED(dev.gpu->CreateTexture2D(&d,pixels?&init:nullptr,&tex)) &&
+               SUCCEEDED(dev.gpu->CreateShaderResourceView(tex.Get(),nullptr,&view)),"Refraction input");
+        return view;
+    };
+    auto bg=make(game,2048,1024,DXGI_FORMAT_B8G8R8A8_UNORM);
+    auto depth=make(game,2048,1024,DXGI_FORMAT_R32_FLOAT);
+    const float params[]={1.f/2048,1.f/1024,1.f/2048,1.f/1024};
+    D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(params);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA init{params,0,0};
+    ComPtr<ID3D11Buffer> cb;
+    ComPtr<ID3D11SamplerState> sampler;
+    expect(SUCCEEDED(game.gpu->CreateBuffer(&bd,&init,&cb)) &&
+           SUCCEEDED(game.gpu->CreateSamplerState(&solid.material->samplers[2],&sampler)),"Screen resources");
+    auto c=game.ctx.Get();
+    D3D11_VIEWPORT vp{0,0,2048,1024,0,1};
+    c->RSSetViewports(1,&vp);c->PSSetShader(ps.Get(),nullptr,0);
+    c->PSSetShaderResources(14,1,bg.GetAddressOf());c->PSSetShaderResources(12,1,depth.GetAddressOf());
+    c->PSSetConstantBuffers(0,1,cb.GetAddressOf());c->PSSetSamplers(14,1,sampler.GetAddressOf());
+    MaterialCapture::Pending pending;
+    capture.sample(c,pending,true,true);c->ClearState();game.wait();capture.resolve(c);
+    auto glass=pane;
+    glass.material=capture.take(c,pending,read);
+    expect(glass.material && glass.material->screenInputs==(Material::background|Material::softDepth) &&
+           !glass.material->textures[12] && !glass.material->textures[14],"Captured a desktop image for refraction");
+    const auto clip=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;mesh.parts={{0,clip}};
+    auto invalid=glass;
+    invalid.material=std::make_shared<Material>(*glass.material);
+    invalid.material->sourceH/=2;
+    Replay xr({solid});
+    std::vector<Snapshot> surfaces{glass,invalid};
+    xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&surfaces,clip);
+    expect(xr.native.surfaceMask()==std::vector<uint8_t>{1,0},"Unknown scale claimed coverage");
+    xr.native.enableSurfaces(true);
+    std::vector<UINT> red(w*h);
+    std::vector<float> z(w*h);
+    for(UINT i=0;i<w*h;++i) {
+        red[i]=i%w>w/3?255:0;
+        z[i]=i/w>20?.25f:0;
+    }
+    auto color=make(xr,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,red.data());
+    auto soft=make(xr,w,h,DXGI_FORMAT_R32_FLOAT,z.data());
+    auto* ctx=xr.ctx.Get();
+    Eye eye;eye.up=1;eye.down=-1;
+    xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+    xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true,color.Get(),soft.Get());
+    ComPtr<ID3D11SamplerState> bound;
+    ctx->PSGetSamplers(14,1,&bound);
+    expect(bound!=nullptr,"Screen image substitution dropped the same-numbered sampler");
+    ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+    D3D11_MAPPED_SUBRESOURCE data{};
+    expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read refraction");
+    const auto row=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch);
+    const Pixel result=row[w/2];
+    ctx->Unmap(xr.stage.Get(),0);
+    expect(result.r==255 && result.g==64 && result.b==128,"Stale eye size, depth or modified material constants");
+    std::puts("PASS: screen UVs, refraction, soft depth and preserved material parameters.");
+    auto reflectCode=compile(R"(
+        Texture2D<float4> mirrored:register(t10);
+        Texture2D<float4> scene:register(t14);
+        Texture2D<float> depth:register(t12);
+        SamplerState s:register(s2);
+        cbuffer Screen:register(b0) { float2 material;float2 viewport; };
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float2 at=p.xy*viewport;
+            return float4(scene.Sample(s,at).r,depth.Sample(s,at),mirrored.Sample(s,at).g*material.x*2,1);
+        })","ps_5_0");
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(reflectCode->GetBufferPointer(),reflectCode->GetBufferSize(),
+           nullptr,ps.ReleaseAndGetAddressOf())),"Opaque refraction shader");
+    capture.program(ps.Get(),reflectCode->GetBufferPointer(),reflectCode->GetBufferSize());
+    c->RSSetViewports(1,&vp);c->PSSetShader(ps.Get(),nullptr,0);
+    c->PSSetShaderResources(10,1,bg.GetAddressOf());c->PSSetShaderResources(12,1,depth.GetAddressOf());
+    c->PSSetShaderResources(14,1,bg.GetAddressOf());
+    c->PSSetConstantBuffers(0,1,cb.GetAddressOf());c->PSSetSamplers(2,1,sampler.GetAddressOf());
+    const float revised[]={.5f,.25f,1.f/2048,1.f/1024};
+    c->UpdateSubresource(cb.Get(),0,nullptr,revised,0,0);
+    MaterialCapture::Pending liquid;
+    capture.sample(c,liquid);c->ClearState();game.wait();capture.resolve(c);
+    auto sheet=pane;
+    sheet.material=capture.take(c,liquid,read);
+    sheet.surfaceOnly=false;sheet.overlay=OverlayBlend::None;
+    constexpr unsigned mask=Material::reflection|Material::softDepth|Material::background;
+    expect(sheet.material && sheet.material->refractive && sheet.material->screenInputs==mask &&
+           !sheet.material->textures[10] && !sheet.material->textures[12] && !sheet.material->textures[14],
+           "Eye-dependent opaque inputs became diffuse maps");
+    expect(sheet.material->program->viewport==std::vector<ViewportScale>{{2,3,false}},"Missing alternate viewport swizzle");
+    ViewportUse usage;std::vector<ViewportScale> probe;
+    usage.inspect("dcl_input_ps_siv linear noperspective v10.xyzw, position",probe);
+    usage.inspect("mul r2.zw, v10.xxxy, cb0[5].xxyx",probe);
+    usage.inspect("mul r2.zw, cb0[5].xxyx, v10.xxxy",probe);
+    usage.inspect("div r1.xy, v10.xyxx, cb0[3].zwzz",probe);
+    usage.inspect("mad r1.xy, v1.xyxx, cb0[3].zwzz, r1.zzzz",probe);
+    usage.inspect("mul r1.xy, v10.xyxx, cb0[r2.x].zwzz",probe);
+    usage.inspect("add r6.yz, v10.xxyx, l(0.000000, -0.500000, -0.500000, 0.000000)",probe);
+    usage.inspect("mad r5.xy, r6.zyxx, cb0[3].yxxx, r1.zwzz",probe);
+    usage.inspect("mov r6.yz, v8.xxyx",probe);
+    usage.inspect("mad r5.xy, r6.zyxx, cb0[4].yxxx, r1.zwzz",probe);
+    expect(probe==std::vector<ViewportScale>{{21,20,false},{14,15,true},{12,13,false}},"Invalid or ambiguous viewport bindings");
+    mesh.parts.push_back({1,clip});
+    xr.native.init(xr.gpu.Get(),{solid,sheet},mesh);
+    expect(xr.native.refractiveInputs()==mask && !xr.native.screenInputs(),"Incorrect pass for opaque refraction");
+    std::vector<UINT> green(w*h,0x0000b400);
+    auto reflected=make(xr,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,green.data());
+    NativeStereo::Refraction inputs{color.Get(),soft.Get(),reflected.Get()};
+    // Refractives contribute a separate source witness on the actual
+    // lens. No main colour target or walking depth can be touched.
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=w;desc.Height=h;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_R32_TYPELESS;desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+    ds.Format=DXGI_FORMAT_D32_FLOAT;ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+    ComPtr<ID3D11Texture2D> ticket,stage;
+    ComPtr<ID3D11DepthStencilView> out;
+    expect(SUCCEEDED(xr.gpu->CreateTexture2D(&desc,nullptr,&ticket)) &&
+           SUCCEEDED(xr.gpu->CreateDepthStencilView(ticket.Get(),&ds,&out)),"Create transmission witness");
+    desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    expect(SUCCEEDED(xr.gpu->CreateTexture2D(&desc,nullptr,&stage)),"Read transmission witness");
+    ctx->ClearDepthStencilView(out.Get(),D3D11_CLEAR_DEPTH,0,0);
+    xr.native.sourceTransmission(ctx,out.Get(),w,h,eye,color.Get(),soft.Get());
+    ctx->CopyResource(stage.Get(),ticket.Get());
+    expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&data)),"Map transmission witness");
+    auto* witness=reinterpret_cast<const float*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch);
+    const bool measured=witness[w/2]>0 && !witness[0];
+    ctx->Unmap(stage.Get(),0);
+    expect(measured,"Refractive solid failed to report source coverage");
+    xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+    const auto before=xr.native.submission().draws;
+    expect(before==1,"Refraction sampled its own framebuffer");
+    xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
+    expect(xr.native.submission().draws==before+1,"Refraction was skipped or duplicated");
+    ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+    expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read reflective layer");
+    const auto water=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch)[w/2];
+    ctx->Unmap(xr.stage.Get(),0);
+    expect(water.r==255 && water.g==64 && water.b==180,"Opaque refraction did not use the eye-specific inputs");
+    std::puts("PASS: opaque refraction reads distinct eye colour, linear depth and mirror attachments.");
+}
+void orderedEmission(const Snapshot& solid,const Snapshot& pane) {
+    Device game;
+    MaterialCapture capture;
+    auto* c=game.ctx.Get();
+    auto material=[&](const char* text) {
+        auto code=compile(text,"ps_5_0");
+        ComPtr<ID3D11PixelShader> ps;
+        expect(SUCCEEDED(game.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),
+            "Untextured particle shader");
+        capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+        c->PSSetShader(ps.Get(),nullptr,0);
+        MaterialCapture::Pending pending;
+        capture.sample(c,pending,true,true);
+        game.wait(); capture.resolve(c);
+        auto m=capture.take(c,pending,read);
+        capture.nextFrame();
+        return m;
+    };
+    auto core=pane,flare=pane;
+    core.material=material("float4 main():SV_Target {return float4(.04,.08,.16,.80);}");
+    flare.material=material("float4 main(float2 uv:TEXCOORD0):SV_Target {return float4(.8,.8,saturate(uv.x),1);}");
+    expect(core.material && flare.material && core.material->program->colorOnly &&
+           flare.material->program->colorOnly,"Procedural surface removed");
+    expect(!material("float main(float4 pos:SV_Position):SV_Target {return pos.x;}"),"View-bound mask accepted");
+    core.overlay=OverlayBlend::Alpha;
+    flare.overlay=OverlayBlend::Add;
+    const auto projection=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;mesh.parts={{0,projection}};
+    Replay xr({solid});
+    // A late triangle can be in the original sky colour only when
+    // all three of its vertices are at infinity. Keep the same program
+    // and material for the finite, mixed and fully pinned cases.
+    for(int mode:{0,1,2}) {
+        auto sheet=flare;
+        for(unsigned i=0;i<4;++i) {
+            const float z=mode==0 || (mode==1 && (i==1 || i==2)) ? f*.6f : f;
+            const float corner[]={(i%2?.2f:-.2f)*z,(i<2?.55f:.43f)*z,z};
+            std::memcpy(sheet.vb.data()+i*sheet.stride,corner,sizeof corner);
+        }
+        std::vector<Snapshot> sheets{sheet};
+        xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&sheets,projection);
+        xr.native.enableSurfaces(true);
+        for(float offset:{-.032f,.032f}) for(bool owned:{false,true}) {
+            Eye eye;eye.position[0]=offset;eye.up=lens.tanY;eye.down=-lens.tanY;
+            auto* ctx=xr.ctx.Get();
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true,
+                           nullptr,nullptr,nullptr,nullptr,nullptr,owned);
+            ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read sky material");
+            auto px=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+28*data.RowPitch)[w/2];
+            ctx->Unmap(xr.stage.Get(),0);
+            if((px.r>190)!=(mode!=2 || !owned))
+                std::printf("sky fixture mode %d offset %.3f integrated %d red %u\n",mode,offset,int(owned),unsigned(px.r));
+            expect((px.r>190)==!(owned && mode==2),"A foreground material was lost or the sky was drawn twice");
+        }
+    }
+    std::puts("PASS: both eyes, owner required, finite and mixed-depth triangles retained.");
+    for(unsigned reverse=0;reverse<2;++reverse) {
+        std::vector<Snapshot> emit{flare,core};
+        if(reverse) std::swap(emit.front(),emit.back());
+        ledger::Counters a,b;
+        emit.front().witness={&a};emit.back().witness={&b};
+        xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&emit,projection);
+        expect(xr.native.surfaceMask()==std::vector<uint8_t>({1,1}),"ordered material was rejected");
+        xr.native.enableSurfaces(true);
+        for(unsigned i=0;i<4;++i) {
+            ledger::EyeScope eyeNumber(i%2);
+            Eye eye;eye.up=1;eye.down=-1;eye.position[0]=(i%2)?.032f:-.032f;
+            auto* ctx=xr.ctx.Get();
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true);
+            ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read ordered packet");
+            auto pixel=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch)[w/2];
+            ctx->Unmap(xr.stage.Get(),0);
+            // Dark core after glow: .8 * .2 + .04 * .8 = .192.
+            // In reverse order: .04 * .8 + .8 = .832.
+            expect(std::abs(int(pixel.r)-(reverse?212:49))<=1,"Alpha and additive order changed");
+        }
+        for(auto* item:{&a,&b}) expect(item->counts[ledger::Prepared]==1 &&
+            item->counts[ledger::Both]==1 && item->counts[ledger::Left]==1 &&
+            item->counts[ledger::Right]==1,"duplicate or absent color submission");
+    }
+    // Same source geometry and equation in both draws. LESS rejects a
+    // coincident replacement. LESS_EQUAL accepts it. Exercise the state
+    // transition even when there is no blend-state transition.
+    auto ink=solid;
+    ink.indices.resize(6);
+    ink.material=core.material;
+    ink.surfaceOnly=true;
+    ink.overlay=OverlayBlend::Captured;
+    ink.factors={D3D11_BLEND_ONE,D3D11_BLEND_ZERO};
+    auto over=ink;
+    over.material=flare.material;
+    over.strictDepth=true;
+    for(bool strict:{true,false}) {
+        std::vector<Snapshot> passes{ink,over};
+        passes[1].strictDepth=strict;
+        xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&passes,projection);
+        xr.native.enableSurfaces(true);
+        for(float offset:{-.032f,.032f}) {
+            Eye eye;eye.position[0]=offset;
+            auto* ctx=xr.ctx.Get();
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+            xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true);
+            ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read coincident effects");
+            auto pixel=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+(h/2)*data.RowPitch)[w/2];
+            ctx->Unmap(xr.stage.Get(),0);
+            expect(std::abs(int(pixel.r)-(strict?10:204))<=1,"Read-only replacement leaked through equal depth");
+        }
+    }
+    std::puts("PASS: strict and inclusive coplanar replacement in both eyes.");
+    // The gap pose has an independent game camera. Moving it laterally
+    // must move its flare by the same amount as a relative eye motion.
+    std::vector<Snapshot> none;
+    const CameraDelta identity{{1,0,0,0,1,0,0,0,1},{}};
+    std::vector<BetweenFrame> gap{{identity,1000,{flare}}};
+    const auto flash=[&](float offset,float eyeOffset,uint64_t clock,bool first) {
+        gap.front().toCurrent.translation[0]=offset;
+        if(first) {
+            xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&none,projection,&gap);
+            expect(xr.native.surfaceMask().empty(),"Missed flare claimed primary surface coverage");
+            xr.native.enableSurfaces(true);
+        }
+        Eye eye;eye.position[0]=eyeOffset;
+        if(clock) xr.native.beginPair(clock);
+        auto* ctx=xr.ctx.Get();
+        xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+        xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true);
+        ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read transient packet");
+        std::vector<int> row(w);
+        auto pixels=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch);
+        for(unsigned i=0;i<w;++i) row[i]=pixels[i].r;
+        ctx->Unmap(xr.stage.Get(),0);
+        return row;
+    };
+    ledger::Counters once;
+    gap[0].draws[0].witness={&once};
+    const auto neutral=flash(0,0,1040,true);
+    expect(xr.native.submission().supplemental==1 && neutral[w/2]>=202,
+           "The interframe emission did not reach the late pass");
+    const auto turned=flash(.27f,0,1045,true);
+    expect(turned!=neutral,"Earlier camera was left at the primary pose");
+    {
+        ledger::EyeScope first(0);
+        expect(flash(.27f,0,1057,false)==turned,"Reused eye pair forgot the transient pose");
+    }
+    {
+        ledger::EyeScope second(1);
+        expect(flash(.27f,0,0,false)==turned && once.counts[ledger::Both]==1,"Different lifetime between eyes");
+    }
+    const auto off=flash(.27f,0,1069,false);
+    expect(!xr.native.submission().supplemental && off!=turned,"Transient survived its display window");
+    expect(flash(0,0,1126,true)==off && !xr.native.submission().supplemental,"Expired capture revived");
+    expect(flash(0,0,999,true)==off && !xr.native.submission().supplemental,"Future pose was displayed");
+    // Compare the actual effect signature outside the opaque panels too.
+    const auto eyeShift=flash(0,-.27f,1045,true);
+    size_t matching=0,different=0;
+    for(unsigned i=0;i<w;++i) {
+        if(turned[i]>=202 && eyeShift[i]>=202) ++matching;
+        different+=(turned[i]>=202)!=(eyeShift[i]>=202);
+    }
+    expect(matching>5 && different<3,"Translated transient did not track the original projection");
+    std::puts("PASS: emission order, both eyes, original pose, no double ownership and transient expiry.");
+}
+
+void transparentPane(const Snapshot& solid) {
+    // All vertices are outside the desktop projection, above its top
+    // plane. A wider headset must still see the correct reflection mip.
+    Device game;
+    MaterialCapture capture;
+    auto code=compile(R"(
+        TextureCube<float4> env:register(t13);
+        SamplerState cubeSampler:register(s2);
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            return float4(env.SampleLevel(cubeSampler,float3(uv.x-1.5,0,1),1).rgb,.5);
+        })","ps_5_0");
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),"Cube shader");
+    capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    ComPtr<ID3D11SamplerState> sampler;
+    expect(SUCCEEDED(game.gpu->CreateSamplerState(&solid.material->samplers[2],&sampler)),"Reflection sampler");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=2;d.ArraySize=6;d.MipLevels=2;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+    UINT red[]={255,255,255,255},cyan=0xffffff00;
+    D3D11_SUBRESOURCE_DATA faces[12]{};
+    for(UINT i=0;i<12;++i) faces[i]={i==9?&cyan:red,(i%2)?4u:8u,0};
+    ComPtr<ID3D11Texture2D> cube;
+    ComPtr<ID3D11ShaderResourceView> view;
+    expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,faces,&cube)) &&
+           SUCCEEDED(game.gpu->CreateShaderResourceView(cube.Get(),nullptr,&view)),"Reflection cube");
+    auto* c=game.ctx.Get();
+    c->PSSetShader(ps.Get(),nullptr,0);c->PSSetSamplers(2,1,sampler.GetAddressOf());
+    c->PSSetShaderResources(13,1,view.GetAddressOf());
+    MaterialCapture::Pending pending;
+    capture.sample(c,pending,true,true);
+    c->ClearState();game.wait();capture.resolve(c);
+    auto pane=solid;
+    pane.material=capture.take(c,pending,read);
+    expect(pane.material && pane.material->program->cubes==(1u<<13) &&
+           pane.material->textures[13]->cubeMips==2,"Reflection data missing");
+    pane.surfaceOnly=true;pane.overlay=OverlayBlend::Alpha;pane.indices.resize(6);
+    for(int i=0;i<4;++i) {
+        float y=i<2?1.9f:1.26f;
+        std::memcpy(pane.vb.data()+i*pane.stride+sizeof(float),&y,sizeof y);
+    }
+    const auto clip=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;mesh.parts={{0,clip}};
+    Replay xr({solid});
+    auto broken=pane;broken.material=std::make_shared<Material>(*pane.material);
+    broken.material->textures[13].reset();
+    // Only the last entry has a usable material. It must reach both eyes
+    // even if earlier draws took the source path past the old 512 limit.
+    std::vector<Snapshot> transparent(SurfaceLimits::draws);
+    transparent.front()=broken;
+    transparent.back()=pane;
+    xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&transparent,clip);
+    std::vector<uint8_t> expected(transparent.size(),0);
+    expected.back()=1;
+    expect(xr.native.surfaceMask()==expected,"Incorrect surface coverage at the packet limit");
+    xr.native.enableSurfaces(true);
+    double centres[2]{};
+    for(int i=0;i<2;++i) {
+        Eye eye;eye.up=1;eye.down=-1;eye.position[0]=i?.032f:-.032f;
+        auto* ctx=xr.ctx.Get();
+        xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+        xr.native.draw(ctx,xr.target.Get(),w,h,eye,false,true,true,false,nullptr,true);
+        ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read native pane");
+        const Pixel* row=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+30*data.RowPitch);
+        unsigned count=0;
+        for(UINT x=0;x<w;++x) if(!row[x].r && row[x].g>=127 && row[x].g<=128 && row[x].g==row[x].b) {
+            ++count;centres[i]+=x;
+        }
+        ctx->Unmap(xr.stage.Get(),0);
+        expect(count==80,"Offscreen glass lost or incorrect mip or blend");
+        centres[i]/=count;
+    }
+    expect(std::abs(centres[0]-centres[1]-8)<.05,"Offscreen pane has wrong stereo disparity");
+    screenPane(solid,pane);
+    orderedEmission(solid,pane);
+    std::puts("PASS: offscreen glass, original cube mip, alpha, missing-resource fallback and 64 mm eye spacing.");
+}
+void run() {
+    detailBudget();
+    const std::vector<Snapshot> draws{fixture()};
+    transparentPane(draws.front());
+    lightDepth(draws.front());
+    Replay replay(draws);
+    const auto left=replay.draw(-.032f,false);
+    const auto control=replay.draw(-.032f,true);
+    const auto right=replay.draw(.032f,false);
+    for(const auto* image:{&left,&right}) {
+        const auto a=(*image)[w*150+100],b=(*image)[w*150+250],c=(*image)[w*150+400];
+        std::printf("panel channels R/G/B %u/%u/%u\n",unsigned(a.r),unsigned(b.g),unsigned(c.b));
+        expect(a.r>=127 && a.r<=128 && !a.g && !a.b,"Wrapped texture or red tint lost");
+        expect(!b.r && b.g>=190 && b.g<=192 && !b.b,"Near panel occluded or green tint lost");
+        expect(!c.r && !c.g && c.b==255,"Far texture lost");
+    }
+    unsigned lit=0;
+    for(const auto& p:control) lit+=p.r>32 || p.g>32 || p.b>32;
+    expect(!lit,"Texture-free control retained a material");
+    const double nearShift=centre(left,true)-centre(right,true);
+    const double farShift=centre(left,false)-centre(right,false);
+    std::printf("64 mm eye disparity at 2 and 4 m: %.2f and %.2f px\n",nearShift,farShift);
+    expect(std::abs(nearShift-8)<.05 && std::abs(farShift-4)<.05,"Incorrect eye order or disparity");
+    packedConstants(replay,draws.front(),left,right);
+    retainedViewLight(draws.front());
+    diffuseFallback(draws.front());
+}
+} // namespace
+
+int main() try {
+    run();
+    std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"FAIL: %s\n",e.what());
+    return 1;
+}

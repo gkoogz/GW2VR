@@ -1,0 +1,462 @@
+#include "DrawBatch.h"
+#include "NativeStereo.h"
+#include "BoomProbe.h"
+#include <cstdio>
+#include <cmath>
+
+namespace {
+using namespace vr;
+constexpr UINT width=128;
+void expect(bool ok,const char* reason) {
+    if(!ok) throw std::runtime_error(reason);
+}
+std::vector<uint8_t> compile(const char* source,const char* profile) {
+    ComPtr<ID3DBlob> code;
+    check(D3DCompile(source,std::strlen(source),nullptr,nullptr,nullptr,"main",profile,0,0,&code,nullptr),
+          "Fixture shader");
+    const auto* start=static_cast<const uint8_t*>(code->GetBufferPointer());
+    return {start,start+code->GetBufferSize()};
+}
+struct Fixture {
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11Texture2D> output;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    std::shared_ptr<Program> vs=std::make_shared<Program>();
+    std::shared_ptr<PixelProgram> ps=std::make_shared<PixelProgram>();
+    ClipSource source=ClipSource::perspective({1,1},1,.1f,100);
+    bool single{};
+    Fixture(bool one,bool hardware):single(one) {
+        const UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT | (one ? UINT(D3D11_CREATE_DEVICE_SINGLETHREADED):0u);
+        auto hr=D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,flags,
+              nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx);
+        if(hardware && FAILED(hr)) {std::puts("No hardware D3D11 adapter.");std::exit(77);}
+        check(hr,"Overlay device");
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=width;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        check(dev->CreateTexture2D(&d,nullptr,&output),"Private target");
+        check(dev->CreateRenderTargetView(output.Get(),nullptr,&target),"Private RTV");
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL;d.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;
+        ComPtr<ID3D11Texture2D> z;
+        check(dev->CreateTexture2D(&d,nullptr,&z),"Fixture depth");
+        check(dev->CreateDepthStencilView(z.Get(),nullptr,&depth),"Fixture DSV");
+        vs->code=compile(R"(
+            cbuffer Projection:register(b0) { float4 coeff; }
+            struct V { float4 clip:SV_Position; float2 uv:TEXCOORD0; };
+            V main(float3 p:POSITION) {
+                V v; v.clip=float4(p.xy,p.z*coeff.x+coeff.y,p.z);
+                v.uv=coeff.zw;return v;
+            })","vs_5_0");
+        ps->textures=ps->samplers=1;
+        ps->code=compile(R"(
+            Texture2D<float4> colour:register(t0);
+            SamplerState surface:register(s0);
+            float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                return colour.Sample(surface,uv);
+            })","ps_5_0");
+    }
+    Snapshot panel(float z,UINT color,OverlayBlend mode) {
+        Snapshot s;
+        s.vs=vs;s.overlay=mode;
+        s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0}};
+        const float xyz[]={-1,-1,z,1,-1,z,1,1,z,-1,1,z};
+        const float coeff[]={source.zScale,source.zBias,.5f,.5f};
+        s.indices={0,1,2,2,3,0};
+        s.stride=12;
+        s.vb.resize(sizeof(xyz));s.cb.resize(sizeof(coeff));
+        std::memcpy(s.vb.data(),xyz,sizeof(xyz));
+        std::memcpy(s.cb.data(),coeff,sizeof(coeff));
+        auto& material=*(s.material=std::make_shared<Material>());
+        material.program=ps;
+        auto& image=*(material.textures[0]=std::make_shared<TransientImage>());
+        image.w=image.h=1;image.pitch=4;
+        image.format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        image.pixels.resize(4);
+        std::memcpy(image.pixels.data(),&color,4);
+        auto& sampler=material.samplers[0];
+        sampler.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
+        sampler.MaxAnisotropy=1;
+        return s;
+    }
+    UINT centre(ID3D11Resource* input,DXGI_FORMAT format,UINT row=width/2) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=width;
+        d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=format;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> stage;
+        check(dev->CreateTexture2D(&d,nullptr,&stage),"Probe");
+        // A depth-stencil subresource can only be copied in its entirety.
+        ctx->CopyResource(stage.Get(),input);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&m),"Probe readback");
+        UINT value{};
+        std::memcpy(&value,static_cast<const BYTE*>(m.pData)+row*m.RowPitch+(width/2)*4,4);
+        ctx->Unmap(stage.Get(),0);
+        return value;
+    }
+    void gate() {
+        expect(!captureOverlays.load(),"Experimental overlays must default off");
+        DrawBatch capture;
+        capture.arm(dev.Get());
+        captureOverlays=true;
+        expect(!capture.overlays().enabled,"Changed capture option mid-packet");
+        capture.arm(dev.Get());
+        captureOverlays=false;
+        auto& gate=capture.overlays();
+        D3D11_DEPTH_STENCIL_DESC z{};
+        z.DepthEnable=TRUE;z.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        D3D11_BLEND_DESC d{};
+        auto& rt=d.RenderTarget[0];
+        rt.BlendEnable=TRUE;
+        rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        rt.SrcBlend=D3D11_BLEND_SRC_ALPHA;rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp=rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        rt.SrcBlendAlpha=D3D11_BLEND_ONE;rt.DestBlendAlpha=D3D11_BLEND_ZERO;
+        ComPtr<ID3D11BlendState> state;
+        check(dev->CreateBlendState(&d,&state),"Fixture blend");
+        ctx->OMSetBlendState(state.Get(),nullptr,~0u);
+        auto mode=[&]{return gate.inspect(ctx.Get(),target.Get(),depth.Get(),z,width,width);};
+        expect(mode()==OverlayBlend::None,"Accepted unmatched target");
+        gate.observe(target.Get(),depth.Get());
+        expect(mode()==OverlayBlend::Alpha,"Missed eligible alpha blend");
+        z.StencilEnable=TRUE;
+        expect(mode()==OverlayBlend::None,"Accepted stencil operation");
+        z.StencilEnable=FALSE;z.DepthEnable=FALSE;
+        expect(mode()==OverlayBlend::None,"Accepted depth-disabled operation");
+        expect(OverlayCapture::mode(d,0)==OverlayBlend::None,"Accepted empty mask");
+        d.AlphaToCoverageEnable=TRUE;
+        expect(OverlayCapture::mode(d,~0u)==OverlayBlend::None,"Accepted alpha-to-coverage");
+        d.AlphaToCoverageEnable=FALSE;rt.DestBlend=D3D11_BLEND_ONE;
+        expect(OverlayCapture::mode(d,~0u)==OverlayBlend::AddAlpha,"Missing additive alpha");
+        rt.SrcBlend=D3D11_BLEND_ONE;
+        expect(OverlayCapture::mode(d,~0u)==OverlayBlend::Add,"Missing additive");
+        rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        expect(OverlayCapture::mode(d,~0u)==OverlayBlend::Premultiplied,"Missing premultiplied alpha");
+        rt.BlendOp=D3D11_BLEND_OP_SUBTRACT;
+        expect(OverlayCapture::mode(d,~0u)==OverlayBlend::None,"Accepted unsupported blend");
+        SurfaceBlend factors;
+        rt.BlendOp=D3D11_BLEND_OP_ADD;rt.SrcBlend=D3D11_BLEND_ONE;rt.DestBlend=D3D11_BLEND_INV_SRC_COLOR;
+        expect(OverlayCapture::mode(d,~0u,&factors)==OverlayBlend::Captured && factors.src==rt.SrcBlend &&
+               factors.dst==rt.DestBlend,"Lost original colour factors");
+        rt.DestBlend=D3D11_BLEND_DEST_ALPHA;
+        expect(OverlayCapture::mode(d,~0u,&factors)==OverlayBlend::None,"Assumed desktop destination alpha");
+        ComPtr<ID3D11BlendState> same;
+        ctx->OMGetBlendState(&same,nullptr,nullptr);
+        expect(same==state,"Source blend state changed");
+        ctx->ClearState();
+        MaterialCapture materials;
+        auto accepts=[&](const std::vector<uint8_t>& code) {
+            ComPtr<ID3D11PixelShader> shader;
+            check(dev->CreatePixelShader(code.data(),code.size(),nullptr,&shader),"Original overlay PS");
+            materials.program(shader.Get(),code.data(),code.size());
+            return materials.overlayProgram(shader.Get());
+        };
+        expect(accepts(ps->code),"Rejected ordinary sampled alpha");
+        expect(accepts(compile(R"(
+            Texture2D<float4> sprite:register(t3);
+            SamplerState s:register(s2);
+            float4 main(float2 uv:TEXCOORD0):SV_Target {
+                return sprite.Sample(s,uv);
+            })","ps_5_0")),"Rejected sprite without texture zero");
+        expect(!accepts(compile(R"(
+            Texture2D<float4> colour:register(t0);
+            Texture2D<float4> softDepth:register(t12);
+            SamplerState surface:register(s0);
+            float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                return colour.Sample(surface,uv)*softDepth.Sample(surface,uv);
+            })","ps_5_0")),"Accepted high screen-space binding");
+        expect(!accepts(compile("float4 main():SV_Target{return 1;}","ps_5_0")),
+               "Authorized a replacement diffuse shader for transparency");
+    }
+    void privateLayer() {
+        auto v=compile(R"(float4 main(uint id:SV_VertexID):SV_Position {
+            return float4(id==1?3:-1,id==2?-3:1,.8,1);
+        })","vs_5_0");
+        auto p=compile("float4 main():SV_Target {return float4(1,0,0,.5);}","ps_5_0");
+        ComPtr<ID3D11VertexShader> vertex;
+        ComPtr<ID3D11PixelShader> pixel;
+        check(dev->CreateVertexShader(v.data(),v.size(),nullptr,&vertex),"private VS");
+        check(dev->CreatePixelShader(p.data(),p.size(),nullptr,&pixel),"private PS");
+        ctx->VSSetShader(vertex.Get(),nullptr,0);
+        ctx->PSSetShader(pixel.Get(),nullptr,0);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D11_VIEWPORT vp{0,0,float(width),float(width),0,1};
+        ctx->RSSetViewports(1,&vp);
+        ctx->OMSetRenderTargets(1,target.GetAddressOf(),depth.Get());
+        const float clear[]{0,0,1,1};
+        ctx->ClearRenderTargetView(target.Get(),clear);
+        ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        D3D11_BLEND_DESC b{};
+        auto& t=b.RenderTarget[0];
+        t.BlendEnable=TRUE;t.SrcBlend=D3D11_BLEND_SRC_ALPHA;t.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+        t.BlendOp=t.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        t.SrcBlendAlpha=D3D11_BLEND_ONE;t.DestBlendAlpha=D3D11_BLEND_ZERO;t.RenderTargetWriteMask=7;
+        ComPtr<ID3D11BlendState> blend;
+        check(dev->CreateBlendState(&b,&blend),"private blend");
+        ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
+        EffectLayer layer;
+        if(single) {
+            ComPtr<ID3D11DeviceContext> unavailable;
+            const auto hr=dev->CreateDeferredContext(0,&unavailable);
+            std::printf("Single-threaded deferred context HRESULT %08lX\n",static_cast<unsigned long>(hr));
+            expect(FAILED(hr),"Fixture unexpectedly supports deferred commands");
+        }
+        expect(layer.prepare(ctx.Get(),width,width) && layer.single==single,"Private target preparation failed");
+        expect(layer.begin(ctx.Get(),width,width),"Effect setup");
+        expect(!EffectLayer::readyForScene(1,0) && !EffectLayer::readyForScene(62,31) &&
+               EffectLayer::readyForScene(63,31),"Effects entered scene before opaque geometry");
+        EffectLayer::Background boundary;
+        boundary.begin(1);
+        for(int i=0;i<64;++i) expect(!boundary.resumed(2),"Unrelated target changed scene colour");
+        for(int k=0;k<4;++k) {
+            for(int i=0;i<20;++i) expect(!boundary.resumed(1),"Interleaved draws split transparent pass");
+            boundary.blended();
+        }
+        unsigned invalidations=0;
+        for(int i=0;i<510;++i) invalidations+=boundary.resumed(1);
+        expect(invalidations==1,"Opaque pass after early blend retained stale background");
+        unsigned calls=0;
+        auto submit=[&](ID3D11DeviceContext* dst) {
+            ++calls;
+            ComPtr<ID3D11RenderTargetView> bound;
+            ctx->OMGetRenderTargets(1,&bound,nullptr);
+            if(single) {
+                expect(dst==ctx.Get() && bound && bound!=target,"Missing private immediate target");
+            } else {
+                expect(dst!=ctx.Get() && dst->GetType()==D3D11_DEVICE_CONTEXT_DEFERRED &&
+                       bound==target,"Game target changed during deferred copy");
+            }
+            dst->Draw(3,0);
+        };
+        ctx->OMSetBlendState(nullptr,nullptr,~0u);
+        expect(!layer.copy(ctx.Get(),3,submit) && !calls,"Opaque scene draw taken by effect layer");
+        ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
+        expect(!layer.copy(ctx.Get(),3,submit) && !calls,"Depth-writing draw taken by effect layer");
+        D3D11_DEPTH_STENCIL_DESC read{};
+        read.DepthEnable=TRUE;read.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        read.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        ComPtr<ID3D11DepthStencilState> readOnly;
+        check(dev->CreateDepthStencilState(&read,&readOnly),"read only depth");
+        ctx->OMSetDepthStencilState(readOnly.Get(),0);
+        if(single) {
+            // Reproduce a late refresh aimed at the sky. No opaque mesh
+            // has to survive CPU fitting to know what GW2 drew into RT0.
+            DrawBatch sky;
+            captureOverlays=true;
+            expect(sky.arm(dev.Get()),"Sparse capture setup");
+            captureOverlays=false;
+            sky.allowEffects(true);
+            auto observe=[&] { sky.observeBlend(ctx.Get(),width,width); };
+            observe();
+            expect(!sky.effects().eligible,"Unwitnessed scene target");
+            sky.overlays().observe(target.Get(),depth.Get());
+            ctx->OMSetDepthStencilState(nullptr,0);
+            observe();
+            expect(!sky.effects().eligible,"Depth-writing blend entered sky pass");
+            ctx->OMSetDepthStencilState(readOnly.Get(),0);
+            auto partialViewport=vp;
+            partialViewport.Height/=2;
+            ctx->RSSetViewports(1,&partialViewport);
+            observe();
+            expect(!sky.effects().eligible,"Partial viewport entered sky pass");
+            ctx->RSSetViewports(1,&vp);
+            observe();
+            observe();
+            expect(sky.effects().eligible==1,"First sparse blend was missed or its background overwritten");
+            expect(centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff,
+                   "Measuring the sparse background modified the game target");
+        }
+        expect(layer.copy(ctx.Get(),3,submit) && calls==1,"Non-indexed effect rejected");
+        ComPtr<ID3D11RenderTargetView> out;ComPtr<ID3D11DepthStencilView> z;
+        ComPtr<ID3D11BlendState> saved;
+        ctx->OMGetRenderTargets(1,&out,&z);ctx->OMGetBlendState(&saved,nullptr,nullptr);
+        expect(out==target && z==depth && saved==blend,"Game output bindings changed");
+        expect(centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff,"Effect wrote to game image");
+        FrameInfo f{};f.width=f.height=width;f.lens={1,1};f.zFar=100;
+        MatchedFrame exported;Sample sample;
+        expect(layer.publish(ctx.Get(),f,exported) && exported.read(dev.Get(),ctx.Get(),sample),"Effect export");
+        ComPtr<ID3D11Resource> color,depthData;
+        sample.world->GetResource(&color);sample.depth->GetResource(&depthData);
+        auto rgba=centre(color.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+        auto bits=centre(depthData.Get(),DXGI_FORMAT_R32_FLOAT);
+        float d;std::memcpy(&d,&bits,4);
+        expect(std::abs(d-.8f)<.00001f && (rgba>>24)==128 && (rgba>>16&255)==128,"Missing alpha or wrong layer depth");
+        if(single) {
+            // Reuse the prebound target through repeated state swaps and
+            // ensure that partial submission cannot leak private bindings.
+            for(unsigned i=0;i<64;++i) {
+                expect(layer.begin(ctx.Get(),width,width) && layer.copy(ctx.Get(),3,submit),"Lost isolated target");
+                ComPtr<ID3D11DepthStencilState> restored;
+                ComPtr<ID3D11VertexShader> checkVs;ComPtr<ID3D11PixelShader> checkPs;
+                ctx->OMGetDepthStencilState(&restored,nullptr);
+                ctx->OMGetRenderTargets(1,&out,&z);ctx->OMGetBlendState(&saved,nullptr,nullptr);
+                ctx->VSGetShader(&checkVs,nullptr,nullptr);ctx->PSGetShader(&checkPs,nullptr,nullptr);
+                expect(out==target && z==depth && saved==blend && restored==readOnly &&
+                       checkVs==vertex && checkPs==pixel,"Game bindings changed across swaps");
+            }
+            expect(centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff,"Game color changed after swaps");
+            try {layer.copy(ctx.Get(),3,[](ID3D11DeviceContext*){throw 7;});} catch(int) {}
+            ctx->OMGetRenderTargets(1,&out,&z);
+            expect(out==target && z==depth,"Private targets leaked after interrupted draw");
+        }
+        ctx->ClearState();
+    }
+    void reflectedGeometry() {
+        auto wall=panel(6,0xffff0000,OverlayBlend::None);
+        auto pane=panel(4,0x800000ff,OverlayBlend::Alpha);
+        wall.material->program=std::make_shared<PixelProgram>(*ps);
+        wall.material->program->fixedCoverage=true;
+        auto cutout=panel(5,0x0000ffff,OverlayBlend::None);
+        cutout.material->program=std::make_shared<PixelProgram>(*ps);
+        cutout.material->program->code=compile(R"(
+            Texture2D<float4> colour:register(t0);
+            SamplerState surface:register(s0);
+            float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                float4 c=colour.Sample(surface,uv);
+                clip(c.a-.5);
+                return c;
+            })","ps_5_0");
+        SurfaceMesh mesh;
+        mesh.parts={{0,source},{1,source},{2,source}};
+        NativeStereo scene;
+        scene.init(dev.Get(),{wall,cutout,pane},mesh);
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;
+        {
+            // The desired camera lies ten metres beyond the player.
+            // Neither the pane at four nor the cutout at five is solid.
+            camera.fov=1.1f;camera.aspect=1.6f;
+            WalkAvatar avatar{{0,-1.65f,0},true};
+            WalkAnchor rig;
+            auto seat=rig.measure(camera,avatar,10,1.65f,3.14159265f);
+            BoomProbe probe;
+            scene.draw(ctx.Get(),target.Get(),width,width,{});
+            const auto* original=scene.depthView();
+            const auto calls=scene.submission().draws;
+            probe.update(dev.Get(),ctx.Get(),scene,camera,seat,false,1000,1);
+            expect(std::abs(seat.pos[2]-10)<.001f,"Probe waited for a GPU read");
+            // Drain the software command stream with the fixture's own
+            // readback, independently of the production polling path.
+            centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+            probe.update(dev.Get(),ctx.Get(),scene,camera,seat,false,1030,1);
+            expect(std::abs(seat.pos[2]-(6-BoomRay::clearance))<.002f,
+                   "Opaque wall did not constrain the camera at its inner face");
+            expect(scene.depthView()==original && scene.submission().draws==calls,
+                   "Collision check touched eye state or draw statistics");
+            probe.reset();
+            seat=rig.measure(camera,avatar,10,1.65f,3.14159265f);
+            probe.update(dev.Get(),ctx.Get(),scene,camera,seat,false,1040,1);
+            expect(std::abs(seat.pos[2]-10)<.001f,"Prior map limited a new seat");
+        }
+        // A submerged lower edge must be clipped. The glass pane in
+        // front must never replace the reflection distance of the wall.
+        for(float height:{.5f,1.25f}) {
+            camera.position[1]=height;
+            const auto plane=ReflectionPlane::water(camera,source.lens);
+            scene.draw(ctx.Get(),target.Get(),width,width,{},false,true,true,true,
+                       nullptr,false,nullptr,nullptr,nullptr,&plane);
+            expect(scene.submission().draws==2 && scene.submission().textureSlots==16,
+                   "reflection pass did not separate opaque, cutout and transparent draws");
+            ComPtr<ID3D11Resource> z;
+            scene.depthView()->GetResource(&z);
+            for(UINT row=24;row<width/2+3;row+=2) {
+                const auto bits=centre(z.Get(),DXGI_FORMAT_R32_TYPELESS,row);
+                float d;
+                std::memcpy(&d,&bits,sizeof(d));
+                const float slope=2*(row+.5f)/width-1;
+                const float y=-6*slope-2*height;
+                if(y < -height || std::abs(y)>1) {
+                    expect(!bits,"submerged or off-wall mesh entered reflection");
+                } else {
+                    const float metres=height/((d-1)/plane.scale-slope);
+                    // D3D rounds the endpoints of the clipped wall to a
+                    // 1/256-pixel grid. Test in screen space to account for
+                    // depth conditioning when the camera is close to water.
+                    const float pixels=width*.5f*height*std::abs(1/metres-1/6.f);
+                    if(!(d>0 && pixels<=1.f/256+.0002f))
+                        std::fprintf(stderr,"height %.3f row %u slope %.4f raw %.7f measured %.5f\n",height,row,slope,d,metres);
+                    expect(d>0 && pixels<=1.f/256+.0002f,"reflected mesh metric depth");
+                }
+            }
+        }
+        scene.draw(ctx.Get(),target.Get(),width,width,{});
+        expect(centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff,"mirror changed the next eye");
+    }
+    void replay() {
+        auto base=panel(2,0xffff0000,OverlayBlend::None);
+        auto front=panel(1,0x800000ff,OverlayBlend::Alpha);
+        auto behind=panel(3,0xff00ff00,OverlayBlend::Add);
+        front.camera=std::make_shared<Calibration>();
+        front.camera->lens=source.lens;front.camera->width=front.camera->height=width;
+        front.camera->zFar=100;front.camera->depth.assign(width*width,.01f);
+        SurfaceMesh mesh;
+        const auto report=replaySnapshots({front},&mesh);
+        expect(report.find("depth-estimated 0")!=std::string::npos && mesh.parts.empty(),
+               "Read-only overlay voted for the world projection");
+        mesh.parts={{0,source},{1,source},{2,source}};
+        NativeStereo scene;
+        scene.init(dev.Get(),{base,front,behind},mesh);
+        expect(scene.count()==3 && scene.overlayDraws()==2,"Overlay preparation failed");
+        for(float offset:{-.032f,.032f}) for(bool reuse:{true,false}) {
+          UINT depthBits{};
+          for(bool show:{false,true,false}) {
+            Eye eye;eye.position[0]=offset;
+            scene.draw(ctx.Get(),target.Get(),width,width,eye,false,reuse,show && !reuse);
+            if(show && reuse) {
+                scene.draw(ctx.Get(),target.Get(),width,width,eye,false,true,true,false,nullptr,true);
+                expect(scene.submission().draws==3,"Late pass redrew opaque surfaces");
+            }
+            const auto color=centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+            expect(scene.submission().supplemental==(show?2u:0u),"Overlay control was ignored");
+            if(show) {
+                const UINT r=(color>>16)&255,g=(color>>8)&255,b=color&255;
+                expect(r>=127 && r<=129 && !g && b>=126 && b<=128 && (color>>24)==255,
+                       "Incorrect alpha, destination or occlusion");
+            } else expect(color==0xff0000ff,"Opaque control changed");
+            ComPtr<ID3D11Resource> z;
+            scene.depthView()->GetResource(&z);
+            const auto sample=centre(z.Get(),DXGI_FORMAT_R32_TYPELESS);
+            if(!depthBits) depthBits=sample;
+            if(!sample || sample!=depthBits) std::fprintf(stderr,"depth %x expected %x eye %.3f\n",sample,depthBits,offset);
+            expect(sample && sample==depthBits,"Overlay changed eye depth");
+          }
+        }
+        auto shine=panel(1,0xff000080,OverlayBlend::Captured);
+        auto tint=panel(1,0xff808080,OverlayBlend::Captured);
+        shine.surfaceOnly=tint.surfaceOnly=true;
+        shine.factors={D3D11_BLEND_ONE,D3D11_BLEND_INV_SRC_COLOR};
+        tint.factors={D3D11_BLEND_DEST_COLOR,D3D11_BLEND_ZERO};
+        auto invalid=tint;
+        invalid.factors.dst=D3D11_BLEND_SRC1_COLOR;
+        std::vector<Snapshot> packet{shine,tint,invalid};
+        mesh.parts={{0,source}};
+        scene.init(dev.Get(),{base},mesh,{},true,&packet,source);
+        expect(scene.surfaceMask()==std::vector<uint8_t>{1,1,0},"Unsafe blend entered surface replay");
+        scene.enableSurfaces(true);
+        for(bool reuse:{false,true}) {
+            Eye eye;
+            scene.draw(ctx.Get(),target.Get(),width,width,eye);
+            scene.draw(ctx.Get(),target.Get(),width,width,eye,false,reuse,true,false,nullptr,true);
+            const auto value=centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+            expect(value==0xff400080,"Original screen and multiply factors lost or reordered");
+        }
+    }
+};
+}
+int main(int argc,char**) try {
+    Fixture f(argc>1,argc>2);
+    f.gate();
+    f.privateLayer();
+    f.reflectedGeometry();
+    if(argc==1) f.replay();
+    std::puts("PASS: opt-in read-only draw gating, calibration exclusion, alpha, occlusion, stereo depth and toggles.");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"Overlay fixture failed. %s\n",e.what());
+    return 1;
+}

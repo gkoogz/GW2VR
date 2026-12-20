@@ -1,0 +1,248 @@
+// Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
+#include "Session.h"
+#include "FakeXR.h"
+#include "good_render.h"
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+using namespace vr;
+
+namespace {
+void expect(bool value, const char* message) {
+    if (!value) throw std::runtime_error(message);
+}
+template<class Predicate> void waitFor(Predicate done, const char* message) {
+    auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > limit) throw std::runtime_error(message);
+        Sleep(2);
+    }
+}
+struct Device {
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<ID3D11DeviceContext> ctx;
+    bool create() {
+        return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, &ctx));
+    }
+    ComPtr<ID3D11Texture2D> texture(UINT w, UINT h, DXGI_FORMAT fmt, unsigned pixel) {
+        ComPtr<ID3D11Texture2D> tex;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = w; d.Height = h; d.Format = fmt;
+        d.ArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        std::vector<unsigned> pixels(w * h, pixel);
+        D3D11_SUBRESOURCE_DATA initial{pixels.data(), w * 4, 0};
+        check(gpu->CreateTexture2D(&d, &initial, &tex), "Make test texture");
+        return tex;
+    }
+    unsigned read(ID3D11ShaderResourceView* v) {
+        ComPtr<ID3D11Resource> res;
+        ComPtr<ID3D11Texture2D> src, staging;
+        v->GetResource(&res);
+        check(res.As(&src), "Get test result");
+        D3D11_TEXTURE2D_DESC d{};
+        src->GetDesc(&d);
+        d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(gpu->CreateTexture2D(&d, nullptr, &staging), "Stage test image");
+        ctx->CopyResource(staging.Get(), src.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Read test image");
+        unsigned pixel = *static_cast<const unsigned*>(mapped.pData);
+        ctx->Unmap(staging.Get(), 0);
+        return pixel;
+    }
+};
+
+void settingsTest() {
+    auto path = std::filesystem::current_path() / ("test-" + std::to_string(GetCurrentProcessId()) + ".txt");
+    Settings s;
+    expect(!s.stereo, "stereo should be opt-in");
+    s.width = 3.3f; s.distance = 2.5f; s.cursor = false; s.stereo = true;
+    expect(s.write(path), "settings write");
+    auto saved = Settings::read(path);
+    expect(saved.width == s.width && saved.distance == s.distance && !saved.cursor && saved.stereo, "settings round trip");
+    { std::ofstream(path) << "3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n0 0 0 1 2 15.3 9.2 0\n"; }
+    auto legacy=Settings::read(path);
+    expect(legacy.behind==15.3f && legacy.above==9.2f && !legacy.effects,
+           "Legacy profile lost distance or effects choice");
+    { std::ofstream(path) << "1\n5 3 corrupt"; }
+    expect(Settings::read(path).width == Settings{}.width, "corrupt settings should reset");
+    s.focus = std::numeric_limits<float>::quiet_NaN(); s.height = -33; s.strength = 2.f;
+    s.clamp();
+    expect(s.focus == Settings{}.focus && s.height == -1.f && s.strength == 1.f, "clamp invalid values");
+    std::filesystem::remove(path);
+}
+} // namespace
+
+int main() try {
+    {
+        PointerBounds field;
+        field.sample(12,3,.5f,.5f,2560,1440);
+        expect(!field.at(13).light,"Unexpected cursor rectangle");
+        field.sample(30,3,.0002f,.251f,2560,1440);
+        expect(field.at(32).x==0 && field.at(32).y==.251f && field.at(32).light==1,"Missing contact");
+        field.sample(700,3,.0002f,.35f,2560,1440);
+        expect(field.at(760).light>.4f && field.at(760).light<.7f,"Wrong fading time");
+        field.sample(1800,3,.0002f,.46f,2560,1440);
+        expect(!field.at(1801).light,"Holding cursor at edge left frame on");
+        field.sample(1900,3,.0002f,.9996f,2560,1440);
+        expect(field.at(1901).y==1 && field.at(1901).x==0 && field.at(1901).light,"Missed corner");
+        field.sample(1902,3,-1,-1,2560,1440);
+        expect(!field.at(1903).light,"Drag retained boundary");
+        field.sample(1904,3,.9998f,.21f,2560,1440);
+        expect(field.at(1904).x==1 && field.at(1904).light,"Missed opposite edge");
+        field.sample(1911,4,.5f,.5f,2560,1440);
+        expect(!field.at(1912).light,"Map change retained a flash");
+    }
+    settingsTest();
+    Device game, other;
+    if (!game.create() || !other.create()) {
+        std::puts("No D3D11 GPU available. Skipping hardware test.");
+        return 77;
+    }
+    LUID id = adapterId(game.gpu.Get());
+    expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
+    auto color = game.texture(640, 360, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF445566);
+    auto world = game.texture(320, 180, DXGI_FORMAT_B8G8R8A8_UNORM, 0xFF665544);
+    auto depth = game.texture(320, 180, DXGI_FORMAT_R32_FLOAT, 0x3F000000);
+    auto resized = game.texture(512, 256, DXGI_FORMAT_B8G8R8A8_UNORM, 0xFF666666);
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> depthView;
+    check(game.gpu->CreateRenderTargetView(world.Get(), nullptr, &target), "World test RTV");
+    check(game.gpu->CreateShaderResourceView(depth.Get(), nullptr, &depthView), "Test depth view");
+    game.ctx->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+    good_render::Camera camera{};
+    good_render::Moment m{};
+    m.moment = good_render::MOMENT_WORLD_FINISHED;
+    m.camera = &camera;
+    m.context = game.ctx.Get();
+    m.linear_depth = depthView.Get();
+    m.z_far = 5000;
+    m.width = 320; m.height = 180;
+    camera.front[0]=-1; camera.front[2]=0;
+    Bridge bridge;
+    {
+        Bridge test;
+        auto screen=game.texture(640,360,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF665544);
+        auto menu=game.texture(640,360,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF554444);
+        ComPtr<ID3D11RenderTargetView> scene;
+        check(game.gpu->CreateRenderTargetView(screen.Get(),nullptr,&scene),"Orbit test world");
+        game.ctx->OMSetRenderTargets(1,scene.GetAddressOf(),nullptr);
+        test.onWorld(m);
+        expect(test.clearOrbitStart(color.Get()),"Clean world patch rejected");
+        expect(!test.clearOrbitStart(menu.Get()) && !test.clearOrbitStart(world.Get()),"Orbit over UI or scaled view");
+        POINT selected{};
+        expect(!test.clearOrbitStart(menu.Get(),&selected),"A full panel allowed a displaced mid-screen orbit");
+        auto scaled=game.texture(640,400,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF665544);
+        auto scaledMenu=game.texture(640,400,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF554444);
+        expect(test.clearOrbitStart(scaled.Get(),&selected) && !test.clearOrbitStart(scaledMenu.Get(),&selected),
+               "A scaled desktop lost clear-world or menu discrimination");
+        auto blocked=game.texture(640,360,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF665544);
+        D3D11_BOX label{278,170,0,362,190,1};
+        game.ctx->CopySubresourceRegion(blocked.Get(),0,278,170,0,menu.Get(),0,&label);
+        expect(!test.clearOrbitStart(blocked.Get()) && test.clearOrbitStart(blocked.Get(),&selected) &&
+            selected.x==0 && selected.y==-36,"A central label blocked every clear world drag site");
+        test.discardWorld();
+        expect(!test.clearOrbitStart(screen.Get()),"Expired world patch reused");
+        game.ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+    }
+    Bridge::Reader reader;
+    auto receive = [&] {
+        waitFor([&]{ return reader.update(bridge, other.gpu.Get(), other.ctx.Get()); }, "no shared GPU image");
+    };
+    bridge.onWorld(m);
+    expect(bridge.publish(color.Get(), .25f, .5f,DeskDrag::Follow), "first submit");
+    camera.front[0]=0; camera.front[2]=1;
+    bridge.onWorld(m);
+    expect(!bridge.publish(color.Get(), 0, 0,DeskDrag::Follow) && bridge.skipped == 1, "busy slots must skip");
+    receive();
+    expect(reader.frame.info.zFar == 5000 && reader.frame.info.cursorX == .25f, "metadata");
+    expect(std::abs(reader.frame.info.deskYaw-1.5707963f)<.0001f,"Heading from another source frame");
+    camera.front[0]=1; camera.front[2]=0;
+    bridge.onWorld(m);
+    expect(bridge.publish(color.Get(),0,0,DeskDrag::FreeLook),"free-look submit");
+    receive();
+    expect(std::abs(reader.frame.info.deskYaw)<.0001f,"Skipped camera update was lost on free look");
+    expect(other.read(reader.frame.color.Get()) == 0xFF445566 && other.read(reader.frame.world.Get()) == 0xFF665544 &&
+           other.read(reader.frame.depth.Get()) == 0x3F000000, "three planes should match exactly");
+    ComPtr<ID3D11RenderTargetView> stillBound;
+    game.ctx->OMGetRenderTargets(1, &stillBound, nullptr);
+    expect(stillBound.Get() == target.Get(), "game render target changed");
+    expect(bridge.publish(color.Get(), 0, 0), "second submit");
+    receive();
+    expect(!reader.frame.world && !reader.frame.depth && !reader.frame.info.zFar, "stale stereo");
+    good_render::Map map{};
+    // Headset sleeps after publishing a world frame. The entire map transition
+    // occurs while the consumer is absent and the producer cannot publish.
+    bridge.onWorld(m);
+    expect(bridge.publish(color.Get(),0,0),"world before map");
+    m.map = &map;
+    bridge.onWorld(m);
+    expect(!bridge.publish(color.Get(),0,0),"expected queued world");
+    m.map = nullptr;
+    bridge.onWorld(m);
+    expect(!bridge.publish(color.Get(),0,0),"queued world was unexpectedly replaced");
+    expect(!reader.update(bridge,other.gpu.Get(),other.ctx.Get()) && !reader.frame.color,
+           "resumed into stale world after skipped map");
+    bridge.onWorld(m);
+    expect(bridge.publish(color.Get(),0,0),"fresh world after skipped map");
+    receive();
+    expect(reader.frame.depth && reader.frame.info.zFar==5000,"resume did not recover");
+    m.map=&map;
+    bridge.onWorld(m);
+    expect(bridge.publish(resized.Get(), 0, 0), "map submit");
+    receive();
+    expect(!reader.frame.depth && reader.frame.info.width == 512 &&
+           other.read(reader.frame.color.Get()) == 0xFF666666, "map fallback and resize");
+    m.map = nullptr;
+    auto hdr = game.texture(32, 32, DXGI_FORMAT_R10G10B10A2_UNORM, 0);
+    bool rejected = false;
+    try { bridge.publish(hdr.Get(), 0, 0); } catch (const std::runtime_error&) { rejected = true; }
+    expect(rejected, "unexpected HDR acceptance");
+
+    Session session;
+    Settings settings;
+    settings.stereo = true;
+    auto wrong = id;
+    wrong.LowPart ^= 1;
+    fake::reset(wrong);
+    session.start(id, settings);
+    session.join();
+    expect(session.status().error && fake::valid() && fake::clean(), "GPU mismatch not handled");
+    for (int round = 0; round < 2; ++round) {
+        fake::reset(id);
+        session.start(id, settings);
+        waitFor([&]{return session.capturing() || !session.active();}, "worker failed to start");
+        if (!session.capturing()) throw std::runtime_error(session.status().message);
+        waitFor([&]{return fake::frames() > 0;}, "no empty frames");
+        // A live reader can briefly hold the producer's try-lock. Simulate
+        // another game frame after a skipped submission, including depth.
+        waitFor([&]{return session.bridge.publish(color.Get(), -1, -1);}, "submit initial mono");
+        waitFor([&]{return fake::monoFrames() > 0;}, "no mono submission");
+        session.recenter();
+        waitFor([&]{
+            session.bridge.onWorld(m);
+            return session.bridge.publish(color.Get(), .15f, .2f);
+        }, "submit stereo");
+        waitFor([&]{return fake::stereoFrames() >= 2;}, "no stereo submissions");
+        expect(session.status().stereo, "stereo state missing");
+        waitFor([&]{return session.bridge.publish(resized.Get(), -1, -1);}, "submit resize");
+        waitFor([&]{auto s = session.status(); return !s.stereo && s.width == 512;}, "stale depth after resize");
+        session.requestStop();
+        session.join();
+        expect(!session.status().error && !session.active() && fake::valid() && fake::clean(), "XR cleanup failure");
+        std::printf("Simulated runtime round %d: %d frames, %d mono, %d stereo\n",
+                    round + 1, fake::frames(), fake::monoFrames(), fake::stereoFrames());
+    }
+    std::puts("PASS: settings, GPU bridge, depth fallback, resize, adapter checks and simulated XR.");
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "FAIL: %s\n", e.what());
+    return 1;
+}

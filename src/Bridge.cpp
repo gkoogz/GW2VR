@@ -1,0 +1,369 @@
+#include "Bridge.h"
+#include "good_render.h"
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+
+namespace vr {
+void check(HRESULT hr, const char* operation) {
+    if (FAILED(hr)) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "%s (0x%08lX)", operation, static_cast<unsigned long>(hr));
+        throw std::runtime_error(msg);
+    }
+}
+LUID adapterId(ID3D11Device* device) {
+    ComPtr<IDXGIDevice> dx;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    check(device->QueryInterface(IID_PPV_ARGS(&dx)), "Query DXGI device");
+    check(dx->GetAdapter(&adapter), "Get game adapter");
+    check(adapter->GetDesc(&desc), "Get adapter ID");
+    return desc.AdapterLuid;
+}
+bool sameAdapter(LUID a, LUID b) {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+namespace {
+using Texture = ComPtr<ID3D11Texture2D>;
+constexpr uint64_t maxFrameAgeMs = 1000;
+
+D3D11_TEXTURE2D_DESC descriptor(ID3D11Texture2D* tex) {
+    D3D11_TEXTURE2D_DESC d{};
+    tex->GetDesc(&d);
+    return d;
+}
+
+DXGI_FORMAT sdr(DXGI_FORMAT f) {
+    switch (f) {
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+bool simple(const D3D11_TEXTURE2D_DESC& d) {
+    return d.ArraySize == 1 && d.MipLevels == 1 && d.SampleDesc.Count == 1;
+}
+
+bool matches(ID3D11Texture2D* tex, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& d) {
+    if (!tex) return false;
+    ComPtr<ID3D11Device> owner;
+    tex->GetDevice(&owner);
+    auto t = descriptor(tex);
+    return owner.Get() == device && t.Width == d.Width && t.Height == d.Height && t.Format == d.Format;
+}
+
+Texture make(ID3D11Device* device, D3D11_TEXTURE2D_DESC d, bool shared) {
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.CPUAccessFlags = 0;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (shared ? D3D11_BIND_RENDER_TARGET : 0u);
+    d.MiscFlags = shared ? D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX : 0u;
+    Texture tex;
+    check(device->CreateTexture2D(&d, nullptr, &tex), "Create D3D11 frame copy");
+    return tex;
+}
+
+struct Surface {
+    Texture tex;
+    ComPtr<IDXGIKeyedMutex> gate;
+    HANDLE handle = nullptr; // Legacy DXGI handle, valid while the texture lives. No CloseHandle.
+    void create(ID3D11Device* device, D3D11_TEXTURE2D_DESC d) {
+        tex = make(device, d, true);
+        check(tex.As(&gate), "Get producer keyed mutex");
+        ComPtr<IDXGIResource> dx;
+        check(tex.As(&dx), "Query shared texture");
+        check(dx->GetSharedHandle(&handle), "Share game texture");
+    }
+    void open(ID3D11Device* device, HANDLE h) {
+        check(device->OpenSharedResource(h, IID_PPV_ARGS(&tex)), "Open frame on XR GPU");
+        check(tex.As(&gate), "Get consumer keyed mutex");
+    }
+};
+
+using Surfaces = std::array<Surface, 3>; // final, pre-HUD, linear depth
+struct Locks {
+    Surfaces& planes;
+    size_t acquired = 0;
+    bool take(size_t count) {
+        while (acquired < count) {
+            HRESULT hr = planes[acquired].gate->AcquireSync(0, 0);
+            if (hr == WAIT_TIMEOUT) return false;
+            if (hr != S_OK) throw std::runtime_error("Lost shared GPU frame. Restart VR.");
+            ++acquired;
+        }
+        return true;
+    }
+    ~Locks() { while (acquired) planes[--acquired].gate->ReleaseSync(0); }
+};
+} // namespace
+
+struct SharedFrames {
+    Surfaces planes;
+    FrameInfo info;
+    bool ready = false;
+};
+struct ReadState {
+    std::weak_ptr<SharedFrames> generation;
+    Surfaces input;
+    std::array<Texture, 3> local;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+};
+
+void Bridge::onWorld(const good_render::Moment& m) {
+    pending_ = 0;
+    if (m.moment != good_render::MOMENT_WORLD_FINISHED || m.map || !m.camera ||
+        !m.linear_depth || !m.context || !std::isfinite(m.z_far) || m.z_far <= 0) return;
+    ComPtr<ID3D11RenderTargetView> target;
+    m.context->OMGetRenderTargets(1, &target, nullptr);
+    if (!target) return;
+    ComPtr<ID3D11Resource> rgb, z;
+    target->GetResource(&rgb);
+    m.linear_depth->GetResource(&z);
+    Texture color, depth;
+    if (FAILED(rgb.As(&color)) || FAILED(z.As(&depth))) return;
+    auto c = descriptor(color.Get()), d = descriptor(depth.Get());
+    c.Format = sdr(c.Format);
+    if (!simple(c) || !simple(d) || c.Format == DXGI_FORMAT_UNKNOWN ||
+        (d.Format != DXGI_FORMAT_R32_FLOAT && d.Format != DXGI_FORMAT_R32_TYPELESS)) return;
+    d.Format = DXGI_FORMAT_R32_FLOAT;
+    ComPtr<ID3D11Device> device;
+    m.context->GetDevice(&device);
+    if (!matches(world_.Get(), device.Get(), c)) world_ = make(device.Get(), c, false);
+    if (!matches(depth_.Get(), device.Get(), d)) depth_ = make(device.Get(), d, false);
+    m.context->CopyResource(world_.Get(), color.Get());
+    m.context->CopyResource(depth_.Get(), depth.Get());
+    pendingLens_ = Lens::perspective(m.camera->fov, m.camera->aspect);
+    pendingCamera_ = *m.camera;
+    pending_ = m.z_far;
+}
+
+// Only when starting an automatic orbit. Compare the central drag area
+// before and after the game's UI, from the same frame. Do not arm over a
+// window, a missing scene, or a failed capture. No per-frame
+// readback is needed once the camera responds.
+bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset) const {
+    if(offset) *offset={};
+    if(!back || !world_ || !(pending_>0)) return false;
+    auto b=descriptor(back),a=descriptor(world_.Get());
+    if(!simple(a) || !simple(b) || a.Width<480 || a.Height<320 ||
+       b.Width<480 || b.Height<320 || sdr(a.Format)==DXGI_FORMAT_UNKNOWN ||
+       sdr(b.Format)==DXGI_FORMAT_UNKNOWN) return false;
+    const bool scaled=a.Width!=b.Width || a.Height!=b.Height;
+    if(a.Width>2*b.Width || a.Height>2*b.Height || b.Width>2*a.Width || b.Height>2*a.Height) return false;
+    ComPtr<ID3D11Device> owner;world_->GetDevice(&owner);
+    ComPtr<ID3D11Device> dev;back->GetDevice(&dev);
+    if(owner.Get()!=dev.Get()) return false;
+    ComPtr<ID3D11DeviceContext> c;dev->GetImmediateContext(&c);
+    const UINT x=b.Width/2,y=b.Height/2;
+    // Names, target bars and events often cover the exact center. Compare
+    // the whole proposed press and its first motion at each alternate site.
+    // Pack the samples before mapping so we wait for the GPU only once.
+    const LONG step=std::min<LONG>(64,b.Height/10);
+    const POINT sites[]={{0,0},{0,-step},{0,step},{-step,0},{step,0},
+                         {-step,-step},{step,-step},{-step,step},{step,step}};
+    const UINT count=offset?UINT(std::size(sites)):1u;
+    // A maximized window may present a 1400-row scene on a 1440-row
+    // desktop. Compare the same normalized rays in both grids. Include
+    // the two neighboring texels needed to reproduce bilinear sampling.
+    const UINT sw=scaled?(48*a.Width+b.Width-1)/b.Width+2:48;
+    const UINT sh=scaled?(16*a.Height+b.Height-1)/b.Height+2:16;
+    const float rx=float(a.Width)/b.Width,ry=float(a.Height)/b.Height;
+    struct Tile {float u,v;};
+    Tile tiles[std::size(sites)]{};
+    auto stage=[&](ID3D11Texture2D* source,D3D11_TEXTURE2D_DESC desc,Texture& out,bool scene) {
+        const UINT w=scene?sw:48,h=scene?sh:16;
+        desc.Width=w;desc.Height=h*count;desc.Format=sdr(desc.Format);
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        desc.BindFlags=desc.MiscFlags=0;
+        if(FAILED(dev->CreateTexture2D(&desc,nullptr,&out))) return false;
+        for(UINT i=0;i<count;++i) {
+            UINT left=UINT(LONG(x)+sites[i].x)-24,top=UINT(LONG(y)+sites[i].y)-8;
+            if(scene && scaled) {
+                float u=(left+.5f)*rx-.5f,v=(top+.5f)*ry-.5f;
+                left=UINT(u);top=UINT(v);
+                if(left+w>a.Width || top+h>a.Height) return false;
+                tiles[i]={u-left,v-top};
+            }
+            D3D11_BOX region{left,top,0,left+w,top+h,1};
+            c->CopySubresourceRegion(out.Get(),0,0,h*i,0,source,0,&region);
+        }
+        return true;
+    };
+    Texture before,after;
+    if(!stage(world_.Get(),a,before,true) || !stage(back,b,after,false)) return false;
+    D3D11_MAPPED_SUBRESOURCE first{},last{};
+    if(FAILED(c->Map(before.Get(),0,D3D11_MAP_READ,0,&first))) return false;
+    if(FAILED(c->Map(after.Get(),0,D3D11_MAP_READ,0,&last))) {c->Unmap(before.Get(),0);return false;}
+    unsigned changed[9]{};
+    const bool swap=sdr(a.Format)!=sdr(b.Format);
+    for(unsigned row=0;row<16*count;++row) {
+        const auto tile=row/16;
+        const float v=tiles[tile].v+(row%16)*ry;
+        const UINT sy=UINT(v);
+        auto p=static_cast<const BYTE*>(first.pData)+(sh*tile+sy)*first.RowPitch;
+        auto q=static_cast<const BYTE*>(last.pData)+row*last.RowPitch;
+        for(unsigned i=0;i<48;++i,q+=4) {
+            const float u=tiles[tile].u+i*rx;
+            const UINT sx=UINT(u);
+            auto color=[&](UINT channel) {
+                const BYTE* top=p+4*sx+channel;
+                if(!scaled) return int(*top);
+                const BYTE* bottom=top+first.RowPitch;
+                float firstRow=top[0]+(top[4]-top[0])*(u-sx);
+                float secondRow=bottom[0]+(bottom[4]-bottom[0])*(u-sx);
+                return int(firstRow+(secondRow-firstRow)*(v-sy)+.5f);
+            };
+            if(std::abs(color(0)-q[swap?2:0])>3 || std::abs(color(1)-q[1])>3 ||
+               std::abs(color(2)-q[swap?0:2])>3) ++changed[tile];
+        }
+    }
+    c->Unmap(after.Get(),0);c->Unmap(before.Get(),0);
+    for(UINT i=0;i<count;++i) if(changed[i]<=4) {
+        if(offset) *offset=sites[i];
+        return true;
+    }
+    return false;
+}
+
+bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool mapped) {
+    const float farPlane = std::exchange(pending_, 0.f);
+    // Invalidate even when a paused headset still owns the preceding packet.
+    const auto now=GetTickCount64();
+    if ((hadWorld_ && !(farPlane>0)) || (previousMs_ && now-previousMs_>=maxFrameAgeMs))
+        ++generation_;
+    previousMs_=now;
+    hadWorld_=farPlane>0;
+    // Keep the latest camera axis if free look starts during a skipped upload.
+    const auto deskYaw=hadWorld_ ? desk_.sample(drag,pendingCamera_.front[0],pendingCamera_.front[2])
+                                 : DeskTurn::unset;
+    if(!hadWorld_ && drag==DeskDrag::Disabled) desk_.reset();
+    {
+        std::lock_guard lock(poseLock_);
+        track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,deskYaw,x,y);
+    }
+    flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
+    std::unique_lock guard(lock_, std::try_to_lock);
+    if (!guard || (slot_ && slot_->ready)) { ++skipped; return false; }
+    auto d = descriptor(game);
+    d.Format = sdr(d.Format);
+    if (!simple(d) || d.Format == DXGI_FORMAT_UNKNOWN)
+        throw std::runtime_error("Use an 8-bit SDR game window with no multisampling.");
+    ComPtr<ID3D11Device> device;
+    game->GetDevice(&device);
+    bool stereo = farPlane > 0;
+    if (stereo) {
+        ComPtr<ID3D11Device> owner;
+        world_->GetDevice(&owner);
+        stereo = device.Get() == owner.Get();
+    }
+    const bool trim=flatFrames_==90 && !stereo;
+    if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
+    if (!slot_ || (trim && slot_->planes[1].tex) || !matches(slot_->planes[0].tex.Get(), device.Get(), d) ||
+        (stereo && (!matches(slot_->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
+                    !matches(slot_->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
+        auto next = std::make_shared<SharedFrames>();
+        next->planes[0].create(device.Get(), d);
+        if (stereo) {
+            next->planes[1].create(device.Get(), descriptor(world_.Get()));
+            next->planes[2].create(device.Get(), descriptor(depth_.Get()));
+        }
+        slot_ = std::move(next);
+    }
+    ComPtr<ID3D11DeviceContext> ctx;
+    device->GetImmediateContext(&ctx);
+    Locks locks{slot_->planes};
+    if (!locks.take(stereo ? 3 : 1)) { ++skipped; return false; }
+    ctx->CopyResource(slot_->planes[0].tex.Get(), game);
+    if (stereo) {
+        ctx->CopyResource(slot_->planes[1].tex.Get(), world_.Get());
+        ctx->CopyResource(slot_->planes[2].tex.Get(), depth_.Get());
+    }
+    ctx->Flush();
+    slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
+                   stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
+                   generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
+    pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
+    slot_->info.edge=pointer_.at(now);
+    slot_->info.mapped=mapped;
+    slot_->ready = true;
+    return true;
+}
+
+bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceContext* ctx,
+                            bool staticSource, bool keepFlat) {
+    std::lock_guard guard(bridge.lock_);
+    const auto generation=bridge.generation_.load(), now=GetTickCount64();
+    auto stale=[&](const FrameInfo& f) {
+        return f.generation!=generation || (!staticSource && now-f.capturedMs>=maxFrameAgeMs);
+    };
+    // Loading can stall Present for seconds. Only retain a previously
+    // displayed colour-only screen, never depth, a pending old packet,
+    // or anything from a previous generation.
+    const bool panel=keepFlat && !frame.depth && !frame.world && frame.info.zFar==0 &&
+                     frame.info.generation==generation;
+    if(frame.color && !panel && stale(frame.info)) frame={};
+    auto& packet = bridge.slot_;
+    if (!packet || !packet->ready) return false;
+    if(stale(packet->info)) { packet->ready=false; return false; }
+    if (!source_ || source_->generation.lock() != packet) {
+        auto next = std::make_shared<ReadState>();
+        next->generation = packet;
+        for (size_t i = 0; i < 3 && packet->planes[i].handle; ++i) {
+            next->input[i].open(device, packet->planes[i].handle);
+            next->local[i] = make(device, descriptor(next->input[i].tex.Get()), false);
+            check(device->CreateShaderResourceView(next->local[i].Get(), nullptr, &next->views[i]),
+                  "Create VR source view");
+        }
+        source_ = std::move(next);
+    }
+    const bool stereo = packet->info.zFar > 0;
+    const size_t count = stereo ? 3 : 1;
+    Locks locks{source_->input};
+    if (!locks.take(count)) return false;
+    for (size_t i = 0; i < count; ++i)
+        ctx->CopyResource(source_->local[i].Get(), source_->input[i].tex.Get());
+    ctx->Flush();
+    frame.info = packet->info;
+    frame.color = source_->views[0];
+    frame.world = stereo ? source_->views[1].Get() : nullptr;
+    frame.depth = stereo ? source_->views[2].Get() : nullptr;
+    packet->ready = false;
+    return true;
+}
+
+TrackedView Bridge::latest(FrameInfo& frame) {
+    std::lock_guard lock(poseLock_);
+    auto view=track_.at(frame.generation,CameraTrack::now());
+    // A compensated pixel belongs to the exact pose/depth used for
+    // that pick. A newer pixel on an older camera doubles its motion.
+    // Hiding, however, always takes priority over pending packets.
+    if(!view.valid || view.x<0 || view.y<0) frame.cursorX=frame.cursorY=-1.f;
+    else if(!frame.mapped) {frame.cursorX=view.x;frame.cursorY=view.y;}
+    return view;
+}
+void Bridge::reset() {
+    desk_.reset();
+    pointer_={};
+    {std::lock_guard pose(poseLock_);track_={};}
+    std::lock_guard guard(lock_);
+    slot_.reset();
+    world_.Reset();
+    depth_.Reset();
+    pending_ = 0;
+    pendingLens_ = {};
+    pendingCamera_ = {};
+    ++generation_;
+    hadWorld_=false;
+    previousMs_=0;
+    flatFrames_=0;
+    copied = skipped = 0;
+}
+} // namespace vr

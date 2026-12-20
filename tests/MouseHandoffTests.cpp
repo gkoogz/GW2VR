@@ -1,0 +1,604 @@
+// Exercise the shipping window hook through a hidden, non-activating
+// window. Neither the real foreground window nor the mouse is touched.
+#include <windows.h>
+#include "Nexus.h"
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+static HWND focus{};
+static bool hide{},physicalRight{},physicalLeft{},shiftDown{};
+static unsigned inputs{};
+static LPARAM extra{};
+static HWND fakeFocus(){return focus;}
+static POINT cursorPos{320,270};
+static unsigned passedThrough{};
+static BOOL WINAPI mockPosition(int,int) {++passedThrough;return FALSE;}
+static BOOL fakeInfo(PCURSORINFO c){c->flags=hide?0:CURSOR_SHOWING;c->ptScreenPos=cursorPos;return TRUE;}
+static SHORT fakeKey(int k){
+    return ((k==VK_RBUTTON && physicalRight) || (k==VK_LBUTTON && physicalLeft) ||
+            (k==VK_SHIFT && shiftDown))?SHORT(-32768):SHORT(0);
+}
+static UINT WINAPI mockRead(HRAWINPUT,UINT,LPVOID,PUINT,UINT) {return sizeof(RAWINPUT);}
+static int fakeMetric(int){return 0;}
+static HWND noCapture(){return nullptr;}
+static LPARAM fakeExtra(){return extra;}
+static ULONG_PTR tag{};
+static UINT sink(UINT n,INPUT* m,int bytes){
+    if(n!=1 || bytes!=sizeof(INPUT) || m->type!=INPUT_MOUSE || m->mi.dwFlags!=MOUSEEVENTF_MOVE) std::abort();
+    if(m->mi.dx || m->mi.dy) std::abort();
+    ++inputs;tag=m->mi.dwExtraInfo;return 1;
+}
+#define GetForegroundWindow fakeFocus
+#define GetCursorInfo fakeInfo
+#define GetAsyncKeyState fakeKey
+#define GetKeyState fakeKey
+#define GetSystemMetrics fakeMetric
+#define GetCapture noCapture
+#define GetMessageExtraInfo fakeExtra
+#define SendInput sink
+#include "DragAxis.h"
+#undef SendInput
+#undef GetMessageExtraInfo
+#undef GetCapture
+#undef GetSystemMetrics
+#undef GetKeyState
+#undef GetAsyncKeyState
+#undef GetCursorInfo
+#undef GetForegroundWindow
+
+static void check(bool ok,int line){
+    if(!ok){std::fprintf(stderr,"Mouse queue check failed at line %d, error %lu\n",line,GetLastError());std::exit(1);}
+}
+#define REQUIRE(x) check(bool(x),__LINE__)
+int main(){
+    using namespace vr::axis;
+    const HWND w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline mouse queue",WS_POPUP,
+        25,37,1280,743,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    REQUIRE(w);
+    focus=w;enableFor(w);target=reinterpret_cast<void*>(uintptr_t(1));
+    REQUIRE(messages && hookThread==GetCurrentThreadId());
+    auto drain=[&](){
+        MSG m{};std::vector<MSG> result;
+        for(int n=0;PeekMessageW(&m,w,0,0,PM_REMOVE);++n) {
+            REQUIRE(n<100);
+            if(m.message>=WM_MOUSEFIRST && m.message<=WM_MOUSELAST) result.push_back(m);
+        }
+        return result;
+    };
+    auto begin=[&](){
+        physicalRight=hide=false;manualUntil=turnUntil=0;
+        enableFor(w);
+        REQUIRE(orbit(w,5,0,true));
+        auto start=drain();
+        REQUIRE(start.size()==2 && start[0].message==WM_LBUTTONDOWN && start[1].message==WM_MOUSEMOVE);
+        REQUIRE(!orbit(w,3,1,false));
+        hide=true;
+        REQUIRE(orbit(w,3,2,false) && CameraPackets::tagged(tag));
+    };
+    original=mockRead;first=0;limit=UINTPTR_MAX;
+    const auto deliver=[&](ULONG packet,LONG x,LONG y,USHORT flags=0u,USHORT data=0u) {
+        RAWINPUT raw{};
+        raw.header.dwType=RIM_TYPEMOUSE;raw.header.dwSize=sizeof(raw);raw.header.wParam=RIM_INPUT;
+        raw.data.mouse.lLastX=x;raw.data.mouse.lLastY=y;raw.data.mouse.usButtonFlags=flags;
+        raw.data.mouse.usButtonData=data;
+        raw.data.mouse.ulExtraInformation=packet;
+        UINT bytes=sizeof(raw);
+        REQUIRE(readMouse(nullptr,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==sizeof(raw));
+        return raw.data.mouse;
+    };
+    for(unsigned i=0;i<256;++i) {
+        begin();
+        const auto command=deliver(ULONG(tag),0,0);
+        REQUIRE(command.lLastX==3 && command.lLastY==2);
+        const auto duplicate=deliver(ULONG(tag),0,0);
+        REQUIRE(!duplicate.lLastX && !duplicate.lLastY);
+        const UINT button=i%2 ? WM_RBUTTONDOWN : WM_RBUTTONDBLCLK;
+        physicalRight=true;
+        if(i%4==0) endOrbit();                       // render poll wins
+        if(i%4==1) REQUIRE(PostMessageW(w,WM_NULL,0,0)); // async button first
+        REQUIRE(PostMessageW(w,button,MK_RBUTTON,MAKELPARAM(51,63)));
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(72,130)));
+        REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,MAKELPARAM(80,140)));
+        if(i%4==2) endOrbit();                       // press already queued
+        REQUIRE(!orbit(w,-6,0,false));
+        const auto got=drain();
+        REQUIRE(got.size()==4 && got[0].message==WM_LBUTTONUP);
+        REQUIRE(got[1].message==button && got[1].wParam==MK_RBUTTON && got[1].lParam==MAKELPARAM(51,63));
+        REQUIRE(got[2].message==WM_MOUSEMOVE && got[2].wParam==MK_RBUTTON && got[2].lParam==MAKELPARAM(72,371));
+        REQUIRE(got[3].message==WM_RBUTTONUP && got[3].lParam==MAKELPARAM(80,140));
+        physicalRight=false;
+        REQUIRE(!orbitWindow && !releaseQueued && !pendingMouse.first.hwnd && manualRecent());
+        REQUIRE(!orbit(w,4,0,true));
+        endOrbit();REQUIRE(drain().empty());
+    }
+    REQUIRE(inputs==256 && rightPresses==256 && orbitStarts==orbitEnds && handoffs>0);
+    begin();
+    physicalRight=true;
+    REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,0));
+    auto single=drain();
+    REQUIRE(single.size()==2 && single[0].message==WM_LBUTTONUP && single[1].message==WM_RBUTTONDOWN);
+    extra=LPARAM(tag);
+    REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,MAKELPARAM(647,368)));
+    REQUIRE(drain().empty() && staleMoves==1);
+    extra=0;
+    REQUIRE(PostMessageW(w,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(663,360)));
+    auto physical=drain();
+    REQUIRE(physical.size()==1 && LOWORD(physical[0].lParam)==663);
+    begin();
+    physicalRight=true;
+    REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,0));
+    REQUIRE(PostMessageW(w,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(676,214)));
+    auto lastMove=drain();
+    REQUIRE(lastMove.size()==3 && lastMove.back().message==WM_MOUSEMOVE && lastMove.back().lParam==MAKELPARAM(676,371));
+    physicalRight=hide=false;manualUntil=turnUntil=0;
+    REQUIRE(orbit(w,4,0,true));endOrbit();REQUIRE(drain().empty());
+    begin();
+    focus=nullptr;
+    REQUIRE(!orbit(w,4,0,false));
+    endOrbit();
+    auto release=drain();
+    REQUIRE(release.size()==1 && release[0].message==WM_LBUTTONUP);
+    focus=w;hide=shiftDown=true;
+    original=mockRead;first=0;limit=UINTPTR_MAX;
+    for(int i=0;i<384;++i) {
+        enableFor(w);
+        physicalRight=i%3!=0;physicalLeft=i%3!=1;shiftDown=(i&4)!=0;
+        const WPARAM buttons=(shiftDown?MK_SHIFT:0)|(physicalRight?MK_RBUTTON:0)|(physicalLeft?MK_LBUTTON:0);
+        const LONG dy=(i&2)?98:-154;
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,buttons,MAKELPARAM(689,371+dy)));
+        const auto motion=drain();
+        REQUIRE(motion.size()==1 && motion[0].wParam==buttons && motion[0].lParam==MAKELPARAM(689,371));
+        RAWINPUT raw{};
+        raw.header.dwType=RIM_TYPEMOUSE;raw.header.dwSize=sizeof(raw);raw.header.wParam=RIM_INPUT;
+        raw.data.mouse.lLastX=49;raw.data.mouse.lLastY=dy;
+        UINT bytes=sizeof(raw);
+        REQUIRE(readMouse(nullptr,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==sizeof(raw));
+        REQUIRE(raw.data.mouse.lLastX==49 && !raw.data.mouse.lLastY);
+    }
+    REQUIRE(filtered==384);
+    physicalLeft=physicalRight=shiftDown=false;
+    begin();
+    CURSORINFO ci{sizeof(ci)};ci.ptScreenPos={790,600};
+    POINT point{};
+    REQUIRE(pointing(w,ci,point) && point.x==320 && point.y==270);
+    const auto hardware=deliver(0,4,-3);
+    REQUIRE(!hardware.lLastX && !hardware.lLastY && aiming() && releaseQueued);
+    cursorPos={600,210};
+    REQUIRE(pointing(w,ci,point) && point.x==790 && point.y==600);
+    auto end=drain();
+    REQUIRE(end.size()==1 && end[0].message==WM_LBUTTONUP && !orbitWindow);
+    previousPosition=mockPosition;
+    REQUIRE(!restorePosition(610,500) && passedThrough==1);
+    focus=nullptr;
+    REQUIRE(!restorePosition(320,270) && passedThrough==2);
+    focus=w; cursorPos={2220,1100};
+    REQUIRE(!restorePosition(320,270) && passedThrough==3);
+    cursorPos={600,210};
+    REQUIRE(restorePosition(320,270) && passedThrough==3 && keptPoints==1);
+    REQUIRE(!restorePosition(320,270) && passedThrough==4);
+    REQUIRE(pointing(w,ci,point) && point.x==790 && point.y==600);
+    const auto stale=deliver(ULONG(tag),0,0);
+    REQUIRE(!stale.lLastX && !stale.lLastY && !orbit(w,2,2,true));
+    focus=nullptr;
+    REQUIRE(!pointing(w,ci,point));
+    focus=w;aimUntil=0;
+    begin();
+    physicalLeft=true; // poll sees the later press before the queue
+    RAWINPUT tablet{};
+    tablet.header.dwType=RIM_TYPEMOUSE;tablet.header.dwSize=sizeof(tablet);tablet.header.wParam=RIM_INPUT;
+    tablet.data.mouse.usFlags=MOUSE_MOVE_ABSOLUTE|MOUSE_VIRTUAL_DESKTOP;
+    tablet.data.mouse.lLastX=34316;tablet.data.mouse.lLastY=17305;
+    UINT bytes=sizeof(tablet);
+    REQUIRE(readMouse(nullptr,RID_INPUT,&tablet,&bytes,sizeof(RAWINPUTHEADER))==sizeof(tablet));
+    REQUIRE(!tablet.data.mouse.usFlags && !tablet.data.mouse.lLastX && !tablet.data.mouse.lLastY);
+    cursorPos={874,319};
+    REQUIRE(releaseQueued && aiming() && drain().size()==1);
+    REQUIRE(restorePosition(600,210) && keptPoints==2);
+    physicalLeft=false;
+    aimUntil=0;
+    begin();
+    REQUIRE(PostMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,120),MAKELPARAM(322,272)));
+    end=drain();
+    REQUIRE(end.size()==2 && end[0].message==WM_LBUTTONUP && end[1].message==WM_MOUSEWHEEL);
+    REQUIRE(HIWORD(end[1].wParam)==120 && end[1].lParam==MAKELPARAM(322,272));
+    REQUIRE(!orbitWindow && manualRecent());
+    // The raw transition can precede, race or follow the corresponding
+    // window message. The transient fake up must precede the true down.
+    for(unsigned i=0;i<128;++i) {
+        const bool left=i&1;
+        physicalLeft=physicalRight=hide=false;aimUntil=0;
+        begin();
+        const UINT press=left?WM_LBUTTONDOWN:WM_RBUTTONDOWN,upMessage=left?WM_LBUTTONUP:WM_RBUTTONUP;
+        const WPARAM key=left?MK_LBUTTON:MK_RBUTTON;
+        const USHORT flag=left?RI_MOUSE_LEFT_BUTTON_DOWN:RI_MOUSE_RIGHT_BUTTON_DOWN;
+        if(i&2) REQUIRE(PostMessageW(w,press,key,MAKELPARAM(101,205)));
+        const auto rawPress=deliver(0,0,0,flag);
+        REQUIRE(rawPress.usButtonFlags==flag && manualRecent() && releaseQueued);
+        REQUIRE(!deliver(ULONG(tag),0,0).lLastX);
+        physicalLeft=left;physicalRight=!left;
+        if(!(i&2)) REQUIRE(PostMessageW(w,press,key,MAKELPARAM(101,205)));
+        const auto pressQueue=drain();
+        REQUIRE(pressQueue.size()==2 && pressQueue[0].message==WM_LBUTTONUP && pressQueue[1].message==press);
+        REQUIRE(pressQueue[1].lParam==MAKELPARAM(101,205));
+        auto delta=deliver(0,35,-15);
+        REQUIRE(delta.lLastX==35 && !delta.lLastY && turning());
+        if(i&4) lastDragMotion=GetTickCount64()-100;
+        REQUIRE(PostMessageW(w,upMessage,0,MAKELPARAM(136,190)));
+        const auto releaseQueue=drain();
+        REQUIRE(releaseQueue.size()==1 && releaseQueue[0].message==upMessage);
+        physicalLeft=physicalRight=false;
+        REQUIRE(!orbitWindow && !releaseQueued && !manualDrag && !pendingMouse.first.hwnd);
+        if(i&4) REQUIRE(!turning());
+    }
+    std::puts("PASS: 128 interleaved raw and window presses on both buttons, one ordered release and no retained movement.");
+    worldPointer=true;
+    for(unsigned pass=0;pass<2;++pass) {
+        cursorPos={133,145};
+        begin();
+        const auto old=sharedMoves.load();
+        for(int k=0;k<512;++k) {
+            cursorPos={133+k,145+k/2};
+            const auto motion=deliver(0,3,2);
+            REQUIRE(!motion.lLastX && !motion.lLastY);
+            REQUIRE(orbitWindow.load()==w && !releaseQueued && !aiming());
+            CURSORINFO f{sizeof(f)};f.ptScreenPos=cursorPos;
+            REQUIRE(pointing(w,f,point) && point.x==cursorPos.x && point.y==cursorPos.y);
+            if(k%8==2) {
+                REQUIRE(orbit(w,7,-6,false));
+                const auto reply=deliver(ULONG(tag),0,0);
+                REQUIRE(reply.lLastX==7 && reply.lLastY==-6);
+            }
+        }
+        REQUIRE(sharedMoves==old+512);
+        const UINT down=pass?WM_LBUTTONDOWN:WM_RBUTTONDOWN,up=pass?WM_LBUTTONUP:WM_RBUTTONUP;
+        physicalLeft=pass!=0;physicalRight=!physicalLeft;
+        const WPARAM key=pass?MK_LBUTTON:MK_RBUTTON;
+        const LPARAM loc=MAKELPARAM(cursorPos.x-25,cursorPos.y-37);
+        REQUIRE(PostMessageW(w,down,key,loc));
+        const auto press=drain();
+        REQUIRE(press.size()==2 && press[0].message==WM_LBUTTONUP && press[1].message==down && press[1].lParam==loc);
+        REQUIRE(restorePosition(133,145));
+        const auto drag=deliver(0,9,4);
+        REQUIRE(drag.lLastX==9 && drag.lLastY==0);
+        REQUIRE(PostMessageW(w,up,0,loc));
+        REQUIRE(drain().size()==1);
+        physicalLeft=physicalRight=false;
+        for(int j=0;j<120;++j) {
+            const auto postRelease=deliver(0,3,1);
+            REQUIRE(postRelease.lLastX==3 && postRelease.lLastY==1 && !aiming());
+        }
+    }
+    for(bool left:{false,true}) {
+        cursorPos={665,407};
+        const auto loc=MAKELPARAM(640,370);
+        const auto mapped=MAKELPARAM(vr::PointerField::pixel(640,1280,.117f),
+                                     vr::PointerField::pixel(370,743,-.143f));
+        const auto button=left?WM_LBUTTONDOWN:WM_RBUTTONDOWN;
+        const auto up=left?WM_LBUTTONUP:WM_RBUTTONUP;
+        begin();
+        submitField({.117f,-.143f});
+        physicalLeft=left;physicalRight=!left;
+        REQUIRE(PostMessageW(w,button,left?MK_LBUTTON:MK_RBUTTON,loc));
+        const auto down=drain();
+        REQUIRE(down.size()==3 && down[0].message==WM_LBUTTONUP);
+        REQUIRE(down[1].message==WM_MOUSEMOVE && down[1].wParam==0 && down[1].lParam==mapped);
+        REQUIRE(down.back().message==UINT(button) && down.back().lParam==loc);
+        REQUIRE(PostMessageW(w,up,0,loc));
+        auto clicks=drain();
+        REQUIRE(clicks.size()==1 && clicks[0].lParam==loc);
+        physicalLeft=physicalRight=false;
+        MSG msg{w,WM_MOUSEMOVE,0,loc,37,cursorPos};
+        focus=nullptr;
+        REQUIRE(!mapHover(w,msg) && msg.lParam==loc);
+        focus=w;
+        msg.wParam=left?MK_LBUTTON:MK_RBUTTON;
+        REQUIRE(!mapHover(w,msg) && msg.lParam==loc);
+        msg.wParam=0;
+        REQUIRE(mapHover(w,msg) && msg.lParam==mapped);
+        REQUIRE(msg.pt.x==cursorPos.x && msg.pt.y==cursorPos.y && msg.time==37);
+        msg.lParam=loc;
+        fieldThrough=0;
+        REQUIRE(!mapHover(w,msg) && msg.lParam==loc);
+        clearField();
+    }
+    hide=physicalLeft=physicalRight=false;
+    cursorPos={665,407};
+    for(bool left:{true,false}) {
+        const auto down=left?WM_LBUTTONDOWN:WM_RBUTTONDOWN;
+        const auto up=left?WM_LBUTTONUP:WM_RBUTTONUP;
+        const auto dbl=left?WM_LBUTTONDBLCLK:WM_RBUTTONDBLCLK;
+        const auto at=MAKELPARAM(640,370);
+        const auto key=WPARAM(left?MK_LBUTTON:MK_RBUTTON);
+        submitField({-.0625f,.09f});
+        const auto expected=MAKELPARAM(560,437);
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,at));
+        REQUIRE(PostMessageW(w,down,key,at));
+        REQUIRE(PostMessageW(w,up,0,at));
+        REQUIRE(PostMessageW(w,dbl,key,at));
+        REQUIRE(PostMessageW(w,up,0,at));
+        const auto stream=drain();
+        REQUIRE(stream.size()==5 && stream[0].message==WM_MOUSEMOVE && stream[0].lParam==expected);
+        for(int j=1;j<5;++j) REQUIRE(stream[j].lParam==at && stream[j].wParam==((j&1)?key:0));
+        REQUIRE(stream[1].message==UINT(down) && stream[2].message==UINT(up) &&
+                stream[3].message==UINT(dbl) && stream[4].message==UINT(up));
+        clearField();
+    }
+    HoverOpportunity interval{};
+    REQUIRE(interval.begin(5000,true));
+    for(unsigned t=5001;t<6050;++t) REQUIRE(!interval.begin(t,true));
+    REQUIRE(interval.begin(6200,true));
+    REQUIRE(!interval.begin(6400,true));
+    REQUIRE(!interval.begin(6800,false));
+    REQUIRE(!interval.begin(6801,true));
+    REQUIRE(interval.begin(7000,true));
+    // End the orbit before a genuine move turns into a click. A
+    // window move repeating the down point is not a camera drag,
+    // even when the camera cursor is still hidden during release.
+    cursorPos={100,107};
+    begin();
+    submitField({-.0625f,0});
+    hoverOpportunity={};
+    cursorPos={665,407};
+    deliver(0,5,-3);
+    REQUIRE(releaseQueued && aiming());
+    const auto hover=drain();
+    REQUIRE(hover.size()==2 && hover[0].message==WM_LBUTTONUP &&
+            hover[1].message==WM_MOUSEMOVE && hover[1].lParam==MAKELPARAM(560,370));
+    REQUIRE(restorePosition(100,107));
+    physicalLeft=true;
+    MSG still{w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(640,675),0,cursorPos};
+    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
+    still.message=WM_MOUSEMOVE;
+    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
+    REQUIRE(!manualDrag && !turning() && still.lParam==MAKELPARAM(640,675));
+    still.message=WM_LBUTTONUP;still.wParam=0;physicalLeft=false;
+    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
+    REQUIRE(!turning());
+    clearField();
+    std::puts("PASS: first real hover gets one input window, zero-distance clicks never steer.");
+    // A 1568px move and press at First Haven reached the raw reader
+    // first. The old origin was restored between physical down and up.
+    for(unsigned i=0;i<256;i++) {
+        const bool left=!!(i&1);
+        physicalLeft=physicalRight=false;
+        cursorPos={100,107};
+        begin();
+        submitField({-.0625f,0});
+        hoverOpportunity.last=GetTickCount64();
+        cursorPos={665,407};
+        deliver(0,5,-3);
+        const UINT down=left?WM_LBUTTONDOWN:WM_RBUTTONDOWN,up=left?WM_LBUTTONUP:WM_RBUTTONUP;
+        const auto key=left?MK_LBUTTON:MK_RBUTTON;
+        const auto at=MAKELPARAM(640,370);
+        if(i&2) deliver(0,0,0,left?RI_MOUSE_LEFT_BUTTON_DOWN:RI_MOUSE_RIGHT_BUTTON_DOWN);
+        physicalLeft=left;physicalRight=!left;
+        REQUIRE(PostMessageW(w,down,key,at));
+        REQUIRE(PostMessageW(w,up,0,at));
+        auto stream=drain();
+        REQUIRE(stream.size()==4 && stream[0].message==WM_LBUTTONUP);
+        REQUIRE(stream[1].message==WM_MOUSEMOVE && stream[1].lParam==MAKELPARAM(560,370));
+        REQUIRE(stream[2].message==down && stream[3].message==up);
+        REQUIRE(stream[2].lParam==at && stream[3].lParam==at && !pendingMouse.first.hwnd && !pendingMouse.second.hwnd);
+        REQUIRE(restorePosition(100,107));
+        REQUIRE(!restorePosition(100,107));
+        clearField();
+    }
+    physicalLeft=physicalRight=false;
+    std::puts("PASS: 256 live-motion handoff orderings, no old cursor restoration between down and up.");
+    std::puts("PASS: only GW2 hover changes, both click origins, releases and double clicks stay physical.");
+    // A genuine click held back through the orbit's final hover must
+    // reach the host once, even if the OS released it in the same tick.
+    for(int pass=0;pass<6;++pass) {
+        enableFor(w);worldPointer=true;manualUntil=turnUntil=0;
+        physicalButtons=0;manualDrag=false;hide=false;
+        submitField({.0625f,0});
+        lastOrbitEnd=GetTickCount64()-(pass==1?47:0);
+        pickFrame(w,GetTickCount64());
+        const auto loc=MAKELPARAM(640,580);
+        cursorPos={665,617};
+        const auto emit=[&](UINT id,WPARAM state,LPARAM at,POINT pt) {
+            MSG m{w,id,state,at,1,pt};
+            cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&m));
+            return m;
+        };
+        auto heldPress=emit(WM_LBUTTONDOWN,MK_LBUTTON,loc,cursorPos);
+        REQUIRE(heldPress.message==WM_MOUSEMOVE && heldPress.lParam==MAKELPARAM(720,580));
+        REQUIRE(!idleMouse() && tap.down.hwnd==w);
+        auto repeated=emit(WM_MOUSEMOVE,MK_LBUTTON,loc,cursorPos);
+        REQUIRE(repeated.message==WM_MOUSEMOVE && !repeated.wParam && !turning());
+        if(pass!=2) {
+            auto upResult=emit(WM_LBUTTONUP,0,loc,cursorPos);
+            REQUIRE(upResult.message==WM_MOUSEMOVE && tap.up.hwnd==w);
+        }
+        if(pass==1 || pass==2) {
+            // A real drag or a move just after the click is never lost.
+            auto next=emit(WM_MOUSEMOVE,pass==2?MK_LBUTTON:0,MAKELPARAM(733,624),{758,661});
+            REQUIRE(next.message==WM_LBUTTONDOWN && next.lParam==loc);
+            auto follow=drain();
+            REQUIRE(follow.size()==(pass==2?1:2) && follow.back().message==WM_MOUSEMOVE);
+            if(pass==1) REQUIRE(follow.front().message==WM_LBUTTONUP && follow.front().lParam==loc);
+            else {
+                REQUIRE(LOWORD(follow[0].lParam)==733 && manualDrag);
+                REQUIRE(emit(WM_LBUTTONUP,0,loc,cursorPos).message==WM_LBUTTONUP);
+            }
+        } else {
+            tap.due=GetTickCount64()-1;pickDue=tap.due;
+            if(pass==3) focus=nullptr;
+            if(pass==4) worldPointer=false;
+            if(pass==5) {tap.due-=250;pickDue=tap.due;}
+            pickFrame(w,GetTickCount64());
+            pickFrame(w,GetTickCount64());
+            auto result=drain();
+            if(!pass) REQUIRE(result.size()==2 && result[0].message==WM_LBUTTONDOWN &&
+                              result[1].message==WM_LBUTTONUP && result[0].lParam==result[1].lParam);
+            else REQUIRE(result.empty());
+            focus=w;
+        }
+        REQUIRE(!pickDue && !pendingMouse.first.hwnd);
+        tap.clear();clearField();lastPickFrame=0;
+    }
+    std::puts("PASS: one click across the hover frame, immediate travel, cancellation and expiry.");
+    begin();cursorPos={1800,1300};
+    deliver(0,5,1);
+    REQUIRE(releaseQueued && drain().size()==1 && !orbitWindow);
+    worldPointer=false;
+    std::puts("PASS: 1024 shared pointer updates, HMD motion isolated, both drags, continued aiming and leaving the client.");
+    std::puts("PASS: refused only the stale return to the pre-aim pixel, including fast tablet press and focus change.");
+    std::puts("PASS: private camera counts, no desktop travel, genuine pointer takeover, wheel and late packets.");
+    std::puts("PASS: Left, right and overlapping buttons with and without Shift, 384 raw and 384 cursor moves kept X and blocked Y.");
+    // Split right input has no physical button state on the game side.
+    // Replay a complete active orbit handoff at the actual message and
+    // raw hooks. Left+right must never overlap, even for a short tap.
+    static std::vector<MSG> keys;
+    grip.send=[](HWND win,UINT m,WPARAM k,LPARAM p)->LRESULT {
+        keys.push_back(MSG{win,m,k,p});
+        return 0;
+    };
+    auto push=[&](UINT id,WPARAM key) {
+        MSG m{w,id,key,MAKELPARAM(430,223),1,POINT{455,260}};
+        cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&m));
+        return m;
+    };
+    cursorPos={455,260};physicalButtons=pressKeys=0;
+    aimUntil=0;manualDrag=false;
+    for(int pass=0;pass<96;++pass) {
+        focus=w;physicalLeft=shiftDown=physicalRight=false;manualUntil=turnUntil=aimUntil=0;
+        keys.clear();
+        const bool midTurn=pass%2==0;
+        hide=false;enableFor(w);
+        if(midTurn) begin();
+        grip.allow(true);
+        physicalRight=true;
+        if(midTurn) {
+            // Poll and raw input can both beat WM_RBUTTONDOWN. A radio
+            // mouse often sends one last unpressed packet at this point.
+            REQUIRE(grip.arriving(w) && !grip.confirmed(w));
+            push(WM_INPUT,0);
+            const auto beforeDown=deliver(0,1,1);
+            REQUIRE(!beforeDown.lLastX && idleMouse() && !releaseQueued);
+        }
+        const auto button=deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+        REQUIRE(!button.usButtonFlags);
+        REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_NULL);
+        REQUIRE(grip.holding(w) && !grip.confirmed(w) && idleMouse());
+        if(pass%6<2) {
+            if(midTurn) {
+                // A cursor recenter can look like a huge untagged move.
+                // No physical counts have arrived during this press.
+                MSG recenter{w,WM_MOUSEMOVE,MK_RBUTTON,MAKELPARAM(700,510),1,POINT{725,547}};
+                cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&recenter));
+                REQUIRE(recenter.message==WM_NULL && !grip.confirmed(w));
+            }
+            physicalRight=false;
+            auto tapUp=push(WM_RBUTTONUP,0);
+            const auto pending=drain();
+            if(midTurn) REQUIRE(tapUp.message==WM_LBUTTONUP && pending.size()==2 &&
+                    pending[0].message==WM_RBUTTONDOWN && pending[1].message==WM_RBUTTONUP);
+            else REQUIRE(tapUp.message==WM_RBUTTONDOWN && pending.size()==1 && pending[0].message==WM_RBUTTONUP);
+            REQUIRE(keys.empty() && !grip.owns(w) && !orbitWindow);
+            continue;
+        }
+        shiftDown=pass%4<2;
+        grip.since=GetTickCount64()-140;
+        REQUIRE(grip.confirmed(w));
+        if(!midTurn) {
+            REQUIRE(orbit(w,5,0,true));
+            auto world=drain();
+            REQUIRE(world.size()==2 && world[0].message==WM_LBUTTONDOWN && world[1].message==WM_MOUSEMOVE);
+            hide=true;
+        }
+        REQUIRE(orbitWindow==w && !releaseQueued && grip.horizontal==0);
+        REQUIRE(orbit(w,5,-2,false));
+        grip.allow(false);
+        REQUIRE(grip.claimed(w) && !grip.holding(w) && !orbit(w,5,-2,false));
+        const auto late=deliver(ULONG(tag),0,0);
+        REQUIRE(!late.lLastX && !late.lLastY);
+        grip.allow(true);
+        REQUIRE(grip.confirmed(w));
+        wheelAt=0;
+        REQUIRE(deliver(0,0,0,RI_MOUSE_HWHEEL,120).usButtonData==120 && !wheelAt);
+        const auto rawWheel=deliver(0,0,0,RI_MOUSE_WHEEL,USHORT(-120));
+        REQUIRE(rawWheel.usButtonFlags==RI_MOUSE_WHEEL && rawWheel.usButtonData==USHORT(-120));
+        REQUIRE(wheelAt.exchange(0)!=0 && grip.confirmed(w));
+        MSG peek{w,WM_MOUSEWHEEL,MAKEWPARAM(MK_RBUTTON,120)};
+        cameraMessage(HC_ACTION,PM_NOREMOVE,reinterpret_cast<LPARAM>(&peek));
+        REQUIRE(!wheelAt);
+        const auto side=push(WM_MOUSEHWHEEL,MAKEWPARAM(MK_RBUTTON,120));
+        REQUIRE(side.message==WM_MOUSEHWHEEL && HIWORD(side.wParam)==120 && !wheelAt);
+        auto wheel=push(WM_MOUSEWHEEL,MAKEWPARAM(MK_RBUTTON,120));
+        REQUIRE(wheelAt.exchange(0)!=0);
+        REQUIRE(wheel.message==WM_MOUSEWHEEL && HIWORD(wheel.wParam)==120 && !LOWORD(wheel.wParam));
+        REQUIRE(grip.confirmed(w) && orbitWindow==w && !releaseQueued);
+        for(int i=0;i<64;++i) {
+            REQUIRE(orbit(w,7,-4,false));
+            const auto hmd=deliver(ULONG(tag),0,0);
+            REQUIRE(hmd.lLastX==7 && hmd.lLastY==-4 && grip.horizontal==0 && keys.empty());
+            const auto user=deliver(0,(i%2)?-5:13,11);
+            REQUIRE(!user.lLastX && !user.lLastY && grip.horizontal.exchange(0)==((i%2)?-5:13));
+            REQUIRE(push(WM_MOUSEMOVE,MK_RBUTTON).message==WM_NULL && !releaseQueued && !turning());
+        }
+        grip.turn(w,1);grip.turn(w,1);grip.turn(w,-1);
+        REQUIRE(keys.size()==3 && keys[0].message==WM_KEYDOWN && keys[0].wParam==VK_LEFT &&
+            keys[1].message==WM_KEYUP && keys[2].message==WM_KEYDOWN && keys[2].wParam==VK_RIGHT);
+        if(pass%6>=4) {
+            focus=nullptr;
+            push(WM_KILLFOCUS,0);
+            focus=w;physicalRight=false;
+        } else {
+            physicalRight=false;
+            REQUIRE(!deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_UP).usButtonFlags);
+            REQUIRE(push(WM_RBUTTONUP,0).message==WM_NULL);
+        }
+        REQUIRE(keys.size()==4 && keys[3].message==WM_KEYUP && keys[3].wParam==VK_RIGHT);
+        for(const auto& key:keys) REQUIRE(key.hwnd==w && (key.lParam&(1<<24)));
+        REQUIRE(!grip.pressed && !grip.owns(w));
+        grip.allow(false);endOrbit();drain();
+    }
+    for(int chord=0;chord<16;++chord) {
+        focus=w;physicalLeft=physicalRight=shiftDown=hide=false;
+        manualUntil=turnUntil=aimUntil=0;manualDrag=false;
+        physicalButtons=pressKeys=0;
+        enableFor(w);
+        if(chord&1) begin();
+        grip.allow(true);
+        physicalRight=true;
+        REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_NULL);
+        shiftDown=(chord&2)!=0;
+        physicalLeft=true;
+        const WPARAM both=MK_LBUTTON|MK_RBUTTON|(shiftDown?MK_SHIFT:0);
+        const auto edge=push(WM_LBUTTONDOWN,both);
+        const auto pair=drain();
+        if(chord&1) REQUIRE(edge.message==WM_LBUTTONUP && pair.size()==2 &&
+            pair[0].message==WM_RBUTTONDOWN && pair[1].message==WM_LBUTTONDOWN);
+        else REQUIRE(edge.message==WM_RBUTTONDOWN && pair.size()==1 && pair[0].message==WM_LBUTTONDOWN);
+        REQUIRE(!grip.owns(w) && !orbitWindow && !grip.pressed && pair.back().wParam==both);
+        hide=true;
+        auto raw=deliver(0,-23,175);
+        REQUIRE(raw.lLastX==-23 && !raw.lLastY);
+        auto drag=push(WM_MOUSEMOVE,both);
+        REQUIRE(drag.wParam==both && HIWORD(drag.lParam)==371);
+        physicalLeft=(chord&4)!=0;physicalRight=!physicalLeft;
+        const auto firstUp=physicalLeft?WM_RBUTTONUP:WM_LBUTTONUP;
+        const auto lastUp=physicalLeft?WM_LBUTTONUP:WM_RBUTTONUP;
+        REQUIRE(push(firstUp,physicalLeft?MK_LBUTTON:MK_RBUTTON).message==UINT(firstUp));
+        physicalLeft=physicalRight=false;
+        REQUIRE(push(lastUp,0).message==UINT(lastUp));
+        REQUIRE(!grip.native && !physicalButtons && drain().empty());
+    }
+    std::puts("PASS: split hold to native two-button movement, both release orders, free look released first.");
+    enableFor(w);shiftDown=false;physicalLeft=false;physicalRight=true;hide=true;
+    lastOrbitEnd=GetTickCount64()-32;grip.allow(true);
+    REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_NULL && grip.owns(w));
+    grip.since=GetTickCount64()-140;physicalRight=false;
+    REQUIRE(push(WM_RBUTTONUP,0).message==WM_NULL);
+    lastOrbitEnd=0;physicalRight=true;
+    REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_RBUTTONDOWN && !grip.owns(w));
+    REQUIRE(!grip.arriving(w) && !idleMouse());
+    physicalRight=false;REQUIRE(push(WM_RBUTTONUP,0).message==WM_RBUTTONUP);
+    std::puts("PASS: right hold before down delivery, repeated raw, late cursor restore, wheel, foreign capture.");
+    std::puts("PASS: right grip isolated 4096 headset and physical moves, 32 taps, turn reversals, releases and focus loss.");
+    enableFor(nullptr);
+    REQUIRE(UnhookWindowsHookEx(messages));
+    DestroyWindow(w);
+    std::printf("PASS: 256 rapid drags, %u direct handoffs, stale movement and focus loss. All input mocked.\n",handoffs.load());
+}

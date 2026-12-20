@@ -1,0 +1,1177 @@
+#pragma once
+#include <windows.h>
+#include "PointerField.h"
+#include <cstdint>
+#include <initializer_list>
+#include <atomic>
+#include <cstring>
+#include <cstddef>
+#include <cmath>
+
+namespace vr {
+// Filter only a completed relative mouse packet delivered to the playing
+// client. Sizes, button transitions, wheel data and horizontal motion survive.
+// Never edit a header-only read, tablet/absolute input or background input.
+inline bool horizontalDrag(void* data,UINT bytes,UINT command,UINT headerSize,
+                           bool focused,bool right,bool left,bool cursorHidden) noexcept {
+    constexpr auto size=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE);
+    if(!data || command!=RID_INPUT || headerSize!=sizeof(RAWINPUTHEADER) || bytes==UINT(-1) ||
+       bytes<size || !focused || !(right || left) || !cursorHidden) return false;
+    RAWINPUTHEADER header{};
+    std::memcpy(&header,data,sizeof(header));
+    if(header.dwType!=RIM_TYPEMOUSE || header.dwSize<size || header.dwSize>bytes ||
+       GET_RAWINPUT_CODE_WPARAM(header.wParam)!=RIM_INPUT) return false;
+    auto* record=static_cast<unsigned char*>(data)+offsetof(RAWINPUT,data);
+    RAWMOUSE m{};
+    std::memcpy(&m,record,sizeof(m));
+    // A second button keeps the same hidden GW2 camera. Filter Y over
+    // both edges of that chord. A final release is ordinary pointer input.
+    const bool remainingRight=(right || (m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)) &&
+        !(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_UP);
+    const bool remainingLeft=(left || (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)) &&
+        !(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP);
+    if(!m.lLastY || (m.usFlags&MOUSE_MOVE_ABSOLUTE) || !(remainingRight || remainingLeft)) return false;
+    const LONG zero=0;
+    std::memcpy(record+offsetof(RAWMOUSE,lLastY),&zero,sizeof(zero));
+    return true;
+}
+// For the recentering camera GW2 converts WM_MOUSEMOVE into screen
+// coordinates and subtracts the centre of its client rectangle. Match the
+// signed midpoint (even on monitors above the primary) before dispatch.
+// The game keeps its original X, timestamp, cursor position and buttons.
+// Button identity matters for a click. Once GW2 has hidden the cursor,
+// pitch filtering also covers overlapping physical drags.
+inline bool cameraDrag(WPARAM keys) noexcept {
+    return (keys&(MK_RBUTTON|MK_LBUTTON))!=0;
+}
+inline bool singleDrag(WPARAM keys) noexcept {
+    const auto buttons=keys&(MK_RBUTTON|MK_LBUTTON);
+    return buttons==MK_LBUTTON || buttons==MK_RBUTTON;
+}
+inline bool levelCameraMove(MSG& msg,HWND game,bool focused,bool hidden,const RECT& screen) noexcept {
+    if(!game || msg.hwnd!=game || !focused || !hidden || msg.message!=WM_MOUSEMOVE ||
+       !cameraDrag(msg.wParam) ||
+       screen.right<=screen.left || screen.bottom<=screen.top) return false;
+    const auto y=(int64_t(screen.top)+screen.bottom)/2-screen.top;
+    if(y<0 || y>32767 || HIWORD(msg.lParam)==WORD(y)) return false;
+    msg.lParam=MAKELPARAM(LOWORD(msg.lParam),WORD(y));
+    return true;
+}
+
+// Sample GW2's own camera, never XR head pitch. Include one pre-drag
+// sample and two trailing frames to catch delayed input processing.
+struct DragPitch {
+    float previous{},base{},peak{};
+    unsigned frames{},tail{},raw{},moves{},missed{};
+    bool fresh{},active{};
+    bool observe(float pitch,bool down,unsigned r,unsigned m,unsigned skipped) noexcept {
+        if(!std::isfinite(pitch) || std::abs(pitch)>90.01f) { *this={};return false; }
+        if(!active && (down || r || m || skipped)) {
+            base=fresh?previous:pitch;
+            active=true;
+            frames=tail=raw=moves=missed=0;
+            peak=0;
+        }
+        fresh=true;
+        previous=pitch;
+        if(!active) return false;
+        const float delta=std::abs(pitch-base);
+        if(delta>peak) peak=delta;
+        ++frames;raw+=r;moves+=m;missed+=skipped;
+        if(down || r || m || skipped) tail=0;
+        else if(++tail>=2) {active=false;return true;}
+        return false;
+    }
+};
+} // namespace vr
+
+#if defined(GW2VR_LAB) && !defined(GW2VR_OFFLINE_HEAD_TEST)
+#include "Nexus.h"
+#include <intrin.h>
+#include <psapi.h>
+namespace vr::axis {
+using Read=decltype(&GetRawInputData);
+inline Read original{};
+inline void* target{};
+inline uintptr_t first{},limit{};
+inline std::atomic<HWND> gameWindow{};
+inline std::atomic<POINT> startOffset{};
+inline std::atomic<unsigned> alternateStarts{};
+inline std::atomic<ULONGLONG> validThrough{};
+inline std::atomic<ULONGLONG> wheelAt{};
+inline std::atomic<unsigned> filtered{},moves{},missed{};
+inline HHOOK messages{};
+inline DWORD hookThread{};
+// A player can extend a real left drag past its physical release. Only
+// defer an up event on the same game window. Never manufacture a down.
+inline std::atomic<bool> level{true};
+inline std::atomic<HWND> pendingHold{},heldWindow{};
+inline std::atomic<ULONGLONG> holdThrough{};
+inline std::atomic<LPARAM> releasePoint{};
+inline void releaseLook() noexcept {
+    pendingHold=nullptr;
+    if(HWND w=heldWindow.exchange(nullptr)) {
+        if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId())
+            SendMessageW(w,WM_LBUTTONUP,0,releasePoint.load());
+        else PostMessageW(w,WM_LBUTTONUP,0,releasePoint.load());
+    }
+}
+inline bool keepLook(HWND window) noexcept {
+    if(!messages || gameWindow.load()!=window || !window) return false;
+    holdThrough=GetTickCount64()+250;
+    if(heldWindow.load()!=window) pendingHold=window;
+    return true;
+}
+
+inline bool held(int button) noexcept {
+    // The game can drain queued motion after the physical button has
+    // already come up, especially at low VR frame rates.
+    return ((GetKeyState(button)|GetAsyncKeyState(button))&0x8000)!=0;
+}
+inline bool active(HWND window) noexcept {
+    return window && GetTickCount64()<=validThrough.load(std::memory_order_relaxed) &&
+           GetForegroundWindow()==window && !GetSystemMetrics(SM_SWAPBUTTON);
+}
+inline bool hidden() noexcept {
+    CURSORINFO ci{sizeof(CURSORINFO)};
+    return GetCursorInfo(&ci) && ci.flags==0;
+}
+
+// HMD motion belongs exclusively to this game window. Queue it before
+// GW2's message translation, where physical camera deltas are consumed.
+// Only the initial drag uses the window queue. Subsequent head motion
+// requires a hidden camera cursor. Never set global mouse button state.
+inline std::atomic<UINT> gazeMessage{};
+inline std::atomic<ULONG_PTR> gazeEpoch{1};
+inline std::atomic<ULONG_PTR> queuedMotion{};
+inline std::atomic<unsigned> orbitStarts{},orbitSteps{},orbitHidden{},orbitEnds{};
+inline std::atomic<unsigned> relativeMoves{};
+inline std::atomic<ULONGLONG> gazeUntil{};
+inline std::atomic<HWND> orbitWindow{};
+inline std::atomic<LPARAM> orbitPoint{};
+// A release and a hardware press can both be in flight between the
+// renderer and GW2's queue. Keep ownership until the window thread sees
+// the release. Never post a second copy of an actual button press.
+inline std::atomic<bool> releaseQueued{};
+inline std::atomic<ULONGLONG> manualUntil{};
+inline std::atomic<unsigned> handoffs{},staleMoves{},rightPresses{};
+// A camera count belongs to GW2's raw input reader. Do not give the
+// desktop any displacement: an orbit of the head can otherwise drive the
+// hidden Windows pointer to an edge and move the next real mouse press.
+// The zero-travel wakeup carries an index only. The game must own a
+// current drag and a single-use, bounded command to receive any counts.
+struct CameraPackets {
+    static constexpr ULONG prefix=0x47560000;
+    std::atomic<unsigned> serial{};
+    std::atomic<uint64_t> slots[16]{};
+    static bool tagged(ULONG_PTR value) noexcept {return (value&0xffff0000u)==prefix;}
+    ULONG put(int x,int y) noexcept {
+        if(std::abs(x)>48 || std::abs(y)>48 || (!x && !y)) return 0;
+        const ULONG id=prefix|(++serial&0xffff);
+        slots[id&15]=(uint64_t(id)<<32)|(uint32_t(uint16_t(y))<<16)|uint16_t(x);
+        return id;
+    }
+    bool take(ULONG id,LONG& x,LONG& y) noexcept {
+        auto& entry=slots[id&15];
+        auto value=entry.load();
+        if(!tagged(id) || ULONG(value>>32)!=id || !entry.compare_exchange_strong(value,0)) return false;
+        x=short(LOWORD(value));y=short(HIWORD(value));
+        return true;
+    }
+    void clear() noexcept {for(auto& v:slots) v=0;}
+};
+inline CameraPackets packets;
+inline std::atomic<ULONGLONG> aimUntil{},lastOrbitEnd{};
+// GW2 resolves a free hover on its next input tick. Release our free
+// look at the start of a real pointing gesture so its first click isn't
+// applied to the last object hovered before the orbit. One brief window
+// per burst, never a rolling timeout while moving the mouse or walking.
+struct HoverOpportunity {
+    ULONGLONG last{},yielded{};
+    bool begin(ULONGLONG now,bool eligible) noexcept {
+        const bool fresh=!last || now-last>=120;
+        last=now;
+        if(!eligible || !fresh || (yielded && now-yielded<320)) return false;
+        yielded=now;
+        return true;
+    }
+};
+inline thread_local HoverOpportunity hoverOpportunity{};
+inline std::atomic<POINT> orbitCursor{}; // unmodified visible screen pixel at entry
+inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMoves{};
+inline std::atomic<bool> worldPointer{};
+inline std::atomic<PointerField> pointerField{};
+inline std::atomic<ULONGLONG> fieldThrough{};
+#ifdef GW2VR_EYE_AUDIT
+inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
+inline std::atomic<POINT> lastHover{};
+#endif
+inline void clearField() noexcept {
+    fieldThrough=0;
+    pointerField=PointerField{};
+}
+inline void submitField(PointerField field) noexcept {
+    pointerField=field;
+    fieldThrough=GetTickCount64()+90;
+}
+// GW2 picks from the last free pointer move. Button events are used
+// separately for travel/capture. Rewriting either button (even when both
+// are rewritten identically) can turn a valid click into a rejected drag.
+// Only the unpressed client coordinate is in the corrected pick space.
+// Preserve the screen point, OS pointer, polled position and button stream.
+inline bool mapHover(HWND window,MSG& msg) noexcept {
+    if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
+       !window || window!=msg.hwnd || !worldPointer || window!=gameWindow.load() ||
+       GetTickCount64()>fieldThrough || !active(window)) return false;
+    const auto field=pointerField.load();
+    RECT r{};
+    POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
+    if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
+    p.x=PointerField::pixel(p.x,r.right,field.x);
+    p.y=PointerField::pixel(p.y,r.bottom,field.y);
+    msg.lParam=MAKELPARAM(p.x,p.y);
+#ifdef GW2VR_EYE_AUDIT
+    ++mappedMoves;
+    lastHover=p;
+#endif
+    return true;
+}
+inline std::atomic<bool> movedWhileHidden{};
+// Moving a visible *VR* pointer alone is not a request to turn the
+// camera. Windows retains the true absolute click position. Only hide
+// the corresponding relative motion from an active headset drag in GW2.
+// A press, wheel, menu, pointer leaving the client, or change of focus
+// always ends sharing before another camera command can be delivered.
+inline bool canPoint(HWND window) noexcept {
+    if(!worldPointer || !window || !active(window) || releaseQueued ||
+       held(VK_LBUTTON) || held(VK_RBUTTON) || held(VK_MBUTTON) ||
+       held(VK_XBUTTON1) || held(VK_XBUTTON2)) return false;
+    CURSORINFO ci{sizeof(ci)};
+    RECT r{};
+    return GetCursorInfo(&ci) && ci.flags==0 && GetClientRect(window,&r) &&
+        ScreenToClient(window,&ci.ptScreenPos) && PtInRect(&r,ci.ptScreenPos);
+}
+inline std::atomic<ULONGLONG> retainUntil{},turnUntil{};
+inline std::atomic<bool> manualDrag{};
+inline std::atomic<ULONGLONG> lastDragMotion{};
+inline thread_local WPARAM physicalButtons{};
+inline thread_local POINT pressedAt{};
+inline thread_local LPARAM pressClient{};
+inline thread_local WPARAM pressKeys{};
+inline bool turning() noexcept {
+    return GetTickCount64()<turnUntil || (manualDrag && (held(VK_LBUTTON) || held(VK_RBUTTON)));
+}
+using Position=decltype(&SetCursorPos);
+inline Position previousPosition{};
+inline void* positionTarget{};
+inline bool aiming() noexcept {return GetTickCount64()<aimUntil.load();}
+// Keep the visible pointer during *our* camera capture only. Physical
+// drags, action-camera style captures and losing focus must still hide it.
+inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
+    if(!window || window!=GetForegroundWindow()) return false;
+    if(ci.flags==CURSOR_SHOWING) {screen=ci.ptScreenPos;return true;}
+    if(ci.flags!=0 || !active(window) || held(VK_LBUTTON) || held(VK_RBUTTON) || held(VK_MBUTTON)) return false;
+    if(orbitWindow.load()!=window && GetTickCount64()-lastOrbitEnd.load()>(worldPointer?120u:40u)) return false;
+    screen=(aiming() || movedWhileHidden)?ci.ptScreenPos:orbitCursor.load();
+    return true;
+}
+#ifdef GW2VR_EYE_AUDIT
+// Aggregate only camera-window activity, never keys or text. The test
+// DLL snapshots these counters on the source thread at frame boundaries.
+inline std::atomic<unsigned> rawOwn{},rawReal{},tagged{},centered{},untagged{},leftPresses{},ups{};
+inline std::atomic<POINT> lastMove{},lastPress{};
+inline void watchPointer(const char* kind,long x,long y,unsigned flags=0,unsigned buttons=0) {
+    static std::atomic<unsigned> n{};
+    const auto err=GetLastError();
+    CURSORINFO ci{sizeof(ci)};
+    if(GetCursorInfo(&ci) && ++n<3200) {
+        FILE* out=nullptr;
+        if(!fopen_s(&out,GW2VR_AUDIT_DIR "pointer.tsv","a") && out) {
+            fprintf(out,"%llu %s %ld %ld %u %u %ld %ld %u %d %d %d %d %d\n",
+                GetTickCount64(),kind,x,y,flags,buttons,ci.ptScreenPos.x,ci.ptScreenPos.y,ci.flags,
+                int(orbitWindow.load()!=nullptr),int(releaseQueued.load()),int(held(VK_LBUTTON)),int(held(VK_RBUTTON)),int(aiming()));
+            fclose(out);
+        }
+    }
+    SetLastError(err);
+}
+#endif
+// GW2 saves the visible pixel on entering free look and restores it
+// on exit. If the player moved the real pointer to aim while we owned
+// free look, that specific restore would move their following click.
+// Only decline that exact, stale restore. Never warp to a new position.
+// A physical drag always keeps its own normal restore behaviour.
+inline bool staleRestore(HWND w,int x,int y) noexcept {
+    const auto until=retainUntil.load();
+    if(!until || GetTickCount64()>until || orbitWindow || !active(w)) return false;
+    const auto p=orbitCursor.load();
+    if(x!=p.x || y!=p.y) return false;
+    CURSORINFO ci{sizeof(ci)};
+    RECT r{};
+    if(!GetCursorInfo(&ci) || (ci.ptScreenPos.x==x && ci.ptScreenPos.y==y) ||
+       !GetClientRect(w,&r) || !ScreenToClient(w,&ci.ptScreenPos) || !PtInRect(&r,ci.ptScreenPos)) return false;
+    return retainUntil.exchange(0)==until;
+}
+inline BOOL WINAPI restorePosition(int x,int y) {
+    const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if(caller>=first && caller<limit && retainUntil.load()) {
+        const auto err=GetLastError();
+        const bool stale=staleRestore(gameWindow.load(),x,y);
+#ifdef GW2VR_EYE_AUDIT
+        if(stale) watchPointer("kept",x,y);
+#endif
+        SetLastError(err);
+        if(stale) {++keptPoints;return TRUE;}
+    }
+    return previousPosition(x,y);
+}
+inline constexpr WPARAM resumeMouse=~WPARAM(0);
+// Reserve a return slot before substituting a message. A click during
+// head motion can require both a camera release and a fresh hover. A
+// Queue overflow must never eat the real button or invent another one.
+struct Handoff {
+    MSG first{},second{};
+    void clear() noexcept {first={};second={};}
+    bool holding(HWND w) const noexcept {return w && first.hwnd==w;}
+    bool reserve(HWND w,const MSG& event) noexcept {
+        if(second.hwnd || !w || event.hwnd!=w || !active(w) ||
+            !PostMessageW(w,gazeMessage,resumeMouse,0)) return false;
+        if(first.hwnd) second=event;
+        else first=event;
+        return true;
+    }
+    MSG pop(MSG replacement={}) noexcept {
+        auto out=first;
+        if(second.hwnd) {first=second;second=replacement;}
+        else first=replacement;
+        return out;
+    }
+    void hover(HWND w,const MSG& from,bool beforeButton) noexcept {
+        if(!worldPointer || !active(w)) return;
+        MSG point=from;
+        if(!beforeButton) {
+            CURSORINFO ci{sizeof(ci)};
+            if(!GetCursorInfo(&ci)) return;
+            point.pt=ci.ptScreenPos;
+            if(!ScreenToClient(w,&ci.ptScreenPos)) return;
+            point.lParam=MAKELPARAM(ci.ptScreenPos.x,ci.ptScreenPos.y);
+        }
+        point.message=WM_MOUSEMOVE;
+        point.wParam=beforeButton ? from.wParam&(MK_CONTROL|MK_SHIFT) : 0;
+        if(!mapHover(w,point) || !reserve(w,point)) return;
+        if(beforeButton) {second=first;first=point;}
+#ifdef GW2VR_EYE_AUDIT
+        watchPointer("resumeHover",short(LOWORD(point.lParam)),short(HIWORD(point.lParam)),unsigned(beforeButton));
+#endif
+    }
+};
+inline thread_local Handoff pendingMouse{};
+// A button arriving in the same game tick as our camera release can
+// select the previous hover. Give a stationary left tap one free pick
+// interval. There is no sleep or manufactured click. Hold at most one
+// original pair, only in the playing window. Real travel or another
+// button ends the interval on the first delta, before the camera move.
+inline constexpr WPARAM finishPick=resumeMouse-1;
+inline std::atomic<ULONGLONG> lastPickFrame{},pickDue{};
+inline void pickFrame(HWND window,ULONGLONG now) noexcept {
+    if(!window || !worldPointer || !active(window)) {
+        lastPickFrame=pickDue=0;
+        return;
+    }
+    lastPickFrame=now;
+    const auto due=pickDue.load();
+    if(due && now>=due) PostMessageW(window,gazeMessage,finishPick,LPARAM(due));
+}
+struct PendingTap {
+    MSG down{},up{};
+    ULONGLONG due{};
+    void clear() noexcept {pickDue=0;*this={};}
+    bool live(HWND w,ULONGLONG now) const noexcept {
+        return down.hwnd==w && due && pickDue==due && worldPointer &&
+               now<=due+80 && active(w);
+    }
+    bool giveBack(HWND w,MSG& out,bool interrupt) noexcept {
+        // No other camera handoff can start while pickDue is set.
+        if(up.hwnd && !pendingMouse.reserve(w,up)) return false;
+        if(interrupt && !pendingMouse.reserve(w,out)) {
+            if(up.hwnd) pendingMouse.clear();
+            return false;
+        }
+#ifdef GW2VR_EYE_AUDIT
+        watchPointer(interrupt?"pickDrag":"pickReady",down.pt.x,down.pt.y,unsigned(up.hwnd!=nullptr));
+#endif
+        out=down;
+        clear();
+        manualUntil=GetTickCount64()+32;
+        return true;
+    }
+    void wake(HWND w,MSG& msg,ULONGLONG token) noexcept {
+        if(token!=due || !due) return;
+        const auto now=GetTickCount64();
+        if(!live(w,now)) {clear();return;}
+        if(now>=due) giveBack(w,msg,false);
+    }
+    void physical(HWND w,MSG& msg) noexcept {
+        if(!w || msg.hwnd!=w || msg.message<WM_MOUSEFIRST || msg.message>WM_MOUSELAST) return;
+        const auto now=GetTickCount64();
+        if(down.hwnd && !live(w,now)) clear();
+        if(!down.hwnd) {
+            // One deadline for both admission and delivery. Windows
+            // can report a 47 ms gap even on consecutive input ticks.
+            const auto mature=lastOrbitEnd.load()+62;
+            if(msg.message!=WM_LBUTTONDOWN || msg.wParam!=MK_LBUTTON ||
+               now-lastPickFrame.load()>62 || now>=mature ||
+               pendingMouse.first.hwnd || orbitWindow || !worldPointer) return;
+            MSG hover=msg;
+            hover.message=WM_MOUSEMOVE;hover.wParam=0;
+            if(!mapHover(w,hover)) return;
+            down=msg;
+            due=mature;
+            pickDue=due;
+            msg=hover;
+#ifdef GW2VR_EYE_AUDIT
+            watchPointer("pickWait",short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam)),unsigned(due-now));
+#endif
+            return;
+        }
+        const bool atPoint=down.pt.x==msg.pt.x && down.pt.y==msg.pt.y;
+        if(atPoint && ((msg.message==WM_LBUTTONUP && !up.hwnd) ||
+                        msg.message==WM_MOUSEMOVE)) {
+            if(msg.message==WM_LBUTTONUP) up=msg;
+            msg=down;
+            msg.message=WM_MOUSEMOVE;msg.wParam=0;
+            mapHover(w,msg);
+            return;
+        }
+        if(!giveBack(w,msg,true)) {
+            // A full queue cannot carry extra records. Never retain a
+            // real input beyond the validity of its original window.
+            SendMessageW(w,down.message,down.wParam,down.lParam);
+            if(up.hwnd) SendMessageW(w,up.message,up.wParam,up.lParam);
+            clear();
+        }
+    }
+};
+inline thread_local PendingTap tap{};
+inline bool manualRecent() noexcept {return pickDue || GetTickCount64()<manualUntil.load();}
+inline bool press(UINT message) noexcept {
+    return message==WM_LBUTTONDOWN || message==WM_RBUTTONDOWN || message==WM_MBUTTONDOWN ||
+        message==WM_XBUTTONDOWN || message==WM_LBUTTONDBLCLK || message==WM_RBUTTONDBLCLK ||
+        message==WM_MBUTTONDBLCLK || message==WM_XBUTTONDBLCLK;
+}
+// A physical right hold belongs to the player, not the automatic
+// camera. During a split hold GW2 sees free look only. Do not submit
+// overlapping left/right game buttons (the game's run chord).
+struct RightGrip {
+    std::atomic<HWND> window{};
+    std::atomic<ULONGLONG> through{},since{};
+    std::atomic<bool> drag{},native{};
+    std::atomic<unsigned> refused{},busy{},other{},foreign{};
+    std::atomic<int> horizontal{},travel{};
+    std::atomic<ULONGLONG> movedAt{},strokeAt{};
+    std::atomic<unsigned> revoked{};
+    std::atomic<unsigned> starts{},taps{},rawMoves{},turns{};
+    WNDPROC_SENDTOGAME send{};
+    std::atomic<int> pressed{};
+    // Only the game message thread reads or writes this real press.
+    MSG original{};
+    // Raw button packets can beat WM_RBUTTONDOWN. Retain only the
+    // displacement from that hardware press and its immediate followups.
+    // The window press must independently qualify before it can be used.
+    struct Leading {
+        HWND owner{};
+        HANDLE device{};
+        ULONGLONG when{};
+        unsigned permit{};
+        int x{},distance{};
+    } leading;
+    void precede(HWND w,HANDLE device,const RAWMOUSE& m) noexcept {
+        if(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)
+            leading={w,device,GetTickCount64(),revoked.load()};
+        if(!leading.owner) return;
+        if(leading.owner!=w || leading.device!=device || leading.permit!=revoked.load() ||
+           GetTickCount64()-leading.when>50 || !allowed(w) || native ||
+           (m.usFlags&MOUSE_MOVE_ABSOLUTE) || (m.usButtonFlags&~RI_MOUSE_RIGHT_BUTTON_DOWN) ||
+           m.lLastX>4096 || m.lLastX< -4096 || m.lLastY>4096 || m.lLastY< -4096) {
+            leading={};return;
+        }
+        leading.x=std::clamp(leading.x+int(m.lLastX),-4096,4096);
+        leading.distance=std::min(4096,leading.distance+int(std::abs(m.lLastX)+std::abs(m.lLastY)));
+    }
+
+    bool isolated(HWND w) const noexcept {
+        return w && w==gameWindow.load() &&
+            active(w) && !held(VK_MENU) && !held(VK_CONTROL) && !held(VK_ESCAPE) &&
+            !held(VK_LWIN) && !held(VK_RWIN) && !held(VK_LBUTTON) && !held(VK_MBUTTON) &&
+            !held(VK_XBUTTON1) && !held(VK_XBUTTON2);
+    }
+    bool allowed(HWND w) const noexcept {return through.load()>=GetTickCount64() && isolated(w);}
+    bool owns(HWND w) const noexcept {return w && window.load()==w;}
+    bool cameraCursor(HWND w) const noexcept {
+        // GW2 can restore its cursor one input tick after it has seen
+        // the free-look release. Preserve ownership across that gap.
+        const auto end=lastOrbitEnd.load();
+        return orbitWindow.load()==w || !hidden() || (end && GetTickCount64()-end<=125);
+    }
+    // The asynchronous button can precede BOTH the raw packet and
+    // WM_RBUTTONDOWN. Do not stop a valid XR orbit while that press is
+    // in flight. Only the real delivered button can authorize a turn.
+    bool arriving(HWND w) const noexcept {
+        return !native && !owns(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000) &&
+            allowed(w) && cameraCursor(w);
+    }
+    // Keep the distinction between a captured grip and a new permission
+    // to inject a camera packet. After a missed XR sample the first one
+    // survives, so a valid feed can recover without a physical re-grip.
+    bool claimed(HWND w) const noexcept {
+        return owns(w) && isolated(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000);
+    }
+    bool holding(HWND w) const noexcept {
+        return owns(w) && allowed(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000);
+    }
+    bool confirmed(HWND w) const noexcept {
+        return holding(w) && (drag || GetTickCount64()-since.load()>=120);
+    }
+    void allow(bool on) noexcept {
+        through=on ? GetTickCount64()+110 : 0;
+        if(!on) {horizontal=0;++revoked;}
+    }
+    void message(HWND w,int direction,bool down) const noexcept {
+        if(!w || !send || !direction) return;
+        const UINT vk=direction>0 ? VK_LEFT : VK_RIGHT;
+        const UINT scan=MapVirtualKeyW(vk,MAPVK_VK_TO_VSC_EX)&255;
+        const LPARAM flags=LPARAM(1u|(scan<<16)|(1u<<24)|(down?0u:0xc0000000u));
+        send(w,down?WM_KEYDOWN:WM_KEYUP,vk,flags);
+    }
+    bool canTurn(HWND w,unsigned id) const noexcept {
+        return confirmed(w) && hidden() && orbitWindow.load()==w && !releaseQueued &&
+               !held(VK_LEFT) && !held(VK_RIGHT) && starts.load()==id;
+    }
+    // Send only to the Nexus host. Never take over a physical arrow.
+    void turn(HWND w,int direction,unsigned id) noexcept {
+        if(direction && !canTurn(w,id)) direction=0;
+        const int old=pressed.exchange(direction);
+        if(old==direction) return;
+        if(old && !held(old>0?VK_LEFT:VK_RIGHT)) message(w,old,false);
+        if(direction) {message(w,direction,true);++turns;}
+    }
+    void turn(HWND w,int direction) noexcept {turn(w,direction,starts.load());}
+    void clear(HWND w) noexcept {
+        window=nullptr;
+        turn(w,0);
+        horizontal=travel=0;drag=false;
+    }
+    bool begin(HWND w,const MSG& msg) noexcept {
+        const auto initial=leading;
+        leading={};
+        if(through.load()<GetTickCount64()) {++refused;return false;}
+        if(!isolated(w) || (msg.wParam&(MK_LBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2|MK_CONTROL))) {
+            ++other;return false;
+        }
+        if((physicalButtons&MK_LBUTTON) || pendingMouse.first.hwnd || pickDue) {++busy;return false;}
+        if(!cameraCursor(w)) {++foreign;return false;}
+        native=false;
+        if(owns(w)) clear(w);
+        original=msg;horizontal=travel=0;drag=false;movedAt=strokeAt=0;
+        since=GetTickCount64();
+        if(initial.owner==w && initial.permit==revoked.load() && since.load()-initial.when<=50 &&
+           initial.distance && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) {
+            horizontal=initial.x;travel=initial.distance;drag=initial.distance>3;
+            if(initial.x) movedAt=strokeAt=initial.when;
+            ++rawMoves;
+        }
+        ++starts;
+        window=w;
+        return true;
+    }
+    void move(LONG dx,LONG dy) noexcept {
+        // Never accumulate discontinuities, device warps or a cursor
+        // restoration as intent. Only relative hardware counts arrive here.
+        if((!dx && !dy) || dx>4096 || dx< -4096 || dy>4096 || dy< -4096) return;
+        ++rawMoves;
+        if(dx) {
+            const auto now=GetTickCount64();
+            const auto previous=movedAt.exchange(now);
+            if(!previous || now-previous>88) horizontal=0;
+            if(!previous || now-previous>=140) strokeAt=now;
+            horizontal.fetch_add(int(dx));
+        }
+        const int distance=int(std::abs(dx)+std::abs(dy));
+        if(!drag && travel.fetch_add(distance)+distance>3) drag=true;
+    }
+    int takeMotion() noexcept {
+        const int x=horizontal.exchange(0);
+        return GetTickCount64()-movedAt.load()<=88 ? x : 0;
+    }
+};
+inline RightGrip grip;
+inline bool idleMouse() noexcept {
+    if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
+    if(manualRecent() || aiming() || turning()) return false;
+    for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
+                 VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})
+        if(GetAsyncKeyState(key)&0x8000) return false;
+    return true;
+}
+inline void invalidateOrbit() noexcept {
+    gazeUntil=0;
+    ++gazeEpoch;
+    packets.clear();
+    queuedMotion=0;
+}
+inline bool finishOrbit(HWND w) noexcept {
+    if(!w || !orbitWindow.compare_exchange_strong(w,nullptr)) return false;
+    invalidateOrbit();
+    releaseQueued=false;
+    lastOrbitEnd=GetTickCount64();
+    // The stop message can precede the WM_INPUT for a real move.
+    // Require movement and a matching restoration inside the game even
+    // if the render-thread button poll wins this race.
+    retainUntil=lastOrbitEnd.load()+(movedWhileHidden?90:48);
+#ifdef GW2VR_EYE_AUDIT
+    if(active(w)) watchPointer("release",orbitCursor.load().x,orbitCursor.load().y);
+#endif
+    ++orbitEnds;
+    return true;
+}
+inline void endOrbit(bool unhook=false) noexcept {
+    invalidateOrbit();
+    const HWND w=orbitWindow.load();
+    if(!w) return;
+    if(!unhook) {
+        if(releaseQueued.exchange(true)) return;
+        if(w!=orbitWindow.load()) {releaseQueued=false;return;}
+        if(PostMessageW(w,gazeMessage,0,0)) return;
+    }
+    if(finishOrbit(w)) {
+        if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId()) SendMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
+        else PostMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
+    }
+}
+inline bool orbitReady(HWND w) noexcept {
+    if(!messages || !target || !gazeMessage || releaseQueued || gameWindow.load()!=w || !active(w) || !idleMouse()) return false;
+    gazeUntil=GetTickCount64()+125;
+    return true;
+}
+inline bool orbit(HWND w,int dx,int dy,bool initiate) noexcept {
+    if(!orbitReady(w) || (!dx && !dy) || std::abs(dx)>48 || std::abs(dy)>48) return false;
+    if(grip.owns(w) && !grip.holding(w)) return false;
+    if(!initiate) {
+        if(!target || orbitWindow.load()!=w || !hidden() || !idleMouse() || !active(w) || releaseQueued) return false;
+        INPUT move{};move.type=INPUT_MOUSE;
+        move.mi.dwFlags=MOUSEEVENTF_MOVE;
+        move.mi.dwExtraInfo=packets.put(dx,dy);
+        if(!move.mi.dwExtraInfo || SendInput(1,&move,sizeof move)!=1) return false;
+        ++relativeMoves;
+        return true;
+    }
+    // A registered message is only a wake-up. Never trust window
+    // message data for deltas or for permission to begin an orbit.
+    const ULONG_PTR motion=ULONG_PTR(uint16_t(dx))|(ULONG_PTR(uint16_t(dy))<<16)|
+                           (initiate ? ULONG_PTR(1)<<32 : 0);
+    ULONG_PTR empty=0;
+    if(!queuedMotion.compare_exchange_strong(empty,motion)) return true;
+    if(PostMessageW(w,gazeMessage,gazeEpoch.load(),0)) return true;
+    queuedMotion=0;
+    return false;
+}
+// Retain a potential tap until release or real travel. During an existing
+// XR orbit keep its cursor capture, including when the player grips right
+// in the middle of a head turn. A tap returns the original events once.
+inline bool splitMessage(HWND w,MSG& msg) noexcept {
+    const auto code=msg.message;
+    const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
+    if(code==WM_CANCELMODE || code==WM_KILLFOCUS || (code==WM_KEYDOWN && msg.wParam==VK_ESCAPE)) {
+        grip.native=false;grip.allow(false);grip.clear(w);return false;
+    }
+    if(code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) {
+        if(!grip.begin(w,msg)) {grip.native=true;return false;}
+        ++rightPresses;
+        manualUntil=aimUntil=turnUntil=0;
+        return eat();
+    }
+    if(code==WM_RBUTTONUP) {grip.native=false;grip.leading={};}
+    if(!grip.owns(w)) return false;
+    if(code==WM_RBUTTONUP) {
+        const bool click=!grip.drag && GetTickCount64()-grip.since.load()<120 &&
+            grip.allowed(w) && !pendingMouse.first.hwnd;
+        grip.clear(w);
+        if(!click) return eat();
+        // If the free-look button is down, send its up first.
+        manualUntil=GetTickCount64()+32;
+        ++grip.taps;
+        if(finishOrbit(w)) {
+            if(pendingMouse.reserve(w,grip.original) && pendingMouse.reserve(w,msg)) {
+                msg.message=WM_LBUTTONUP;msg.wParam=0;msg.lParam=orbitPoint.load();
+                return true;
+            }
+            pendingMouse.clear();
+            SendMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
+        }
+        if(pendingMouse.reserve(w,msg)) msg=grip.original;
+        else SendMessageW(w,grip.original.message,grip.original.wParam,grip.original.lParam);
+        return true;
+    }
+    if(code==WM_MOUSEMOVE) {
+        // Free look recentres the system pointer, sometimes before the
+        // cursor hides. Only raw physical counts prove travel in this
+        // state. Keep the pixel fallback for a normal visible pointer.
+        if(orbitWindow.load()!=w && !hidden() && !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
+           (std::abs(msg.pt.x-grip.original.pt.x)>3 || std::abs(msg.pt.y-grip.original.pt.y)>3))
+            grip.drag=true;
+        return eat();
+    }
+    if(code==WM_MOUSEWHEEL || code==WM_MOUSEHWHEEL) {
+        // Zoom never transfers the right button to GW2 or breaks the
+        // player's hold. Let the wheel itself reach the normal handler.
+        msg.wParam&=~WPARAM(MK_RBUTTON);return true;
+    }
+    // A real left press during a reserved right hold belongs to GW2.
+    // End our private free look first. Hand back the two physical presses
+    // in order, so both-button movement works without a synthetic chord.
+    if((code==WM_LBUTTONDOWN || code==WM_LBUTTONDBLCLK) && (msg.wParam&MK_RBUTTON) &&
+       active(w) && !pendingMouse.first.hwnd && !pickDue) {
+        const auto right=grip.original;
+        grip.clear(w);
+        grip.native=true;
+        manualUntil=GetTickCount64()+70;
+        physicalButtons=pressKeys=MK_LBUTTON|MK_RBUTTON;
+        pressClient=msg.lParam;
+        pressedAt=msg.pt;
+        if(finishOrbit(w)) {
+            if(pendingMouse.reserve(w,right) && pendingMouse.reserve(w,msg)) {
+                msg.message=WM_LBUTTONUP;msg.wParam=0;msg.lParam=orbitPoint.load();
+                return true;
+            }
+            pendingMouse.clear();
+            SendMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
+        }
+        if(pendingMouse.reserve(w,msg)) msg=right;
+        else SendMessageW(w,right.message,right.wParam,right.lParam);
+        return true;
+    }
+    if(press(code)) {
+        grip.clear(w);
+        msg.wParam&=~WPARAM(MK_RBUTTON);
+    }
+    return false;
+}
+inline void levelPhysical(MSG& msg,HWND window) noexcept {
+    if(!level || msg.message!=WM_MOUSEMOVE || !cameraDrag(msg.wParam)) return;
+    // Windows can repeat the down pixel when GW2 hides the cursor.
+    // Centre only real camera travel. Otherwise a motionless click near
+    // the top or bottom becomes a drag hundreds of pixels long.
+    if((msg.wParam&pressKeys) && pressClient==msg.lParam && !manualDrag) {
+#ifdef GW2VR_EYE_AUDIT
+        if(active(window)) watchPointer("stationary",short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam)),unsigned(msg.wParam));
+#endif
+        return;
+    }
+    const auto error=GetLastError();
+    RECT rect{};
+    if(active(window) && hidden() && GetClientRect(window,&rect)) {
+        POINT origin{};
+        if(ClientToScreen(window,&origin) && OffsetRect(&rect,origin.x,origin.y) &&
+           levelCameraMove(msg,window,true,true,rect)) ++moves;
+    }
+    SetLastError(error);
+}
+inline void orbitMessage(MSG& msg,HWND window) noexcept {
+    const auto token=msg.wParam;
+    const auto key=msg.lParam;
+    msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+    if(!window || msg.hwnd!=window) return;
+    if(token==finishPick) {
+        tap.wake(window,msg,ULONGLONG(key));
+        return;
+    }
+    if(token==resumeMouse) {
+        if(pendingMouse.holding(window) && GetForegroundWindow()==window) {
+            msg=pendingMouse.pop();
+            tap.physical(window,msg);
+            levelPhysical(msg,window);
+        } else pendingMouse.clear();
+        return;
+    }
+    if(!token) {
+        if(releaseQueued && finishOrbit(window)) {
+            msg.message=WM_LBUTTONUP;msg.lParam=orbitPoint.load();
+            if(!pendingMouse.first.hwnd) pendingMouse.hover(window,msg,false);
+        }
+        return;
+    }
+    if(token!=gazeEpoch || releaseQueued || pendingMouse.first.hwnd) return;
+    const auto data=queuedMotion.exchange(0);
+    if(!data || !active(window) || !idleMouse() || GetTickCount64()>gazeUntil) return;
+    RECT rc{};
+    if(!GetClientRect(window,&rc) || rc.right<480 || rc.bottom<320 || rc.right>32000 || rc.bottom>32000) return;
+    const auto offset=startOffset.load();
+    if(std::abs(offset.x)>64 || std::abs(offset.y)>64) return;
+    const int x=rc.right/2+offset.x,y=rc.bottom/2+offset.y;
+    const int dx=short(LOWORD(data)),dy=short(HIWORD(data));
+    if((!dx && !dy) || std::abs(dx)>48 || std::abs(dy)>48) return;
+    POINT pt{x+dx,y+dy};
+    if(!ClientToScreen(window,&pt)) return;
+    if((data>>32) && !orbitWindow.load()) {
+        CURSORINFO ci{sizeof(ci)};
+        if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || GetCapture()) return;
+        POINT client=ci.ptScreenPos;
+        if(!ScreenToClient(window,&client) || !PtInRect(&rc,client)) return;
+        retainUntil=0;
+        movedWhileHidden=false;
+        orbitCursor=ci.ptScreenPos;
+#ifdef GW2VR_EYE_AUDIT
+        watchPointer("start",ci.ptScreenPos.x,ci.ptScreenPos.y);
+#endif
+        // GW2 translates input before DispatchMessage. A synchronous
+        // SendMessage bypasses that path. Return the press through this
+        // same queue, only after reserving the first motion behind it.
+        const int start=x+(dx>=0?-14:14);
+        POINT initial{start,y};
+        if(!ClientToScreen(window,&initial)) return;
+        ULONG_PTR empty=0;
+        if(!queuedMotion.compare_exchange_strong(empty,data&0xffffffffu)) return;
+        if(!PostMessageW(window,gazeMessage,token,0)) {queuedMotion=0;return;}
+        orbitPoint=MAKELPARAM(x+dx,y+dy);
+        orbitWindow=window;
+        if(token!=gazeEpoch || releaseQueued || !idleMouse()) {orbitWindow=nullptr;releaseQueued=false;return;}
+        ++orbitStarts;
+        if(offset.x || offset.y) ++alternateStarts;
+        msg.message=WM_LBUTTONDOWN;msg.wParam=MK_LBUTTON;msg.lParam=MAKELPARAM(start,y);
+        msg.pt=initial;
+        return;
+    }
+    if(orbitWindow.load()!=window || releaseQueued || token!=gazeEpoch) return;
+    ++orbitSteps;
+    if(hidden()) ++orbitHidden;
+    msg.message=WM_MOUSEMOVE;msg.wParam=MK_LBUTTON;msg.lParam=MAKELPARAM(x+dx,y+dy);
+    msg.pt=pt;
+}
+
+// WH_GETMESSAGE on just the GW2 window's own thread. The client can
+// translate its camera events before DispatchMessage reaches Nexus.
+inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
+    if(code==HC_ACTION && remove==PM_REMOVE && data) {
+        auto& msg=*reinterpret_cast<MSG*>(data);
+        const auto window=gameWindow.load(std::memory_order_relaxed);
+        if(gazeMessage && msg.message==gazeMessage) {
+            orbitMessage(msg,window);
+            return CallNextHookEx(nullptr,code,remove,data);
+        }
+        if(window && msg.hwnd==window) {
+            // Observe before a split hold masks MK_RBUTTON. Leave wheel
+            // delivery, direction and magnitude entirely under GW2 control.
+            if(msg.message==WM_MOUSEWHEEL && HIWORD(msg.wParam) && active(window))
+                wheelAt=GetTickCount64();
+            if(splitMessage(window,msg)) return CallNextHookEx(nullptr,code,remove,data);
+            if(msg.message==WM_CANCELMODE || msg.message==WM_KILLFOCUS) {
+                clearField();pendingMouse.clear();tap.clear();physicalButtons=pressKeys=0;manualDrag=false;turnUntil=retainUntil=0;
+            }
+            if(msg.message==WM_MOUSEMOVE && CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
+               (orbitWindow.load()!=window || releaseQueued || !idleMouse())) {
+                ++staleMoves;
+                msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+                return CallNextHookEx(nullptr,code,remove,data);
+            }
+            const bool down=press(msg.message);
+            const bool wasDragging=manualDrag.load();
+#ifdef GW2VR_EYE_AUDIT
+            if(active(window)) {
+                POINT client{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
+                if(down || msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP)
+                    watchPointer("button",client.x,client.y,msg.message,unsigned(msg.wParam));
+                if(msg.message==WM_MOUSEMOVE) {
+                    if(!CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
+                       (client.x!=lastMove.load().x || client.y!=lastMove.load().y))
+                        watchPointer("move",client.x,client.y,msg.message,unsigned(msg.wParam));
+                    RECT rect{}; GetClientRect(window,&rect);
+                    if(CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()))) ++tagged;
+                    else if(client.x==rect.right/2 && client.y==rect.bottom/2) ++centered;
+                    else {++untagged;lastMove=client;}
+                }
+                if(down) {lastPress=client;if(msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK) ++leftPresses;}
+                if(msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP) ++ups;
+            }
+#endif
+            // A press alone is not a turn. Distinguish a direct click
+            // from the first actual drag delta while the previous
+            // camera command is still coasting.
+            if(down) {
+                if(!physicalButtons) {manualDrag=false;lastDragMotion=0;}
+                pressedAt=msg.pt;
+                physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
+                pressKeys=physicalButtons;
+                pressClient=msg.lParam;
+                // GW2 may process its restore only after reading this
+                // down. Keep the single-use veto for the previous origin
+                // if the pointer moved during our hidden camera capture.
+                const auto old=orbitCursor.load();
+                if(!movedWhileHidden || (old.x==pressedAt.x && old.y==pressedAt.y))
+                    retainUntil=0;
+            } else if(msg.message==WM_MOUSEMOVE && physicalButtons && cameraDrag(msg.wParam) &&
+                      (physicalButtons&msg.wParam) && active(window) &&
+                      (std::abs(msg.pt.x-pressedAt.x)>3 || std::abs(msg.pt.y-pressedAt.y)>3)) {
+                manualDrag=true;
+                lastDragMotion=GetTickCount64();
+                retainUntil=0;
+            } else if(msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP) {
+                physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
+                if(!physicalButtons && manualDrag.exchange(false)) {
+                    // GW2 can still have horizontal camera smoothing in
+                    // flight. Count that tail from the most recent actual
+                    // motion, not from a later button release after rest.
+                    const ULONGLONG now=GetTickCount64(),last=lastDragMotion.exchange(0);
+                    turnUntil=last && last<=now ? last+64 : now+64;
+                }
+            }
+            if(msg.message==WM_MOUSEMOVE && !orbitWindow && !wasDragging && !manualDrag)
+                mapHover(window,msg);
+#ifdef GW2VR_EYE_AUDIT
+            if(down && active(window) && worldPointer) {
+                auto p=lastHover.load();
+                watchPointer("hoverAtPress",p.x,p.y,msg.message,++hoverPresses);
+            }
+#endif
+            const bool wheel=msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL;
+            if(down || wheel || msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP ||
+               msg.message==WM_MBUTTONUP || msg.message==WM_XBUTTONUP) {
+                aimUntil=0;
+                manualUntil=GetTickCount64()+(down || wheel ? 70 : 32);
+                if(msg.message==WM_RBUTTONDOWN || msg.message==WM_RBUTTONDBLCLK) ++rightPresses;
+                if(queuedMotion) invalidateOrbit();
+            }
+            // Deliver release, hover, then the original stream. A move
+            // or up already in the queue slides into the vacated slot.
+            if(pendingMouse.holding(window) && msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST) {
+                msg=pendingMouse.pop(msg);
+            } else if((down || wheel) && finishOrbit(window)) {
+                ++handoffs;
+                if(pendingMouse.reserve(window,msg)) {
+                    if(down && singleDrag(msg.wParam)) pendingMouse.hover(window,msg,true);
+                    msg.message=WM_LBUTTONUP;msg.wParam=0;msg.lParam=orbitPoint.load();
+                } else SendMessageW(window,WM_LBUTTONUP,0,orbitPoint.load());
+                return CallNextHookEx(nullptr,code,remove,data);
+            }
+        }
+        if(window && msg.hwnd==window && orbitWindow.load()==window &&
+           (!active(window) || GetTickCount64()>gazeUntil || !idleMouse() ||
+            msg.message==WM_LBUTTONDOWN || msg.message==WM_RBUTTONDOWN || msg.message==WM_MBUTTONDOWN ||
+            msg.message==WM_KILLFOCUS || msg.message==WM_CANCELMODE ||
+            (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE))) endOrbit();
+        if(window && msg.hwnd==window) {
+            const bool current=GetTickCount64()<=holdThrough && active(window);
+            if(heldWindow.load()==window && (!current || msg.message==WM_LBUTTONDOWN ||
+                    msg.message==WM_RBUTTONDOWN || msg.message==WM_MBUTTONDOWN ||
+                    (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE))) releaseLook();
+            if(msg.message==WM_LBUTTONUP && pendingHold.exchange(nullptr)==window &&
+               current && hidden() && !(msg.wParam&(MK_RBUTTON|MK_MBUTTON|MK_SHIFT|MK_CONTROL))) {
+                releasePoint=msg.lParam;
+                heldWindow=window;
+                msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+            }
+        }
+        if(window && msg.hwnd==window && msg.message==WM_MOUSEMOVE && orbitWindow.load()==window) {
+            // Only orbitMessage can supply an artificial button. In
+            // particular, do not turn a move towards an NPC into a drag.
+            if(!(msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2)) &&
+               active(window) && hidden()) {
+                const auto p=orbitCursor.load();
+                if(!CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
+                   (msg.pt.x!=p.x || msg.pt.y!=p.y) && !releaseQueued) {
+                    if(canPoint(window)) movedWhileHidden=true;
+                    else {
+                        aimUntil=GetTickCount64()+110;
+                        ++pointerYields;
+                        endOrbit();
+                    }
+                }
+                msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+            }
+        } else if(window && msg.hwnd==window && msg.message==WM_MOUSEMOVE && heldWindow.load()==window) {
+            // Keep the game's own message stream consistent with its deferred
+            // button-up. The physical drag filter must not strip headset pitch.
+            if(hidden() && !(msg.wParam&(MK_RBUTTON|MK_MBUTTON|MK_SHIFT|MK_CONTROL)))
+                msg.wParam|=MK_LBUTTON;
+            else releaseLook();
+        } else if(window && msg.hwnd==window) {
+            tap.physical(window,msg);
+            levelPhysical(msg,window);
+        }
+    }
+    return CallNextHookEx(nullptr,code,remove,data);
+}
+
+// This runs only in the Nexus host process. Limit it further to reads by
+// the main executable so overlays and other add-ons keep their own input.
+inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,UINT headerSize) {
+    const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const auto bytes=original(raw,command,data,size,headerSize);
+    if(!data || command!=RID_INPUT || bytes==UINT(-1) || bytes<sizeof(RAWINPUTHEADER) ||
+       caller<first || caller>=limit || headerSize!=sizeof(RAWINPUTHEADER)) return bytes;
+    const auto window=gameWindow.load(std::memory_order_relaxed);
+    if(!window) return bytes;
+    DWORD type{};
+    std::memcpy(&type,data,sizeof(type));
+    if(type!=RIM_TYPEMOUSE) return bytes;
+    const auto error=GetLastError();
+    const bool right=held(VK_RBUTTON),left=held(VK_LBUTTON);
+    if(active(window) &&
+       bytes>=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE)) {
+        RAWMOUSE m{};
+        std::memcpy(&m,static_cast<BYTE*>(data)+offsetof(RAWINPUT,data),sizeof(m));
+        RAWINPUTHEADER header{};
+        std::memcpy(&header,data,sizeof(header));
+        const bool foreground=header.dwSize<=bytes && header.dwSize>=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE) &&
+           GET_RAWINPUT_CODE_WPARAM(header.wParam)==RIM_INPUT;
+        // Some clients read the wheel here. The paired window packet can
+        // refresh the timestamp but cannot double a measured zoom.
+        if(foreground && (m.usButtonFlags&RI_MOUSE_WHEEL) && m.usButtonData)
+            wheelAt=GetTickCount64();
+        const bool fromHead=CameraPackets::tagged(m.ulExtraInformation) &&
+           !(m.usFlags&MOUSE_MOVE_ABSOLUTE) && !m.usButtonFlags;
+#ifdef GW2VR_EYE_AUDIT
+        if(fromHead) ++rawOwn;
+        else {
+            if(m.lLastX || m.lLastY) ++rawReal;
+            if(m.lLastX || m.lLastY || m.usButtonFlags) watchPointer("raw",m.lLastX,m.lLastY,m.usFlags,m.usButtonFlags);
+        }
+#endif
+        // A raw right down can precede the window press. Keep it out of
+        // the free-look chord. The corresponding window event still
+        // decides tap vs hold. Never mix physical X with tagged XR counts.
+        if(foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
+           ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.allowed(window) &&
+            !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)))) {
+            if(!grip.owns(window)) grip.precede(window,header.hDevice,m);
+            else if(grip.holding(window) && !(m.usFlags&MOUSE_MOVE_ABSOLUTE) &&
+               !(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_UP)) grip.move(m.lLastX,m.lLastY);
+            m.usButtonFlags&=~USHORT(RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_UP);
+            if(!(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {m.lLastX=0;m.lLastY=0;}
+            std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data),&m,sizeof(m));
+            if(!m.usButtonFlags || !(m.usButtonFlags&~USHORT(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL))) {SetLastError(error);return bytes;}
+        }
+        // A raw press may reach GW2 before its window button message.
+        // Retire our outstanding motion immediately. The ordered window
+        // handoff below remains the sole owner of the matching release.
+        if(foreground && !fromHead && (m.usButtonFlags&(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN|
+           RI_MOUSE_MIDDLE_BUTTON_DOWN|RI_MOUSE_BUTTON_4_DOWN|RI_MOUSE_BUTTON_5_DOWN|RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL))) {
+            manualUntil=GetTickCount64()+70;
+            if(queuedMotion || orbitWindow.load()==window) endOrbit();
+        }
+        if(foreground && fromHead) {
+            LONG move[2]{};
+            if(packets.take(m.ulExtraInformation,move[0],move[1])) {
+                if(releaseQueued || orbitWindow.load()!=window || !idleMouse() || !hidden() ||
+                   (grip.owns(window) && !grip.holding(window)) ||
+                   GetTickCount64()>gazeUntil) {move[0]=move[1]=0;++staleMoves;}
+                else ++delivered;
+                std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data)+offsetof(RAWMOUSE,lLastX),move,sizeof(move));
+            }
+        } else if(foreground && !m.usButtonFlags && (m.lLastX || m.lLastY) &&
+                  (orbitWindow.load()==window || (!left && !right))) {
+            // Real pointing takes priority before a click. Yield on raw
+            // motion, not WM_MOUSEMOVE, which can repeat every game frame
+            // without any user input at all.
+            const bool pointingOnly=worldPointer && !left && !right;
+            const bool shared=pointingOnly && orbitWindow.load()==window && canPoint(window);
+            const auto now=GetTickCount64();
+            const bool firstMove=pointingOnly && hoverOpportunity.begin(now,shared && now<=fieldThrough.load());
+            // Do not extend the post-release guard on every free cursor
+            // move. A user can keep moving for seconds after a drag.
+            if(!pointingOnly) aimUntil=GetTickCount64()+110;
+            if(orbitWindow.load()==window) {
+                // The asynchronous key state can already refer to a
+                // later press. Until that press is delivered, motion
+                // belongs to the pointer. An absolute device needs a
+                // relative zero, never an absolute (0,0).
+                m.usFlags&=~USHORT(MOUSE_MOVE_ABSOLUTE|MOUSE_VIRTUAL_DESKTOP);
+                m.lLastX=m.lLastY=0;
+                std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data),&m,sizeof(m));
+                if(shared) {
+                    movedWhileHidden=true;
+                    ++sharedMoves;
+                    if(firstMove) {
+                        aimUntil=now+52;
+                        ++pointerYields;
+                        endOrbit();
+                    }
+                }
+                else if(!releaseQueued) {++pointerYields;endOrbit();}
+            } else if(!pointingOnly && queuedMotion) invalidateOrbit();
+        } else if(foreground && (right || left) && (m.lLastX || m.lLastY)) {
+            const bool captured=hidden();
+            if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
+                manualDrag=true;
+                lastDragMotion=GetTickCount64();
+                retainUntil=0;
+            }
+            if(level && m.lLastY) {
+                if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured)) ++filtered;
+                else ++missed;
+            }
+        }
+    }
+    SetLastError(error);
+    return bytes;
+}
+inline void enableFor(HWND window) noexcept {
+    if(window!=gameWindow.load()) {
+        grip.native=false;grip.allow(false);grip.clear(gameWindow.load());
+        clearField();endOrbit(true);releaseLook();
+        lastPickFrame=pickDue=0;
+        wheelAt=0;
+        manualUntil=aimUntil=lastOrbitEnd=retainUntil=turnUntil=0;
+        manualDrag=false;
+        movedWhileHidden=false;
+        lastDragMotion=0;
+    }
+    if(window && window!=gameWindow.load()) {
+        if(!gazeMessage) gazeMessage=RegisterWindowMessageW(L"GW2VR.Geometry.CameraMotion.1");
+        DWORD pid{};
+        const DWORD thread=GetWindowThreadProcessId(window,&pid);
+        if(!thread || pid!=GetCurrentProcessId()) {gameWindow=nullptr;return;}
+        if(hookThread!=thread || !messages) {
+            if(messages) UnhookWindowsHookEx(messages);
+            hookThread=thread;
+            messages=SetWindowsHookExW(WH_GETMESSAGE,cameraMessage,nullptr,thread);
+        }
+    }
+    if(window) validThrough=GetTickCount64()+400;
+    gameWindow=window;
+}
+inline void attach(AddonAPI_t* api) {
+    grip.send=api->WndProc_SendToGameOnly;
+    if(target || !api->MinHook_Create || !api->MinHook_Enable || !api->MinHook_Disable || !api->MinHook_Remove) return;
+    MODULEINFO exe{};
+    if(!K32GetModuleInformation(GetCurrentProcess(),GetModuleHandleW(nullptr),&exe,sizeof(exe))) return;
+    first=reinterpret_cast<uintptr_t>(exe.lpBaseOfDll);
+    limit=first+exe.SizeOfImage;
+    auto* entry=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetRawInputData"));
+    if(!entry || api->MinHook_Create(entry,reinterpret_cast<void*>(&readMouse),
+                                    reinterpret_cast<void**>(&original))!=MH_OK) return;
+    if(api->MinHook_Enable(entry)==MH_OK) target=entry;
+    else api->MinHook_Remove(entry);
+    auto* pos=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetCursorPos"));
+    if(pos && api->MinHook_Create(pos,reinterpret_cast<void*>(&restorePosition),
+                                   reinterpret_cast<void**>(&previousPosition))==MH_OK) {
+        if(api->MinHook_Enable(pos)==MH_OK) positionTarget=pos;
+        else api->MinHook_Remove(pos);
+    }
+}
+inline void detach(AddonAPI_t* api) {
+    enableFor(nullptr);grip.send=nullptr;
+    if(messages) UnhookWindowsHookEx(messages);
+    messages=nullptr;hookThread=0;
+    if(positionTarget) {
+        api->MinHook_Disable(positionTarget);
+        api->MinHook_Remove(positionTarget);
+        positionTarget=nullptr;
+    }
+    if(target) {
+        api->MinHook_Disable(target);
+        api->MinHook_Remove(target);
+        target=nullptr;
+    }
+}
+} // namespace vr::axis
+#endif

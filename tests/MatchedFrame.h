@@ -1,0 +1,137 @@
+#pragma once
+#include "Bridge.h"
+#include <array>
+
+namespace vr {
+// The game owns the export resources for the entire handoff. The worker
+// receives only borrowed DXGI handles and creates private local copies.
+// A new capture cannot begin until both surfaces are private or retired.
+struct MatchedFrame {
+    FrameInfo info;
+    HANDLE color{},depth{};
+    // Tag changes when the producer recreates a shared surface. DXGI
+    // handles alone can be recycled. The cached objects belong to the
+    // consumer device and never skip the per-publication key acquisition.
+    using Tag=std::shared_ptr<const int>;
+    Tag colorTag,depthTag;
+    bool colorPair{};
+    struct Import {
+        Tag tag;
+        HANDLE handle{};
+        ComPtr<ID3D11Device> device;
+        ComPtr<ID3D11Texture2D> src;
+        ComPtr<IDXGIKeyedMutex> mutex;
+    };
+    struct Imports { Import color,depth; };
+    bool read(ID3D11Device* dev,ID3D11DeviceContext* ctx,Sample& result,Imports* cache=nullptr) const {
+        if(!dev || !ctx || !color || !depth || !info.lens.valid() || !info.width || !info.height) return false;
+        ComPtr<ID3D11Device> owner;
+        ctx->GetDevice(&owner);
+        if(owner.Get()!=dev) return false;
+        Sample next;
+        next.info=info;
+        struct Lease {
+            ComPtr<IDXGIKeyedMutex> mutex;
+            ComPtr<ID3D11Texture2D> src,dst;
+            bool held{};
+            UINT releaseKey=1;
+            ~Lease(){if(held) mutex->ReleaseSync(releaseKey);}
+        } a,b;
+        auto open=[&](HANDLE h,ComPtr<ID3D11ShaderResourceView>& view,bool z,Lease& key) {
+            auto& src=key.src;
+            auto& dst=key.dst;
+            const auto& tag=z?depthTag:colorTag;
+            auto* entry=cache ? (z?&cache->depth:&cache->color) : nullptr;
+            if(tag && entry && entry->tag==tag && entry->handle==h && entry->device.Get()==dev) {
+                src=entry->src;
+                key.mutex=entry->mutex;
+            } else {
+                if(FAILED(dev->OpenSharedResource(h,IID_PPV_ARGS(&src))) || FAILED(src.As(&key.mutex))) return false;
+                if(tag && entry) *entry={tag,h,dev,src,key.mutex};
+            }
+            D3D11_TEXTURE2D_DESC d{};
+            src->GetDesc(&d);
+            if(d.Width!=info.width || d.Height!=info.height || d.ArraySize!=1 || d.MipLevels!=1 ||
+               d.SampleDesc.Count!=1 || (z && !colorPair ? d.Format!=DXGI_FORMAT_R32_FLOAT :
+                   d.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)) return false;
+            d.MiscFlags=0;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            if(FAILED(dev->CreateTexture2D(&d,nullptr,&dst)) ||
+               FAILED(dev->CreateShaderResourceView(dst.Get(),nullptr,&view)) ||
+               key.mutex->AcquireSync(1,0)!=S_OK) return false;
+            key.held=true;
+            return true;
+        };
+        if(!open(color,colorPair?next.opaqueColor:next.world,false,a) ||
+           !open(depth,colorPair?next.surfaceColor:next.depth,true,b)) return false;
+        ctx->CopyResource(a.dst.Get(),a.src.Get());
+        ctx->CopyResource(b.dst.Get(),b.src.Get());
+        a.releaseKey=b.releaseKey=0;
+        result=std::move(next);
+        return true;
+    }
+};
+
+class FramePublisher {
+    struct Surface {
+        ComPtr<ID3D11Texture2D> target;
+        ComPtr<IDXGIKeyedMutex> mutex;
+        HANDLE handle{};
+        MatchedFrame::Tag tag;
+        bool enter(ID3D11Device* dev,D3D11_TEXTURE2D_DESC d) {
+            if(target) {
+                D3D11_TEXTURE2D_DESC old{};
+                target->GetDesc(&old);
+                ComPtr<ID3D11Device> owner;
+                target->GetDevice(&owner);
+                if(owner.Get()==dev && old.Width==d.Width && old.Height==d.Height && old.Format==d.Format &&
+                   mutex && handle && mutex->AcquireSync(0,0)==S_OK) return true;
+            }
+            *this={};
+            tag=std::make_shared<const int>(0);
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;
+            d.MiscFlags=D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+            ComPtr<IDXGIResource> resource;
+            return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&target)) && SUCCEEDED(target.As(&mutex)) &&
+                   SUCCEEDED(target.As(&resource)) && SUCCEEDED(resource->GetSharedHandle(&handle)) &&
+                   handle && mutex->AcquireSync(0,0)==S_OK;
+        }
+    } color_,depth_;
+public:
+    bool capture(ID3D11DeviceContext* ctx,ID3D11Texture2D* color,ID3D11Texture2D* depth,
+                 FrameInfo info,MatchedFrame& frame,bool colors=false) {
+        frame={};
+        if(!ctx || !color || !depth || !info.lens.valid() || !(info.zFar>0)) return false;
+        D3D11_TEXTURE2D_DESC d{},z{};
+        color->GetDesc(&d);
+        depth->GetDesc(&z);
+        if(d.Width!=info.width || d.Height!=info.height || z.Width!=info.width || z.Height!=info.height ||
+           d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 ||
+           z.ArraySize!=1 || z.MipLevels!=1 || z.SampleDesc.Count!=1 ||
+           (colors ? z.Format!=d.Format : z.Format!=DXGI_FORMAT_R32_FLOAT && z.Format!=DXGI_FORMAT_R32_TYPELESS)) return false;
+        switch(d.Format) {
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;break;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;break;
+        default:return false;
+        }
+        z.Format=colors?d.Format:DXGI_FORMAT_R32_FLOAT;
+        ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        ComPtr<ID3D11Device> aDevice,bDevice;
+        color->GetDevice(&aDevice); depth->GetDevice(&bDevice);
+        if(aDevice!=device || bDevice!=device) return false;
+        if(!color_.enter(device.Get(),d)) return false;
+        if(!depth_.enter(device.Get(),z)) {color_.mutex->ReleaseSync(0);return false;}
+        ctx->CopyResource(color_.target.Get(),color);
+        ctx->CopyResource(depth_.target.Get(),depth);
+        auto a=color_.mutex->ReleaseSync(1);
+        auto b=depth_.mutex->ReleaseSync(1);
+        if(a!=S_OK || b!=S_OK) return false;
+        frame={info,color_.handle,depth_.handle,color_.tag,depth_.tag,colors};
+        return true;
+    }
+};
+} // namespace vr

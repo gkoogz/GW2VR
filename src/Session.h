@@ -1,0 +1,54 @@
+#pragma once
+#include "Bridge.h"
+#include "HeadSample.h"
+#include "Settings.h"
+#include <string>
+#include <thread>
+
+namespace vr {
+struct Status {
+    std::string message = "Ready to start";
+    std::string headset;
+    bool error = false;
+    bool stereo = false;
+    bool projected = false;
+    // A valid world and tracked eyes can be ready for capture while the
+    // compositor is still showing the map or waiting for a geometry pair.
+    bool worldReady = false;
+    bool headingActive = false;
+    unsigned remembered = 0;
+    float coverage = 0;
+    float horizontalFov = 0, verticalFov = 0;
+    unsigned width = 0, height = 0;
+    // Last submitted OpenXR angles, in radians. Each eye is asymmetric.
+    struct Frustum { float left{},right{},up{},down{}; } headsetFov[2]{};
+    uint64_t presented = 0;
+    // Successful two-view projection submissions. Count both submitted
+    // rectangles at their actual sizes, across resizes and screen changes.
+    uint64_t projectionPairs = 0, projectionPixels = 0;
+};
+
+class Session {
+public:
+    ~Session();
+    void start(LUID adapter, const Settings&);
+    void requestStop() { stop_ = true; headSample.invalidate(); }
+    void join();
+    bool active() const { return active_; }
+    bool capturing() const { return capture_ && !stop_; }
+    void recenter() { center_ = true; headSample.invalidate(); }
+    void configure(const Settings&);
+    void selectGeometry(bool wanted) { geometrySelected_ = wanted; }
+    Status status();
+    Bridge bridge;
+private:
+    void run(LUID);
+    void message(const std::string&, bool error = false);
+    std::thread worker_;
+    std::mutex lock_;
+    Settings settings_;
+    Status state_;
+    std::atomic<bool> active_{false}, stop_{false}, center_{false}, capture_{false};
+    std::atomic<bool> geometrySelected_{false};
+};
+}

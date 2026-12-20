@@ -1,0 +1,107 @@
+#pragma once
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <memory>
+#include <mutex>
+#include <atomic>
+#include <cstdint>
+#include "View.h"
+#include "DeskTurn.h"
+#include "CameraTrack.h"
+#include "PointerBounds.h"
+#include "good_render.h"
+namespace good_render { struct Moment; }
+
+namespace vr {
+using Microsoft::WRL::ComPtr;
+void check(HRESULT hr, const char* operation);
+LUID adapterId(ID3D11Device*);
+bool sameAdapter(LUID, LUID);
+
+struct FrameInfo {
+    unsigned width = 0, height = 0;
+    float zFar = 0;
+    float cursorX = -1, cursorY = -1;
+    uint64_t sequence = 0;
+    Lens lens;
+    good_render::Camera camera{};
+    uint64_t generation = 0, capturedMs = 0;
+    float deskYaw=DeskTurn::unset;
+    float pointerPhase{};
+    PointerFlash edge{};
+    bool mapped{};
+};
+
+struct SharedFrames;
+struct Sample {
+    FrameInfo info;
+    ComPtr<ID3D11ShaderResourceView> color, world, depth;
+    // Private per-packet effect output. Never reused as a history layer.
+    ComPtr<ID3D11ShaderResourceView> effectColor, effectDepth;
+    float effectSlope{},effectOffset{};
+    // Lit opaque and post-surface color from the same game frame.
+    ComPtr<ID3D11ShaderResourceView> opaqueColor,surfaceColor;
+    bool separated{};
+    // Unused during normal play. The diagnostic target may retain the
+    // unmodified reference until the corresponding eye pair is measured.
+    ComPtr<ID3D11ShaderResourceView> auditSource;
+    // Seven RGB coefficients shared by both eyes for this scene only.
+    // No source silhouettes or screen-space masks may enter this stage.
+    ComPtr<ID3D11ShaderResourceView> displayCurve;
+};
+
+// Single producer (GW2), single consumer (OpenXR). The CPU lock only protects
+// publication and resource lifetime. Keyed mutexes synchronize GPU access.
+class Bridge {
+public:
+    class Reader {
+    public:
+        bool update(Bridge&, ID3D11Device*, ID3D11DeviceContext*, bool staticSource=false, bool keepFlat=false);
+        Sample frame;
+    private:
+        std::shared_ptr<struct ReadState> source_;
+    };
+
+    // Only the producer calls these. No references to GW2 targets survive a call.
+    void onWorld(const good_render::Moment&);
+    void discardWorld() { pending_ = 0; }
+    // Borrowed only on the producer, until the next publish/discard.
+    struct PendingRay {
+        const good_render::Camera& camera;
+        Lens lens;
+        ID3D11Texture2D* depth;
+        float farMetres;
+    };
+    PendingRay pickSource() const noexcept {
+        return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_};
+    }
+    bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
+                 bool mapped=false);
+    void steerDesk(float delta) noexcept {desk_.steer(delta);}
+    void recenterDesk() noexcept {desk_.reset();}
+    void suspendDesk() noexcept {desk_.suspend();}
+    // Called on the stereo thread once per eye pair. The producer never
+    // waits for graphics commands, shared resources or GPU fences here.
+    TrackedView latest(FrameInfo& frame);
+    float deskHeading() const noexcept {return desk_.yaw;}
+    float sourceHeading() const noexcept {return desk_.previous;}
+    bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr) const;
+    void reset();
+    std::atomic<uint64_t> copied{0}, skipped{0};
+private:
+    ComPtr<ID3D11Texture2D> world_, depth_;
+    float pending_ = 0;
+    Lens pendingLens_;
+    good_render::Camera pendingCamera_{};
+    std::atomic<uint64_t> generation_{1};
+    uint64_t previousMs_ = 0;
+    bool hadWorld_ = false;
+    DeskTurn desk_;
+    PointerBounds pointer_;
+    std::mutex poseLock_;
+    CameraTrack track_;
+    unsigned flatFrames_ = 0;
+    std::mutex lock_;
+    std::shared_ptr<SharedFrames> slot_;
+};
+}

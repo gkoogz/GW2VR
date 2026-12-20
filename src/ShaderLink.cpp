@@ -1,0 +1,287 @@
+#include "ShaderLink.h"
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <array>
+#include <cstring>
+#include <vector>
+
+namespace vr {
+namespace {
+using Microsoft::WRL::ComPtr;
+
+bool fail(std::string* reason, const char* text) {
+    if (reason) *reason = text;
+    return false;
+}
+
+struct Field {
+    std::string semantic, type;
+    UINT slot;
+    BYTE mask;
+
+    bool operator==(const Field& other) const {
+        return semantic == other.semantic && type == other.type && slot == other.slot && mask == other.mask;
+    }
+};
+struct Layout {
+    std::vector<Field> fields;
+    UINT position = ~0u;
+};
+
+bool reflect(const void* bytes, std::size_t size, D3D11_SHADER_VERSION_TYPE stage,
+             ComPtr<ID3D11ShaderReflection>& result, D3D11_SHADER_DESC& desc) {
+    if (!bytes || size < 32 || std::memcmp(bytes, "DXBC", 4) ||
+        FAILED(D3DReflect(bytes, size, IID_PPV_ARGS(&result))) || !result ||
+        FAILED(result->GetDesc(&desc)) || D3D11_SHVER_GET_TYPE(desc.Version) != UINT(stage)) return false;
+    const auto major = D3D11_SHVER_GET_MAJOR(desc.Version);
+    const auto minor = D3D11_SHVER_GET_MINOR(desc.Version);
+    return (major == 5 && minor == 0) || (major == 4 && minor <= 1 &&
+           (stage == D3D11_SHVER_VERTEX_SHADER || stage == D3D11_SHVER_PIXEL_SHADER));
+}
+
+// Emit only fixed HLSL tokens. Never interpolate arbitrary strings from DXBC.
+const char* interpolant(const char* semantic) {
+    constexpr const char* names[] = {"TEXCOORD", "COLOR", "NORMAL", "TANGENT", "BINORMAL",
+                                    "POSITION", "BLENDINDICES", "BLENDWEIGHT"};
+    for (const auto name : names)
+        if (_stricmp(semantic, name) == 0) return name;
+    return nullptr;
+}
+
+bool layout(ID3D11ShaderReflection* shader, UINT count, bool input, Layout& result, std::string* reason) {
+    std::array<BYTE, D3D11_VS_OUTPUT_REGISTER_COUNT> used{};
+    if (!count || count > 4 * used.size()) return fail(reason, "Unsupported parameter count");
+    for (UINT i = 0; i < count; ++i) {
+        D3D11_SIGNATURE_PARAMETER_DESC p{};
+        const auto hr = input ? shader->GetInputParameterDesc(i, &p) : shader->GetOutputParameterDesc(i, &p);
+        if (FAILED(hr) || !p.SemanticName || p.Stream || p.MinPrecision != D3D_MIN_PRECISION_DEFAULT ||
+            p.Register >= used.size() || !p.Mask || p.Mask > 15 || (used[p.Register] & p.Mask))
+            return fail(reason, "Invalid, overlapping or unsupported register");
+        used[p.Register] |= p.Mask;
+
+        std::string semantic;
+        if (p.SystemValueType == D3D_NAME_POSITION) {
+            if (result.position != ~0u || _stricmp(p.SemanticName, "SV_Position") ||
+                p.SemanticIndex || p.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32 ||
+                p.Mask != 15 || (p.ReadWriteMask & 15) != (input ? 15 : 0))
+                return fail(reason, "Expected one fully used float4 SV_Position");
+            result.position = p.Register;
+            semantic = "SV_Position";
+        } else {
+            const auto name = interpolant(p.SemanticName);
+            if (p.SystemValueType != D3D_NAME_UNDEFINED || !name || p.SemanticIndex >= 32)
+                return fail(reason, "Unsupported interpolant or additional system value");
+            semantic = name + std::to_string(p.SemanticIndex);
+        }
+        for (const auto& field : result.fields)
+            if (field.semantic == semantic) return fail(reason, "Duplicate semantic");
+
+        unsigned mask = p.Mask;
+        while (!(mask & 1)) mask >>= 1;
+        if (mask & (mask + 1)) return fail(reason, "Noncontiguous component mask");
+        const char* type = p.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? "float" :
+                           p.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" :
+                           p.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : nullptr;
+        if (!type) return fail(reason, "Unsupported component type");
+        const unsigned width = mask == 15 ? 4 : mask == 7 ? 3 : mask == 3 ? 2 : 1;
+        result.fields.push_back({semantic, type + std::to_string(width), p.Register, p.Mask});
+    }
+    return result.position != ~0u || fail(reason, "Missing SV_Position");
+}
+
+bool vertexLayout(const void* vs, std::size_t size, Layout& result, std::string* reason) {
+    ComPtr<ID3D11ShaderReflection> shader;
+    D3D11_SHADER_DESC d{};
+    if (!reflect(vs, size, D3D11_SHVER_VERTEX_SHADER, shader, d))
+        return fail(reason, "Expected D3D11 vertex shader bytecode");
+    return layout(shader.Get(), d.OutputParameters, false, result, reason);
+}
+
+bool eyeBuffer(ID3D11ShaderReflection* shader,bool material=false) {
+    const UINT matrices=material ? 2u : 1u;
+    const UINT size=material ? sizeof(MaterialTransform) : 64u;
+    D3D11_SHADER_INPUT_BIND_DESC b{};
+    if (FAILED(shader->GetResourceBindingDesc(0, &b)) || b.Type != D3D_SIT_CBUFFER ||
+        b.BindPoint != 0 || b.BindCount != 1) return false;
+    auto* buffer = shader->GetConstantBufferByIndex(0);
+    D3D11_SHADER_BUFFER_DESC cb{};
+    if (!buffer || FAILED(buffer->GetDesc(&cb)) || cb.Type != D3D_CT_CBUFFER ||
+        cb.Size != size || cb.Variables != (material ? 3u : 1u)) return false;
+    for(UINT i=0;i<matrices;++i) {
+        auto* variable = buffer->GetVariableByIndex(i);
+        auto* type = variable ? variable->GetType() : nullptr;
+        D3D11_SHADER_TYPE_DESC t{};
+        if(!type || FAILED(type->GetDesc(&t)) || t.Class != D3D_SVC_MATRIX_ROWS ||
+           t.Type != D3D_SVT_FLOAT || t.Rows != 4 || t.Columns != 4 || t.Elements != 0) return false;
+        D3D11_SHADER_VARIABLE_DESC desc{};
+        if(FAILED(variable->GetDesc(&desc)) || desc.StartOffset!=64*i || desc.Size!=64) return false;
+    }
+    if(material) {
+        auto* plane=buffer->GetVariableByIndex(2);
+        auto* type=plane ? plane->GetType() : nullptr;
+        D3D11_SHADER_TYPE_DESC t{};
+        D3D11_SHADER_VARIABLE_DESC desc{};
+        if(!type || FAILED(type->GetDesc(&t)) || t.Class!=D3D_SVC_VECTOR ||
+           t.Type!=D3D_SVT_FLOAT || t.Rows!=1 || t.Columns!=4 || t.Elements ||
+           FAILED(plane->GetDesc(&desc)) || desc.StartOffset!=offsetof(MaterialTransform,skyPlane) ||
+           desc.Size!=sizeof(MaterialTransform::skyPlane)) return false;
+    }
+    return true;
+}
+
+bool verify(const Layout& vertex, const void* gs, std::size_t size, std::string* reason) {
+    ComPtr<ID3D11ShaderReflection> shader;
+    D3D11_SHADER_DESC d{};
+    if (!reflect(gs, size, D3D11_SHVER_GEOMETRY_SHADER, shader, d) ||
+        d.InputPrimitive != D3D_PRIMITIVE_TRIANGLE || d.GSOutputTopology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP ||
+        d.GSMaxOutputVertexCount != 3 || d.cGSInstanceCount > 1 || d.OutputParameters != 1)
+        return fail(reason, "Expected a position-only triangle geometry shader");
+    if (d.BoundResources != 1 || d.ConstantBuffers != 1 || shader->GetNumInterfaceSlots() ||
+        shader->GetRequiresFlags() || !eyeBuffer(shader.Get()))
+        return fail(reason, "Expected a single row-major float4x4 at GS b0");
+    Layout in, out;
+    if (!layout(shader.Get(), d.InputParameters, true, in, reason) ||
+        !layout(shader.Get(), d.OutputParameters, false, out, reason)) return false;
+    if (out.position != 0 || in.fields != vertex.fields)
+        return fail(reason, "VS output and GS input signatures differ");
+    return true;
+}
+} // namespace
+
+bool supportsMaterialInputs(const void* ps, std::size_t size) noexcept {
+    ComPtr<ID3D11ShaderReflection> shader;
+    D3D11_SHADER_DESC d{};
+    if (!reflect(ps, size, D3D11_SHVER_PIXEL_SHADER, shader, d)) return false;
+    // Input signatures survive reflection-data stripping. A PS normally
+    // receives SV_PrimitiveID from the runtime. Inserting a GS requires
+    // explicit forwarding, which this VS-signature-only pass cannot promise.
+    for (UINT i = 0; i < d.InputParameters; ++i) {
+        D3D11_SIGNATURE_PARAMETER_DESC p{};
+        if (FAILED(shader->GetInputParameterDesc(i, &p)) || !p.SemanticName ||
+            p.SystemValueType == D3D_NAME_PRIMITIVE_ID ||
+            _stricmp(p.SemanticName, "SV_PrimitiveID") == 0) return false;
+    }
+    return true;
+}
+
+bool verifyShaderLink(const void* vs, std::size_t vsSize, const void* gs, std::size_t gsSize, std::string* reason) {
+    if (reason) reason->clear();
+    Layout vertex;
+    return vertexLayout(vs, vsSize, vertex, reason) && verify(vertex, gs, gsSize, reason);
+}
+
+static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason, bool material,
+                      std::unordered_map<std::string,ShaderLink>* cache=nullptr) {
+    out = {};
+    if (reason) reason->clear();
+    Layout vertex;
+    if (!vertexLayout(vs, size, vertex, reason)) return false;
+    // The generated HLSL depends on the ordered fields. Its validation
+    // also depends on the exact register packing. Reflect every incoming
+    // signature before attempting a lookup and cache successful links only.
+    std::string key;
+    if(cache) {
+        for(const auto& f:vertex.fields)
+            key+=f.semantic+":"+f.type+":"+std::to_string(f.slot)+":"+std::to_string(f.mask)+"|";
+        if(auto it=cache->find(key);it!=cache->end()) {
+            out=it->second;
+            return true;
+        }
+    }
+    std::string source = "struct Vertex {\n";
+    for (size_t i = 0; i < vertex.fields.size(); ++i) {
+        const auto& f = vertex.fields[i];
+        source += f.type + (f.slot == vertex.position ? " pos" : " attr" + std::to_string(i)) +
+                  " : " + f.semantic + ";\n";
+    }
+    source += R"(
+        };
+        struct Raster { float4 pos : SV_Position; };
+        cbuffer Eye : register(b0) { row_major float4x4 clipTransform; };
+        [maxvertexcount(3)]
+        void main(triangle Vertex src[3], inout TriangleStream<Raster> stream) {
+            [unroll] for (int i = 0; i < 3; ++i) {
+                Raster v;
+                v.pos = mul(src[i].pos, clipTransform);
+                stream.Append(v);
+            }
+        }
+    )";
+    if(material) {
+        source.erase(source.find("struct Raster"));
+        source += R"(
+            cbuffer Eye : register(b0) {
+                row_major float4x4 clipTransform;
+                row_major float4x4 toAvatar;
+                float4 skyPlane;
+            };
+            // A rigid weapon can have the same declaration as scenery.
+            // Test the original capture, before applying head pose or IPD.
+            bool nearPlayer(float3 p) {
+                return p.y>.18 && p.y<4.8 && dot(p.xz,p.xz)<4;
+            }
+            bool smallEdge(float3 a,float3 b) {
+                return dot(a-b,a-b)<4.84;
+            }
+            [maxvertexcount(3)]
+            void main(triangle Vertex src[3], inout TriangleStream<Vertex> stream) {
+                // A triangle pinned to the far clip plane is directional
+                // scenery. The sky channel has already integrated it in the
+                // game's colour order. Check all three source vertices before
+                // the eye transform. Mixed-depth geometry is never rejected.
+                [branch] if(skyPlane.x>0) {
+                    float3 z=float3(src[0].pos.z,src[1].pos.z,src[2].pos.z);
+                    float3 w=float3(src[0].pos.w,src[1].pos.w,src[2].pos.w);
+                    if(all(w>0) && all(abs(z-w*skyPlane.x)<=w*skyPlane.y)) return;
+                }
+                [branch] if(toAvatar._44!=0) {
+                    float3 a=mul(float4(src[0].pos.xyw,1),toAvatar).xyz;
+                    [branch] if(nearPlayer(a)) {
+                        float3 b=mul(float4(src[1].pos.xyw,1),toAvatar).xyz;
+                        float3 c=mul(float4(src[2].pos.xyw,1),toAvatar).xyz;
+                        // Leave the floor and broad terrain/wall spans intact.
+                        if(nearPlayer(b) && nearPlayer(c) && smallEdge(a,b) &&
+                           smallEdge(b,c) && smallEdge(c,a)) return;
+                    }
+                }
+                [unroll] for (int i = 0; i < 3; ++i) {
+                    Vertex v=src[i];
+                    v.pos=mul(v.pos,clipTransform);
+                    stream.Append(v);
+                }
+            }
+        )";
+    }
+    ComPtr<ID3DBlob> code;
+    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "gs_5_0",
+                          D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr)))
+        return fail(reason, "Could not compile a geometry shader for this layout");
+    // HLSL can pack adjacent fields into different components. Verify actual
+    // registers and component masks before returning anything to the caller.
+    if(material) {
+        ComPtr<ID3D11ShaderReflection> gs;
+        D3D11_SHADER_DESC desc{};
+        Layout in, result;
+        if(!reflect(code->GetBufferPointer(),code->GetBufferSize(),D3D11_SHVER_GEOMETRY_SHADER,gs,desc) ||
+            !eyeBuffer(gs.Get(),true) || !layout(gs.Get(),desc.InputParameters,true,in,reason) ||
+            !layout(gs.Get(),desc.OutputParameters,false,result,reason) ||
+            in.fields!=vertex.fields || result.fields!=vertex.fields) return fail(reason,"Material signature changed");
+    } else if (!verify(vertex, code->GetBufferPointer(), code->GetBufferSize(), reason)) return false;
+    out.bytecode = code;
+    out.positionRegister = vertex.position;
+    if(cache && cache->size()<256) cache->emplace(std::move(key),out);
+    return true;
+}
+bool buildShaderLink(const void* vs,std::size_t size,ShaderLink& out,std::string* reason) {
+    return buildLink(vs,size,out,reason,false);
+}
+bool buildMaterialLink(const void* vs,std::size_t size,ShaderLink& out,std::string* reason) {
+    return buildLink(vs,size,out,reason,true);
+}
+bool PositionLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
+    return buildLink(vs,size,out,nullptr,false,&links_);
+}
+bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
+    return buildLink(vs,size,out,nullptr,true,&links_);
+}
+} // namespace vr

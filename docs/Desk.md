@@ -1,0 +1,122 @@
+# GW2 VR 0.9.49.3 · Turning at your desk
+
+Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
+
+## First turn
+
+1. Start with the headset connected to your OpenXR runtime. Launch GW2 with **Good Render** and **GW2 VR Material Lab** enabled in Nexus from startup. If you enabled either during play, restart GW2. Late loading can miss shaders needed to reconstruct geometry.
+2. Stand still on foot in a quiet public area. Zoom out and press **Ctrl+Alt+V**.
+3. Face your keyboard and select **True VR Mode**. The panel closes when the first third-person pair is ready. Look to the side. The game camera should follow your head.
+4. Right-drag to turn the world. An active right-drag over the game closes the VR settings panel. With independent strafing enabled, you can keep looking around throughout the turn. Use **Ctrl+Alt+C** to recenter.
+
+## Camera position and pointer
+
+Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode** and **True VR Mode**. Camera choices belong to **True VR Mode**. You can also set the camera before starting. The add-on leaves GW2’s camera options alone.
+
+* **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Open **Settings → Fixed Mode → Zoom** to choose how to set the distance.
+* **Orbit mode** follows GW2’s current camera position and zoom. Each eye still gets its own pose and lens. GW2 moves the camera around your character as you turn your head. Try a short zoom first.
+
+**Fixed Mode** has three zoom choices.
+
+* **Wheel zoom** fits the seat to GW2’s view when the world opens. Head turns alone leave the seat where it is. Use **Preferred distance behind** and **Preferred height above** to set a preference. Read the actual fitted position below the sliders. Scroll to change the distance. A solid obstacle between you and your character can still bring you closer.
+* **Sliders only** uses the two distances directly and ignores game zoom. A large gap from GW2’s camera can expose missing scenery.
+* **Steady zoom** samples the game’s distance, height and shoulder offset while you look level, within about three degrees. If you scroll while looking up or down, look level again to update the seat.
+
+The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the bright tip of the dark gold wedge. Only its body rocks. Silver means the ray has no measured hit. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
+
+During head steering, the add-on adjusts the in-game hover position to keep the tip on the same surface as the camera turns. The Windows cursor can be elsewhere on the monitor. Close to an edge, the correction tapers to keep all four corners reachable. A normal mouse drag hides the wedge and gives you the camera. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
+
+## Depth Mode
+
+Face your desk and press **Ctrl+Alt+C** to place the screen in front of your seat. The screen, HUD and pointer stay there when you turn or lean. You can look away from the screen. If you change seats, recenter again. Both mouse drags turn the game inside the frame. True VR Mode resumes from the mode button, or press **Ctrl+Alt+B** again after a temporary switch.
+
+## How the controls work
+
+**Strafe with independent head look** · Enable this in True VR Mode settings if **Turn Left** is bound to **Left Arrow** and **Turn Right** to **Right Arrow**, with A/D bound to strafe. Disable the option if you rebind either arrow. The add-on leaves your GW2 bindings unchanged. Pressing the physical arrows takes priority.
+
+1. Hold right over the world with the mouse still. Strafe with A or D. Turning your head controls the game camera through free look. The headset has no input to the character turn calculation.
+2. Move the mouse horizontally during the hold to steer. The add-on translates horizontal mouse movement into game-window arrow input. The desk follows the measured character turn. GW2’s key turn speed limits fast swipes. A quick stationary right tap goes to the game on release. A hold takes effect after 120 ms or on movement. While strafing, the camera can prepare for the hold after 64 ms. Preparation alone cannot turn the character. Use the wheel to zoom without releasing right.
+3. Release right. The add-on releases any turn it started. Headset free look can continue. Map, chat, menu, stale tracking and loss of focus suspend input. The option does not apply to Depth Mode.
+
+**Right-drag sensitivity** starts at 100% and ranges from 25% to 200%. At 100%, the mouse requests about 0.22° of turn per horizontal count. Lower it if you tend to steer past a target. GW2 applies keyboard turns in steps, so the smallest visible turn can exceed the amount requested. A flick cannot bypass the game's turn speed. After a left orbit, the next right hold eases the view back behind the character. You can still look to either side with the headset.
+
+**Right hold alignment** in the Nexus log reports the worst and final angle between the desk and character. It also reports how far the most recently sampled scene faced away from either eye, including pitch. The central overlap estimates how much of a 40° square at 20 m fell inside GW2’s source view, using the weaker result of the two eyes. The capture age reported here is capped at 250 ms. These are samples from the game thread. Even 100% overlap can include an object the engine left out.
+
+**Live check** · Hold right, leave the mouse still, strafe a few steps in a clear area, look to one side and return. Release right and check **Split grip** in the Nexus log. Look for lateral motion, little fore/aft excursion, no turn commands and a camera sweep comparable to the headset sweep. The log summarizes the hold without writing coordinates. Repeat while deliberately moving the mouse horizontally. The character and desk should turn together. The log also reports **Free look during right hold** for stretches of movement with at least a 10° look and no active mouse turn. It measures the maximum change from the beginning of that stretch. A gap in game capture can delay what the eyes see even with accurate source yaw.
+
+For a real game run with simulated headset and grip input, see [Gendarran Fields and the turn tests](StrafeMotion.md).
+
+**Standard controls** · If independent strafing is off, a real mouse press takes priority. The game camera can lag behind the headset during a native drag. Releasing the mouse lets the camera follow the headset again. With either setting, a normal left drag retains its regular behavior.
+
+**Effects** · While looking at a moving effect, shift your head slightly from side to side, then look up and down. Check for a second copy on the ground or a wall. True VR Mode removes independently measured particles from the color used to recover solid surfaces. Effects without their own usable depth can still be missing or misplaced.
+
+**Settings → Behind character** now starts at **8 m** and goes from 1 to 16 m. **Above character base** starts at **5 m** and goes from 1 to 10 m. The settings persist across sessions. Larger offsets can put the observer through a wall or outside the area visible to GW2. Zooming out in GW2 can help.
+
+**Settings → Transparent surfaces and effects** retains your previous choice. True VR Mode compares the scene before and after transparent draws. On a single-threaded Direct3D device it also replays supported vertex programs privately to locate the surfaces. Transparent layers can overlap. Only one depth per pixel is available, so thin glass, reflections and particles can still appear displaced or missing. The Nexus log reports sampled effect pixels in each eye, with -1 indicating no measurement. See the [rendering review](RenderingReview.md).
+
+**Sky and clouds** use the background before blending when the pass is available. Otherwise they use the finished pre-HUD scene. With **Soften view edges** enabled, Solid surfaces keeps a 1024 × 1024 image per cube face on the XR device, updated once per captured frame. It only records directions with a clear depth neighborhood. Samples with private effect depth are excluded. Both eyes sample the same directions, regardless of their position. Directions expire after 12 seconds. A long capture gap, new calibration with a restarted sequence or teleport over 35 m clears the cache. Unseen directions can still use an estimated sky color.
+
+**If a scene stops at a straight edge**, check whether the desktop camera turns too. Automatic steering pauses if no new geometry has been adopted for 250 ms, capture age exceeds 650 ms, or tracking or camera feedback becomes stale. A brief gameplay interruption suspends steering and keeps your desk direction when the same instance resumes. Manual input still takes priority. A busy GPU and objects the engine has already culled can leave gaps during fast turns.
+
+**Nexus log** · Look for **Sky**. **Cube 1** means the directional cache is running. **Source rays** counts sampled directions projected into the game view. **Confirmed sky** is the subset with clear far depth. **Local contrast** counts sampled clear directions where a nearby clear pixel differs by more than four color levels in at least one channel. This helps distinguish a nearly flat sky image from one with visible detail. It does not identify the game’s original texture or prove that clouds are visible in the headset. **Previous sky directions** counts a sparse sample of retained directions before the update. The log reads a small delayed GPU counter, never the complete sky texture.
+
+### Aim the game camera with your head
+
+True VR Mode automatically points the game camera toward the headset. Fixed Mode keeps the VR viewpoint behind the character. The add-on uses measured game camera movement to estimate mouse sensitivity. The add-on starts a camera drag within the GW2 window. It waits for the game to hide its cursor. The headset then supplies relative mouse movement through Windows while GW2 has focus. Before the drag it compares the center of the game scene before and after the interface is drawn. Only a matching patch permits a game-window left drag. This can hide the in-game cursor. It does not press a system mouse button or change focus.
+
+Menus, chat, a map, loss of focus, another mouse button or stale tracking can pause camera input. Steering retries after ordinary interruptions and missed captures. If the camera and character appear to turn together without mouse input, steering pauses. After an ambiguous reading or previously verified free look, it can reacquire the camera once. A linked turn without evidence of free look or a second warning before independent motion is verified stops headset steering. A genuine left drag that turns the camera at least 15° with a steady character can restore tracking when you release. **Ctrl+Alt+C** resets the steering reference and recenters both views. Choose **Depth Mode** to release the camera. The game can still omit objects outside its current view, especially during fast turns.
+
+The Nexus log reports **Game camera responding to headset** when movement is measured. **Cone steering** logs camera and character travel, remaining horizontal error and sensitivity. An error of -1 means no current reading. These measurements do not prove complete visibility in both eyes.
+
+### Check the camera and recovered surfaces
+
+Choose **True VR Mode**. Automatic recovery starts on. Face a fence, crowd or group of mounts. Keeping the game camera still, lean slightly to either side. If you want to compare, open **Settings → Advanced True VR Mode controls** and switch **Check every depth pixel** off and on under **Solid surfaces**. Off restores the old grid. The setting applies to this session. See [Surface recovery](Coverage.md) for measurements and limits.
+
+**Keep left and right drags level** starts on. During True VR Mode camera drags it filters both relative raw input and cursor messages, including when Shift is held or the two buttons overlap. When you add left during a right hold, GW2 takes over both-button movement. Release both buttons for headset free look to resume. The game must have focus and the cursor must be hidden. Look up and down with the headset.
+
+1. Stand still clear of walls, keeping your head level.
+2. Drag up and down, then diagonally, with one mouse button at a time. Repeat with Shift held. Where it is safe to walk forward, briefly overlap left and right and check both release orders. Horizontal movement should turn the camera, and vertical motion should leave its pitch unchanged.
+3. Open **Ctrl+Alt+V → Settings**. **Last drag tilt change** shows the largest change in GW2 camera pitch during the drag and the next two samples. Look for a reading close to zero. Amber means the excursion exceeded 0.5°. This measures game camera movement, including camera collision and animation. If the view breaks with a reading near zero, the projection or missing surfaces need separate investigation.
+
+**Mount and dismount** while looking at a wall or the ground. The add-on checks for newly visible objects on a mount change. During walking, it checks unfamiliar draws periodically. A newly approved draw can appear after several captures. The old scenery filter also excludes small triangles around previous character positions to reduce floating equipment. Small pieces of nearby scenery may disappear from older views.
+
+**Settings → Texture detail** starts on **Adaptive**. Eligible compressed color textures can use one sharper mip level, up to 512 pixels on the long edge. **High** spends more of the transfer budget on color textures. **Low** uses the earlier limit. GPU space, game texture availability and headset render scale still limit sharpness.
+
+## Recover True VR Mode
+
+Choose **True VR Mode** once. The panel can show **Waiting for the world**, **Waiting for scenery** or **Preparing both eyes**. It changes to **True VR Mode active** once the first stereo pair is displayed. Optional effects capture starts after the initial frames.
+
+Open the world map as usual. The map and loading screens appear on a fixed panel in front of your seat. Automatic camera control and world targeting pause. The normal screen cursor can be used on the map with the cursor setting enabled. On return to the same instance, the add-on reuses a healthy calibration and waits for a new pair. A different zone, shard or instance clears the old scene and triggers a new calibration. Allow a few seconds for scenery to load. You can leave the map open as long as you like.
+
+**Depth Mode** and **Stop VR** cancel automatic recovery. Manually frozen scenes and panoramas stay tied to their original world. Your selection lasts for the current VR session.
+
+A refresh with no matching geometry gets a second chance using a fresh frame. If the new projection invalidates that fit or the scene is still empty, True VR Mode waits and measures the new world again. It keeps the selected effects. A capture or graphics error has a separate recovery path. **Recovery mode** temporarily pauses extra surface capture and sky extension. **Settings → Advanced True VR Mode controls → Restart True VR Mode** requests a rebuild. **Depth Mode** cancels a pending restart. See [what a map transition resets](MapTravel.md).
+
+The Nexus log records the capture sequence, number of indexed inputs and matches, GPU poll count and last headset import and display numbers. A timeout can have several causes. A log entry showing an acknowledged capture alone does not confirm a displayed stereo pair.
+
+Choose **True VR Mode** to resume. Returning from **Depth Mode** can reuse a healthy calibration. A failed capture starts a new one. If you need to force a rebuild, stand still and use **Settings → Advanced True VR Mode controls → Restart True VR Mode**. Wait several seconds. A game device change or a late add-on load can still require a full game restart.
+
+## Check the rendering
+
+Open **Settings → Advanced True VR Mode controls** to find these options.
+
+- **Solid surfaces** keeps each eye’s own textures on matching surfaces. Try **Material light** if those surfaces look too dark or bright. Lighting can look flatter. Effects and water may disappear.
+- **Recover missing surfaces** projects the latest paired game color and depth into each eye to fill gaps and restore missing foreground objects. It needs opaque depth inside GW2’s view. Turn it off to compare if you see rough edges, stray effects or lower frame rates.
+- **Learn new objects automatically** tests unfamiliar draws in small batches against measured game depth. **New layouts learned** counts accepted shader layouts, not individual objects. Unsupported draws and hidden surfaces can still leave holes.
+- **Lighting + depth fill** restores the previous image for comparison, including brighter lighting, missing foreground detail and the risk of effects appearing on the ground. Switch between these modes under **Eye color** without restarting.
+- **Learn visible scenery** checks for shader layouts missing from the first calibration. Stand still with the game camera facing the missing detail. The scan may interrupt geometry for several seconds. Existing validated layouts remain available. No scan can recover a mesh GW2 never submitted.
+
+## What the display means
+
+| Panel | Expected behavior |
+|---|---|
+| **True VR Mode · Fixed Mode / Orbit mode** | Two eye views replay game geometry. The observer sits behind your character along the desk direction. The native view has no HUD yet. |
+| **Depth Mode active** | Reprojects the game camera’s image and depth into two eyes. A rectangle surrounded by black and a flat HUD are possible. Right drag still updates the neutral view. |
+| **True VR Mode · World map** | The map appears on a panel with steering suspended. Close it for automatic return to True VR Mode. |
+| **Screen** | The full monitor image for menus. **Ctrl+Alt+B** toggles it. If you change zones in Screen, toggle back for a fresh capture. |
+
+**Remember scenery for 12 seconds** supplements the depth view with older images. It cannot make GW2 submit fresh scenery behind you. True VR Mode mode also has its own short history. Neither provides complete 360° visibility. For capture errors, the panel and Nexus log now show the fallback reason and the log includes shader and draw counts.
+
+## Checks
+
+The automated tests cover full circles in both directions, stereo eye spacing, camera tilt, independent head motion, a moving avatar, handed-off frames, loss of focus, left-button interruption and recentering. They cannot establish headset comfort or how reliably GW2 will submit off-camera scenery on your PC.

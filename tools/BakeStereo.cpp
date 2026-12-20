@@ -1,0 +1,49 @@
+// Compile fixed compositor shaders at build time, off the XR frame thread.
+#include "LitStereo.h"
+#include "WorldParity.h"
+#include "PanoramaStereo.h"
+#include <cstdio>
+#include <fstream>
+#include <initializer_list>
+
+int main(int argc,char** argv) try {
+    if(argc!=2) return 2;
+    std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);
+    out.exceptions(std::ios::badbit|std::ios::failbit);
+    out<<"#pragma once\n#include <cstring>\nnamespace vr::baked {\n";
+    struct Stage {
+        const char* profile;
+        std::initializer_list<const char*> entries;
+    };
+    auto pass=[&](const char* group,auto compile,std::initializer_list<Stage> stages) {
+        out<<"inline Microsoft::WRL::ComPtr<ID3DBlob> "<<group<<"(const char* name,const char* profile) {\n";
+        for(const auto& stage:stages) for(const auto entry:stage.entries) {
+            const auto profile=stage.profile;
+            auto blob=compile(entry,profile);
+            out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
+                  "static constexpr unsigned char bytes[]={\n";
+            auto bytes=static_cast<const unsigned char*>(blob->GetBufferPointer());
+            for(size_t i=0;i<blob->GetBufferSize();++i) {
+                out<<unsigned(bytes[i])<<',';
+                if(i%32==31) out<<'\n';
+            }
+            out<<"};\nMicrosoft::WRL::ComPtr<ID3DBlob> result;\n"
+                  "if(FAILED(D3DCreateBlob(sizeof(bytes),&result))) throw std::bad_alloc();\n"
+                  "std::memcpy(result->GetBufferPointer(),bytes,sizeof(bytes));return result;}\n";
+        }
+        out<<"throw std::runtime_error(\"Missing fixed stereo shader\");}\n";
+    };
+    pass("parity",vr::ledger::WorldParity::compile,{{"vs_5_0",{"seedVS"}},{"ps_5_0",{"seedPS","labelPS"}},{"cs_5_0",{"parity"}}});
+    pass("lighting",vr::LitStereo::compile,{
+        {"vs_5_0",{"vs","recoverVS","pointerVS"}},
+        {"ps_5_0",{"ps","gatherSky","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS"}},
+        {"cs_5_0",{"paintSky","reduceSky","scatter","separateSurface","linearEyeDepth",
+                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes"}}
+    });
+    pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
+    out<<"}\n";
+    out.close();
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"Shader preparation failed. %s\n",e.what());return 1;
+}

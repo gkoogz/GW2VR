@@ -1,0 +1,141 @@
+#include "CameraAim.h"
+#include "PointerAim.h"
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+constexpr double rad=3.14159265358979323846/180;
+void require(bool pass,const char* what) {if(!pass)throw std::runtime_error(what);}
+void pointerField() {
+    using vr::PointerField;
+    for(int w:{320,1280,2560,3840}) for(int k=-25;k<=25;++k) {
+        float bias=k*.01f;
+        int previous=-1;
+        for(int p=0;p<w;++p) {
+            int mapped=PointerField::pixel(p,w,bias);
+            require(mapped>=previous && mapped>=0 && mapped<w,"Field folded");
+            require((p!=0 && p!=w-1) || p==mapped,"Unreachable edge");
+            require(mapped-previous<=3,"Pointing gap");
+            float x=(p+.5f)/w;
+            float target=PointerField::apply(x,bias);
+            float inverse=PointerField::shift(x,target,.25f);
+            require(std::abs(PointerField::apply(x,inverse)-target)<.000002f,"Field inverse");
+            previous=mapped;
+        }
+    }
+    vr::PointerAim control;
+    float worst=0,uncorrected=0;
+    // The camera moves on a 15 m arm while the avatar walks. A stable
+    // point on the ground is seen from a changing source position.
+    for(float distance:{9.f,15.f,30.f,90.f,50000.f}) {
+        control.reset();
+        float invDepth=0;
+        for(int i=0;i<720;++i) {
+            float a=.177f*std::sin(.033f*i),b=.105f*std::sin(.061f*i);
+            float s=std::sin(a),c=std::cos(a),sb=std::sin(b),cb=std::cos(b);
+            float walk[3]={i*.048f,1.8f,i*.035f};
+            good_render::Camera cam{};
+            cam.front[0]=-s*cb;cam.front[1]=sb;cam.front[2]=c*cb;
+            cam.up[0]=s*sb;cam.up[1]=cb;cam.up[2]=-c*sb;
+            for(int j=0;j<3;++j) cam.position[j]=walk[j]-15*cam.front[j];
+            const float tz=distance-15,tx=.134f*distance,ty=-.074f*distance;
+            float depth=15+tx*cam.front[0]+ty*sb+tz*cam.front[2];
+            float screenX=.5f+(tx*c+tz*s)/depth/2;
+            float screenY=.5f-(tx*cam.up[0]+ty*cb+tz*cam.up[2])/depth/1.125f;
+            const float x=.567f,y=.5f+.074f/1.125f;
+            auto f=control.update(1+11*i,cam,{1.f,.5625f},walk,x,y,invDepth,true);
+            invDepth=distance<10000?1/depth:0;
+            worst=std::max(worst,std::hypot((PointerField::apply(x,f.x)-screenX)*2560,
+                                            (PointerField::apply(y,f.y)-screenY)*1440));
+            uncorrected=std::max(uncorrected,std::hypot((x-screenX)*2560,(y-screenY)*1440));
+            if(i==719) {
+                auto restart=control.update(11000,cam,{1.f,.5625f},walk,x,y,invDepth,true);
+                require(!restart.x && !restart.y,"Stale pointer bias");
+            }
+        }
+    }
+    std::printf("3600 moving picks, max aim error %.3f vs %.2f desktop px before rounding.\n",worst,uncorrected);
+    require(worst<.35f && uncorrected>200,"Pointer followed a head turn");
+    // Orbit the camera through 360 degrees while the click ray is
+    // temporarily occluded. Inject skipped ticks and several depth jumps.
+    for(float u:{.125f,.5f,.85f}) {
+        control.reset();
+        float walk[3]{};
+        for(int i=0;i<=720;i++) {
+            if(i==3 || i==332 || (i>=502 && i<506))continue;
+            float a=float(2*3.141592653589793*i/720);
+            good_render::Camera cam{};
+            cam.front[0]=-std::sin(a);cam.front[2]=std::cos(a);cam.up[1]=1;
+            cam.position[0]=-15*cam.front[0];cam.position[2]=-15*cam.front[2];
+            auto field=control.update(2+i*15,cam,{1,.5625f},walk,u,.45f,
+                i<10?1.f/45:float((i%71)*.018f),true);
+            if(i==360) require(std::abs(field.x)<.001f,"Held a target behind the real camera");
+            if(i==720) require(std::abs(field.x)<.00001f && std::abs(field.y)<.00001f,"360 return drift");
+        }
+    }
+    // A grassy near-field point can give the wrong depth at startup.
+    // Once quiet we should use the ground under the current ray.
+    control.reset();
+    float walk[3]{};
+    auto orbit=[&](int i,float angle,float z) {
+        good_render::Camera cam{};
+        cam.front[0]=-std::sin(angle);cam.front[2]=std::cos(angle);cam.up[1]=1;
+        cam.position[0]=-15*cam.front[0];cam.position[2]=-15*cam.front[2];
+        return control.update(1+i*16,cam,{1,.5625f},walk,.5f,.5f,1.f/z,true);
+    };
+    for(int i=0;i<30;i++) {
+        auto f=orbit(i,0,i<3?5.f:30.f);
+        require(!f.x && !f.y,"Reacquisition moved the pointer");
+    }
+    auto f=orbit(37,.145f,30);
+    require(std::abs(f.x-.5f*std::tan(.145f/2))<.00001f,"Carried stale parallax after a feed gap");
+    auto held=orbit(53,.145f,30);
+    require(std::abs(held.x-f.x)<.000001f,"250 ms recording stall reset a stationary ray");
+    for(int i=38;i<=56;i++) orbit(i+16,.145f+(i-37)*.105f,30);
+    for(int i=57;i<108;i++) orbit(i+16,.145f+19*.105f,2);
+    for(int i=108;i<127;i++) orbit(i+16,.145f+(126-i)*.105f,2);
+    f=orbit(143,0,2);
+    require(std::abs(f.x)<.00001f && std::abs(f.y)<.00001f,"Long occlusion displaced the stationary tip");
+    std::puts("PASS: 3 full rotations with camera handoffs, changing occlusion and stationary mouse.");
+}
+void run() {
+    pointerField();
+    vr::CameraAim controller;
+    auto sample=[&](double t,double yaw,double pitch=0.,double observed=0.,double age=.11,bool tracked=true) {
+        const double c=std::cos(yaw*rad/2),s=std::sin(yaw*rad/2);
+        const double cp=std::cos(pitch*rad/2),sp=std::sin(pitch*rad/2);
+        const float q[]={float(c*sp),float(s*cp),float(-s*sp),float(c*cp)};
+        return controller.target(q,t,observed*rad,0.,age,tracked);
+    };
+    auto a=sample(0,179,-9,-179);
+    require(a.valid && std::abs(a.yawError/rad+2)<.001 && std::abs(a.pitch/rad+9)<.001,"wrap and pitch");
+    sample(.01,180,-9);
+    a=sample(.02,-179,-9);
+    require(std::abs(a.yaw/rad+171)<.001,"capped lead across wrap");
+    a=sample(.03,180,-9);
+    require(std::abs(std::abs(a.yaw/rad)-180)<.001,"no lead on reversal");
+    require(!sample(.04,10,90).valid && !sample(.05,0,0,0,.5).valid,"vertical and stale");
+    require(!sample(.06,0,0,0,.1,false).valid,"invalid tracking");
+    require(!sample(.07,std::numeric_limits<double>::quiet_NaN()).valid,"non-finite quaternion");
+    a=sample(.08,53,10,53);
+    require(a.valid && std::abs(a.yawError)<.00001,"no double rotation after reacquisition");
+    controller.reset();
+    for(int sign:{-1,1}) {
+        controller.reset();
+        for(int i=0;i<=297;++i) {
+            const double t=i/90.,angle=sign*360*t/3.3;
+            a=sample(t,angle,-9,angle);
+            require(a.valid && std::abs(a.yawError/rad-(i<2?0:sign*360*.08/3.3))<.001,"full sweep");
+        }
+    }
+    a=sample(4,0);
+    require(a.valid && std::abs(a.yaw)<1e-5,"discard velocity after pause");
+}
+}
+int main() {
+    try {run();}
+    catch(const std::exception& ex) {std::fprintf(stderr,"%s\n",ex.what());return 1;}
+    std::puts("Source-view aim math only. No game input issued.");
+}

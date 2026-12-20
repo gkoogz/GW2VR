@@ -1,0 +1,36 @@
+# Developing GW2VR
+
+Use the [Windows build instructions](../README.md#build-the-headset-add-on) first. The main add-on target is `GW2VRLab`. The `tests` folder also contains production headers shared with the graphics tests. Keep the full source tree together.
+
+## Trace a frame
+
+1. [Addon.cpp](../src/Addon.cpp) registers the Nexus entry points, sets up the menu and selects the renderer. [Session.cpp](../src/Session.cpp) manages OpenXR frame timing and the eye images.
+2. [Bridge.cpp](../src/Bridge.cpp) pairs the world color and depth supplied by Good Render with the camera that produced them. [LabControl.h](../tests/LabControl.h) handles capture, mode transitions and recovery.
+3. [LabEyes.h](../tests/LabEyes.h) adopts each complete scene, latches the pair settings and calls [NativeStereo.h](../tests/NativeStereo.h) to draw the mesh packets. [LitStereo.h](../tests/LitStereo.h) handles light, sky, depth recovery and compositing. The renderer submits later effects against the depth of the corresponding eye.
+4. [StereoFraming.h](../src/StereoFraming.h) computes the angular limits used by [LabHeadInput.h](../tests/LabHeadInput.h). [ViewHistory.h](../tests/ViewHistory.h) decides which earlier directions can extend a turn. Keep movement independent of headset orientation when testing any change here.
+
+## Local checks
+
+With a configured build directory, build these targets and run CTest from the source root.
+
+```powershell
+$targets = @(
+  'GW2VRLab', 'HostTests', 'LabTests', 'StreamReplayTests', 'InstanceTests',
+  'WalkAnchorTests', 'WorldTransitionTests', 'HeadHoldTests', 'StrafeTests',
+  'MaterialTests', 'LitStereoTests', 'AuditRunTests'
+)
+cmake --build build --config Release --target $targets
+ctest --test-dir build -C Release --output-on-failure -R '^(LabHost|LabRetry|LabLightStart|StreamReplay|Instance|WalkAnchor|WorldTransitions|HeadHold|Strafe|Material|LitStereo|AuditRun)$'
+```
+
+Some checks need a D3D11 hardware adapter. Separate skipped tests from passed tests. For the complete offline group, build the test targets and run `ctest --test-dir build -C Release -L offline-vr --output-on-failure`. For the Python comparisons, install NumPy in a local Python environment and run `python -B -m unittest discover -s tools -p "Test*.py"`.
+
+## Read a comparison
+
+* Compare the same pose, eye and game capture. The default camera orbits a character, so a screenshot after turning cannot serve as a pixel reference for a headset view.
+* [VisibilityAudit.py](../tools/VisibilityAudit.py) projects desktop depth points into both eye images. Outside the current lens it requires observations from two other poses. [CompareVisibility.py](../tools/CompareVisibility.py) checks the same points in repeated runs. It rejects mismatched camera paths. A nearer surface can occlude a sample. Empty depth, disagreement and occlusion have different meanings.
+* [CompareLight.py](../tools/CompareLight.py) compares exposure across nearby receivers. Inspect the images as well. A real shadow or a change of material can also cause a difference.
+* [RenderLedger.py](../tools/RenderLedger.py) counts observed material families, staging and eye submissions. See [local observation](Review49.md#optional-local-observation). A submitted draw does not prove any pixel was visible.
+* Report how often GW2 supplies new scenes, how old a scene is when displayed, and how often both eyes finish. Test menu transitions, fast head turns, a held right drag with strafing, free look with a left drag, and the world cursor separately. Headset simulation cannot validate comfort or physical input.
+
+Keep the simulated display DLLs, recordings, game resources and local logs outside the repository. Test builds that take snapshots can briefly stall. Use the real OpenXR add-on for play.

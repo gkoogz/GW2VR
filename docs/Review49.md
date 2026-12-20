@@ -1,0 +1,62 @@
+# GW2VR 0.9.49.3 · Experimental rendering review
+
+Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Camera and scenery
+
+The seat uses the actual OpenXR lens bounds and independently tracks the game camera. In Fixed Mode, looking around retains the calibrated distance unless the user zooms or the add-on finds an obstruction on the path from the avatar to the seat. An obstruction on the separate desktop camera path should no longer move the VR seat. Recheck on stairs and against a wall.
+
+A full turn exposed a problem in the three saved views. A newly saved view could be too close to use, while two older views faced away from the player. The renderer now considers which directions along the current view boundary each saved camera actually covers. The number of views, geometry budget, avatar mask and age limits stay in place.
+
+The development build ran against the live game with simulated OpenXR poses and two asymmetric 2480 × 2480 eye images. Both turns covered 360° of yaw and about 26° of pitch in Gendarran Fields. Results describe the simulator and this location.
+
+* On one turn, a distant ridge had 597 missing samples in the outer left eye. With the new selection policy, the mesh pass matched 567 depths, found nearer surfaces at 28 and disagreed at two. No sample remained clear. A wider comparison across the same 2,006 distant points seen in earlier views reduced empty depth from 196 to 11.
+* The two runs produced 991 and 990 pairs in about 13.2 seconds each. They showed 334 and 327 distinct world captures. The 95th percentile age of the world geometry was 94 ms. Neither the number of pairs nor alignment of the camera axes proves smooth headset display or complete content.
+* Steam Frame’s measured outer image bounds spanned roughly 119° horizontally and 110° vertically. The game supplied roughly 102° × 70°. Even at maximum desktop field of view, there are parts of these eye images for which the game has supplied no geometry. Screen bounds and the wearer’s actual visible field also differ.
+
+## Light and materials
+
+The first comparisons found a second silhouette projected onto the sky and bright stripes where short patches of light hit sloping ground. The renderer separates far-plane draws from finite surfaces, checks receiver depth from both directions and reduces reliance on local illumination samples seen almost edge-on. A synthetic ground test reduced a peak local error of 113 levels to zero while preserving a real shadow. In a recorded grass scene there were fewer large brightness disagreements but more moderate ones. Flicker remains under review.
+
+A new Lion’s Arch run captured the original world and both eyes at the Mystic Forge. At the first checkpoint, the crystal was dark and most of the bright pool was absent in Fixed Mode. Transparent materials, screen-dependent effects and fast particles still require individual measurements. The [developer notes](Development.md) explain the comparison tools.
+
+### Earlier transparency work
+
+A faint copy of a transparent object could stay on the sky, ground or wall behind it after the viewer moved. The receiver behind the object lost a brightness correction that nearby clear pixels kept. The correction now comes from clear samples in the same game frame. A small GPU lookup table stores separate responses for sky and solid surfaces. Its inputs contain no object names, shader IDs or screen positions. The real foreground stays on its own depth. The sky cache also measures the age of neighboring observations so a cloud bank is less likely to end in a hard rectangle.
+
+**What the comparison measures.** For each affected sky pixel, find other clear sky pixels of identical RGB before effects in that frame. Compare the reconstructed sky with the typical final color of those pixels. Exclude ambiguous or unsupported colors. Across 12 saved views, 476,997 of 481,960 affected pixels had controls. The count with a difference of over eight levels in any 8-bit channel dropped from 473,640 to six. Ten views needed the original display transform refitted from the saved game buffers. In a new simulated-headset run in Gendarran Fields, one of 136,563 matched pixels in the upward view exceeded eight levels. The last pair of that run exceeded the staging budget and was excluded. This measures background brightness. It cannot establish which objects were drawn, whether all particles appeared, or whether a player saw a particular artifact.
+
+**Optional developer evidence.** No images are recorded in a standard installation. A local draw journal with a third line of `scene-pairs` also accepts a one-time request in its output directory. Write `pair` or `up` to `geometry.once` to request an in-game True VR Mode pair or wait for the camera to look up. A request expires after 30 seconds. The source is pre-HUD game color, source depth, available intermediate passes and both final game eyes before the cursor. One request can stage up to 384 MiB. There are at most eight requests per run. A capture may hitch. Treat the `complete` receipt as required. No data leaves the PC.
+
+## Changes in 0.9.49.2
+
+* Geometry can follow a valid tracked head pose while SteamVR is showing the game but has yet to grant OpenXR input focus. GW2 must have Windows focus. A hidden VR session, missing tracking or a stale pose stops camera steering. OpenXR controller actions are not used for this.
+* **Custom distance** now fits the seat to the game camera using its measured position, view angles and zoom. Keep **Fit to GW2 view and wheel zoom** on. The sliders show the preferred seat and the line below reports the fitted position. No game settings are edited.
+* In Geometry the pointer tip and border use the same depth, even after a hit on the sky. The heel turns inward near an edge. GW2 still controls what can be clicked.
+
+The automated comparison evaluated 25,920 eye positions across a full turn with aligned game and headset directions. At 5 m the measured fraction of sample rays inside the game view increased from 51.4% to 96.6%. This checks projection math. The result cannot count objects the engine omitted, predict lag, or guarantee that peripheral scenery is complete. A simulated OpenXR test also checks delayed focus, loss of visibility and recovery. The prior live observations below predate these three changes.
+
+## What to look for
+
+* Select **Fixed Mode** and choose **Wheel zoom** in **Settings**. At an arch or wall the renderer checks for solid surfaces between the character and the requested camera position. It draws closer when blocked and eases back when clear. The test uses a small depth pass of nearby static geometry. It can miss objects that GW2 never submitted. The other two modes use their own seat placement.
+* Look through bursts of particles and at lit scenery as you turn. Repeated material masks now share a texture copy within the same pass. Native materials can reuse the matching shadow comparison texture. Camera-sized scene depth is excluded. Supporting these inputs does not guarantee every effect has the right color, shape or timing.
+* Over water, watch the reflected bank as you turn. The reflection and lighting changes were checked with recorded game scenes. Physical headset motion remains a separate check.
+* Right-drag still steers while the headset can turn independently. A/D must be bound to strafe and the arrow keys to turn. The system now uses measured scene age to predict the heading. Rapid turns can still expose scenery outside the latest game view.
+* True VR Mode can still show a fixed panel during startup, loading and the full map. A new instance requires calibration. A brief glow at the pointer edge is intentional. The Geometry HUD is deferred.
+
+## Earlier live evidence for 0.9.49.1
+
+The game ran in the Heart of the Mists. A separate instrumented target with a simulated OpenXR display used the same renderer at 2480 × 2480 pixels per eye. The subject stood still while the simulated head looked around. The comparison used two runs with different player activity. Each row identifies a shader family observed in the scene. No family identifier is used to choose how to render content.
+
+| Material input | Earlier run, both eyes / resolved | Updated run, both eyes / resolved |
+| --- | ---: | ---: |
+| Particle mask | 19,869 / 39,579 | 36,568 / 37,151 |
+| Shadow comparison texture | 0 / 3,535 | 3,819 / 3,897 |
+
+These are draw submissions. A fragment can be clipped, occluded or visually wrong. A fleeting effect can occur between world captures. The new run recorded 700 stereo pairs and 202 distinct scene numbers in 13.22 seconds. Median sampled scene age was 109 ms. The previous run recorded 741 pairs and 215 scene numbers with a 94 ms median. The new run had two long stalls during the first second. The result does not establish SteamVR display timing, 80 Hz performance or full rendering parity. The experimental two-slot capture path is excluded.
+
+## Optional local observation
+
+The release contains the observer, disabled in the absence of `observe-world.txt` next to the settings file. For an existing local study the first line points to an absolute directory reserved for this journal. The second line `desktop` includes desktop material families in addition to stereo evidence. Remove that marker while the game is closed to disable observation. The ring has eight 16 MiB files, with no game screenshots or player chat. The separate development capture target produces the stereo images and is excluded from the playable build.
+
+The source package includes `tools/RenderLedger.py`. Run it with a journal folder and `--out` pointing to a separate reports directory. An optional `--archive` path retains deduplicated observations in a SQLite file. Keep that archive separate from the ring. Compare desktop draws, staging, material preparation and both-eye submissions. Only a matching camera and image comparison can establish visual fidelity. Unobserved shader families and the Mystic Forge crystal still need visual confirmation.

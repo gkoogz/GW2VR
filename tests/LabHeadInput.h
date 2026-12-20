@@ -1,0 +1,896 @@
+#pragma once
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+#include "HeadMouse.h"
+#include "MumbleUi.h"
+#include "SplitTurn.h"
+#ifdef GW2VR_EYE_AUDIT
+#include "MotionAudit.h"
+#endif
+#include "DragAxis.h"
+#include "CameraDrive.h"
+#include "HeadResponse.h"
+#include "HeadCalibration.h"
+#include "ConeOverlap.h"
+#include "Nexus.h"
+#include "imgui.h"
+#include <dxgi.h>
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <cstdio>
+#include <cmath>
+
+namespace vr::lab {
+// Compile the platform adapter out of the offline hold test. The shipping
+// Lab has no run-time override for platform operations or button state.
+#ifndef GW2VR_OFFLINE_HEAD_TEST
+struct HeadInputWindows {
+    static uint32_t pid() {return GetCurrentProcessId();}
+    static uint64_t now() {return GetTickCount64();}
+    static double seconds() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    static bool held() {return (GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;}
+    static void permit(bool on) {axis::grip.allow(on && axis::grip.send && axis::messages && axis::target);}
+    static bool grip(HWND w) {return axis::grip.confirmed(w);}
+    static bool preparingGrip(HWND w) {
+        // A reserved button can still be a tap. While moving, give the
+        // camera time to hide its cursor before a short hold becomes a
+        // drag. No turn key or consumed mouse count until confirmation.
+        const auto pressed=axis::grip.since.load();
+        return axis::grip.holding(w) && now()>=pressed+64;
+    }
+    static unsigned gripId() {return axis::grip.starts.load();}
+    static uint64_t stroke() {return axis::grip.strokeAt.load();}
+    static int motion() {return axis::grip.takeMotion();}
+    static bool canTurn(HWND w,unsigned id) {return axis::grip.canTurn(w,id);}
+    static void turn(int direction,unsigned id=0) {axis::grip.turn(axis::gameWindow.load(),direction,id);}
+    static bool idleButtons() {
+        if(axis::grip.claimed(axis::gameWindow) || axis::grip.arriving(axis::gameWindow)) return true;
+        if(axis::manualRecent() || axis::aiming() || axis::turning()) return false;
+        for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2})
+            if(GetAsyncKeyState(key)&0x8000) return false;
+        return true;
+    }
+    static bool keep(HWND w) {return axis::keepLook(w);}
+    static bool latched(HWND w) {return axis::heldWindow.load()==w;}
+    static void release() {axis::releaseLook();}
+    static bool captured() {return ImGui::GetIO().WantCaptureMouse;}
+    static HWND window(AddonAPI_t* host) {
+        auto* swap=host ? static_cast<IDXGISwapChain*>(host->SwapChain) : nullptr;
+        DXGI_SWAP_CHAIN_DESC d{};
+        return swap && SUCCEEDED(swap->GetDesc(&d)) ? d.OutputWindow : nullptr;
+    }
+    static bool turning() {return axis::turning();}
+    static bool nativeFreeLook(HWND w) {
+        return axis::active(w) && axis::hidden() && axis::held(VK_LBUTTON) &&
+            !axis::held(VK_RBUTTON) && !axis::orbitWindow && !axis::grip.owns(w) && axis::manualDrag;
+    }
+    static bool shiftOnly(HWND w) {
+        const auto& io=ImGui::GetIO();
+        return focused(w) && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+            (io.KeyShift || axis::held(VK_SHIFT)) && !axis::held(VK_RBUTTON);
+    }
+    static bool focused(HWND window) {
+        return window && GetForegroundWindow()==window && !GetSystemMetrics(SM_SWAPBUTTON) &&
+               !ImGui::GetIO().WantTextInput && !(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+    }
+    static bool game(HWND window) {
+        const auto& io=ImGui::GetIO();
+        return focused(window) && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+            (axis::grip.claimed(window) || axis::grip.arriving(window) || (!io.KeyShift && !(GetAsyncKeyState(VK_RBUTTON)&0x8000)));
+    }
+    static bool hidden() {
+        CURSORINFO ci{sizeof(CURSORINFO)};
+        return GetCursorInfo(&ci) && ci.flags==0;
+    }
+    static bool visible() {
+        CURSORINFO ci{sizeof(CURSORINFO)};
+        return GetCursorInfo(&ci) && ci.flags==CURSOR_SHOWING;
+    }
+    static bool send(INPUT& move) {return SendInput(1,&move,sizeof(move))==1;}
+    static bool ready(HWND w) {return axis::orbitReady(w);}
+    static bool owns(HWND w) {return axis::orbitWindow.load()==w;}
+    static bool orbit(HWND w,int x,int y,bool begin) {return axis::orbit(w,x,y,begin);}
+    static void cancel() {axis::endOrbit();}
+};
+#endif
+
+// Interactive physical-headset input only. Never shares the simulator's
+// game bindings, calibration probe, timer or synthetic head route.
+template<class Platform>
+class HeadInputFor {
+    HeadMouse mapper;
+    CameraDrive drive;
+    StereoFraming::Aim framing{};
+    StereoFraming::Sweep sweep{};
+    bool sticky{},levelDrag{};
+    bool automatic{},needPatch{},clearPatch{},starting{},responding{},refused{};
+    // Also recognize independent motion under a physical left drag.
+    // This is observation only. No synthetic motion tests a stopped guard.
+    struct FreeLookEvidence {
+        uint32_t map{},tick{};
+        uint64_t stamp{};
+        float yaw{},body{};
+        unsigned ticks{};
+        bool seen(uint64_t now,uint32_t world,uint32_t frame,float camera,float avatar) noexcept {
+            if(!stamp || world!=map || now<stamp || now-stamp>100 || uint32_t(frame-tick)>=0x80000000u ||
+               std::abs(std::remainder(avatar-body,6.28318530718f))>SplitTurn::rad) {
+                *this={world,frame,now,camera,avatar,0};
+                return false;
+            }
+            if(frame==tick) return false;
+            tick=frame;stamp=now;
+            return ++ticks>=3 && std::abs(std::remainder(camera-yaw,6.28318530718f))>=15.f*SplitTurn::rad;
+        }
+    } evidence;
+    bool checkingSeparation{};
+    uint64_t recheckAfter{};
+    uint64_t retryStroke{},retryAfter{};
+    uint64_t earliest{},sentAt{},nextPatch{},requestedAt{},settleUntil{},quietSince{};
+    struct CaptureRequest {
+        uint32_t tick{};
+        uint64_t epoch{},sequence{};
+        int64_t displayTimeNs{};
+        uint64_t elapsed(uint64_t asked,uint64_t now,uint32_t frame,const HeadPoseSample& pose) const noexcept {
+            if(!asked || now<asked || frame==tick || pose.epoch!=epoch || pose.sequence<=sequence) return 0;
+            // The game can hide the cursor on a second frame with the
+            // same Windows tick. Use only a new display time in this
+            // tracking epoch. No artificial interval on a duplicate pose.
+            if(displayTimeNs>0 && pose.displayTimeNs>displayTimeNs) {
+                const auto ns=pose.displayTimeNs-displayTimeNs;
+                if(ns>=3000000 && ns<=50000000) return std::min<int64_t>(17,(ns+500000)/1000000);
+            }
+            return std::min<uint64_t>(17,now-asked);
+        }
+    } request;
+    unsigned manualYields{},resumed{};
+    bool manualTurn{},splitEnabled{},bodyTurning{},wasGripping{},waitingTick{};
+    ConeOverlap::Activity activity_{};
+    SplitTurn split{};
+    GripAlignment alignment{};
+    unsigned gripId{};
+    GripTrace trace{},unsteered{};
+    uint32_t traceTick{};
+    void finishQuiet(AddonAPI_t* host) {
+        if(unsteered.count>=12 && unsteered.headChange>=10.f*SplitTurn::rad &&
+           std::max(unsteered.maxLateral,unsteered.maxForward)>.5f && host && host->Log) {
+            constexpr float deg=57.2957795f;
+            char out[310];
+            std::snprintf(out,sizeof out,"Free look during right hold. %u frames without turn input. Head swept %.1f, camera %.1f, body %.2f deg. Peak lateral %.2f m, fore/aft %.2f m. Source error mean %.1f peak %.1f deg.",
+                unsteered.count,unsteered.headChange*deg,unsteered.cameraChange*deg,unsteered.bodySpan*deg,
+                unsteered.maxLateral,unsteered.maxForward,unsteered.sumError*deg/unsteered.count,unsteered.peakError*deg);
+            host->Log(LOGL_INFO,"GW2 VR",out);
+        }
+        unsteered={};
+    }
+    void finishTrace(AddonAPI_t* host) {
+        finishQuiet(host);
+        if(trace.count>=3 && host && host->Log) {
+            constexpr float deg=57.2957795f;
+            char out[330];
+            std::snprintf(out,sizeof out,"Split grip. %u frames, turn active %u. Head %.1f, camera %.1f, body change %.1f deg. Source yaw error mean %.1f peak %.1f deg. Lateral %+.2f m, peak fore/aft %.2f m.",
+                trace.count,trace.turnSamples,trace.gazeSpan*deg,trace.cameraSpan*deg,trace.bodySpan*deg,
+                trace.sumError*deg/trace.count,trace.peakError*deg,trace.lateral,trace.maxForward);
+            host->Log(LOGL_INFO,"GW2 VR",out);
+            if(trace.measured) {
+                std::snprintf(out,sizeof out,"Right hold alignment. Desk to body peak %.2f end %.2f deg. Scene to eye peak %.1f deg. Central overlap min %.1f%% at 20 m, below 95%% on %u/%u samples. Max capture age %u ms (capped at 250).",
+                    trace.bodyError*deg,trace.lastBodyError*deg,trace.peakScene*deg,
+                    trace.leastCentre*100,trace.below95,trace.measured,trace.oldest);
+                host->Log(LOGL_INFO,"GW2 VR",out);
+            }
+        }
+        trace={};
+    }
+    float deskMotion{};
+    // A key can complete one turn tick just as a tracking interruption
+    // releases it. Only credit matching travel on the next fresh sample
+    // of this same world. It never re-arms or replays the command.
+    struct LastTurn { int direction{};float body{};uint64_t stamp{};uint32_t map{}; } lastTurn;
+    void moveDesk(float delta) {
+        if(delta && std::isfinite(deskAxis)) {
+            deskMotion+=delta;
+            deskAxis=std::remainder(deskAxis+delta,6.28318530718f);
+            if(starting || active) drive.origin=deskAxis;
+        }
+    }
+    void stopSplit() {
+        if(split.down) lastTurn={split.down,split.previous,split.last,map};
+        Platform::permit(false);
+        Platform::turn(0);
+        split={};alignment={};bodyTurning=wasGripping=false;
+    }
+    float deskAxis=std::numeric_limits<float>::quiet_NaN();
+    unsigned misses{};
+    HeadResponse response;
+    FreeLookCheck facing;
+    HeadCalibration calibration;
+    HeadCalibration::Result recommended;
+    unsigned samples{};
+    double closeSum{},distantSum{};
+    bool enabled{},armed{},active{},wasHeld{true},invert{},visibleBefore{};
+    float scaleX=.15f,scaleY=.15f;
+    static constexpr float dragDegrees=.22f;
+    float turnGain=dragDegrees;
+    HeadCalibration::Result settledGain{};
+    unsigned long long started{},fresh{},lastHeld{};
+    uint32_t lastTick{},map{};
+    float lastYaw{},lastPitch{};
+    const char* status="Disabled";
+    const char* result="Ready for a left drag.";
+
+    // Keep the reason for a failed input sample observable without storing
+    // any identity, world positions, input contents or player information.
+    uint32_t sampleMap{},sampleUi{};
+    struct Reading {
+        bool moving{};
+        uint32_t tick{},map{},ui{};
+        float yaw{},pitch{},body{},x{},z{};
+        const char* reason="Waiting for fresh game camera data.";
+        bool sample(AddonAPI_t* host,bool automatic=false) {
+            if(!host || !host->DataLink_Get) return false;
+            auto* nexus=static_cast<const NexusLinkData_t*>(host->DataLink_Get(DL_NEXUS_LINK));
+            auto* m=static_cast<const std::byte*>(host->DataLink_Get(DL_MUMBLE_LINK));
+            if(!nexus || !nexus->IsGameplay || !m) return false;
+            moving=nexus->IsMoving;
+            float f[3],b[3];
+            uint32_t pid{},after{};
+            uint8_t type{},mount{};
+            // Mumble direction, tick, context and position for aggregate
+            // strafe measurements. Never log identity or coordinates.
+            std::memcpy(&tick,m+4,4);
+            std::memcpy(&x,m+8,4);std::memcpy(&z,m+16,4);
+            std::memcpy(b,m+20,12);
+            std::memcpy(f,m+568,12);
+            constexpr auto context=1108;
+            std::memcpy(&map,m+context+28,4);
+            std::memcpy(&type,m+context+32,1);
+            std::memcpy(&ui,m+context+48,4);
+            std::memcpy(&pid,m+context+80,4);
+            std::memcpy(&mount,m+context+84,1);
+            std::memcpy(&after,m+4,4);
+            // MumbleLink uiState. The competitive flag describes the map,
+            // independently of keyboard focus. Gate headset look on the
+            // player's live inputs. Keep the separate calibration restricted.
+            if(const char* why=MumbleUi::blocked(ui)) {reason=why;return false;}
+            if(!automatic && (type!=5 || (ui&MumbleUi::competitive))) {reason="Headset calibration requires a public PvE map.";return false;}
+            if(!automatic && (ui&MumbleUi::inCombat)) {reason="Headset calibration paused in combat.";return false;}
+            if(!automatic && mount) {reason="Headset calibration paused while mounted.";return false;}
+            if(!tick || after!=tick || !map || pid!=Platform::pid() ||
+               !(std::abs(std::hypot(f[0],f[1],f[2])-1.f)<.025f) || !(std::hypot(f[0],f[2])>.1f)) return false;
+            if(!(std::abs(std::hypot(b[0],b[1],b[2])-1.f)<.025f) || !(std::hypot(b[0],b[2])>.1f)) return false;
+            body=-std::atan2(b[0],b[2]);
+            yaw=-std::atan2(f[0],f[2]);pitch=std::atan2(f[1],std::hypot(f[0],f[2]));
+            return true;
+        }
+    };
+    void disengage(const char* why) {
+        sweep={};
+        stopSplit();
+        if(armed) result=why;
+        if(armed) headSample.enable(false);
+        armed=active=false;
+        if(sticky) {visibleBefore=false;Platform::release();}
+        if(automatic) {
+            // A late response to a headset command must not rotate the
+            // desk during a feedback retry. Actual mouse input overrides it.
+            if(sentAt && !manualTurn) settleUntil=Platform::now()+150;
+            Platform::cancel();
+            needPatch=clearPatch=starting=responding=false;
+            sentAt=requestedAt=quietSince=0;
+        }
+        mapper.pause();
+        status=why;
+    }
+    // A failed pointer capture is recoverable while the headset is
+    // stationary. Recheck a fresh pose, world pixels, camera feedback
+    // and focus on every attempt. Confirmed body coupling stays disabled.
+    void recoverCamera(const char* why,uint64_t now,bool missed) {
+        Platform::turn(0);
+        if(missed) misses=std::min(6u,misses+1);
+        // A fresh intentional grip needs prompt acquisition even when the
+        // previous free cursor did not capture. Bound retries on a truly
+        // unresponsive client exactly as before.
+        const unsigned backoff=wasGripping && misses<4 ? 48u :
+            missed ? std::min(2400u,90u<<(misses-1)) : 48u;
+        if(sentAt && !manualTurn) settleUntil=now+150;
+        Platform::cancel();
+        active=starting=responding=clearPatch=needPatch=false;
+        quietSince=sentAt=requestedAt=0;
+        drive={};calibration={};
+        earliest=now+backoff;
+        nextPatch=earliest;
+        retryStroke=Platform::stroke();
+        retryAfter=now+48;
+        if(wasGripping) Platform::motion();
+        status=why;
+    }
+    void measure(const Reading& r,uint64_t now) {
+        const auto turn=calibration.yaw+std::remainder(r.yaw-lastYaw,6.28318530718f)*57.2957795f;
+        const auto tilt=calibration.pitch+(r.pitch-lastPitch)*57.2957795f;
+        lastYaw=r.yaw;lastPitch=r.pitch;
+        calibration.measure(now,turn,tilt,scaleX,scaleY);
+    }
+public:
+    bool on() const {return enabled;}
+    bool handsFree() const {return enabled && (sticky || automatic);}
+    bool autoAim() const {return enabled && automatic;}
+    void heading(float yaw) {deskAxis=yaw;}
+    void splitSteering(bool on,float percent=100.f) {
+        if(!on && splitEnabled) stopSplit();
+        turnGain=dragDegrees*.01f*(std::isfinite(percent)?std::clamp(percent,25.f,200.f):100.f);
+        splitEnabled=on;
+    }
+    float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
+    bool needsPatch() const {return automatic && needPatch;}
+    // A clear-world decision is a single use result. The caller runs the
+    // game/UI checks again immediately, in this same source presentation.
+    bool patch(bool clear) {
+        const bool requested=needsPatch();
+        needPatch=false;
+        clearPatch=requested && clear;
+        nextPatch=Platform::now()+(clearPatch ? 0 : 55);
+        return clearPatch;
+    }
+    bool holdsHeading() const {
+        return active || (automatic && (starting || bodyTurning || Platform::now()<settleUntil));
+    }
+    const char* message() const {return status;}
+    const char* lastResult() const {return result;}
+    void report(char* text,size_t length) const {
+        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X.",
+            active?"tracking":armed?"arming":"idle",status,calibration.yaw,facing.bodyDegrees,calibration.pitch,
+            handsFree() && active ? drive.lastError/CameraDrive::rad : -1.,calibration.packets,samples,
+            handsFree() && active ? std::abs(drive.x.gain)/CameraDrive::rad : scaleX,
+            handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi);
+    }
+    void levelMouse(bool on) {levelDrag=on;}
+    void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
+    bool tracking() const noexcept {return active;}
+    ConeOverlap::Activity activity() const noexcept {return activity_;}
+    void stop() {trace={};unsteered={};deskMotion=0;disengage("Disabled");lastTurn={};automatic=sticky=enabled=visibleBefore=false;wasHeld=true;recommended={};calibration={};samples=0;}
+    void automaticAim() {
+        stop();
+        settledGain={};
+        automatic=enabled=true;
+        status="Automatic cone tracking ready.";
+        evidence={};checkingSeparation=false;recheckAfter=0;
+        earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=0;manualTurn=refused=waitingTick=false;
+    }
+    void follow(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age,
+                SceneClock::Sample packet={}) {
+        const auto window=Platform::window(host);
+        const auto now=Platform::now();
+        Reading r;
+        const bool mouse=!Platform::idleButtons();
+        const bool shiftWait=!mouse && splitEnabled && window && Platform::shiftOnly(window);
+        const bool allowed=clearPatch;
+        clearPatch=needPatch=false;
+        // A split hold has no game right button. The player steers by
+        // mouse X and the existing free-look capture keeps the camera.
+        // A native drag or another mouse button still preempts both.
+        using Activity=ConeOverlap::Activity;
+        const char* pause=blocked;
+        if(blocked) activity_=Activity::World;
+        else if(!window || !Platform::focused(window)) {
+            pause="Focus or text input.";
+            activity_=Activity::Inactive;
+        } else if(Platform::captured()) {
+            pause="Menu has mouse input.";
+            activity_=Activity::Panel;
+        } else if(!r.sample(host,true)) {
+            pause=r.reason;
+            activity_=Activity::World;
+        } else if(!mouse && !shiftWait && !Platform::game(window)) {
+            pause="Modifier key.";
+            activity_=Activity::Modifier;
+        } else if(!mouse && !shiftWait && !Platform::ready(window)) {
+            pause="Waiting for game window.";
+            activity_=Activity::Inactive;
+        } else activity_=mouse ? Activity::Manual : Activity::Resuming;
+        sampleMap=r.map;
+        sampleUi=r.ui&127u;
+        if(pause || !refused || !mouse || !Platform::nativeFreeLook(window)) evidence={};
+        else if(evidence.seen(now,r.map,r.tick,r.yaw,r.body)) {
+            refused=false;
+            checkingSeparation=true;
+            evidence={};
+            if(host && host->Log) host->Log(LOGL_INFO,"GW2 VR","Independent physical free look confirmed. Steering can resume on release.");
+        }
+        if(pause) {
+            finishTrace(host);
+            if(armed) disengage(pause);
+            else stopSplit();
+            status=pause;
+            earliest=now+(mouse?0:80);
+            return;
+        }
+        if(mouse) {
+            finishTrace(host);
+            stopSplit();
+            // GetAsyncKeyState can report the press before GW2 dequeues
+            // WM_RBUTTONDOWN. A cursor burst or that early poll must not
+            // revoke the admission of a genuine drag on the next message.
+            if(armed && splitEnabled && !refused && r.map==map) {
+                const auto sample=headSample.read();
+                if(sample.valid && sample.stamp<=now && now-sample.stamp<=85) Platform::permit(true);
+            }
+            if(!manualTurn && (starting || active)) ++manualYields;
+            if(!manualTurn || starting || active) {
+                Platform::cancel();
+                drive={};calibration={};
+            }
+            manualTurn=true;
+            settleUntil=Platform::turning()?0:now+125;
+            if(armed && map!=r.map) disengage("Map changed.");
+            if(armed) {
+                // An enabled sample does not grant permission to move.
+                // A fresh tick and a new drive are required on release.
+                lastTick=r.tick;fresh=now;
+            }
+            active=starting=responding=clearPatch=needPatch=false;
+            quietSince=sentAt=requestedAt=earliest=nextPatch=0;
+            misses=0;
+            status="Physical mouse in control.";
+            return;
+        }
+        if(refused) {stopSplit();status="Game steering also turned character.";return;}
+        if(lastTurn.direction) {
+            const float coast=std::remainder(r.body-lastTurn.body,6.28318530718f);
+            if(lastTurn.map==r.map && now>=lastTurn.stamp && now-lastTurn.stamp<=250 &&
+               coast*lastTurn.direction>0 && std::abs(coast)<=12.f*SplitTurn::rad)
+                moveDesk(coast);
+            lastTurn={};
+        }
+        // Even a long retry delay must not make the pose or game tick stale.
+        if(now<earliest && !armed) return;
+        if(!armed) {
+            if(waitingTick && r.map==map && r.tick==lastTick) return;
+            waitingTick=false;
+            headSample.enable(true);
+            map=r.map;lastTick=r.tick;fresh=started=now;
+            armed=true;calibration={};drive={};samples=0;closeSum=distantSum=0;
+            status="Waiting for headset direction.";
+            return;
+        }
+        const auto h=headSample.read();
+        if(map!=r.map || now<fresh || now-fresh>125 || uint32_t(r.tick-lastTick)>=0x80000000u) {
+            finishTrace(host);
+            // A stalled game heartbeat invalidates all outstanding input.
+            // Require a new tick and a new XR sample rather than blocking
+            // a recovered, still-held drag for another 200 ms.
+            waitingTick=map==r.map && now>=fresh && uint32_t(r.tick-lastTick)<0x80000000u;
+            disengage("Waiting for fresh game camera.");earliest=waitingTick?now:now+200;return;
+        }
+        if(lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
+        if(!h.valid || now<h.stamp || now-h.stamp>85) {
+            activity_=Activity::Pose;
+            const bool interruptedGrip=wasGripping;
+            finishTrace(host);
+            stopSplit();
+            if(starting || active) {
+                disengage("Tracking paused.");
+                waitingTick=interruptedGrip;
+                earliest=interruptedGrip?now:now+180;
+            }
+            return;
+        }
+        Platform::permit(splitEnabled);
+        // Shift pressed before right must not revoke grip admission.
+        // Do not start a synthetic Shift-click. A confirmed right grip
+        // still uses its own verified, in-game free-look path.
+        if(shiftWait) {
+            activity_=Activity::Modifier;
+            if(starting || active) recoverCamera("Waiting for mouse or Shift release.",now,false);
+            Platform::turn(0);
+            split={};bodyTurning=wasGripping=false;
+            return;
+        }
+        if(now<recheckAfter) {
+            Platform::turn(0);
+            Platform::motion(); // Never save up mouse intent during the safety pause.
+            return;
+        }
+        const bool gripping=splitEnabled && Platform::grip(window);
+        const unsigned id=gripping?Platform::gripId():0;
+        // Calibration estimates how the camera responds to a head packet.
+        // It must not change the angle requested by a physical mouse stroke.
+        const float gain=turnGain;
+        const bool newGrip=gripping && (!wasGripping || id!=gripId);
+        if(newGrip) {
+            if(wasGripping) {
+                // Both edges may have arrived between camera samples.
+                // Finish crediting the previous turn but never transfer
+                // turn intent or a timeout to a new physical hold.
+                moveDesk(split.update(now,r.body,false,0,gain).desk);
+                split={};
+                finishTrace(host);
+            }
+            gripId=id;
+            misses=0;
+            earliest=nextPatch=0;
+        } else if(gripping && misses && !starting && !active && now<earliest &&
+                  now>=retryAfter && Platform::stroke()>retryStroke) {
+            // A new physical stroke after a pause merits one prompt retry.
+            // Keep the failure count and require the normal clear-world
+            // check. Continuous movement cannot defeat capture backoff.
+            retryStroke=Platform::stroke();
+            earliest=nextPatch=0;
+        }
+        wasGripping=gripping;
+        const bool freeCamera=gripping && Platform::owns(window) && Platform::hidden();
+        // Mouse X never enters the camera raw stream. Take it once after
+        // GW2 confirms free look. Follow the avatar's measured response,
+        // including the last tick on release. A second patch check in
+        // the same frame cannot spend the same delta twice.
+        const int horizontal=freeCamera?Platform::motion():0;
+        const bool permitted=freeCamera && Platform::canTurn(window,id);
+        const double seconds=Platform::seconds();
+        const auto step=split.update(now,r.body,permitted,permitted?horizontal:0,gain,seconds);
+        Platform::turn(step.direction,id);
+        float deskRate=step.rate;
+#ifdef GW2VR_EYE_AUDIT
+        // Test-only view motion is applied after the real key output.
+        // Give actual grips precedence and never publish a virtual key.
+        if(!gripping && audit::motionCheck.observerOnly.load()) {
+            const auto sample=audit::motionCheck.pan.advance(audit::motionCheck.ms.load());
+            moveDesk(sample.desk);
+            deskRate=sample.rate;
+        }
+#endif
+        bodyTurning=step.following;
+        activity_=ConeOverlap::activity(r.moving,gripping,step.following);
+        moveDesk(step.desk);
+        // A late key-up tick can arrive with the next press. Apply it
+        // before measuring any pre-existing body/desk misalignment.
+        if(newGrip) alignment.start(now,r.body,deskAxis);
+        if(gripping) moveDesk(alignment.advance(now,freeCamera,step));
+        // The clear-world check can run follow twice on one game tick.
+        if(gripping && (!trace.count || traceTick!=r.tick)) {
+            traceTick=r.tick;
+            trace.put(r.x,r.z,r.body,h.yaw,r.yaw,deskAxis,step.following);
+            if(cone.central()) trace.view(cone.angle,cone.centre,age);
+            if(freeCamera && !step.following) unsteered.put(r.x,r.z,r.body,h.yaw,r.yaw,deskAxis,false);
+            else if(unsteered.count) finishQuiet(host);
+        } else if(!gripping && trace.count) finishTrace(host);
+        if(now<earliest) return;
+        const auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
+        const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
+        if(!starting && !active) {
+            if(now-started<((manualTurn || gripping)?1u:80u)) return;
+            const float origin=std::isfinite(deskAxis)?deskAxis:r.yaw;
+            const auto turn=CameraDrive::wrap(origin+h.yaw+footprint.yaw-r.yaw);
+            const auto lift=desiredPitch-r.pitch;
+            // Only reduce the dead zone for motion that is increasing the
+            // angular error. A resting gaze and headset noise stay idle.
+            const bool rapidYaw=h.rateValid && std::abs(h.yawRate)>.8f && h.yawRate*turn>0;
+            const bool rapidPitch=h.rateValid && std::abs(h.pitchRate)>.65f && h.pitchRate*lift>0;
+            const bool prepare=splitEnabled && r.moving && Platform::preparingGrip(window);
+            if(!gripping && !prepare && std::abs(turn)<(rapidYaw?.009:.026) && std::abs(lift)<(rapidPitch?.018:.052)) {
+                if(manualTurn) {++resumed;manualTurn=false;}
+                status="Game camera aligned.";return;
+            }
+            if(!allowed) {
+                needPatch=now>=nextPatch;
+                status="Waiting for clear world pixels.";return;
+            }
+            const int dx=std::abs(turn)>(rapidYaw?.008:.01) ? (turn>0?-5:5) : 0;
+            const int dy=dx ? 0 : ((lift>0)!=invert?-5:5);
+            if(!Platform::visible() || !Platform::orbit(window,dx,dy,true)) {
+                disengage("Waiting for camera input.");earliest=now+300;return;
+            }
+            drive.origin=origin;
+            requestedAt=now;
+            request={r.tick,h.epoch,h.sequence,h.displayTimeNs};
+            starting=true;
+            status="Starting world orbit.";
+            return;
+        }
+        if(!Platform::owns(window) || !Platform::hidden()) {
+            if(!drive.ready && now-requestedAt<135) return;
+            recoverCamera("Camera cursor not captured.",now,!responding);return;
+        }
+        if(!drive.ready) {
+            // Start feedback at the actual game angle after the cursor
+            // hides. The drag threshold is not a camera rotation.
+            const float sx=settledGain.x>0?settledGain.x:scaleX;
+            const float sy=settledGain.y>0?settledGain.y:scaleY;
+            if(!drive.start(drive.origin,r.yaw,r.pitch,-sx*CameraDrive::rad,
+                            (invert?sy:-sy)*CameraDrive::rad,now,h)) {
+                disengage("Waiting for tracked camera.");earliest=now+180;return;
+            }
+            drive.filtered=true;
+            drive.x.calibrated=settledGain.x>0;
+            drive.y.calibrated=settledGain.y>0;
+            lastYaw=r.yaw;lastPitch=r.pitch;facing.begin(r.body);
+            status="Game camera captured.";
+            // Confirmation consumed one source frame. Account for that
+            // interval now. Do not send anything until GW2 owns a hidden
+            // cursor and this is still the same, fresh world view.
+            const auto elapsed=request.elapsed(requestedAt,now,r.tick,h);
+            if(!elapsed || elapsed>now) return;
+            drive.lastAt=now-elapsed;
+        }
+        measure(r,now);
+        // A verified physical steering step intentionally moves the
+        // avatar. Resume the free-look coupling check at its new facing.
+        if(bodyTurning || step.desk) facing.begin(r.body);
+        else if(facing.coupled(now,calibration.yaw,r.body)) {
+            // Stop on the first warning. When the measured angles disagree
+            // or this orbit already proved independent, permit exactly one
+            // clean reacquisition. Another warning before a fresh proof
+            // latches the guard. No test movement is issued to the player.
+            if(!checkingSeparation && (facing.ambiguous || facing.independent)) {
+                finishTrace(host);
+                split={};
+                checkingSeparation=true;
+                recheckAfter=now+200;
+                recoverCamera("Rechecking independent camera motion.",now,false);
+                settleUntil=nextPatch=earliest=recheckAfter;
+                return;
+            }
+            finishTrace(host);
+            refused=true;
+            return disengage("Game steering also turned character.");
+        }
+        if(facing.independent) checkingSeparation=false;
+        if(!responding && sentAt && (std::abs(calibration.yaw)>.18f || std::abs(calibration.pitch)>.18f)) {
+            responding=active=true;starting=false;misses=0;
+            if(manualTurn) {++resumed;manualTurn=false;}
+            status="Game camera responding to headset.";
+        }
+        const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
+#ifdef GW2VR_EYE_AUDIT
+        {
+            static unsigned remaining=4200;
+            if(remaining) {
+                --remaining;
+                FILE* fp=nullptr;
+                if(audit::motionCheck.ms && !fopen_s(&fp,GW2VR_AUDIT_DIR "response.tsv","a") && fp) {
+                    std::fprintf(fp,"%llu %u %llu %lld %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f\n",
+                        now,r.tick,h.stamp,h.displayTimeNs,drive.x.delay,drive.x.decay,drive.x.smoothedDelay,
+                        drive.x.period,drive.captureDelay,drive.interval,drive.origin,r.body,deskRate,
+                        h.yawRate,h.pitchRate,drive.x.gain,drive.x.coasting,seconds);
+                    std::fclose(fp);
+                }
+                if(!fopen_s(&fp,GW2VR_AUDIT_DIR "drive.tsv","a") && fp) {
+                    std::fprintf(fp,"%llu %u %.4f %.4f %.4f %.4f %d %d %.4f %.4f %.4f %.4f %u %u %u %u\n",
+                        now,r.tick,h.yaw,h.pitch,r.yaw,r.pitch,motion.dx,motion.dy,drive.x.pending,drive.y.pending,
+                        drive.x.gain,drive.y.gain,drive.x.unconfirmed,drive.y.unconfirmed,age,motion.failure?1u:0u);
+                    std::fclose(fp);
+                }
+            }
+        }
+#endif
+        if(motion.failure || (!responding && sentAt && now-sentAt>210)) {
+            recoverCamera(motion.failure?motion.failure:"Game camera did not respond.",now,!responding && sentAt);
+            return;
+        }
+        // Keep a high-confidence measured gain across a manual handoff,
+        // including when turns are too frequent for a quiet release.
+        if(responding && drive.samples>=10) {
+            if(drive.x.calibrated && drive.x.responded) settledGain.x=float(std::abs(drive.x.gain)/CameraDrive::rad);
+            if(drive.y.calibrated && drive.y.responded) settledGain.y=float(std::abs(drive.y.gain)/CameraDrive::rad);
+        }
+        if(cone.valid()) {++samples;closeSum+=cone.close;distantSum+=cone.distant;}
+        if(!motion.dx && !motion.dy) {
+            // Yield a stationary cursor without suspending pose samples.
+            // On the next head turn the same desk heading is still valid.
+            // During movement the free-look hold keeps WASD independent.
+            if(!active || gripping || r.moving || drive.lastError>.012 ||
+               std::abs(desiredPitch-r.pitch)>.018 || drive.x.unconfirmed || drive.y.unconfirmed) quietSince=0;
+            else if(!quietSince) quietSince=now;
+            else if(now-quietSince>=360) {
+                // Measure the total angular response, including the tail
+                // of GW2's smoothing. Never calibrate on a manual handoff.
+                const auto estimate=calibration.release(now,invert);
+                if(estimate.x>0) settledGain.x=estimate.x;
+                if(estimate.y>0) settledGain.y=estimate.y;
+                Platform::cancel();
+                active=starting=responding=clearPatch=needPatch=false;
+                quietSince=sentAt=requestedAt=0;
+                drive={};calibration={};
+                settleUntil=now+80;
+                status="Game camera aligned.";
+            }
+            return;
+        }
+        quietSince=0;
+        if(!Platform::game(window) || !Platform::idleButtons() || Platform::captured() ||
+           !Platform::orbit(window,motion.dx,motion.dy,false)) {
+            disengage("Camera yielded to mouse.");earliest=now+32;return;
+        }
+        if(!sentAt) sentAt=now;
+        if(motion.dx) facing.sentYaw(now,calibration.yaw);
+        calibration.sent(motion.dx,motion.dy);
+    }
+    void setLatch() {
+        stop();
+        sticky=enabled=true;
+        result="Ready for a left drag.";
+        status="Close the panel and drag left over empty ground for half a second.";
+    }
+    void setEnabled(bool on) {
+        if(!on) stop();
+        else if(!enabled) {enabled=true;wasHeld=true;status="Close the panel and hold left over the world.";}
+    }
+    // Arm on a deliberate, player-initiated free-look drag only. The
+    // normal turn mode never delays a mouse release or sends movement.
+    void latchTick(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age) {
+        const auto window=Platform::window(host);
+        Reading r;
+        const bool down=Platform::held();
+        const char* pause=blocked ? blocked :
+            !window || !Platform::game(window) ? "Waiting for game focus and unmodified mouse buttons." :
+            Platform::captured() ? "Close menus to aim the game camera." :
+            !r.sample(host) ? r.reason : nullptr;
+        if(pause) {
+            visibleBefore=false;
+            if(armed) disengage(pause);
+            else if(!blocked && down) result=status=pause;
+            return;
+        }
+        const auto now=Platform::now();
+        if(!armed) {
+            if(!down) {visibleBefore=Platform::visible() && Platform::idleButtons();return;}
+            if(!visibleBefore) {
+                if(!Platform::hidden()) result=status="Start with the cursor visible over empty ground.";
+                return;
+            }
+            visibleBefore=false;
+            calibration={};recommended={};samples=0;closeSum=distantSum=0;
+            headSample.enable(true);
+            map=r.map;lastTick=r.tick;fresh=started=lastHeld=now;
+            armed=true;active=false;
+            status="Waiting for a deliberate free-look drag";
+            return;
+        }
+        const bool latched=Platform::latched(window);
+        if(down) lastHeld=now;
+        // Hardware polling can observe release before the window drains
+        // WM_LBUTTONUP. Do not send input or drop the request in that gap.
+        if(!down && !latched && !active && now-started>=350 && now-lastHeld<70) return;
+        if((!latched && !down) || (latched && !Platform::idleButtons()))
+            return disengage("Released. Start another left drag to resume.");
+        // Consume game ticks during the press-to-drag delay as well. The
+        // first hidden-cursor frame may be well over 125 ms after the press.
+        if(map!=r.map || now<fresh || now-fresh>125 || uint32_t(r.tick-lastTick)>=0x80000000u)
+            return disengage("Camera data interrupted.");
+        if(lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
+        if(!Platform::hidden()) {
+            if(active || now-started>1500) disengage("Camera drag ended.");
+            return;
+        }
+        const auto h=headSample.read();
+        if(!active) {
+            if(now-started>3000) return disengage("Face forward and start a new left drag.");
+            if(!h.valid || now<h.stamp || now-h.stamp>85) {status="Waiting for a tracked headset pose.";return;}
+            if(now-started<350) return;
+            if(std::abs(h.yaw)>1.4f || std::abs(h.pitch)>1.05f) {status="Look toward the keyboard to begin.";return;}
+            if(!Platform::keep(window)) return disengage("Window filter unavailable.");
+            if(!latched) {status="Release left to start headset steering";return;}
+            if(!drive.start(r.yaw,r.yaw,r.pitch,-scaleX*CameraDrive::rad,
+                            (invert?scaleY:-scaleY)*CameraDrive::rad,now,h))
+                return disengage("No reliable headset reference.");
+            lastYaw=r.yaw;lastPitch=r.pitch;
+            facing.begin(r.body);
+            active=true;result=status="Headset steering active";
+            return;
+        }
+        if(!Platform::keep(window)) return disengage("Window filter interrupted.");
+        measure(r,now);
+        if(facing.coupled(now,calibration.yaw,r.body))
+            return disengage("Character also turned. Switch to normal mouse controls.");
+        const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age);
+        if(motion.failure) return disengage(motion.failure);
+        if(cone.valid()) {++samples;closeSum+=cone.close;distantSum+=cone.distant;}
+        if(!motion.dx && !motion.dy) return;
+        INPUT move{};
+        move.type=INPUT_MOUSE;
+        move.mi.dx=motion.dx;move.mi.dy=motion.dy;move.mi.dwFlags=MOUSEEVENTF_MOVE;
+        if(!Platform::latched(window) || !Platform::idleButtons() || !Platform::game(window) || !Platform::hidden() ||
+           Platform::captured() || !Platform::send(move))
+            return disengage("Camera input interrupted.");
+        if(motion.dx) facing.sentYaw(now,calibration.yaw);
+        calibration.sent(motion.dx,motion.dy);
+    }
+    void tick(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age=0,
+              SceneClock::Sample packet={}) {
+        activity_={};
+        if(!enabled) return;
+        if(automatic) return follow(host,blocked,cone,age,packet);
+        if(sticky) return latchTick(host,blocked,cone,age);
+        const bool pressed=Platform::held();
+        const bool start=!blocked && pressed && !wasHeld;
+        wasHeld=pressed || blocked!=nullptr;
+        if(start) {recommended={};calibration={};samples=0;closeSum=distantSum=0.;}
+        if(blocked || !pressed) {
+            if(!blocked && active) recommended=calibration.release(Platform::now(),invert);
+            if(armed) disengage(blocked ? blocked : "Released. Hold again to resume.");
+            visibleBefore=!blocked && !pressed && Platform::visible();
+            return;
+        }
+        if(!armed && !start) return;
+        const auto window=Platform::window(host);
+        Reading r;
+        if(!window || !Platform::game(window) || !r.sample(host))
+            return disengage("Paused. Check focus and gameplay.");
+        const auto now=Platform::now();
+        if(start) {
+            if(!visibleBefore) return disengage("Start with a visible cursor.");
+            if(Platform::captured()) return disengage("Start away from menus.");
+            headSample.enable(true);
+            mapper.reset();
+            response.reset();
+            map=r.map;lastTick=r.tick;fresh=started=now;
+            lastYaw=r.yaw;lastPitch=r.pitch;
+            armed=true;active=false;
+            status="Waiting for free look";
+            return;
+        }
+        if(map!=r.map || now-fresh>125 || uint32_t(r.tick-lastTick)>=0x80000000u)
+            return disengage("Camera data interrupted.");
+        if(lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
+        const auto h=headSample.read();
+        if(!active) {
+            if(now-started>1500) return disengage("Free look or tracking was unavailable.");
+            if(!Platform::hidden() || !h.valid || now-started<90) return;
+            active=true;status="Tracking";
+            facing.begin(r.body);
+            lastYaw=r.yaw;lastPitch=r.pitch;
+        }
+        if(!Platform::hidden()) return disengage("Game cursor visible.");
+        measure(r,now);
+        if(facing.coupled(now,calibration.yaw,r.body))
+            return disengage("Character also turned. Release and check the mouse settings.");
+        if(const char* why=response.check(now,calibration.yaw,calibration.pitch)) return disengage(why);
+        auto m=mapper.update(h,Platform::now(),scaleX,scaleY,invert);
+        if(levelDrag) m.dy=0;
+        if(m.failure) return disengage(m.failure);
+        if(cone.valid()) {++samples;closeSum+=cone.close;distantSum+=cone.distant;}
+        if(!m.dx && !m.dy) return;
+        // The player supplies every delta, the left-button hold and release.
+        // Never send a click, key, absolute position or focus change.
+        INPUT move{};
+        move.type=INPUT_MOUSE;
+        move.mi.dx=m.dx;move.mi.dy=m.dy;move.mi.dwFlags=MOUSEEVENTF_MOVE;
+        if(!Platform::held() || !Platform::game(window) || !Platform::hidden() || !Platform::send(move))
+            return disengage("Input stopped. Release and try again.");
+        response.sent(now,m.dx*scaleX,m.dy*scaleY);
+        if(m.dx) facing.sentYaw(now,calibration.yaw);
+        calibration.sent(m.dx,m.dy);
+    }
+    void panel(bool available) {
+        if(automatic) return;
+        if(!available && !enabled) return;
+        if(!enabled) return;
+        if(!sticky) ImGui::TextWrapped("Turn off Use either mouse button to change direction. Face forward and recenter. Hold left over the world, pause briefly and turn your head. Release to stop.");
+        ImGui::TextWrapped("Public PvE only, on foot and out of combat. Use standard mouse buttons. If a capture exceeds 250 ms, release and try again with 18 updates per second.");
+        ImGui::TextWrapped("%s",status);
+        if(calibration.packets) ImGui::Text("Camera %.1f deg   Character %.1f deg   Pitch %.1f deg",
+                                            calibration.yaw,facing.bodyDegrees,calibration.pitch);
+        if(samples) ImGui::Text("Mean overlap last hold    5 m  %.0f%%    100 m  %.0f%%",
+                                100.*closeSum/samples,100.*distantSum/samples);
+        if(ImGui::TreeNode("Headset sensitivity")) {
+            ImGui::TextWrapped("Lower values turn GW2 farther. Try a slow 45 degree turn, pause, then release to estimate sensitivity.");
+            ImGui::SliderFloat("Yaw degrees per count",&scaleX,.02f,.5f,"%.3f",ImGuiSliderFlags_AlwaysClamp);
+            if(recommended.x) {
+                if(ImGui::Button("Use measured yaw")) scaleX=recommended.x;
+                ImGui::SameLine(); ImGui::Text("%.3f",recommended.x);
+            }
+            ImGui::SliderFloat("Pitch degrees per count",&scaleY,.02f,.5f,"%.3f",ImGuiSliderFlags_AlwaysClamp);
+            if(recommended.y) {
+                if(ImGui::Button("Use measured pitch")) scaleY=recommended.y;
+                ImGui::SameLine(); ImGui::Text("%.3f",recommended.y);
+            }
+            if(ImGui::Checkbox("Match inverted camera pitch",&invert)) recommended.y=0;
+            ImGui::TreePop();
+        }
+    }
+};
+#ifndef GW2VR_OFFLINE_HEAD_TEST
+using HeadInput=HeadInputFor<HeadInputWindows>;
+#endif
+}
+#endif

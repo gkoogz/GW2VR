@@ -1,0 +1,734 @@
+#include "Session.h"
+#include "Blit.h"
+#include "Project.h"
+#include "Theater.h"
+#include "Heading.h"
+#include "Surround.h"
+#include "Scene.h"
+#ifdef GW2VR_SIM
+#include "ProbeEyes.h"
+#elif defined(GW2VR_LAB)
+#include "LabEyes.h"
+#endif
+#define XR_USE_PLATFORM_WIN32
+#define XR_USE_GRAPHICS_API_D3D11
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+#ifdef GW2VR_LAB
+#include "DisplayWait.h"
+#endif
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace vr {
+namespace {
+using namespace std::chrono_literals;
+
+void xr(XrResult result, const char* operation) {
+    if (result == XR_ERROR_RUNTIME_UNAVAILABLE)
+        throw std::runtime_error("No active OpenXR runtime. Start SteamVR and set it as the OpenXR runtime.");
+    if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
+        throw std::runtime_error("Headset unavailable. Connect it to the PC, wake it, then try again.");
+    if (result == XR_ERROR_EXTENSION_NOT_PRESENT)
+        throw std::runtime_error("The current OpenXR runtime lacks D3D11 support. Try SteamVR.");
+    if (XR_FAILED(result) || result == XR_SESSION_LOSS_PENDING)
+        throw std::runtime_error(std::string(operation) + " (OpenXR " + std::to_string(result) + ")");
+}
+constexpr XrPosef identity{{0, 0, 0, 1}, {0, 0, 0}};
+
+// Anchor the panel in LOCAL space. Only heading is taken from VIEW so tilting
+// the head when centering doesn't permanently tilt the game's horizon.
+struct Anchor {
+    XrVector3f origin{};
+    float yaw = 0;
+    bool valid = false;
+    bool place(XrSpace view, XrSpace local, XrTime when) {
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        xr(xrLocateSpace(view, local, when, &loc), "Locate head");
+        constexpr auto mask = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+        if ((loc.locationFlags & mask) != mask) return false;
+        const auto& q = loc.pose.orientation;
+        yaw = std::atan2(2.f * (q.w*q.y + q.x*q.z), 1.f - 2.f * (q.y*q.y + q.x*q.x));
+        origin = loc.pose.position;
+        valid = true;
+        return true;
+    }
+    XrPosef pose(const Settings& s) const {
+        return {{0, std::sin(yaw * .5f), 0, std::cos(yaw * .5f)},
+                {origin.x - s.distance * std::sin(yaw), origin.y + s.height,
+                 origin.z - s.distance * std::cos(yaw)}};
+    }
+    Eye relative(const XrView& in, const Settings& settings) const {
+        // Cancel the recentered heading only. Preserve head roll and pitch,
+        // the physical eye offsets and the asymmetric FOV of each lens.
+        Eye out;
+        const auto& q = in.pose.orientation;
+        float s = std::sin(yaw * .5f), c = std::cos(yaw * .5f);
+        out.orientation[0] = c*q.x - s*q.z;
+        out.orientation[1] = c*q.y - s*q.w;
+        out.orientation[2] = c*q.z + s*q.x;
+        out.orientation[3] = c*q.w + s*q.y;
+        const auto& p = in.pose.position;
+        float x = p.x - origin.x, z = p.z - origin.z;
+        s = std::sin(yaw); c = std::cos(yaw);
+        out.position[0] = (c*x - s*z) / settings.worldScale;
+        out.position[1] = (p.y - origin.y) / settings.worldScale + (settings.demo ? 1.8f : 0.f);
+        out.position[2] = (s*x + c*z) / settings.worldScale;
+        out.left = std::tan(in.fov.angleLeft);
+        out.right = std::tan(in.fov.angleRight);
+        out.up = std::tan(in.fov.angleUp);
+        out.down = std::tan(in.fov.angleDown);
+        return out;
+    }
+};
+
+struct Target {
+    XrSwapchain swap = XR_NULL_HANDLE;
+    std::vector<ComPtr<ID3D11RenderTargetView>> rt;
+    unsigned width = 0, height = 0;
+
+    void close() {
+        rt.clear();
+        if (swap) xrDestroySwapchain(swap);
+        swap = XR_NULL_HANDLE;
+    }
+    void ensure(XrSession session, ID3D11Device* device, DXGI_FORMAT format, unsigned w, unsigned h) {
+        if (swap && w == width && h == height) return;
+        close();
+        width = w;
+        height = h;
+        XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        ci.format = format;
+        ci.faceCount = ci.arraySize = ci.mipCount = ci.sampleCount = 1;
+        ci.width = w;
+        ci.height = h;
+        xr(xrCreateSwapchain(session, &ci, &swap), "Create display surface");
+        uint32_t n = 0;
+        xr(xrEnumerateSwapchainImages(swap, 0, &n, nullptr), "Count XR textures");
+        std::vector<XrSwapchainImageD3D11KHR> images(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        xr(xrEnumerateSwapchainImages(swap, n, &n,
+           reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())), "Get XR textures");
+        rt.resize(n);
+        D3D11_RENDER_TARGET_VIEW_DESC desc{};
+        desc.Format = format;
+        desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        for (uint32_t i = 0; i < n; ++i)
+            check(device->CreateRenderTargetView(images[i].texture, &desc, &rt[i]), "Create XR render view");
+    }
+
+    template<class Draw> void draw(Draw render) {
+        uint32_t i = 0;
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        xr(xrAcquireSwapchainImage(swap, &ai, &i), "Acquire XR texture");
+        XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        // On timeout the image is still acquired and cannot be released or drawn.
+        // Abort this session and let teardown reclaim the chain if the GPU stalls.
+        wi.timeout = 500'000'000; // nanoseconds
+        auto waited = xrWaitSwapchainImage(swap, &wi);
+        if (waited == XR_TIMEOUT_EXPIRED)
+            throw std::runtime_error("Timed out waiting for a headset image. Restart VR.");
+        xr(waited, "Wait for XR texture");
+        render(rt.at(i).Get());
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        xr(xrReleaseSwapchainImage(swap, &ri), "Release XR texture");
+    }
+};
+
+struct Runtime {
+    XrInstance instance = XR_NULL_HANDLE;
+    XrSession session = XR_NULL_HANDLE;
+    XrSpace view = XR_NULL_HANDLE, local = XR_NULL_HANDLE;
+    XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    Blit blit;
+    Project project;
+    Heading heading;
+    Surround surround;
+#ifdef GW2VR_SIM
+    ProbeEyes probe;
+#elif defined(GW2VR_LAB)
+    lab::Eyes materialEyes;
+#ifdef GW2VR_EYE_AUDIT
+    lab::EyeAudit theaterAudit;
+    lab::EyeTiming timing;
+#endif
+#endif
+    bool surroundReady=false, headingActive=false;
+    Scene scene;
+    bool sceneReady = false, projectReady = false;
+    XrViewConfigurationView sizes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    Target eyes[2];
+    Target projected[2];
+    ~Runtime() {
+        headSample.invalidate();
+        if (ctx) { ctx->ClearState(); ctx->Flush(); }
+        for (auto& eye : eyes) eye.close();
+        for (auto& eye : projected) eye.close();
+        if (view) xrDestroySpace(view);
+        if (local) xrDestroySpace(local);
+        if (session) xrDestroySession(session);
+        if (instance) xrDestroyInstance(instance);
+    }
+    void init(LUID gameAdapter) {
+        const char* ext = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+        XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+        strcpy_s(ci.applicationInfo.applicationName, "GW2VR");
+        ci.applicationInfo.applicationVersion = 1;
+        ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+        ci.enabledExtensionCount = 1;
+        ci.enabledExtensionNames = &ext;
+        xr(xrCreateInstance(&ci, &instance), "Start OpenXR");
+        XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
+        si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+        XrSystemId sys = XR_NULL_SYSTEM_ID;
+        xr(xrGetSystem(instance, &si, &sys), "Find headset");
+        xr(xrGetSystemProperties(instance, sys, &props), "Query headset");
+        uint32_t viewCount = 0;
+        xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+            2, &viewCount, sizes), "Get headset eye dimensions");
+        if (viewCount != 2) throw std::runtime_error("This build requires two headset views.");
+        PFN_xrGetD3D11GraphicsRequirementsKHR reqFn = nullptr;
+        xr(xrGetInstanceProcAddr(instance, "xrGetD3D11GraphicsRequirementsKHR",
+            reinterpret_cast<PFN_xrVoidFunction*>(&reqFn)), "Query OpenXR graphics support");
+        if (!reqFn) throw std::runtime_error("No D3D11 runtime support.");
+        XrGraphicsRequirementsD3D11KHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
+        xr(reqFn(instance, sys, &req), "Get required graphics adapter");
+        if (!sameAdapter(gameAdapter, req.adapterLuid))
+            throw std::runtime_error("Run Guild Wars 2 and the headset on the same GPU.");
+
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter1> adapter;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "Create DXGI factory");
+        for (UINT i = 0; ; ++i) {
+            check(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf()), "Find headset GPU");
+            DXGI_ADAPTER_DESC1 desc{};
+            check(adapter->GetDesc1(&desc), "Read GPU ID");
+            if (sameAdapter(desc.AdapterLuid, gameAdapter)) break;
+        }
+        D3D_FEATURE_LEVEL level{};
+        const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
+                                             D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+        check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4, D3D11_SDK_VERSION, &device, &level, &ctx),
+            "Create private headset device");
+        if (level < req.minFeatureLevel) throw std::runtime_error("GPU feature level below headset minimum.");
+        blit.init(device.Get());
+        XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+        binding.device = device.Get();
+        XrSessionCreateInfo sc{XR_TYPE_SESSION_CREATE_INFO};
+        sc.next = &binding;
+        sc.systemId = sys;
+        xr(xrCreateSession(instance, &sc, &session), "Create OpenXR session");
+        XrReferenceSpaceCreateInfo space{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+        space.poseInReferenceSpace = identity;
+        space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        xr(xrCreateReferenceSpace(session, &space, &local), "Create room space");
+        space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        xr(xrCreateReferenceSpace(session, &space, &view), "Create head space");
+
+        uint32_t count = 0;
+        xr(xrEnumerateSwapchainFormats(session, 0, &count, nullptr), "Count headset formats");
+        std::vector<int64_t> formats(count);
+        xr(xrEnumerateSwapchainFormats(session, count, &count, formats.data()), "Get headset formats");
+        for (auto f : {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB})
+            if (std::find(formats.begin(), formats.end(), f) != formats.end()) { format = f; break; }
+        if (format == DXGI_FORMAT_UNKNOWN) throw std::runtime_error("This headset lacks an 8-bit sRGB surface.");
+    }
+
+    void prepare(const Settings& s) {
+        if (s.surround && s.immersive && !s.demo && !surroundReady && device->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0) {
+            surround.init(device.Get());
+            surroundReady=true;
+        }
+        if (s.demo && !sceneReady) { scene.init(device.Get()); sceneReady = true; }
+        if (s.immersive && !s.demo && !projectReady) { project.init(device.Get()); projectReady = true; }
+    }
+
+    void sampleHead(uint64_t ticket, XrTime when, const Anchor& anchor, XrViewStateFlags flags) const {
+        if (!ticket) return;
+        // Locate the head itself at the eye prediction time. Canted views
+        // can have different rotations. This optional query must never
+        // interrupt ordinary stereo rendering when tracking is unavailable.
+        constexpr auto tracked=XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+        constexpr auto required=XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT |
+                                XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+        XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+        const auto stamp=GetTickCount64();
+        if ((flags & tracked)!=tracked || xrLocateSpace(view,local,when,&head)!=XR_SUCCESS ||
+            (head.locationFlags & required)!=required) {
+            headSample.invalidate();
+            return;
+        }
+        const auto& q=head.pose.orientation;
+        headSample.publish(ticket,stamp,anchor.yaw,q.x,q.y,q.z,q.w,when);
+    }
+
+    enum class Views { LostTracking, WaitingForPair, Projected };
+    Views renderViews(XrTime when, const Anchor& anchor, const Settings& settings, Sample& frame,Bridge& bridge,
+                     XrCompositionLayerProjectionView (&views)[2], float& coverage, uint64_t ticket,
+                     [[maybe_unused]] bool geometrySelected) {
+        // Import the previous frame and adopt prepared resources before
+        // locating the eyes, so rendering uses the latest predicted pose.
+#ifdef GW2VR_SIM
+        (void)bridge;
+        const int diagnostic=sim::probePose();
+        probe.prepare(device.Get(),ctx.Get(),frame);
+#elif defined(GW2VR_LAB)
+#ifdef GW2VR_EYE_AUDIT
+        lab::EyeTiming::Scope trace(timing,ctx.Get());
+#endif
+        const auto tracked=bridge.latest(frame.info);
+        const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,settings.cameraOrigin,tracked);
+        lab::eyeMark(2);
+#else
+        (void)bridge;
+#endif
+        XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+        locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        locate.displayTime = when;
+        locate.space = local;
+        XrViewState flags{XR_TYPE_VIEW_STATE};
+        XrView poses[2]{{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
+        uint32_t count = 0;
+        xr(xrLocateViews(session, &locate, &flags, 2, &count, poses), "Locate eyes");
+        constexpr auto valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        if (count != 2 || (flags.viewStateFlags & valid) != valid) return Views::LostTracking;
+#ifdef GW2VR_LAB
+        // Remember only the projection envelope for the next seat
+        // calibration. Pose prediction stays on the current display frame.
+        materialEyes.optics(StereoFraming::from(poses[0].fov.angleDown,poses[0].fov.angleUp,
+                                                  poses[1].fov.angleDown,poses[1].fov.angleUp,
+                                                  std::min(poses[0].fov.angleLeft,poses[1].fov.angleLeft),
+                                                  std::max(poses[0].fov.angleRight,poses[1].fov.angleRight)));
+        // Always pump the importer above. A new zone may have a complete
+        // game depth image for many frames before a native pair is ready.
+        if(geometrySelected && !inspecting && !settings.demo) {
+            heading.reset();
+            surround.reset();
+            headSample.invalidate();
+            return Views::WaitingForPair;
+        }
+#endif
+        sampleHead(ticket,when,anchor,flags.viewStateFlags);
+        Theater theater;
+#ifdef GW2VR_LAB
+        // Live Depth has its own stable frame independent of desk rotation.
+        if(!inspecting && !settings.demo && frame.info.height)
+            theater.fit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),
+                        settings.worldScale,float(frame.info.width)/frame.info.height);
+#endif
+        // One animation phase for the stereo pair including repeated
+        // source frames. Reduce time before conversion to float.
+        frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
+        const bool seated=theater.aperture.valid();
+        const bool useHistory=!seated && settings.surround && !settings.demo && surroundReady
+#ifdef GW2VR_SIM
+            && diagnostic<0
+#elif defined(GW2VR_LAB)
+            && !inspecting
+#endif
+            ;
+        const auto now=GetTickCount64();
+        if (useHistory) surround.remember(ctx.Get(),frame,now);
+        else surround.reset();
+        if(!settings.lockHeading || settings.demo || seated) heading.reset();
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto& size = sizes[i];
+            const unsigned w = std::min(size.maxImageRectWidth,
+                std::max(1u, unsigned(size.recommendedImageRectWidth * settings.renderScale)));
+            const unsigned h = std::min(size.maxImageRectHeight,
+                std::max(1u, unsigned(size.recommendedImageRectHeight * settings.renderScale)));
+            auto& target = projected[i];
+            target.ensure(session, device.Get(), format, w, h);
+            Eye eye = seated ? theater.eyes[i] : anchor.relative(poses[i], settings);
+#if defined(GW2VR_SIM) || defined(GW2VR_LAB)
+            const auto recordedEye=eye;
+#endif
+            const bool desk=settings.desk && std::isfinite(frame.info.deskYaw);
+            headingActive = !seated && settings.lockHeading && !settings.demo &&
+                (desk ? Heading::desk(frame.info.camera,frame.info.deskYaw,eye) : heading.align(frame.info.camera,eye));
+            coverage += .5f * (settings.demo ? 1.f : rotationCoverage(eye, seated?theater.aperture:frame.info.lens));
+            target.draw([&](ID3D11RenderTargetView* rt) {
+#ifdef GW2VR_SIM
+                if(diagnostic>=0) {
+                    probe.draw(ctx.Get(),rt,w,h,recordedEye,i,diagnostic);
+                    return;
+                }
+#elif defined(GW2VR_LAB)
+                if(inspecting) {
+                    // Native geometry uses its own capture camera. Never
+                    // apply the orientation of a later live frame to it.
+                    auto materialEye=recordedEye;
+                    if(settings.lockHeading) headingActive=materialEyes.align(materialEye);
+                    else materialEyes.unlockHeading();
+                    const auto& a=poses[0].pose.position;
+                    const auto& b=poses[1].pose.position;
+                    const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
+                    materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &frame : nullptr,
+                                      i?halfIpd:-halfIpd);
+                    return;
+                }
+#endif
+                if (settings.demo) scene.draw(ctx.Get(), rt, w, h, eye);
+                else {
+                    const bool filled=useHistory && surround.draw(ctx.Get(),rt,w,h,eye,frame,now);
+                    project.draw(ctx.Get(), rt, w, h, eye, frame, settings.hud, settings.cursor,filled,
+                                 theater.aperture,settings.worldScale,theater.center);
+#ifdef GW2VR_EYE_AUDIT
+                    if(seated && settings.hud && settings.cursor)
+                        theaterAudit.theater(ctx.Get(),rt,i,frame.info,eye,theater.aperture);
+#endif
+                }
+            });
+            auto& out = views[i];
+            out.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+            // The compositor needs the actual predicted LOCAL poses, even
+            // though the renderer uses the recentered game coordinate system.
+            out.pose = poses[i].pose;
+            out.fov = poses[i].fov;
+            out.subImage.swapchain = target.swap;
+            out.subImage.imageRect.extent = {int32_t(w), int32_t(h)};
+        }
+        ctx->Flush();
+        return Views::Projected;
+    }
+};
+} // namespace
+
+Session::~Session() { requestStop(); join(); }
+void Session::join() { if (worker_.joinable()) worker_.join(); }
+
+void Session::start(LUID adapter, const Settings& settings) {
+    if (active_) return;
+    join();
+    headSample.invalidate();
+    bridge.reset();
+    configure(settings);
+    {
+        std::lock_guard guard(lock_);
+        state_ = {};
+        state_.message = "Connecting to OpenXR...";
+    }
+    center_ = true;
+    stop_ = false;
+    active_ = true;
+    try {
+        worker_ = std::thread(&Session::run, this, adapter);
+    } catch (...) {
+        active_ = false;
+        throw;
+    }
+}
+
+void Session::configure(const Settings& settings) {
+    std::lock_guard guard(lock_);
+    settings_ = settings;
+    settings_.clamp();
+}
+Status Session::status() {
+    std::lock_guard guard(lock_);
+    return state_;
+}
+void Session::message(const std::string& m, bool error) {
+    std::lock_guard guard(lock_);
+    state_.message = m;
+    state_.error = error;
+}
+
+void Session::run(LUID adapter) {
+    try {
+        Runtime r;
+        r.init(adapter);
+#ifdef GW2VR_LAB
+        lab::DisplayWait displayWait; // joined before Runtime releases the session
+#endif
+        Settings s;
+        {
+            std::lock_guard guard(lock_);
+            state_.headset = r.props.systemName;
+            s = settings_;
+        }
+        r.prepare(s);
+        message("Waiting for headset...");
+        bool running = false, closing = false, done = false, presenting = false;
+        auto deadline = std::chrono::steady_clock::time_point::max();
+        Bridge::Reader reader;
+        Anchor anchor;
+        uint64_t lastSequence = 0, lastWorldGeneration = 0;
+        Settings previous{};
+        bool wasStereo = false;
+        while (!done) {
+            for (;;) {
+                XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+                auto result = xrPollEvent(r.instance, &event);
+                if (result == XR_EVENT_UNAVAILABLE) break;
+                xr(result, "Poll headset");
+                if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
+                    throw std::runtime_error("OpenXR closed. Reconnect your headset and try again.");
+                if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) recenter();
+                if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
+                auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
+                if (change.session != r.session) continue;
+                // SteamVR may present both eyes for minutes in VISIBLE
+                // before granting XR controller focus. Our culling camera
+                // follows VIEW, independently of the XR action system.
+                // Physical controls still require the foreground GW2 client.
+                presenting = change.state == XR_SESSION_STATE_VISIBLE ||
+                             change.state == XR_SESSION_STATE_FOCUSED;
+                if (!presenting) headSample.invalidate();
+                switch (change.state) {
+                case XR_SESSION_STATE_READY: {
+                    XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
+                    bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                    xr(xrBeginSession(r.session, &bi), "Begin headset session");
+                    running = true;
+                    capture_ = true;
+                    message("Waiting for the first game frame...");
+                    break;
+                }
+                case XR_SESSION_STATE_STOPPING:
+                    capture_ = false;
+                    if (running) xr(xrEndSession(r.session), "End headset session");
+                    running = false;
+                    done = true;
+                    break;
+                case XR_SESSION_STATE_EXITING: done = true; break;
+                case XR_SESSION_STATE_LOSS_PENDING: throw std::runtime_error("Headset disconnected. Start VR again.");
+                default: break;
+                }
+            }
+            if (done || (stop_ && !running)) break;
+            if (!running) { std::this_thread::sleep_for(12ms); continue; }
+            if (stop_ && !closing) {
+                closing = true;
+                message("Stopping...");
+                xr(xrRequestExitSession(r.session), "Request stop");
+                deadline = std::chrono::steady_clock::now() + 1500ms;
+                continue;
+            }
+            if (closing && std::chrono::steady_clock::now() >= deadline) break;
+            {
+                std::lock_guard guard(lock_);
+                s = settings_;
+            }
+            r.prepare(s);
+#ifdef GW2VR_LAB
+            r.materialEyes.retireIfClosed();
+#endif
+            XrFrameState time{XR_TYPE_FRAME_STATE};
+#ifdef GW2VR_EYE_AUDIT
+            r.timing.startFrame();
+#endif
+#ifdef GW2VR_LAB
+            const auto allowImport=[&] {
+                return s.immersive && !s.demo && geometrySelected_.load() && presenting &&
+                    !closing && !stop_ && !center_ && r.materialEyes.acceptsEarlyPacket();
+            };
+            xr(displayWait.wait(r.session,time,allowImport(),[&] {
+                if(allowImport()) r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get());
+            }),"Wait for display");
+#else
+            XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
+            xr(xrWaitFrame(r.session, &wait, &time), "Wait for display");
+#endif
+            XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
+            xr(xrBeginFrame(r.session, &begin), "Begin XR frame");
+            XrCompositionLayerQuad quads[2]{};
+            XrCompositionLayerProjectionView views[2]{};
+            XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            bool projected = false, trackingLost = false, waitingForGame = false;
+            const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
+            bool worldReady=false;
+            float coverage = 0;
+            const XrCompositionLayerBaseHeader* layers[2]{};
+            XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO};
+            end.displayTime = time.predictedDisplayTime;
+            end.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            end.layers = layers;
+            auto ticket=headSample.ticket();
+            if (ticket && (!presenting || !time.shouldRender || closing || stop_ || center_ || s.demo || !s.immersive)) {
+                headSample.invalidate();
+                ticket=0;
+            }
+            if (time.shouldRender && !closing) {
+                const bool recenter=center_.exchange(false);
+                if (recenter) {
+                    headSample.invalidate();
+                    ticket=0;
+                    r.heading.reset();
+#ifdef GW2VR_LAB
+                    r.materialEyes.recenter();
+#endif
+                }
+                if (recenter && !anchor.place(r.view, r.local, time.predictedDisplayTime)) {
+                    anchor.valid = false;
+                    center_ = true;
+                    message("Waiting for headset tracking...");
+                }
+#ifdef GW2VR_EYE_AUDIT
+                lab::stage(1);
+#endif
+                reader.update(bridge, r.device.Get(), r.ctx.Get(),s.staticSource,geometrySelected);
+#ifdef GW2VR_EYE_AUDIT
+                lab::stage(2);
+#endif
+                const Sample& frame = reader.frame;
+                waitingForGame=!s.demo && !frame.color;
+                if(!s.immersive || !frame.depth || !frame.world || !frame.info.lens.valid() || s.demo ||
+                   frame.info.generation!=lastWorldGeneration) {
+                    r.heading.reset(); r.surround.reset();
+#ifdef GW2VR_LAB
+                    r.materialEyes.missingProjection(!s.immersive,s.lockHeading);
+#endif
+                }
+                lastWorldGeneration=frame.info.generation;
+                if (anchor.valid && (s.demo || (s.immersive && frame.info.lens.valid() &&
+                    frame.info.zFar > 0 && frame.depth && frame.world && frame.color))) {
+                    const auto result=r.renderViews(end.displayTime,anchor,s,reader.frame,bridge,views,coverage,ticket,
+                                                    geometrySelected);
+                    trackingLost=result==Runtime::Views::LostTracking;
+                    projected=result==Runtime::Views::Projected;
+                    worldReady=!trackingLost && !s.demo;
+                    if (trackingLost) headSample.invalidate();
+                    if (projected) {
+                        projection.space = r.local;
+                        projection.viewCount = 2;
+                        projection.views = views;
+                        layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+                        end.layerCount = 1;
+                    }
+                }
+                if (!projected && !trackingLost && anchor.valid && frame.color) {
+                    headSample.invalidate();
+                    const auto& lim = r.props.graphicsProperties;
+                    const auto& f = frame.info;
+                    const float scale = std::min({1.f, float(lim.maxSwapchainImageWidth) / f.width,
+                                                   float(lim.maxSwapchainImageHeight) / f.height});
+                    const unsigned w = std::max(1u, unsigned(f.width * scale));
+                    const unsigned h = std::max(1u, unsigned(f.height * scale));
+                    bool stereo = !s.immersive && s.stereo && s.strength > 0 && f.zFar > 0 && lim.maxLayerCount >= 2;
+                    // The compositor can reuse the last released images between game frames.
+                    // Placement changes need only new poses, not another shader pass.
+                    bool redraw = lastSequence != f.sequence || wasStereo != stereo ||
+                                  previous.cursor != s.cursor || previous.strength != s.strength ||
+                                  previous.focus != s.focus;
+                    end.layerCount = stereo ? 2 : 1;
+                    for (uint32_t i = 0; i < end.layerCount; ++i) {
+                        auto& eye = r.eyes[i];
+                        eye.ensure(r.session, r.device.Get(), r.format, w, h);
+                        BlitParams p;
+                        p.eye = stereo ? (i == 0 ? -1.f : 1.f) : 0.f;
+                        p.strength = s.strength;
+                        p.focus = s.focus;
+                        p.zFar = stereo ? f.zFar : 0.f;
+                        if (s.cursor) { p.cursorX = f.cursorX; p.cursorY = f.cursorY; }
+                        p.outputSrgb = true;
+                        if (redraw) {
+                            r.ctx->ClearState();
+                            eye.draw([&](ID3D11RenderTargetView* rt) {
+                                r.blit.draw(r.ctx.Get(), rt, w, h, frame.color.Get(), stereo ? frame.depth.Get() : nullptr,
+                                            stereo ? frame.world.Get() : nullptr, p);
+                            });
+                        }
+                        auto& q = quads[i];
+                        q.type = XR_TYPE_COMPOSITION_LAYER_QUAD;
+                        q.space = r.local;
+                        q.eyeVisibility = stereo ? (i == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT)
+                                                 : XR_EYE_VISIBILITY_BOTH;
+                        q.subImage.swapchain = eye.swap;
+                        q.subImage.imageRect.extent = {int32_t(w), int32_t(h)};
+                        q.pose = anchor.pose(s);
+                        q.size = {s.width, s.width * float(f.height) / f.width};
+                        layers[i] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
+                    }
+                    if (redraw) r.ctx->Flush();
+                    lastSequence = f.sequence;
+                    previous = s;
+                    wasStereo = stereo;
+                } else if (!projected) {
+                    headSample.invalidate();
+                }
+            }
+#ifdef GW2VR_EYE_AUDIT
+            lab::stage(16);
+#endif
+            xr(xrEndFrame(r.session, &end), "Submit XR frame");
+#ifdef GW2VR_EYE_AUDIT
+            r.timing.submitFrame();
+#endif
+#ifdef GW2VR_LAB
+            if(!projected) lab::shown=0;
+            if(projected && geometrySelected && geometrySelected_.load() && presenting &&
+               !closing && !stop_ && !center_)
+                r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get());
+            if(!time.shouldRender && !closing) {
+                std::lock_guard guard(lock_);
+                state_.message="Headset display paused";
+                state_.worldReady=state_.projected=state_.stereo=state_.headingActive=false;
+                state_.remembered=0;
+                state_.coverage=0;
+                continue;
+            }
+#endif
+            if (trackingLost || !anchor.valid || waitingForGame) {
+                std::lock_guard guard(lock_);
+                state_.message = waitingForGame ? "Waiting for a fresh game frame..." : "Waiting for headset tracking...";
+                state_.worldReady = state_.projected = state_.stereo = false;
+                state_.headingActive = false;
+                state_.remembered = 0;
+                state_.coverage = 0;
+            } else if (end.layerCount) {
+                std::lock_guard guard(lock_);
+                state_.projected = projected;
+                state_.worldReady = worldReady;
+                state_.headingActive = projected && r.headingActive;
+                state_.remembered = projected ? r.surround.count() : 0;
+                state_.stereo = projected || end.layerCount == 2;
+                state_.coverage = coverage;
+                const Lens lens = reader.frame.info.lens;
+                state_.horizontalFov = 114.59156f * std::atan(lens.tanX);
+                state_.verticalFov = 114.59156f * std::atan(lens.tanY);
+                state_.message = projected ? (s.demo ? "Courtyard active" : "Immersive view active") :
+                    (s.immersive ? "Screen fallback - waiting for world, camera and depth" :
+                        (state_.stereo ? "Depth stereo active" : "Virtual screen active"));
+#ifdef GW2VR_LAB
+                if(geometrySelected && !projected) {
+                    state_.message=worldReady ? "True VR Mode | Preparing both eyes" : "True VR Mode | Waiting for the world";
+                } else if(lab::shown) {
+                    state_.message=lab::continuous ? "Material Lab active" : "Material Lab capture active";
+                    state_.headingActive=state_.headingActive && lab::avatarActive;
+                }
+#endif
+                const auto& output = projected ? r.projected[0] : r.eyes[0];
+                state_.width = output.width;
+                state_.height = output.height;
+                ++state_.presented;
+                if (projected) {
+                    ++state_.projectionPairs;
+                    for (unsigned i=0;i<2;++i) {
+                        const auto& view=views[i];
+                        const auto& f=view.fov;
+                        state_.headsetFov[i]={f.angleLeft,f.angleRight,f.angleUp,f.angleDown};
+                        const auto size = view.subImage.imageRect.extent;
+                        state_.projectionPixels += uint64_t(size.width) * uint64_t(size.height);
+                    }
+                }
+            }
+        }
+        message("Stopped");
+    } catch (const std::exception& e) {
+        message(e.what(), true);
+    } catch (...) {
+        message("Unexpected headset failure", true);
+    }
+    capture_ = false;
+    active_ = false;
+}
+} // namespace vr

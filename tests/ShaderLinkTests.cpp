@@ -1,0 +1,167 @@
+// Synthetic shader signatures only. No game, display or GPU is needed.
+#include "ShaderLink.h"
+#include <d3d11shader.h>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using Blob = Microsoft::WRL::ComPtr<ID3DBlob>;
+
+void expect(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+Blob compile(const std::string& source, const char* profile = "vs_5_0") {
+    Blob code, error;
+    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", profile,
+                          D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &error)))
+        throw std::runtime_error(error ? static_cast<const char*>(error->GetBufferPointer()) :
+                                         "Could not compile a fixture");
+    return code;
+}
+
+Blob stripped(const Blob& code) {
+    Blob result;
+    expect(SUCCEEDED(D3DStripShader(code->GetBufferPointer(), code->GetBufferSize(),
+                                   D3DCOMPILER_STRIP_REFLECTION_DATA, &result)), "Strip reflection");
+    return result;
+}
+
+// All fixture fields are written, including filler values that a shader
+// compiler might otherwise optimize out of the signature.
+Blob vertex(const std::string& fields) {
+    return compile("struct V {" + fields + R"(
+       };
+       V main(float4 p : POSITION) {
+           V v = (V)0;
+           v.pos = p;
+           return v;
+       })");
+}
+
+bool matches(const Blob& vs, const Blob& gs) {
+    std::string reason;
+    const bool linked = vr::verifyShaderLink(vs->GetBufferPointer(), vs->GetBufferSize(),
+                                             gs->GetBufferPointer(), gs->GetBufferSize(), &reason);
+    expect(linked == reason.empty(), "Verification omitted a failure reason");
+    return linked;
+}
+
+vr::ShaderLink build(const Blob& vs, UINT slot) {
+    vr::ShaderLink link;
+    std::string reason = "old error";
+    if (!vr::buildShaderLink(vs->GetBufferPointer(), vs->GetBufferSize(), link, &reason))
+        throw std::runtime_error("Unexpected compilation rejection: " + reason);
+    expect(reason.empty() && link.bytecode && link.positionRegister == slot, "Incorrect reflected VS slot");
+    expect(matches(vs, link.bytecode), "Generated GS failed verification");
+    return link;
+}
+
+void reject(const Blob& vs, vr::ShaderLink previous) {
+    std::string reason;
+    expect(!vr::buildShaderLink(vs->GetBufferPointer(), vs->GetBufferSize(), previous, &reason),
+           "Accepted unsupported VS");
+    expect(!previous.bytecode && previous.positionRegister == ~0u && !reason.empty(),
+           "Failed build retained a stale GS or omitted a reason");
+}
+
+Blob otherMatrix(const char* slot, const char* storage) {
+    return compile(std::string("cbuffer Eye : register(") + slot + ") { " + storage + R"(
+        float4x4 transform;
+        };
+        struct V { float4 p : SV_Position; };
+        [maxvertexcount(3)]
+        void main(triangle V v[3], inout TriangleStream<V> stream) {
+            for (int i=0; i<3; ++i) {
+                V r; r.p = mul(v[i].p, transform);
+                stream.Append(r);
+            }
+        })", "gs_5_0");
+}
+} // namespace
+
+int main() try {
+    vr::MaterialLinkCache cache;
+    vr::ShaderLink aLink,bLink,cLink;
+    auto get=[&](const Blob& vs,vr::ShaderLink& link) {
+        return cache.get(vs->GetBufferPointer(),vs->GetBufferSize(),link);
+    };
+    expect(get(vertex("float4 pos : SV_Position;"),aLink) &&
+           get(compile("float4 main(float4 p:POSITION):SV_Position{return p+1;}"),bLink) &&
+           aLink.bytecode.Get()==bLink.bytecode.Get(),"Equivalent layouts recompiled");
+    expect(get(vertex("float4 pos:SV_Position; float2 tex:TEXCOORD0;"),cLink) &&
+           cLink.bytecode.Get()!=aLink.bytecode.Get(),"Different vertex outputs shared a material link");
+    expect(!cache.get(nullptr,0,cLink) && !cLink.bytecode,"Invalid input reused a cached shader");
+    const char* basic = "float4 main(float4 p:POSITION):SV_Position { return p; }";
+    for (const auto profile : {"vs_4_0", "vs_4_1", "vs_5_0"}) {
+        const auto vs = compile(basic, profile);
+        build(vs, 0);
+        build(stripped(vs), 0);
+    }
+    const auto plain = compile(basic);
+    const auto first = build(plain, 0);
+    const auto packed = vertex(R"(
+        float2 uv : TEXCOORD0; float2 atlas : TEXCOORD1;
+        float3 normal : NORMAL; float ao : TEXCOORD2;
+        float4 pos : SV_Position;
+        float3 tangent : TANGENT; float handedness : TEXCOORD3;
+        float4 tint : COLOR0;
+    )");
+    const auto packedLink = build(packed, 2);
+    vr::PositionLinkCache positions;
+    auto position=[&](const Blob& vs,vr::ShaderLink& link) {
+        return positions.get(vs->GetBufferPointer(),vs->GetBufferSize(),link);
+    };
+    vr::ShaderLink simplePos,packedPos,repeat;
+    expect(position(plain,simplePos) && position(packed,packedPos) &&
+           simplePos.bytecode.Get()!=packedPos.bytecode.Get(),"Incompatible position links shared a shader");
+    expect(position(stripped(packed),repeat) && packedPos.bytecode.Get()==repeat.bytecode.Get() &&
+           matches(packed,repeat.bytecode),"Failed to reuse a verified packed position link");
+    expect(get(packed,cLink) && cLink.bytecode.Get()!=repeat.bytecode.Get(),
+           "Material and position links used the same program");
+    expect(!positions.get(packed->GetBufferPointer(),packed->GetBufferSize()-1,repeat) && !repeat.bytecode,
+           "A damaged input reused the last good geometry shader");
+    expect(matches(stripped(packed), packedLink.bytecode), "Stripped packed layout did not match");
+    const auto mixed = vertex(R"(
+        uint4 joints : BLENDINDICES; float4 weights : BLENDWEIGHT;
+        int4 tile : TEXCOORD4; float4 previous : POSITION;
+        float4 pos : SV_Position; float3 axis : BINORMAL;
+    )");
+    build(stripped(mixed), 4);
+    std::string fields;
+    for (UINT slot = 0; slot <= 10; ++slot) {
+        build(vertex(fields + "float4 pos:SV_Position;"), slot);
+        const auto index = std::to_string(slot);
+        fields += "float4 f" + index + ":TEXCOORD" + index + ";";
+    }
+
+    const auto uv = vertex("float4 uv:TEXCOORD0; float4 pos:SV_Position;");
+    const auto link = build(uv, 1);
+    for (const auto mismatch : {
+            "float4 uv:TEXCOORD1; float4 pos:SV_Position;",
+            "float4 uv:COLOR; float4 pos:SV_Position;",
+            "uint4 uv:TEXCOORD0; float4 pos:SV_Position;",
+            "float2 uv:TEXCOORD0; float4 pos:SV_Position;",
+            "float4 pos:SV_Position; float4 uv:TEXCOORD0;"}) {
+        expect(!matches(vertex(mismatch), link.bytecode), "Mismatched signature was accepted");
+    }
+    expect(!matches(plain, otherMatrix("b1", "row_major")), "Accepted GS b1");
+    expect(!matches(plain, otherMatrix("b0", "column_major")), "Accepted transposed matrix layout");
+    expect(!matches(plain, plain), "Accepted a VS as a GS");
+    expect(!matches(plain, stripped(first.bytecode)), "Accepted unverifiable GS constants");
+    reject(vertex("float4 pos:SV_Position; float clip:SV_ClipDistance;"), first);
+    reject(vertex("float4 pos:SV_Position; float cull:SV_CullDistance;"), first);
+    reject(vertex("float4 pos:SV_Position; float4 extra:CUSTOM_PAYLOAD;"), first);
+    reject(vertex("float4 pos:TEXCOORD;"), first);
+    reject(compile("float4 main():SV_Target {return 1;}", "ps_5_0"), first);
+    vr::ShaderLink bad;
+    expect(!vr::buildShaderLink(nullptr, 0, bad), "Accepted null bytecode");
+    expect(!vr::buildShaderLink(plain->GetBufferPointer(), plain->GetBufferSize()-1, bad),
+           "Accepted truncated bytecode");
+    std::puts("PASS: packed and mixed VS layouts, stripped DXBC, slots 0-10, linkage and rejection cases.");
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "ShaderLink tests failed: %s\n", e.what());
+    return 1;
+}

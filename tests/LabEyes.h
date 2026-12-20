@@ -1,0 +1,954 @@
+#pragma once
+#include "CapturedBatch.h"
+#include "BoomProbe.h"
+#include "SceneClock.h"
+#include "NativeStereo.h"
+#include "SurfaceReplay.h"
+#include "LitStereo.h"
+#include "SceneAngles.h"
+#include "Heading.h"
+#include "WalkingPosition.h"
+#include "OrbitCapture.h"
+#include "CasterLayer.h"
+#include "ConeOverlap.h"
+#include "WorldObserver.h"
+#include "WorldParity.h"
+#ifdef GW2VR_EYE_AUDIT
+#include "EyeAudit.h"
+#endif
+#include <future>
+#include <chrono>
+#include <cmath>
+#include <limits>
+
+namespace vr::lab {
+// This runs only in the opt-in lab. The private OpenXR D3D device permits
+// multithreaded creation. Its immediate context stays on the XR worker.
+inline std::atomic<bool> show{}, discard{}, panorama{};
+inline std::atomic<bool> retired{};
+inline std::atomic<bool> basicGeometry{};
+inline constexpr unsigned solidSurfaces=3;
+inline std::atomic<bool> recoverSurfaces{true};
+inline std::atomic<bool> scanAllPixels{true};
+struct SurfaceReport {
+    unsigned id{},eligible{},unknown{},staged{},inputs{},fitted{},prepared{},failed{};
+    ULONGLONG adoptedAt{};
+    int left{-1},right{-1};
+    bool paired{},dense{},prefetched{};
+    unsigned effectsTested{},effectsStaged{},effectsRendered{};
+    unsigned surfaceCandidates{},surfaceStaged{},surfaceReady{},surfaceSubmitted{};
+#ifdef GW2VR_EYE_AUDIT
+    unsigned stateFallback{},materialFallback{},linkFallback{},nativeReady{};
+#endif
+    SourceProjection projection{};
+    unsigned fxSeen{},fxDraws{},fxAdd{},fxSolid{},fxStart{},eyeMode{},neutralBinds{};
+    bool fxSingle{};
+    HRESULT fxResult{};
+    unsigned fxReadOnly{},fxBlendable{},fxEligible{};
+    bool fxSent{},fxRead{};
+    bool fxLoaded{},fxLeft{},fxRight{};
+    int fxPixels[2]{-1,-1};
+    LitStereo::SkyEvidence sky{};
+    bool dome{};
+    SceneClock::Sample sceneClock{};
+    StereoFraming::Aim aim{};
+};
+inline std::atomic<SurfaceReport> surfaceReport{};
+inline std::atomic<unsigned> draws{}, shown{}, failed{}, shading{solidSurfaces}, ageMs{};
+inline std::atomic<bool> atmosphere{false},rememberTurns{},mergeFull{};
+inline std::atomic<unsigned> angles{},historyViews{},historyDraws{};
+// A single primary packet bridges a completed manual sweep into walking.
+// Only the display worker switches modes, after both eyes finish the old pair.
+inline std::atomic<unsigned> walkPacket{},surveyViews{};
+inline std::atomic<float> walkAdvance{0.f};
+inline std::atomic<bool> followPosition{};
+inline std::atomic<bool> followAvatar{},avatarActive{};
+inline std::atomic<ConeOverlap::Reading> coneReading{ConeOverlap::Reading{}};
+// The locked observer's world yaw, in XR radians (positive to the left).
+// Read only while avatarActive, and reject a reset between the two loads.
+inline std::atomic<float> observerYaw{std::numeric_limits<float>::quiet_NaN()};
+inline std::atomic<unsigned> shadowLayers{};
+inline std::atomic<float> avatarDistance{2.8f},avatarHeight{1.9f},avatarMargin{};
+inline std::atomic<float> fittedBack{},fittedHeight{},sourceFov{};
+inline std::atomic<float> wheelRatio{}; // zero disables custom zoom
+inline std::atomic<float> offCameraLight{.15f};
+inline std::atomic<float> orbitMetres{},closer{};
+inline std::atomic<bool> liveFront{},frontHeld{},frontStopped{};
+inline std::atomic<bool> levelHorizon{true};
+inline std::atomic<bool> hasLighting{}, continuous{}, extendSky{true};
+inline std::atomic<unsigned> staleAfterMs{650};
+// Last sequence belonging to the previous uninterrupted view of the map.
+inline std::atomic<unsigned> mapThrough{};
+inline std::atomic<ULONGLONG> mapPauseTime{};
+inline unsigned maxAge(int refreshHz) {
+    return std::max(650u,1000u/unsigned(std::max(1,refreshHz))+250u);
+}
+
+// Retiring a capture can free thousands of buffers and texture leases.
+// Keep this off the presentation path, and never allow a queue to grow.
+// Only CPU-side data crosses this boundary, after the renderer has stopped
+// reading it. Waiting is permitted only during final shutdown.
+class RetiredBatch {
+    std::future<void> release_;
+public:
+    bool ready() {
+        if(!release_.valid()) return true;
+        if(release_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return false;
+        release_={};
+        return true;
+    }
+    void handoff(std::shared_ptr<CapturedBatch> batch) noexcept {
+        if(!batch) return;
+        try {
+            if(!ready()) return; // previous cleanup busy, free this one inline
+            release_=std::async(std::launch::async,[packet=std::move(batch)]() mutable {packet.reset();});
+        } catch(...) {} // No thread-pool capacity. Destruction still releases the entire packet.
+    }
+};
+
+class Eyes {
+    RetiredBatch retiredBatch_;
+#ifdef GW2VR_EYE_AUDIT
+    std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
+#endif
+    std::future<std::unique_ptr<NativeStereo>> pending_;
+    std::unique_ptr<NativeStereo> live_, spare_;
+    Sample lighting_,nextLight_;
+    study::Recorder record_;
+    LitStereo lit_;
+    ledger::WorldParity parity_;
+    SurfaceReplay surfaceReplay_;
+    SceneAngles scenes_;
+    MatchedFrame::Imports imports_,fxImports_;
+    LightReader lightReader_,reflectionReader_,atlasReader_;
+    struct SurfaceInputs {
+        std::shared_ptr<CapturedBatch> packet;
+        std::shared_ptr<StreamTicket> ticket;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> vb;
+        std::shared_ptr<SurfacePages> positions;
+    } pendingSurfaces_;
+    BlockReader blocks_;
+    StreamReader streams_;
+    unsigned mode_{};
+    bool soften_{},aerial_{},level_{},aligned_{},recover_{};
+    bool dense_{};
+    SurfaceReport incomingStats_,stats_;
+    bool manual_{},history_{},combined_{},overlays_{};
+    WalkingPosition offset_{};
+    WalkAvatar player_{},nextPlayer_{};
+    WalkAnchor walkAnchor_;
+    BoomProbe boom_;
+    ZoomSmoothing zoomSmoothing_;
+    SeatFit seatFit_;
+    StereoFraming optics_{};
+    WalkObserver observer_{};
+    float pairDeskYaw_=DeskTurn::unset;
+    ULONGLONG menuThrough_{};
+    bool menuActive_{};
+    ConeOverlap::Reading leftCone_{};
+    CasterHistory casters_;
+    NeutralLight stableLight_;
+    std::shared_ptr<CapturedBatch> pendingShadow_;
+    ULONGLONG pairTime_{};
+    unsigned shadowPair_{};
+    void resetShadows() {
+        pendingShadow_.reset();
+        casters_.reset();
+        shadowPair_=0;
+        shadowLayers=0;
+    }
+    ULONGLONG liveTime_{},nextTime_{};
+    unsigned sequence_{}, building_{};
+#ifdef GW2VR_EYE_AUDIT
+    EyeAudit audit_;
+    unsigned coverageSequence_{};
+    ULONGLONG auditReceived_{},auditBuild_{};
+#endif
+    // origin_ is the fixed sweep reference. anchor_ follows only successful
+    // front replacements and is the coordinate frame used by the renderer.
+    good_render::Camera origin_{},anchor_{},incoming_{};
+    CameraDelta originToFront_{{1,0,0,0,1,0,0,0,1},{}};
+    Heading heading_;
+    static void releaseHeading() {
+        avatarActive=false;
+        coneReading.store(ConeOverlap::Reading{});
+        observerYaw=std::numeric_limits<float>::quiet_NaN();
+    }
+    float advance_{};
+    bool refreshing_{},importedThisFrame_{};
+    // Only the XR thread owns the immediate context. The producer has
+    // completed its fence before publishing this single, immutable packet.
+    // Import the textures and launch at most one builder per display frame.
+    // Visibility and the current pair always change in prepare(), never here.
+    void beginImport(ID3D11Device* device,ID3D11DeviceContext* ctx,bool prefetch) {
+        if(importedThisFrame_ || pending_.valid() || failed || discard) return;
+        auto batch=takeBatch();
+        if(!batch) return;
+        importedThisFrame_=true;
+        building_=batch->sequence;
+#ifdef GW2VR_EYE_AUDIT
+        eyeState(sequence_,2);
+        auditReceived_=GetTickCount64();
+        const auto received=monotonicMs();
+        if((building_%3)==0) {
+            FILE* log=nullptr;
+            if(!fopen_s(&log,GW2VR_AUDIT_DIR "capture.tsv","a") && log) {
+                std::fprintf(log,"%u %llu %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",building_,batch->time,
+                    batch->began,batch->sealedAt,batch->readAt,batch->readMs,batch->publishedAt,received,batch->stagingMs);
+                std::fclose(log);
+            }
+        }
+#endif
+        incomingStats_={};
+        incomingStats_.prefetched=prefetch;
+        incomingStats_.id=building_;incomingStats_.eligible=batch->eligible;
+        incomingStats_.unknown=batch->unknown;incomingStats_.staged=batch->staged;
+        incomingStats_.inputs=unsigned(batch->draws.size());incomingStats_.fitted=unsigned(batch->mesh.parts.size());
+        incomingStats_.effectsTested=batch->effectsTested;
+        incomingStats_.effectsStaged=batch->effectsStaged;
+        incomingStats_.surfaceCandidates=batch->surfaceCandidates;
+        incomingStats_.surfaceStaged=batch->surfaceStaged;
+        incomingStats_.surfaceReady=unsigned(batch->surfaces.size());
+        const auto projection=incomingStats_.projection=SourceProjection::from(batch->mesh);
+        incomingStats_.fxSeen=batch->fxSeen;incomingStats_.fxDraws=batch->fxDraws;
+        incomingStats_.fxStart=batch->fxStart;
+        incomingStats_.fxSingle=batch->fxSingle;incomingStats_.fxResult=batch->fxResult;
+        incomingStats_.fxReadOnly=batch->fxReadOnly;incomingStats_.fxBlendable=batch->fxBlendable;
+        incomingStats_.fxEligible=batch->fxEligible;incomingStats_.fxSent=bool(batch->fx.color);
+        incomingStats_.fxAdd=batch->fxAdd;incomingStats_.fxSolid=batch->fxSolid;
+        refreshing_=liveFront.load() && panorama.load() && !batch->mergeAngle;
+        incoming_=batch->camera;
+        nextPlayer_=batch->avatar;
+        nextLight_={};
+        nextTime_=batch->time;
+        try {
+            stage(10);
+            auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_,&blocks_,&streams_,&batch->surfaces,&reflectionReader_,&atlasReader_);
+            stage(11);
+#ifdef GW2VR_EYE_AUDIT
+            if((building_%9)==0) {
+                FILE* fp=nullptr;
+                if(!fopen_s(&fp,GW2VR_AUDIT_DIR "uploads.tsv","a") && fp) {
+                    std::fprintf(fp,"%u %llu %u %u %u %u\n",building_,batch->time,
+                         unsigned(lights.atlas!=nullptr),unsigned(lights.atlasView.Get()!=nullptr),
+                         unsigned(lights.view.Get()!=nullptr),unsigned(lights.mirror.Get()!=nullptr));
+                    std::fclose(fp);
+                }
+            }
+#endif
+            if(batch->matched.read(device,ctx,nextLight_,&imports_)) {
+                Sample effect;
+                if(batch->fx.color && batch->fx.info.sequence==batch->matched.info.sequence &&
+                   batch->fx.read(device,ctx,effect,&fxImports_)) {
+                    incomingStats_.fxRead=true;
+                    if(batch->fx.colorPair) {
+                        nextLight_.opaqueColor=std::move(effect.opaqueColor);
+                        nextLight_.surfaceColor=std::move(effect.surfaceColor);
+                    } else {
+                    // Derive the game depth curve from the current
+                    // calibrated meshes. Good Render's near and far
+                    // planes belong to a different projection.
+                    if(projection) {
+                        nextLight_.effectColor=effect.world;nextLight_.effectDepth=effect.depth;
+                        nextLight_.effectSlope=projection.slope;
+                        nextLight_.effectOffset=projection.offset;
+                        incomingStats_.fxLoaded=true;
+                    }
+                    }
+                }
+                try {
+                    lit_.init(device);
+                    if(nextLight_.surfaceColor) {
+#ifdef GW2VR_EYE_AUDIT
+                        nextLight_.auditSource=nextLight_.world;
+#else
+                        if(auto* log=ledger::observer;log && log->recording && log->recording->pending())
+                            nextLight_.auditSource=nextLight_.world;
+#endif
+                    }
+                }
+                catch(...) { nextLight_={}; }
+            }
+            stage(12);
+            Microsoft::WRL::ComPtr<ID3D11Device> dev=device;
+            if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) ||
+               (lights.ticket && !lights.vb))) {
+                rejectFront();
+            } else if(live_ && lights.ticket && !lights.vb) {
+                // Retain both prior eyes. The rejected ticket forces
+                // the producer back to ordinary staging next time.
+                nextLight_={};
+                importedBatch=building_;
+            } else {
+                if((!panorama || refreshing_) && live_) {
+                    if(!spare_) spare_=std::make_unique<NativeStereo>();
+                    live_->handOffCache(*spare_);
+                }
+                if(shadowScenery && !batch->supplement.points.empty()) pendingShadow_=batch;
+                if(nextLight_.surfaceColor) pendingSurfaces_={batch,lights.ticket,lights.vb,std::make_shared<SurfacePages>()};
+                const auto clip=nextLight_.surfaceColor?projection.clip:ClipSource{};
+#ifdef GW2VR_EYE_AUDIT
+                auditBuild_=GetTickCount64();
+#endif
+                pending_=std::async(std::launch::async,[dev,clip,positions=pendingSurfaces_.positions,
+                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_)
+#ifdef GW2VR_EYE_AUDIT
+                    ,finished=&auditFinished_
+#endif
+                ]() mutable {
+                    auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
+                    result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
+                                 &batch->between,positions.get());
+#ifdef GW2VR_EYE_AUDIT
+                    finished->store(GetTickCount64());
+#endif
+                    return result;
+                });
+                if(continuous && (!panorama || refreshing_) && live_) importedBatch=building_;
+            }
+        } catch(...) {
+            pendingShadow_.reset();
+            pendingSurfaces_={};
+            if(refreshing_ && live_) rejectFront();
+            else { failed=building_; nextLight_={}; }
+        }
+    }
+    void rejectFront() {
+        nextLight_={};
+        frontHeld=true;
+        // Release the producer without reporting the rejected packet as
+        // shown. Both eyes keep rendering the preceding complete panorama.
+        importedBatch=building_;
+    }
+    bool replaceFront(ID3D11Device* device,std::unique_ptr<NativeStereo>& result) {
+        CameraDelta change{},fromOrigin{};
+        if(frontStopped || !nearStart(origin_,incoming_) ||
+           !relativeCamera(anchor_,incoming_,change) || !relativeCamera(origin_,incoming_,fromOrigin)) return false;
+        const bool hadPrimary=lighting_.world && lighting_.depth;
+        const bool newPrimary=nextLight_.world && nextLight_.depth;
+        if((hadPrimary || scenes_.count()) && !newPrimary) return false;
+        // Try lighting on an independent list of private SRVs. The actual
+        // move of saved geometry is the last operation allowed to fail.
+        auto candidate=scenes_;
+        if(scenes_.count()) {
+            if(!candidate.rebase(device,nextLight_) || candidate.count()<scenes_.count()) return false;
+        } else if(newPrimary) candidate.start(device,nextLight_);
+        if(live_->mergedCount() && !result->inheritAngles(*live_,change)) return false;
+        scenes_=std::move(candidate);
+        spare_=std::move(live_);
+        live_=std::move(result);
+        lighting_=std::move(nextLight_);
+        anchor_=incoming_;
+        originToFront_=fromOrigin;
+        liveTime_=nextTime_;
+        hasLighting=newPrimary || scenes_.count()!=0;
+        frontHeld=false;
+        return true;
+    }
+public:
+    bool align(Eye& eye) {
+        aligned_=false;
+        // WalkObserver already handles the locked level heading in draw().
+        if(observer_.valid) return true;
+        if(!manual_) {
+            // A temporary loss of the avatar still leaves a valid scene
+            // camera. Use the same measured desk direction for both eyes.
+            if(std::isfinite(pairDeskYaw_)) {
+                aligned_=Heading::desk(anchor_,pairDeskYaw_,eye);
+                return aligned_;
+            }
+            if(level_) {
+                auto horizontal=anchor_;
+                float n=std::hypot(horizontal.front[0],horizontal.front[2]);
+                if(n>.01f) {
+                    horizontal.front[0]/=n;horizontal.front[1]=0;horizontal.front[2]/=n;
+                    horizontal.up[0]=horizontal.up[2]=0;horizontal.up[1]=1;
+                    // Lock the azimuth of the first view. Transform from a level
+                    // world basis to the actual pitched capture after alignment.
+                    if(heading_.align(horizontal,eye)) {
+                        aligned_=Heading::level(anchor_,eye);
+                        return aligned_;
+                    }
+                }
+            }
+            return heading_.align(anchor_,eye);
+        }
+        // Locked panorama poses start in the original sweep basis, even
+        // after hiding, recentering or replacing the primary camera.
+        Eye local=eye;
+        if(level_) Heading::level(origin_,local);
+        Heading locked;
+        if(!locked.align(origin_,local) || !locked.align(anchor_,local)) return false;
+        eye=local;
+        aligned_=true;
+        return true;
+    }
+    // With heading lock disabled the current stereo pair is still valid.
+    // Acquire a new heading only at the next pair boundary.
+    void unlockHeading() {heading_.reset();walkAnchor_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
+    void recenter() {releaseHeading();unlockHeading();}
+    // A temporary Screen view can drop the source frame. Retain only the
+    // neutral heading and wait for a new walking pair on the way back.
+    void missingProjection(bool screen,bool lockHeading) {
+        if((screen || menuActive_) && continuous && show && !panorama && !discard && followAvatar && rememberTurns) {
+            if(screen) {menuActive_=true;menuThrough_=GetTickCount64();}
+            releaseHeading();
+            if(!lockHeading) unlockHeading();
+            shown=0;
+        } else recenter();
+    }
+    void optics(StereoFraming value) noexcept {optics_=value;}
+    ~Eyes() { draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=shadowLayers=0;hasLighting=false;releaseHeading();surfaceReport.store({}); }
+    // Called even when the headset is asleep or projection has fallen back
+    // to Screen. Drain a late build without waiting on the display worker.
+    void retireIfClosed() {
+        if(!discard.load() || retired.load() || !retiredBatch_.ready()) return;
+        if(pending_.valid()) {
+            if(pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
+            pending_={};
+        }
+        resetShadows();
+        record_.abort();
+        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};blocks_={};streams_={};
+        pendingSurfaces_={};
+        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();stableLight_={};
+        surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
+        fittedBack=fittedHeight=sourceFov=0.f;
+        recenter();
+        observer_={};player_={};nextPlayer_={};offset_={};
+        sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
+        menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
+        draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
+        surfaceReport.store({});
+        // The producer must see this acknowledgement before reusing sequence
+        // numbers or releasing a single borrowed DXGI handle.
+        retired=true;
+    }
+    // A game frame can finish while we are rendering the eyes. If the
+    // builder is idle, let it run during the normal wait for the next
+    // headset frame. Neither a map pause nor a manual sweep can start it.
+    bool acceptsEarlyPacket() const {
+        return !importedThisFrame_ && !pending_.valid() && !failed && !discard &&
+            sequence_ && live_ && show && continuous && rememberTurns && followAvatar &&
+            !panorama && !liveFront && !menuActive_ && shown.load()==sequence_ &&
+            consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
+    }
+    void afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+        if(acceptsEarlyPacket()) beginImport(device,ctx,true);
+    }
+    bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& fresh,bool lockHeading=true,
+                 unsigned cameraOrigin=0,TrackedView tracked={}) {
+        importedThisFrame_=false;
+        if(discard.load()) {
+            retireIfClosed();
+            return false;
+        }
+        if(pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+#ifdef GW2VR_EYE_AUDIT
+            const auto auditReady=GetTickCount64();
+            eyeState(building_,1);
+#endif
+            stage(3);
+            auto shadows=std::move(pendingShadow_);
+            auto surfaces=std::move(pendingSurfaces_);
+            try {
+                auto result=pending_.get();
+                if(result && result->count()) {
+                    if(auto* log=ledger::observer)
+                        parity_.select(ctx,log->spatial,nextLight_.info,log->elapsed());
+                    // Resolve draw ownership only after the builder has
+                    // verified shader links and every required resource.
+                    if(surfaces.packet && nextLight_.surfaceColor) try {
+                        const auto projection=incomingStats_.projection;
+                        ID3D11ShaderResourceView* coverage=nullptr;
+#ifdef GW2VR_EYE_AUDIT
+                        coverageSequence_=0;
+#endif
+                        if(projection) try {
+                            const auto& mesh=surfaces.packet->surfaces;
+                            auto* labels=ledger::observer ? parity_.trace(device,ctx,nextLight_.info,
+                                ledger::observer->elapsed(),mesh) : nullptr;
+                            coverage=surfaceReplay_.render(device,ctx,nextLight_.info.width,nextLight_.info.height,
+                                mesh,surfaces.ticket.get(),surfaces.vb.Get(),result->surfaceMask(),labels,surfaces.positions.get());
+                            if(labels) parity_.depthTags(coverage,projection.slope,projection.offset);
+                            incomingStats_.surfaceSubmitted=surfaceReplay_.submitted;
+                        } catch(...) {coverage=nullptr;}
+                        stage(4);
+                        auto* native=coverage?surfaceReplay_.nativeDepth():nullptr;
+#ifdef GW2VR_EYE_AUDIT
+                        if(coverage) coverageSequence_=building_;
+                        const auto& mask=result->surfaceMask();
+                        for(size_t i=0;i<surfaces.packet->surfaces.size();++i) {
+                            const auto& s=surfaces.packet->surfaces[i];
+                            if(s.overlay==OverlayBlend::None) ++incomingStats_.stateFallback;
+                            else if(!s.material) ++incomingStats_.materialFallback;
+                            else if(!native || i>=mask.size() || !mask[i]) ++incomingStats_.linkFallback;
+                            else ++incomingStats_.nativeReady;
+                        }
+                        if(building_%18==1) {
+                            FILE* fp=nullptr;
+                            const auto& errors=result->surfaceErrors();
+                            if(incomingStats_.linkFallback &&
+                               !fopen_s(&fp,GW2VR_AUDIT_DIR "preparation.log","a") && fp) {
+                                for(size_t i=0;i<errors.size();++i) if(!errors[i].empty())
+                                    std::fprintf(fp,"%u %zu %s\n",building_,i,errors[i].c_str());
+                                std::fclose(fp);
+                                fp=nullptr;
+                            }
+                            if(!fopen_s(&fp,GW2VR_AUDIT_DIR "replay.tsv","a") && fp) {
+                                for(size_t i=0;i<surfaces.packet->surfaces.size();++i) {
+                                    auto& s=surfaces.packet->surfaces[i];
+                                    std::fprintf(fp,"%u %zu %zu %u %u %u %u %u %u",building_,i,s.indices.size(),unsigned(s.overlay),
+                                        s.material?s.material->program->textures:0,s.material?s.material->program->cubes:0,
+                                        i<result->surfaceMask().size()?result->surfaceMask()[i]:0,native?1u:0u,
+                                        s.material?s.material->screenInputs:0);
+                                    std::fprintf(fp," %u %u\n",UINT(s.factors.src),UINT(s.factors.dst));
+                                }
+                                std::fclose(fp);
+                            }
+                        }
+#endif
+                        ID3D11ShaderResourceView* readers=nullptr;
+                        if(shading.load()==solidSurfaces && result->refractiveInputs())
+                            readers=lit_.measureReaders(ctx,nextLight_.info,[&](auto* depth,const Eye& source) {
+                                result->sourceTransmission(ctx,depth,nextLight_.info.width,nextLight_.info.height,
+                                    source,nextLight_.opaqueColor.Get(),nextLight_.depth.Get());
+                            });
+                        if(auto* log=ledger::observer)
+                            parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Surface,
+                                nextLight_.info,Eye{},nextLight_.info.width,nextLight_.info.height,
+                                nextLight_.depth.Get(),nextLight_.opaqueColor.Get(),coverage,
+                                nextLight_.surfaceColor.Get(),native,readers);
+                        ComPtr<ID3D11ShaderResourceView> before,after;
+                        if(ledger::observer && parity_.compare(nextLight_.info,ledger::observer->elapsed())) {
+                            before=nextLight_.opaqueColor;
+                            after=nextLight_.surfaceColor;
+                        }
+                        incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
+                                                              projection.offset,native,readers,SurfaceDepth::end);
+                        result->enableSurfaces(native && incomingStats_.fxLoaded,incomingStats_.fxLoaded);
+                        if(before && after && ledger::observer) {
+                            auto* log=ledger::observer;
+                            parity_.composite(ctx,log->spatial,log->elapsed(),nextLight_.info,nextLight_.depth.Get(),
+                                before.Get(),after.Get(),result->encodedOutput(),[&](auto* rt,auto* z,const Eye& camera,UINT w,UINT h){
+                                    if(readers) result->sourceTransmission(ctx,z,w,h,camera,
+                                        before.Get(),nextLight_.depth.Get(),rt);
+                                    result->draw(ctx,rt,w,h,camera,false,true,true,false,&stableLight_,true,
+                                        before.Get(),nextLight_.depth.Get(),nullptr,nullptr,z);
+                                });
+                        }
+                        stage(5);
+                    } catch(...) {nextLight_={};}
+                    bool adopted=true;
+                    incomingStats_.prepared=unsigned(result->count());
+                    incomingStats_.effectsRendered=unsigned(result->overlayDraws());
+                    incomingStats_.failed=result->failed();
+                    const bool leaving=refreshing_ && live_ && walkPacket.load()==building_;
+                    if(leaving && (frontStopped || !nearStart(origin_,incoming_) ||
+                        (lighting_.world && lighting_.depth && (!nextLight_.world || !nextLight_.depth)))) {
+                        adopted=false;
+                        rejectFront();
+                    } else if(!leaving && refreshing_ && live_) {
+                        adopted=replaceFront(device,result);
+                        if(!adopted) rejectFront();
+                    } else if(!leaving && panorama && live_) {
+                        CameraDelta delta;
+                        if(relativeCamera(incoming_,anchor_,delta) &&
+                           std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])<=42.f) {
+                            // A complete scene can outgrow the geometry budget.
+                            // Keep the previous draws and use the observed pair
+                            // for lighting and gaps even when that happens.
+                            const float range=orbitRange(anchor_,incoming_);
+                            if(range>0) orbitMetres=range;
+                            const bool mesh=live_->append(std::move(*result),delta,true,nextTime_);
+                            const bool color=scenes_.append(device,nextLight_,delta);
+                            if(!mesh && !color) mergeFull=true;
+                            hasLighting=bool(lighting_.world && lighting_.depth) || scenes_.count()>0;
+                        } else mergeFull=true;
+                        nextLight_={};
+                    } else {
+                        const bool tracking=followAvatar.load() &&
+                            (leaving || (!panorama && continuous && rememberTurns));
+                        const auto historyAvatar=tracking ? nextPlayer_ : WalkAvatar{};
+                        if(leaving) {
+                            // A valid new front is useful even when every side
+                            // is over budget, too old or unsuitable for walking.
+                            result->seedWalking(*live_,anchor_,incoming_,nextTime_,historyAvatar);
+                            walkAdvance=std::clamp(orbitMetres.load()*closer.load()*.01f,0.f,12.f);
+                            recenter();
+                            rememberTurns=continuous=true;
+                            panorama=false;
+                        } else if(mapThrough.load() && sequence_<=mapThrough.load()) {
+                            scenes_.clear();
+                            resetShadows();
+                        } else if(live_ && !panorama && continuous && rememberTurns)
+                            result->rollAngles(*live_,anchor_,liveTime_,incoming_,nextTime_,
+                                               tracking ? player_ : WalkAvatar{},historyAvatar,optics_);
+                        stage(6);
+                        surveyViews=unsigned(result->rollingSeeds());
+                        historyViews=unsigned(result->rollingViews());
+                        historyDraws=unsigned(result->rollingDraws());
+                        origin_=anchor_=incoming_;
+                        player_=nextPlayer_;
+                        // A solve can arrive on a later scene. Adopt its
+                        // original camera and time only after the matching
+                        // delivery packet has passed ordinary validation.
+                        if(shadows && shadows->supplementTime>mapPauseTime.load() &&
+                           shadowScenery && followAvatar && !panorama &&
+                           continuous && rememberTurns && player_.valid) {
+                            try { casters_.adopt(device,*shadows); }
+                            catch(...) { resetShadows(); }
+                        }
+                        originToFront_={{1,0,0,0,1,0,0,0,1},{}};
+                        stage(7);
+                        spare_=std::move(live_);
+                        live_=std::move(result);
+                        lighting_=std::move(nextLight_);
+                        liveTime_=nextTime_;
+                        hasLighting=bool(lighting_.world && lighting_.depth);
+                        if(panorama) scenes_.start(device,lighting_);
+                        else if(continuous && rememberTurns) {
+                            if(!sequence_ && hasLighting) {scenes_.start(device,lighting_);scenes_.clear();}
+                            if(leaving) scenes_.seedWalk(device,lighting_,liveTime_,historyAvatar);
+                            else scenes_.update(device,lighting_,liveTime_,true,historyAvatar);
+                        }
+                        else scenes_.clear();
+                    }
+                    stage(8);
+                    if(adopted) {
+                        sequence_=building_;stats_=incomingStats_;
+                        stats_.adoptedAt=GetTickCount64();
+#ifdef GW2VR_EYE_AUDIT
+                        if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {
+                            FILE* file=nullptr;
+                            if(!fopen_s(&file,GW2VR_AUDIT_DIR "latency.tsv","a") && file) {
+                                const auto finished=auditFinished_.load();
+                                std::fprintf(file,"%u %llu %llu %llu %llu %llu %llu %.3f %.3f %.3f %.3f\n",
+                                    sequence_,nextTime_,auditReceived_-nextTime_,auditBuild_-auditReceived_,
+                                    finished-auditBuild_,auditReady-finished,stats_.adoptedAt-auditReady,
+                                    live_->programMs(),live_->bufferMs(),live_->imageMs(),live_->blockMs());
+                                std::fclose(file);
+                            }
+                        }
+#endif
+                    }
+                    draws=unsigned(live_->count());
+                    angles=std::max(scenes_.count(),hasLighting.load()?1u:0u);
+                } else if(refreshing_ && live_) rejectFront();
+                else failed=building_;
+            } catch(...) {
+                if(refreshing_ && live_) rejectFront();
+                else failed=building_;
+            }
+            // These are two aliases of the same capture if both passes
+            // referenced it. Transfer its final owner to the recycler.
+            if(surfaces.packet) shadows.reset();
+            else surfaces.packet=std::move(shadows);
+            retiredBatch_.handoff(std::move(surfaces.packet));
+        }
+        stage(9);
+        eyeMark(1);
+        beginImport(device,ctx,false);
+        stage(13);
+        // Latch per-pair settings together. Changes from the UI must
+        // never affect only the second eye.
+        const bool manual=manual_=panorama.load();
+        const bool walking=!manual && rememberTurns && continuous;
+        history_=manual || walking;
+        combined_=history_ && scenes_.count()>(lighting_.world && lighting_.depth?1u:0u);
+        overlays_=captureOverlays.load();
+        level_=history_ && levelHorizon.load();
+        const auto now=GetTickCount64();
+        const auto age=now-liveTime_;
+        if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
+        const bool stale=continuous && !manual && (menuActive_ || age>staleAfterMs.load() ||
+                          (mapThrough.load() && sequence_<=mapThrough.load()));
+        const bool chase=walking && followAvatar;
+        if(!chase || !lockHeading || !player_.valid) walkAnchor_.reset();
+        // Never acquire a new locked heading from an expired geometry packet.
+        const bool aligned=tracked.valid && std::isfinite(tracked.desk);
+        pairDeskYaw_=chase && lockHeading ? (aligned?tracked.desk:fresh.deskYaw) : DeskTurn::unset;
+#ifdef GW2VR_EYE_AUDIT
+        cameraOrigin=audit_.cameraMode(cameraOrigin);
+#endif
+        const float requested=chase && !cameraOrigin ? wheelRatio.load() : 0.f;
+        const float zoom=zoomSmoothing_.pair(requested,now);
+        observer_=chase && !stale ? walkAnchor_.measure(anchor_,player_,avatarDistance,avatarHeight,
+            pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr,zoom) : WalkObserver{};
+        // Keep the seat across a missed packet or an open map. A world
+        // change resets calibration with the heading and room-scale pose.
+        if(!(requested>0)) seatFit_.reset();
+        else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_);
+        // Measure before any VR boom contact. The guide is for the
+        // game camera only. It must not feed a stair bounce back into it.
+        stats_.aim=seatFit_.aim(observer_,zoom,anchor_);
+        if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
+            boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_);
+        else boom_.reset();
+        avatarMargin=observer_.margin;
+        fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
+                                               observer_.pos[2]-observer_.avatar[2]) : 0.f;
+        fittedHeight=observer_.valid ? observer_.pos[1]-observer_.avatar[1] : 0.f;
+        sourceFov=observer_.valid ? anchor_.fov*57.2957795f : 0.f;
+        pairTime_=now;
+        if(live_) live_->beginPair(chase && !stale ? now : 0);
+        const bool allowShadows=chase && shadowScenery;
+        shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
+        if(!allowShadows && (casters_.count() || pendingShadow_)) resetShadows();
+        // Prefer current materials and the calibrated caster surfaces.
+        // Keep rolling inputs ready for a missing or expired shadow layer.
+        if(shadowPair_) history_=false;
+        else shadowLayers=0;
+        offset_=walking && !chase && followPosition ? WalkingPosition::measure(anchor_,liveTime_,fresh,now) : WalkingPosition{};
+        aligned_=false;
+        advance_=manual ? std::min(18.f,orbitMetres.load()*closer.load()*.01f) :
+            (walking && !chase ? std::clamp(walkAdvance.load(),0.f,12.f) : 0.f);
+        mode_=shading.load();
+        recover_=chase && recoverSurfaces.load();
+        dense_=scanAllPixels.load();
+        stats_.left=stats_.right=-1;
+        stats_.dense=stats_.paired=false;
+        if(mode_ || shadowPair_) stableLight_.intensity(offCameraLight.load());
+        soften_=extendSky.load() && !basicGeometry.load();
+        aerial_=atmosphere.load();
+        ageMs=liveTime_ ? unsigned(std::min<ULONGLONG>(age,UINT_MAX)) : 0;
+        const bool hidden=!show || !live_ || failed;
+        if(hidden || stale) {
+            // The pair is already private. A hidden or stale pair can be
+            // retired without presentation and the next capture may proceed.
+            if(live_) consumedBatch=sequence_;
+            // Stop publishing immediately. A transient builder stall should
+            // not silently recenter on the next (possibly orbited) camera.
+            if(!hidden && chase && player_.valid && lockHeading && (menuActive_ || age<=12000)) {
+                releaseHeading();
+                heading_.reset();
+                aligned_=false;
+            } else recenter();
+            shadowLayers=0;
+            shown=0;
+            return false;
+        }
+        if(observer_.valid) {
+            observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
+            avatarActive=true;
+        } else releaseHeading();
+        return true;
+    }
+    void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
+              const Sample* pointer=nullptr,float eyeOffset=0) {
+        const unsigned step=3+7*index;
+        eyeState(sequence_,0);
+        eyeMark(step);
+        Eye eye=pose;
+        if(observer_.valid) {
+            const bool transformed=observer_.apply(anchor_,eye);
+            const float v=std::tan(.5f*anchor_.fov);
+            const auto lens=transformed ? ConeOverlap::measure(eye,anchor_.aspect*v,v) : ConeOverlap::Reading{};
+#ifdef GW2VR_EYE_AUDIT
+            audit_.lens(index,eye,anchor_.aspect*v,v);
+#endif
+            if(!index) leftCone_=lens;
+            else coneReading.store(ConeOverlap::both(leftCone_,lens));
+        }
+        else if(level_ && !aligned_) Heading::level(anchor_,eye);
+        aligned_=false;
+        offset_.apply(eye);
+        if(advance_>0) {
+            // Move along the original sweep axis, expressed in the current
+            // front frame. Never integrate offsets from previous refreshes.
+            const auto& r=originToFront_.rotation;
+            eye.position[0]+=advance_*(r[6]-.20f*r[3]);
+            eye.position[1]+=advance_*(r[7]-.20f*r[4]);
+            eye.position[2]-=advance_*(r[8]-.20f*r[5]);
+        }
+        const bool solid=mode_==solidSurfaces;
+        const bool late=mode_ && overlays_ && live_->overlayDraws();
+        if(auto* log=ledger::observer;log && log->recording)
+            record_.begin(ctx,log->recording,lighting_,eye,index,solid && hasLighting && !menuActive_,
+                          stats_.fxStart,pairTime_);
+#ifdef GW2VR_EYE_AUDIT
+        audit_.begin(observer_.valid && hasLighting && mode_,index,eye,anchor_,!lit_.hasReference(lighting_));
+        if(!index && sequence_ && coverageSequence_==sequence_ && lighting_.separated) {
+            audit_.step(ctx,surfaceReplay_.coverageDepth(),0,"coverage");
+            audit_.step(ctx,surfaceReplay_.nativeDepth(),0,"accepted");
+        }
+#endif
+        if(!index && solid && hasLighting && lighting_.separated) {
+            lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
+                live_->draw(ctx,reference,w,h,camera,false,true,false,false,&stableLight_);
+                if(auto* log=ledger::observer)
+                    parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Desktop,lighting_.info,
+                        camera,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView());
+#ifdef GW2VR_EYE_AUDIT
+                audit_.step(ctx,reference,0,"reference");
+                audit_.step(ctx,live_->depthView(),0,"reference-depth");
+#endif
+                return live_->depthView();
+            });
+        }
+        if(!index && solid && hasLighting &&
+           (live_->refractiveInputs()&Material::reflection) && live_->mirror()) {
+            lit_.measureReflection(ctx,w,h,lighting_.info,live_->mirror(),[&](const ReflectionPlane& plane){
+                return live_->reflectedDepth(ctx,w,h,plane,&stableLight_);
+            });
+        }
+#ifdef GW2VR_EYE_AUDIT
+        if(!index) audit_.owners(ctx,rt,*live_,w,h,eye,history_,&stableLight_);
+#endif
+        eyeMark(step+1);
+        const ledger::EyeScope visible(index);
+        live_->draw(ctx,rt,w,h,eye,false,true,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+        stats_.eyeMode=mode_;
+        stats_.neutralBinds=unsigned(live_->submission().neutralBinds);
+        // Both eyes use one timestamp and setting. A layer expiring during
+        // a stereo pair must never disappear from just the second eye.
+        if(shadowPair_) {
+            const bool drawn=casters_.draw(ctx,rt,live_->walkingDepth(),w,h,eye,anchor_,pairTime_);
+            if(index==1) shadowLayers=drawn ? shadowPair_ : 0;
+        }
+#ifdef GW2VR_EYE_AUDIT
+#ifdef GW2VR_FRAME_AUDIT
+        if(!index) audit_.history(sequence_,*live_,history_);
+#endif
+        audit_.step(ctx,rt,index,"native");
+        audit_.step(ctx,live_->depthView(),index,"native-depth");
+#endif
+        if(record_.active() && !index) {
+            record_.copy(ctx,rt,"native",true);
+            record_.copy(ctx,live_->depthView(),"native-depth",true);
+        }
+        eyeMark(step+2);
+        if(auto* log=ledger::observer)
+            parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::NativeRight:ledger::View::NativeLeft,
+                lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView());
+        bool finish=false;
+        if(mode_ && hasLighting) {
+            const bool primary=bool(lighting_.world && lighting_.depth);
+            // Lay down the single-view fallback first for unobstructed sky.
+            const bool fill=solid || mode_==2;
+            // Share the pass decision between opaque lighting and the
+            // actual refractive submission. The former supplies the
+            // latter's background even with planar reflections disabled.
+            const auto refraction=solid ? live_->refractiveInputs() : 0u;
+            const auto layer=refraction ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
+            const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
+                                                solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer);
+            const bool full=keep && lit_.denseActive();
+            finish=keep && lighting_.separated && lighting_.displayCurve;
+            if(index==0) {
+                stats_.paired=keep;stats_.dense=full;
+                if(full) stats_.left=lit_.repairedPerMille(0);
+            } else {
+                stats_.paired&=keep;stats_.dense&=full;
+                if(full) stats_.right=lit_.repairedPerMille(1);
+            }
+            // Retain the rolling meshes, never repaint them with stale
+            // scene images. The current frame may still supply missing sky.
+            // In shadow mode only shade previous views where depth matches.
+            if(combined_ && !solid) scenes_.draw(ctx,rt,w,h,eye,live_->depthView(),mode_==2 && !shadowPair_,soften_,keep);
+            stats_.dome=solid && keep && lit_.domeActive();
+            stats_.sky=stats_.dome?lit_.skyEvidence():LitStereo::SkyEvidence{};
+            if(combined_ && solid && keep && soften_ && !stats_.dome) scenes_.sky(ctx,rt,w,h,eye,live_->depthView());
+#ifdef GW2VR_EYE_AUDIT
+            audit_.step(ctx,rt,index,"recovered");
+            audit_.step(ctx,live_->depthView(),index,"visible-depth");
+#ifdef GW2VR_FRAME_AUDIT
+            if(!index && stats_.dome) audit_.step(ctx,lit_.skyObservations(),index,"sky-atlas");
+#endif
+#endif
+            if(record_.active() && !index) record_.copy(ctx,rt,"recovered",true);
+            // Refractive solids own their depth. Their pixel programs read
+            // the opaque result, not the later particles and layers. All
+            // three screen resources have this eye's size and projection.
+            if(keep && refraction) {
+                auto* background=lit_.background(ctx,rt,w,h);
+                auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar);
+                auto* mirror=refraction&Material::reflection ?
+                    lit_.reflection(ctx,w,h,eye,lighting_.info,live_->mirror()):nullptr;
+                const NativeStereo::Refraction inputs{background,depth,mirror};
+                live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
+#ifdef GW2VR_EYE_AUDIT
+                audit_.step(ctx,mirror,index,"mirror");
+                if(!index) {
+                    audit_.step(ctx,live_->mirror(),0,"mirror-source");
+                    audit_.step(ctx,lit_.reflectionDepth(lighting_.info,live_->mirror()),0,"mirror-depth");
+                }
+                audit_.step(ctx,rt,index,"refracted");
+                audit_.step(ctx,live_->depthView(),index,"refracted-depth");
+#endif
+                if(record_.active() && !index) record_.copy(ctx,rt,"refracted");
+            }
+            const bool fx=keep && overlays_ && lighting_.effectColor &&
+                lit_.effects(ctx,rt,w,h,eye,lighting_,live_->depthView(),index);
+#ifdef GW2VR_EYE_AUDIT
+            audit_.step(ctx,rt,index,"fx");
+#endif
+            if(record_.active() && !index) record_.copy(ctx,rt,"fx");
+            if(index<2) stats_.fxPixels[index]=fx ? lit_.effectCount(index) : -1;
+            (index?stats_.fxRight:stats_.fxLeft)=fx;
+        }
+        eyeMark(step+5);
+        if(late) {
+            const auto inputs=live_->screenInputs();
+            auto* background=(inputs&Material::background)?lit_.background(ctx,rt,w,h):nullptr;
+            auto* depth=(inputs&Material::softDepth)?lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar):nullptr;
+#ifdef GW2VR_FRAME_AUDIT
+            LateTrace trace;
+            struct Clear {NativeStereo& object; ~Clear(){object.trace=nullptr;}} clear{*live_};
+            if(!index && audit_.traceLate(trace)) live_->trace=&trace;
+#endif
+            // Only a frame with measured, separated far-plane coverage
+            // can own the sky. Preserve the original material otherwise.
+            const auto& source=stats_.projection;
+            const bool integrated=finish && solid && stats_.fxLoaded && stats_.surfaceSubmitted &&
+                SurfaceDepth::farPlane(source.slope,source.offset,lighting_.info.zFar);
+            live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
+                        nullptr,nullptr,nullptr,integrated);
+#ifdef GW2VR_FRAME_AUDIT
+            if(live_->trace) trace.finish(ctx);
+#endif
+        }
+        if(finish) {
+#ifdef GW2VR_EYE_AUDIT
+            audit_.step(ctx,rt,index,"composed");
+#endif
+            if(record_.active() && !index) record_.copy(ctx,rt,"composed");
+            if(lit_.finishEye(ctx,rt,w,h,lighting_) && ledger::observer) {
+                auto* log=ledger::observer;
+                parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
+                    lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),lit_.preGradeEye(),
+                    nullptr,nullptr,&lit_.lightObservations());
+            }
+        }
+        stats_.effectsRendered=live_->submission().supplemental;
+#ifdef GW2VR_EYE_AUDIT
+        audit_.step(ctx,rt,index,"graded");
+#endif
+        if(record_.active()) record_.end(ctx,rt,index);
+        const bool pointed=observer_.valid && pointer && hasLighting && mode_ &&
+            pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
+            lit_.pointer(ctx,rt,w,h,eye,anchor_,*pointer,eyeOffset);
+#ifdef GW2VR_EYE_AUDIT
+        if(index) audit_.observe(sequence_,liveTime_,pairDeskYaw_,observer_,anchor_,
+            pointer?&pointer->info:nullptr,coneReading.load(),stats_.prefetched);
+        audit_.pointer(index,pointed?&pointer->info:nullptr,observer_,anchor_);
+        audit_.contact(ctx,index,pointed?pointer:nullptr);
+        audit_.finish(ctx,rt,index,eye,sequence_,lighting_,stats_);
+#else
+        (void)pointed;
+#endif
+        stage(14+index);
+        eyeMark(step+6);
+        if(index==1) {
+            eyeMark(17);
+            stats_.sceneClock={liveTime_,-std::atan2(anchor_.front[0],anchor_.front[2]),
+                               std::asin(std::clamp(anchor_.front[1],-1.f,1.f))};
+            if(auto* log=ledger::observer; log && observer_.valid)
+                log->pairs.submit(GetTickCount64(),liveTime_,sequence_,coneReading.load());
+            surfaceReport.store(stats_);
+            shown=sequence_;
+            consumedBatch=sequence_;
+        }
+    }
+};
+} // namespace vr::lab
