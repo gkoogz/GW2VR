@@ -413,6 +413,66 @@ void calibratedMesh(const Fixture& f) {
     vr::SurfaceMesh refreshed;
     expect(calibrated.learn(snapshots,mesh)==1 && calibrated.apply(snapshots,refreshed)==5,
            "small homogeneous residual disabled the entire refresh program");
+    {
+        // A player can enter alone between two frames. The survey runs on
+        // a reduced grid from one depth image. It can verify a new layout
+        // against an established camera, never define or alter that camera.
+        vr::SurfaceMesh fitted;
+        vr::ClipSource common;
+        vr::replaySnapshots({body,body,body},&fitted,vr::ReplayPurpose::DepthFit,&common);
+        vr::CalibrationCache live;
+        expect(common.valid() && live.learn({body,body,body},fitted,common)==1 && live.hasReference(),
+               "Initial consensus was not retained");
+        auto newcomer=body;
+        newcomer.vs=std::make_shared<vr::Program>(*body.vs);
+        newcomer.material.reset();
+        const auto probe=[&](vr::Snapshot item,unsigned w=width,unsigned h=height) {
+            item.camera=std::make_shared<vr::Calibration>(*item.camera);
+            std::vector<vr::Snapshot> local{item};
+            return live.survey(local,w,h);
+        };
+        auto bad=newcomer;
+        bad.camera=std::make_shared<vr::Calibration>(c);
+        bad.camera->lens.tanX+=.1f;
+        expect(!probe(bad) && !probe(newcomer,width+1) && !probe(newcomer,width,height-1),
+               "Survey ignored a camera resize or lens change");
+        bad.camera->lens=c.lens;
+        bad.camera->zFar+=1;
+        expect(!probe(bad),"Survey ignored a changed far clip");
+        bad.camera->zFar=c.zFar;
+        for(auto& z:bad.camera->depth) z*=.6f;
+        expect(!probe(bad),"Unrelated scene depth verified a shader");
+        bad.camera->depth.assign(width*height,1);
+        expect(!probe(bad),"Sky established a new binding");
+        bad=newcomer;bad.overlay=vr::OverlayBlend::Add;
+        expect(!probe(bad),"Read-only overlay taught a binding");
+        bad=newcomer;bad.surfaceOnly=true;
+        expect(!probe(bad),"A late surface taught an opaque binding");
+        bad=newcomer;bad.indices.resize(3);
+        expect(!probe(bad),"A flat draw taught an unverified transform");
+        bad=newcomer;
+        std::memcpy(bad.cb.data()+14*sizeof(float),&wrongBias,sizeof(float));
+        expect(!probe(bad),"Matching pixel depths hid a foreign projection");
+        bad=newcomer;
+        projection(bad,80);
+        expect(!probe(bad) && !live.knows(newcomer.vs),"A different unit scale established a new layout");
+        bad=newcomer;
+        for(size_t i=2;i<bad.vb.size()/sizeof(float);i+=3) {
+            const float z=-2.f;
+            std::memcpy(bad.vb.data()+sizeof(float)*i,&z,sizeof(float));
+        }
+        expect(!probe(bad),"A rear-only object verified its own projection");
+        expect(probe(newcomer)==1 && !probe(newcomer) && live.knows(newcomer.vs),
+               "A lone visible object was delayed or admitted twice");
+        newcomer.material=body.material;
+        vr::SurfaceMesh ready;
+        expect(live.apply({body,newcomer},ready)==2 && ready.parts[1].source.zBias==common.zBias &&
+               ready.parts[1].source.unitsPerMeter==common.unitsPerMeter,"A survey replaced the camera");
+        vr::replaySnapshots({body,body},&fitted,vr::ReplayPurpose::DepthFit,&common);
+        expect(!common.valid() && !live.learn({body,body},fitted,common) && !live.hasReference(),
+               "Two visible objects seeded a projection or kept the last camera");
+        expect(!probe(newcomer) && !live.knows(newcomer.vs),"A survey rebuilt an empty scene");
+    }
     vr::replaySnapshots({body,body,body,wrongPlane},&mesh);
     expect(mesh.parts.size()==3,"incorrect homogeneous term on a submitted offscreen triangle");
     vr::replaySnapshots({body,body,hidden},&mesh);
@@ -645,6 +705,13 @@ void returnToPrimary() {
         expect(!cadence.request(now+200,false,10),"Overlapping background surveys");
     }
     expect(!cadence.remaining && !cadence.request(2000,false,10),"Background survey did not return to idle pacing");
+    cadence.arrival();
+    expect(!cadence.request(1249,false,1) && cadence.request(1250,false,1),
+           "A single new shader was delayed by the idle timer or defeated pacing");
+    cadence.started(1250);
+    cadence.arrival();
+    expect(!cadence.request(1459,false,1) && cadence.request(1460,false,1) &&
+           cadence.remaining==vr::lab::ProbeSchedule::rounds-1,"New shaders stacked overlapping surveys");
     vr::lab::LayoutChange layouts;
     expect(!layouts.observe(1,900,35) && !layouts.observe(2,930,498) &&
            !layouts.observe(2,930,498) && !layouts.observe(3,905,48),

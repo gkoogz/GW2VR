@@ -247,13 +247,13 @@ float median(std::vector<float>& samples) {
 
 struct Estimate {
     float units{};
-    UINT samples{}, inliers{}, tight{};
+    UINT samples{}, inliers{}, tight{}, matches{};
 };
 
 // Compare the nearest surface of this draw to the full scene's axial depth.
 // Screen edges, sky and occluders are unreliable. Count a source texel at
 // most once and require a majority within 5% of the draw's median.
-Estimate estimateScale(const Calibration* c, const Pass& center) {
+Estimate estimateScale(const Calibration* c, const Pass& center,const ClipSource* reference=nullptr) {
     if (!c || !c->width || !c->height || c->width > 4096 || c->height > 4096 ||
         c->depth.size() != c->width*c->height || !(c->zFar > 0) || !std::isfinite(c->zFar) ||
         !c->lens.valid() || !std::isfinite(c->lens.tanX + c->lens.tanY)) return {};
@@ -283,6 +283,11 @@ Estimate estimateScale(const Calibration* c, const Pass& center) {
         }
     }
     Estimate result{0, UINT(ratios.size())};
+    if(reference) {
+        for(float r:ratios)
+            if(CaptureProjection::close(r,reference->unitsPerMeter,.01f)) ++result.matches;
+        return result;
+    }
     if (ratios.size() < 8) return result;
     const float scale = median(ratios);
     ratios.erase(std::remove_if(ratios.begin(), ratios.end(),
@@ -481,6 +486,19 @@ UINT appendSurface(const Pass& center, Lens lens, float units, SurfaceMesh* mesh
     return accepted;
 }
 
+// Each new input binding must independently reproduce the original
+// depth relation, including vertices that would have clipped offscreen.
+// A few distinct texels can corroborate a known scale, never establish
+// one. Keep partially occluded surfaces but reject incidental hits.
+bool verifiesCamera(const Pass& pass,const Estimate& depth,const ClipSource& reference) {
+    if(depth.matches<4 || 5*depth.matches<depth.samples || !supportsProjection(pass,reference)) return false;
+    Eyes e;
+    if(!fit(pass,reference.lens,reference.unitsPerMeter,e) || e.plane ||
+       std::abs(e.source.zScale-reference.zScale)>1e-4f ||
+       std::abs(e.source.zBias-reference.zBias)>.02f*std::abs(reference.zBias)) return false;
+    return appendSurface(pass,reference.lens,reference.unitsPerMeter,nullptr)>0;
+}
+
 struct Results {
     UINT linked{}, draws{}, invalid{}, failures{}, badFit{}, pairs{}, planes{};
     UINT instanced{}, instances{}, instanceElements{};
@@ -540,7 +558,9 @@ struct Results {
 };
 } // namespace
 
-std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mesh, ReplayPurpose purpose) {
+static std::string replayBatch(const std::vector<Snapshot>& batch,SurfaceMesh* mesh,ReplayPurpose purpose,
+                               ClipSource* commonProjection,const ClipSource* reference) {
+    if(commonProjection) *commonProjection={};
     const bool diagnostic=purpose==ReplayPurpose::Diagnostic;
     PositionLinkCache positions;
     if (mesh) *mesh = {};
@@ -583,7 +603,11 @@ std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mes
             if(!center.lit && !s.material) continue;
             // Read-only overlays cannot have contributed to the measured
             // depth. They may only use an independently verified projection.
-            const auto estimate = s.overlay==OverlayBlend::None ? estimateScale(s.camera.get(),center) : Estimate{};
+            const auto estimate = s.overlay==OverlayBlend::None ? estimateScale(s.camera.get(),center,reference) : Estimate{};
+            if(reference) {
+                if(verifiesCamera(center,estimate,*reference)) mesh->parts.push_back({UINT(i),*reference});
+                continue;
+            }
             result.depthSamples += estimate.samples;
             result.inliers += estimate.inliers;
             std::vector<float>().swap(center.inverseW);
@@ -595,6 +619,7 @@ std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mes
             draws.push_back({UINT(i),std::move(link),std::move(center),estimate.units,estimate.tight});
         } catch (const ReplayError&) { ++result.failures; }
     }
+    if(reference) return {};
     result.candidates = UINT(draws.size());
     result.units = consensus(draws);
     if(!draws.empty()) {
@@ -667,6 +692,7 @@ std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mes
         }
         supporting=UINT(matches.size());
         const bool valid=supporting>=3 && 2*supporting>direct.size();
+        if(valid && commonProjection) *commonProjection=common;
         // Compute the no-normalization control on the same accepted draws.
         SurfaceMesh independent;
         independent.parts=mesh->parts;
@@ -741,6 +767,37 @@ std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mes
           <<" | triangles "<<rearFaces;
     return report.str();
 }
+
+std::string replaySnapshots(const std::vector<Snapshot>& batch,SurfaceMesh* mesh,ReplayPurpose purpose,
+                            ClipSource* commonProjection) {
+    return replayBatch(batch,mesh,purpose,commonProjection,nullptr);
+}
+
+size_t CalibrationCache::survey(std::vector<Snapshot>& draws,UINT width,UINT height) {
+    // Matching a fixed, independently established projection does not
+    // require three unrelated objects to be visible again. Still require
+    // the camera, stream declarations and original projection to agree.
+    if(draws.empty() || draws.size()>16 || !draws.front().camera) return 0;
+    const auto camera=draws.front().camera;
+    if(!width || !height || camera->width>width || camera->height>height ||
+       std::any_of(draws.begin(),draws.end(),[&](const auto& s) {
+            return s.camera!=camera || s.surfaceOnly || s.overlay!=OverlayBlend::None;
+       })) return 0;
+    SurfaceMesh mesh;
+    if(hasReference()) {
+        if(!original_.matches({width,height,camera->lens,camera->zFar})) return 0;
+        replayBatch(draws,&mesh,ReplayPurpose::DepthFit,nullptr,&reference_);
+    } else {
+        if(draws.size()<3) return 0;
+        replaySnapshots(draws,&mesh,ReplayPurpose::DepthFit);
+    }
+    camera->depth.clear();
+    camera->width=width;
+    camera->height=height;
+    if(!hasReference()) return admitProbe(draws,mesh);
+    return merge(draws,mesh,1);
+}
+
 namespace {
 struct LightSource {
     std::vector<shadow::Group> groups;

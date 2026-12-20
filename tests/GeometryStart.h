@@ -37,7 +37,12 @@ struct LayoutChange {
 struct ProbeSchedule {
     static constexpr unsigned rounds=5;
     unsigned remaining{};
-    unsigned long long due{};
+    unsigned long long due{},earliest{};
+    // First sightings are sparse when one player joins a busy scene.
+    // Expedite a bounded burst without defeating the inter-survey limit.
+    void arrival() {
+        if(!remaining) {remaining=rounds;due=earliest;}
+    }
     void change() {
         if(!remaining) {remaining=rounds;due=0;}
     }
@@ -46,7 +51,8 @@ struct ProbeSchedule {
     }
     void started(unsigned long long now) {
         if(remaining) --remaining;
-        due=now+(remaining ? 210 : 3000);
+        earliest=now+210;
+        due=remaining?earliest:now+3000;
     }
 };
 struct GeometryStart {

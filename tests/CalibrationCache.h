@@ -80,7 +80,37 @@ public:
         return it!=entries_.end() && it->second.knownShape(d,constantBytes);
     }
 
-    std::size_t learn(const std::vector<Snapshot>& draws, const SurfaceMesh& mesh) {
+    std::size_t learn(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,ClipSource reference={}) {
+        const auto programs=collect(draws,mesh,3);
+        setReference(reference);
+        return programs;
+    }
+    // Called on a private, bounded batch with the original capture size
+    // and a reduced depth grid. All samples must share one camera.
+    size_t survey(std::vector<Snapshot>& draws,UINT width,UINT height);
+    bool hasReference() const {return reference_.valid();}
+
+private:
+    // Frozen when a full capture establishes a common camera with at
+    // least three independent depth-supported fits. Small surveys never
+    // vote on this projection, even after their layouts have been learned.
+    ClipSource reference_{};
+    CaptureProjection original_{};
+    void setReference(const ClipSource& reference) {
+        reference_={};
+        original_={};
+        if(entries_.empty() || !reference.valid()) return;
+        const auto& first=entries_.begin()->second;
+        const CaptureProjection original{first.width,first.height,reference.lens,first.farZ};
+        size_t count=0;
+        for(const auto& [program,e]:entries_) {
+            if(!original.matches({e.width,e.height,e.source.lens,e.farZ})) return;
+            if(sameProjection(reference,e.source)) count+=e.count;
+        }
+        if(count>=3) {reference_=reference;original_=original;}
+    }
+
+    std::size_t collect(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,size_t minimum) {
         entries_.clear();
         std::vector<bool> seen(draws.size());
         for (const auto& part : mesh.parts) {
@@ -105,16 +135,22 @@ public:
             if (it->second.conflict) it=entries_.erase(it);
             else { validated+=it->second.count; ++it; }
         }
-        if (validated<3) entries_.clear();
+        if (validated<minimum) entries_.clear();
         return entries_.size();
     }
 
+public:
     // A new depth fit must stand on its own. Existing shapes and projection
     // coefficients stay fixed, even across many nearly identical fits.
     std::size_t extend(const std::vector<Snapshot>& draws, const SurfaceMesh& mesh) {
+        return merge(draws,mesh,3);
+    }
+
+private:
+    std::size_t merge(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,size_t minimum) {
         constexpr size_t maxPrograms=programCapacity, maxShapes=programCapacity*2;
         CalibrationCache fit;
-        if(entries_.empty() || !fit.learn(draws,mesh)) return 0;
+        if(entries_.empty() || !fit.collect(draws,mesh,minimum)) return 0;
         auto merged=entries_;
         size_t total=0, added=0;
         for(const auto& item:entries_) total+=item.second.shapes.size();
@@ -150,8 +186,9 @@ public:
         return added;
     }
 
-    // Automatic probes lack material data, so WARP can contribute only
-    // independent depth fits. Require the original camera's clip model too.
+public:
+    // Fallback for a camera that lacks a common projection. Admit only
+    // independent depth fits consistent with an earlier calibrated source.
     std::size_t admitProbe(const std::vector<Snapshot>& draws, SurfaceMesh& mesh) {
         auto& parts=mesh.parts;
         parts.erase(std::remove_if(parts.begin(),parts.end(),[&](const auto& part) {

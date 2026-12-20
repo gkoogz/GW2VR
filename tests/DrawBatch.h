@@ -264,6 +264,31 @@ class DrawBatch {
         std::atomic<bool> busy{};
         bool enabled{},urgent{},collect{},copied{},ignore{};
         lab::ProbeSchedule schedule;
+        // Programs are owned by the device registry for this capture. Keep
+        // only scheduling data here, no input bytes or old geometry.
+        struct Visit {
+            unsigned attempted{},tries{},observed{},offset{};
+            bool select(unsigned round,bool priority,bool burst) {
+                if(attempted==round) return false;
+                // Give an untested program first use of the next small batch.
+                if(burst && !priority && attempted && round-attempted<3) return false;
+                if(observed!=round) {
+                    observed=round;
+                    // A shader may draw both a tiny hidden detail and a
+                    // visible surface. Vary the representative on retry.
+                    offset=priority?0:tries++%3;
+                }
+                if(offset) {--offset;return false;}
+                return true;
+            }
+        };
+        std::unordered_map<const Program*,Visit> visits;
+        unsigned round{};
+        bool anchored{},priority{},burst{};
+        void notice(const Program* vs) {
+            if(enabled && anchored && visits.size()<CalibrationCache::programCapacity &&
+               visits.try_emplace(vs).second) schedule.arrival();
+        }
         void enable(bool on) {
             enabled=on;
             if(!on) {ignore=true;urgent=false;schedule={};}
@@ -278,10 +303,12 @@ class DrawBatch {
             staging.Reset();width=height=0;
             pages.reset();pending.clear();draws.clear();slices.clear();
             busy=false;added=0;schedule={};cursor=unfamiliar=0;
+            visits.clear();round=0;anchored=priority=burst=false;
             collect=copied=ignore=urgent=false;
         }
         void begin(CalibrationCache& cache,bool full,unsigned missed) {
-            if(full) {ignore=true;schedule={};}
+            if(full) {ignore=true;schedule={};visits.clear();}
+            anchored=!full && cache.hasReference();
             if(task.valid() && ready()) {
                 try {
                     auto result=task.get();
@@ -299,7 +326,10 @@ class DrawBatch {
             collect=enabled && !full && !task.valid() && schedule.request(now,urgent,missed);
             busy=collect || task.valid();
             if(!collect) return;
-            skip=urgent || missed<=12 ? 0 : cursor%missed;
+            ++round;
+            priority=urgent;
+            burst=schedule.remaining!=0;
+            skip=urgent || (anchored && burst) || missed<=12 ? 0 : cursor%missed;
             cursor=skip+(schedule.remaining?std::max(7u,missed/lab::ProbeSchedule::rounds):7u);
             ignore=urgent=false;
             schedule.started(now);
@@ -309,11 +339,17 @@ class DrawBatch {
                    GeometryPages::Range vb,GeometryPages::Range instances,DrawShape shape={}) {
             if(!collect || !enabled || d.overlay!=OverlayBlend::None || pending.size()>=16 ||
                count>96000 || elements+count>196608) return;
+            Visit* visit=nullptr;
             if(familiar) {
-                if(known>=4 || count>12000 || vb.bytes>512*1024) return;
+                if(anchored || known>=4 || count>12000 || vb.bytes>512*1024) return;
             } else {
                 if(skip) {--skip;return;}
-                if(std::count_if(pending.begin(),pending.end(),[&](const auto& p){return p.draw.vs==d.vs;})>=5) return;
+                if(anchored) {
+                    notice(d.vs.get());
+                    const auto it=visits.find(d.vs.get());
+                    if(it==visits.end() || !it->second.select(round,priority,burst)) return;
+                    visit=&it->second;
+                } else if(std::count_if(pending.begin(),pending.end(),[&](const auto& p){return p.draw.vs==d.vs;})>=5) return;
             }
             // Limit failed allocations too when a large vertex stream
             // exhausts the byte budget before reaching the draw count.
@@ -328,10 +364,11 @@ class DrawBatch {
             pending.push_back(std::move(p));
             elements+=count;
             if(familiar) ++known;
+            if(visit) visit->attempted=round;
         }
         // WORLD_FINISHED follows both possible AFTER_OPAQUE orderings.
         void depth(ID3D11DeviceContext* ctx,ID3D11Texture2D* src,const Calibration& c) {
-            if(!collect || !enabled || copied || pending.size()<3 || pending.size()==known) return;
+            if(!collect || !enabled || copied || (!anchored && pending.size()<3) || pending.size()==known) return;
             D3D11_TEXTURE2D_DESC d{};
             src->GetDesc(&d);
             if(d.Width!=c.width || d.Height!=c.height || d.ArraySize!=1 || d.SampleDesc.Count!=1 ||
@@ -375,10 +412,11 @@ class DrawBatch {
         // only until releaseViews. WARP gets private arrays and immutable VS.
         void resolve(const CalibrationCache& cache) {
             if(!collect) return;
-            if(!mapped.pData || draws.size()<3) {busy=false;return;}
+            const size_t minimum=anchored?1:3;
+            if(!mapped.pData || draws.size()<minimum) {busy=false;return;}
             GeometryPages::Indices unpack;
             pages.resolve(draws,slices,unpack);
-            if(draws.size()<3) {busy=false;return;}
+            if(draws.size()<minimum) {busy=false;return;}
             unpack.finish(draws);
             // These are precisely the texel centers sampled by estimateScale
             // in WarpReplay. Keep only these samples from the staging map.
@@ -390,12 +428,7 @@ class DrawBatch {
                 for(UINT x=0;x<c.width;++x) c.depth[y*c.width+x]=src[(2*x+1)*width/(2*c.width)];
             }
             task=std::async(std::launch::async,[input=std::move(draws),original=cache,w=width,h=height]() mutable {
-                SurfaceMesh mesh;
-                replaySnapshots(input,&mesh,ReplayPurpose::DepthFit);
-                auto& camera=*input.front().camera;
-                camera.depth.clear();
-                camera.width=w;camera.height=h;
-                const auto n=original.admitProbe(input,mesh);
+                const auto n=original.survey(input,w,h);
                 return Result{std::move(original),unsigned(n)};
             });
         }
@@ -565,14 +598,15 @@ class DrawBatch {
                 const auto diffuse=materials_.finishDiffuse(frame->draws);
                 if(recalibrate_) {
                     const auto purpose=needCalibration_ || learning_ ? ReplayPurpose::DepthFit : ReplayPurpose::Diagnostic;
-                    result_=diffuse+"\n"+replaySnapshots(frame->draws,&frame->mesh,purpose);
+                    ClipSource common;
+                    result_=diffuse+"\n"+replaySnapshots(frame->draws,&frame->mesh,purpose,&common);
                     if(learning_) {
                         learnedShapes_=unsigned(primaryCalibration_.extend(frame->draws,frame->mesh));
                         // Publish only validated draws, including the original
                         // fits if the new calibration yields no additions.
                         primaryCalibration_.apply(frame->draws,frame->mesh);
                     } else if(!frame->mergeAngle)
-                        primaryPrograms_=primaryCalibration_.learn(frame->draws,frame->mesh);
+                        primaryPrograms_=primaryCalibration_.learn(frame->draws,frame->mesh,common);
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
                     if(frame->sequence==1 && shadowFrame_ && wantsShadows()) {
                         try {
@@ -1354,6 +1388,7 @@ public:
             if(unfamiliar) {
                 ledger::mark(ledger::Learning);
                 ++unknownDraws_;
+                if(overlay==OverlayBlend::None) probe_.notice(a->second.program.get());
                 if(!probe_.collect || overlay!=OverlayBlend::None || probe_.pending.size()>=16 ||
                    probe_.attempts>=24) return;
             }

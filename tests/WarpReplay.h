@@ -10,5 +10,6 @@ namespace vr {
 // diagnostic also renders two test eyes and returns an expanded triangle list.
 enum class ReplayPurpose { Diagnostic, DepthFit };
 std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mesh = nullptr,
-                            ReplayPurpose purpose = ReplayPurpose::Diagnostic);
+                            ReplayPurpose purpose = ReplayPurpose::Diagnostic,
+                            ClipSource* commonProjection = nullptr);
 }
