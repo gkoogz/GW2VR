@@ -911,7 +911,7 @@ public:
         D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
         enabled_=SUCCEEDED(dev->CreateQuery(&q,&fence_));
 #ifdef GW2VR_LAB
-        animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
+        animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference());
         residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled);
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))

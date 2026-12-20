@@ -89,6 +89,7 @@ public:
     // and a reduced depth grid. All samples must share one camera.
     size_t survey(std::vector<Snapshot>& draws,UINT width,UINT height);
     bool hasReference() const {return reference_.valid();}
+    ClipSource reference() const noexcept {return reference_;}
 
 private:
     // Frozen when a full capture establishes a common camera with at

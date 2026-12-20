@@ -743,7 +743,12 @@ public:
         if(live_) {
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
+#ifdef GW2VR_FRAME_AUDIT
+            static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
+            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair);
+#else
             live_->animate(ctx,anchor_,player_,liveTime_,pair);
+#endif
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;

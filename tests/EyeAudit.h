@@ -5,6 +5,9 @@
 #include "View.h"
 #include "ShorelineAudit.h"
 #include "MotionAudit.h"
+#ifdef GW2VR_FRAME_AUDIT
+#include "StabilityTrace.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -27,6 +30,11 @@ class EyeAudit {
     unsigned n{};
     bool shoreline{};
     const bool checking=GetFileAttributesA(GW2VR_AUDIT_DIR "motion-check")!=INVALID_FILE_ATTRIBUTES;
+    const bool gentle=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "gentle")!=INVALID_FILE_ATTRIBUTES;
+#ifdef GW2VR_FRAME_AUDIT
+    const bool steady=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "steady-images")!=INVALID_FILE_ATTRIBUTES;
+    audit::StabilityTrace trace_;
+#endif
     const bool skyline=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "skyline")!=INVALID_FILE_ATTRIBUTES;
     // A separate bounded take compares every measured desktop depth
     // point with both reprojected eyes. Exclude the startup pose and
@@ -455,7 +463,7 @@ public:
                 const auto at=unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now()-poseStart).count());
                 audit::motionCheck.ms=std::min(at,Check::duration);
-                auto head=fixedHead?fake::Head{}:revolution?Check::revolution(at):
+                auto head=fixedHead?fake::Head{}:gentle?Check::gentle(at):revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);
                 if(reverseYaw) head.yaw=-head.yaw;
@@ -610,6 +618,10 @@ public:
     }
     template<class Stats> void finish(ID3D11DeviceContext* ctx,ID3D11View* rt,unsigned index,
                            const Eye& eye,unsigned sequence,const Sample& frame,const Stats& s) {
+#ifdef GW2VR_FRAME_AUDIT
+        if(steady && running && pairs.size()>=index)
+            trace_.sample(ctx,rt,unsigned(pairs.size())-index,index,sequence,directory);
+#endif
         if(!record) return;
         write(ctx,rt,index,"final");
 #if defined(GW2VR_BOUNDED_STUDY) || defined(GW2VR_FRAME_AUDIT)
@@ -715,6 +727,7 @@ public:
                     const char* receipt="complete";
 #ifdef GW2VR_FRAME_AUDIT
                     if(checking && !saveImages(ctx)) receipt="incomplete-images";
+                    if(steady && !trace_.finish(ctx)) receipt="incomplete-trace";
 #endif
                     if(!append(&done,receipt) && done) std::fclose(done);
                     return;

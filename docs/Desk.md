@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.6 · Turning at your desk
+# GW2 VR 0.9.49.7 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -13,7 +13,7 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 
 Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode** and **True VR Mode**. Camera choices belong to **True VR Mode**. You can also set the camera before starting. The add-on leaves GW2’s camera options alone.
 
-* **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Scroll over the game to move closer or farther away. Height adjusts automatically. The long end of the wheel range moves farther back in 0.9.49.5. A nearby wall can still shorten the distance.
+* **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Scroll over the game to move closer or farther away. Height adjusts automatically. The long end now moves farther back and higher. A nearby wall can still shorten the distance.
 * **Orbit mode** follows GW2’s current camera position and zoom. Each eye still gets its own pose and lens. GW2 moves the camera around your character as you turn your head. Try a short zoom first.
 
 In Fixed Mode, **Settings** shows the actual distance and height during play. The game receives your wheel input as usual. Looking up, turning your head and switching windows should keep the last position. A solid obstacle on the path between you and your character can temporarily bring you closer. At GW2’s first-person limit, the add-on keeps a short third-person view.

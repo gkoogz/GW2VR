@@ -130,8 +130,59 @@ struct AnimationFeed {
         while(!old || frame->newerThan(*old))
             if(std::atomic_compare_exchange_weak(&latest,&old,frame)) return;
     }
-    void publish(std::shared_ptr<AnimationFrame> frame) noexcept {
+    // Producer only. Both an early handoff and a pose-only tick can
+    // arrive before full-scene registration. Use the projection in
+    // these very constants, never the previous scene's orientation.
+    // Repeated instances of one binding share one vote. Opaque meshes
+    // may only correct the private pose packet they accompany.
+    struct Witness {uintptr_t program{};unsigned binding{};};
+    std::array<Witness,AnimationFrame::maxSlots+1> witness{};
+    ClipSource reference{};
+    scenery::ViewRegistration::Metric metric{};
+    std::vector<scenery::ViewRegistration::Vote> views;
+    scenery::Registration registerView(AnimationFrame& f) {
+        using Match=scenery::ViewRegistration;
+        scenery::Registration stats;
+        if(!f.player.valid || !reference.valid() || f.count<4) return stats;
+        const auto reported=scenery::Rigid::from(f.camera);
+        const auto orbit=OrbitSample::read(f.camera.position,f.camera.front,f.player.position);
+        if(!orbit.valid || !(orbit.reach>1) ||
+           !scenery::nearPoint(reported.x.cross(reported.y),reported.z,.001f)) return stats;
+        views.clear();
+        const unsigned limit=std::min(f.count,96u);
+        for(unsigned i=1;i<witness.size() && stats.examined<limit && views.size()<64;++i) {
+            const auto& w=witness[i];
+            const auto& row=f.rows[i];
+            if(!w.binding || !w.program || !row.valid(f.data.size(),row.bytes)) continue;
+            ++stats.examined;
+            scenery::Placement local;
+            if(!scenery::Placement::read(f.data.data()+row.first,row.bytes,reference,local)) continue;
+            ++stats.matrices;
+            Match::project(views,reported,local.model,w.binding,w.program);
+        }
+        stats.absolute=unsigned(views.size());
+        scenery::Rigid pose;
+        if(Match::consensus(views,true,pose,stats.inliers)) {
+            metric.adjust(pose,reported,orbit,reference.unitsPerMeter);
+            Match::apply(reported,pose,orbit,true,metric.known(reference.unitsPerMeter),stats,f.camera);
+        }
+        return stats;
+    }
+    void publish(std::shared_ptr<AnimationFrame> frame) {
         if(!frame || !frame->count) return;
+        [[maybe_unused]] const auto stats=registerView(*frame);
+#ifdef GW2VR_FRAME_AUDIT
+        if(scene<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
+            FILE* fp=nullptr;
+            if(!fopen_s(&fp,GW2VR_AUDIT_DIR "pose-fit.tsv","a") && fp) {
+                std::fprintf(fp,"%u %u %llu %u %u %u %u %u %u %.7g %.7g %.9g %.9g\n",
+                    scene,frame->ordinal,frame->time,frame->count,stats.examined,stats.matrices,
+                    stats.absolute,stats.inliers,stats.corrected,stats.displacement,stats.degrees,
+                    reference.unitsPerMeter,metric.units);
+                std::fclose(fp);
+            }
+        }
+#endif
         frame->scene=scene;frame->fromPrevious=fromPrevious;
         if(frame->ordinal>1) accept(frame);
         if(auto front=prior.lock();front && front->scene+1==scene) front->accept(frame);

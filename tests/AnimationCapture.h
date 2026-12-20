@@ -203,7 +203,7 @@ public:
         for(auto& p:ring_) p.release();
         ctx1_.Reset();device_.Reset();
     }
-    void scene(ID3D11Device* device,unsigned sequence,bool active) noexcept {
+    void scene(ID3D11Device* device,unsigned sequence,bool active,ClipSource reference) noexcept {
         if(!device || !active) {cancel();return;}
         if(device_.Get()!=device) {cancel();device_=device;}
         if(writing_) {writing_->clear();writing_=nullptr;}
@@ -217,6 +217,8 @@ public:
         try {
             source_=std::make_shared<AnimationFeed>();
             source_->scene=sequence_;
+            source_->reference=reference;
+            if(previousFeed_) source_->metric=previousFeed_->metric;
             source_->prior=previousFeed_;
         } catch(...) {}
     }
@@ -241,6 +243,7 @@ public:
                 c->PSGetShaderResources(0,1,&diffuse);
                 if(e.ps!=ps || e.diffuse!=diffuse) {e.ambiguous=true;return;}
                 e.members.add(++slots_);s.animationSlot=slots_;
+                source_->witness[slots_]=source_->witness[e.slot];
                 return;
             }
             if(slots_>=AnimationFrame::maxSlots) return;
@@ -253,6 +256,7 @@ public:
             entry.skin=scenery::skinned(s);entry.immutable=immutable;
             const auto& current=entries_.emplace(mesh,std::move(entry)).first->second;
             s.animationSlot=current.slot;
+            source_->witness[current.slot]={reinterpret_cast<uintptr_t>(s.vs.get()),current.slot};
             if(auto old=previous_.find(mesh);immutable && old!=previous_.end()) {
                 const auto& prev=old->second;
                 if(!prev.ambiguous && prev.members.count==1 && prev.immutable && prev.skin==current.skin && prev.bytes==bytes &&

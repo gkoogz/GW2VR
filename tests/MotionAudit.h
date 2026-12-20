@@ -33,6 +33,19 @@ struct MotionCheck {
         if(!probe || probe>=snapshots) return {first,last,last};
         return {first,probe==first?last:probe,probe};
     }
+    // Small side-to-side head turns with steady endpoints and no mouse
+    // or avatar motion. Finish in the same pose as the first interval.
+    static fake::Head gentle(unsigned at) noexcept {
+        constexpr float rad=.01745329252f;
+        const float s=at*.001f;
+        const auto wave=[](float t,float cycles,float length) {
+            if(t<=0 || t>=length) return 0.f;
+            constexpr float tau=6.283185307f;
+            return std::sin(t*tau*cycles/length)*std::clamp(std::min(t,length-t)*5.f,0.f,1.f);
+        };
+        return {rad*(5.f*wave(s-1.5f,2.f,4.f)+10.f*wave(s-6.f,3.f,3.f)+
+                     18.f*wave(s-9.5f,1.f,3.f)),-.18f};
+    }
     struct Pan {
         SplitTurn turn;
         int requested{},previous{},lastCount{},lastTick{};

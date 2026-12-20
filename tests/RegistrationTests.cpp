@@ -1,4 +1,5 @@
 #include "SceneryCatalog.h"
+#include "AnimationFrame.h"
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -70,6 +71,69 @@ void testRegistration(bool global) {
         corrected+=stats.corrected;
     }
     std::printf("PASS: %s matrices, %u corrected slips in 240 captures.\n",global?"world":"local",corrected);
+}
+// The overlay lens was only a few ten-thousandths away. At large
+// coordinates the error was enough to reject most useful corrections,
+// with complete loss of projection evidence at particular world headings.
+void precision() {
+    Scene data;
+    CameraFit fit;
+    auto feed=std::make_shared<AnimationFeed>();
+    const auto saved=avatar;
+    for(const auto& place:std::array<Point,3>{{{-52,24,347},{900,73,-480},{-812,257,1147}}}) {
+        place.write(avatar.position);
+        fit.reset();
+        auto approx=clip;
+        approx.lens.tanX*=1.00031f;
+        approx.lens.tanY*=1.00031f;
+        approx.unitsPerMeter*=.99969f;
+        for(auto& part:data.mesh.parts) part.source=approx;
+        feed->reference=approx;
+        feed->metric={};
+        for(unsigned n=0;n<360;++n) {
+            const float angle=n*.017453293f;
+            auto truth=orbit(angle,-.26f);
+            // An adjacent frame can briefly report a shorter radius.
+            const bool wide=(n%4)==3;
+            auto reported=n?orbit(angle+(wide?.235f:.0465f),-.259f):truth;
+            if(n) {
+                auto d=Rigid::from(reported);
+                d.p=d.p+d.z*(wide?.25f:.026f);
+                d.write(reported);
+            }
+            data.pose(truth,true);
+            AnimationFrame sample;
+            sample.camera=reported;sample.player=avatar;
+            for(unsigned i=0;i<data.draws.size();++i) {
+                const auto& s=data.draws[i];
+                feed->witness[i+1]={uintptr_t(1+i%2),i+1};
+                expect(sample.place(i+1,s.cb.data(),unsigned(s.cb.size())),"Invalid animation slice");
+            }
+            auto pose=feed->registerView(sample);
+            const auto scene=fit.update(reported,avatar,data.draws,data.mesh,n+1,50+n*35);
+            expect(scene.inliers==data.draws.size() && pose.inliers==scene.inliers,
+                   "Lens rounding lost the world projection");
+            expect(scene.corrected==unsigned(n!=0) && pose.corrected==scene.corrected,
+                   "Inconsistent scene and animation corrections");
+            expect(Rigid::from(truth).agrees(Rigid::from(reported),.00001f,.002f) &&
+                   Rigid::from(truth).agrees(Rigid::from(sample.camera),.00001f,.002f),
+                   "Camera slid during a turn");
+            if(n) {
+                if(wide) {
+                    sample.camera=orbit(angle+.235f,-.259f);
+                    sample.camera.position[1]+=.5f;
+                    expect(!feed->registerView(sample).corrected,"Unrelated elevated view moved the camera");
+                    sample.camera=orbit(angle+.235f,-.259f);
+                    for(unsigned i=10;i<=data.draws.size();++i) feed->witness[i].binding=1;
+                    expect(!feed->registerView(sample).corrected,"Sparse vote moved the camera on a wide turn");
+                }
+                for(auto& key:feed->witness) key.binding=1;
+                expect(!feed->registerView(sample).inliers,"Repeated pose steered the view");
+            }
+        }
+    }
+    avatar=saved;
+    std::puts("PASS: 1080 positions, rounded optics and metric scale, matching animation and full scene.");
 }
 struct Props {
     Scene scene;
@@ -332,7 +396,7 @@ void testSavedMotion() {
 }
 
 int main() try {
-    testSavedMotion();
+    testSavedMotion();precision();
     testRegistration(true);testRegistration(false);reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

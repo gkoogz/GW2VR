@@ -321,7 +321,8 @@ void viewFit() {
     auto back=[&](const WalkObserver& v) {
         return std::hypot(v.pos[0]-player.position[0],v.pos[2]-player.position[2]);
     };
-    require(back(first)>7.f && back(first)<7.8f &&
+    require(back(first)>8.35f && back(first)<8.55f &&
+            first.pos[1]-player.position[1]>8.1f && first.margin>=SeatFit::reserve-.001f &&
             first.pos[1]-player.position[1]<1.251f*back(first),
             "High pivot hid the character at level head pitch");
     for(int i=0;i<420;++i) {
@@ -373,7 +374,7 @@ void headsetFit() {
     };
     auto orig=pose(14.85f,7.17f,0,-13*rad,true,f);
     const auto back=a.position[2]-orig.pos[2],height=orig.pos[1]-a.position[1];
-    require(back>6.9f && back<7.6f && height<7.8f && height>7.f &&
+    require(back>8.1f && back<8.4f && height<8.4f && height>8.f &&
             height<=back*f.lowerSlope+.001f,"feet cropped or calibrated seat misplaced");
     auto target=fit.aim(orig,70*rad);
     auto wide=StereoFraming::from(-1.05f,.86f,-1.046f,.865f,-1.04f,1.032f);

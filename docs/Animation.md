@@ -1,6 +1,6 @@
 # How often does the view change?
 
-True VR Mode uses three different clocks. There is no setting to enable this in 0.9.49.6. The renderer chooses the work it can do safely for each frame.
+True VR Mode uses three different clocks. Updates run automatically. The renderer chooses the work it can do safely for each frame.
 
 * **Stereo pairs** use a new headset pose for each pair. Both eyes draw the world from their own viewpoint. Slow updates of scenery data should never freeze head tracking.
 * **Full scenes** describe what the desktop renderer submitted. Each one updates the draw list, visibility, placement, lighting inputs, material bindings and effects. The builder still processes each visible object, even when the mesh can stay in video memory. A turn can reveal new scenery on the next full scene.
@@ -9,6 +9,8 @@ True VR Mode uses three different clocks. There is no setting to enable this in 
 ## What stays in memory
 
 [MeshResidency](../tests/MeshResidency.h) reuses a private vertex page and validated, rebased indices only after a successful transfer. The game must issue the draw again with the same immutable vertex and index buffers, input range, stride and index width. The producer holds those buffers to prevent address reuse. Neither a retained buffer nor an old pose grants visibility. A changed, instanced, transient or unsupported input follows the full capture path. Two bounded sets of ranges rotate as the world changes. A gap, recalibration or teardown clears them. Existing texture, shader and layout caches have independent checks.
+
+[AnimationFrame](../tests/AnimationFrame.h) checks the camera in each intervening sample and early scene handoff. Repeated instances sharing a binding count once. The producer checks up to 96 constant ranges and collects up to 64 votes. A validated correction applies only to this sample and cannot steer the avatar or the full scene. See [scene registration](Scenery.md#what-prevents-a-jump).
 
 The [scenery history](Scenery.md) has a different job. It can supply a previously visible stationary object near the edge of the game view. There is no character history for that purpose.
 

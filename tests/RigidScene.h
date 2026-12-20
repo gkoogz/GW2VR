@@ -78,11 +78,28 @@ struct Placement {
         const float z=clip.zScale;
         const float b=read(3,2)-read(3,3)*z;
         if(!(std::abs(b-clip.zBias)<=.01f*std::abs(clip.zBias)+2.e-6f*std::abs(read(3,3)))) return false;
+        // Recover the optical scale from the columns of a world
+        // projection. For a uniformly scaled rotation the x/y/w columns
+        // before projection are perpendicular and have the same length.
+        // A tiny slope error can move a remote map origin by decimetres
+        // and make the same matrix pass or fail as the camera turns.
+        // Only refine a verified perspective close to the measured lens.
+        Lens lens=clip.lens;
+        const auto column=[&](unsigned c){return Point{read(0,c),read(1,c),read(2,c)};};
+        const Point ux=column(0),vy=column(1),wz=column(3);
+        const float xx=ux.norm2(),yy=vy.norm2(),ww=wz.norm2();
+        const auto perpendicular=[](float dot,float a,float b){return dot*dot<=1.e-10f*a*b;};
+        if(ww>1.e-12f && ww<1.e12f && xx>0 && yy>0 &&
+           perpendicular(ux.dot(vy),xx,yy) && perpendicular(ux.dot(wz),xx,ww) && perpendicular(vy.dot(wz),yy,ww)) {
+            const float tx=std::sqrt(ww/xx),ty=std::sqrt(ww/yy);
+            if(std::abs(tx-lens.tanX)<.002f*lens.tanX && std::abs(ty-lens.tanY)<.002f*lens.tanY)
+                lens={tx,ty};
+        }
         Point v[3];float scale[3];
         for(unsigned i=0;i<3;++i) {
             const float w=read(i,3);
             if(!(std::abs(read(i,2)-w*z)<=.00003f*(1.f+std::abs(w)))) return false;
-            v[i]={read(i,0)*clip.lens.tanX,read(i,1)*clip.lens.tanY,w};
+            v[i]={read(i,0)*lens.tanX,read(i,1)*lens.tanY,w};
             const float n=v[i].norm2();
             if(!(n>1.e-12f && n<1.e12f)) return false;
             scale[i]=std::sqrt(n);
@@ -90,21 +107,24 @@ struct Placement {
         }
         if(std::abs(v[0].dot(v[1]))>.0002f || std::abs(v[1].dot(v[2]))>.0002f ||
            std::abs(v[0].dot(v[2]))>.0002f) return false;
-        const Point p{read(3,0)*clip.lens.tanX/clip.unitsPerMeter,
-                      read(3,1)*clip.lens.tanY/clip.unitsPerMeter,read(3,3)/clip.unitsPerMeter};
+        const Point p{read(3,0)*lens.tanX/clip.unitsPerMeter,
+                      read(3,1)*lens.tanY/clip.unitsPerMeter,read(3,3)/clip.unitsPerMeter};
         if(!(p.norm2()<1.e8f)) return false;
         out={{v[0],v[1],v[2],p},{scale[0],scale[1],scale[2]}};
         return true;
     }
-    static bool read(const std::vector<uint8_t>& bytes,const ClipSource& clip,Placement& out) noexcept {
-        if(bytes.size()<64 || !clip.valid()) return false;
-        const auto limit=std::min<size_t>(bytes.size(),1024);
+    static bool read(const uint8_t* data,size_t bytes,const ClipSource& clip,Placement& out) noexcept {
+        if(!data || bytes<64 || !clip.valid()) return false;
+        const auto limit=std::min<size_t>(bytes,1024);
         for(size_t start=0;start+64<=limit;start+=16) {
             float matrix[16];
-            std::memcpy(matrix,bytes.data()+start,sizeof matrix);
+            std::memcpy(matrix,data+start,sizeof matrix);
             if(extract(matrix,false,clip,out) || extract(matrix,true,clip,out)) return true;
         }
         return false;
+    }
+    static bool read(const std::vector<uint8_t>& bytes,const ClipSource& clip,Placement& out) noexcept {
+        return read(bytes.data(),bytes.size(),clip,out);
     }
     bool sameScale(const Placement& b) const noexcept {
         return nearPoint(scale,b.scale,.00005f*std::min({scale.x,scale.y,scale.z}));
@@ -149,29 +169,51 @@ struct Landmark {
     Placement placement{};
     unsigned draw{};
 };
-class CameraFit {
-    using Entry=Landmark;
+// A view-projection contains the pose used to draw this sample, even
+// when the camera report describes an adjacent game frame. The full
+// scene and the independent animation stream use the same geometric
+// checks. Never infer a pose from the contents of a single prop.
+struct ViewRegistration {
     struct Vote {
         Rigid pose;
         uint64_t key;
-        const Program* program;
+        uintptr_t program;
         Point anchor{};
     };
-    std::vector<Entry> anchors_,working_;
-    std::vector<Point> actors_;
-    std::vector<Vote> absolute_,relative_;
-    Point lastAvatar_{};
-    unsigned seq_{},corrected_{};
-    uint64_t time_{};
-    static bool keyLess(const Entry& a,const Entry& b) {return a.key<b.key;}
+    // Resolve the metric scale near the avatar. A fractional depth-fit
+    // error is multiplied by the distance to world zero. During a turn
+    // the orbit radius can also change slightly, so prefer a measurement
+    // from a frame whose camera and projection agree before correction.
+    struct Metric {
+        float units{};
+        bool known(float source) const noexcept {
+            return units>0 && std::abs(source-units)<.0015f*units;
+        }
+        void adjust(Rigid& pose,const Rigid& reported,const OrbitSample& orbit,float source) noexcept {
+            const float reach=orbit.reach;
+            if(!(reach>1 && source>0)) return;
+            const auto ref=reported.p+(reported.z-pose.z)*reach+(pose.x-reported.x)*orbit.side;
+            const float q=pose.p.norm2();
+            if(!(q>16)) return;
+            const float fit=ref.dot(pose.p)/q;
+            if(std::abs(fit-1.f)<.0015f && pose.sameAxes(reported,.000015f) &&
+               nearPoint(pose.p*fit,ref,.0015f))
+                units=source/fit;
+            const float ratio=known(source) ? source/units : fit;
+            if(std::abs(ratio-1.f)<.0015f) pose.p=pose.p*ratio;
+        }
+    };
     static Point axis(Point v) noexcept {
-        if(std::abs(v.x)>.99f) return {std::copysign(1.f,v.x),0,0};
-        if(std::abs(v.y)>.99f) return {0,std::copysign(1.f,v.y),0};
-        if(std::abs(v.z)>.99f) return {0,0,std::copysign(1.f,v.z)};
+        if(std::abs(v.x)>.865f) return {std::copysign(1.f,v.x),0,0};
+        if(std::abs(v.y)>.865f) return {0,std::copysign(1.f,v.y),0};
+        if(std::abs(v.z)>.865f) return {0,0,std::copysign(1.f,v.z)};
         return {};
     }
-    static bool plausible(const Rigid& pose,const Rigid& reported) noexcept {
-        return pose.agrees(reported,.125f,3.2f) &&
+    // Collect the broader candidates before the vote. An adjacent
+    // camera report during a quick turn can miss by more than 7 deg.
+    // The nearest signed axis is still unique inside this window.
+    static bool plausible(const Rigid& pose,const Rigid& reported,bool wide=false) noexcept {
+        return pose.agrees(reported,wide?.5f:.125f,wide?12.f:3.2f) &&
                nearPoint(pose.x.cross(pose.y),pose.z,.0006f);
     }
     static bool consensus(std::vector<Vote>& votes,bool global,Rigid& pose,unsigned& count) {
@@ -189,7 +231,7 @@ class CameraFit {
             support+=i->pose.agrees(leader,angle,metres)?1:-1;
         }
         if(!support) return false;
-        const Program* first=nullptr;
+        uintptr_t first=0;
         bool diverse=false;
         unsigned agreed=0;
         Point distinct[3]{};
@@ -222,6 +264,55 @@ class CameraFit {
         count=agreed;
         return true;
     }
+    static void project(std::vector<Vote>& votes,const Rigid& reported,
+                        const Rigid& local,uint64_t key,uintptr_t program) {
+        if(reported.p.norm2()<=16.f || !program) return;
+        // A world projection maps the world axes to a signed permutation.
+        // Infer it afresh, including on a map change or a new program.
+        const auto world=local.then(reported);
+        const Rigid basis{axis(world.x),axis(world.y),axis(world.z),{}};
+        const auto pose=local.inverse().then(basis);
+        if(plausible(pose,reported,true)) votes.push_back({pose,key,program});
+    }
+    static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
+                      bool direct,bool calibrated,Registration& stats,good_render::Camera& camera) noexcept {
+        const float reach=orbit.reach;
+        const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
+        const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
+        const float radians=std::sqrt((pose.z-reported.z).norm2());
+        // Only a direct world vote with an independent scale measurement
+        // and many distinct bindings can pass the wider gate. A relative
+        // match to moving submeshes can never do so. Keep the pivot fixed
+        // across the turn, allowing the arm to shorten along the view
+        // direction as GW2 interpolates between samples.
+        const bool wide=direct && calibrated && stats.inliers>=12;
+        const auto shift=other-pivot;
+        const float travel=wide ? shift.dot(pose.z) : 0.f;
+        const auto lateral=shift-pose.z*travel;
+        const float allowance=.012f+std::min(.085f,radians*reach*.35f);
+        if(!(reach>1.f && plausible(pose,reported,wide) &&
+             radians>(direct?.000035f:.0005f) &&
+             std::abs(travel)<=allowance+std::min(.65f,reach*radians*.14f) &&
+             lateral.norm2()<=allowance*allowance &&
+             std::abs(pose.x.y-reported.x.y)<.001f)) return false;
+        stats.corrected=1;
+        stats.displacement=std::sqrt((pose.p-reported.p).norm2());
+        stats.degrees=2*std::asin(.5f*radians)*57.29578f;
+        pose.write(camera);
+        return true;
+    }
+};
+
+class CameraFit : private ViewRegistration {
+    using Entry=Landmark;
+    Metric metric_{};
+    std::vector<Entry> anchors_,working_;
+    std::vector<Point> actors_;
+    std::vector<Vote> absolute_,relative_;
+    Point lastAvatar_{};
+    unsigned seq_{},corrected_{};
+    uint64_t time_{};
+    static bool keyLess(const Entry& a,const Entry& b) {return a.key<b.key;}
     const Entry* unique(uint64_t key) const {
         auto i=std::lower_bound(anchors_.begin(),anchors_.end(),Entry{key,{}},keyLess);
         if(i==anchors_.end() || i->key!=key || (i+1!=anchors_.end() && (i+1)->key==key)) return nullptr;
@@ -229,7 +320,7 @@ class CameraFit {
     }
 public:
     void reset() noexcept {
-        seq_=corrected_=0;time_=0;
+        seq_=corrected_=0;time_=0;metric_={};
         anchors_.clear();working_.clear();absolute_.clear();relative_.clear();actors_.clear();
     }
     const std::vector<Point>& actors() const noexcept {return actors_;}
@@ -247,6 +338,7 @@ public:
             reset();
             return stats;
         }
+        float sourceUnits=0;
         for(const auto& part:mesh.parts) {
             if(part.draw>=draws.size()) continue;
             const auto& s=draws[part.draw];
@@ -268,23 +360,14 @@ public:
             const auto key=signature(s);
             working_.push_back({key,local,part.draw});
             if(s.transientGeometry) continue;
-            // A direct world projection has an origin at world zero and
-            // maps the three world axes to a signed permutation. Infer the
-            // permutation afresh. No game-specific offsets or axis order.
-            const auto world=local.model.then(reported);
-            // The apparent displacement of the world origin during a
-            // short rotation grows with distance from the map origin.
-            // Test the recovered camera near the player instead.
-            if(reported.p.norm2()>16.f) {
-                Rigid basis{axis(world.x),axis(world.y),axis(world.z),{}};
-                const auto pose=local.model.inverse().then(basis);
-                if(plausible(pose,reported)) absolute_.push_back({pose,key,s.vs.get()});
-            }
+            const auto program=reinterpret_cast<uintptr_t>(s.vs.get());
+            project(absolute_,reported,local.model,key,program);
+            if(!sourceUnits && !absolute_.empty()) sourceUnits=part.source.unitsPerMeter;
             // Model-relative matrices vote by recovering the same model
             // in the preceding scene. Repeated shapes cannot vote twice.
             if(const auto* anchor=unique(key);anchor && local.sameScale(anchor->placement)) {
                 const auto pose=local.model.inverse().then(anchor->placement.model);
-                if(plausible(pose,reported)) relative_.push_back({pose,key,s.vs.get(),anchor->placement.model.p});
+                if(plausible(pose,reported)) relative_.push_back({pose,key,program,anchor->placement.model.p});
             }
         }
         stats.absolute=unsigned(absolute_.size());
@@ -293,26 +376,37 @@ public:
         unsigned a=0,b=0;
         const bool direct=consensus(absolute_,true,absolute,a);
         const bool matched=consensus(relative_,false,relative,b);
-        // A global translation scale can be wrong even with good axes.
-        // Require independent agreement on a short orbit about the avatar.
         const auto orbit=OrbitSample::read(camera.position,camera.front,avatar.position);
+        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits);
         if((direct || (matched && corrected_<3)) && orbit.valid && orbit.reach>1.f &&
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            const auto pivot=reported.p+reported.z*orbit.reach;
-            const auto other=proposal.p+proposal.z*orbit.reach;
-            const float radians=std::sqrt((proposal.z-reported.z).norm2());
-            if(plausible(proposal,reported) && radians>.0005f &&
-               nearPoint(other,pivot,.012f+std::min(.085f,radians*orbit.reach*.35f)) &&
-               std::abs(proposal.x.y-reported.x.y)<.001f) {
-                chosen=proposal;
-                stats.corrected=1;
-                stats.displacement=std::sqrt((proposal.p-reported.p).norm2());
-                stats.degrees=2*std::asin(.5f*radians)*57.29578f;
-                chosen.write(camera);
+            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera)) chosen=proposal;
+        }
+#ifdef GW2VR_FRAME_AUDIT
+        if(sequence<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
+            FILE* fit=nullptr;
+            if(!fopen_s(&fit,GW2VR_AUDIT_DIR "fit.tsv","a") && fit) {
+                const auto clip=mesh.parts.empty()?ClipSource{}:mesh.parts[0].source;
+                auto detail=[&](const Rigid& pose) {
+                    const auto q=reported.local(pose.p);
+                    const auto v=reported.unrotate(pose.z);
+                    const auto offset=q+(v-Point{0,0,1})*orbit.reach;
+                    std::fprintf(fit,"\t%.7f\t%.7f\t%.7f\t%.7f\t%.7f\t%.7f\t%.7f\t%.7f",
+                        std::atan2(v.x,v.z)*57.29578f,v.y*57.29578f,q.x,q.y,q.z,offset.x,offset.y,offset.z);
+                };
+                std::fprintf(fit,"%u\t%llu\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%.8f\t%.8f\t%.9g\t%.9g\t%.8f\t%.8f\t%.8f\t%.8f",
+                    sequence,now,stats.examined,stats.matrices,stats.absolute,stats.relative,a,b,
+                    stats.inliers,stats.corrected,clip.unitsPerMeter,clip.lens.tanX,clip.zScale,clip.zBias,
+                    std::atan2(reported.z.x,reported.z.z)*57.29578f,reported.z.y,orbit.reach,reported.z.norm2());
+                detail(direct?absolute:reported);
+                detail(matched?relative:reported);
+                std::fprintf(fit,"\n");
+                std::fclose(fit);
             }
         }
+#endif
         corrected_=stats.corrected && !direct?corrected_+1:0;
         for(auto& e:working_) e.placement.model=e.placement.model.then(chosen);
         std::sort(working_.begin(),working_.end(),keyLess);

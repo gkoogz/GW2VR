@@ -1,6 +1,43 @@
-# GW2VR 0.9.49.6 · Experimental rendering review
+# GW2VR 0.9.49.7 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Keeping the world steady in 0.9.49.7
+
+A stationary character in Lion’s Arch showed two separate jumps. The camera accompanying a scene sometimes described a different instant from the one used to draw it. A second mismatch could occur when animation data reached the previous scene just before the new one was ready. [Scene registration](Scenery.md#what-prevents-a-jump) now checks both paths. The fix leaves the headset pose untouched.
+
+With the native wheel target at 15.24 m, Fixed Mode moved from 7.41 m behind and 7.58 m above the avatar origin to 8.45 m behind and 8.36 m above it. The game’s field of view, seat clearance and eye optics affect these figures. Orbit mode still uses the native camera.
+
+### Motion in the rendered image
+
+Live GW2 supplied both eyes in Lion’s Arch. A simulated 80 Hz headset requested 2480 × 2480 per eye. The character stayed still. The gentle path used repeated 5°, 10° and 18° head turns. The full turn paused at 180° and crossed the signed yaw boundary on the way back. Each run lasted about 13.2 s. Separate launches can have different players, camera reports and timing.
+
+| Run | Eye transitions | Over 1 px | Shared p95 | Shared p99 | Largest shared step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gentle, 0.9.49.6 | 1,588 | 124 | 3.09 | 16.05 | 50.16 |
+| Gentle, faster poses disabled during diagnosis | 1,682 | 107 | 2.30 | 14.02 | 25.82 |
+| Gentle, angle and scale correction on full scenes only | 1,678 | 0 | 0.18 | 0.53 | 0.81 |
+| Gentle, both corrections | 1,668 | 0 | 0.09 | 0.11 | 0.39 |
+| Full turn, earlier 7° gate | 1,636 | 4 | 0.08 | 0.12 | 109.41 |
+| Full turn, wider gate with scale and pivot checks | 1,534 | 0 | 0.09 | 0.13 | 0.36 |
+
+The local check exposed a problem the shared metric missed. Between full scenery updates, the worst frame’s 90th percentile point motion reached 32.30 px during the scene-only fix. It was 0.66 px in the next gentle test. On the full turn, a separate [depth comparison](../tools/VisibilityAudit.py) checked 201,358 current-view points across the two eyes. It found 91 depth gaps, none opening into empty space. Points visible only from a neighbouring camera still showed holes. New content, effects, changes of detail and off-axis visibility remain separate problems.
+
+All numbers above come from development runs. The gentle run preceded widening the rotation gate. The full-turn run included depth capture. The runtime requested a retry as the simulator finished writing the capture. All 12 snapshots and both eye traces were saved. Capture overhead affects pacing. These are image measurements before the compositor, with no measurements of physical tracking, display latency, encoding or network quality. A particular moving object or an edge can still jump in a frame with a low median.
+
+### Reproducing the motion measurement
+
+Use the separate frame audit with `motion-check`, `gentle`, `steady-images` and a `series/01` take containing `ready`, `fixed` and `physical`. The physical flag disables the simulated lateral translation. Keep the character still. For a full turn replace `gentle` with `revolution`, `visibility` and `stages`. Optional `motion-survey` writes aggregate matrix and animation comparisons. Optional `disable-poses` isolates the scene path. None of these flags affect the player DLL.
+
+[StabilityTrace](../tests/StabilityTrace.h) copies the green channel of each finished eye at one quarter the width and height. A bounded ring skips a busy slot and records misses. The binary trace is capped at 2,400 images, about 880 MiB for 2480-square eyes. Stage images require separate space. Keep these game images local.
+
+With NumPy and opencv-python-headless installed, run the following from the checkout, substituting your take folder.
+
+```powershell
+python tools/MeasureJitter.py path/to/series/01 --tsv motion.tsv --max-slide-px 1
+```
+
+[MeasureJitter](../tools/MeasureJitter.py) predicts the new pixel of each corner from the requested head angles and the individual lens tangents. It tracks corners forward and back and subtracts that prediction. It reports estimated full-size pixels. The shared step is the length of the median residual vector across corners in one eye. The local numbers include animation, shading changes and small parallax from the eye offset. The report splits scene changes from reuses and gives the median, p95, p99 and peak. It omits the first 500 ms, never bridges a missing frame and flags samples with fewer than 24 tracks. The optional threshold fails if images are missing, transitions lack enough evidence or a shared step exceeds the limit.
 
 ## Independent character updates in 0.9.49.6
 
