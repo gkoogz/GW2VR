@@ -1,0 +1,116 @@
+"""Inspect motion cadence from the local GW2VR stereo simulator, with no game files."""
+
+import argparse
+import json
+import math
+import statistics
+from pathlib import Path
+
+
+def rows(path, widths):
+    with path.open(encoding="ascii") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            try:
+                row = tuple(map(int, line.split()))
+            except ValueError as err:
+                raise ValueError(f"{path.name} line {line_no} has non-integer fields") from err
+            if len(row) not in widths or min(row) < 0:
+                raise ValueError(f"Invalid {path.name} line {line_no}")
+            yield row
+
+
+def rate(n, span):
+    return round(1000 * n / span, 2) if span > 0 else None
+
+
+def fraction(n, count):
+    return round(n / count, 4) if count else None
+
+
+def age(samples):
+    x = sorted(samples)
+    return dict(median=statistics.median(x), p95=x[math.ceil(.95 * len(x)) - 1]) if x else None
+
+
+def sequence(keys, span):
+    distinct = len(set(keys))
+    return dict(distinct=distinct, hz=rate(max(0, distinct - 1), span),
+                reversals=sum(x > y for x, y in zip(keys, keys[1:])))
+
+
+def track_shapes(path, eyes, shapes, span):
+    # Only follow unique local shape labels that also occur in the
+    # full capture. Identical meshes are not a persistent actor ID.
+    wanted = set(shapes)
+    identity = {}
+    for row in rows(path / "structure.tsv", (16,)):
+        if row[2] in wanted and row[3] == 1 and row[9] & 8:
+            identity[row[0], row[1]] = row[2]
+    seen = {n: [] for n in wanted}
+    for sample in eyes:
+        if len(sample) != 10 + sample[6]:
+            raise ValueError("Per-draw tracking requires the extended simulator trace")
+        for draw in sample[10:]:
+            shape = identity.get((sample[2], draw >> 1))
+            if shape is not None:
+                key = (sample[8], sample[4]) if draw & 1 else (sample[2], 1)
+                seen[shape].append(key)
+    return {k: dict(pairs=len(v), coverage=fraction(len(v), len(eyes)), **sequence(v, span))
+            for k, v in seen.items()}
+
+
+def report(path, skip=5, shapes=()):
+    """Compare eye submissions, never infer that a pose affected visible pixels."""
+    raw = rows(path / "animation-eyes.tsv", range(10, 1035))
+    count = 0
+    eyes = []
+    for a in raw:
+        b = next(raw, None)
+        if (b is None or a[3] != 0 or b[3] != 1 or a[:3] != b[:3] or a[4:] != b[4:]):
+            raise ValueError(f"Unpaired or inconsistent eyes at pair {count + 1}")
+        if a[7] > min(a[5], a[6]) or a[0] < a[1] or (a[7] and not
+                (a[8] in (a[2], a[2]+1) and a[4] and a[1] <= a[9] <= a[0])):
+            raise ValueError(f"Inconsistent timing or draw counts at pair {count + 1}")
+        if len(a) > 10 and (len(a) != 10+a[6] or sum(n & 1 for n in a[10:]) != a[7]):
+            raise ValueError(f"Truncated per-draw trace at pair {count + 1}")
+        count += 1
+        if a[2] > skip:
+            eyes.append(a)
+    if (len(eyes) < 2 or eyes[0][0] == eyes[-1][0] or
+            any(a[0] > b[0] or a[2] > b[2] for a, b in zip(eyes, eyes[1:]))):
+        raise ValueError("Expected a single continuous stereo run")
+    span = eyes[-1][0] - eyes[0][0]
+    # Ordinal 1 is the full scene. It may already have been shown in
+    # the prior scene. Count that only once, regardless of scene adoption.
+    skinned = [s for s in eyes if s[6]]
+    keys = [(s[8], s[4]) if s[7] else (s[2], 1) for s in skinned]
+    out = dict(pairs_checked=count, pairs=len(eyes), duration_ms=span,
+               pairs_hz=rate(len(eyes)-1, span),
+               full_scenes=sequence([s[2] for s in eyes], span),
+               pose_samples=sequence(keys, span),
+               scene_age_ms=age([s[0] - s[1] for s in eyes]),
+               pose_age_ms=age([s[0] - (s[9] if s[7] else s[1]) for s in skinned]),
+               refreshed_skin_fraction=fraction(sum(s[7] for s in eyes), sum(s[6] for s in eyes)))
+    if shapes:
+        out["shapes"] = track_shapes(path, eyes, shapes, span)
+    if (path / "residency.tsv").exists():
+        meshes = list(rows(path / "residency.tsv", (7,)))
+        if any(row[4] > row[3] or row[2] > row[1] for row in meshes):
+            raise ValueError("Impossible transfer counters")
+        saved = sum(r[4] for r in meshes)
+        out["mesh_transfers"] = dict(
+            captures=len(meshes), eligible_bytes_skipped=fraction(saved, sum(r[3] for r in meshes)),
+            mean_mib_skipped=round(saved / (1048576 * len(meshes)), 2) if meshes else None)
+    return out
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("eyes", type=Path)
+    parser.add_argument("--skip", type=int, default=5, help="Ignore scenes through this number for timing")
+    parser.add_argument("--shape", type=int, action="append", default=[],
+                        help="Follow a unique shape label from structure.tsv (may be repeated)")
+    args = parser.parse_args()
+    print(json.dumps(report(args.eyes, args.skip, args.shape), indent=2))

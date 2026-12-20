@@ -1,5 +1,5 @@
 #pragma once
-#include "RigidScene.h"
+#include "SceneryMotion.h"
 #include <limits>
 
 namespace vr::scenery {
@@ -13,6 +13,10 @@ struct Fringe {
         Token token{};
         bool used{},resident{};
     };
+#ifdef GW2VR_FRAME_AUDIT
+    unsigned sample{};
+#endif
+    MotionPermits motion;
     std::vector<Token> tags;
     std::vector<Permit> missing;
     static constexpr unsigned maxAge=1600;

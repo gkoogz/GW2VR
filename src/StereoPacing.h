@@ -24,7 +24,8 @@ public:
     };
     struct Report {
         unsigned intervals{},fresh{},slow{},slowFresh{},shortened{};
-        float period{},p95{},peak{},reachStep{},heightStep{};
+        float period{},maxPeriod{},elapsedMs{},p95{},peak{},reachStep{},heightStep{};
+        unsigned periodChanges{};
         unsigned reuses{};
         unsigned serial{},predictionGaps{},workOver{},workOverFresh{},imports{},gpuSamples{},gpuOver{};
         float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
@@ -40,7 +41,7 @@ private:
     unsigned serial_{};
     uint64_t generation_{};
     unsigned scene_{},reuses_{};
-    float back_{},height_{};
+    float back_{},height_{},previousPeriod_{};
     bool fixed_{};
 public:
     void cut() noexcept {scene_=0;}
@@ -52,16 +53,23 @@ public:
         }
         const bool fixed=back>0 && std::isfinite(back) && std::isfinite(height);
         const bool contiguous=scene_ && generation_==generation && scene>=scene_ &&
-            ms>last_ && ms-last_<=1000 && std::abs(period-sample_.period)<.1f;
+            ms>last_ && ms-last_<=1000;
         if(!contiguous) {
             start_=lastFresh_=ms;
             sample_={};
-            sample_.period=period;
+            sample_.period=sample_.maxPeriod=period;
             spread_={};
             reuses_=reuses;
         } else {
             const float interval=float(ms-last_);
             const bool fresh=scene!=scene_;
+            // SteamVR can change the predicted interval on consecutive
+            // calls. Resetting on each change loses the difficult windows
+            // and with them the camera and scenery measurements. Compare
+            // work against this pair's own period and report the range.
+            sample_.period=std::min(sample_.period,period);
+            sample_.maxPeriod=std::max(sample_.maxPeriod,period);
+            sample_.periodChanges+=std::abs(period-previousPeriod_)>=.1f;
             const bool slow=interval>2*period;
             ++spread_[std::min(buckets-1,unsigned(std::ceil(interval)))];
             ++sample_.intervals;
@@ -69,7 +77,7 @@ public:
             sample_.slow+=slow;
             sample_.slowFresh+=slow && fresh;
             sample_.shortened+=shortened;
-            if(work.prediction>0 && prediction_>0 && work.prediction-prediction_>period*1.5)
+            if(work.prediction>0 && prediction_>0 && work.prediction-prediction_>std::max(period,previousPeriod_)*1.5)
                 ++sample_.predictionGaps;
             const bool over=work.prepare+work.eyes+work.submit>period;
             sample_.workOver+=over;
@@ -108,7 +116,7 @@ public:
             }
         }
         scene_=scene;generation_=generation;last_=ms;prediction_=work.prediction;
-        fixed_=fixed;back_=back;height_=height;
+        fixed_=fixed;back_=back;height_=height;previousPeriod_=period;
         if(ms-start_<5000) return false;
         unsigned n=0;
         for(unsigned i=0;i<buckets;++i) {
@@ -123,10 +131,11 @@ public:
             avg.fence/=sample_.imports;avg.decode/=sample_.imports;
             avg.queue/=sample_.imports;avg.upload/=sample_.imports;
         }
+        sample_.elapsedMs=float(ms-start_);
         sample_.serial=++serial_;
         out=sample_;
         start_=ms;reuses_=reuses;
-        spread_={};sample_={};sample_.period=period;
+        spread_={};sample_={};sample_.period=sample_.maxPeriod=period;
         return true;
     }
 };

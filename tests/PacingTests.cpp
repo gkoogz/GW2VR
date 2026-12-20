@@ -42,6 +42,21 @@ int main() {
        frame(9000,6) || frame(10000,7) || frame(11000,8) || frame(12000,9)) return 22;
     pace.cut();
     if(frame(13000,10)) return 23;
+    pace.cut();
+    // Dynamic predicted periods must not suppress all five-second
+    // measurements. Keep elapsed time, per-pair limits and resets honest.
+    for(unsigned i=0;i<=400;++i) {
+        const float period=i%3==1?25.f:12.5f;
+        if(frame(14000+i*12.5,300+i/4,period)!=(i==400)) return 26;
+    }
+    if(result.serial!=2 || result.elapsedMs!=5000 || result.period!=12.5f ||
+       result.maxPeriod!=25.f || result.periodChanges!=267 || result.intervals!=400 ||
+       result.fresh!=100 || result.slow || result.predictionGaps) return 27;
+    if(frame(19050,400,25) || frame(19100,401,12.5f)) return 28;
+    for(unsigned i=1;i<=196;++i)
+        if(frame(19100+25*i,401+i,25)!=(i==196)) return 29;
+    if(result.serial!=3 || result.intervals!=198 || result.slow!=1 || result.slowFresh!=1 ||
+       result.predictionGaps!=2 || result.peak!=50.f || result.elapsedMs!=5000) return 30;
     vr::PosePacer p;
     if(p.next(100,10)!=100 || p.next(104,10)!=110 || p.next(157,10)!=150 || p.next(158,10)!=160) return 1;
     if(p.next(15,10)!=15) return 2;

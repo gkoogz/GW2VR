@@ -1,7 +1,12 @@
 #include "ShaderLink.h"
 #include <d3d11.h>
 #include <d3d11shader.h>
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <future>
+#include <thread>
+#include <unordered_set>
 #include <cstring>
 #include <vector>
 
@@ -174,6 +179,14 @@ bool verifyShaderLink(const void* vs, std::size_t vsSize, const void* gs, std::s
     return vertexLayout(vs, vsSize, vertex, reason) && verify(vertex, gs, gsSize, reason);
 }
 
+static constexpr size_t maxLinks=256;
+static std::string layoutKey(const Layout& vertex) {
+    std::string key;
+    for(const auto& f:vertex.fields)
+        key+=f.semantic+":"+f.type+":"+std::to_string(f.slot)+":"+std::to_string(f.mask)+"|";
+    return key;
+}
+
 static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason, bool material,
                       std::unordered_map<std::string,ShaderLink>* cache=nullptr) {
     out = {};
@@ -185,8 +198,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     // signature before attempting a lookup and cache successful links only.
     std::string key;
     if(cache) {
-        for(const auto& f:vertex.fields)
-            key+=f.semantic+":"+f.type+":"+std::to_string(f.slot)+":"+std::to_string(f.mask)+"|";
+        key=layoutKey(vertex);
         if(auto it=cache->find(key);it!=cache->end()) {
             out=it->second;
             return true;
@@ -320,7 +332,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     } else if (!verify(vertex, code->GetBufferPointer(), code->GetBufferSize(), reason)) return false;
     out.bytecode = code;
     out.positionRegister = vertex.position;
-    if(cache && cache->size()<256) cache->emplace(std::move(key),out);
+    if(cache && cache->size()<maxLinks) cache->emplace(std::move(key),out);
     return true;
 }
 bool buildShaderLink(const void* vs,std::size_t size,ShaderLink& out,std::string* reason) {
@@ -331,6 +343,54 @@ bool buildMaterialLink(const void* vs,std::size_t size,ShaderLink& out,std::stri
 }
 bool PositionLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
     return buildLink(vs,size,out,nullptr,false,&links_);
+}
+std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexcept {
+    const size_t initial=links_.size();
+    if(initial>=maxLinks || sources.empty()) return 0;
+    try {
+        // Reflect and deduplicate on the owner. Each worker only touches
+        // its own result and the immutable source snapshot. All workers
+        // join before publication, even when a launch or allocation fails.
+        struct Job {Source vs;std::string key;ShaderLink result;};
+        std::vector<Job> jobs;
+        std::unordered_set<std::string> pending;
+        for(const auto& vs:sources) {
+            if(initial+jobs.size()>=maxLinks) break;
+            Layout v;
+            if(!vertexLayout(vs.data,vs.size,v,nullptr)) continue;
+            auto key=layoutKey(v);
+            if(links_.count(key) || !pending.insert(key).second) continue;
+            jobs.push_back({vs,std::move(key),{}});
+        }
+        if(jobs.empty()) return 0;
+        std::atomic<size_t> next{};
+        auto compile=[&]() noexcept {
+            for(;;) {
+                const size_t n=next.fetch_add(1,std::memory_order_relaxed);
+                if(n>=jobs.size()) break;
+                auto& job=jobs[n];
+                try {
+                    ShaderLink link;
+                    if(buildMaterialLink(job.vs.data,job.vs.size,link))
+                        job.result=std::move(link);
+                } catch(...) {} // regular prepare path can retry this job
+            }
+        };
+        // Use the existing builder plus at most three helpers, leaving
+        // headroom for the game, capture worker and both eye submissions.
+        const auto workers=std::min<size_t>(jobs.size(),
+            std::clamp(std::thread::hardware_concurrency()/3u,1u,4u));
+        std::array<std::future<void>,3> helpers;
+        for(size_t i=1;i<workers;++i) {
+            try {helpers[i-1]=std::async(std::launch::async,compile);}
+            catch(...) {break;}
+        }
+        compile();
+        for(auto& h:helpers) if(h.valid()) h.get();
+        for(auto& j:jobs) if(j.result.bytecode)
+            links_.emplace(std::move(j.key),std::move(j.result));
+    } catch(...) {} // prewarming is optional
+    return links_.size()-initial;
 }
 bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
     return buildLink(vs,size,out,nullptr,true,&links_);

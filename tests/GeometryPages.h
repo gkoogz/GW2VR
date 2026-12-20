@@ -3,6 +3,7 @@
 #include "DrawShape.h"
 #include "StagePool.h"
 #include "GpuStreams.h"
+#include "MeshResidency.h"
 #include <algorithm>
 #include <cstdint>
 #include <emmintrin.h>
@@ -200,6 +201,15 @@ public:
         for(size_t d=0;d<draws.size() && d<slices.size();++d) {
             auto s=slices[d];
             auto& out=draws[d];
+            if(out.reuseMesh) {
+                if(!out.meshRange || !out.meshRange->ready.load(std::memory_order_acquire) ||
+                   !out.meshRange->vertex || out.instanceStride || out.meshRange->bytes!=out.vbBytes ||
+                   out.meshRange->offset!=out.vbOffset || out.meshRange->indices.empty()) continue;
+                out.indices=out.meshRange->indices;
+                if(d!=accepted) draws[accepted]=std::move(out);
+                ++accepted;
+                continue;
+            }
             const bool badIndex=s.shape.direct ? s.indexBytes || s.indexSize || s.gpuOffset!=UINT_MAX :
                 (s.indexSize!=2 && s.indexSize!=4) || s.indexBytes%s.indexSize || s.at%s.indexSize;
             if(!out.stride || s.page>=views_.size() || badIndex) continue;

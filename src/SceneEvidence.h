@@ -10,6 +10,7 @@ struct Registration {
 struct Evidence {
     Registration fit;
     unsigned candidates{},confirmed{},retired{},missing{},held{},early{},supported{};
+    unsigned stationary{},absent{},replayed{};
     void add(const Evidence& e) noexcept {
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;
         fit.absolute+=e.fit.absolute;fit.relative+=e.fit.relative;
@@ -19,6 +20,7 @@ struct Evidence {
         supported+=e.fit.inliers!=0;
         candidates+=e.candidates;confirmed+=e.confirmed;retired+=e.retired;
         missing+=e.missing;held+=e.held;early+=e.early;
+        stationary+=e.stationary;absent+=e.absent;replayed+=e.replayed;
     }
 };
 }

@@ -9,9 +9,11 @@
 #include "NeutralLight.h"
 #include "SharedBlocks.h"
 #include "GpuStreams.h"
+#include "MeshResidency.h"
 #include "VertexInput.h"
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
+#include "AnimationPair.h"
 #include "EyeOwners.h"
 #include "LateTrace.h"
 #include "OrbitCapture.h"
@@ -23,6 +25,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 namespace vr {
 namespace program_cache {
 // One head turn can briefly remove a shader from many consecutive captures.
@@ -56,11 +59,18 @@ public:
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
         unsigned backgroundCopies{};
+        unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
+        uint64_t poseTime{};
+#ifdef GW2VR_FRAME_AUDIT
+        std::array<uint16_t,AnimationFrame::maxSlots> actors{};
+        unsigned samples{};
+#endif
         double cpuMs{};
     };
     const Submission& submission() const noexcept { return submission_; }
 private:
     Submission submission_;
+    AnimationPair animation_;
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     using Buffer=Ptr<ID3D11Buffer>;
     using View=Ptr<ID3D11ShaderResourceView>;
@@ -96,6 +106,12 @@ private:
         UINT lightW{},lightH{},auxLightW{},auxLightH{};
         uint64_t groupKey{};
         scenery::Token token{};
+        scenery::MotionPermits::Id stationary{};
+        unsigned animationSlot{},animationBytes{};
+        bool skinned{};
+#ifdef GW2VR_FRAME_AUDIT
+        unsigned sample{},primaryOrdinal{};
+#endif
 #ifdef GW2VR_EYE_AUDIT
         std::shared_ptr<PixelProgram> origin;
 #endif
@@ -277,7 +293,7 @@ private:
         std::array<Keyframe,3> frames;
         size_t used{},bytes{},views{},draws{};
         size_t instanceCalls{},instanceIndices{},suppressed{},budgetDrops{};
-        unsigned located{},early{},locatedIndices{};
+        unsigned located{},early{},locatedIndices{},stationary{};
         bool packed{};
     } rolling_;
     scenery::Fringe fringe_;
@@ -383,13 +399,14 @@ private:
         Ptr<ID3D11SamplerState> gpu;
     };
     std::unordered_multimap<uint64_t,Vertex> vertices_;
-    MaterialLinkCache links_;
+    std::shared_ptr<MaterialLinkCache> links_;
     std::unordered_multimap<uint64_t,Pixel> pixels_;
     std::vector<Sampler> samplers_;
     // These addresses are valid only for the duration of init's input batch.
     struct BatchCache {
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
+        std::unordered_set<ID3D11Buffer*> charged;
         std::unordered_map<const TransientImage*,View> views;
         std::unordered_map<const TransientImage*,std::shared_ptr<BlockTexture>> blocks;
         Buffer packed;
@@ -598,6 +615,35 @@ private:
             pixels_.emplace(key,Pixel{code,ps,serial_});
         return ps;
     }
+    // Scan each distinct vertex program once per asynchronous build.
+    // Include the first effects packet together with its opaque partner.
+    void prepareLinks(const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,
+                      const std::vector<Snapshot>* surfaces,const std::vector<BetweenFrame>* gaps) noexcept {
+        try {
+            std::unordered_set<const Program*> seen;
+            std::vector<MaterialLinkCache::Source> sources;
+            auto include=[&](const Snapshot& s) {
+                if(!s.material || !s.vs || !seen.insert(s.vs.get()).second) return;
+                const auto& code=s.vs->code;
+                if(code.empty() || code.size()>256*1024) return;
+                const auto range=vertices_.equal_range(fingerprint(code.data(),code.size(),0));
+                for(auto it=range.first;it!=range.second;++it) if(it->second.bytes==code) return;
+                sources.push_back({code.data(),code.size()});
+            };
+            for(const auto& part:mesh.parts) if(part.draw<batch.size()) include(batch[part.draw]);
+            if(surfaces && surfaces->size()<=SurfaceLimits::draws) {
+                for(const auto& s:*surfaces) if(s.surfaceOnly && s.overlay!=OverlayBlend::None) include(s);
+                if(gaps && gaps->size()<=intervals_.size()) {
+                    size_t remaining=BetweenFrame::maxDraws;
+                    for(const auto& gap:*gaps) if(gap.draws.size()<=remaining) {
+                        remaining-=gap.draws.size();
+                        for(const auto& s:gap.draws) include(s);
+                    }
+                }
+            }
+            if(sources.size()>1) links_->prepare(sources);
+        } catch(...) {} // vertex() still validates every program on use
+    }
     void vertex(const Snapshot& s,Call& d) {
         const auto& code=s.vs->code;
         const auto key=fingerprint(code.data(),code.size(),0);
@@ -619,7 +665,7 @@ private:
         }
         if(!cached) {
             ShaderLink link;
-            if(code.size()>256*1024 || !links_.get(code.data(),code.size(),link))
+            if(code.size()>256*1024 || !links_->get(code.data(),code.size(),link))
                 throw std::runtime_error("Material linkage");
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
             check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),link.bytecode->GetBufferSize(),nullptr,&d.gs));
@@ -644,7 +690,7 @@ private:
            s.material->program->needsDiffuse || (!s.material->program->textures &&
            !(s.surfaceOnly && s.material->program->colorOnly)) || s.indices.empty() || s.indices.size()%3 ||
            s.layout.empty() || s.layout.size()>32 ||
-           !s.stride || *std::max_element(s.indices.begin(),s.indices.end())>=(s.streamedVB?s.vbBytes:s.vb.size())/s.stride)
+           !s.stride || *std::max_element(s.indices.begin(),s.indices.end())>=(s.vertexRange()?s.vbBytes:s.vb.size())/s.stride)
             throw std::runtime_error("Incomplete original material draw");
         const bool instanced=!s.instances.empty();
         if(!s.instanceCount || (!instanced && (s.instanceCount!=1 || s.instanceStride)) ||
@@ -677,6 +723,11 @@ private:
         // Omit alpha/effect passes, single-instance draws and explicit
         // skinning. Repeated groups need another check at adoption.
         const bool skeletal=scenery::skinned(s);
+        d.skinned=skeletal;
+        if(!interval && s.animationSlot && !instanced && AnimationFeed::eligible(s,fringe_.motion.tag(drawIndex))) {
+            d.animationSlot=s.animationSlot;
+            d.animationBytes=UINT(s.cb.size());
+        }
         d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal;
         d.instanceCount=s.instanceCount;
         d.instanceStride=s.instanceStride;
@@ -686,10 +737,18 @@ private:
         const auto programs=Clock::now();
         d.ps=pixel(data.program->code);
         d.fixedCoverage=data.program->fixedCoverage;
-        if(!interval && !s.surfaceOnly)
+        if(!interval && !s.surfaceOnly) {
             d.token=(skeletal || s.transientGeometry)?scenery::liveOnly:fringe_.tag(drawIndex);
+            if(d.token==scenery::unlocated && fringe_.motion.active && !instanced) {
+                d.stationary=fringe_.motion.tag(drawIndex);
+                if(!d.stationary) d.token=scenery::liveOnly;
+            }
+        }
 #ifdef GW2VR_EYE_AUDIT
         d.origin=data.program;
+#ifdef GW2VR_FRAME_AUDIT
+        d.sample=fringe_.sample;d.primaryOrdinal=drawIndex;
+#endif
 #endif
         vertex(s,d);
         const auto buffers=Clock::now();
@@ -701,7 +760,21 @@ private:
         if(instanced && row) {
             d.perInstance=page->vertices;d.instanceOffset=row->instances;
         } else if(instanced) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data());
-        if(s.streamedVB) {
+        if(s.reuseMesh) {
+            if(!s.meshRange || !s.meshRange->ready.load(std::memory_order_acquire) || s.streamedVB ||
+               s.meshRange->bytes!=s.vbBytes || s.meshRange->offset!=s.vbOffset ||
+               uint64_t(s.vbOffset)+s.vbBytes>s.meshRange->pageBytes || !s.meshRange->vertex)
+                throw std::runtime_error("Invalid resident range");
+            d.vb=s.meshRange->vertex;
+            d.vbOffset=s.vbOffset;d.streamedBytes=s.vbBytes;
+            if(!cache.charged.count(d.vb.Get())) {
+                Ptr<ID3D11Device> owner;
+                d.vb->GetDevice(&owner);
+                if(owner!=device_) throw std::runtime_error("Expired private device");
+                payload_+=s.meshRange->pageBytes;
+                cache.charged.insert(d.vb.Get());
+            }
+        } else if(s.streamedVB) {
             if(!cache.vb || cache.ticket!=s.streamedVB ||
                uint64_t(s.vbOffset)+s.vbBytes>cache.ticket->bytes)
                 throw std::runtime_error("Invalid private vertex range");
@@ -719,7 +792,7 @@ private:
             uint64_t key=fingerprint(reinterpret_cast<const uint8_t*>(s.indices.data()),s.indices.size()*4,s.stride);
             key=key*131+fingerprint(s.vs->code.data(),s.vs->code.size(),s.instanceStride);
             key=key*131+fingerprint(data.program->code.data(),data.program->code.size(),d.rasterIndex);
-            key=key*131+(s.streamedVB?s.vbBytes:s.vb.size());
+            key=key*131+(s.vertexRange()?s.vbBytes:s.vb.size());
             for(uint8_t v:s.instances) key=(key^v)*1099511628211ull;
             d.groupKey=key;
         }
@@ -808,6 +881,9 @@ public:
         if(result.ticket) {
             StreamReader temporary;
             result.vb=(streams?*streams:temporary).copy(device,ctx,result.ticket);
+            if(result.vb) for(const auto& draw:batch)
+                if(draw.meshRange && !draw.reuseMesh)
+                    draw.meshRange->publish(draw,result.vb.Get(),result.ticket);
         }
         std::vector<std::shared_ptr<TransientImage>> images;
         std::unordered_set<const TransientImage*> seen;
@@ -842,7 +918,8 @@ public:
     void init(ID3D11Device* device,const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,
               LightViews lights={},bool allowPacking=true,const std::vector<Snapshot>* surfaces=nullptr,
               ClipSource projection={},const std::vector<BetweenFrame>* gaps=nullptr,SurfacePages* positions=nullptr,
-              scenery::Fringe fringe={}) {
+              scenery::Fringe fringe={},std::shared_ptr<MaterialLinkCache> sessionLinks={},
+              std::shared_ptr<AnimationFeed> animation={}) {
         if(positions) *positions={};
         if(device_.Get()!=device || !raster_.back()) {
             *this=NativeStereo{};
@@ -871,6 +948,7 @@ public:
         saved_={};
         rolling_={};
         fringe_=std::move(fringe);
+        animation_.scene(canOffset_?std::move(animation):nullptr);
         referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
@@ -908,6 +986,12 @@ public:
             cacheBytes_-=it->second.source->pixels.size();
             it=recent_.erase(it);
         }
+        if(sessionLinks) {
+            links_=std::move(sessionLinks);
+            const auto begin=Clock::now();
+            prepareLinks(batch,mesh,surfaces,gaps);
+            programMs_+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+        } else if(!links_) links_=std::make_shared<MaterialLinkCache>();
         images_=0;
         BatchCache cache;
         if(lights.ticket && lights.vb) {
@@ -1044,12 +1128,19 @@ public:
     }
     // Take one time sample for the pair so an effect never expires
     // between the left and right draw calls.
+    void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
+                 uint64_t start,uint64_t now) noexcept {
+        animation_.select(ctx,base,player,start,now);
+    }
+    void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
     void beginPair(uint64_t now) noexcept {
         visibleIntervals_=visibleInputs_=0;
         // A capture stall must not prolong object retention. Once an
         // observed prop has expired, a clock reset cannot bring it back.
-        if(rolling_.located) for(size_t i=0;i<rolling_.used;++i) {
+        if(rolling_.located || rolling_.stationary) for(size_t i=0;i<rolling_.used;++i) {
             auto& frame=rolling_.frames[i];
+            if(now && !frame.seeded && (now<frame.time || now-frame.time>scenery::MotionPermits::duration))
+                frame.visible=false;
             frame.locatedExpired|=now<frame.time || now-frame.time>scenery::Fringe::maxAge;
         }
         if(!now || !intervalCount_) return;
@@ -1346,7 +1437,7 @@ public:
                     ++rolling_.located;
                     rolling_.early+=!broad;
                     rolling_.locatedIndices+=call.count;
-                } else if(!broad) {
+                } else if(!broad || (call.stationary && !fringe_.motion.claim(call.stationary))) {
                     call.hidden=true;
                     continue;
                 } else {
@@ -1363,6 +1454,7 @@ public:
                     rolling_.instanceIndices+=expanded;
                 }
                 ++rolling_.draws;
+                rolling_.stationary+=call.stationary!=0;
             }
             frame.visible=rolling_.draws>before;
             if(frame.visible) {
@@ -1454,6 +1546,7 @@ public:
         return true;
     }
     size_t rollingViews() const noexcept {return rolling_.views;}
+    unsigned replayedObjects() const noexcept {return rolling_.stationary;}
     unsigned heldObjects() const noexcept {return rolling_.located;}
     unsigned earlyObjects() const noexcept {return rolling_.early;}
 #if defined(GW2VR_SIM_WALK) && defined(GW2VR_SIM_EYE_PAIRS)
@@ -1576,12 +1669,19 @@ public:
              false,nullptr,nullptr,nullptr,nullptr,depth);
         submission_=prior;
     }
+    void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
+                 bool supplemental,bool history,NeutralLight* stable) {
+        draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
+             nullptr,nullptr,nullptr,false,true);
+    }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               bool untextured=false,bool reuseState=true,bool includeSupplemental=false,bool includeMerged=true,
               NeutralLight* stable=nullptr,bool effectsOnly=false,
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
-              ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false) {
+              ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false) {
+        refreshPose=refreshPose && animation_.active() && !privateDepth && !reflected &&
+                    !transmission && !effectsOnly;
         auto* background=scene.view;
         const bool boom=privateDepth && !rt && !effectsOnly && !transmission && !reflected;
         if(privateDepth && !boom && (effectsOnly==bool(transmission) || reflected)) return;
@@ -1607,7 +1707,7 @@ public:
         ID3D11ShaderResourceView* substitute=nullptr;
         UINT neutralW=0,neutralH=0;
         Ptr<ID3D11DeviceContext1> ranged;
-        if(packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
+        if(refreshPose || packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
             check(ctx->QueryInterface(IID_PPV_ARGS(&ranged)));
         if(!privateDepth && (!z_ || width_!=w || height_!=h)) {
             if(width_!=w || height_!=h) {
@@ -1709,6 +1809,7 @@ public:
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
+            bool priorPose=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
@@ -1738,13 +1839,20 @@ public:
                 const bool transition=(reflected || measureTransmission) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
                 const auto& c=reuseState && previous && !transition && previous+1==&call ? call.changes : full;
-                if(c.transform) {
+                const auto* updated=refreshPose && !merged ?
+                    animation_.lookup(call.animationSlot,call.animationBytes) : nullptr;
+                // The normal binding deltas describe the original scene.
+                // Entering or leaving a pose run also changes the camera
+                // matrix and requires an explicit slot-zero rebind.
+                const bool retarget=priorPose!=bool(updated);
+                if(c.transform || retarget) {
                     MaterialTransform transform{};
                     auto& matrix=transform.clip;
                     if(reflected) {
                         if(!reflectionClipMatrix(call.source,*reflected,matrix)) continue;
                     } else {
-                        const auto* transformPose=call.interval ? &intervals_[call.interval-1].toCurrent : &pose;
+                        const auto* transformPose=updated ? &animation_.delta() :
+                            call.interval ? &intervals_[call.interval-1].toCurrent : &pose;
                         if(!eyePointMatrix(call.source,eye,matrix,transformPose)) continue;
                         transform.depth[2]=call.source.zScale;
                         transform.depth[3]=call.source.zBias;
@@ -1798,7 +1906,14 @@ public:
                 if(c.index) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
                 if(c.layout) ctx->IASetInputLayout(call.layout.Get());
                 if(c.vs) ctx->VSSetShader(call.vs.Get(),nullptr,0);
-                if(c.vertexConstants) {
+                if(updated) {
+                    animation_.bind(ranged.Get(),*updated);
+                    ++submission_.refreshed;
+                    submission_.skinUpdates+=call.skinned;
+                    submission_.poseOrdinal=animation_.ordinal();
+                    submission_.poseScene=animation_.sceneId();
+                    submission_.poseTime=animation_.captured();
+                } else if(c.vertexConstants || retarget) {
                     if(call.ranges.count[0])
                         ranged->VSSetConstantBuffers1(0,1,call.cb.GetAddressOf(),call.ranges.first,call.ranges.count);
                     else ctx->VSSetConstantBuffers(0,1,call.cb.GetAddressOf());
@@ -1856,9 +1971,14 @@ public:
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
 #ifdef GW2VR_FRAME_AUDIT
                 if(trace && effectsOnly) trace->drawn(ctx,call);
+                if(!merged && call.skinned && submission_.samples<submission_.actors.size() &&
+                   call.primaryOrdinal<32767)
+                    submission_.actors[submission_.samples++]=uint16_t(2*call.primaryOrdinal+bool(updated));
 #endif
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
-                submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+c.vertexConstants+c.gs+c.ps+
+                if(!merged) submission_.skinned+=call.skinned;
+                priorPose=updated!=nullptr;
+                submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+(c.vertexConstants || updated || retarget)+c.gs+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}

@@ -62,6 +62,12 @@ For an optional measurement on the local GPU, run the following from the project
 
 On the development GPU the check removed 258,064 of the 262,144 extra triangles in the overlap case. All the different-depth triangles reached rasterization and the ordinary depth test hid the far surface. Timings depend on hardware and clock speed. This isolates a single operation, so it cannot predict gameplay frame rate.
 
+## Moving parts in wide saved views
+
+0.9.49.6 also checks individual rigid draws in the wider saved views. [SceneryMotion](../tests/SceneryMotion.h) looks for paired affine transforms. At least one consistent placement must hold through three observations spanning 100 ms or more, with a change in camera position or direction. A rotating sail fails even when its pivot never moves. A changed or ambiguous copy retires unmatched placements of the same shape. Nearby attachments, skinning and mutable inputs are excluded from this path. A gap in observations prevents a returning object from reviving an earlier placement.
+
+These short-lived permissions expire after 12 seconds or 25 m from the observation. Only one saved copy can claim an absent placement. A motion history cannot tell that something disappeared entirely outside the source view. [Current mesh reuse and animation](Animation.md) operate separately from these permissions.
+
 ## Reading a live session
 
 In the Nexus log, **Scene evidence** counts recognized matrices, agreement, corrections, observations, retired records and admitted old draws for each reporting interval. These counts measure submitted work. A retained draw can still be clipped or occluded. If matrices, confirmed placements or early retentions stay at zero during turns, the corresponding path has not demonstrated coverage on that map.

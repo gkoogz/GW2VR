@@ -1,0 +1,123 @@
+#pragma once
+#include "Snapshot.h"
+#include "GpuStreams.h"
+#include <unordered_map>
+#include <unordered_set>
+
+namespace vr {
+// Vertex pages here are ordinary private buffers, detached from the
+// producer's shared transfer slots. Their contents cannot change again.
+// A resident range can only replace an identical, current game draw's
+// immutable mesh. All of its uniforms and visibility are still sampled.
+struct MeshRange {
+    Microsoft::WRL::ComPtr<ID3D11Buffer> vertex;
+    std::vector<uint32_t> indices;
+    UINT offset{},bytes{},pageBytes{};
+    std::atomic<bool> ready{};
+
+    // Sole writer on the eye device during import. Publication is optional.
+    void publish(const Snapshot& s,ID3D11Buffer* page,const std::shared_ptr<StreamTicket>& ticket) noexcept {
+        if(ready.load(std::memory_order_relaxed) || !page || !ticket || s.streamedVB!=ticket ||
+           ticket->state!=StreamTicket::done || !s.stride || !s.vbBytes || s.vbBytes%s.stride ||
+           uint64_t(s.vbOffset)+s.vbBytes>ticket->bytes || s.indices.empty() ||
+           *std::max_element(s.indices.begin(),s.indices.end())>=s.vbBytes/s.stride) return;
+        try {indices=s.indices;} catch(...) {return;}
+        vertex=page;offset=s.vbOffset;bytes=s.vbBytes;pageBytes=ticket->bytes;
+        ready.store(true,std::memory_order_release);
+    }
+};
+
+// On the game thread keep at most two transfer pages worth of bindings.
+// The first is a broad sample. Replace the second only for sustained
+// misses as the player moves. Unseen meshes never wait for a sample.
+class MeshResidency {
+    struct Key {
+        ID3D11Buffer* vb{};
+        ID3D11Buffer* ib{};
+        UINT vertex{},index{},count{},stride{},indexSize{};
+        bool operator==(const Key& b) const noexcept {
+            return vb==b.vb && ib==b.ib && vertex==b.vertex && index==b.index &&
+                   count==b.count && stride==b.stride && indexSize==b.indexSize;
+        }
+    };
+    struct Hash {
+        size_t operator()(const Key& k) const noexcept {
+            return (size_t(k.vb)>>4) ^ (size_t(k.ib)<<3) ^ size_t(k.count)*293 ^
+                   k.vertex ^ (k.index<<7);
+        }
+    };
+    struct Bank {
+        unsigned sequence{};
+        // Hold original immutable buffers to prevent address recycling.
+        std::unordered_map<Key,std::shared_ptr<MeshRange>,Hash> ranges;
+        std::unordered_map<ID3D11Buffer*,Microsoft::WRL::ComPtr<ID3D11Buffer>> held;
+        size_t bytes{},indexBytes{};
+        void clear(unsigned id=0) noexcept {
+            sequence=id;ranges.clear();held.clear();bytes=indexBytes=0;
+        }
+        std::shared_ptr<MeshRange> lookup(const Key& key) const noexcept {
+            auto it=ranges.find(key);
+            return it!=ranges.end() && it->second->ready.load(std::memory_order_acquire) ?
+                it->second:nullptr;
+        }
+        void prepare(const Key& key,UINT vBytes,UINT iBytes,Snapshot& draw) {
+            if(auto it=ranges.find(key);it!=ranges.end()) {draw.meshRange=it->second;return;}
+            const size_t charge=(!held.count(key.vb)?size_t(vBytes):0)+(!held.count(key.ib)?size_t(iBytes):0);
+            const size_t indices=size_t(key.count)*4;
+            if(ranges.size()>=1200 || bytes+charge>(128u<<20) || indexBytes+indices>(8u<<20)) return;
+            bytes+=charge;indexBytes+=indices;
+            held.try_emplace(key.vb,key.vb);
+            held.try_emplace(key.ib,key.ib);
+            draw.meshRange=ranges.emplace(key,std::make_shared<MeshRange>()).first->second;
+        }
+    };
+    Bank first_,second_;
+    Bank* seed_{};
+    unsigned sequence_{};
+    size_t misses_{};
+public:
+    struct Report {
+        unsigned draws{},reused{};
+        size_t requested{},saved{};
+    } report;
+    void clear() noexcept {
+        first_.clear();second_.clear();seed_=nullptr;
+        sequence_=0;misses_=0;report={};
+    }
+    void start(unsigned sequence,bool active) noexcept {
+        if(!active || !sequence) {clear();return;}
+        if(sequence!=sequence_+1) clear();
+        sequence_=sequence;
+        seed_=nullptr;
+        if(!first_.sequence || sequence-first_.sequence>=48) {
+            first_.clear(sequence);seed_=&first_;
+        } else if(misses_>(1u<<20) && sequence-first_.sequence>=4 &&
+                  (!second_.sequence || sequence-second_.sequence>=10)) {
+            second_.clear(sequence);seed_=&second_;
+        }
+        report={};misses_=0;
+    }
+    bool acquire(Snapshot& draw,ID3D11Buffer* vb,const D3D11_BUFFER_DESC& v,UINT vertex,UINT prefix,
+                 ID3D11Buffer* ib,const D3D11_BUFFER_DESC& i,UINT index,UINT indexSize,UINT count) noexcept {
+        if(!sequence_ || !vb || !ib || v.Usage!=D3D11_USAGE_IMMUTABLE || i.Usage!=D3D11_USAGE_IMMUTABLE ||
+           !draw.stride || draw.instanceStride || draw.surfaceOnly || draw.overlay!=OverlayBlend::None ||
+           (indexSize!=2 && indexSize!=4) || !count || count%3 || !prefix ||
+           uint64_t(vertex)+prefix>v.ByteWidth || uint64_t(index)+uint64_t(count)*indexSize>i.ByteWidth) return false;
+        const Key key{vb,ib,vertex,index,count,draw.stride,indexSize};
+        ++report.draws;
+        const size_t bytes=size_t(prefix)+size_t(count)*indexSize;
+        report.requested+=bytes;
+        auto range=first_.lookup(key);
+        if(!range && seed_!=&first_) range=second_.lookup(key);
+        if(range && range->bytes<=prefix && range->indices.size()==count) {
+            draw.vbOffset=range->offset;draw.vbBytes=range->bytes;
+            draw.meshRange=std::move(range);draw.reuseMesh=true;
+            ++report.reused;report.saved+=bytes;
+            return true;
+        }
+        misses_+=bytes;
+        if(seed_) try {seed_->prepare(key,v.ByteWidth,i.ByteWidth,draw);} catch(...) {}
+        return false;
+    }
+};
+} // namespace vr

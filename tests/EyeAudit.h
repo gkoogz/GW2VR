@@ -538,7 +538,8 @@ public:
     }
     void owners(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,NativeStereo& objects,
                 UINT w,UINT h,const Eye& eye,bool history,NeutralLight* neutral) const {
-        if(!record || compact || GetFileAttributesA((directory+"owners").c_str())==INVALID_FILE_ATTRIBUTES) return;
+        if(!record || (compact && (!checking || n!=11)) ||
+           GetFileAttributesA((directory+"owners").c_str())==INVALID_FILE_ATTRIBUTES) return;
         EyeOwners owner;
         if(!owner.open(ctx,directory,n)) return;
         struct Guard { NativeStereo& s; ~Guard(){s.ownership=nullptr;} } guard{objects};
@@ -561,6 +562,13 @@ public:
         // A 360 visibility take trades the 24 MiB sky atlas for one
         // 23.5 MiB pre-recovery depth field after the paused turn.
         const bool edges=visibility && revolution;
+#ifdef GW2VR_FRAME_AUDIT
+        // Keep the final pair and the matched desktop input in the
+        // bounded queue. Omit intermediate exposures on an ownership run.
+        if(record && checking && !index && !skyline && !visibility && samplePasses() &&
+           GetFileAttributesA((directory+"owners").c_str())!=INVALID_FILE_ATTRIBUTES &&
+           std::strcmp(name,"native") && std::strcmp(name,"native-depth")) return;
+#endif
         if(record && checking && !edges && (!skyline || visibility) && !index && n==11 && !std::strcmp(name,"sky-atlas")) {
             write(ctx,rt,index,name);
             return;

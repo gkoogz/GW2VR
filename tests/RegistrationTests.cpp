@@ -258,7 +258,81 @@ void reject() {
     expect(!fit.update(other,avatar,data.draws,data.mesh,12,1700).corrected,"Unrelated camera accepted");
 }
 }
+
+void testSavedMotion() {
+    using namespace vr::scenery;
+    const auto matrix=[](float a,Point p) {
+        const float x=std::cos(a),y=std::sin(a);
+        return std::array<float,16>{x,0,y,p.x,0,1,0,p.y,-y,0,x,p.z,0,0,0,1};
+    };
+    for(unsigned order:{0u,1u}) {
+        Scene d;
+        d.draws.resize(6);
+        MotionHistory history;
+        auto step=[&](unsigned index,bool active,bool spin,bool moved=false,bool swap=false) {
+            const auto camera=orbit(.02f*index,.1f);
+            d.mesh.parts.clear();
+            for(unsigned i=0;i<d.draws.size();++i) {
+                auto& s=d.draws[i];
+                if(!active && i<4) continue;
+                d.mesh.parts.push_back({i,clip});
+                const auto pos=Point{40.f+float(i),8,345};
+                // One static post, a rotating sail with fixed pivot,
+                // a translating weapon and a second static structure.
+                float a=i==1 && spin?.002f*index:0.f;
+                Point p=pos;
+                if(i==2) p.x+=index*.03f;
+                if(moved && i==0) p.z+=.04f;
+                auto world=matrix(a,p);
+                auto view=matrix(.02f*index+a,Rigid::from(camera).local(p));
+                auto projection=matrix(.02f*index,{});
+                const unsigned r=order?7:4;
+                s.cb.assign((r+12)*16,0);
+                std::memcpy(s.cb.data()+r*16,projection.data(),64);
+                std::memcpy(s.cb.data()+(r+4)*16,order?view.data():world.data(),64);
+                std::memcpy(s.cb.data()+(r+8)*16,order?world.data():view.data(),64);
+                if(i==3) s.transientGeometry=true;
+                if(i==4) s.layout={{"BLENDINDICES"}};
+                if(swap && i==0) s.cb.clear();
+            }
+            return history.update(camera,avatar,d.draws,d.mesh,index,index*50);
+        };
+        auto a=step(1,true,true),b=step(2,true,true),c=step(3,true,true);
+        expect(!a.tag(0) && !b.tag(0) && c.tag(0) && c.tag(5),"Stationary placement window");
+        expect(!c.tag(1) && !c.tag(2) && !c.tag(3) && !c.tag(4),"Rotating, held, streamed or animated object retained");
+        auto missing=step(4,false,true);
+        expect(missing.claim(c.tag(0)) && !missing.claim(c.tag(0)) &&
+               !missing.claim(c.tag(5)) && missing.absent.size()==1,"Missing or duplicated edge surface");
+        auto back=step(5,true,true);
+        expect(back.tag(0)!=c.tag(0) && !back.claim(c.tag(0)),"Returned object revived history");
+        auto shifted=step(6,true,true,true);
+        expect(!shifted.tag(0) && !shifted.claim(back.tag(0)),"Moved object kept a historical copy");
+        for(unsigned t=7;t<=9;++t) step(t,true,true,true);
+        auto invalid=step(10,true,true,true,true);
+        expect(!invalid.tag(0) && invalid.absent.empty(),"Invalid placement treated as offscreen");
+        auto gap=step(18,false,true);
+        expect(!history.size() || (gap.absent.empty() && !gap.tag(5)),"Catalog crossed a skipped world");
+        history.reset();
+        for(unsigned i=1;i<=4;++i) {
+            auto& s=d.draws[0];
+            const auto camera=orbit(.02f*i,.1f);
+            const Rigid base{{1,0,0},{0,1,0},{0,0,1},{}};
+            s.cb=buffer(base,camera,false);
+            s.cb.resize(23*16);
+            auto common=matrix(.02f*i,{}),v=matrix(.02f*i,{0,0,300});
+            auto w=matrix(0,(Point::read(avatar.position)+Point{0,1.45f,0})*clip.unitsPerMeter);
+            std::memcpy(s.cb.data()+8*16,common.data(),64);
+            std::memcpy(s.cb.data()+12*16,order?v.data():w.data(),64);
+            std::memcpy(s.cb.data()+16*16,order?w.data():v.data(),64);
+            d.mesh.parts={{0,clip}};
+            auto held=history.update(camera,avatar,d.draws,d.mesh,i,i*60);
+            expect(!held.tag(0) && !held.absent.size(),"An idle player's gear earned a stationary permit");
+        }
+    }
+}
+
 int main() try {
+    testSavedMotion();
     testRegistration(true);testRegistration(false);reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

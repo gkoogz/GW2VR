@@ -127,17 +127,17 @@ inline bool rigidDraw(const Snapshot& s) noexcept {
 
 // A lookup hint, never evidence of placement. Do not use a raw pointer
 // or the offset of a recycled buffer as a persistent object identity.
-inline uint64_t signature(const Snapshot& s) noexcept {
+inline uint64_t signature(const Snapshot& s,bool includeVertices=true) noexcept {
     uint64_t h=uint64_t(s.stride)*31+s.indices.size();
     auto add=[&](uint64_t n){h=(h^n)*1099511628211ull;};
-    add(s.streamedVB?s.vbBytes:s.vb.size());
+    add(s.vertexRange()?s.vbBytes:s.vb.size());
     const auto sample=[&](const auto& bytes) {
         const auto size=bytes.size();
         add(size);
         for(size_t i=0;i<24 && i<size;++i) add(bytes[(size-1)*i/23]);
     };
     sample(s.indices);sample(s.vs->code);
-    if(!s.vb.empty()) sample(s.vb);
+    if(includeVertices && !s.vb.empty()) sample(s.vb);
     return h?h:1;
 }
 

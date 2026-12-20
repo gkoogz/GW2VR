@@ -39,6 +39,9 @@ struct EyeOwners {
         ctx->UpdateSubresource(index.Get(),0,nullptr,id,0,0);
         ctx->PSSetConstantBuffers(7,1,index.GetAddressOf());
         ctx->PSSetShader(paint.Get(),nullptr,0);
+#ifdef GW2VR_FRAME_AUDIT
+        std::fprintf(file,"# source %u %u %u %u\n",pose,ordinal,draw.sample,draw.primaryOrdinal);
+#endif
         auto p=draw.origin.get();
         if(!p) return;
         if(p->original) p=p->original.get();

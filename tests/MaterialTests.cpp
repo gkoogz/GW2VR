@@ -2,6 +2,7 @@
 // only the transient Snapshot, after all source COM objects are released.
 #include "MaterialCapture.h"
 #include "NativeStereo.h"
+#include "GeometryPages.h"
 #include "Diffuse.h"
 #include <DirectXMath.h>
 #include <cmath>
@@ -313,13 +314,14 @@ struct Replay:Device {
         td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         expect(SUCCEEDED(gpu->CreateTexture2D(&td,nullptr,&stage)),"Stereo readback");
     }
-    Image draw(float offset,bool skip,NeutralLight* stable=nullptr) {
+    Image draw(float offset,bool skip,NeutralLight* stable=nullptr,bool animate=false) {
         Eye eye;
         eye.position[0]=offset;
         eye.down=-lens.tanY; eye.up=lens.tanY;
         const float black[4]{};
         ctx->ClearRenderTargetView(target.Get(),black);
-        native.draw(ctx.Get(),target.Get(),w,h,eye,skip,true,false,true,stable);
+        if(animate) native.drawEye(ctx.Get(),target.Get(),w,h,eye,false,true,stable);
+        else native.draw(ctx.Get(),target.Get(),w,h,eye,skip,true,false,true,stable);
         ctx->CopyResource(stage.Get(),out.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
         expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&map)),"Map stereo image");
@@ -1141,9 +1143,220 @@ void transparentPane(const Snapshot& solid) {
     orderedEmission(solid,pane);
     std::puts("PASS: offscreen glass, original cube mip, alpha, missing-resource fallback and 64 mm eye spacing.");
 }
+void residentGeometry(const Snapshot& base) {
+    Device game;
+    Replay xr({base});
+    auto original=xr.draw(.032f,false);
+    auto immutable=[](Device& device,UINT bind,const void* bytes,UINT length) {
+        D3D11_BUFFER_DESC d{};
+        d.Usage=D3D11_USAGE_IMMUTABLE;d.ByteWidth=length;d.BindFlags=bind;
+        D3D11_SUBRESOURCE_DATA src{};src.pSysMem=bytes;
+        ComPtr<ID3D11Buffer> buffer;
+        expect(SUCCEEDED(device.gpu->CreateBuffer(&d,&src,&buffer)),"Immutable fixture buffer");
+        return buffer;
+    };
+    auto vb=immutable(game,D3D11_BIND_VERTEX_BUFFER,base.vb.data(),UINT(base.vb.size()));
+    auto ib=immutable(game,D3D11_BIND_INDEX_BUFFER,base.indices.data(),UINT(4*base.indices.size()));
+    auto privatePage=immutable(xr,D3D11_BIND_VERTEX_BUFFER,base.vb.data(),UINT(base.vb.size()));
+    D3D11_BUFFER_DESC v{},i{};
+    vb->GetDesc(&v);ib->GetDesc(&i);
+    auto ticket=std::make_shared<StreamTicket>();
+    ticket->bytes=v.ByteWidth;
+    MeshResidency bank;
+    auto read=[&](Snapshot& s,UINT count=12) {
+        return bank.acquire(s,vb.Get(),v,0,v.ByteWidth,ib.Get(),i,0,4,count);
+    };
+    auto first=base;
+    first.streamedVB=ticket;first.vbBytes=ticket->bytes;
+    bank.start(2,true);
+    expect(!read(first) && first.meshRange && !first.reuseMesh,"New range required");
+    first.meshRange->publish(first,privatePage.Get(),ticket);
+    expect(!first.meshRange->ready,"Reused an unfinished import");
+    ticket->state=StreamTicket::done;
+    auto invalid=first;
+    invalid.indices[0]=first.vbBytes/first.stride;
+    first.meshRange->publish(invalid,privatePage.Get(),ticket);
+    expect(!first.meshRange->ready,"Out-of-bounds indices persisted");
+    first.meshRange->publish(first,privatePage.Get(),ticket);
+    bank.start(3,true);
+    auto fresh=base;
+    fresh.vb.clear();fresh.indices.clear();
+    v.Usage=D3D11_USAGE_DEFAULT;
+    expect(!read(fresh),"Reused a mutable vertex buffer");
+    v.Usage=D3D11_USAGE_IMMUTABLE;i.Usage=D3D11_USAGE_DYNAMIC;
+    expect(!read(fresh),"Reused a mutable index buffer");
+    i.Usage=D3D11_USAGE_IMMUTABLE;
+    fresh.instanceStride=12;
+    expect(!read(fresh),"Reused instances");
+    fresh.instanceStride=0;
+    ++fresh.stride;
+    expect(!read(fresh),"Reused a different descriptor");
+    --fresh.stride;
+    expect(!read(fresh,9),"Reused a different index range");
+    expect(read(fresh) && fresh.reuseMesh && bank.report.reused==1 &&
+           bank.report.saved==v.ByteWidth+i.ByteWidth,"Failed to reuse a private page");
+    // Simulate a gap in captures while the consumer still owns the page.
+    bank.start(5,true);
+    auto gap=base;
+    expect(!read(gap),"Retained references across a gap in captures");
+    bank.clear();
+    first={};invalid={};ticket.reset();vb.Reset();ib.Reset();privatePage.Reset();
+    GeometryPages pages;
+    GeometryPages::Indices jobs;
+    std::vector<Snapshot> current{fresh};
+    pages.resolve(current,std::vector<GeometryPages::Slice>(1),jobs);
+    expect(current.size()==1 && current.front().indices==base.indices && jobs.jobs.empty(),
+           "Missed or double-rebased resident indices");
+    SurfaceMesh mesh;
+    mesh.parts={{0,ClipSource::perspective(lens,1,n,f)}};
+    xr.native.init(xr.gpu.Get(),current,mesh);
+    auto reused=xr.draw(.032f,false);
+    expect(xr.native.count()==1 && !std::memcmp(original.data(),reused.data(),original.size()*sizeof(Pixel)),
+           "Resident draw changed the visible image");
+    std::puts("PASS: immutable ranges, two devices, index bounds, transfer reuse, invalidation and pixel equality.");
+}
+
+void actorOrder(const Snapshot& base) {
+    auto skin=[&](unsigned slot,float x) {
+        auto draw=base;
+        draw.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        draw.animationSlot=slot;
+        draw.cb.resize(2048);
+        for(unsigned j=0;j<9;++j) {
+            float a[12]={1,0,0,x, 0,1,0,float(j*3), 0,0,1,25};
+            std::memcpy(draw.cb.data()+16*(19+j*4),a,sizeof a);
+        }
+        return draw;
+    };
+    auto a=skin(3,-100),b=skin(9,100);
+    PoseGroup pair;
+    pair.here.add(3);pair.here.add(9);
+    auto baseFeed=std::make_shared<AnimationFeed>();
+    baseFeed->scene=1;
+    baseFeed->repeated.push_back(pair);
+    baseFeed->locate({a,b},1000,nullptr);
+    expect(baseFeed->root(3).count==8,"Missing skeletal placement");
+    auto shuffled=[&](float x,float y,unsigned expectCount) {
+        auto frame=std::make_shared<AnimationFrame>();
+        auto one=skin(3,x),two=skin(9,y);
+        frame->time=1030;
+        expect(frame->place(3,one.cb.data(),UINT(one.cb.size())) &&
+               frame->place(9,two.cb.data(),UINT(two.cb.size())),"Pack mob group");
+        baseFeed->resolve(*frame);
+        expect(frame->count==expectCount && frame->matched==expectCount,"Wrong crowd coverage");
+        return frame;
+    };
+    auto reordered=shuffled(101,-102,2);
+    expect(reordered->rows[9].first==0 && reordered->rows[3].first==a.cb.size(),"Identical models exchanged poses");
+    shuffled(1500,1490,0);
+    shuffled(-100,-98,0);
+    shuffled(-95,730,1);
+    auto third=std::make_shared<AnimationFeed>();
+    third->scene=2;
+    pair.before=pair.here;pair.here={};pair.here.add(8);pair.here.add(2);
+    third->repeated.push_back(pair);
+    third->locate({skin(8,102),skin(2,-97)},1040,baseFeed.get());
+    expect(third->toPrevious[2]==3 && third->toPrevious[8]==9 &&
+           third->fromPrevious[3]==2 && third->fromPrevious[9]==8,"Crowd swapped on scene adoption");
+    auto absent=std::make_shared<AnimationFrame>();
+    absent->time=1045;
+    expect(absent->place(3,a.cb.data(),UINT(a.cb.size())),"Incomplete group fixture");
+    baseFeed->resolve(*absent);
+    expect(!absent->count && !absent->rows[3].bytes,"Actor left stale poses");
+    auto crossing=std::make_shared<AnimationFeed>();
+    crossing->repeated=baseFeed->repeated;
+    crossing->locate({skin(3,5),skin(9,-4)},1027,nullptr);
+    baseFeed=crossing;
+    shuffled(0,1,0);
+    std::puts("PASS: reordered mobs, crossings, displacement, disappearance and cross-scene association.");
+}
+
+void betweenScenes(const Snapshot& base) {
+    auto actor=base;
+    actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+    actor.animationSlot=3;
+    actor.cb.resize(16656); // exercise a large, non-256-byte-aligned draw
+    SurfaceMesh mesh;
+    mesh.parts={{0,ClipSource::perspective(lens,1,n,f)}};
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->select({actor},mesh,{});
+    expect(feed->selected[3],"Verified skin was omitted");
+    Replay xr({base});
+    xr.native.init(xr.gpu.Get(),{actor},mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+    expect(xr.native.count()==1,"Actor program rejected");
+    const auto center=centre(xr.draw(0,false),true);
+    good_render::Camera camera{};
+    camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
+    WalkAvatar feet{{0,0,2},true};
+    auto update=[&](float advance,unsigned ordinal,float orbit) {
+        auto pose=std::make_shared<AnimationFrame>();
+        pose->time=1000+ordinal*16;pose->ordinal=ordinal;
+        pose->player=feet;pose->camera=camera;pose->camera.position[0]=orbit;
+        auto constants=actor.cb;
+        const auto projection=DirectX::XMMatrixPerspectiveFovLH(camera.fov,camera.aspect,n,f);
+        DirectX::XMFLOAT4X4 moved;
+        DirectX::XMStoreFloat4x4(&moved,DirectX::XMMatrixTranslation(advance-orbit,0,0)*projection);
+        std::memcpy(constants.data(),&moved,sizeof moved);
+        expect(pose->place(1,actor.cb.data(),64) &&
+               pose->place(3,constants.data(),UINT(constants.size())),"Pack actor constants");
+        expect(!pose->place(3,constants.data(),64) && !pose->place(0,constants.data(),64) &&
+               !pose->place(5,constants.data(),65),"Ambiguous or invalid pose accepted");
+        std::atomic_store(&feed->latest,std::shared_ptr<const AnimationFrame>(pose));
+    };
+    update(.16f,1,.6f);
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1030);
+    const auto left=centre(xr.draw(-.032f,false,nullptr,true),true);
+    expect(xr.native.submission().skinUpdates==1 && xr.native.submission().poseOrdinal==1,"Fresh left pose missing");
+    update(-.16f,2,-.5f); // may arrive between eyes
+    const auto right=centre(xr.draw(.032f,false,nullptr,true),true);
+    expect(xr.native.submission().poseOrdinal==1 && std::abs(left-right-8)<.05 &&
+           std::abs(.5*(left+right)-center-20)<.05,"Eyes used different poses or the wrong capture camera");
+    expect(std::abs(centre(xr.draw(0,false),true)-center)<.05,"Pose affected the original reference");
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1040);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center+20)<.05,"Lost later animation sample");
+    auto next=std::make_shared<AnimationFeed>();
+    next->scene=1;next->prior=feed;next->link(9,3);
+    auto moved=actor;moved.animationSlot=9;
+    next->refreshPrior({moved},camera,feet,1045);
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1050);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center)<.05 &&
+           xr.native.submission().skinUpdates==1 && xr.native.submission().poseScene==1,
+           "Later scene did not replace the corresponding actor");
+    auto pose=std::make_shared<AnimationFrame>();
+    pose->ordinal=2;pose->time=1060;pose->player=feet;pose->camera=camera;
+    pose->camera.position[0]=.16f;
+    expect(pose->place(9,moved.cb.data(),UINT(moved.cb.size())),"Subsequent pose");
+    next->publish(pose);
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1070);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center-20)<.05,"Lost cross-scene pose");
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1125);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center-20)<.05,"Pose rewound during a slow capture");
+    next->select({moved},mesh,{});
+    NativeStereo before=std::move(xr.native);
+    auto handoff=[&](bool related,uint64_t now) {
+        next->prior=related?feed:std::shared_ptr<AnimationFeed>{};
+        xr.native.init(xr.gpu.Get(),{moved},mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,next);
+        xr.native.inheritAnimation(before);
+        xr.native.animate(xr.ctx.Get(),camera,feet,1045,now);
+        return centre(xr.draw(0,false,nullptr,true),true)-center;
+    };
+    expect(std::abs(handoff(false,1170))<.05,"Retired channel crossed a world change");
+    expect(std::abs(handoff(true,1170)-20)<.05,"Incoming scene reset a pose already seen by both eyes");
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,0);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center)<.05,"Menu retained a live pose");
+    CameraDelta delta{};
+    expect(!pose->relative(camera,feet,1000,1121,delta),"Accepted a late replacement");
+    camera.fov+=.1f;
+    expect(!pose->relative(camera,feet,1000,1070,delta),"Pose crossed a projection change");
+    std::puts("PASS: independent animated mesh, offset camera, stereo latch, source reference and expiry.");
+}
+
 void run() {
     detailBudget();
     const std::vector<Snapshot> draws{fixture()};
+    actorOrder(draws.front());
+    residentGeometry(draws.front());
+    betweenScenes(draws.front());
     transparentPane(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);

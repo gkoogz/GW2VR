@@ -398,6 +398,15 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.panelDraws=3;
     h.play(3);
     std::puts("PASS: selection through initial load, interrupted calibration and delayed scenery.");
+    // WARP can spend most of the live-scene lifetime compiling the
+    // first material programs. Establish a fresh, rolling stream before
+    // isolating a 105 ms Nexus heartbeat dip. Keep the production age
+    // limit, all original projection assertions and the long-gap test.
+    const auto startupScene=lab::shown.load();
+    h.until(Frame::World,[&]{
+        return lab::shown.load()>startupScene && c.currentPair() && h.xr.status().projected &&
+               lab::ageMs.load()<150 && c.canSteer(true);
+    },"No fresh moving stream before heartbeat test");
     const auto first=h.visits;
     const auto monoCount=fake::monoFrames(), viewCount=fake::projectionFrames();
     const auto dip=GetTickCount64();

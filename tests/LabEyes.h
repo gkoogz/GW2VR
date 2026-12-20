@@ -112,6 +112,9 @@ class Eyes {
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
 #endif
+    // Only one build can be pending. Keep verified, device-independent
+    // material links through scene retirement and map transitions.
+    std::shared_ptr<MaterialLinkCache> programs_=std::make_shared<MaterialLinkCache>();
     std::future<std::unique_ptr<NativeStereo>> pending_;
     std::unique_ptr<NativeStereo> live_, spare_;
     Sample lighting_,nextLight_;
@@ -301,7 +304,7 @@ class Eyes {
 #ifdef GW2VR_EYE_AUDIT
                 auditBuild_=GetTickCount64();
 #endif
-                pending_=std::async(std::launch::async,[dev,clip,positions=pendingSurfaces_.positions,
+                pending_=std::async(std::launch::async,[dev,clip,programs=programs_,positions=pendingSurfaces_.positions,
                     lights=std::move(lights),batch=std::move(batch),old=std::move(spare_)
 #ifdef GW2VR_EYE_AUDIT
                     ,finished=&auditFinished_
@@ -309,7 +312,8 @@ class Eyes {
                 ]() mutable {
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
-                                 &batch->between,positions.get(),std::move(batch->fringe));
+                                 &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
+                                 std::move(batch->animation));
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif
@@ -615,6 +619,7 @@ public:
                         historyDraws=unsigned(result->rollingDraws());
                         lastImport_.evidence.held=result->heldObjects();
                         lastImport_.evidence.early=result->earlyObjects();
+                        lastImport_.evidence.replayed=result->replayedObjects();
                         origin_=anchor_=incoming_;
                         player_=nextPlayer_;
                         // A solve can arrive on a later scene. Adopt its
@@ -628,6 +633,8 @@ public:
                         }
                         originToFront_={{1,0,0,0,1,0,0,0,1},{}};
                         stage(7);
+                        if(live_ && !panorama && !leaving && continuous && sequence_>mapThrough.load())
+                            result->inheritAnimation(*live_);
                         spare_=std::move(live_);
                         live_=std::move(result);
                         lighting_=std::move(nextLight_);
@@ -733,7 +740,11 @@ public:
         fittedHeight=observer_.valid ? observer_.pos[1]-observer_.avatar[1] : 0.f;
         sourceFov=observer_.valid ? anchor_.fov*57.2957795f : 0.f;
         pairTime_=now;
-        if(live_) live_->beginPair(chase && !stale ? now : 0);
+        if(live_) {
+            const auto pair=chase && !stale ? now : 0;
+            live_->beginPair(pair);
+            live_->animate(ctx,anchor_,player_,liveTime_,pair);
+        }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
         if(!allowShadows && (casters_.count() || pendingShadow_)) resetShadows();
@@ -855,7 +866,22 @@ public:
 #endif
         eyeMark(step+1);
         const ledger::EyeScope visible(index);
-        live_->draw(ctx,rt,w,h,eye,false,true,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+        live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+#ifdef GW2VR_FRAME_AUDIT
+        {
+            const auto& p=live_->submission();
+            FILE* file=nullptr;
+            if(!fopen_s(&file,GW2VR_AUDIT_DIR "animation-eyes.tsv","a") && file) {
+                std::fprintf(file,"%llu %llu %u %u %u %u %u %u %u %llu",pairTime_,liveTime_,sequence_,index,
+                             p.poseOrdinal,p.refreshed,p.skinned,p.skinUpdates,p.poseScene,p.poseTime);
+                // The high bits identify the submitted source draw in
+                // structure.tsv. The low bit says which constants it bound.
+                for(unsigned j=0;j<p.samples;++j) std::fprintf(file," %u",unsigned(p.actors[j]));
+                std::fputc('\n',file);
+                std::fclose(file);
+            }
+        }
+#endif
         stats_.eyeMode=mode_;
         stats_.neutralBinds=unsigned(live_->submission().neutralBinds);
         // Both eyes use one timestamp and setting. A layer expiring during

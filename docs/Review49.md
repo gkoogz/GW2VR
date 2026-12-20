@@ -1,6 +1,25 @@
-# GW2VR 0.9.49.5 · Experimental rendering review
+# GW2VR 0.9.49.6 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Independent character updates in 0.9.49.6
+
+In Gendarran Fields, a live Steam game supplied the scene to an 80 Hz simulated headset at 2480 × 2480 per eye. The simulator moved the headset through a sequence of turns. All 993 recorded pairs agreed on their pose, scene and aggregate refreshed draw counts. The measurement below excludes the first five scenes, leaving 967 pairs over 12.812 seconds.
+
+| Measurement | Observed |
+| --- | ---: |
+| Stereo submissions per second | 75.40 |
+| Complete scene changes per second | 23.65 |
+| Distinct skeletal pose samples per second across the scene | 45.89 |
+| Skeletal draws using a refreshed pose | 81.0% |
+| Median source age at pair time, full scene / latest skeletal sample | 63 / 31 ms |
+| Regressions in the shared pose sequence | 0 |
+| Eligible mesh bytes skipped over 311 captures | 90.4% |
+| Mean eligible mesh traffic skipped per capture | 11.31 MiB |
+
+The [timing guide](Animation.md) explains how to reproduce the measurements. The transfer fraction applies only to eligible immutable vertex and index data. Every full scene still performs visibility and material work. A representative recording from this development cycle cannot establish a frame rate for a particular character, map or headset. A later change lets a completed query remain queued until the matching scene’s pose anchors become available. The numbers above precede that change.
+
+The windmill previously contributed a live sail assembly and three historical copies. With the new motion checks the sampled moving sails and carried equipment received no permission to persist. The nearby building still qualified. Future materials and different attachment transforms remain open cases. The release also warms verified shader links for reuse and reports the range of predicted display periods. Mouse steering, controller mapping and the HUD are unchanged in this release.
 
 ## Scenery and head turns in 0.9.49.5
 

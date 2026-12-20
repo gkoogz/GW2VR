@@ -43,11 +43,15 @@ struct Calibration {
     std::vector<float> depth; // row-major normalized axial distance
 };
 struct StreamTicket;
+struct MeshRange;
 struct Snapshot {
     std::shared_ptr<Program> vs;
     std::vector<Attribute> layout; // per-vertex slot 0, optional per-instance slot 1
     std::vector<uint8_t> vb, cb; // trimmed vertices with base vertex already applied
     std::shared_ptr<StreamTicket> streamedVB;
+    std::shared_ptr<MeshRange> meshRange;
+    bool reuseMesh{};
+    bool vertexRange() const noexcept {return reuseMesh || streamedVB!=nullptr;}
     UINT vbOffset{},vbBytes{};
     UINT stride{};
     UINT instanceStride{}, instanceCount{1};
@@ -62,6 +66,7 @@ struct Snapshot {
     // Always eligible for source depth. A complete original material can
     // also run in each eye. Never calibrate or retain as static scenery.
     bool surfaceOnly{};
+    unsigned animationSlot{}; // belongs only to this scene's animation feed, zero for no match
     bool transientGeometry{}; // CPU-writable, dynamic or staging source vertices or indices
     bool strictDepth{}; // source LESS, not LESS_EQUAL, on a read-only draw
     float sourceDepthBias{};

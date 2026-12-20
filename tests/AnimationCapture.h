@@ -1,0 +1,318 @@
+#pragma once
+#include "AnimationFrame.h"
+#include "StagePool.h"
+#include <d3d11_1.h>
+#include <unordered_map>
+
+namespace vr {
+// On intervening game frames copy only the vertex constants of a
+// verifiable draw. Keep references on the producer for one full scene
+// so the driver cannot recycle a buffer address under a live match.
+// No pipeline changes, draw calls, flushes or waits.
+class AnimationCapture {
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    struct Mesh {
+        ID3D11Buffer* vb{};
+        ID3D11Buffer* ib{};
+        ID3D11VertexShader* vs{};
+        ID3D11InputLayout* layout{};
+        UINT stride{},vertexOffset{},indexOffset{},count{},first{};
+        INT base{};
+        DXGI_FORMAT format{};
+        bool operator==(const Mesh& b) const noexcept {
+            return vb==b.vb && ib==b.ib && vs==b.vs && layout==b.layout && stride==b.stride &&
+                   vertexOffset==b.vertexOffset && indexOffset==b.indexOffset && count==b.count &&
+                   first==b.first && base==b.base && format==b.format;
+        }
+    };
+    struct Hash {
+        size_t operator()(const Mesh& m) const noexcept {
+            return (size_t(m.vb)>>4) ^ (size_t(m.ib)<<3) ^ size_t(m.count)*293 ^
+                   m.first ^ m.vertexOffset ^ m.indexOffset ^ UINT(m.base);
+        }
+    };
+    struct Binding {
+        Ptr<ID3D11Buffer> vb,ib;
+        Ptr<ID3D11VertexShader> vs;
+        Ptr<ID3D11InputLayout> layout;
+        Ptr<ID3D11PixelShader> ps;
+        Ptr<ID3D11ShaderResourceView> diffuse;
+        PoseMembers members;
+        unsigned slot{},bytes{};
+        bool skin{},immutable{},ambiguous{};
+    };
+    struct Copy {unsigned slot{},bytes{};Ptr<ID3D11Buffer> buffer;};
+    struct Pending {
+        StagePool pool{AnimationFrame::maxBytes};
+        std::shared_ptr<AnimationFeed> feed;
+        std::vector<Copy> copies;
+        std::array<uint8_t,AnimationFrame::maxSlots+1> seen{},hits{};
+        Ptr<ID3D11Query> ready;
+        unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
+        uint64_t time{};
+        good_render::Camera camera{};
+        WalkAvatar player{};
+        bool waiting{};
+        void clear() noexcept {
+            waiting=false;copies.clear();feed.reset();
+            bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
+            seen.fill(0);hits.fill(0);
+        }
+        void release() noexcept {clear();ready.Reset();pool.clear();}
+    };
+    std::unordered_map<Mesh,Binding,Hash> entries_,previous_;
+    std::shared_ptr<AnimationFeed> previousFeed_;
+    std::shared_ptr<AnimationFeed> source_;
+    std::array<Pending,3> ring_;
+    Ptr<ID3D11Device> device_;
+    Ptr<ID3D11DeviceContext1> ctx1_;
+    Pending* writing_{};
+    unsigned sequence_{},ordinal_{},slots_{};
+    bool building_{};
+    void finishGroups() noexcept {
+        if(!source_ || !building_) return;
+        building_=false;
+        try {
+            for(auto& pair:entries_) {
+                auto& entry=pair.second;
+                if(entry.ambiguous || !entry.skin) continue;
+                PoseMembers before;
+                if(auto it=previous_.find(pair.first);it!=previous_.end()) {
+                    const auto& old=it->second;
+                    if(!old.ambiguous && old.skin && old.immutable && old.bytes==entry.bytes &&
+                       old.ps==entry.ps && old.diffuse==entry.diffuse) before=old.members;
+                }
+                if(before.count>1 || entry.members.count>1)
+                    source_->repeated.push_back({entry.members,before});
+            }
+        } catch(...) {
+            // No partially configured group can use arbitrary draw order.
+            for(auto& item:entries_) if(item.second.members.count>1) item.second.ambiguous=true;
+        }
+    }
+    bool armed_{},filtered_{};
+    // A publication cannot overwrite a newer frame, even if a driver
+    // answers queries on a different poll or the consumer skips a frame.
+    static void publish(ID3D11DeviceContext* ctx,Pending& p) {
+        if(!p.feed || !p.player.valid) return;
+        const auto prior=std::atomic_load(&p.feed->latest);
+        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return;
+        auto fresh=std::make_shared<AnimationFrame>();
+        fresh->camera=p.camera;fresh->player=p.player;
+        fresh->time=p.time;fresh->ordinal=p.ordinal;
+        fresh->data.reserve(p.bytes);
+        const bool filtered=p.feed->ready.load(std::memory_order_acquire);
+        for(auto& row:p.copies) {
+            if(p.seen[row.slot]==1 && (!filtered || p.feed->selected[row.slot])) {
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if(SUCCEEDED(ctx->Map(row.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
+                    // All storage has been reserved before mapping.
+                    fresh->place(row.slot,m.pData,row.bytes);
+                    ctx->Unmap(row.buffer.Get(),0);
+                }
+            }
+            p.pool.recycle(row.buffer);
+        }
+        p.pool.nextFrame();
+        p.feed->resolve(*fresh);
+#ifdef GW2VR_FRAME_AUDIT
+        FILE* file=nullptr;
+        if(!fopen_s(&file,GW2VR_AUDIT_DIR "animation.tsv","a") && file) {
+            std::fprintf(file,"%u %u %llu %llu %u %u %u %u %u %u %u %u %zu %u %u\n",
+                p.sequence,p.ordinal,p.time,GetTickCount64(),p.requested,p.skinned,p.immutable,p.verified,
+                p.animated,p.staticSkipped,p.bytes,fresh->count,fresh->data.size(),fresh->repeated,fresh->matched);
+            std::fclose(file);
+        }
+#endif
+        p.feed->publish(std::move(fresh));
+    }
+    void copy(ID3D11DeviceContext* c,UINT count,UINT first,INT base) {
+        if(!writing_ || count<6) return;
+        auto& p=*writing_;
+        Ptr<ID3D11VertexShader> vs;
+        Ptr<ID3D11Buffer> vb,ib;
+        Ptr<ID3D11InputLayout> layout;
+        Mesh mesh;
+        c->IAGetVertexBuffers(0,1,&vb,&mesh.stride,&mesh.vertexOffset);
+        c->IAGetIndexBuffer(&ib,&mesh.format,&mesh.indexOffset);
+        c->VSGetShader(&vs,nullptr,nullptr);
+        c->IAGetInputLayout(&layout);
+        mesh.vb=vb.Get();mesh.ib=ib.Get();mesh.vs=vs.Get();mesh.layout=layout.Get();
+        mesh.first=first;mesh.base=base;mesh.count=count;
+        auto it=entries_.find(mesh);
+        if(it==entries_.end() || it->second.ambiguous) return;
+        const auto& entry=it->second;
+        unsigned slot=entry.slot;
+        if(entry.members.count>1) {
+            const auto hit=p.hits[slot];
+            if(hit>=entry.members.count) {
+                for(unsigned j=0;j<entry.members.count;++j) p.seen[entry.members.slot[j]]=2;
+                return;
+            }
+            ++p.hits[entry.slot];
+            slot=entry.members.slot[hit];
+        }
+        if((filtered_ && !p.feed->selected[slot]) ||
+           (!filtered_ && !entry.skin && previousFeed_ && p.feed->toPrevious[slot] &&
+            previousFeed_->ready.load(std::memory_order_acquire) &&
+            !previousFeed_->selected[p.feed->toPrevious[slot]])) {++p.staticSkipped;return;}
+        if(p.seen[slot]) {p.seen[slot]=2;return;}
+        p.seen[slot]=1;
+        if(p.copies.size()>=AnimationFrame::maxRows || p.bytes+AnimationFrame::rounded(entry.bytes)>AnimationFrame::maxBytes) return;
+        D3D11_PRIMITIVE_TOPOLOGY topology{};
+        c->IAGetPrimitiveTopology(&topology);
+        if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return;
+        Ptr<ID3D11RenderTargetView> rt;
+        Ptr<ID3D11DepthStencilView> z;
+        c->OMGetRenderTargets(1,&rt,&z);
+        if(!rt || !z) return;
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rt->GetDesc(&view);
+        if(view.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && view.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) return;
+        Ptr<ID3D11DepthStencilState> depth;
+        c->OMGetDepthStencilState(&depth,nullptr);
+        if(depth) {
+            D3D11_DEPTH_STENCIL_DESC desc{};
+            depth->GetDesc(&desc);
+            if(!desc.DepthEnable || desc.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL) return;
+        }
+        Ptr<ID3D11PixelShader> ps;
+        Ptr<ID3D11ShaderResourceView> texture;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        c->PSGetShaderResources(0,1,&texture);
+        if(ps!=entry.ps || texture!=entry.diffuse) return;
+        Ptr<ID3D11Buffer> constants;
+        UINT offset{},length{};
+        ctx1_->VSGetConstantBuffers1(0,1,&constants,&offset,&length);
+        if(!constants || offset || (length && uint64_t(length)*16<entry.bytes)) return;
+        D3D11_BUFFER_DESC desc{};
+        constants->GetDesc(&desc);
+        if(desc.MiscFlags || desc.ByteWidth!=entry.bytes) return;
+        Copy row{slot,entry.bytes,{}};
+        if(!p.pool.buffer(device_.Get(),entry.bytes,row.buffer)) return;
+        c->CopyResource(row.buffer.Get(),constants.Get());
+        p.bytes+=AnimationFrame::rounded(entry.bytes);
+        p.copies.push_back(std::move(row));
+        ++p.verified;
+        p.animated+=entry.skin;
+    }
+public:
+    void cancel() noexcept {
+        writing_=nullptr;armed_=false;
+        entries_.clear();previous_.clear();source_.reset();previousFeed_.reset();
+        for(auto& p:ring_) p.release();
+        ctx1_.Reset();device_.Reset();
+    }
+    void scene(ID3D11Device* device,unsigned sequence,bool active) noexcept {
+        if(!device || !active) {cancel();return;}
+        if(device_.Get()!=device) {cancel();device_=device;}
+        if(writing_) {writing_->clear();writing_=nullptr;}
+        armed_=false;
+        previous_.clear();previousFeed_.reset();
+        if(sequence_+1==sequence) {
+            entries_.swap(previous_);
+            previousFeed_=std::move(source_);
+        }
+        entries_.clear();source_.reset();sequence_=sequence;ordinal_=1;slots_=0;building_=true;
+        try {
+            source_=std::make_shared<AnimationFeed>();
+            source_->scene=sequence_;
+            source_->prior=previousFeed_;
+        } catch(...) {}
+    }
+    const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
+    void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
+                  ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
+                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable) noexcept {
+        if(!source_ || !vb || !ib || !vs || !input || !bytes || bytes%16 || bytes>65536 ||
+           s.transientGeometry || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
+           s.overlay!=OverlayBlend::None || !s.stride) return;
+        try {
+            Mesh mesh{vb,ib,vs,input,s.stride,vo,io,count,first,base,fmt};
+            if(auto it=entries_.find(mesh);it!=entries_.end()) {
+                auto& e=it->second;
+                source_->unlink(e.slot);
+                if(e.ambiguous || !e.skin || !immutable || !e.immutable || bytes!=e.bytes ||
+                   e.members.count>=PoseMembers::limit || slots_>=AnimationFrame::maxSlots ||
+                   !scenery::skinned(s)) {e.ambiguous=true;return;}
+                Ptr<ID3D11PixelShader> ps;
+                Ptr<ID3D11ShaderResourceView> diffuse;
+                c->PSGetShader(&ps,nullptr,nullptr);
+                c->PSGetShaderResources(0,1,&diffuse);
+                if(e.ps!=ps || e.diffuse!=diffuse) {e.ambiguous=true;return;}
+                e.members.add(++slots_);s.animationSlot=slots_;
+                return;
+            }
+            if(slots_>=AnimationFrame::maxSlots) return;
+            Binding entry;
+            c->PSGetShader(&entry.ps,nullptr,nullptr);
+            if(!entry.ps) return;
+            c->PSGetShaderResources(0,1,&entry.diffuse);
+            entry.vb=vb;entry.ib=ib;entry.vs=vs;entry.layout=input;
+            entry.slot=++slots_;entry.members.add(entry.slot);entry.bytes=bytes;
+            entry.skin=scenery::skinned(s);entry.immutable=immutable;
+            const auto& current=entries_.emplace(mesh,std::move(entry)).first->second;
+            s.animationSlot=current.slot;
+            if(auto old=previous_.find(mesh);immutable && old!=previous_.end()) {
+                const auto& prev=old->second;
+                if(!prev.ambiguous && prev.members.count==1 && prev.immutable && prev.skin==current.skin && prev.bytes==bytes &&
+                   prev.ps==current.ps && prev.diffuse==current.diffuse)
+                    source_->link(current.slot,prev.slot);
+            }
+        } catch(...) {s.animationSlot=0;}
+    }
+    void poll(ID3D11DeviceContext* ctx) noexcept {
+        if(!ctx) return;
+        for(auto& p:ring_) if(p.waiting) {
+            auto hr=ctx->GetData(p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if(hr==S_FALSE) continue;
+            if(hr==S_OK && GetTickCount64()-p.time<=AnimationFrame::lifetime) {
+                // The query can complete earlier than the full scene's
+                // depth readback. Leave it in the ring until the producer
+                // has read that scene's anchors. Never wait for the GPU.
+                if(p.feed && p.feed==source_ && !p.feed->origin && !p.feed->repeated.empty()) continue;
+                try {publish(ctx,p);} catch(...) {}
+            }
+            p.clear();
+        }
+    }
+    bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
+    bool active() const noexcept {return writing_!=nullptr;}
+    void start(ID3D11DeviceContext* c) noexcept {
+        if(!c || !available() || writing_) return;
+        poll(c);
+        if(!ctx1_ && FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx1_)))) return;
+        for(auto& p:ring_) if(!p.waiting) {
+            const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
+            if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
+            p.clear();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
+            filtered_=source_->ready.load(std::memory_order_acquire);
+#ifdef GW2VR_FRAME_AUDIT
+            for(auto& item:entries_) if(!item.second.ambiguous) {
+                const auto n=item.second.members.count;
+                p.requested+=n;p.skinned+=item.second.skin*n;p.immutable+=item.second.immutable*n;
+            }
+#endif
+            writing_=&p;return;
+        }
+    }
+    void observe(ID3D11DeviceContext* c,UINT count,UINT first,INT base) noexcept {
+        try {copy(c,count,first,base);}
+        catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
+    }
+    void end(const good_render::Moment& m,bool walking) noexcept {
+        if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
+        armed_=walking && m.context && m.camera && !m.map && m.linear_depth;
+        finishGroups();
+        previous_.clear();
+        poll(m.context);
+        auto* p=writing_;
+        writing_=nullptr;
+        if(!p) return;
+        if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
+        p->camera=*m.camera;p->player=WalkAvatar::read(m);
+        m.context->End(p->ready.Get());
+        p->waiting=true;
+    }
+};
+} // namespace vr

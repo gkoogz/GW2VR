@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace vr {
 // Triangle GS for a private position-only raster pass. Bind a 64-byte,
@@ -42,6 +43,10 @@ bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::s
 class MaterialLinkCache {
     std::unordered_map<std::string,ShaderLink> links_;
 public:
+    struct Source {const void* data{};std::size_t size{};};
+    // Synchronous to the private builder only. No source bytes or D3D
+    // device are held by the cache. get() is the fallback for any miss.
+    std::size_t prepare(const std::vector<Source>& sources) noexcept;
     bool get(const void* vs,std::size_t size,ShaderLink& out);
 };
 

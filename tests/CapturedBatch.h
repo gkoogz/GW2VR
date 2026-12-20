@@ -7,6 +7,7 @@
 #include "good_render.h"
 #include "WalkAnchor.h"
 #include "SceneryCatalog.h"
+#include "AnimationFrame.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -32,6 +33,7 @@ struct CapturedBatch {
     WalkAvatar avatar{};
     scenery::Evidence evidence{};
     scenery::Fringe fringe;
+    std::shared_ptr<AnimationFeed> animation;
     std::vector<Snapshot> draws;
     std::vector<Snapshot> surfaces;
     std::vector<BetweenFrame> between;

@@ -254,8 +254,14 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
                     ++markers; ++intervals; ++lateStarts;
                 }
             } catch(...) {++captureErrors;}
-            return false;
+            if(phase==Phase::Color) return false;
         }
+#ifdef GW2VR_LAB
+        if(phase==Phase::Off && !copies && !direct && batch.animation().available()) {
+            if(batch.animation().active()) batch.animation().observe(c,n,first,base);
+            else if(n==4 && linearDepth(c)) batch.animation().start(c);
+        }
+#endif
         if(phase==Phase::WaitingForDepth) {
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
             if(n>=6) {
@@ -466,6 +472,7 @@ inline void poll() {
     if(ctx && GetCurrentThreadId()==renderThread) {
         batch.post(ctx);
 #ifdef GW2VR_LAB
+        batch.animation().poll(ctx);
         // Prepare outside the scene so no private OM target bind can
         // terminate Good Render's world pass. Late starts reuse this state.
         batch.prepareEffects(ctx,width,height);

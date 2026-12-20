@@ -1,0 +1,176 @@
+#pragma once
+#include "PoseMatch.h"
+#include <atomic>
+#include <memory>
+
+namespace vr {
+// A channel belongs to exactly one complete capture. A fresh scene
+// never matches poses by mesh name, address, material hash or list order.
+// Only copied constants and camera data leave the game render thread.
+struct AnimationFrame {
+    static constexpr unsigned maxSlots=1024, maxRows=384, maxBytes=6u<<20;
+    static constexpr uint64_t lifetime=120;
+    struct Slice {
+        UINT first{},bytes{};
+        bool valid(size_t size,unsigned expected) const noexcept {
+            return bytes && !(first%256) && !(bytes%16) && bytes<=65536 &&
+                   bytes==expected && uint64_t(first)+rounded(bytes)<=size;
+        }
+    };
+    static constexpr unsigned rounded(unsigned n) noexcept {return (n+255u)&~255u;}
+    std::array<Slice,maxSlots+1> rows{};
+    std::vector<uint8_t> data;
+    good_render::Camera camera{};
+    WalkAvatar player{};
+    uint64_t time{};
+    unsigned scene{},ordinal{},count{},repeated{},matched{};
+    // A live scene may still be drawing while its direct successor is
+    // being prepared. The only cross-scene matches allowed are verified
+    // immutable bindings shared by that pair of consecutive captures.
+    std::array<uint16_t,maxSlots+1> fromPrevious{};
+    bool newerThan(const AnimationFrame& other) const noexcept {
+        return scene==other.scene ? ordinal>other.ordinal : scene>other.scene;
+    }
+    bool place(unsigned slot,const void* dataIn,UINT bytes) {
+        if(!slot || slot>maxSlots || !bytes || bytes%16 || bytes>65536 || !dataIn ||
+           rows[slot].bytes || count>=maxRows || data.size()+rounded(bytes)>maxBytes) return false;
+        const auto pos=UINT(data.size());
+        data.resize(pos+rounded(bytes),0);
+        std::memcpy(data.data()+pos,dataIn,bytes);
+        rows[slot]={pos,bytes};
+        ++count;
+        return true;
+    }
+    bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
+                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false) const noexcept {
+        if(!player.valid || !feet.valid || !time || !start || time<start || time>now ||
+           (alreadyShown ? time-start : now-start)>lifetime || !count || !ordinal || data.empty() || data.size()>maxBytes ||
+           data.size()%256 || !(std::abs(camera.fov-base.fov)<.0001f) ||
+           !(std::abs(camera.aspect-base.aspect)<.0001f) ||
+           !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(player.position),
+                                1.f+.04f*float(time-start))) return false;
+        return relativeCamera(camera,base,toBase) && toBase.rotation[8]>.7f;
+    }
+};
+struct AnimationFeed {
+    // Once the capture worker knows which objects were stationary, omit
+    // their constants as well. A fast frame may already be in flight.
+    std::array<uint8_t,AnimationFrame::maxSlots+1> selected{};
+    std::atomic<bool> ready{};
+    unsigned scene{};
+    std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
+    std::weak_ptr<AnimationFeed> prior;
+    std::shared_ptr<const AnimationFrame> latest;
+    // Only the producer touches the roster. Immutable base anchors are
+    // also needed when a single visible mob becomes part of a group.
+    std::vector<PoseGroup> repeated;
+    std::vector<PoseLandmarks> roots;
+    uint64_t origin{};
+    void locate(const std::vector<Snapshot>& draws,uint64_t time,const AnimationFeed* front) {
+        if(!time || origin) return;
+        unsigned top=0;
+        for(const auto& d:draws) if(d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&
+                                      scenery::skinned(d)) top=std::max(top,unsigned(d.animationSlot));
+        roots.resize(top+1);
+        for(const auto& d:draws) if(d.animationSlot && d.animationSlot<=top && scenery::skinned(d))
+            roots[d.animationSlot]=PoseLandmarks::read(d.cb.data(),d.cb.size());
+        origin=time;
+        if(!front || !front->origin || time<front->origin) return;
+        for(const auto& g:repeated) {
+            PoseGroup::associate(g.here,g.before,time-front->origin,
+                [&](unsigned k)->const PoseLandmarks& {return root(k);},
+                [&](unsigned k)->const PoseLandmarks& {return front->root(k);},
+                [&](unsigned here,unsigned there){link(here,there);});
+        }
+    }
+    const PoseLandmarks& root(unsigned slot) const noexcept {
+        static const PoseLandmarks empty{};
+        return slot<roots.size()?roots[slot]:empty;
+    }
+    // Rows for a repeated model arrive in arbitrary submission order.
+    // Remove all guesses before trying to put them into the base slots.
+    void resolve(AnimationFrame& f) const noexcept {
+        for(const auto& g:repeated) {
+            if(g.here.count<2) continue;
+            PoseMembers seen;
+            std::array<PoseLandmarks,PoseMembers::limit> poses;
+            std::array<AnimationFrame::Slice,PoseMembers::limit> rows{};
+            for(unsigned j=0;j<g.here.count;++j) {
+                const auto slot=g.here.slot[j];
+                auto& r=f.rows[slot];
+                if(!r.bytes) continue;
+                ++f.repeated;
+                --f.count;
+                if(r.valid(f.data.size(),r.bytes)) {
+                    poses[j]=PoseLandmarks::read(f.data.data()+r.first,r.bytes);
+                    rows[j]=r;seen.add(j+1);
+                }
+                r={};
+            }
+            if(!origin || f.time<origin || seen.count!=g.here.count) continue;
+            PoseGroup::associate(g.here,seen,f.time-origin,
+                [&](unsigned k)->const PoseLandmarks& {return root(k);},
+                [&](unsigned k)->const PoseLandmarks& {return poses[k-1];},
+                [&](unsigned slot,unsigned row){
+                    f.rows[slot]=rows[row-1];++f.count;++f.matched;
+                });
+        }
+    }
+    void link(unsigned slot,unsigned previous) noexcept {
+        if(!slot || !previous || slot>AnimationFrame::maxSlots || previous>AnimationFrame::maxSlots) return;
+        fromPrevious[previous]=uint16_t(slot);toPrevious[slot]=uint16_t(previous);
+    }
+    void unlink(unsigned slot) noexcept {
+        if(slot && slot<=AnimationFrame::maxSlots) {
+            fromPrevious[toPrevious[slot]]=0;toPrevious[slot]=0;
+        }
+    }
+    void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
+        auto old=std::atomic_load(&latest);
+        while(!old || frame->newerThan(*old))
+            if(std::atomic_compare_exchange_weak(&latest,&old,frame)) return;
+    }
+    void publish(std::shared_ptr<AnimationFrame> frame) noexcept {
+        if(!frame || !frame->count) return;
+        frame->scene=scene;frame->fromPrevious=fromPrevious;
+        if(frame->ordinal>1) accept(frame);
+        if(auto front=prior.lock();front && front->scene+1==scene) front->accept(frame);
+    }
+    static bool eligible(const Snapshot& s,scenery::MotionPermits::Id stationary) noexcept {
+        if(!s.animationSlot || s.animationSlot>AnimationFrame::maxSlots || stationary ||
+           s.surfaceOnly || s.transientGeometry || s.instanceStride || s.instanceCount!=1 ||
+           s.overlay!=OverlayBlend::None || !s.material || s.material->screenInputs ||
+           s.material->refractive || s.cb.empty()) return false;
+        if(scenery::skinned(s)) return true;
+        scenery::ObjectSpace pair;
+        return scenery::rigidDraw(s) && scenery::ObjectSpace::read(s.cb,pair);
+    }
+    // Deliver the fresh base pose to the previous pair as soon as the
+    // primary uniforms have arrived, ahead of shader and texture import.
+    void refreshPrior(const std::vector<Snapshot>& draws,const good_render::Camera& camera,
+                      const WalkAvatar& avatar,uint64_t time) {
+        const auto front=prior.lock();
+        locate(draws,time,front.get());
+        if(!front || !front->ready.load(std::memory_order_acquire)) return;
+        auto f=std::make_shared<AnimationFrame>();
+        f->time=time;f->ordinal=1;f->camera=camera;f->player=avatar;
+        size_t bytes{};
+        auto wanted=[&](const Snapshot& d) {
+            return d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&
+                   front->selected[toPrevious[d.animationSlot]] && !d.cb.empty();
+        };
+        for(const auto& d:draws) if(wanted(d)) bytes+=AnimationFrame::rounded(UINT(d.cb.size()));
+        f->data.reserve(std::min<size_t>(bytes,AnimationFrame::maxBytes));
+        for(const auto& d:draws) if(wanted(d)) f->place(d.animationSlot,d.cb.data(),UINT(d.cb.size()));
+        publish(std::move(f));
+    }
+    void select(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,
+                const scenery::MotionPermits& stable) noexcept {
+        for(const auto& part:mesh.parts) if(part.draw<draws.size()) {
+            const auto& d=draws[part.draw];
+            if(eligible(d,stable.tag(part.draw))) selected[d.animationSlot]=1;
+        }
+        ready.store(true,std::memory_order_release);
+    }
+};
+} // namespace vr

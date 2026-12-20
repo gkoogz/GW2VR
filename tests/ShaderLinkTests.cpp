@@ -1,5 +1,6 @@
 // Synthetic shader signatures only. No game, display or GPU is needed.
 #include "ShaderLink.h"
+#include <cstring>
 #include <d3d11shader.h>
 #include <cstdio>
 #include <stdexcept>
@@ -109,6 +110,26 @@ int main() try {
         float4 tint : COLOR0;
     )");
     const auto packedLink = build(packed, 2);
+    {
+        vr::MaterialLinkCache fresh;
+        const auto duplicate=compile("float4 main(float4 p:POSITION):SV_Position{return p+1;}");
+        const auto alternate=vertex("float4 pos:SV_Position; float2 tex:TEXCOORD0;");
+        auto input=[](const Blob& v) {return vr::MaterialLinkCache::Source{v->GetBufferPointer(),v->GetBufferSize()};};
+        const std::vector<vr::MaterialLinkCache::Source> sources{
+            input(plain),input(packed),{},input(duplicate),input(alternate),input(plain)};
+        expect(fresh.prepare(sources)==3 && fresh.prepare(sources)==0,"Duplicate or invalid warmup layouts");
+        for(auto vs:{plain,packed,alternate}) {
+            const auto s=input(vs);
+            vr::ShaderLink serial,warm,reused;
+            expect(vr::buildMaterialLink(s.data,s.size,serial) && fresh.get(s.data,s.size,warm) &&
+                   fresh.get(s.data,s.size,reused) && reused.bytecode.Get()==warm.bytecode.Get() &&
+                   warm.positionRegister==serial.positionRegister &&
+                   warm.bytecode->GetBufferSize()==serial.bytecode->GetBufferSize() &&
+                   !std::memcmp(warm.bytecode->GetBufferPointer(),serial.bytecode->GetBufferPointer(),
+                               serial.bytecode->GetBufferSize()),"Warmup changed verified bytecode");
+        }
+        expect(fresh.prepare({{}})==0 && fresh.prepare({})==0,"Bad layout entered warmup cache");
+    }
     vr::PositionLinkCache positions;
     auto position=[&](const Blob& vs,vr::ShaderLink& link) {
         return positions.get(vs->GetBufferPointer(),vs->GetBufferSize(),link);

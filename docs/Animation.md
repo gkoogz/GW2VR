@@ -1,0 +1,35 @@
+# How often does the view change?
+
+True VR Mode uses three different clocks. There is no setting to enable this in 0.9.49.6. The renderer chooses the work it can do safely for each frame.
+
+* **Stereo pairs** use a new headset pose for each pair. Both eyes draw the world from their own viewpoint. Slow updates of scenery data should never freeze head tracking.
+* **Full scenes** describe what the desktop renderer submitted. Each one updates the draw list, visibility, placement, lighting inputs, material bindings and effects. The builder still processes each visible object, even when the mesh can stay in video memory. A turn can reveal new scenery on the next full scene.
+* **Pose samples** carry fresh vertex shader constants on intervening game frames. They can change a character, creature or moving prop while the next full scene is in progress. The eyes use one sample together. These are game samples. There is no predicted animation between them.
+
+## What stays in memory
+
+[MeshResidency](../tests/MeshResidency.h) reuses a private vertex page and validated, rebased indices only after a successful transfer. The game must issue the draw again with the same immutable vertex and index buffers, input range, stride and index width. The producer holds those buffers to prevent address reuse. Neither a retained buffer nor an old pose grants visibility. A changed, instanced, transient or unsupported input follows the full capture path. Two bounded sets of ranges rotate as the world changes. A gap, recalibration or teardown clears them. Existing texture, shader and layout caches have independent checks.
+
+The [scenery history](Scenery.md) has a different job. It can supply a previously visible stationary object near the edge of the game view. There is no character history for that purpose.
+
+## How a pose reaches the eyes
+
+[AnimationCapture](../tests/AnimationCapture.h) observes the game’s indexed draws. It checks immutable bindings, vertex program, layout, ranges, pixel shader, first texture, depth writes and render target. The extra path copies only the vertex constants. Its three staging slots have a 6 MiB payload limit each. There is no wait for a query or a busy readback. When the full list of eligible draws is available, unrelated static objects are skipped.
+
+[PoseMatch](../tests/PoseMatch.h) compares corresponding landmarks on repeated skinned models. The closest match must be unambiguous in both directions. Group overflow, overlapping actors, missing evidence or an excessive jump can prevent a refresh. This is an estimate using submitted geometry. GW2 provides no authoritative character identifier to this path. Replacing one actor with another identical actor at the same position may still be ambiguous.
+
+[AnimationFrame](../tests/AnimationFrame.h) and [AnimationPair](../tests/AnimationPair.h) connect a sample to the current scene and at most its immediate predecessor. A newer pose can appear while the matching full scene is being built. If that happens, the incoming scene can carry forward its own already displayed pose. Expiry blocks new stale poses. It does not rewind an already presented pose to an older one during a stall.
+
+Each eye uses the sample’s capture camera for the affected draws. The desktop reference, saved scenery, shadow, reflection and screen-space inputs retain their original timing. Transparent wing effects can therefore lag the animated mesh. The fast path cannot introduce a missing enemy, repair a culled object, or guarantee every piece of a character updates together.
+
+## Measuring a simulator recording
+
+Run the following against the folder containing `animation-eyes.tsv` from a local frame audit.
+
+```powershell
+python tools/MeasureAnimation.py path/to/eyes
+```
+
+The tool checks matching left and right rows before skipping the first five scene numbers for timing. Rates use the number of changes over elapsed time. A newer sample shown on two successive scenes counts once. A pair with no skeletal draws provides no evidence of a character pose. The reported rate is for the aggregate stream whenever at least one skinned draw uses a pose. Use the separate coverage, age and reversal counts as well. None of these counters measures what the headset compositor ultimately displays.
+
+With `motion-survey` and an extended per-draw recording, use `--shape N` for a shape label in column 3 of `structure.tsv`. Match the visible character back to its scene and draw using the optional owner pass. Only unique shapes within a scene can be tracked this way. The low bit of each extra eye column flags the new constants. The remaining bits give the source draw index. The same label across maps or runs has no meaning. Keep recordings local.

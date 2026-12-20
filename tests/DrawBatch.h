@@ -3,6 +3,10 @@
 #include <cstring>
 #include "Snapshot.h"
 #include "CapturedBatch.h"
+#include "SceneryAudit.h"
+#if defined(GW2VR_LAB)
+#include "AnimationCapture.h"
+#endif
 #include "CalibrationCache.h"
 #include "MaterialCapture.h"
 #include "OverlayCapture.h"
@@ -79,6 +83,11 @@ class DrawBatch {
     CalibrationCache primaryCalibration_;
     scenery::CameraFit cameraFit_;
     scenery::Catalog catalog_;
+    scenery::MotionHistory motion_;
+#ifdef GW2VR_LAB
+    AnimationCapture animation_;
+    MeshResidency residency_;
+#endif
     size_t primaryPrograms_{};
     bool returningPrimary_{};
     good_render::Camera pose_{};
@@ -451,6 +460,17 @@ class DrawBatch {
     void startCopy(ID3D11DeviceContext* ctx) {
 #ifdef GW2VR_EYE_AUDIT
         audit_.finish(ctx,sequence_);
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+        {
+            const auto& r=residency_.report;
+            FILE* stats=nullptr;
+            if(!fopen_s(&stats,GW2VR_AUDIT_DIR "residency.tsv","a") && stats) {
+                std::fprintf(stats,"%u %u %u %zu %zu %u %u\n",sequence_,r.draws,r.reused,r.requested,
+                             r.saved,bytes_,pages_.stats.gpuPacked);
+                std::fclose(stats);
+            }
+        }
+#endif
         if(sequence_%18==1) {
             FILE* fp=nullptr;
             if(!fopen_s(&fp,GW2VR_AUDIT_DIR "budget.tsv","a") && fp) {
@@ -487,6 +507,9 @@ class DrawBatch {
         frame->fxAdd=layer_.added;frame->fxSolid=layer_.solid;
         frame->time=time_;
         frame->sequence=sequence_;
+#ifdef GW2VR_LAB
+        frame->animation=animation_.feed();
+#endif
         frame->eligible=eligible_;
         frame->unknown=unknownDraws_;
         frame->staged=unsigned(work_.size());
@@ -542,6 +565,9 @@ class DrawBatch {
             batch.push_back(std::move(data));
         }
         work_.clear(); depth_.Reset(); fence_.Reset(); camera_.reset();
+        if(frame->animation) try {
+            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time);
+        } catch(...) {} // A missed pose may never invalidate the complete scene.
         frame->readMs=monotonicMs()-readStarted;
         delivered_=true;
         // The simulator can move just this copy job onto the producer to
@@ -640,8 +666,9 @@ class DrawBatch {
                 // mapped data on the capture worker. They must neither delay
                 // the game for a GPU read nor discard an otherwise good view.
                 try {
-                    if(frame->mergeAngle || frame->mesh.parts.empty()) {cameraFit_.reset();catalog_.reset();}
+                    if(frame->mergeAngle || frame->mesh.parts.empty()) {cameraFit_.reset();catalog_.reset();motion_.reset();}
                     else {
+                        frame->fringe.motion.active=true;
                         frame->evidence.fit=cameraFit_.update(frame->camera,frame->avatar,frame->draws,
                                                            frame->mesh,frame->sequence,frame->time);
                         if(frame->evidence.fit.corrected) {
@@ -650,8 +677,18 @@ class DrawBatch {
                         }
                         frame->fringe=catalog_.update(frame->camera,frame->avatar,frame->draws,
                             cameraFit_.landmarks(),frame->sequence,frame->time,frame->evidence,cameraFit_.actors());
+                        frame->fringe.motion.active=true;
+                        frame->fringe.motion=motion_.update(frame->camera,frame->avatar,frame->draws,frame->mesh,
+                                                          frame->sequence,frame->time);
+                        for(auto id:frame->fringe.motion.tags) frame->evidence.stationary+=id!=0;
+                        frame->evidence.absent=unsigned(frame->fringe.motion.absent.size());
+                        if(frame->animation) frame->animation->select(frame->draws,frame->mesh,frame->fringe.motion);
+#ifdef GW2VR_FRAME_AUDIT
+                        frame->fringe.sample=frame->sequence;
+                        scenery::auditScenery(*frame,cameraFit_);
+#endif
                     }
-                } catch(...) {cameraFit_.reset();catalog_.reset();}
+                } catch(...) {cameraFit_.reset();catalog_.reset();motion_.reset();}
                 if(frame->sequence>1 && !frame->mesh.parts.empty()) {
                     try {
                         renewal_.collect(*frame,wantsShadows());
@@ -747,6 +784,9 @@ public:
     // Producer thread only. The copy worker may still be reading mapped
     // memory, so retain all page storage until it has surrendered the views.
     void cancelCapture() {
+#ifdef GW2VR_LAB
+        animation_.cancel();residency_.clear();
+#endif
         discardBetween();
         pickup_=Pickup::None;
         enabled_=false;
@@ -757,6 +797,9 @@ public:
     // Only after capture and XR have released all shared surfaces.
     // The paired world/depth handles are borrowed rather than NT handles.
     void releaseExports() {
+#ifdef GW2VR_LAB
+        animation_.cancel();residency_.clear();
+#endif
         discardBetween();
         probe_.clear();
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
@@ -783,7 +826,7 @@ public:
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
         primaryCalibration_={};primaryPrograms_=0;
-        cameraFit_.reset();catalog_.reset();
+        cameraFit_.reset();catalog_.reset();motion_.reset();
         sequence_=1;recalibrate_=true;
         returningPrimary_=learning_=interrupted_=sealed_=delivered_=false;
         unknownDraws_=constantBytes_=0;
@@ -867,6 +910,10 @@ public:
         overlays_.enabled=captureOverlays.load();
         D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
         enabled_=SUCCEEDED(dev->CreateQuery(&q,&fence_));
+#ifdef GW2VR_LAB
+        animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
+        residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled);
+#endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         if(sequence_==1) shadowFrame_=wantsShadows();
         if(enabled_ && shadowFrame_) {
@@ -951,6 +998,9 @@ public:
     // On a map transition an incomplete interval has no matching camera
     // and cannot be sealed. No worker or importer owns this sequence yet.
     bool interruptRefresh() {
+#ifdef GW2VR_LAB
+        animation_.cancel();residency_.clear();
+#endif
         discardBetween();
         pickup_=Pickup::None;
         if(sequence_<=1 || sealed_ || delivered_ || !enabled_ || completed_) return false;
@@ -1022,9 +1072,15 @@ private:
     }
 public:
     EffectLayer& effects() {return layer_;}
+#ifdef GW2VR_LAB
+    AnimationCapture& animation() noexcept {return animation_;}
+#endif
     // Called on the verified producer only. AfterOpaque can be announced
     // inside a D3D query. Begin only records scalars and never re-enters it.
     void betweenMoment(const good_render::Moment& m,bool running) noexcept {
+#ifdef GW2VR_LAB
+        animation_.end(m,running && enabled_);
+#endif
         if(!running || !m.context || m.map || !enabled_ || !allowFx_ || !layer_.single) {
             if(historyGate_) discardBetween();
             return;
@@ -1510,7 +1566,12 @@ public:
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
-        if(!staging.buffer(device.Get(),b.ByteWidth,p.b) ||
+        if(!staging.buffer(device.Get(),b.ByteWidth,p.b)) return;
+#ifdef GW2VR_LAB
+        if(!interval && !surfaceOnly && !copies && !shape.shift && !shape.direct && !shape.strip)
+            residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n);
+#endif
+        if(!p.draw.reuseMesh &&
            !pages.stage(c,staging,interval ? BetweenFrame::geometryBytes : 192u*1024*1024-constantBytes_-b.ByteWidth,
                          {ib.Get(),UINT(startI),ibSize},indexSize,{vb.Get(),UINT(startV),vbSize},
                          {perInstance.Get(),instanceStart,instanceBytes},p.slice,shape)) return;
@@ -1558,6 +1619,12 @@ public:
                 }
             }
         } else materials_.sample(c,p.material,overlay!=OverlayBlend::None);
+#ifdef GW2VR_LAB
+        if(!surfaceOnly && !shape.direct && !shape.strip && !copies && overlay==OverlayBlend::None &&
+           v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE && p.material.data && p.material.data->program)
+            animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
+                                v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE);
+#endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {
             ++overlays_.staged;
             overlays_.elements+=UINT(expanded);
