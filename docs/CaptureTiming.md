@@ -42,3 +42,11 @@ The angular error compares the desired view with the captured scene axis, includ
 The test bypasses physical Windows right-button engagement. It cannot establish Steam Frame performance, comfort, tracking latency, peripheral completeness or reliability in combat. The earlier abrupt PC power losses remain unexplained. These short capped runs do not establish the machine's stability under extended load.
 
 See [the earlier steering comparison](StrafeMotion.md) for control behavior and [the software test instructions](Engineering.md#software-rendering-checks) for reproduction without launching GW2.
+
+## Checking a recorded head turn
+
+Run `python tools/MeasureStability.py path/to/eyes/series/01 --hz 80` with NumPy installed. Use a single simulator take with head rotation, no physical lean or roll, constant zoom, and a level desk. The input files are `pairs.tsv` and `frusta.tsv`. Matching clocks and scene numbers are required. Optional `worker.tsv` and `timing.tsv` in the eyes directory give CPU stage times and sampled GPU times over the same interval.
+
+The script transforms each eye from capture space back into the game world. It compares the eyes' midpoint to the observer, their forward vectors to the requested gaze, and the desk-relative seat across pairs. It also counts intervals longer than twice the requested display period. A change of scene during a long interval is a correlation. Audio, streaming and the SteamVR compositor are outside this measurement.
+
+Two saved stationary Lion’s Arch takes from the 0.9.49.3 investigation had 810 and 913 pairs. All 1,723 pairs agreed with the simulated gaze to within 0.0001° and the eye midpoint to within 0.013 mm. At an 80 Hz reference, 54 and 34 intervals exceeded 25 ms. Of those, 20 and 16 coincided with a fresh geometry scene. Readbacks in a diagnostic build can cause long intervals. These numbers check the pose transform and illustrate timing variation. They cannot establish what a player saw or whether a material changed from one scene to the next.
