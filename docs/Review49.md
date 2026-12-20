@@ -1,6 +1,30 @@
-# GW2VR 0.9.49.8 · Experimental rendering review
+# GW2VR 0.9.49.9 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Turning and walking in 0.9.49.9
+
+Right-drag steering issues turn keys at the same times as before. The visible observer can move through part of the next turn as soon as GW2 captures the drag. The horizontal mouse stroke supplies that motion. Each reported turn consumes the corresponding angle, with the remaining preview limited to 4.8°. The preview settles back to the confirmed direction after a stop. The camera controller aims between those headings during the handoff and continues measuring how GW2 responds as frame intervals vary. The feedback that steers the character never includes the preview or the headset angle.
+
+Each presentation copies the current avatar position into the same timeline as the game camera. This also happens when the previous textures are still in use. Fixed Mode can now move between scenery updates. Interpolation starts at the point already reached if the next packet arrives early. It leaves the source camera, captured animation, eye poses and pointer pixel intact. The camera retires its history on tracking cuts, teleports and generation changes.
+
+The Strafe, DisplayPan and PresentedCamera simulations pair identical movement inputs with moving and stationary headsets. All 4,320 holds in DisplayPan reached the controller without a retry or a changed character path. The separate 80 Hz walking test uses a 4.95 m/s peak strafe and 16 Hz scene delivery. Following each new position at 60 Hz reduced the largest position error from 0.497 to 0.082 m. The repeated-sample and 30 Hz cases stayed below 0.17 m. These are software tests.
+
+Use the motion check in Fixed Mode with the observer pan enabled. Leave the `physical` file absent. [MeasureStability.py](../tools/MeasureStability.py) takes the resulting `series/01` folder and `--pan`. A moving pair lies between 1.6 and 11.9 seconds. Still means less than 0.01° of desk rotation since the preceding pair. The target is the requested stroke at pair time. Speed change is the absolute difference between consecutive angular speeds. The lateral sway is intentional.
+
+| Lion’s Arch, 2,480 × 2,480 per eye | 0.9.49.8 | 0.9.49.9 |
+| --- | ---: | ---: |
+| Stereo pairs during motion | 730 | 722 |
+| Still intervals during the pan | 72.88% | 1.39% |
+| Speed change, 95th percentile | 232.06°/s | 58.36°/s |
+| Error from requested pan, 95th percentile | 5.24° | 3.59° |
+| Final heading error | 0° | 0° |
+| Freshest GW2 camera axis error, 95th percentile | 11.38° | 11.45° |
+| Delivered scene axis error, 95th percentile | 20.92° | 26.08° |
+| Delivered scene age, 95th percentile | 219 ms | 250 ms |
+| Longest mid-pan interval | 65 ms | 102 ms |
+
+Both recordings used the live Steam game with simulated head turns, lean and a synthetic desk pan. The avatar stood still. The synthetic turn never issues a movement key. The game supplied different characters and workloads in each take. Turns were smoother, but the second take had older scenery and some long frames. These recordings cannot establish physical mouse responsiveness, headset latency or visual comfort.
 
 ## A stable cursor in 0.9.49.8
 

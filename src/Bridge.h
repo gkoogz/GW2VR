@@ -19,6 +19,13 @@ void check(HRESULT hr, const char* operation);
 LUID adapterId(ID3D11Device*);
 bool sameAdapter(LUID, LUID);
 
+// Optional producer-thread samples. publish copies these values under
+// the pose lock, even when no new texture can be queued.
+struct ViewMotion {
+    const float* feet{};
+    float turn{};
+};
+
 struct FrameInfo {
     unsigned width = 0, height = 0;
     float zFar = 0;
@@ -78,7 +85,7 @@ public:
         return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_};
     }
     bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
-                 bool mapped=false,PointerContact contact={});
+                 bool mapped=false,PointerContact contact={},ViewMotion motion={});
     void steerDesk(float delta) noexcept {desk_.steer(delta);}
     void recenterDesk() noexcept {desk_.reset();}
     void suspendDesk() noexcept {desk_.suspend();}

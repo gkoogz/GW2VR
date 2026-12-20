@@ -166,9 +166,15 @@ int main() try {
     expect(std::abs(reader.frame.info.deskYaw-1.5707963f)<.0001f,"Heading from another source frame");
     camera.front[0]=1; camera.front[2]=0;
     bridge.onWorld(m);
-    expect(bridge.publish(color.Get(),0,0,DeskDrag::FreeLook),"free-look submit");
+    float feet[]{1,0,1};
+    expect(bridge.publish(color.Get(),0,0,DeskDrag::FreeLook,false,{},{feet,.04f}),"free-look submit");
+    feet[0]=123;
     receive();
-    expect(std::abs(reader.frame.info.deskYaw)<.0001f,"Skipped camera update was lost on free look");
+    expect(std::abs(reader.frame.info.deskYaw-.04f)<.0001f &&
+           std::abs(bridge.deskHeading())<.0001f,"Lost skipped heading or fed preview back into steering");
+    const auto tracked=bridge.latest(reader.frame.info);
+    expect(tracked.hasFeet && tracked.feet[0]==1 && tracked.sourceTick,
+           "Producer failed to copy the avatar sample into the pose timeline");
     expect(other.read(reader.frame.color.Get()) == 0xFF445566 && other.read(reader.frame.world.Get()) == 0xFF665544 &&
            other.read(reader.frame.depth.Get()) == 0x3F000000, "three planes should match exactly");
     ComPtr<ID3D11RenderTargetView> stillBound;

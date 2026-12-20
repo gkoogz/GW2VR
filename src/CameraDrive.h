@@ -209,13 +209,37 @@ struct CameraDrive {
         // Fit the command delay together with sensitivity and damping.
         // Confirm every sample against that fit before treating any of
         // the outstanding angle as already moving inside the camera.
+        // Check the cadence model even when the first few responses fit
+        // a constant fraction per frame. A changing game cadence quickly
+        // invalidates that fraction. All observations stay in radians.
+        void refine(double dt,double measured) {
+            const auto previous=elapsed.linear;
+            double ratio=0,tail=0;
+            const auto fit=elapsed.measure(dt,recent[0],measured,ratio,tail);
+            const bool strong=elapsed.count>=14 && elapsed.residual<.00005;
+            const double drift=strong ? (period?.25:.60) : .10;
+            if(fit &&
+               (!period || (elapsed.count>=14 && previous==elapsed.linear &&
+                             std::abs(elapsed.period-period)<=.35*period)) &&
+               std::abs(ratio-1.)<drift && std::abs(gain*ratio)>=.02*rad &&
+               std::abs(gain*ratio)<=.50*rad &&
+               (elapsed.period!=period || std::abs(ratio-1.)>.015)) {
+                period=elapsed.period;
+                gain*=ratio;
+                for(auto& value:recent) value*=ratio;
+                lastResponse=tail+measured-recent[0];
+                elapsed.scale(ratio);
+            } else elapsed.linear=previous;
+        }
         bool observed(double measured,double budget,double dt) {
+            if(delay==0 && dt) refine(dt,measured);
             if(delay<0 && dt) {
                 double ratio=0,tail=0;
                 if(elapsed.measure(dt,recent[0],measured,ratio,tail) &&
                    (!calibrated || std::abs(ratio-1.)<=.1) &&
                    std::abs(gain*ratio)>=.02*rad && std::abs(gain*ratio)<=.50*rad) {
                     calibrated=true;delay=0;period=elapsed.period;
+                    elapsed.scale(ratio);
                     gain*=ratio;
                     for(auto& value:recent) value*=ratio;
                     lastResponse=tail+measured-recent[0];
@@ -228,6 +252,7 @@ struct CameraDrive {
                        std::abs(gain*ratio)<.02*rad || std::abs(gain*ratio)>.50*rad ||
                        (calibrated && std::abs(ratio-1.)>.10)) continue;
                     calibrated=true;delay=i;decay=pole;
+                    if(!i) elapsed.scale(ratio);
                     gain*=ratio;
                     for(auto& value:recent) value*=ratio;
                     break;
@@ -475,7 +500,9 @@ struct CameraDrive {
             // Body motion changes the desk reference itself. Only aim the
             // game camera ahead of a confirmed turn. Preserve the measured
             // desk and XR pose used by the renderer and the input controller.
-            const double pan=std::clamp(deskRate*panTime,-12*rad,12*rad);
+            // Mouse deltas describe travel across a game update. Center
+            // their lead on that interval so we do not count it twice.
+            const double pan=std::clamp(deskRate*std::max(0.,panTime-.5*interval),-12*rad,12*rad);
             target.yawError=wrap(h.yaw+lead+pan-(yaw-origin));
             target.pitch=h.pitch+lift;
         }

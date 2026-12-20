@@ -35,7 +35,7 @@ struct CameraSmoothing {
     static double remaining(double dt,double duration,bool linear) {
         return linear ? std::max(0.,1.-dt/duration) : std::exp(-dt/duration);
     }
-    double sum{},squared{},weight{},period{};
+    double sum{},squared{},weight{},period{},residual{};
     unsigned count{};
     bool linear{};
 
@@ -46,7 +46,11 @@ struct CameraSmoothing {
         if(count<3 || dt*weight<2*sum) return false;
         for(Candidate c;c.index<std::size(trial);c.next()) {
             const auto& s=trial[c.index];
-            if(!s.usable(1,2) || s.residual()>.001) continue;
+            // Uncalibrated input angles can understate the command. For
+            // six or more observations allow a sub-degree estimate only
+            // when the measured energy and fit independently support it.
+            if(!s.usable(count>=6?.5:1.,2) || s.residual()>.001 ||
+               (s.xx<rad*rad && s.residual()>.0001)) continue;
             const double scale=std::abs(gain*s.ratio());
             if(scale<.02*rad || scale>.50*rad) continue;
             const double predicted=(s.tail+sent)*s.ratio()*(1-remaining(dt,c.period(),c.linear()));
@@ -55,6 +59,15 @@ struct CameraSmoothing {
         return false;
     }
 
+    // Rebase predictors after sensitivity calibration. Observed angles
+    // stay in radians. Only the predicted input and its moments change.
+    void scale(double factor) noexcept {
+        for(auto& s:trial) {
+            s.tail*=factor;
+            s.xx*=factor*factor;
+            s.xy*=factor;
+        }
+    }
     bool measure(double dt,double sent,double actual,double& gain,double& tail) {
         if(!(dt>=.002 && dt<=.085)) {*this={};return false;}
         constexpr double keep=.92;
@@ -78,7 +91,7 @@ struct CameraSmoothing {
             s.xy=keep*s.xy+estimate*actual;
             s.yy=keep*s.yy+actual*actual;
             if(!varied || !s.usable(3,4) || s.residual()>=best) continue;
-            best=s.residual();
+            residual=best=s.residual();
             period=c.period();
             linear=c.linear();
             gain=s.ratio();

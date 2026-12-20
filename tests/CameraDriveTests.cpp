@@ -487,6 +487,33 @@ void timeBasedResponse() {
     }
 }
 
+void refineResponse() {
+    for(double start:{0.,.045}) {
+        CameraDrive::Axis axis;
+        axis.gain=.22*rad;
+        axis.delay=0;axis.calibrated=true;
+        axis.period=start;axis.elapsed.linear=start>0;
+        double queue=0;
+        for(int i=0;i<64;++i) {
+            const double dt=i%4==0?.010:i%4==1?.021:.017;
+            const int sent=i%9<5?10:-10;
+            axis.recent[0]=sent*axis.gain;
+            queue+=sent*.2394*rad;
+            const auto movement=queue*dt/.050;
+            queue-=movement;
+            axis.observed(movement,13.9*rad,dt);
+        }
+        require(axis.elapsed.linear && std::abs(axis.period-.05)<1e-6 &&
+                std::abs(axis.gain/rad-.2394)<1e-5,"First timing estimate survived independent evidence");
+        axis.recent[0]=12*axis.gain;
+        const double afterHitch=queue+axis.recent[0];
+        require(axis.expected(afterHitch,.058) && !axis.expected(afterHitch+18*rad,.058),
+                "Misclassified queued motion after a hitch");
+        require(std::abs(axis.timedTravel(.058)-afterHitch)<1e-5,
+                "Changed gain left predictors in old angle units");
+    }
+}
+
 void brakingAfterQueue() {
     for(double sign:{-1.,1.}) for(int lag:{0,1,2}) {
         CameraDrive::Axis axis;
@@ -544,6 +571,7 @@ int main() {
     test("game tick order",ticks);
     test("feedback between poses",duplicateFeedback);
     test("frame-dependent camera response",timeBasedResponse);
+    test("refining a variable game rate",refineResponse);
     test("settling beyond the command queue",brakingAfterQueue);
     test("feedback stall",stalls);
     test("partial delivery after a turn",partialDelivery);

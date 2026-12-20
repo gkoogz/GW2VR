@@ -358,7 +358,8 @@ struct Rig {
         desk.steer(control.takeDeskMotion());
         desk.sample(mode,-std::sin(source*rad),std::cos(source*rad));
         const float position[]{x,0,z};
-        tracker.record(1,time,position,desk.yaw,-1,-1);
+        const float preview=mode==vr::DeskDrag::FreeLook ? control.turnOffset():0.f;
+        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time);
         seenDesk=tracker.at(1,time).desk/rad;
         scenes.push_back({time,source,pitch,x,z});
         while(scenes.size()>1 && scenes[1].ms<=time-c.age) scenes.pop_front();
@@ -798,7 +799,34 @@ static void guardCases() {
     }
     std::puts("gates: map, text entry, mouse capture, focus, missing headset, Escape");
 }
+static void preview() {
+    vr::PresentedTurn view;
+    // Start a small drag after a long idle and withhold body feedback.
+    view.sample(55,.88f*rad,0);
+    expect(std::abs(view.bias()-.88f*rad)<1e-6f,"Lost first mouse movement");
+    const float first=view.bias();
+    view.sample(55,0,0);
+    expect(first==view.bias() && !view.speed(0),"Patch retry spent a turn or forecast without confirmation");
+    view.sample(55.016,.88f*rad,0);
+    const float old=view.bias();
+    view.sample(55.032,.88f*rad,4.8f*rad);
+    expect(view.bias()<0 && std::abs(view.bias()+4.8f*rad-old-.88f*rad)<.12f*rad,
+            "Confirmed tick duplicated a mouse stroke");
+    expect(view.speed(.1f)>0 && !view.speed(-.1f),"Opposite movement used a previous forecast");
+    for(int i=3;i<=25;++i) view.sample(55+.016*i,0,0);
+    expect(!view.bias() && !view.speed(.1f),"Preview survived release");
+    for(int i=26;i<90;++i) {
+        view.sample(55+.016*i,.5f,0);
+        expect(std::abs(view.bias())<=4.801f*rad,"Unconfirmed input ran away");
+    }
+    view.sample(57,0,0);
+    expect(!view.bias(),"Preview crossed a tracking interruption");
+    view.sample(58,.01f,0);
+    view.sample(58.01,NAN,0);
+    expect(!view.bias(),"Invalid input contaminated the view");
+}
 static void run() {
+    preview();
     guardCases();
     lossCases();
     smallAdjustments();

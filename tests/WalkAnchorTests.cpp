@@ -520,6 +520,80 @@ void cameraModes() {
     same(vec(steady.measure(c,a,8,5,0,1).pos),vec(c.position),"Shoulder offset lost");
     require(!steady.measure(c,a,8,5,0,3).valid,"Unknown policy accepted");
 }
+void footTimeline() {
+    for(int hz:{30,60,120}) for(int stride:{1,2}) {
+        if(hz==30 && stride==2) continue;
+        CameraTrack poses;
+        WalkFollow footsteps;
+        WalkAnchor anchor;
+        const auto path=[](double t)->WalkAvatar {
+            return {{float(29.+3.*std::sin(.00165*t)),5,6},true};
+        };
+        int game=0;
+        float old[2]{},v[2]{},peak[2]{},positionError[2]{};
+        double energy[2]{};
+        for(int eye=0;eye<960;++eye) {
+            const auto ms=1000.+12.5*eye;
+            while(1000.+1000.*game/hz<=ms) {
+                const auto tick=1000.+1000.*game/hz;
+                auto a=path(1000.+1000.*(game-game%stride)/hz);
+                auto c=camera(a,0,float(.7*std::sin(.003*tick)),14);
+                poses.record(7,tick,c.position,0,.4f,.3f,a.position,uint64_t(tick));
+                a.position[0]=0; // never retain game-owned data
+                ++game;
+            }
+            const auto tick=uint64_t(1000.+62.5*std::floor((ms-1050.)/62.5));
+            const auto packet=path(double(tick));
+            auto c=camera(packet,0,float(.7*std::sin(.003*tick)),14);
+            const auto p=poses.at(7,ms);
+            const auto seat=footsteps.sample(packet,tick,7,p);
+            const auto shown=anchor.measure(c,seat,8,5,p.desk,0,p.position);
+            require(p.hasFeet && shown.valid,"No fresh avatar in a moving world");
+            const float u[]{packet.position[0],shown.pos[0]};
+            for(int j=0;j<2;++j) {
+                const float speed=80*(u[j]-old[j]);
+                if(eye>20) {
+                    peak[j]=std::max(peak[j],std::abs(speed));
+                    positionError[j]=std::max(positionError[j],std::abs(u[j]-path(ms).position[0]));
+                    energy[j]+=(speed-v[j])*(speed-v[j]);
+                }
+                v[j]=speed;old[j]=u[j];
+            }
+        }
+        std::printf("Fixed walk %d Hz, stride %d, peak m/s %.3f -> %.3f, RMS speed change %.3f -> %.3f, max lag %.3f -> %.3f m\n",
+            hz,stride,peak[0],peak[1],std::sqrt(energy[0]/939.),std::sqrt(energy[1]/939.),positionError[0],positionError[1]);
+        require(peak[1]<5.1f && energy[1]<.01*energy[0] && positionError[1]<.19f,
+                "Repeated source position or slow scenes made walking hitch");
+    }
+    CameraTrack t;
+    WalkFollow active;
+    WalkAvatar a{{29,5,6},true};
+    auto c=camera(a,0,0,14);
+    t.record(4,200,c.position,0,0,0,a.position,200);
+    a.position[0]=29.2f;
+    t.record(4,232,c.position,.07f,.2f,.3f,a.position,232);
+    const auto before=t.at(4,245);
+    a.position[0]=29.3f;
+    t.record(4,245,c.position,.12f,.3f,.4f,a.position,245);
+    const auto after=t.at(4,245);
+    require(std::abs(before.desk-after.desk)<1e-5f && after.x==.3f && after.y==.4f,
+            "Early camera update jumped in yaw or delayed the pointer");
+    same(vec(before.feet),vec(after.feet),"Early walking update snapped to last packet");
+    WalkAvatar scene{{29,5,6},true};
+    const auto recent=active.sample(scene,190,4,t.at(4,266));
+    require(recent.position[0]>29.1f,"Live observer stayed on the old mesh");
+    same(vec(active.sample(scene,200,4,{}).position),vec(recent.position),"Missing packet rewound the observer");
+    same(vec(active.sample(scene,200,5,{}).position),vec(scene.position),"Old position crossed generation");
+    a.position[0]=40;
+    t.record(4,260,c.position,0,0,0,a.position,260);
+    same(vec(t.at(4,260).feet),vec(a.position),"Interpolated across a teleport");
+    same(vec(active.sample(scene,244,4,t.at(4,261)).position),vec(scene.position),"Old world accepted a teleport");
+    t.record(4,276,c.position,0,0,0,nullptr,276);
+    require(!t.at(4,280).hasFeet,"Missing avatar reused");
+    a.position[0]=INFINITY;
+    t.record(4,292,c.position,0,0,0,a.position,292);
+    require(!t.at(4,296).hasFeet && t.at(4,296).valid,"Invalid avatar contaminated camera");
+}
 void cameraTimeline() {
     CameraTrack t;
     WalkAvatar a{{29,5,6},true};
@@ -871,7 +945,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

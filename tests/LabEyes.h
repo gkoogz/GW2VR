@@ -141,6 +141,7 @@ class Eyes {
     WalkingPosition offset_{};
     WalkAvatar player_{},nextPlayer_{};
     WalkAnchor walkAnchor_;
+    WalkFollow walkFollow_;
     BoomProbe boom_;
     ZoomSmoothing zoomSmoothing_;
     bool boomContact_{};
@@ -411,7 +412,7 @@ public:
     }
     // With heading lock disabled the current stereo pair is still valid.
     // Acquire a new heading only at the next pair boundary.
-    void unlockHeading() {heading_.reset();walkAnchor_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
+    void unlockHeading() {heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
     void recenter() {releaseHeading();unlockHeading();}
     // A temporary Screen view can drop the source frame. Retain only the
     // neutral heading and wait for a new walking pair on the way back.
@@ -718,7 +719,10 @@ public:
 #endif
         const bool fixed=chase && !cameraOrigin;
         const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
-        observer_=chase && !stale ? walkAnchor_.measure(anchor_,player_,2.8f,1.9f,
+        const bool lateFeet=fixed && !stale && lockHeading;
+        if(!lateFeet) walkFollow_.reset();
+        const auto seat=lateFeet ? walkFollow_.sample(player_,liveTime_,fresh.generation,tracked) : player_;
+        observer_=chase && !stale ? walkAnchor_.measure(anchor_,seat,2.8f,1.9f,
             pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr) : WalkObserver{};
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();

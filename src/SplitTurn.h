@@ -10,7 +10,7 @@ namespace vr {
 // that measured body motion that belongs to a requested turn.
 struct SplitTurn {
     static constexpr float rad=.017453292519943295f;
-    struct Step { int direction{}; float desk{}; bool following{}; float rate{}; };
+    struct Step { int direction{}; float desk{}; bool following{}; float rate{}; float stroke{}; };
     float previous{},remaining{};
     double stamp{},pressed{};
     uint64_t last{},motionAt{},responseAt{},released[2]{};
@@ -132,7 +132,7 @@ struct SplitTurn {
         }
         const bool live=grip && !failed && acknowledged && now-acknowledged<70 && now-motionAt<48;
         const auto releasedAt=std::max(released[0],released[1]);
-        return {down,desk,down!=0 || (releasedAt && now-releasedAt<=65),live?strokeRate:0.f};
+        return {down,desk,down!=0 || (releasedAt && now-releasedAt<=65),live?strokeRate:0.f,grip && !failed ? amount:0.f};
     }
 };
 

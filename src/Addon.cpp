@@ -556,6 +556,7 @@ struct Addon {
         float x = -1, y = -1;
         bool pointer=settings.cursor, registered=false;
         PointerContact contact{};
+        ViewMotion motion{};
 #ifdef GW2VR_LAB
         const bool worldPointer=labControl.walking() && labControl.currentPair() && projected;
         if(worldPointer) pointer=settings.worldCursor && !visible &&
@@ -647,8 +648,12 @@ struct Addon {
         if(labControl.pendingStart) xr.bridge.recenterDesk();
         const float before=xr.bridge.sourceHeading(),deskBefore=xr.bridge.deskHeading();
         xr.bridge.steerDesk(head.takeDeskMotion());
+        if(!hideWorld && labControl.walking()) {
+            if(drag==DeskDrag::FreeLook) motion.turn=head.turnOffset();
+            if(aimAvatar.valid) motion.feet=aimAvatar.position;
+        }
 #endif
-        xr.bridge.publish(back.Get(), x, y,drag,registered,contact);
+        xr.bridge.publish(back.Get(), x, y,drag,registered,contact,motion);
 #ifdef GW2VR_LAB
         if(!hideWorld) labControl.afterBridge();
 #ifdef GW2VR_EYE_AUDIT
@@ -1187,11 +1192,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 8}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 9}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 8}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 9}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

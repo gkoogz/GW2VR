@@ -233,7 +233,8 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset) const {
     return false;
 }
 
-bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool mapped,PointerContact contact) {
+bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool mapped,PointerContact contact,
+                     ViewMotion motion) {
     const float farPlane = std::exchange(pending_, 0.f);
     // Invalidate even when a paused headset still owns the preceding packet.
     const auto now=GetTickCount64();
@@ -242,12 +243,17 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     previousMs_=now;
     hadWorld_=farPlane>0;
     // Keep the latest camera axis if free look starts during a skipped upload.
-    const auto deskYaw=hadWorld_ ? desk_.sample(drag,pendingCamera_.front[0],pendingCamera_.front[2])
+    auto deskYaw=hadWorld_ ? desk_.sample(drag,pendingCamera_.front[0],pendingCamera_.front[2])
                                  : DeskTurn::unset;
+    // The preview belongs to presentation only. Never feed it into
+    // steerDesk, which only knows confirmed character turns.
+    if(drag==DeskDrag::FreeLook && std::isfinite(deskYaw) && std::isfinite(motion.turn) && motion.turn)
+        deskYaw=std::remainder(deskYaw+motion.turn,6.28318530718f);
     if(!hadWorld_ && drag==DeskDrag::Disabled) desk_.reset();
     {
         std::lock_guard lock(poseLock_);
-        track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,deskYaw,x,y);
+        track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
+                      deskYaw,x,y,motion.feet,now);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);

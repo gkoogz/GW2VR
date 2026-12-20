@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from MeasureStability import observe, stages
+from MeasureStability import observe, stages, pan_target, pan_motion
 
 
 def fixture():
@@ -49,6 +49,30 @@ class Stability(unittest.TestCase):
             data[component][key][1] = value
             with self.assertRaises(ValueError):
                 observe(*data)
+
+    def test_pan_uses_a_continuous_heading(self):
+        names = 'ms desk yaw pitch sy sp cy cp sceneAge'.split()
+        p = np.zeros(1040, [(k, float) for k in names])
+        p['ms'] = np.arange(len(p))*12.5
+        t = p['ms']*.001
+        p['desk'] = (np.radians(pan_target(t))+2*np.pi) % (2*np.pi)-np.pi
+        p['yaw'] = .5*np.sin(8*t)
+        p['cy'] = p['sy'] = p['desk']+p['yaw']
+        metrics = pan_motion(p)
+        self.assertLess(metrics['target_p95_deg'], 1e-6)
+        self.assertLess(metrics['scene_axis_p95_deg'], 1e-5)
+        self.assertLess(metrics['speed_p95_dps'], 120)
+        self.assertAlmostEqual(metrics['peak_interval_ms'], 12.5)
+        p['cy'] += .2
+        p['desk'][1::2] = p['desk'][::2]
+        metrics = pan_motion(p)
+        self.assertGreater(metrics['still_percent'], 49.)
+        self.assertGreater(metrics['scene_axis_p95_deg'], 10.)
+        with self.assertRaises(ValueError):
+            pan_motion(p[:720])
+        p['desk'] = 0
+        with self.assertRaises(ValueError):
+            pan_motion(p)
 
     def test_skipped_timing_markers(self):
         data = np.full((3, 20), -1., dtype=float)

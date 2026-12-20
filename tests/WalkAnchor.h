@@ -1,5 +1,6 @@
 #pragma once
 #include "Heading.h"
+#include "CameraTrack.h"
 #include "WheelZoom.h"
 #include "StereoFraming.h"
 #include <algorithm>
@@ -25,6 +26,38 @@ struct WalkAvatar {
         const float distance=std::hypot(a.position[0]-p[0],a.position[1]-p[1],a.position[2]-p[2]);
         a.valid=distance<=42.f;
         return a;
+    }
+};
+
+// The full scene and its animation stream keep their original avatar
+// coordinates. Only the Fixed Mode observer follows the newer position
+// from a matching game frame. A missed packet cannot rewind the seat
+// to an older scene or carry the previous map into a new one.
+class WalkFollow {
+    WalkAvatar newest_{};
+    uint64_t tick_{},generation_{};
+    static bool inRange(const WalkAvatar& a,const float* p,uint64_t span) noexcept {
+        const auto* q=a.position;
+        return std::hypot(q[0]-p[0],q[1]-p[1],q[2]-p[2])<=
+            std::min(8.f,.5f+.04f*float(span));
+    }
+public:
+    void reset() noexcept {*this={};}
+    WalkAvatar sample(const WalkAvatar& scene,uint64_t captured,uint64_t generation,
+                      const TrackedView& current) noexcept {
+        if(!generation || !scene.valid || !captured) {reset();return scene;}
+        if(generation!=generation_) {reset();generation_=generation;}
+        if(current.valid && current.hasFeet && current.sourceTick>=captured &&
+           current.sourceTick>=tick_ && inRange(scene,current.feet,current.sourceTick-captured)) {
+            for(int i=0;i<3;++i) newest_.position[i]=current.feet[i];
+            newest_.valid=true;
+            tick_=current.sourceTick;
+        }
+        if(newest_.valid && captured<=tick_ && inRange(scene,newest_.position,tick_-captured))
+            return newest_;
+        newest_={};
+        tick_=captured;
+        return scene;
     }
 };
 

@@ -47,6 +47,8 @@ constexpr Profile profiles[]={
 
 struct DisplayRun {
     std::vector<float> error,yawError,source,age,gap,settle,loss;
+    std::vector<float> speedChange,visibleError;
+    unsigned still{};
     int lost{},presses{},turns{},retries{},different{},drift{};
     float outside() const {
         return float(std::count_if(loss.begin(),loss.end(),[](float v){return v<.95f;}))/float(loss.size());
@@ -63,6 +65,11 @@ struct DisplayRun {
             quantile(yawError,.95f),quantile(source,.95f),quantile(source,1),
             100.f*outside(),100.f*quantile(loss,.01f),100.*double(over)/double(error.size()),
             quantile(gap,.95f),quantile(settle,.95f));
+        const float change=quantile(speedChange,.95f),visible=quantile(visibleError,.95f);
+        const float pauses=float(still)/float(speedChange.size());
+        std::printf("  Panning. Requested vs presented p95 %.2f deg, speed change p95 %.2f deg/s, paused %.2f%%\n",
+                    visible,change,100*pauses);
+        expect(change<65 && pauses<.09f && visible<10.f,"Jerky pan or visible mouse lag");
         expect(presses==expected && !lost && turns>=expected && !retries,"camera grip interrupted");
         expect(!different && !drift,"head motion changed body path or left body behind");
         expect(axis<profile.axis95 && outside()<profile.maxUnder95,"display coverage regression");
@@ -104,7 +111,7 @@ static void displayTrial(unsigned kind,int seed,int motion,int delay,DisplayRun&
         auto draw=[&](int mod){random=1664525u*random+1013904223u;return int((random>>8)%unsigned(mod));};
         auto pose=[&](float at)->Pose{return look?alternate(motion,at,seed):still(at);};
         int mouse=0,frame=0,current=0,screen=0,previous=0;
-        float target=r.body;
+        float target=r.body,prevDesk{},speed{};
         std::deque<ViewSample> delivered;
         std::vector<float> turns;
         while(r.previousTime<10300) {
@@ -118,6 +125,15 @@ static void displayTrial(unsigned kind,int seed,int motion,int delay,DisplayRun&
                 check(seen.valid && !delivered.empty(),"missing pose or scene");
                 const auto p=pose(at);
                 const float desk=seen.desk/rad;
+                const float step=delta(desk,prevDesk);
+                prevDesk=desk;
+                const float rate=step*xr;
+                if(at>800 && at<9500 && g.right) {
+                    d.speedChange.push_back(std::abs(rate-speed));
+                    d.visibleError.push_back(std::abs(delta(target,desk)));
+                    d.still+=std::abs(step)<.01f;
+                }
+                speed=rate;
                 const auto& source=delivered.front();
                 const auto yaw=delta(source.yaw,desk+p[0]);
                 const auto axis=std::acos(std::clamp(std::cos(p[1]*rad)*std::cos(source.pitch*rad)*std::cos(yaw*rad)+std::sin(p[1]*rad)*std::sin(source.pitch*rad),-1.f,1.f))/rad;

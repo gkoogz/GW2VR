@@ -3,6 +3,7 @@
 #include "HeadMouse.h"
 #include "MumbleUi.h"
 #include "SplitTurn.h"
+#include "PresentedTurn.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "MotionAudit.h"
 #endif
@@ -184,6 +185,7 @@ class HeadInputFor {
         trace={};
     }
     float deskMotion{};
+    PresentedTurn presented_{};
     // A key can complete one turn tick just as a tracking interruption
     // releases it. Only credit matching travel on the next fresh sample
     // of this same world. It never re-arms or replays the command.
@@ -199,7 +201,7 @@ class HeadInputFor {
         if(split.down) lastTurn={split.down,split.previous,split.last,map};
         Platform::permit(false);
         Platform::turn(0);
-        split={};alignment={};bodyTurning=wasGripping=false;
+        split={};alignment={};presented_={};bodyTurning=wasGripping=false;
     }
     float deskAxis=std::numeric_limits<float>::quiet_NaN();
     unsigned misses{};
@@ -322,6 +324,7 @@ public:
         turnGain=dragDegrees*.01f*(std::isfinite(percent)?std::clamp(percent,25.f,200.f):100.f);
         splitEnabled=on;
     }
+    float turnOffset() const noexcept {return presented_.bias();}
     float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
     bool needsPatch() const {return automatic && needPatch;}
     // A clear-world decision is a single use result. The caller runs the
@@ -484,7 +487,7 @@ public:
             activity_=Activity::Modifier;
             if(starting || active) recoverCamera("Waiting for mouse or Shift release.",now,false);
             Platform::turn(0);
-            split={};bodyTurning=wasGripping=false;
+            split={};presented_={};bodyTurning=wasGripping=false;
             return;
         }
         if(now<recheckAfter) {
@@ -530,17 +533,21 @@ public:
         const auto step=split.update(now,r.body,permitted,permitted?horizontal:0,gain,seconds);
         Platform::turn(step.direction,id);
         float deskRate=step.rate;
+        auto stroke=step;
 #ifdef GW2VR_EYE_AUDIT
         // Test-only view motion is applied after the real key output.
         // Give actual grips precedence and never publish a virtual key.
         if(!gripping && audit::motionCheck.observerOnly.load()) {
             const auto sample=audit::motionCheck.pan.advance(audit::motionCheck.ms.load());
+            stroke=sample;
             moveDesk(sample.desk);
             deskRate=sample.rate;
         }
 #endif
         bodyTurning=step.following;
         activity_=ConeOverlap::activity(r.moving,gripping,step.following);
+        presented_.sample(seconds,stroke.stroke,stroke.desk);
+        deskRate=presented_.speed(deskRate);
         moveDesk(step.desk);
         // A late key-up tick can arrive with the next press. Apply it
         // before measuring any pre-existing body/desk misalignment.
@@ -555,7 +562,10 @@ public:
             else if(unsteered.count) finishQuiet(host);
         } else if(!gripping && trace.count) finishTrace(host);
         if(now<earliest) return;
-        const auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
+        auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
+        // Keep both the confirmed heading and its smoothly presented
+        // counterpart in the culling cone while a turn is in flight.
+        footprint.yaw+=.5f*presented_.bias();
         const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
         if(!starting && !active) {
             if(now-started<((manualTurn || gripping)?1u:80u)) return;
@@ -623,7 +633,7 @@ public:
             // latches the guard. No test movement is issued to the player.
             if(!checkingSeparation && (facing.ambiguous || facing.independent)) {
                 finishTrace(host);
-                split={};
+                split={};presented_={};
                 checkingSeparation=true;
                 recheckAfter=now+200;
                 recoverCamera("Rechecking independent camera motion.",now,false);
