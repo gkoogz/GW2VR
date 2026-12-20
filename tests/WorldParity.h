@@ -44,7 +44,7 @@ class WorldParity {
     Ptr<ID3D11PixelShader> ps_;
     Ptr<ID3D11DepthStencilState> always_;
     Ptr<ID3D11DepthStencilView> refDepth_;
-    Ptr<ID3D11ShaderResourceView> refColor_;
+    Ptr<ID3D11ShaderResourceView> refColor_,refBackdrop_;
     Ptr<ID3D11RenderTargetView> refTargets_[2];
     static constexpr UINT refW=384,refH=216;
     uint64_t nextComparison_{};
@@ -95,6 +95,10 @@ class WorldParity {
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format=DXGI_FORMAT_R8G8B8A8_UNORM;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
         check(owner_->CreateShaderResourceView(scene.Get(),&srv,&refColor_));
+        Ptr<ID3D11Texture2D> background;
+        d.Format=srv.Format;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        check(owner_->CreateTexture2D(&d,nullptr,&background));
+        check(owner_->CreateShaderResourceView(background.Get(),&srv,&refBackdrop_));
         for(unsigned i=0;i<2;++i) {
             D3D11_RENDER_TARGET_VIEW_DESC rt{};
             rt.Format=i?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -139,8 +143,14 @@ Texture2D<float> transmission:register(t6);
 float4 seedVS(uint vertex:SV_VertexID):SV_Position {
     return float4(vertex==1?3:-1,vertex==2?-3:1,0,1);
 }
+// Pixel and compute shaders may choose different reciprocal
+// approximations for float division. A sample exactly on a boundary
+// must pick the same original texel in both and in the offline check.
+uint2 referencePixel(uint2 xy) {
+    return ((xy*2u+1u)*desktop)/(2u*dims);
+}
 float4 seedPS(float4 xy:SV_Position,out float depth:SV_Depth):SV_Target {
-    int2 pixel=int2(xy.xy*desktop/dims);
+    int2 pixel=referencePixel(uint2(xy.xy));
     float d=sourceZ.Load(int3(pixel,0));
     depth=d>0 && d<1?saturate(.08/(d*farZ)):0;
     return float4(source.Load(int3(pixel,0)).rgb,1);
@@ -177,7 +187,7 @@ void sampleRay(uint2 cell) {
     uv=(p+.5)/desktop;
     if(mode==6) {
         int2 dst=int2(uv*dims);
-        int2 psrc=int2((dst+.5)*desktop/dims);
+        int2 psrc=referencePixel(uint2(dst));
         float3 before=source.Load(int3(psrc,0)).rgb;
         float3 expected=image.Load(int3(psrc,0)).rgb;
         float3 rendered=replica.Load(int3(dst,0)).rgb;
@@ -359,17 +369,15 @@ void parity(uint3 id:SV_DispatchThreadID,uint k:SV_GroupIndex) {
             bias_=bias*SurfaceDepth::end;
         }
     }
-    // Deliberately separate from the headset pass. Seed an original-camera
-    // target with the game's own incident color and its actual depth. Replay
-    // only accepted transparent geometry with the ordinary material renderer.
-    // No reprojected fallback, game state change, pixel dump or XR submission.
+    // Re-render the source lens in a private target. The same operation
+    // serves the sparse live comparison and a selected developer trace.
+    // Neither of these targets is allowed to alias incoming scene colour.
     template<class Render>
-    void composite(ID3D11DeviceContext* ctx,SpatialRows& rows,uint64_t stamp,const FrameInfo& f,
-                   ID3D11ShaderResourceView* depth,ID3D11ShaderResourceView* before,
-                   ID3D11ShaderResourceView* after,bool encoded,Render render) noexcept {
-        if(!compare(f,stamp) || !depth || !before || !after || !ctx || !owner_) return;
-        nextComparison_=stamp+2000;
+    bool reference(ID3D11DeviceContext* ctx,const FrameInfo& f,ID3D11ShaderResourceView* depth,
+                   ID3D11ShaderResourceView* before,bool encoded,Render render) noexcept {
+        if(!ctx || !depth || !before || !f.width || !f.height || failed_) return false;
         try {
+            if(!owner_) initialize(ctx);
             if(!refDepth_) makeReference();
             Parameters p{};
             p.width=f.width;p.height=f.height;p.farZ=f.zFar;p.secondW=refW;p.secondH=refH;
@@ -395,14 +403,31 @@ void parity(uint3 id:SV_DispatchThreadID,uint k:SV_GroupIndex) {
             Eye camera{};
             camera.left=-f.lens.tanX;camera.right=f.lens.tanX;
             camera.down=-f.lens.tanY;camera.up=f.lens.tanY;
-            render(refTargets_[encoded?0:1].Get(),refDepth_.Get(),camera,refW,refH);
+            render(refTargets_[encoded?0:1].Get(),refDepth_.Get(),camera,refW,refH,refBackdrop_.Get());
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            submit(ctx,rows,stamp,View::Composite,f,camera,refW,refH,depth,before,stampDepth_.Get(),after);
-            stampDepth_.Reset();
+            return true;
         } catch(...) {
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-            failed_=true;rows.drop();
+            failed_=true;
+            return false;
         }
+    }
+    // Deliberately separate from the headset pass. Seed an original-camera
+    // target with the game's own incident color and its actual depth. Replay
+    // only accepted transparent geometry with the ordinary material renderer.
+    // No reprojected fallback, game state change, pixel dump or XR submission.
+    template<class Render>
+    void composite(ID3D11DeviceContext* ctx,SpatialRows& rows,uint64_t stamp,const FrameInfo& f,
+                   ID3D11ShaderResourceView* depth,ID3D11ShaderResourceView* before,
+                   ID3D11ShaderResourceView* after,bool encoded,Render render) noexcept {
+        if(!compare(f,stamp) || !depth || !before || !after || !ctx || !owner_) return;
+        nextComparison_=stamp+2000;
+        if(reference(ctx,f,depth,before,encoded,[&](auto* rt,auto* z,const Eye& camera,UINT w,UINT h,auto* scratch) {
+            render(rt,z,camera,w,h,scratch);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            submit(ctx,rows,stamp,View::Composite,f,camera,w,h,depth,before,stampDepth_.Get(),after);
+        })) stampDepth_.Reset();
+        else rows.drop();
     }
     void submit(ID3D11DeviceContext* ctx,SpatialRows& rows,uint64_t stamp,View stage,
                 const FrameInfo& f,const Eye& eye,UINT w,UINT h,ID3D11ShaderResourceView* sourceDepth,

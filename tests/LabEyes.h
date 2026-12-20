@@ -320,6 +320,17 @@ class Eyes {
         // shown. Both eyes keep rendering the preceding complete panorama.
         importedBatch=building_;
     }
+    // Feed the same versioned local target to both the normal aggregate
+    // comparison and the developer's frame-matched reference trace.
+    auto originalPass(ID3D11DeviceContext* ctx,NativeStereo& view,const Sample& light,
+                      ID3D11ShaderResourceView* before,bool readers) {
+        return [this,ctx,&view,&light,before,readers](auto* rt,auto* z,const Eye& camera,
+                                                     UINT w,UINT h,auto* scratch) {
+            if(readers) view.sourceTransmission(ctx,z,w,h,camera,before,light.depth.Get(),rt);
+            view.draw(ctx,rt,w,h,camera,false,true,true,false,&stableLight_,true,
+                      NativeStereo::SceneInput::localScratch(scratch),light.depth.Get(),nullptr,nullptr,z);
+        };
+    }
     bool replaceFront(ID3D11Device* device,std::unique_ptr<NativeStereo>& result) {
         CameraDelta change{},fromOrigin{};
         if(frontStopped || !nearStart(origin_,incoming_) ||
@@ -530,12 +541,8 @@ public:
                         if(before && after && ledger::observer) {
                             auto* log=ledger::observer;
                             parity_.composite(ctx,log->spatial,log->elapsed(),nextLight_.info,nextLight_.depth.Get(),
-                                before.Get(),after.Get(),result->encodedOutput(),[&](auto* rt,auto* z,const Eye& camera,UINT w,UINT h){
-                                    if(readers) result->sourceTransmission(ctx,z,w,h,camera,
-                                        before.Get(),nextLight_.depth.Get(),rt);
-                                    result->draw(ctx,rt,w,h,camera,false,true,true,false,&stableLight_,true,
-                                        before.Get(),nextLight_.depth.Get(),nullptr,nullptr,z);
-                                });
+                                before.Get(),after.Get(),result->encodedOutput(),
+                                originalPass(ctx,*result,nextLight_,before.Get(),readers!=nullptr));
                         }
                         stage(5);
                     } catch(...) {nextLight_={};}
@@ -773,6 +780,19 @@ public:
             audit_.step(ctx,surfaceReplay_.nativeDepth(),0,"accepted");
         }
 #endif
+#ifdef GW2VR_FRAME_AUDIT
+        if(!index && late && solid && hasLighting && lighting_.separated && lighting_.opaqueColor) {
+            LateTrace trace;
+            if(audit_.traceLate(trace,true)) {
+                struct Clear {NativeStereo& object; ~Clear(){object.trace=nullptr;}} clear{*live_};
+                live_->trace=&trace;
+                auto* before=lighting_.opaqueColor.Get();
+                if(parity_.reference(ctx,lighting_.info,lighting_.depth.Get(),before,live_->encodedOutput(),
+                                     originalPass(ctx,*live_,lighting_,before,live_->refractiveInputs()!=0)))
+                    trace.finish(ctx);
+            }
+        }
+#endif
         if(!index && solid && hasLighting && lighting_.separated) {
             lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 live_->draw(ctx,reference,w,h,camera,false,true,false,false,&stableLight_);
@@ -890,7 +910,7 @@ public:
         eyeMark(step+5);
         if(late) {
             const auto inputs=live_->screenInputs();
-            const auto background=NativeStereo::SceneInput::eyeScratch(
+            const auto background=NativeStereo::SceneInput::localScratch(
                 (inputs&Material::background)?lit_.reserveBackground(ctx,rt,w,h):nullptr);
             auto* depth=(inputs&Material::softDepth)?lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar):nullptr;
 #ifdef GW2VR_FRAME_AUDIT

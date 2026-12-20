@@ -1052,12 +1052,12 @@ public:
     unsigned refractiveInputs() const {return refractiveInputs_;}
     ID3D11ShaderResourceView* mirror() const {return mirror_.Get();}
     // A read-only view can belong to a measurement or another pass. Only
-    // explicitly supplied eye storage may be populated during this draw.
+    // explicitly supplied pass-local storage may be populated during this draw.
     struct SceneInput {
         ID3D11ShaderResourceView* view{};
         bool writable{};
         SceneInput(ID3D11ShaderResourceView* image=nullptr) noexcept : view(image) {}
-        static SceneInput eyeScratch(ID3D11ShaderResourceView* image) noexcept {
+        static SceneInput localScratch(ID3D11ShaderResourceView* image) noexcept {
             SceneInput result(image);
             result.writable=true;
             return result;
@@ -1574,7 +1574,7 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
         // Display-encoded programs draw into a private UNORM scratch
         // target until the end of the pass. This is the actual attachment.
-        if(trace && effectsOnly && !privateDepth) trace->start(ctx,rt);
+        if(trace && effectsOnly) trace->start(ctx,rt);
 #endif
         if(boom || measureTransmission) ctx->OMSetRenderTargets(0,nullptr,privateDepth);
         else if(reflected) ctx->OMSetRenderTargets(0,nullptr,z_.Get());
@@ -1586,7 +1586,7 @@ public:
         ctx->RSSetViewports(1,&vp);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->GSSetConstantBuffers(0,1,transform_.GetAddressOf());
-        const bool updateBackdrop=scene.writable && background && effectsOnly && !privateDepth && !untextured;
+        const bool updateBackdrop=scene.writable && background && effectsOnly && !untextured;
         unsigned sceneVersion=0;
         bool painted=true;
         auto refreshBackground=[&]() {
@@ -1598,7 +1598,7 @@ public:
             ctx->PSSetShaderResources(14,1,&empty);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             ctx->CopySubresourceRegion(dst.Get(),0,0,0,0,src.Get(),0,nullptr);
-            ctx->OMSetRenderTargets(1,&rt,z_.Get());
+            ctx->OMSetRenderTargets(1,&rt,privateDepth?privateDepth:z_.Get());
             ++submission_.backgroundCopies;
             painted=false;
         };
@@ -1748,7 +1748,7 @@ public:
                 if(call.perInstance) ctx->DrawIndexedInstanced(call.count,call.instanceCount,call.firstIndex,0,0);
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
 #ifdef GW2VR_FRAME_AUDIT
-                if(trace && effectsOnly && !privateDepth) trace->drawn(ctx,call);
+                if(trace && effectsOnly) trace->drawn(ctx,call);
 #endif
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
                 submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+c.vertexConstants+c.gs+c.ps+

@@ -20,7 +20,7 @@ class LateTrace {
     std::string path_;
     bool active_{};
     FILE* file_{};
-    static constexpr UINT rows=16;
+    UINT rows=16;
     UINT width_{},height_{},limit_{},samples_{},seen_{};
     std::unordered_set<const PixelProgram*> inspected_;
     void sample(ID3D11DeviceContext* ctx) noexcept {
@@ -33,7 +33,11 @@ class LateTrace {
     }
 public:
     ~LateTrace() {if(file_) std::fclose(file_);}
-    void arm(const std::string& dir,unsigned pose) { path_=dir+"late-"+std::to_string(pose); }
+    void arm(const std::string& dir,unsigned pose,bool source=false) {
+        // More rows fit in the original-camera replay's 384 x 216 target.
+        rows=source?32u:16u;
+        path_=dir+(source?"original-":"late-")+std::to_string(pose);
+    }
     bool start(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target) {
         if(!ctx || !target || file_) return false;
         Ptr<ID3D11Device> device;
@@ -49,7 +53,7 @@ public:
              d.Format==DXGI_FORMAT_B8G8R8A8_UNORM || d.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS ||
              d.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) return false;
         width_=d.Width;height_=d.Height;
-        limit_=std::min(512u,(64u<<20)/(width_*rows*4));
+        limit_=std::min({512u,(64u<<20)/(width_*rows*4),16384u/rows});
         d.Height=limit_*rows;
         d.Usage=D3D11_USAGE_STAGING;
         d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;

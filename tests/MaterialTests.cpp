@@ -768,7 +768,7 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
         xr.native.enableSurfaces(true);
         std::vector<UINT> black(w*h);
         auto scratch=make(xr,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,black.data());
-        for(float shift:{-.032f,.032f}) for(bool reuse:{false,true}) {
+        for(float shift:{-.032f,0.f,.032f}) for(bool reuse:{false,true}) {
             Eye view=eye;view.position[0]=shift;
             xr.native.draw(ctx,xr.target.Get(),w,h,view);
             ctx->ClearRenderTargetView(xr.target.Get(),dark);
@@ -776,7 +776,8 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
             ComPtr<ID3D11Resource> resource;scratch->GetResource(&resource);
             ctx->CopyResource(resource.Get(),xr.out.Get());
             xr.native.draw(ctx,xr.target.Get(),w,h,view,false,reuse,true,false,nullptr,true,
-                NativeStereo::SceneInput::eyeScratch(scratch.Get()),soft.Get());
+                NativeStereo::SceneInput::localScratch(scratch.Get()),soft.Get(),nullptr,nullptr,
+                shift==0?xr.native.walkingDepth():nullptr);
             expect(xr.native.submission().backgroundCopies==2,"Refraction made a redundant full eye copy");
             ctx->CopyResource(xr.stage.Get(),xr.out.Get());
             D3D11_MAPPED_SUBRESOURCE map{};

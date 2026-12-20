@@ -39,6 +39,24 @@ class TestInputAudit(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(self.folder)
 
+    def test_source_coordinates_and_incomplete_replay(self):
+        # The sampled row in the 2x2 reference is y=1. At 5x4 this
+        # corresponds to desktop texels (1,3) and (3,3).
+        log = self.folder / "original-11.tsv"
+        log.write_text(self.log.read_text())
+        (self.folder / "original-11.rgba").write_bytes(self.raw.read_bytes())
+        pixels = bytearray(bytes([5, 4, 3]) * 20)
+        for stage in ("before", "after"):
+            if stage == "after":
+                for x in (0, 1):
+                    pixels[(15 + x) * 3] = 240
+            (self.folder / f"11-0-{stage}.ppm").write_bytes(b"P6\n5 4\n255\n" + pixels)
+        report = audit(self.folder, original=True)["comparison"]
+        self.assertEqual(report, dict(sample_count=2, game_changes=1, initial_differences=0,
+                                      missing=1, unexpected=0, different=0, mismatched=1))
+        log.write_text(log.read_text().replace("end 3 2", "end 3 4"))
+        self.assertNotIn("missing", audit(self.folder, original=True)["comparison"])
+
     def test_control_and_budget(self):
         final = self.folder / "11-0-composed.ppm"
         final.write_bytes(final.read_bytes()[:-1] + b"x")

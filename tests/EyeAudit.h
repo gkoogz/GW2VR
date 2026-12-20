@@ -387,10 +387,10 @@ public:
         scene.historySlots(slot);
         std::fclose(fp);
     }
-    bool traceLate(LateTrace& trace) const {
+    bool traceLate(LateTrace& trace,bool source=false) const {
         if(!checking || !record || visibility || n!=(skyline?stages_.trace:11u) ||
            GetFileAttributesA((directory+"late-trace").c_str())==INVALID_FILE_ATTRIBUTES) return false;
-        trace.arm(directory,n);
+        trace.arm(directory,n,source);
         return true;
     }
 #endif

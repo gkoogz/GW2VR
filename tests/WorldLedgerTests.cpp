@@ -71,6 +71,36 @@ static void parity(ID3D11Device* device,ID3D11DeviceContext* ctx,SpatialRows& st
     f.lens={1,1};f.zFar=100;f.width=w;f.height=h;
     f.sequence=1;f.capturedMs=GetTickCount64();
     vr::Eye eye;
+    // Desktop pixels sitting exactly on boundaries must not oscillate
+    // between adjacent values as the GPU approximates 1 / referenceWidth.
+    auto stripe=texture(DXGI_FORMAT_R8G8B8A8_UNORM,0);
+    ComPtr<ID3D11Resource> texels;
+    stripe->GetResource(&texels);
+    std::vector<UINT> pixels(w*h);
+    for(UINT j=0;j<w*h;++j) pixels[j]=0xff000000u|j;
+    ctx->UpdateSubresource(texels.Get(),0,nullptr,pixels.data(),4*w,0);
+    bool same=false;
+    const bool sampled=audit.reference(ctx,f,source.Get(),stripe.Get(),true,
+        [&](auto* rt,auto*,const auto&,UINT rw,UINT rh,auto*){
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=rw;d.Height=rh;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> read;
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&read))) return;
+            ComPtr<ID3D11Resource> scene;rt->GetResource(&scene);
+            ctx->CopyResource(read.Get(),scene.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(FAILED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) return;
+            same=true;
+            for(UINT y=0;y<rh;++y) {
+                const auto* row=reinterpret_cast<const UINT*>(static_cast<const BYTE*>(m.pData)+size_t(m.RowPitch)*y);
+                for(UINT x=0;x<rw;++x)
+                    if(row[x]!=pixels[((2*y+1)*h/(2*rh))*w+(2*x+1)*w/(2*rw)]) same=false;
+            }
+            ctx->Unmap(read.Get(),0);
+        });
+    require(sampled && same,"Reference did not read the exact desktop texel centres");
     audit.select(ctx,stream,f,25);
     auto measured=[&](View view,ID3D11ShaderResourceView* plane) {
         audit.submit(ctx,stream,25,view,f,eye,w,h,source.Get(),a.Get(),plane,
@@ -117,7 +147,17 @@ static void parity(ID3D11Device* device,ID3D11DeviceContext* ctx,SpatialRows& st
         const auto now=25+2100*i;
         if(i) {++f.sequence; audit.select(ctx,stream,f,now);}
         audit.composite(ctx,stream,now,f,source.Get(),a.Get(),i==1?a.Get():b.Get(),true,
-            [&](auto* out,auto*,const auto&,UINT,UINT){
+            [&](auto* out,auto*,const auto&,UINT rw,UINT rh,auto* scratch){
+                ComPtr<ID3D11Resource> originalResource,targetResource,copyResource;
+                a->GetResource(&originalResource);
+                out->GetResource(&targetResource);
+                if(scratch) scratch->GetResource(&copyResource);
+                ComPtr<ID3D11Texture2D> copy;
+                require(copyResource && copyResource!=originalResource && copyResource!=targetResource &&
+                        SUCCEEDED(copyResource.As(&copy)),"Diagnostic copy aliases the input or the output");
+                D3D11_TEXTURE2D_DESC desc{};copy->GetDesc(&desc);
+                require(desc.Width==rw && desc.Height==rh && desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM,
+                        "Diagnostic background cannot receive the reference image");
                 if(i==2) {
                     const float white[]={1,1,1,1};
                     ctx->ClearRenderTargetView(out,white);

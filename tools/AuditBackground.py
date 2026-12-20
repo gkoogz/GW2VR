@@ -14,10 +14,39 @@ import numpy as np
 from CompareWorld import image
 
 
-def audit(folder, pose=11, threshold=5):
+def original_comparison(folder, pose, threshold, height, width, y, samples, complete):
+    """Sample the same desktop texel centres as seedPS. Reference runs
+    immediately after the opaque scene readers, before late effects.
+    """
+    before = image(folder / f"{pose:02d}-0-before.ppm")
+    after = image(folder / f"{pose:02d}-0-after.ppm")
+    if before.shape != after.shape:
+        raise ValueError("Original source images differ in size")
+    sy = ((y * 2 + 1) * before.shape[0] // (height * 2))
+    sx = ((np.arange(width) * 2 + 1) * before.shape[1] // (width * 2))
+    incident = before[sy[:, None], sx]
+    truth = after[sy[:, None], sx]
+
+    def changed(a, b):
+        return np.max(np.abs(a.astype(np.int16) - b), axis=-1) > threshold
+
+    game = changed(incident, truth)
+    result = dict(sample_count=int(game.size), game_changes=int(game.sum()),
+                  initial_differences=int(changed(incident, samples[0]).sum()))
+    if complete:
+        recorded = changed(incident, samples[-1])
+        mismatch = changed(truth, samples[-1])
+        result.update(missing=int((game & ~recorded & mismatch).sum()),
+                      unexpected=int((~game & recorded & mismatch).sum()),
+                      different=int((game & recorded & mismatch).sum()),
+                      mismatched=int(mismatch.sum()))
+    return result
+
+
+def audit(folder, pose=11, threshold=5, original=False):
     if not 0 <= threshold <= 254 or not 0 <= pose <= 999:
         raise ValueError("Invalid threshold or pose")
-    base = folder / f"late-{pose}"
+    base = folder / (f"original-{pose}" if original else f"late-{pose}")
     lines = base.with_suffix(".tsv").read_text(encoding="utf8").splitlines()
     if not lines or not lines[0].startswith("start ") or not lines[-1].startswith("end "):
         raise ValueError("Incomplete late draw trace")
@@ -37,7 +66,7 @@ def audit(folder, pose=11, threshold=5):
         samples = samples[..., ::-1]
     y = (np.arange(rows) * 2 + 1) * height // (2 * rows)
     complete = draws == len(records)
-    for stage, frame in (("fx", 0), ("composed", -1)):
+    for stage, frame in (() if original else (("fx", 0), ("composed", -1))):
         if frame and not complete:
             continue
         control = image(folder / f"{pose:02d}-0-{stage}.ppm")
@@ -57,15 +86,21 @@ def audit(folder, pose=11, threshold=5):
         readers.append(dict(draw=index, elements=int(row[3]), version=version,
                             blend=[int(row[8]), int(row[9])],
                             changed=int(changed.sum()), exact_reset=int(reset.sum())))
-    return dict(pose=pose, eye="left", complete=complete, draws=draws,
+    result = dict(pose=pose, eye="original" if original else "left", complete=complete, draws=draws,
                 measured=len(records), rows=rows, threshold=threshold,
                 changed=sum(r["changed"] for r in readers),
                 exact_reset=sum(r["exact_reset"] for r in readers), readers=readers)
+    if original:
+        result["comparison"] = original_comparison(folder, pose, threshold, height, width,
+                                                   y, samples, complete)
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--pose", type=int, default=11)
+    parser.add_argument("--original", action="store_true",
+                        help="Compare the original-camera material replay with the actual game")
     parser.add_argument("--threshold", type=int, default=5)
     print(json.dumps(audit(**vars(parser.parse_args())), indent=2))
