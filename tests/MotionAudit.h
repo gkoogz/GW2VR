@@ -21,6 +21,18 @@ struct MotionCheck {
     // actually sampled by the simulated HMD, even on a slow first frame.
     std::atomic<unsigned> ms{};
     std::atomic<bool> observerOnly{};
+    // Two material captures fit the full-resolution staging budget.
+    // Replace one sample instead of allocating a third set of targets.
+    struct StagePair {
+        unsigned first,last,trace;
+        constexpr bool has(unsigned at) const noexcept {return at==first || at==last;}
+    };
+    static constexpr StagePair stages(bool revolution,bool side,unsigned probe=0) noexcept {
+        const unsigned first=revolution?6u:(side?3u:5u);
+        const unsigned last=revolution?8u:snapshots-1;
+        if(!probe || probe>=snapshots) return {first,last,last};
+        return {first,probe==first?last:probe,probe};
+    }
     struct Pan {
         SplitTurn turn;
         int requested{},previous{},lastCount{},lastTick{};

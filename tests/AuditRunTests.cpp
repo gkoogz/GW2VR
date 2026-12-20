@@ -17,6 +17,20 @@ int main(int argc,char** argv) try {
         std::puts("Study recorder handshake OK.");
         return 0;
     }
+    for(bool revolution:{false,true}) for(bool side:{false,true}) {
+        auto baseline=MotionCheck::stages(revolution,side);
+        expect(baseline.first==(revolution?6u:side?3u:5u) &&
+               baseline.last==(revolution?8u:11u) && baseline.trace==baseline.last,
+               "Default material checkpoints changed");
+        for(unsigned n=0;n<=MotionCheck::snapshots;++n) {
+            auto s=MotionCheck::stages(revolution,side,n);
+            unsigned count=0;
+            for(unsigned j=0;j<MotionCheck::snapshots;++j) count+=s.has(j);
+            expect(count==2 && !s.has(0) && s.has(s.trace) &&
+                   s.trace==(n && n<MotionCheck::snapshots?n:baseline.last),
+                   "A trace displaced the baseline, missed its source, or exceeded its staging budget");
+        }
+    }
     using namespace std::chrono_literals;
     // Check against SteamVR's independent projection matrix. A swapped
     // vertical sign silently inflates high-angle coverage over the ground.

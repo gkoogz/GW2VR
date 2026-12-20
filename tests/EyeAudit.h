@@ -39,7 +39,7 @@ class EyeAudit {
     const bool reverseYaw=revolution && GetFileAttributesA(GW2VR_AUDIT_DIR "reverse-yaw")!=INVALID_FILE_ATTRIBUTES;
     const bool materials=skyline && !revolution &&
         GetFileAttributesA(GW2VR_AUDIT_DIR "materials")!=INVALID_FILE_ATTRIBUTES;
-    bool sideStage{};
+    audit::MotionCheck::StagePair stages_{};
     // Leave the normal render and motion trace untouched. A synchronous
     // stage readback can starve the pose feed in a timing control.
     const bool timingOnly=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "timing-only")!=INVALID_FILE_ATTRIBUTES;
@@ -187,7 +187,17 @@ class EyeAudit {
         if(checking) {
             // A fixed number of poses independent of the source refresh rate.
             n=0;compact=true;stationary=arc=shoreline=false;
-            sideStage=GetFileAttributesA((directory+"side-stage").c_str())!=INVALID_FILE_ATTRIBUTES;
+            // A pose marker selects one detailed sample while replaying
+            // exactly the original sweep. Resolve it once, before motion.
+            unsigned probe=0;
+            if(skyline && !visibility) {
+                for(unsigned i=1;i<audit::MotionCheck::snapshots;++i)
+                    if(GetFileAttributesA((directory+"probe-"+std::to_string(i)).c_str())!=INVALID_FILE_ATTRIBUTES) {
+                        probe=i;break;
+                    }
+            }
+            stages_=audit::MotionCheck::stages(revolution,
+                GetFileAttributesA((directory+"side-stage").c_str())!=INVALID_FILE_ATTRIBUTES,probe);
             audit::motionCheck.observerOnly=!revolution &&
                 GetFileAttributesA((directory+"physical").c_str())==INVALID_FILE_ATTRIBUTES;
             fake::setHead({});
@@ -378,7 +388,7 @@ public:
         std::fclose(fp);
     }
     bool traceLate(LateTrace& trace) const {
-        if(!checking || !record || visibility || n!=11 ||
+        if(!checking || !record || visibility || n!=(skyline?stages_.trace:11u) ||
            GetFileAttributesA((directory+"late-trace").c_str())==INVALID_FILE_ATTRIBUTES) return false;
         trace.arm(directory,n);
         return true;
@@ -535,9 +545,7 @@ public:
 #if defined(GW2VR_BOUNDED_STUDY) || defined(GW2VR_FRAME_AUDIT)
     bool samplePasses() const {
         if(!skyline) return n==0 || n==5 || n==11;
-        if(revolution) return n==6 || n==8;
-        // Hold the same memory limit when isolating a lateral obstruction.
-        return n==11 || n==(sideStage ? 3u : 5u);
+        return stages_.has(n);
     }
 #endif
     void step(ID3D11DeviceContext* ctx,ID3D11View* rt,unsigned index,const char* name) const {
