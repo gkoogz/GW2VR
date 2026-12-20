@@ -1,5 +1,6 @@
 #pragma once
 #include "Material.h"
+#include "SceneColorVersions.h"
 #include "SharedLight.h"
 #include "SharedBlocks.h"
 #include "Snapshot.h"
@@ -51,6 +52,7 @@ class MaterialCapture {
     std::vector<Plane> planes_;
     StagePool pool_;
     ImmutableImages immutable_;
+    SceneColorVersions versions_;
     // Retain only scratch capacity. The last image owner can be the XR
     // worker, the private builder or the game thread. Never recycle storage
     // still referenced by NativeStereo's exact-content check.
@@ -499,6 +501,7 @@ public:
     }
     struct Pending {
         std::shared_ptr<Material> data;
+        UINT sceneTicket{};
         std::array<Ptr<ID3D11Buffer>,4> buffers;
     };
     void program(ID3D11PixelShader* ps,const void* bytes,SIZE_T len) {
@@ -717,6 +720,8 @@ public:
                                (i==12 && (srv.Format!=DXGI_FORMAT_R32_FLOAT || d.Format!=srv.Format))) return;
                             data->sourceW=d.Width;data->sourceH=d.Height;
                             data->screenInputs|=1u<<i;
+                            if(i==14 && surface && !programsFrom)
+                                pending.sceneTicket=versions_.sample(c,tex.Get(),d);
                             continue;
                         }
                     }
@@ -744,6 +749,7 @@ public:
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { blocks_.cancel(); }
     void clearGpu() {
+        versions_.clear();
         clearTiles();
         atlasImage_.reset();atlasView_.Reset();
         comparisonView_.Reset();comparisonImage_.reset();
@@ -756,6 +762,7 @@ public:
     // The copy worker reads only addresses and ordinary host-side data.
     void mapReadback(ID3D11DeviceContext* c) {
         sealGpu(); // Also supports stand-alone callers without DrawBatch.
+        versions_.resolve(c);
 #ifdef GW2VR_EYE_AUDIT
         inputAudit_.poll(c);
 #endif
@@ -828,6 +835,7 @@ public:
             if(p.buffers[i] && !read(c,p.buffers[i].Get(),p.data->constants[i])) return {};
         for(auto& buffer:p.buffers) pool_.recycle(buffer);
         ++ready_;
+        p.data->backgroundVersion=versions_.version(p.sceneTicket);
         return std::move(p.data);
     }
     // Called once per resolved batch on the private worker before publishing
@@ -878,11 +886,13 @@ public:
         return out.str();
     }
     void restartSurface() {
+        versions_.reset();
         // Previous copies stay in the frame budget until the GPU finishes.
         // Do not reuse mutable material views across opaque writes.
         surfaceTiles_.clear();
     }
     void nextFrame() {
+        versions_.reset();
 #ifdef GW2VR_EYE_AUDIT
         audit_={};
 #ifdef GW2VR_FRAME_AUDIT

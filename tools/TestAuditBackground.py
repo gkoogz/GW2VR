@@ -1,0 +1,51 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from AuditBackground import audit
+
+
+class TestInputAudit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.log = self.folder / "late-11.tsv"
+        self.log.write_text("start 2 2 1 87\n"
+                            "draw 1 99 6 12 1 0 5 2 1 0 0 0 0 0 0\n"
+                            "draw 2 21 6 28 1 0 5 2 1 20480 1 20481 0 20480 4 version=2\n"
+                            "end 3 2\n")
+        self.original = bytes([3, 4, 5, 0]) * 2
+        lit = bytes([10, 20, 240, 0]) + self.original[4:]
+        self.raw = self.folder / "late-11.rgba"
+        self.raw.write_bytes(self.original + lit + self.original)
+        for name in ("fx", "composed"):
+            (self.folder / f"11-0-{name}.ppm").write_bytes(
+                b"P6\n2 2\n255\n" + bytes([5, 4, 3]) * 4)
+
+    def test_exact_reset(self):
+        result = audit(self.folder)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["exact_reset"], 1)
+        self.assertEqual(result["readers"][0]["version"], 2)
+
+    def test_missing_end_or_sample(self):
+        original = self.log.read_text()
+        self.log.write_text(original.split("end ")[0])
+        with self.assertRaises(ValueError):
+            audit(self.folder)
+        self.log.write_text(original)
+        self.raw.write_bytes(self.raw.read_bytes()[:-1])
+        with self.assertRaises(ValueError):
+            audit(self.folder)
+
+    def test_control_and_budget(self):
+        final = self.folder / "11-0-composed.ppm"
+        final.write_bytes(final.read_bytes()[:-1] + b"x")
+        with self.assertRaises(ValueError):
+            audit(self.folder)
+        self.log.write_text(self.log.read_text().replace("end 3 2", "end 3 4"))
+        result = audit(self.folder)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["measured"], 2)
+        self.assertEqual(result["draws"], 4)

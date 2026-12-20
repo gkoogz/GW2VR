@@ -1175,7 +1175,9 @@ public:
         if(sequence_%18==1) {
             std::lock_guard guard(registry_);
             audit_.record(c,overlays_.color,n,base,copies,coverage_.candidates>before.candidates,
-                coverage_.count>before.count,[this](auto* vs){return programs_.count(vs) || exactOnly_.count(vs);});
+                coverage_.count>before.count,[this](auto* vs){return programs_.count(vs) || exactOnly_.count(vs);},
+                sequence_,coverage_.count>before.count && !work_.empty() && work_.back().material.data &&
+                (work_.back().material.data->screenInputs&Material::background)!=0);
         }
 #endif
     }

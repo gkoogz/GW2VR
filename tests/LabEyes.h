@@ -890,7 +890,8 @@ public:
         eyeMark(step+5);
         if(late) {
             const auto inputs=live_->screenInputs();
-            auto* background=(inputs&Material::background)?lit_.background(ctx,rt,w,h):nullptr;
+            const auto background=NativeStereo::SceneInput::eyeScratch(
+                (inputs&Material::background)?lit_.reserveBackground(ctx,rt,w,h):nullptr);
             auto* depth=(inputs&Material::softDepth)?lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar):nullptr;
 #ifdef GW2VR_FRAME_AUDIT
             LateTrace trace;

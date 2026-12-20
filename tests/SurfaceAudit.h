@@ -1,6 +1,7 @@
 #pragma once
 #ifdef GW2VR_EYE_AUDIT
 #include "SurfaceMesh.h"
+#include "SurfaceLineage.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -21,7 +22,15 @@ class SurfaceAudit {
     std::unordered_map<ID3D11VertexShader*,UINT> unsupported_;
     UINT w_{};
 public:
-    void reset() {events_.clear();}
+#ifdef GW2VR_FRAME_AUDIT
+    SurfaceLineage lineage;
+#endif
+    void reset() {
+        events_.clear();
+#ifdef GW2VR_FRAME_AUDIT
+        lineage.reset();
+#endif
+    }
     void rejected(ID3D11VertexShader* vs,const void* code,SIZE_T length) {
         if(!code || length>256*1024 || unsupported_.size()>=4096) return;
         Ptr<ID3DBlob> b;
@@ -39,7 +48,8 @@ public:
         unsupported_[vs]=k;
     }
     template<class Known>
-    void record(ID3D11DeviceContext* ctx,uintptr_t id,UINT n,INT base,UINT copies,bool eligible,bool staged,Known known) {
+    void record(ID3D11DeviceContext* ctx,uintptr_t id,UINT n,INT base,UINT copies,bool eligible,bool staged,Known known,
+                unsigned sequence=0,bool sample=false) {
         if(events_.size()>=SurfaceLimits::draws) return;
         Ptr<ID3D11RenderTargetView> rt;
         ctx->OMGetRenderTargets(1,&rt,nullptr);
@@ -63,6 +73,9 @@ public:
             w_=d.Width;
         }
         if(d.Width!=w_) return;
+#ifdef GW2VR_FRAME_AUDIT
+        lineage.record(ctx,t.Get(),sequence,unsigned(events_.size()+1),n,sample);
+#endif
         for(UINT k=0;k<2;++k) {
             UINT y=d.Height*(1+2*k)/4;
             D3D11_BOX rect{0,y,0,w_,y+1,1};
@@ -82,6 +95,9 @@ public:
         events_.push_back(e);
     }
     void finish(ID3D11DeviceContext* ctx,UINT sequence) {
+#ifdef GW2VR_FRAME_AUDIT
+        lineage.finish(ctx,sequence);
+#endif
         if(events_.size()<2 || !rows_) return;
         D3D11_MAPPED_SUBRESOURCE m{};
         if(FAILED(ctx->Map(rows_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return;

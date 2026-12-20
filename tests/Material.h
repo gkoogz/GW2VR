@@ -49,8 +49,9 @@ struct Material {
     // Belongs to the binding. A byte-identical ordinary texture can share
     // the same private SRV, and a screen light can arrive via CPU staging.
     bool viewLight14{},viewLight13{};
-    // On the transparent pass, these are samples of the *pre-pass*
-    // scene. Recreate the inputs for the current eye on its device.
+    // Depth and scene colour are screen inputs. Recreate them on the
+    // current eye's device. Scene colour can change within a pass.
+    unsigned backgroundVersion{};
     enum : unsigned {reflection=1u<<10, softDepth=1u<<12, background=1u<<14};
     // Planar materials are opaque depth writers that consume the previous
     // scene. Never confuse these attachments with a lighting texture.

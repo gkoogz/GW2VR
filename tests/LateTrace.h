@@ -78,6 +78,7 @@ public:
             label?label->serial:0,call.count,call.stride,call.instanceCount,UINT(call.interval),
             UINT(call.overlay),UINT(rt.SrcBlend),UINT(rt.DestBlend),call.screenInputs,
             unsigned(bool(call.viewport)),p?p->textures:0,p?p->cubes:0,p?p->screenSamples:0,call.rasterIndex);
+        if(call.backgroundVersion) std::fprintf(file_," version=%u",call.backgroundVersion);
         for(UINT i=0;i<16;i++) if(call.textures[i]) {
             Ptr<ID3D11Resource> r;
             Ptr<ID3D11Texture2D> t;

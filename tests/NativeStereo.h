@@ -54,6 +54,7 @@ public:
         // calls and one transform upload per draw, excluding raster changes
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
+        unsigned backgroundCopies{};
         double cpuMs{};
     };
     const Submission& submission() const noexcept { return submission_; }
@@ -102,7 +103,7 @@ private:
         Ptr<ID3D11BlendState> capturedBlend;
         bool surface{},refractive{},fixedCoverage{};
         uint8_t interval{};
-        unsigned screenInputs{};
+        unsigned screenInputs{},backgroundVersion{};
         std::shared_ptr<ScreenConstants> viewport;
         float sourceDepthBias{};
         bool strictDepth{};
@@ -204,6 +205,7 @@ private:
 #endif
     bool surfaceReady_{},intervalReady_{};
     unsigned screenInputs_{},refractiveInputs_{};
+    bool initialBackground_{};
     std::array<BetweenFrame::Pose,BetweenFrame::maxIntervals> intervals_{};
     std::array<unsigned,BetweenFrame::maxIntervals> intervalInputs_{};
     unsigned visibleIntervals_{},intervalCount_{},visibleInputs_{};
@@ -420,6 +422,7 @@ private:
             cache.viewport.emplace(key,v);
         }
         call.screenInputs=m.screenInputs;
+        call.backgroundVersion=m.backgroundVersion;
         if(m.refractive) {
             call.refractive=true;
             // Reflective colour and soft depth require the current eye's
@@ -754,7 +757,10 @@ private:
             intervalInputs_[interval-1]|=d.screenInputs;
         }
         else if(d.refractive) refractiveInputs_|=d.screenInputs;
-        else screenInputs_|=d.screenInputs;
+        else {
+            screenInputs_|=d.screenInputs;
+            if((d.screenInputs&Material::background) && !d.backgroundVersion) initialBackground_=true;
+        }
         draws_.push_back(std::move(d));
         s.witness.add(ledger::Prepared);
         if(s.overlay!=OverlayBlend::None) ++overlayDraws_;
@@ -855,6 +861,7 @@ public:
         rolling_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
+        initialBackground_=false;
         intervalCount_=visibleIntervals_=visibleInputs_=0;
         intervalInputs_={};firstPair_=0;
         mirror_=std::move(lights.mirror);
@@ -1044,6 +1051,18 @@ public:
     }
     unsigned refractiveInputs() const {return refractiveInputs_;}
     ID3D11ShaderResourceView* mirror() const {return mirror_.Get();}
+    // A read-only view can belong to a measurement or another pass. Only
+    // explicitly supplied eye storage may be populated during this draw.
+    struct SceneInput {
+        ID3D11ShaderResourceView* view{};
+        bool writable{};
+        SceneInput(ID3D11ShaderResourceView* image=nullptr) noexcept : view(image) {}
+        static SceneInput eyeScratch(ID3D11ShaderResourceView* image) noexcept {
+            SceneInput result(image);
+            result.writable=true;
+            return result;
+        }
+    };
     struct Refraction {
         ID3D11ShaderResourceView* background;
         ID3D11ShaderResourceView* depth;
@@ -1468,9 +1487,10 @@ public:
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               bool untextured=false,bool reuseState=true,bool includeSupplemental=false,bool includeMerged=true,
               NeutralLight* stable=nullptr,bool effectsOnly=false,
-              ID3D11ShaderResourceView* background=nullptr,ID3D11ShaderResourceView* softDepth=nullptr,
+              SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false) {
+        auto* background=scene.view;
         const bool boom=privateDepth && !rt && !effectsOnly && !transmission && !reflected;
         if(privateDepth && !boom && (effectsOnly==bool(transmission) || reflected)) return;
         const bool measureTransmission=privateDepth && transmission && !rt;
@@ -1566,6 +1586,25 @@ public:
         ctx->RSSetViewports(1,&vp);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->GSSetConstantBuffers(0,1,transform_.GetAddressOf());
+        const bool updateBackdrop=scene.writable && background && effectsOnly && !privateDepth && !untextured;
+        unsigned sceneVersion=0;
+        bool painted=true;
+        auto refreshBackground=[&]() {
+            // Copy the actual attachment. A display-encoded shader can be
+            // writing a plain UNORM intermediate for an sRGB swapchain.
+            Ptr<ID3D11Resource> src,dst;
+            rt->GetResource(&src);background->GetResource(&dst);
+            ID3D11ShaderResourceView* empty=nullptr;
+            ctx->PSSetShaderResources(14,1,&empty);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            ctx->CopySubresourceRegion(dst.Get(),0,0,0,0,src.Get(),0,nullptr);
+            ctx->OMSetRenderTargets(1,&rt,z_.Get());
+            ++submission_.backgroundCopies;
+            painted=false;
+        };
+        // Save the initial image only when an unversioned reader needs it.
+        // Otherwise the first observed version pays for the first copy.
+        if(updateBackdrop && (initialBackground_ || (visibleInputs_&Material::background))) refreshBackground();
         const Changes full;
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
@@ -1584,6 +1623,14 @@ public:
                 if((call.screenInputs&Material::softDepth) && !softDepth) continue;
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None) continue;
+                if(updateBackdrop && call.surface && !call.interval &&
+                   (call.screenInputs&Material::background) && call.backgroundVersion>sceneVersion) {
+                    sceneVersion=call.backgroundVersion;
+                    if(painted) {
+                        refreshBackground();
+                        previous=nullptr; // Restore t14 even when the two bindings match.
+                    }
+                }
                 // No state is assumed across eyes. An omitted or invalid draw
                 // also forces the next submitted call to bind all ten groups.
                 // No colour target in the planar depth pass. Keep pixel
@@ -1707,7 +1754,7 @@ public:
                 submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+c.vertexConstants+c.gs+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
-                if(overlay!=OverlayBlend::None) ++submission_.supplemental;
+                if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}
                 if(merged) ++submission_.merged;
                 previous=&call;
             }

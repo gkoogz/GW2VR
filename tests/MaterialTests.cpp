@@ -720,6 +720,94 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
     ctx->Unmap(xr.stage.Get(),0);
     expect(result.r==255 && result.g==64 && result.b==128,"Stale eye size, depth or modified material constants");
     std::puts("PASS: screen UVs, refraction, soft depth and preserved material parameters.");
+    // The same view can be overwritten between layers. Lighting changes
+    // in the target alone must never start a fresh refraction snapshot.
+    {
+        capture.nextFrame();
+        auto desktop=make(game,2048,1024,DXGI_FORMAT_B8G8R8A8_UNORM);
+        ComPtr<ID3D11Resource> output,input;
+        desktop->GetResource(&output);bg->GetResource(&input);
+        ComPtr<ID3D11RenderTargetView> target;
+        expect(SUCCEEDED(game.gpu->CreateRenderTargetView(output.Get(),nullptr,&target)),"Version target");
+        float dark[]={0,0,0,1},light[]={.6f,.25f,.1f,1};
+        c->RSSetViewports(1,&vp);c->PSSetShader(ps.Get(),nullptr,0);
+        c->PSSetShaderResources(12,1,depth.GetAddressOf());
+        c->PSSetConstantBuffers(0,1,cb.GetAddressOf());c->PSSetSamplers(14,1,sampler.GetAddressOf());
+        MaterialCapture::Pending reads[4];
+        for(int i=0;i<4;++i) {
+            c->ClearRenderTargetView(target.Get(),i==0 || i==3?dark:light);
+            if(i==0 || i==2) c->CopyResource(input.Get(),output.Get());
+            c->PSSetShaderResources(14,1,bg.GetAddressOf());
+            c->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+            capture.sample(c,reads[i],true,true);
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+            ID3D11ShaderResourceView* none=nullptr;c->PSSetShaderResources(14,1,&none);
+        }
+        auto paintCode=compile("float4 main():SV_Target{return float4(.6,.25,.1,1);}","ps_5_0");
+        ComPtr<ID3D11PixelShader> paintPS;
+        expect(SUCCEEDED(game.gpu->CreatePixelShader(paintCode->GetBufferPointer(),paintCode->GetBufferSize(),
+            nullptr,&paintPS)),"Emission shader");
+        capture.program(paintPS.Get(),paintCode->GetBufferPointer(),paintCode->GetBufferSize());
+        c->PSSetShader(paintPS.Get(),nullptr,0);
+        MaterialCapture::Pending emit;
+        capture.sample(c,emit,true,true);
+        c->ClearState();game.wait();capture.resolve(c);
+        Snapshot layer[4]={pane,pane,pane,pane};
+        for(int i=0;i<4;++i) {
+            layer[i].material=capture.take(c,reads[i],read);
+            expect(bool(layer[i].material),"Missing scene sampler");
+        }
+        const auto a=layer[0].material->backgroundVersion,b=layer[2].material->backgroundVersion;
+        expect(a && b>a && layer[1].material->backgroundVersion==a &&
+               layer[3].material->backgroundVersion==b,"Incorrect source image versions");
+        auto glow=pane;glow.overlay=OverlayBlend::Add;
+        glow.material=capture.take(c,emit,read);
+        expect(glow.material && !glow.material->screenInputs,"Emission became a scene sampler");
+        std::vector<Snapshot> packet{layer[0],layer[1],glow,layer[2],glow,layer[3]};
+        xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&packet,clip);
+        xr.native.enableSurfaces(true);
+        std::vector<UINT> black(w*h);
+        auto scratch=make(xr,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,black.data());
+        for(float shift:{-.032f,.032f}) for(bool reuse:{false,true}) {
+            Eye view=eye;view.position[0]=shift;
+            xr.native.draw(ctx,xr.target.Get(),w,h,view);
+            ctx->ClearRenderTargetView(xr.target.Get(),dark);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            ComPtr<ID3D11Resource> resource;scratch->GetResource(&resource);
+            ctx->CopyResource(resource.Get(),xr.out.Get());
+            xr.native.draw(ctx,xr.target.Get(),w,h,view,false,reuse,true,false,nullptr,true,
+                NativeStereo::SceneInput::eyeScratch(scratch.Get()),soft.Get());
+            expect(xr.native.submission().backgroundCopies==2,"Refraction made a redundant full eye copy");
+            ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+            D3D11_MAPPED_SUBRESOURCE map{};
+            expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&map)),"Read late refraction");
+            const auto px=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(map.pData)+30*map.RowPitch)[w/2];
+            ctx->Unmap(xr.stage.Get(),0);
+            if(px.r!=153) std::printf("scene versions %u %u red %u expected 153\n",a,b,unsigned(px.r));
+            expect(px.r==153 && px.g==64 && px.b==128,"Scene input erased earlier emission or fed back a later draw");
+        }
+        capture.nextFrame();
+        // A pathological pass cannot cause a full-frame copy per draw.
+        SceneColorVersions versions;
+        ComPtr<ID3D11Texture2D> sample;
+        expect(SUCCEEDED(input.As(&sample)),"Scene sampler texture");
+        D3D11_TEXTURE2D_DESC format{};sample->GetDesc(&format);
+        UINT last=0;
+        for(int i=0;i<9;++i) {
+            c->ClearRenderTargetView(target.Get(),i%2?dark:light);
+            c->CopyResource(input.Get(),output.Get());
+            c->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+            last=versions.sample(c,sample.Get(),format);
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+        }
+        game.wait();versions.resolve(c);
+        unsigned distinct=0;
+        for(UINT i=1;i<=last;++i) if(versions.version(i)!=versions.version(i-1)) ++distinct;
+        expect(last==9 && distinct==4 && versions.version(last)==last,"Background copy limit or last version lost");
+        versions.reset();
+        expect(!versions.version(last),"Version survived a surface reset");
+        std::puts("PASS: original scene ordering, identical view rewrites, frozen samples and independent stereo.");
+    }
     auto reflectCode=compile(R"(
         Texture2D<float4> mirrored:register(t10);
         Texture2D<float4> scene:register(t14);

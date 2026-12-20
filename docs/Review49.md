@@ -18,7 +18,15 @@ The development build ran against the live game with simulated OpenXR poses and 
 
 The first comparisons found a second silhouette projected onto the sky and bright stripes where short patches of light hit sloping ground. The renderer separates far-plane draws from finite surfaces, checks receiver depth from both directions and reduces reliance on local illumination samples seen almost edge-on. A synthetic ground test reduced a peak local error of 113 levels to zero while preserving a real shadow. In a recorded grass scene there were fewer large brightness disagreements but more moderate ones. Flicker remains under review.
 
-A new Lion’s Arch run captured the original world and both eyes at the Mystic Forge. At the first checkpoint, the crystal was dark and most of the bright pool was absent in Fixed Mode. Transparent materials, screen-dependent effects and fast particles still require individual measurements. The [developer notes](Development.md) explain the comparison tools.
+### Scene colour during transparent draws
+
+A late refraction draw at the Mystic Forge was replacing the luminous pool with the image from before the glow. The game refreshed the same texture between groups of effects. Reusing one background all the way through the pass also left the floating crystal dark.
+
+The renderer now samples eight scanlines of the actual input to identify changes, maps one staging texture without waiting, and carries a version number into the ordered draw list. Each eye builds its own background at the first draw that reads the new version. It preserves the scene image across intervening draws until the game changes that input. Opaque water has its own earlier input. There are no tests for map, item, mesh size or shader ID in this decision.
+
+In a sampled left-eye trace, 1,391 changed pixels in the pool draw returned to the exact pre-pass colour. With the new ordering, the same draw no longer erased the pool. The total for **all** background readers in the trace went from 1,567 resets to zero in Fixed Mode. A second comparison in Orbit mode went from 28 to zero. Both eyes showed the bright pool and crystal. Foreground foliage, players and the time of day varied between runs. These counts cover 16 scanlines per trace, and a reset by itself can be legitimate.
+
+Each pass probes at most 127 readers and uses a staging allocation of at most 16 MiB. It retains up to four background versions, including the last observed change. Very small changes can miss every row and GPU pressure can invalidate a measurement. The fallback uses the earlier eye image. This approach still needs testing with other refractive effects and rapid action. See the [developer notes](Development.md) to repeat the comparison.
 
 ### Earlier transparency work
 
@@ -59,4 +67,4 @@ These are draw submissions. A fragment can be clipped, occluded or visually wron
 
 The release contains the observer, disabled in the absence of `observe-world.txt` next to the settings file. For an existing local study the first line points to an absolute directory reserved for this journal. The second line `desktop` includes desktop material families in addition to stereo evidence. Remove that marker while the game is closed to disable observation. The ring has eight 16 MiB files, with no game screenshots or player chat. The separate development capture target produces the stereo images and is excluded from the playable build.
 
-The source package includes `tools/RenderLedger.py`. Run it with a journal folder and `--out` pointing to a separate reports directory. An optional `--archive` path retains deduplicated observations in a SQLite file. Keep that archive separate from the ring. Compare desktop draws, staging, material preparation and both-eye submissions. Only a matching camera and image comparison can establish visual fidelity. Unobserved shader families and the Mystic Forge crystal still need visual confirmation.
+The source package includes `tools/RenderLedger.py`. Run it with a journal folder and `--out` pointing to a separate reports directory. An optional `--archive` path retains deduplicated observations in a SQLite file. Keep that archive separate from the ring. Compare desktop draws, staging, material preparation and both-eye submissions. Only a matching camera and image comparison can establish visual fidelity. Unobserved shader families still need visual confirmation.

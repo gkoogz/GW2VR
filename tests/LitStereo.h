@@ -2370,10 +2370,9 @@ public:
     }
 public:
     bool hasReference(const Sample& frame) const {return measured(frame);}
-    // Freeze the pre-refraction background once per eye. The game shader
-    // samples encoded RGB through a plain UNORM view. Never bind the output
-    // as an input, even if the runtime allows sampling its swapchain.
-    ID3D11ShaderResourceView* background(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
+    // Uninitialised private storage for one eye. The late draw pass
+    // populates it at the corresponding scene-colour version boundaries.
+    ID3D11ShaderResourceView* reserveBackground(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
         if(!owns(ctx) || !texture(rt,w,h)) return nullptr;
         D3D11_RENDER_TARGET_VIEW_DESC target{};
         rt->GetDesc(&target);
@@ -2392,6 +2391,11 @@ public:
             if(FAILED(device_->CreateTexture2D(&d,nullptr,&tex)) ||
                FAILED(device_->CreateShaderResourceView(tex.Get(),nullptr,background_.ReleaseAndGetAddressOf()))) return nullptr;
         }
+        return background_.Get();
+    }
+    // Opaque water and glass require a snapshot before their first draw.
+    ID3D11ShaderResourceView* background(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
+        if(!reserveBackground(ctx,rt,w,h)) return nullptr;
         ComPtr<ID3D11Resource> src,dst;
         rt->GetResource(&src);background_->GetResource(&dst);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
