@@ -15,7 +15,7 @@ Optional check before GW2 — run **HeadsetCheck.exe** from the extracted packag
 
 1. Start GW2 with Nexus, [Good Render](https://raidcore.gg/gw2/addons/good-render) and **GW2VRLab.dll**. Only one GW2 VR DLL should be in the game's addons folder. If the VR DLL was added while GW2 was open, restart the game. Check that Good Render and GW2 VR Material Lab are enabled in Nexus. This is an experimental third-party add-on. Review [ArenaNet’s policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs).
 2. Choose a quiet public PvE area, on foot and out of combat. Stand still and zoom out. Turn **Use either mouse button to change direction** off. Keep the game focused.
-3. Press **Ctrl+Alt+V**, face the keyboard and choose **True VR Mode**. The panel closes when the third-person view is ready. Use **Fixed Mode** to stay behind your character or **Orbit mode** to follow GW2's camera position. In Fixed Mode the initial preference is 8 m behind and 5 m above. Wheel zoom fits that preference to the game view.
+3. Press **Ctrl+Alt+V**, face the keyboard and choose **True VR Mode**. The panel closes when the third-person view is ready. Use **Fixed Mode** to stay behind your character or **Orbit mode** to follow GW2's camera position. In Fixed Mode scroll over the world to set your distance. Height adjusts automatically.
 4. Turn your head, then try a short walk with **W**. Right-drag to turn the world. [Camera steering](Desk.md#aim-the-game-camera-with-your-head) resumes automatically on release.
 
 ## Controls and recovery

@@ -232,7 +232,8 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     check(frame() > 0, "recenter disturbed the idle menu");
     if (labRetry) {
         // Camera choices must be available before XR starts, with Settings closed.
-        // Reuse the legacy v3 preset, including its preferred zoom behavior.
+        // Round-trip the two offered cameras. A retired Steady zoom preset
+        // must map to the same Fixed Mode as a fresh user selection.
         clickButton("Orbit mode",nullptr,.37f);
         clickButton("Fixed Mode",nullptr,.08f);
         if(!light) clickButton("Orbit mode",nullptr,.37f);
@@ -260,7 +261,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         int horizontal,detail,effects,origin,pointer,turn,wheel;
         float back,above,sensitivity;
         check((in >> horizontal >> detail >> back >> above >> effects >> origin >> pointer >> turn >> sensitivity >> wheel)
-              && origin==(light ? 1 : 2) && wheel==1, "True VR Mode camera selection or saved zoom changed");
+              && origin==(light ? 0 : 2) && wheel==1, "Camera choice failed to migrate or lost legacy wheel flag");
         if(light) check(back==15.3f && above==9.2f && detail==2 && turn==1,"lost legacy camera preferences");
         std::printf("PASS: Depth Mode and True VR Mode started XR independently. True VR Mode uses automatic steering at %.0f%%.\n",renderScale*100);
     }

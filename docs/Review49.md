@@ -1,8 +1,18 @@
-# GW2VR 0.9.49.3 · Experimental rendering review
+# GW2VR 0.9.49.4 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
 
-## Camera and scenery
+## Wheel zoom and newly visible objects in 0.9.49.4
+
+In **Fixed Mode**, scroll over the world. Distance comes from the measured GW2 orbit after a scroll. Height adjusts automatically to fit the camera and headset. The old distance and height sliders and the zoom selector have been removed. Earlier configuration files are still readable. The Nexus log reports the measured game distance, accepted zoom, fitted position and counts of scroll frames.
+
+An earlier version multiplied changes in distance relative to the first view. A temporary close-up could leave little range even after scrolling out. The new calculation starts from the current absolute distance and fits the horizontal and vertical offsets together. Offline tests check a clipped start, 100 return trips, 720 pivots and 3,002 measurements along two zoom paths. A separate test uses simulated OpenXR swapchains and checks that both eye images change on scroll.
+
+Some new objects used to wait for three independently verifiable draws to appear together. After the initial scene establishes a shared camera, a single new solid draw can now qualify. Its projected vertices, depth calibration and independently sampled scene depth must agree. New objects do not redefine that camera. Sampling stays bounded. The renderer still needs GW2 to submit the geometry and the checks can reject small or occluded objects.
+
+The observations below are from earlier builds. The new wheel path and admission rule still need a live headset check, including head turns at the Mystic Forge.
+
+## Camera and scenery in earlier builds
 
 The seat uses the actual OpenXR lens bounds and independently tracks the game camera. In Fixed Mode, looking around retains the calibrated distance unless the user zooms or the add-on finds an obstruction on the path from the avatar to the seat. An obstruction on the separate desktop camera path should no longer move the VR seat. Recheck on stairs and against a wall.
 
@@ -49,14 +59,14 @@ A faint copy of a transparent object could stay on the sky, ground or wall behin
 ## Changes in 0.9.49.2
 
 * Geometry can follow a valid tracked head pose while SteamVR is showing the game but has yet to grant OpenXR input focus. GW2 must have Windows focus. A hidden VR session, missing tracking or a stale pose stops camera steering. OpenXR controller actions are not used for this.
-* **Custom distance** now fits the seat to the game camera using its measured position, view angles and zoom. Keep **Fit to GW2 view and wheel zoom** on. The sliders show the preferred seat and the line below reports the fitted position. No game settings are edited.
+* This build introduced a camera fit based on measured position, view angles and zoom. Version 0.9.49.4 supersedes the controls described in early builds.
 * In Geometry the pointer tip and border use the same depth, even after a hit on the sky. The heel turns inward near an edge. GW2 still controls what can be clicked.
 
 The automated comparison evaluated 25,920 eye positions across a full turn with aligned game and headset directions. At 5 m the measured fraction of sample rays inside the game view increased from 51.4% to 96.6%. This checks projection math. The result cannot count objects the engine omitted, predict lag, or guarantee that peripheral scenery is complete. A simulated OpenXR test also checks delayed focus, loss of visibility and recovery. The prior live observations below predate these three changes.
 
 ## What to look for
 
-* Select **Fixed Mode** and choose **Wheel zoom** in **Settings**. At an arch or wall the renderer checks for solid surfaces between the character and the requested camera position. It draws closer when blocked and eases back when clear. The test uses a small depth pass of nearby static geometry. It can miss objects that GW2 never submitted. The other two modes use their own seat placement.
+* Select **Fixed Mode** and scroll over the world. At an arch or wall the renderer checks for solid surfaces between the character and the requested camera position. It draws closer when blocked and eases back when clear. The test uses a small depth pass of nearby static geometry. It can miss objects that GW2 never submitted. Orbit mode follows the game camera.
 * Look through bursts of particles and at lit scenery as you turn. Repeated material masks now share a texture copy within the same pass. Native materials can reuse the matching shadow comparison texture. Camera-sized scene depth is excluded. Supporting these inputs does not guarantee every effect has the right color, shape or timing.
 * Over water, watch the reflected bank as you turn. The reflection and lighting changes were checked with recorded game scenes. Physical headset motion remains a separate check.
 * Right-drag still steers while the headset can turn independently. A/D must be bound to strafe and the arrow keys to turn. The system now uses measured scene age to predict the heading. Rapid turns can still expose scenery outside the latest game view.

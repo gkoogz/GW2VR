@@ -20,11 +20,11 @@ The desktop camera still controls the set of surfaces GW2 submits. Head movement
 
 ## Wheel zoom
 
-**Settings → Camera position → Custom distance** uses the existing height and distance values. **Follow mouse wheel zoom** starts enabled. Turn it off to restore the fixed seat.
+Select **True VR Mode → Fixed Mode**. Scroll over the game world to change the distance. The camera height follows the distance automatically. **Orbit mode** uses the full GW2 camera path.
 
-The add-on observes a vertical wheel event without consuming it. It compares GW2's orbit before and after the event, compensating for pitch and shoulder offset. A wheel event alone cannot move the seat. Both eyes use the same smoothed ratio. The observer moves toward or away from the character without changing the headset's rotation, eye separation or zooming the lens. It stays at least one metre behind the character and can move up to 24 metres back and 15 metres high.
+Fixed Mode starts from the measured third-person camera on entry to a new instance. A vertical wheel event opens a short measurement window. GW2 still receives the scroll. Two matching changes in direction confirm the new distance, with pitch and shoulder offset removed. The add-on uses that absolute distance to position both eyes. The view eases to the new distance without changing lens angles or slowing down head rotation.
 
-The map and chat suspend measurement. A new instance resets the relative zoom to your saved seat. Neither the transient zoom nor camera collisions overwrite your sliders. Native camera collision during a wheel gesture can still influence the measurement. **Steady zoom** samples the native orbit at level. **Exact GW2 position** follows the full game camera.
+Chat, the map and a background window suspend measurement and keep the last confirmed distance. A wheel event delivered to the foreground game while its focus flag is still catching up can wait up to 150 ms. A wall can shorten the measured orbit during a scroll. If that happens, move clear and scroll again. Previous slider values remain in the settings file for compatibility only.
 
 ## Resolution and resources
 

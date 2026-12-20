@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.3** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.4** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -11,7 +11,7 @@
 | **Depth Mode** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
 | **True VR Mode** | A separate view of the world for each eye, with head tracking and two third-person camera choices. The world HUD is still in development. |
 
-Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** places the eyes at GW2’s camera and follows its orbit and zoom. Fixed Mode also offers wheel zoom, fixed sliders and a steadier zoom option in **Settings**.
+Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** places the eyes at GW2’s camera and follows its orbit and zoom. In Fixed Mode, scroll over the game to set your distance. Height adjusts automatically.
 
 ## Build the headset add-on
 

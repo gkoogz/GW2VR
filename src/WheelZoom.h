@@ -23,69 +23,71 @@ struct OrbitSample {
     }
 };
 
-// Observe the actual GW2 camera. A wheel packet only opens a short window
-// for a *measured* zoom. Never accumulate wheel notches, synthesize input,
-// or permanently copy an orbit caused by head look or terrain collision.
+// Fixed Mode keeps a measured distance in metres. A wheel packet only
+// authorizes a short measurement window. Windows may deliver both raw
+// and translated wheel messages, so never count notches or multiply
+// distance ratios. Native zoom limits and GW2 sensitivity still apply.
 class WheelZoom {
-    uint64_t last_{},gesture_{},moving_{};
-    float previous_{},base_{},expected_{},ratio_=1.f;
+    OrbitSample target_{};
+    uint64_t last_{},gesture_{},moving_{},paused_{};
     int pending_{};
+    void cancel() noexcept {gesture_=moving_=0;pending_=0;}
 public:
-    float ratio() const noexcept {return ratio_;}
+    OrbitSample target() const noexcept {return target_;}
     void reset() noexcept {*this={};}
-    void pause() noexcept {
-        last_=gesture_=moving_=0;
-        pending_=0;
+    // A return from a menu or lost focus must keep the previous distance.
+    // Forget any gesture already in flight, including a delayed packet.
+    void pause(uint64_t now=0) noexcept {
+        paused_=std::max(now,last_);
+        last_=0;
+        cancel();
     }
     void observe(OrbitSample orbit,uint64_t now,uint64_t wheel) noexcept {
-        if(!orbit.valid || !std::isfinite(orbit.reach)) {pause();return;}
-        const float arm=std::max(.5f,orbit.reach);
-        if(last_ && (now<last_ || now-last_>250)) pause();
-        if(gesture_ && (now-gesture_>700 || (moving_ ? now-moving_>145 : now-gesture_>225))) {
-            gesture_=moving_=0;
-            pending_=0;
-        }
-        if(last_ && wheel && wheel<=now && now-wheel<=200) {
-            if(!gesture_) {
-                // Rebase only if the orbit changed between gestures. Keep a
-                // common reference for normal in/out trips to prevent drift.
-                if(!base_ || std::abs(previous_-expected_)>std::max(.08f,.01f*expected_))
-                    base_=previous_/ratio_;
-                expected_=previous_;
-            }
+        if(last_ && (now<last_ || now-last_>250)) pause(last_);
+        if(gesture_ && (now<gesture_ || now-gesture_>700 ||
+           (moving_ ? now-moving_>145 : now-gesture_>225))) cancel();
+        if(wheel && wheel>=paused_ && wheel<=now && now-wheel<=200) {
             gesture_=wheel;
             moving_=0;
         }
+        // A skipped world sample need not lose the next real scroll.
+        if(!orbit.valid || !(orbit.reach>=-.25f &&
+           std::hypot(orbit.reach,orbit.rise,orbit.side)<=42.f)) return;
         last_=now;
-        previous_=arm;
+        if(!target_.valid) {target_=orbit;return;}
         if(!gesture_) return;
-        const float diff=arm-expected_;
-        if(std::abs(diff)<std::max(.025f,.003f*expected_)) {pending_=0;return;}
-        // A single bad camera/avatar pair cannot change the seat. While a
-        // real zoom is in progress, follow every subsequent game frame.
-        const int direction=diff>0 ? 1 : -1;
+        // Compare with our last confirmed orbit, never the transient
+        // radius after switching focus or passing close to a wall.
+        const float diff=orbit.reach-target_.reach;
+        if(std::abs(diff)<std::max(.025f,.003f*target_.reach)) {pending_=0;return;}
+        const int direction=diff>0?1:-1;
         if(!moving_ && direction!=pending_) {pending_=direction;return;}
-        expected_=arm;
-        ratio_=std::clamp(arm/base_,.04f,2.f);
+        target_=orbit;
         moving_=now;
         pending_=0;
     }
 };
 
-// The XR thread advances the interpolation once per pair, even if the
-// current world capture is reused. Never smooth eye pose or desk heading.
+// Ease only a verified change of zoom. Both eyes share one value.
+// Use a high-resolution frame clock, independent of the scene packet rate.
 class ZoomSmoothing {
-    float value_=1.f;
-    uint64_t last_{};
+    OrbitSample value_{};
+    double last_{};
 public:
-    float pair(float target,uint64_t now) noexcept {
-        if(!(target>=.04f && target<=2.f)) {*this={};return 1.f;}
-        if(!last_ || now<last_ || now-last_>250) value_=target;
-        else if(value_!=target) {
-            value_+=(target-value_)*(1.f-std::exp(-float(now-last_)/42.f));
-            if(std::abs(value_-target)<.0001f) value_=target;
+    OrbitSample pair(OrbitSample target,double ms) noexcept {
+        if(!target.valid) {*this={};return {};}
+        if(!value_.valid || ms<last_ || ms-last_>250) value_=target;
+        else if(ms>last_) {
+            const float alpha=float(-std::expm1((last_-ms)/42.));
+            const auto step=[&](float& value,float goal) {
+                value+=(goal-value)*alpha;
+                if(std::abs(value-goal)<.0001f) value=goal;
+            };
+            step(value_.reach,target.reach);
+            step(value_.rise,target.rise);
+            step(value_.side,target.side);
         }
-        last_=now;
+        last_=ms;
         return value_;
     }
 };

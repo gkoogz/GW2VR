@@ -233,13 +233,13 @@ static Coverage overlap(const ViewSample& src,float desk,float yaw,float pitch,v
     if(fit) {
         const auto& l=vr::audit::frameLenses[0];
         const auto& r=vr::audit::frameLenses[1];
-        fit->apply(c,observer,1.f,vr::StereoFraming::from(std::atan(l.down),std::atan(l.up),
+        fit->apply(c,observer,{},vr::StereoFraming::from(std::atan(l.down),std::atan(l.up),
                                                        std::atan(r.down),std::atan(r.up),
                                                        std::atan(l.left),std::atan(r.right)));
     }
     check(observer.valid,"fixed-distance seat");
     Coverage coverage;
-    if(fit) coverage.aim=fit->aim(observer,1.f,c);
+    if(fit) coverage.aim=fit->aim(observer,c);
     for(const auto& panel:vr::audit::frameLenses) {
         vr::Eye eye;
         eye.left=panel.left;eye.right=panel.right;

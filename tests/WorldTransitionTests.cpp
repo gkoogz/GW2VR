@@ -114,8 +114,7 @@ struct Host {
         drawsurvey::watching=gpu;
         drawsurvey::installed=true;
         scene.registerInputs(drawsurvey::batch);
-        lab::avatarDistance=2.8f;
-        lab::avatarHeight=1.9f;
+        lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
         settings.stereo=true;
         settings.renderScale=.5f;
@@ -564,13 +563,12 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     }
     std::puts("PASS: automatic geometry at 42%, 65% and 42% with paired projection swapchains.");
     h.customZoom=true;
-    lab::avatarDistance=8.f;
     h.reach(2.8f);
     h.play(c.captures+4);
     const auto initial=h.picture(Frame::World,fake::Layer::Projection);
     h.wheel=GetTickCount64();
     h.reach(1.4f);
-    h.until(Frame::World,[]{return std::abs(lab::wheelRatio.load()-.5f)<.001f;},
+    h.until(Frame::World,[]{return std::abs(lab::wheelOrbit.load().reach-1.4f)<.001f;},
             "Lobby wheel failed to reach the Geometry pair");
     const auto began=GetTickCount64();
     h.until(Frame::World,[&]{return GetTickCount64()-began>=450 && c.currentPair();},
@@ -578,7 +576,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     const auto closer=h.picture(Frame::World,fake::Layer::Projection);
     expect(closer.left!=closer.right && closer.left!=initial.left && closer.right!=initial.right,
            "One or both eye images failed to update on zoom");
-    auto held=[] {return std::abs(lab::wheelRatio.load()-.5f)<.001f;};
+    auto held=[] {return std::abs(lab::wheelOrbit.load().reach-1.4f)<.001f;};
     h.ui|=32;
     h.wheel=GetTickCount64();h.reach(2.8f);
     h.play(c.captures+2);
@@ -589,14 +587,27 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.flat(Frame::MapBit);
     h.play(c.captures+3);
     expect(held(),"World map scroll changed the seat");
+    // The real foreground returns before the Mumble focus bit. There
+    // is a single wheel message and no further movement at max zoom.
+    h.ui&=~8u;
+    h.wheel=GetTickCount64();
+    h.post(Frame::World);
+    expect(held(),"Scroll was applied before focus returned");
+    h.ui|=8;
+    h.until(Frame::World,[]{return std::abs(lab::wheelOrbit.load().reach-2.8f)<.001f;},
+            "First wheel after focus was lost");
+    h.wheel=GetTickCount64();
+    h.reach(1.4f);
+    h.until(Frame::World,held,"Scroll back after focus did not reach both eyes");
+    h.reach(2.8f);
     ++h.instance;
     h.post(Frame::World);
     h.play(3);
-    expect(lab::wheelRatio==1.f,"New instance inherited the old orbit");
+    expect(std::abs(lab::wheelOrbit.load().reach-2.8f)<.001f,"New instance inherited the old orbit");
     h.customZoom=false;
     h.post(Frame::World);
-    expect(!lab::wheelRatio,"Disabling zoom failed to restore the fixed seat");
-    std::puts("PASS: measured wheel in lobby changed both eye images, held through chat and map, reset on travel.");
+    expect(!lab::wheelOrbit.load().valid,"Leaving Fixed Mode retained a zoom sample");
+    std::puts("PASS: measured wheel in lobby changed both eye images, held through chat and map, resumed on focus, reset on travel.");
     h.xr.requestStop();h.xr.join();
     expect(!h.xr.status().error && fake::clean(),"Shutdown leaked an XR object");
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",

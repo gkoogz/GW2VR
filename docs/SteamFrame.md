@@ -6,7 +6,7 @@ Run GW2 on the Windows PC with Nexus, Good Render and **GW2VRLab.dll**. The Fram
 
 1. Wake the Frame and open its VR dashboard. In the **Steam menu**, choose your PC by name. This starts a direct SteamVR session on that PC. On dashboards that offer it, use the **goggles icon → Advanced → Stream without game**. Wait until SteamVR shows the headset connected. [Valve’s direct connection instructions](https://partner.steamgames.com/doc/steamhardware/steamframe/setup) and [the alternate menu reported by Frame owners](https://www.reddit.com/r/SteamFrame/comments/1x2mnl5/assetto_corsa_steam_frame/).
 2. If GW2 is already open with both add-ons loaded, return to that window. Otherwise launch the PC copy through Steam and enter the world.
-3. Dismiss the SteamVR dashboard and bring GW2 to the foreground on your PC. Face your keyboard. Press **Ctrl+Alt+V** and choose **True VR Mode**. Choose **Fixed Mode** to stay behind your character or **Orbit mode** to follow GW2’s own camera. **Depth Mode** puts the game and HUD on a stationary screen. The desktop game can remain visible while the first stereo pair is prepared. Press **Ctrl+Alt+C** to recenter if needed.
+3. Dismiss the SteamVR dashboard and bring GW2 to the foreground on your PC. Face your keyboard. Press **Ctrl+Alt+V** and choose **True VR Mode**. Choose **Fixed Mode** to stay behind your character or **Orbit mode** to follow GW2’s own camera. Scroll to zoom. In Fixed Mode the height adjusts automatically. **Depth Mode** puts the game and HUD on a stationary screen. The desktop game can remain visible while the first stereo pair is prepared. Press **Ctrl+Alt+C** to recenter if needed.
 
 ## Choose the eye image size
 

@@ -19,7 +19,9 @@ void Settings::clamp() {
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
     renderScale = safe(renderScale, .42f, 1.f, defaults.renderScale);
     if(detail>2) detail=defaults.detail;
-    if(cameraOrigin>2) cameraOrigin=defaults.cameraOrigin;
+    // Value 1 used to mean a second form of fixed zoom. All old fixed
+    // presets now use wheel control. Preserve the v3 fields for rollback.
+    if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);

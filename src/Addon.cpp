@@ -42,7 +42,6 @@ void key(const char* id, bool release) {
 struct Addon {
 #ifdef GW2VR_LAB
     lab::Control labControl;
-    unsigned lastFixedOrigin{};
     PointerAim pointerAim;
     PointerDepth pointerDepth;
     WalkAvatar aimAvatar{};
@@ -79,6 +78,13 @@ struct Addon {
     bool reportedFallback{};
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
+    // Coalesce scroll activity and focus changes. The headset build logs
+    // only distances and counts. Never log raw input or application names.
+    struct {
+        ULONGLONG next{},last{};
+        unsigned accepted{},blocked{};
+        bool active{};
+    } zoomReport;
     DragPitch pitchCheck{};
     bool dragBoth{},dragShift{};
     float lastDrift{-1.f};
@@ -193,8 +199,6 @@ struct Addon {
         settings.clamp();
 #ifdef GW2VR_LAB
         textureQuality=settings.detail;
-        lab::avatarDistance=settings.behind;
-        lab::avatarHeight=settings.above;
         captureOverlays=settings.effects;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
@@ -373,9 +377,46 @@ struct Addon {
         axis::level=settings.horizontal;
         axis::enableFor(axisWindow);
         axis::pickFrame(axisWindow,GetTickCount64());
-        labControl.updateZoom(settings.wheelZoom && !settings.cameraOrigin,
-            projected && !visible && !ImGui::GetIO().WantCaptureMouse &&
-            !ImGui::GetIO().WantTextInput && axis::active(axisWindow),axis::wheelAt.exchange(0));
+        const bool zoomInput=projected && !ImGui::GetIO().WantCaptureMouse &&
+            !ImGui::GetIO().WantTextInput && axis::active(axisWindow);
+        const auto wheel=axis::wheelAt.exchange(0);
+        const auto orbit=labControl.currentOrbit;
+        const bool zoomReady=labControl.updateZoom(!settings.cameraOrigin,zoomInput,wheel);
+        if(!labControl.walking() || settings.cameraOrigin) zoomReport={};
+        else if(api->Log) {
+            const auto now=GetTickCount64();
+            auto& z=zoomReport;
+            if(wheel) ++(zoomReady?z.accepted:z.blocked);
+            if(wheel || (zoomReady && !z.active)) z.next=now+450;
+            z.active=zoomReady;
+            if((!z.last || now-z.last>=10000 || (z.next && now>=z.next && now-z.last>=1000)) &&
+               (zoomReady || z.accepted || z.blocked)) {
+                const auto target=lab::wheelOrbit.load();
+                char msg[206];
+                snprintf(msg,sizeof msg,"Fixed Mode. Game %.3f m, wheel target %.3f m, actual %.3f m back, %.3f m up. World scroll frames %u, blocked %u, ready %u. Negative range unavailable.",
+                         orbit.valid?orbit.reach:-1.f,target.valid?target.reach:-1.f,
+                         lab::fittedBack.load(),lab::fittedHeight.load(),z.accepted,z.blocked,unsigned(zoomReady));
+                api->Log(LOGL_INFO,title,msg);
+                z.last=now;
+                z.accepted=z.blocked=0;
+                if(now>=z.next) z.next=0;
+            }
+        }
+#ifdef GW2VR_FRAME_AUDIT
+        // Only the bounded simulated headset records this timeline.
+        // No raw pointer coordinates, keystrokes or application names.
+        if(labControl.walking() && audit::motionCheck.ms.load()) {
+            FILE* trace=nullptr;
+            if(!fopen_s(&trace,GW2VR_AUDIT_DIR "zoom.tsv","a") && trace) {
+                std::fprintf(trace,"%llu %u %u %u %u %u %u %u %.5f %.5f %.5f %.5f %.5f %.5f\n",
+                    GetTickCount64(),audit::motionCheck.ms.load(),unsigned(zoomInput),unsigned(labControl.currentPair()),
+                    unsigned(labControl.worldId.gameInput),unsigned(axis::active(axisWindow)),unsigned(wheel!=0),
+                    unsigned(orbit.valid),orbit.reach,orbit.rise,orbit.side,lab::wheelOrbit.load().reach,
+                    lab::fittedBack.load(),lab::fittedHeight.load());
+                std::fclose(trace);
+            }
+        }
+#endif
         if(arming && api->Log) {
             char msg[130];
             snprintf(msg,sizeof msg,"Horizontal mouse drags armed. Raw input %u, cursor messages %u, pointer retention %u.",
@@ -744,9 +785,8 @@ struct Addon {
             ImGui::Spacing();
             ImGui::TextColored(mint,"True VR Mode camera");
             const bool orbit=settings.cameraOrigin==2;
-            if(!orbit) lastFixedOrigin=settings.cameraOrigin;
             if(ImGui::RadioButton("Fixed Mode",!orbit) && orbit) {
-                settings.cameraOrigin=lastFixedOrigin;
+                settings.cameraOrigin=0;
                 configure();
             }
             ImGui::SameLine(0.f,ImGui::GetFontSize()*1.5f);
@@ -757,7 +797,7 @@ struct Addon {
             if(settings.cameraOrigin==2)
                 ImGui::TextWrapped("Use GW2's camera position and zoom. Looking around moves you around your character.");
             else
-                ImGui::TextWrapped("Stay behind your character as you look around. Adjust zoom in Settings.");
+                ImGui::TextWrapped("Stay behind your character as you look around. Scroll to zoom. Height adjusts automatically.");
         }
         ImGui::Spacing();
         ImGui::Separator();
@@ -768,33 +808,10 @@ struct Addon {
             ImGui::TextDisabled("%u x %u per eye",state.width,state.height);
         if(!busy && settings.renderScale>.65f)
             ImGui::TextWrapped("True VR Mode starts at up to 65%%. Higher settings are available during play.");
-        if(cameraChoices && settings.cameraOrigin!=2) {
-            // Keep v3 values 0 (adjustable), 1 (steady) and 2 (orbit).
-            // Steady zoom is a way to set the fixed seat, not another renderer.
-            ImGui::Spacing();
-            ImGui::TextColored(mint,"Fixed Mode");
-            const char* zoomOptions[]={"Wheel zoom","Sliders only","Steady zoom"};
-            int zoom=settings.cameraOrigin==1 ? 2 : settings.wheelZoom ? 0 : 1;
-            if(ImGui::Combo("Zoom",&zoom,zoomOptions,IM_ARRAYSIZE(zoomOptions))) {
-                settings.cameraOrigin=zoom==2 ? 1u : 0u;
-                lastFixedOrigin=settings.cameraOrigin;
-                if(zoom!=2) settings.wheelZoom=zoom==0;
-                changed=true;
-            }
-            if(settings.cameraOrigin==1) {
-                ImGui::TextWrapped("Look level to match GW2 zoom. Looking up or down keeps the same distance.");
-            } else {
-                changed|=ImGui::SliderFloat(settings.wheelZoom?"Preferred distance behind":"Behind character",&settings.behind,1.f,16.f,"%.1f m",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat(settings.wheelZoom?"Preferred height above":"Above character base",&settings.above,1.f,10.f,"%.1f m",ImGuiSliderFlags_AlwaysClamp);
-                if(active && state.projected && lab::fittedBack.load()>0)
-                    ImGui::TextWrapped("Current seat   %.1f m back, %.1f m up   |   GW2 vertical FOV %.0f deg",
-                                        lab::fittedBack.load(),lab::fittedHeight.load(),lab::sourceFov.load());
-                if(settings.wheelZoom)
-                    ImGui::TextWrapped("Fit the seat to GW2's view on arrival. Scroll to zoom. Walls can shorten the distance.");
-            }
-            ImGui::Spacing();
-            ImGui::Separator();
-        }
+        if(active && state.projected && cameraChoices && !settings.cameraOrigin && lab::fittedBack.load()>0)
+            ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
+        ImGui::Spacing();
+        ImGui::Separator();
         changed|=ImGui::Checkbox("3D mouse pointer",&settings.worldCursor);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("The tip marks your desktop click ray. Gold indicates a surface and silver indicates the sky. Menus or target hit boxes can intercept clicks.");
         changed|=ImGui::Checkbox("Strafe with independent head look",&settings.arrowTurn);
@@ -1077,9 +1094,7 @@ void load(AddonAPI_t* api) {
             "Desktop and Geometry draw measurements enabled. Local counters only." :
             "Geometry draw measurements enabled. Local counters only.");
     textureQuality=a.settings.detail;
-    lab::avatarDistance=a.settings.behind;
-    lab::avatarHeight=a.settings.above;
-    lab::wheelRatio=0;
+    lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
@@ -1138,11 +1153,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 3}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 4}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 3}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 4}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

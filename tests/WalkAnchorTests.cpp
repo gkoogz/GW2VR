@@ -96,7 +96,8 @@ void boomAngles() {
 }
 void wheelSeat() {
     WalkAvatar a{{29,5,6},true};
-    WalkAnchor custom;
+    WalkAnchor anchor;
+    SeatFit fit;
     WheelZoom zoom;
     uint64_t now=5000;
     auto frame=[&](float reach,bool event=false,float pitch=0.f,float yaw=0.f,int dt=33) {
@@ -104,78 +105,94 @@ void wheelSeat() {
         now+=dt;
         const auto orbit=OrbitSample::read(c.position,c.front,a.position);
         zoom.observe(orbit,now,event?now-5:0);
-        return custom.measure(c,a,15.3f,9.2f,0,0,nullptr,zoom.ratio());
+        auto eye=anchor.measure(c,a,15.3f,9.2f,0);
+        require(fit.apply(c,eye,zoom.target()),"Wheel camera lost");
+        return eye;
     };
-    // Pitch, shoulder offset and strafing do not change reach. The
-    // test repeats a scroll over UI that never zooms the native camera.
+    const auto radius=[](const auto& eye){return std::hypot(eye.pos[0]-eye.avatar[0],eye.pos[2]-eye.avatar[2]);};
+    const auto start=frame(12);
     for(int i=0;i<400;++i) {
         a.position[0]+=.03f;
         const float yaw=.05f*i,pitch=1.44f*std::sin(.24f*i);
         const auto obs=frame(12,i%5==1,pitch,yaw);
-        require(obs.valid && zoom.ratio()==1.f,"Head turning looked like a wheel zoom");
-        same(vec(obs.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,9.2f,-15.3f,0)),
-             "Aiming changed the stationary seat");
+        require(obs.valid && std::abs(zoom.target().reach-12)<.0001f &&
+                std::abs(radius(obs)-radius(start))<.0001f,"Head turning looked like a wheel zoom");
         auto c=camera(a,pitch,yaw,12);
         c.position[0]+=.5f*std::cos(yaw);c.position[2]-=.5f*std::sin(yaw);
-        const auto offset=OrbitSample::read(c.position,c.front,a.position);
+        auto offset=OrbitSample::read(c.position,c.front,a.position);
         require(offset.valid && std::abs(offset.reach-12.f)<.0001f && std::abs(offset.side-.5f)<.0001f,
                 "Shoulder offset changed reach");
     }
-    zoom.pause();
-    frame(12);
+    zoom.pause(now);
     for(float d:{10.f,4.f,1.f,7.f,12.f}) frame(d);
-    require(zoom.ratio()==1.f,"Camera collision without a wheel event moved the seat");
-    frame(12,true);
-    frame(4);
-    frame(12);
-    require(zoom.ratio()==1.f,"A single incompatible camera packet changed the zoom");
+    require(std::abs(zoom.target().reach-12)<.0001f,"Camera collision without a wheel event moved the seat");
+    frame(12,true);frame(4);frame(12);
+    require(std::abs(zoom.target().reach-12)<.0001f,"One bad camera packet changed the zoom");
     frame(12,false,0,0,280);
     for(int trip=0;trip<100;++trip) {
+        float last=radius(start);
         for(int i=0;i<=20;++i) {
             const auto seat=frame(12-.3f*i,i%4==0,.9f*std::cos(float(i)),.27f*i);
-            require(seat.valid,"Lost seat during quick scroll and head turn");
+            require(seat.valid && radius(seat)<=last+.0001f,"Zoom reversed during a head turn");
+            last=radius(seat);
         }
         const auto nearer=frame(6);
-        same(vec(nearer.pos),XMVectorAdd(vec(a.position),XMVectorSet(0,5.425f,-7.65f,0)),
-             "Wheel zoom did not preserve seat angle");
+        require(radius(nearer)<radius(start) && std::abs(zoom.target().reach-6)<.001f,
+                "A genuine wheel movement was lost");
         frame(6,false,0,0,210);
-        frame(6,true);frame(8);frame(10);frame(12);
+        frame(6,true);frame(8);frame(10);
+        const auto returned=frame(12);
         frame(12,false,0,0,180);
-        require(std::abs(zoom.ratio()-1.f)<.00003f,"Round trip zoom drift");
+        require(std::abs(radius(returned)-radius(start))<.0001f,"Round trip zoom drift");
     }
     frame(12,true);frame(20);
     const auto farthest=frame(24);
-    require(farthest.valid && std::abs(farthest.pos[2]-a.position[2]+24)<.001f &&
-            farthest.pos[1]-a.position[1]<=15,"Maximum seat has no wheel headroom");
+    require(farthest.valid && radius(farthest)>radius(start),"No wheel headroom");
     frame(24,true);frame(.1f);
     const auto close=frame(.1f);
-    require(close.valid && std::abs(close.pos[2]-a.position[2]+1.f)<.001f,"First person swallowed the seat");
-    const auto held=zoom.ratio();
-    zoom.pause();
-    frame(10,true);frame(13);frame(13);
-    require(zoom.ratio()==held,"A menu event survived a world gap");
+    require(close.valid && std::abs(radius(close)-.85f)<.001f,"First person swallowed the seat");
+    const auto held=zoom.target();
+    zoom.pause(now);
+    zoom.observe({10,1.9f,0,true},now+16,now-4);
+    frame(13);frame(13);
+    require(zoom.target().reach==held.reach,"A menu wheel packet survived a world gap");
+    // Desktop is already back at its limit when the first scroll arrives
+    // after Alt+Tab. Relative-to-previous-frame zoom used to stay stuck.
+    zoom.pause(now);
+    frame(12,true);frame(12);
+    require(std::abs(radius(frame(12))-radius(start))<.0001f,"First genuine wheel after focus was lost");
     zoom.reset();
-    frame(12);
-    frame(12,true);
-    frame(6,false,0,0,330);
-    frame(6);
-    require(zoom.ratio()==1.f,"Stale wheel survived loading");
+    frame(12);frame(12,true);
+    frame(6,false,0,0,330);frame(6);
+    require(std::abs(zoom.target().reach-12)<.001f,"Stale wheel survived loading");
+    zoom.reset();
+    const auto clipped=frame(.1f);
+    frame(2,true);frame(4);frame(8);
+    const auto recovered=frame(12);
+    require(radius(clipped)<1 && std::abs(radius(recovered)-radius(start))<.0001f,
+            "Short initial orbit permanently capped wheel range");
+    zoom.pause(now);
+    for(int i=0;i<12;++i) {
+        const auto locked=frame(2.f,false,.6f,i*.34f);
+        same(vec(locked.pos),vec(recovered.pos),"Focus or look changed the chosen zoom");
+    }
     auto src=camera(a,0,0,10);
-    auto exact=custom.measure(src,a,8,5,0,2,nullptr,.3f);
-    auto steady=custom.measure(src,a,8,5,0,1,nullptr,.3f);
-    same(vec(exact.pos),vec(src.position),"Custom wheel changed exact mode");
-    same(vec(steady.pos),vec(src.position),"Custom wheel changed steady mode");
+    same(vec(anchor.measure(src,a,8,5,0,2).pos),vec(src.position),"Wheel changed Orbit mode");
     ZoomSmoothing easing;
-    float previous=easing.pair(1.f,now);
-    for(int i=0;i<40;++i) {
-        const float v=easing.pair(.6f,now+=13);
-        require(v<=previous && v>=.6f && previous-v<.12f && easing.pair(.6f,now)==v,
+    double pairTime=double(now);
+    auto previous=easing.pair({12,4,0,true},pairTime);
+    const OrbitSample goal{6,2,.5f,true};
+    for(int i=0;i<45;++i) {
+        const auto v=easing.pair(goal,pairTime+=13);
+        require(v.reach<=previous.reach && v.reach>=6 && previous.reach-v.reach<1.7f &&
+                v.rise<=previous.rise && v.side>=previous.side && easing.pair(goal,pairTime).reach==v.reach,
                 "Stereo pair smoothing overshot or changed between eyes");
         previous=v;
     }
-    require(previous==.6f && easing.pair(0,now)==1.f,"Wheel off must restore the configured seat");
-    std::puts("PASS: measured wheel zoom, oblique head turns, 100 return trips, collision, pause and mode isolation.");
+    require(previous.reach==6 && !easing.pair({},pairTime).valid,"Leaving Fixed Mode retained the seat");
+    std::puts("PASS: wheel, oblique turns, first scroll after Alt+Tab, clipped starts and 100 return trips.");
 }
+
 
 void viewFit() {
     // Real slider values from the report. Compare the two seats under a
@@ -185,15 +202,15 @@ void viewFit() {
     unsigned samples{},outside{},after{};
     double beforeClose{},afterClose{},beforeCentre{},afterCentre{};
     for(float degrees:{54.f,70.f,78.f}) for(float arm:{5.f,9.f,14.f,18.f})
-    for(float zoom:{.65f,1.f,1.6f}) {
+    for(float oldBack:{10.f,15.3f,16.f}) {
         SeatFit fit;
         WalkObserver initial{};
         for(int i=0;i<360;++i) {
             auto c=camera(player,1.44f*std::sin(.11f*i),i*.0174532925f,arm);
             c.fov=XMConvertToRadians(degrees);
-            auto original=anchor.measure(c,player,15.3f,9.2f,0,0,nullptr,zoom);
+            auto original=anchor.measure(c,player,oldBack,9.2f,0,0);
             auto view=original;
-            fit.apply(c,view,zoom);
+            fit.apply(c,view);
             require(view.valid && view.margin>=SeatFit::reserve-.001f,"guard allowed an exposed view origin");
             if(i) same(vec(initial.pos),vec(view.pos),"Turning the head moved the seat");
             else initial=view;
@@ -222,7 +239,7 @@ void viewFit() {
     auto sample=[&](float distance) {
         auto src=camera(player,0,0,distance);
         auto v=anchor.measure(src,player,15.3f,9.2f,0,0);
-        fit.apply(src,v,1.f);
+        fit.apply(src,v);
         return player.position[2]-v.pos[2];
     };
     const float a=sample(16),b=sample(8),c=sample(16);
@@ -230,26 +247,26 @@ void viewFit() {
     fit.reset();
     require(sample(8)<a,"new world inherited a zoom limit");
     fit.reset();
-    auto sweep=[&](float reach,float rise,float pitch,float yaw,float zoom,float desk) {
+    auto sweep=[&](float reach,float rise,float pitch,float yaw,bool scroll,float desk) {
         auto src=camera(player,pitch,yaw,reach);
         src.position[1]+=rise-1.9f;
-        auto v=anchor.measure(src,player,15.3f,9.2f,desk,0,nullptr,zoom);
-        fit.apply(src,v,zoom);
+        auto v=anchor.measure(src,player,15.3f,9.2f,desk);
+        fit.apply(src,v,scroll?OrbitSample{reach,rise,0,true}:OrbitSample{});
         require(v.valid,"lost stereo seat");
         return v;
     };
     // The stairs changed the orbit's pivot as well as its radius. Keep
     // using that moving source to reconstruct a fixed world-space eye.
-    auto first=sweep(15.24f,7.08f,.227f,0,1,0);
+    auto first=sweep(15.24f,7.08f,.227f,0,true,0);
     auto back=[&](const WalkObserver& v) {
         return std::hypot(v.pos[0]-player.position[0],v.pos[2]-player.position[2]);
     };
-    require(back(first)>=2.8f && back(first)<3.5f &&
-            first.pos[1]-player.position[1]<back(first)+.8f,
+    require(back(first)>4.f && back(first)<4.5f &&
+            first.pos[1]-player.position[1]<1.251f*back(first),
             "High pivot hid the character at level head pitch");
     for(int i=0;i<420;++i) {
         float t=float(i)*.037f,desk=i<210 ? 0.f : .33f*std::sin(t);
-        auto v=sweep(i%3?4.8f:15.24f,i%3?4.1f:7.08f,1.35f*std::sin(t),t,1,desk);
+        auto v=sweep(i%3?4.8f:15.24f,i%3?4.1f:7.08f,1.35f*std::sin(t),t,false,desk);
         require(std::abs(back(v)-back(first))<.0001f && std::abs(v.pos[1]-first.pos[1])<.0001f,
                 "Pivoting at a step changed the seat radius or height");
         if(i<210) same(vec(first.pos),vec(v.pos),"Head yaw moved the VR origin");
@@ -262,14 +279,14 @@ void viewFit() {
     }
     float distance=0;
     for(float z:{.1f,.4f,.6f,.8f,1.f,1.2f,1.5f,2.f}) {
-        auto v=sweep(5.f,4.f,.31f,1.5f,z,0);
+        auto v=sweep(15.24f*z,7.08f,.31f,1.5f,true,0);
         require(back(v)>distance,"Wheel zoom no longer changes the fitted seat");
         distance=back(v);
     }
-    same(vec(sweep(4.8f,4.1f,.3f,.8f,1,0).pos),vec(first.pos),"Zoom round trip drift");
+    same(vec(sweep(15.24f,7.08f,.3f,.8f,true,0).pos),vec(first.pos),"Zoom round trip drift");
     fit.reset();
-    const float initial=back(sweep(0,1.65f,0,0,1,0));
-    require(initial>=.84f && back(sweep(12,4,0,0,2,0))>initial,"Zoom stuck after short initial boom");
+    const float initial=back(sweep(0,1.65f,0,0,true,0));
+    require(initial>=.84f && back(sweep(12,4,0,0,true,0))>initial,"Zoom stuck after short initial boom");
     std::puts("PASS: changing orbit radius and elevation, fixed seat, desk yaw, explicit zoom and world reset.");
 }
 
@@ -286,19 +303,19 @@ void headsetFit() {
     WalkAvatar a{{-120.12f,226.13f,37.57f},true};
     WalkAnchor anchor;
     SeatFit fit;
-    auto pose=[&](float reach,float pivot,float yaw,float pitch,float zoom,StereoFraming optics) {
+    auto pose=[&](float reach,float pivot,float yaw,float pitch,bool scroll,StereoFraming optics) {
         auto c=camera(a,-pitch,-yaw,reach);
         c.position[1]+=pivot-1.9f;
-        auto o=anchor.measure(c,a,15.3f,9.2f,0,0,nullptr,zoom);
+        auto o=anchor.measure(c,a,15.3f,9.2f,0,0);
         require(o.valid,"invalid observer");
-        fit.apply(c,o,zoom,optics);
+        fit.apply(c,o,scroll?OrbitSample{reach,pivot,0,true}:OrbitSample{},optics);
         return o;
     };
-    auto orig=pose(14.85f,7.17f,0,-13*rad,1,f);
+    auto orig=pose(14.85f,7.17f,0,-13*rad,true,f);
     const auto back=a.position[2]-orig.pos[2],height=orig.pos[1]-a.position[1];
-    require(back>2.50f && back<3.2f && height<4.65f && height>3.9f &&
+    require(back>4.f && back<4.5f && height<5.3f && height>4.6f &&
             height<=back*f.lowerSlope+.001f,"feet cropped or calibrated seat misplaced");
-    auto target=fit.aim(orig,1,70*rad);
+    auto target=fit.aim(orig,70*rad);
     auto wide=StereoFraming::from(-1.05f,.86f,-1.046f,.865f,-1.04f,1.032f);
     const auto room=wide.aim(2.63f,-2.94f,70*rad,16.f/9.f,15.24f);
     const auto down=room.offset(2.4f,-20*rad);
@@ -386,22 +403,37 @@ void headsetFit() {
     float last=0;
     for(int i=0;i<720;++i) {
         const float yaw=(i-360)*rad,pitch=1.4f*std::sin(4*yaw);
-        const auto v=pose(i%2?3.5f:14.85f,i%2?3.43f:7.17f,yaw,pitch,1,i%3?f:StereoFraming{});
+        const auto v=pose(i%2?3.5f:14.85f,i%2?3.43f:7.17f,yaw,pitch,false,i%3?f:StereoFraming{});
         same(vec(orig.pos),vec(v.pos),"head turn, collision or stale lens changed a locked seat");
-        const auto shift=fit.aim(v,1,70*rad).offset(yaw,pitch);
+        const auto shift=fit.aim(v,70*rad).offset(yaw,pitch);
         const auto ref=target.offset(yaw,pitch);
         require(shift.yaw==ref.yaw && shift.pitch==ref.pitch &&
                 std::abs(shift.yaw)<=4*rad && std::abs(shift.pitch)<=10*rad,
                 "native orbit collision or turn changed the alignment guide");
+    }
+    for(int i=0;i<720;++i) {
         const float z=.2f+.002f*i;
-        const auto zoomed=pose(8,5,yaw,pitch,z,f);
+        const auto zoomed=pose(14.85f*z,1.65f+5.52f*z,0,0,true,f);
         const float distance=a.position[2]-zoomed.pos[2];
         require(distance+.0002f>=last,"wheel zoom reversed the camera");
         last=distance;
     }
-    same(vec(orig.pos),vec(pose(4,4,2,1,1,f).pos),"headset fitting drifted after wheel motion");
+    for(float pivot:{1.9f,7.17f}) {
+        float lastBack=0,lastHeight=0;
+        for(int i=0;i<=1500;++i) {
+            const float d=.01f*i;
+            const auto seat=pose(d,1.65f+(pivot-1.65f)*d/14.85f,0,0,true,f);
+            const float distance=a.position[2]-seat.pos[2],h=seat.pos[1]-a.position[1];
+            require(distance+.0001f>=lastBack && h+.0001f>=lastHeight &&
+                    (!i || (distance-lastBack<.012f && h-lastHeight<.012f)),
+                    "Continuous scroll changed direction or hit a vertical step");
+            lastBack=distance;
+            lastHeight=h;
+        }
+    }
+    same(vec(orig.pos),vec(pose(14.85f,7.17f,2,1,true,f).pos),"headset fitting drifted after wheel motion");
     fit.reset();
-    require(fit.aim(orig,1,70*rad).budget==0.f,"another map inherited the lens correction");
+    require(fit.aim(orig,70*rad).budget==0.f,"another map inherited the lens correction");
     std::printf("Frame seat %.3f m back, %.3f m up. 720 pivots, no shift at fixed zoom.\n",back,height);
 }
 

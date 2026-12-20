@@ -37,6 +37,13 @@ void storedGain() {
     settings=vr::Settings::read(path);
     require(settings.turnSensitivity==125 && settings.wheelZoom && settings.behind==15.3f &&
         settings.above==9.2f,"Pre-wheel settings did not migrate");
+    {
+        std::ofstream legacy(path);
+        legacy<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 1 1 1 125 0\n";
+    }
+    settings=vr::Settings::read(path);
+    require(!settings.cameraOrigin && !settings.wheelZoom && settings.behind==15.3f && settings.above==9.2f,
+            "Retired camera must use Fixed Mode and preserve old values for downgrade");
     for(float value:{25.f,167.f,200.f,-5.f,401.f}) {
         settings.turnSensitivity=value;
         settings.wheelZoom=!settings.wheelZoom;

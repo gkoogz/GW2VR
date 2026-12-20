@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.3 · Turning at your desk
+# GW2 VR 0.9.49.4 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -13,14 +13,10 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 
 Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode** and **True VR Mode**. Camera choices belong to **True VR Mode**. You can also set the camera before starting. The add-on leaves GW2’s camera options alone.
 
-* **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Open **Settings → Fixed Mode → Zoom** to choose how to set the distance.
+* **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Scroll over the game to move closer or farther away. Height adjusts automatically.
 * **Orbit mode** follows GW2’s current camera position and zoom. Each eye still gets its own pose and lens. GW2 moves the camera around your character as you turn your head. Try a short zoom first.
 
-**Fixed Mode** has three zoom choices.
-
-* **Wheel zoom** fits the seat to GW2’s view when the world opens. Head turns alone leave the seat where it is. Use **Preferred distance behind** and **Preferred height above** to set a preference. Read the actual fitted position below the sliders. Scroll to change the distance. A solid obstacle between you and your character can still bring you closer.
-* **Sliders only** uses the two distances directly and ignores game zoom. A large gap from GW2’s camera can expose missing scenery.
-* **Steady zoom** samples the game’s distance, height and shoulder offset while you look level, within about three degrees. If you scroll while looking up or down, look level again to update the seat.
+In Fixed Mode, **Settings** shows the actual distance and height during play. The game receives your wheel input as usual. Looking up, turning your head and switching windows should keep the last position. A solid obstacle on the path between you and your character can temporarily bring you closer. At GW2’s first-person limit, the add-on keeps a short third-person view.
 
 The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the bright tip of the dark gold wedge. Only its body rocks. Silver means the ray has no measured hit. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
 

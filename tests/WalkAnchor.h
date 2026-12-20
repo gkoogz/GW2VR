@@ -75,90 +75,61 @@ struct WalkObserver {
     }
 };
 
-// Size the desk-relative seat once from a trusted world camera. The
-// desktop orbit changes both radius and height as it hits steps, even
-// though the requested VR path is still clear. Continue using the real
-// orbit to transform the geometry each frame. Only an intentional
-// wheel gesture can scale the fitted region. A real obstacle between the
-// player and the VR seat is handled separately by BoomProbe.
+// The seat belongs to the desk, not the desktop camera. Only the initial
+// orbit or an intentional wheel zoom supplies a new reach. Source yaw,
+// pitch and collision still change the coordinate system used to render.
 class SeatFit {
     static constexpr float shoulders=1.65f;
-    float radius_{},rise_{},pivotRise_{};
+    OrbitSample source_{};
+    float pivot_{};
     StereoFraming optics_{};
-    bool calibrated_{};
 public:
     static constexpr float reserve=.20f;
     void reset() noexcept {*this={};}
-    StereoFraming::Aim aim(const WalkObserver& eye,float zoom,float fov,float aspect=0,float reach=0) const noexcept {
-        if(!calibrated_ || !eye.valid || !(zoom>0.f)) return {};
+    StereoFraming::Aim aim(const WalkObserver& eye,float fov,float aspect=0,float reach=0) const noexcept {
+        if(!source_.valid || !eye.valid) return {};
         const float back=std::hypot(eye.pos[0]-eye.avatar[0],eye.pos[2]-eye.avatar[2]);
-        return optics_.aim(back,eye.pos[1]-eye.avatar[1]-shoulders-pivotRise_*zoom,fov,aspect,reach);
+        return optics_.aim(back,eye.pos[1]-eye.avatar[1]-pivot_,fov,aspect,reach);
     }
-    StereoFraming::Aim aim(const WalkObserver& eye,float zoom,const good_render::Camera& source) const noexcept {
-        if(!eye.valid || !calibrated_) return {};
-        const auto orbit=OrbitSample::read(source.position,source.front,eye.avatar);
-        return aim(eye,zoom,source.fov,source.aspect,orbit.valid?orbit.reach:0.f);
+    StereoFraming::Aim aim(const WalkObserver& eye,const good_render::Camera& camera) const noexcept {
+        if(!eye.valid || !source_.valid) return {};
+        const auto orbit=OrbitSample::read(camera.position,camera.front,eye.avatar);
+        return aim(eye,camera.fov,camera.aspect,orbit.valid?orbit.reach:0.f);
     }
-    bool apply(const good_render::Camera& source,WalkObserver& eye,float zoom,
+    bool apply(const good_render::Camera& camera,WalkObserver& eye,OrbitSample zoom={},
                StereoFraming optics={}) noexcept {
-        if(!eye.valid || !(source.fov>.01f && source.fov<3.14f && source.aspect>.1f) ||
-           !(zoom>=.04f && zoom<=2.f)) return false;
-        if(!calibrated_) {
-            const auto orbit=OrbitSample::read(source.position,source.front,eye.avatar);
-            const float pivot=orbit.valid && orbit.rise>=.25f && orbit.rise<=8.f ? orbit.rise : shoulders;
-            WalkObserver center=eye;
-            const float point[]={eye.avatar[0],eye.avatar[1]+pivot,eye.avatar[2]};
-            if(!center.place(source,point,80.f)) return false;
-            const float room=std::max(0.f,center.margin-reserve);
-            // A high orbit also lowers its pivot as it shortens. Reserve
-            // the vertical offset for this loss of coverage, retaining at
-            // least 40% of the calibrated radius on very short cameras.
-            const float span=std::clamp(pivot-shoulders,-.6f*room,.6f*room);
-            // Keep a nonzero reference even if the initial camera is
-            // pressed against the avatar, so the wheel still scales it.
-            radius_=std::max(.85f,room-std::abs(span))/zoom;
-            // Shift the centre by exactly the reserved distance. By
-            // the triangle inequality the whole new sphere fits inside
-            // the original one, except at the first-person minimum.
-            // Keep the preferred elevation relative to the shoulders.
-            optics_=optics;
-            pivotRise_=(pivot-shoulders)/zoom;
-            rise_=pivotRise_-span/zoom;
-            calibrated_=true;
-        }
-        const float limit=radius_*zoom;
-        const float start[]={eye.avatar[0],eye.avatar[1]+shoulders+rise_*zoom,eye.avatar[2]};
-        const float x=eye.pos[0]-start[0],y=eye.pos[1]-start[1],z=eye.pos[2]-start[2];
-        const float length=std::hypot(x,y,z);
-        if(!(length>limit && std::isfinite(length))) return false;
-        const float back=std::hypot(x,z);
-        float scale=std::max(limit/length,std::min(1.f,.85f/std::max(.01f,back)));
-        if(scale>=1) return false;
-        float height=y*scale;
-        // A wide headset sees more ground. When the requested boom is
-        // too long, spend some of its unused height to keep the seat
-        // nearer the native pivot. Solve the intersection of the stable
-        // sphere and the lower edge common to both eyes, at unit zoom.
-        // The optical constraint never follows head pitch or a collision.
-        const float k=optics_.lowerSlope;
-        const float base=shoulders+rise_;
-        const float disc=(1+k*k)*radius_*radius_-base*base;
-        if(k>0 && disc>0 && y>0 && limit>.85f && back>0.f) {
-            const float edge=(k*base+std::sqrt(disc))/(1+k*k);
-            const float lift=std::min({y,(pivotRise_-rise_)*zoom,(edge*k-base)*zoom,
-                                      height+(length-limit),std::sqrt(limit*limit-.85f*.85f)});
-            if(lift>height) {
-                height=lift;
-                scale=std::sqrt(std::max(0.f,limit*limit-lift*lift))/back;
-            }
-        }
-        const float point[]={start[0]+x*scale,start[1]+height,start[2]+z*scale};
-        return eye.place(source,point,80.f);
+        if(!eye.valid || !(camera.fov>.01f && camera.fov<3.14f && camera.aspect>.1f)) return false;
+        if(!zoom.valid) zoom=source_.valid?source_:OrbitSample::read(camera.position,camera.front,eye.avatar);
+        if(!zoom.valid || !(zoom.reach>=-.25f &&
+           std::hypot(zoom.reach,zoom.rise,zoom.side)<=42.f)) return false;
+        if(!source_.valid || (!optics_.lowerSlope && optics.lowerSlope)) optics_=optics;
+        source_=zoom;
+        pivot_=zoom.rise>=.25f && zoom.rise<=12.f?zoom.rise:shoulders;
+
+        // At the orbit pivot, reach*sin(half-angle) is the distance
+        // to a side plane for every rotation. Reserve room for eye
+        // separation, the game's lateral offset and small head motion.
+        const float tangent=std::tan(.5f*camera.fov)*std::min(1.f,camera.aspect);
+        const float room=std::max(0.f,zoom.reach*tangent/std::hypot(1.f,tangent)-
+                                       std::abs(zoom.side)-reserve);
+        // Fit both offsets at once by projecting onto the disk. Fixing
+        // the horizontal distance first gives height an infinite slope
+        // at tangency and can reverse vertical motion during a scroll.
+        const float requested=std::min(16.f,.85f+.4f*room);
+        const float slope=optics_.lowerSlope>0?std::min(1.25f,optics_.lowerSlope):1.25f;
+        const float ceiling=std::max(shoulders,slope*requested);
+        const float desired=std::min(shoulders+.8f*requested,ceiling);
+        const float fit=std::min(1.f,room/std::hypot(requested,desired-pivot_));
+        // At first person or against a wall the disk can be smaller
+        // than a usable third-person view. Keep the avatar in sight.
+        const float back=std::max(.85f,fit*requested);
+        const float height=std::clamp(pivot_+fit*(desired-pivot_),shoulders,ceiling);
+        const auto& p=eye.avatar;
+        const float point[]={p[0]-back*eye.forward[0],p[1]+height,p[2]-back*eye.forward[2]};
+        return eye.place(camera,point,80.f);
     }
 };
 
-// The custom seat follows desk yaw. An optional measured zoom scales
-// the boom, leaving head turns and game pitch independent.
 class WalkAnchor {
     float x_{},z_{};
     bool locked_{};
@@ -171,8 +142,7 @@ public:
     WalkObserver measure(const good_render::Camera& c,const WalkAvatar& a,
                          float behind=2.8f,float height=1.9f,
                          float headingYaw=std::numeric_limits<float>::quiet_NaN(),
-                         unsigned cameraOrigin=0,const float* current=nullptr,
-                         float zoom=1.f) noexcept {
+                         unsigned cameraOrigin=0,const float* current=nullptr) noexcept {
         WalkObserver out;
         if(!a.valid || !(behind>=1 && behind<=16 && height>=1 && height<=10) ||
            !(c.fov>.01f && c.fov<3.14f && c.aspect>.1f && c.aspect<10.f)) return {};
@@ -191,15 +161,7 @@ public:
         // the desk frame. A head turn must never rotate the seat twice.
         Seat next{};
         float side=0;
-        if(cameraOrigin==0 && std::isfinite(zoom) && zoom!=1.f) {
-            // Move on a line toward the character's upper body. Leave room
-            // to pull back even at the slider maximum, and keep the camera
-            // behind the player when the desktop reaches first person.
-            const float pivot=std::min(height,1.65f);
-            const float scale=std::clamp(zoom,1.f/behind,std::min(2.f,24.f/behind));
-            behind*=scale;
-            height=std::min(15.f,pivot+(height-pivot)*scale);
-        } else if(cameraOrigin==1) {
+        if(cameraOrigin==1) {
             next=seat_;
             if(!next.valid || std::abs(c.front[1])<=.0524f) {
                 const auto sample=OrbitSample::read(c.position,c.front,a.position);
@@ -224,9 +186,7 @@ public:
             position[k]=cameraOrigin==2 ? exact[k] :
                 a.position[k]-behind*out.forward[k]+height*out.up[k]+side*right;
         }
-        const float limit=cameraOrigin==0 && zoom>1.f ?
-            std::max(62.f,42.01f+std::hypot(behind,height)) : 62.f;
-        if(!out.place(c,position,limit)) return {};
+        if(!out.place(c,position)) return {};
         out.valid=true;
         x_=x;z_=z;locked_=true;seat_=next;
         return out;

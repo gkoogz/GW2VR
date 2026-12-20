@@ -68,9 +68,9 @@ inline std::atomic<ConeOverlap::Reading> coneReading{ConeOverlap::Reading{}};
 // Read only while avatarActive, and reject a reset between the two loads.
 inline std::atomic<float> observerYaw{std::numeric_limits<float>::quiet_NaN()};
 inline std::atomic<unsigned> shadowLayers{};
-inline std::atomic<float> avatarDistance{2.8f},avatarHeight{1.9f},avatarMargin{};
+inline std::atomic<float> avatarMargin{};
 inline std::atomic<float> fittedBack{},fittedHeight{},sourceFov{};
-inline std::atomic<float> wheelRatio{}; // zero disables custom zoom
+inline std::atomic<OrbitSample> wheelOrbit{}; // coherent absolute wheel sample for both eyes
 inline std::atomic<float> offCameraLight{.15f};
 inline std::atomic<float> orbitMetres{},closer{};
 inline std::atomic<bool> liveFront{},frontHeld{},frontStopped{};
@@ -678,17 +678,16 @@ public:
 #ifdef GW2VR_EYE_AUDIT
         cameraOrigin=audit_.cameraMode(cameraOrigin);
 #endif
-        const float requested=chase && !cameraOrigin ? wheelRatio.load() : 0.f;
-        const float zoom=zoomSmoothing_.pair(requested,now);
-        observer_=chase && !stale ? walkAnchor_.measure(anchor_,player_,avatarDistance,avatarHeight,
-            pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr,zoom) : WalkObserver{};
-        // Keep the seat across a missed packet or an open map. A world
-        // change resets calibration with the heading and room-scale pose.
-        if(!(requested>0)) seatFit_.reset();
+        const bool fixed=chase && !cameraOrigin;
+        const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
+        observer_=chase && !stale ? walkAnchor_.measure(anchor_,player_,2.8f,1.9f,
+            pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr) : WalkObserver{};
+        // A missed packet or loss of focus cannot change the chosen zoom.
+        if(!fixed) seatFit_.reset();
         else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_);
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
-        stats_.aim=seatFit_.aim(observer_,zoom,anchor_);
+        stats_.aim=seatFit_.aim(observer_,anchor_);
         if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
             boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_);
         else boom_.reset();

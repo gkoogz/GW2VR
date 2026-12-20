@@ -87,23 +87,37 @@ struct Control {
     OrbitSample currentOrbit{};
     MapIdentity zoomWorld{};
     WheelZoom zoom{};
-    void updateZoom(bool enabled,bool input,uint64_t wheel) noexcept {
+    uint64_t focusWheel{};
+    bool updateZoom(bool enabled,bool input,uint64_t wheel) noexcept {
         const auto sample=std::exchange(currentOrbit,OrbitSample{});
         if(!enabled || !wantsGeometry()) {
             zoom.reset();
             zoomWorld={};
-            wheelRatio=0;
-            return;
+            focusWheel=0;
+            wheelOrbit=OrbitSample{};
+            return false;
         }
         if(worldId.valid()) {
-            if(!zoomWorld.same(worldId)) zoom.reset();
-            else if(zoomWorld.mount!=worldId.mount) zoom.pause();
+            if(!zoomWorld.same(worldId)) {zoom.reset();focusWheel=0;}
+            else if(zoomWorld.mount!=worldId.mount) {zoom.pause();focusWheel=0;}
             zoomWorld=worldId;
         }
-        if(input && walking() && currentPair() && worldId.valid() && worldId.gameInput && sample.valid)
-            zoom.observe(sample,GetTickCount64(),wheel);
-        else zoom.pause();
-        wheelRatio=zoom.ratio();
+        const auto now=GetTickCount64();
+        const bool world=input && walking() && currentPair() && worldId.valid();
+        const bool active=world && worldId.gameInput;
+        // Windows can return foreground ownership a frame before the
+        // Mumble UI flag catches up. Keep only that foreground scroll,
+        // never a menu, chat, background or previous-map event.
+        if(!world || (!active && !worldId.focusPending) || now-focusWheel>150) focusWheel=0;
+        if(active) {
+            zoom.observe(sample,now,wheel?wheel:focusWheel?now:0);
+            focusWheel=0;
+        } else {
+            if(world && worldId.focusPending && wheel) focusWheel=wheel;
+            zoom.pause(now);
+        }
+        wheelOrbit=zoom.target();
+        return active;
     }
     void queueStart() {pendingStart=true;arrival={};}
     void selectDepth() {

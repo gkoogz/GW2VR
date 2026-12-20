@@ -534,17 +534,20 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
 
     // Shift the character's anchor by the same 13 cm as the XR lean.
     // In both eyes the scene must match the earlier direct translation.
+    // The calibration panel stands at Fixed Mode's closest third-person
+    // setting. Match its native center exactly before applying the lean.
+    constexpr float seatBack=.85f,seatHeight=1.65f;
     lab::followAvatar=true;
     auto player=panel(lens,20,1.f);
-    player->camera.position[1]=1.9f;
-    player->avatar={{.13f,0.f,2.8f},true};
+    player->camera.position[1]=seatHeight;
+    player->avatar={{.13f,0.f,seatBack},true};
     std::atomic_store(&queuedBatch,std::move(player));
     waitFor(session,[]{return lab::shown==20 && lab::avatarActive;},"Character anchor was not acquired");
     const auto followed=observe(session);
     expect(followed.left==moved.left && followed.right==moved.right,
            "Character anchor changed eye calibration");
     auto untracked=panel(lens,21,1.f);
-    untracked->camera.position[1]=1.9f;
+    untracked->camera.position[1]=seatHeight;
     std::atomic_store(&queuedBatch,std::move(untracked));
     waitFor(session,[]{return lab::shown==21 && !lab::avatarActive;},"Missing avatar did not drop the anchor");
     const auto missing=observe(session);
@@ -552,9 +555,9 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(!lab::shadowScenery && !lab::shadowLayers,"Shadow scenery enabled by default");
     auto walkingPanel=[&](unsigned id,float walk) {
         auto next=panel(lens,id,1.f);
-        next->camera.position[1]=1.9f;
+        next->camera.position[1]=seatHeight;
         next->camera.position[2]=walk;
-        next->avatar={{0.f,0.f,walk+2.8f},true};
+        next->avatar={{0.f,0.f,walk+seatBack},true};
         return next;
     };
     auto withShadow=[&](unsigned id,bool attach,float walk=0.f,float sourceOffset=0.f) {
@@ -616,8 +619,8 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     auto turnedPacket=[&](unsigned id,bool stale) {
         auto p=panel(lens,id,0.f);
         p->camera.front[0]=1.f;
-        p->camera.position[1]=1.9f;
-        p->camera.position[0]=-2.8f;
+        p->camera.position[1]=seatHeight;
+        p->camera.position[0]=-seatBack;
         p->avatar={{0,0,4},true};
         if(stale) p->time-=5000;
         std::atomic_store(&queuedBatch,std::move(p));

@@ -455,7 +455,7 @@ public:
                 const auto at=unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now()-poseStart).count());
                 audit::motionCheck.ms=std::min(at,Check::duration);
-                auto head=revolution?Check::revolution(at):
+                auto head=fixedHead?fake::Head{}:revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);
                 if(reverseYaw) head.yaw=-head.yaw;
@@ -464,7 +464,10 @@ public:
                 // draw when saving the lighting inputs, so offline playback
                 // receives the same neutral image and depth as the eye pass.
                 const bool referencePair=skyline && !visibility && allStages_ && samplePasses();
-                record=at>=Check::times[n] && (!referencePair || fresh);
+                // A stationary zoom test leaves time to switch focus and
+                // return within the same bounded process and camera.
+                const auto due=fixedHead?Check::times[n]*5/3:Check::times[n];
+                record=at>=due && (!referencePair || fresh);
                 return;
             }
             if(!since) since=now;
