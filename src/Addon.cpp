@@ -14,6 +14,9 @@
 #include "WalkAnchor.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
+#ifdef GW2VR_FRAME_AUDIT
+#include "PointerAudit.h"
+#endif
 #endif
 #endif
 #include <algorithm>
@@ -42,14 +45,15 @@ void key(const char* id, bool release) {
 struct Addon {
 #ifdef GW2VR_LAB
     lab::Control labControl;
-    PointerAim pointerAim;
-    PointerDepth pointerDepth;
+    PointerPick pick;
+#ifdef GW2VR_FRAME_AUDIT
+    audit::PointerAudit pointerAudit;
+#endif
     WalkAvatar aimAvatar{};
     HWND lastAimWindow{};
     void releasePointer() {
         lastAimWindow=nullptr;
-        pointerAim.reset();
-        pointerDepth.clear();
+        pick.clear();
         axis::clearField();
     }
     bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window) {
@@ -58,17 +62,12 @@ struct Addon {
            axis::gameWindow!=window || !settings.lockHeading || !settings.desk ||
            !labControl.currentPair() || !labControl.walking() || axis::turning())
             return false;
-        const auto now=GetTickCount64();
-        const float u=(pt.x+.5f)/rc.right,v=(pt.y+.5f)/rc.bottom;
-        const auto was=pointerAim.field();
-        const float inv=pointerDepth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
-        auto field=pointerAim.update(now,world.camera,world.lens,aimAvatar.valid?aimAvatar.position:nullptr,
-                                     u,v,inv,steering()==DeskDrag::FreeLook && !axis::manualRecent());
+        const auto field=pick.update(dev,world,GetTickCount64(),aimAvatar.valid?aimAvatar.position:nullptr,
+                                     pt.x,pt.y,rc.right,rc.bottom,
+                                     steering()==DeskDrag::FreeLook && !axis::manualRecent());
         lastAimWindow=window;
         axis::submitField(field);
-        pt.x=PointerField::pixel(pt.x,rc.right,field.x);
-        pt.y=PointerField::pixel(pt.y,rc.bottom,field.y);
-        pointerDepth.submit(dev,world.depth,now,(pt.x+.5f)/rc.right,(pt.y+.5f)/rc.bottom,world.farMetres);
+        pt={pick.px,pick.py};
         return true;
     }
     bool reportedHead{},dragLeft{},closeOnReady{};
@@ -556,11 +555,21 @@ struct Addon {
         if (!settings.wantsDepth() || hideWorld) xr.bridge.discardWorld();
         float x = -1, y = -1;
         bool pointer=settings.cursor, registered=false;
+        PointerContact contact{};
 #ifdef GW2VR_LAB
         const bool worldPointer=labControl.walking() && labControl.currentPair() && projected;
         if(worldPointer) pointer=settings.worldCursor && !visible &&
             !ImGui::GetIO().WantCaptureMouse &&
             !ImGui::GetIO().WantTextInput;
+#endif
+#ifdef GW2VR_FRAME_AUDIT
+        if(worldPointer && aimAvatar.valid && axisWindow && axis::active(axisWindow)) {
+            RECT client{};
+            if(GetClientRect(axisWindow,&client))
+                pointerAudit.sample(audit::motionCheck.ms.load(),current.Get(),xr.bridge.pickSource(),
+                                    aimAvatar.position,steering()==DeskDrag::FreeLook && !axis::manualRecent(),
+                                    client.right,client.bottom);
+        }
 #endif
         if (pointer) {
             CURSORINFO cursor{sizeof(CURSORINFO)};
@@ -581,6 +590,7 @@ struct Addon {
                     PtInRect(&rc, pt) && rc.right && rc.bottom) {
 #ifdef GW2VR_LAB
                     if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow);
+                    if(registered) contact=pick.contact;
 #endif
                     x = (float(pt.x)+.5f) / float(rc.right);
                     y = (float(pt.y)+.5f) / float(rc.bottom);
@@ -601,7 +611,7 @@ struct Addon {
                 // Release the input transformation immediately, but let
                 // PointerAim validate its old reference on reacquisition.
                 axis::clearField();
-                pointerDepth.clear();
+                pick.depth.clear();
             } else if(!axis::worldPointer || !axis::active(axisWindow) || axis::turning() ||
                       GetTickCount64()>axis::fieldThrough.load()+60) releasePointer();
         }
@@ -638,7 +648,7 @@ struct Addon {
         const float before=xr.bridge.sourceHeading(),deskBefore=xr.bridge.deskHeading();
         xr.bridge.steerDesk(head.takeDeskMotion());
 #endif
-        xr.bridge.publish(back.Get(), x, y,drag,registered);
+        xr.bridge.publish(back.Get(), x, y,drag,registered,contact);
 #ifdef GW2VR_LAB
         if(!hideWorld) labControl.afterBridge();
 #ifdef GW2VR_EYE_AUDIT
@@ -1177,11 +1187,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 7}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 8}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 7}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 8}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

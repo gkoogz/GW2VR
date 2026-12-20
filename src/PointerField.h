@@ -2,17 +2,34 @@
 #include <algorithm>
 #include <cmath>
 namespace vr {
+// The source camera's axial depth on the original aim point. A signed
+// value distinguishes a ray at infinity from an ordinary, unpinned pick.
+// Only the original target's own pixel is allowed to carry this depth.
+struct PointerContact {
+    float x{},y{},z{};
+    float at(int px,int py,int width,int height) const noexcept {
+        return z && x>=0 && y>=0 && x<1 && y<1 &&
+               int(x*width)==px && int(y*height)==py ? z : 0;
+    }
+};
+
 // A small, monotone change of coordinates within a single client area.
 // The middle moves one-for-one with the mouse. The end zones taper the
 // shift to zero: both endpoints remain reachable on every camera pose.
 // Both the rendering path and the window queue round to this same pixel.
 struct PointerField {
     float x{},y{};
+    // Limit the maximum gain at the expanding edge to less than 3.
+    // A gentler taper on the compressed side keeps off-centre targets
+    // reachable while retaining a positive slope at both endpoints.
+    static constexpr float expand=.065f,expandRate=.53f;
+    static constexpr float compress=.037f,compressRate=1.055f;
+    static constexpr float maxShift=.35f;
     static float apply(float u,float bias) noexcept {
         if(!bias || !(u>0 && u<1)) return u;
         const float a=std::abs(bias);
         const float b=bias>0?u:1-u;
-        const float weight=std::min({1.f,b/(.065f+.53f*a),(1-b)/(.052f+1.29f*a)});
+        const float weight=std::min({1.f,b/(expand+expandRate*a),(1-b)/(compress+compressRate*a)});
         return u+bias*weight;
     }
     static int pixel(int p,int size,float bias) noexcept {
@@ -23,9 +40,9 @@ struct PointerField {
         // The three linear regions in apply() can be inverted directly.
         if(!(u>0 && u<1 && std::isfinite(desired))) return 0;
         const float amount=std::abs(desired-u), b=desired>u?u:1-u;
-        const float left=b-.53f*amount,right=1-b-1.29f*amount;
+        const float left=b-expandRate*amount,right=1-b-compressRate*amount;
         const float value=left>0 && right>0 ?
-            std::min(limit,std::max({amount,.065f*amount/left,.052f*amount/right})):limit;
+            std::min(limit,std::max({amount,expand*amount/left,compress*amount/right})):limit;
         return std::copysign(value,desired-u);
     }
 };

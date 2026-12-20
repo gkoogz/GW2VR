@@ -10,7 +10,7 @@ constexpr double rad=3.14159265358979323846/180;
 void require(bool pass,const char* what) {if(!pass)throw std::runtime_error(what);}
 void pointerField() {
     using vr::PointerField;
-    for(int w:{320,1280,2560,3840}) for(int k=-25;k<=25;++k) {
+    for(int w:{320,1280,2560,3840}) for(int k=-35;k<=35;++k) {
         float bias=k*.01f;
         int previous=-1;
         for(int p=0;p<w;++p) {
@@ -20,12 +20,14 @@ void pointerField() {
             require(mapped-previous<=3,"Pointing gap");
             float x=(p+.5f)/w;
             float target=PointerField::apply(x,bias);
-            float inverse=PointerField::shift(x,target,.25f);
+            float inverse=PointerField::shift(x,target,PointerField::maxShift);
             require(std::abs(PointerField::apply(x,inverse)-target)<.000002f,"Field inverse");
             previous=mapped;
         }
     }
     vr::PointerAim control;
+    const auto reach=PointerField::shift(.705f,.917f,PointerField::maxShift);
+    require(std::abs(PointerField::apply(.705f,reach)-.917f)<.00001f,"Premature right taper");
     float worst=0,uncorrected=0;
     // The camera moves on a 15 m arm while the avatar walks. A stable
     // point on the ground is seen from a changing source position.
@@ -100,7 +102,59 @@ void pointerField() {
     require(std::abs(f.x)<.00001f && std::abs(f.y)<.00001f,"Long occlusion displaced the stationary tip");
     std::puts("PASS: 3 full rotations with camera handoffs, changing occlusion and stationary mouse.");
 }
+void stationaryContact() {
+    vr::PointerAim control;
+    constexpr int w=2560,h=1440;
+    constexpr int px=1152,py=838;
+    constexpr float u=(px+.5f)/w,v=(py+.5f)/h;
+    float player[3]{};
+    const vr::Lens lens{1,.5625f};
+    good_render::Camera base{};
+    base.front[2]=base.up[1]=1;
+    base.position[2]=-15;
+    vr::PointerSample read;
+    control.update(1,base,lens,player,u,v,-1,true,&read);
+    read=vr::PointerSample::capture(base,lens,player,u,v,u,v);
+    float worst=0;
+    // A stationary camera orbit with repeated obstructions, sky and
+    // long rests. Even the first result is several source frames late.
+    for(int i=1;i<=620;++i) {
+        const float a=i<=2?.009f*i:(i%200>100?0:.317f*std::sin(.063f*i));
+        const float s=std::sin(a),c=std::cos(a);
+        auto cam=base;
+        cam.front[0]=-s;cam.front[2]=c;
+        cam.position[0]=15*s;cam.position[2]=-15*c;
+        float d=i<=3?35.f:i%29<8?6.f:i%29<12?0.f:36.f;
+        auto field=control.update(1+i*16,cam,lens,player,u,v,i<=2?-1:d>0?1.f/d:0,
+                                  i%200<150,&read);
+        if(i<=2) continue;
+        int x=vr::PointerField::pixel(px,w,field.x),y=vr::PointerField::pixel(py,h,field.y);
+        const auto mark=control.contact();
+        float z=mark.at(x,y,w,h);
+        require(z>0 && !mark.at(x+1,y,w,h),"Pinned another game's pixel");
+        const float dx=(2*mark.x-1)*z,dy=(1-2*mark.y)*z*lens.tanY;
+        worst=std::max(worst,std::hypot((dx*c-(z-15)*s)-(2*u-1)*35,
+                                        dy-(1-2*v)*lens.tanY*35,(dx*s+(z-15)*c)-20));
+        read=vr::PointerSample::capture(cam,lens,player,u,v,(x+.5f)/w,(y+.5f)/h);
+    }
+    require(worst<.0001f,"Occlusion moved a stationary contact");
+    control.update(10000,base,lens,player,u+.002f,v,1.f/36,true,&read);
+    require(!control.contact().z,"Mouse move kept old tip");
+    control.update(10016,base,lens,player,u+.002f,v,1.f/36,true,&read);
+    require(!control.contact().z,"Delayed read attached to different mouse");
+    control.reset();
+    read=vr::PointerSample::capture(base,lens,player,u,v,u,v);
+    control.update(1,base,lens,player,u,v,-1,true,&read);
+    control.update(17,base,lens,player,u,v,0,true,&read);
+    require(control.contact().at(px,py,w,h)<0,"Sky cannot be pinned");
+    control.update(33,base,lens,player,u,v,-1,true,&read);
+    require(control.contact().z<0,"Late depth query discarded a fresh stationary point");
+    control.update(162,base,lens,player,u,v,-1,true,&read);
+    require(!control.contact().z,"Stale depth stayed attached");
+    std::printf("Stationary ray with occluders, max world error before rounding %.4f mm.\n",worst*1000);
+}
 void run() {
+    stationaryContact();
     pointerField();
     vr::CameraAim controller;
     auto sample=[&](double t,double yaw,double pitch=0.,double observed=0.,double age=.11,bool tracked=true) {

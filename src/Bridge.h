@@ -9,6 +9,7 @@
 #include "DeskTurn.h"
 #include "CameraTrack.h"
 #include "PointerBounds.h"
+#include "PointerField.h"
 #include "good_render.h"
 namespace good_render { struct Moment; }
 
@@ -30,6 +31,7 @@ struct FrameInfo {
     float pointerPhase{};
     PointerFlash edge{};
     bool mapped{};
+    PointerContact cursorContact{};
 };
 
 struct SharedFrames;
@@ -76,7 +78,7 @@ public:
         return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_};
     }
     bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
-                 bool mapped=false);
+                 bool mapped=false,PointerContact contact={});
     void steerDesk(float delta) noexcept {desk_.steer(delta);}
     void recenterDesk() noexcept {desk_.reset();}
     void suspendDesk() noexcept {desk_.suspend();}

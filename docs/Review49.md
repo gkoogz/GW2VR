@@ -1,6 +1,23 @@
-# GW2VR 0.9.49.7 · Experimental rendering review
+# GW2VR 0.9.49.8 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## A stable cursor in 0.9.49.8
+
+In Fixed Mode the desktop camera can be several metres away from the headset. When it moves, a foreground object can cross a stationary aim point. The old tip jumped to that new depth even though the mouse had not moved. One live probe changed by almost six degrees.
+
+Each depth read now carries its original camera, lens, client coordinate and mouse position. The game and stereo pointer use the same mapped pixel. While stationary, the pointer keeps the original point at subpixel precision inside that pixel. Motion of the mouse, walking away, a zoom change or a discontinuous camera releases it. A small delay in a depth read need not release it. The marker turns silver if current depth and the held point disagree. The current game view still determines hits. Clicking through an obstruction is impossible.
+
+Run the simulator with the usual gentle turn and physical flags plus `pointer-study`. [MeasureAim.py](../tools/MeasureAim.py) takes the audit folder containing `mouse-rays.tsv` and `series/01/pairs.tsv`. Nine imaginary stationary cursors share the game's linear depth and run through the production pick code. They send no control input. The tool matches each completed read to its submission and checks the client pixel before measuring world direction from the stationary seat. The first 700 ms are excluded. Missed depth reads do not count as successful transitions.
+
+| Lion’s Arch, 36° simulated sweep | Adjacent samples | Jumps above 0.5° |
+| --- | ---: | ---: |
+| Original live depth | 3,653 | 137 |
+| Held contact with original edge limits | 3,663 | 21 |
+| Final contact with wider edge correction | 3,730 | 0 |
+| Current depth at those same final pixels | 3,730 | 147 |
+
+The last two rows use the same take. The largest final step was 0.0031° or less. The finished eye images also stayed within 0.174 pixels of estimated common motion error across 1,620 transitions. The probe measures placement from the recorded rays. A separate D3D test draws the actual wedge in both eyes while a foreground object passes. Neither result measures which entity GW2 selects on a physical mouse click, compositor latency or headset comfort.
 
 ## Keeping the world steady in 0.9.49.7
 

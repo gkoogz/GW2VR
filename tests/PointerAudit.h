@@ -1,0 +1,47 @@
+#pragma once
+#include "PointerAim.h"
+#include "PointerDepth.h"
+#include <cstdio>
+
+namespace vr::audit {
+// Simulator only. Sample a small grid of imaginary stationary cursors on
+// the very same camera and depth used by the visible wedge. None of these
+// rays go to the window, input queue, or either submitted eye. Carry the
+// source serial across the asynchronous one-texel read. Never wait for a
+// delayed sample, or pair a previous depth with a newer transformation.
+class PointerAudit {
+    PointerPick ray_[9];
+    int enabled_=-1;
+    unsigned serial_{};
+public:
+    void sample(unsigned ms,ID3D11Device* device,const Bridge::PendingRay& scene,
+                const float* avatar,bool compensate,int width,int height) {
+        if(!ms || !scene.depth || !avatar || !device || width<=0 || height<=0 || serial_>=4000) return;
+        if(enabled_<0) enabled_=GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-study")!=INVALID_FILE_ATTRIBUTES;
+        if(!enabled_) return;
+        FILE* fp=nullptr;
+        if(fopen_s(&fp,GW2VR_AUDIT_DIR "mouse-rays.tsv","a") || !fp) return;
+        const auto tick=GetTickCount64();
+        if(!serial_) std::fprintf(fp,"id tick ms k steer x y tx ty fx fy input measured inv metres ax ay az cx cy cz dx dy dz ux uy uz pinned tipX tipY w h\n");
+        ++serial_;
+        for(unsigned k=0;k<9;++k) {
+            auto& r=ray_[k];
+            const int px=int((.295f+.205f*float(k%3))*width);
+            const int py=int((.295f+.22f*float(k/3))*height);
+            const float u=(px+.5f)/width,v=(py+.5f)/height;
+            r.update(device,scene,tick,avatar,px,py,width,height,compensate);
+            const float x=(r.px+.5f)/width;
+            const float y=(r.py+.5f)/height;
+            const auto& c=scene.camera;
+            std::fprintf(fp,"%u %llu %u %u %u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %u %.9g %.9g"
+                            " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d\n",
+                serial_,tick,ms,k,unsigned(compensate),u,v,x,y,scene.lens.tanX,scene.lens.tanY,
+                r.inverse,unsigned(r.depth.received),r.depth.measured(),r.depth.measured()>0?1.f/r.depth.measured():0.f,
+                avatar[0],avatar[1],avatar[2],c.position[0],c.position[1],c.position[2],
+                c.front[0],c.front[1],c.front[2],c.up[0],c.up[1],c.up[2],r.contact.z,
+                r.contact.z?r.contact.x:x,r.contact.z?r.contact.y:y,width,height);
+        }
+        std::fclose(fp);
+    }
+};
+} // namespace vr::audit

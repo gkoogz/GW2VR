@@ -117,8 +117,8 @@ private:
         UINT width,height;
         float farPlane,radius;
         float eyeOffset,phase,focal[2];
-        float up[3],padding;
-        float optical[2],margin[2],pulse[4];
+        float up[3],contact;
+        float optical[2],tipUV[2],pulse[4];
     };
     static_assert(sizeof(PointerParams)==160);
     ComPtr<ID3D11ComputeShader> linearDepthCS_,mirrorCS_,projectMirrorCS_,closeMirrorCS_;
@@ -660,17 +660,17 @@ Texture2D<float> opaqueDepth:register(t5);
 )hlsl"
 #include "Wedge.hlsli"
 R"hlsl(
-// The latest desktop ray and its own linear depth describe the point
-// under the mouse. No readback and no estimate from an eye depth at the
-// same screen coordinate. The marker is drawn after grading in both eyes.
+// The unrounded world anchor and GW2 hover must share a desktop pixel.
+// Keep both eyes on the same contact during head steering. Compare to
+// the current surface so the player can tell when it is obstructed.
 cbuffer PointerParams:register(b1) {
     row_major float4x4 clickToEye;
     float2 mouseUV, renderSize;
     uint2 desktopSize;
     float farPlane, radius;
     float eyeOffset, pointerPhase; float2 focal;
-    float3 vertical; float padGold;
-    float2 optical; float2 margins;
+    float3 vertical; float heldDepth;
+    float2 optical; float2 tipUV;
     float4 pointerPulse;
 };
 struct PointerVertex {
@@ -682,6 +682,7 @@ struct PointerVertex {
     nointerpolation float3 facing:TEXCOORD4;
     nointerpolation float unit:TEXCOORD5;
     nointerpolation float border:TEXCOORD6;
+    nointerpolation float uncertain:TEXCOORD7;
 };
 PointerVertex pointerVS(uint id:SV_VertexID) {
     PointerVertex v=(PointerVertex)0;
@@ -690,8 +691,13 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     // object (or the sky) as soon as the mouse moved away from the edge.
     uint2 at=min(uint2(mouseUV*desktopSize),desktopSize-1);
     float z=sourceDepth.Load(int3(at,0));
-    bool surface=z>0 && z<.998 && z*farPlane>.08;
-    float w=surface ? z*farPlane : 1;
+    bool measured=z>0 && z<.998 && z*farPlane>.08;
+    bool surface=heldDepth==0 ? measured : heldDepth>0;
+    float w=surface ? (heldDepth>0 ? heldDepth:z*farPlane) : 1;
+    // A new object on the same ray can be metres away in either
+    // direction. Use a silver finish for ambiguity, without moving the
+    // contact or drawing a second cursor on that other surface.
+    v.uncertain=measured ? (surface ? smoothstep(.018,.065,abs(z*farPlane-w)/w) : 1):1;
     if(pointerPulse.z>0 && id<24) {
         uint side=id/6, tri=id%6;
         uint j=tri%3;
@@ -708,7 +714,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         return v;
     }
     // An infinite ray has no positional offset, including IPD.
-    float4 clip=mul(float4((mouseUV-.5)*float2(2,-2)*w,surface?1:0,w),clickToEye);
+    float4 clip=mul(float4((tipUV-.5)*float2(2,-2)*w,surface?1:0,w),clickToEye);
     // Express one gravity-aligned 3D model in this eye. Reconstruct
     // its cyclopean facing direction with the IPD, including asymmetric
     // lens centres. The per-eye rays themselves are never averaged.
@@ -726,7 +732,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     float2 gap=min(mouseUV,1-mouseUV);
     float nearEdge=1-smoothstep(.018,.085,min(gap.x*pointerPulse.w,gap.y));
     [branch] if(nearEdge>0) {
-        float2 toCentre=(.5-mouseUV)*float2(2,-2)*w;
+        float2 toCentre=(.5-tipUV)*float2(2,-2)*w;
         float4 towards=mul(float4(toCentre,0,0),clickToEye);
         float3 d=float3(towards.xy*float2(.5,-.5)*renderSize/focal+
                          (.5*renderSize-optical)/focal*towards.w,towards.w);
@@ -764,7 +770,11 @@ float4 pointerPS(PointerVertex v):SV_Target {
     vx-=ray*(vx.z/max(ray.z,.0001));
     vy-=ray*(vy.z/max(ray.z,.0001));
     [branch] if(any(p.xy<-.3) || any(p.xy>1.3)) return 0;
-    return wedge(p,ray,vx,vy,pointerPhase,v.offset);
+    float4 ink=wedge(p,ray,vx,vy,pointerPhase,v.offset);
+    float y=dot(ink.rgb,float3(.40,.50,.10));
+    float3 silver=min(ink.a,y*float3(1.13,1.27,1.42));
+    ink.rgb=lerp(ink.rgb,silver,v.uncertain*smoothstep(1.4,3.4,length(v.offset)));
+    return ink;
 }
 )hlsl"
 R"hlsl(
@@ -3182,7 +3192,8 @@ public:
         const float size=std::clamp(.031f*fy,12.f,54.f);
         PointerParams data{{},{f.cursorX,f.cursorY},{float(w),float(h)},dw,dh,
                            f.zFar,size,std::isfinite(eyeOffset)?eyeOffset:0.f,
-                           f.pointerPhase,{fx,fy},{},0,{-eye.left*fx,eye.up*fy},{},
+                           f.pointerPhase,{fx,fy},{},f.cursorContact.z,{-eye.left*fx,eye.up*fy},
+                           {f.cursorContact.z?f.cursorContact.x:f.cursorX,f.cursorContact.z?f.cursorContact.y:f.cursorY},
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height}};
         float up[3]{};
         sourceWorldUp(anchor,up);

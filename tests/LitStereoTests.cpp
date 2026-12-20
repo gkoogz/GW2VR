@@ -1652,6 +1652,19 @@ void pointerStereo() {
     depths[150*W+250]=0;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"Cleared sky depth made the marker blink");
+    m.cursorContact={m.cursorX,m.cursorY,2};
+    const auto behind=f.render(pose(.032f),eyeDepth);
+    expect(white(behind,256) && !white(behind,250),"Uncovered sky displaced a held contact");
+    depths[150*W+250]=.009f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
+    const auto obstruction=f.render(pose(.032f),eyeDepth);
+    expect(white(obstruction,256) && obstruction.rgb==behind.rgb,"New foreground moved aim");
+    expect(white(f.render(pose(-.032f),eyeDepth),264),"Obstruction split the tip between eyes");
+    m.cursorContact={m.cursorX,m.cursorY,-1};
+    expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"An occluder pulled a sky ray forward");
+    m.cursorContact={m.cursorX,m.cursorY,0};
+    depths[150*W+250]=0;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     // Both triangles of each projected strip must be present, in both
     // eye projections. Only the impact neighbourhood should flare.
     m.camera.position[0]=.032f;
