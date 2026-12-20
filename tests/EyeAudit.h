@@ -387,10 +387,12 @@ public:
         scene.historySlots(slot);
         std::fclose(fp);
     }
-    bool traceLate(LateTrace& trace,bool source=false) const {
+    bool traceLate(LateTrace& trace,LateTrace::Pass pass=LateTrace::Pass::Eye) const {
         if(!checking || !record || visibility || n!=(skyline?stages_.trace:11u) ||
            GetFileAttributesA((directory+"late-trace").c_str())==INVALID_FILE_ATTRIBUTES) return false;
-        trace.arm(directory,n,source);
+        if(pass==LateTrace::Pass::Control &&
+           GetFileAttributesA((directory+"depth-control").c_str())==INVALID_FILE_ATTRIBUTES) return false;
+        trace.arm(directory,n,pass);
         return true;
     }
 #endif

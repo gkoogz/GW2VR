@@ -33,10 +33,34 @@ class LateTrace {
     }
 public:
     ~LateTrace() {if(file_) std::fclose(file_);}
-    void arm(const std::string& dir,unsigned pose,bool source=false) {
+    // A control render must never touch the final image. Only the read-only
+    // overlay pass can use this colour copy with the current eye depth.
+    static Ptr<ID3D11RenderTargetView> copyTarget(ID3D11DeviceContext* ctx,
+                                                   ID3D11RenderTargetView* rt) noexcept {
+        Ptr<ID3D11Resource> source;
+        Ptr<ID3D11Texture2D> image,storage;
+        if(!ctx || !rt) return {};
+        rt->GetResource(&source);
+        if(!source || FAILED(source.As(&image))) return {};
+        D3D11_TEXTURE2D_DESC d{};
+        image->GetDesc(&d);
+        if(d.MipLevels!=1 || d.SampleDesc.Count!=1 || d.ArraySize!=1) return {};
+        d.Usage=D3D11_USAGE_DEFAULT;d.MiscFlags=d.CPUAccessFlags=0;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        D3D11_RENDER_TARGET_VIEW_DESC view{};rt->GetDesc(&view);
+        Ptr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        Ptr<ID3D11RenderTargetView> copy;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&storage)) ||
+           FAILED(device->CreateRenderTargetView(storage.Get(),&view,&copy))) return {};
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CopyResource(storage.Get(),image.Get());
+        return copy;
+    }
+    enum class Pass {Eye,Original,Control};
+    void arm(const std::string& dir,unsigned pose,Pass pass) {
         // More rows fit in the original-camera replay's 384 x 216 target.
-        rows=source?32u:16u;
-        path_=dir+(source?"original-":"late-")+std::to_string(pose);
+        rows=pass==Pass::Original?32u:16u;
+        path_=dir+(pass==Pass::Original?"original-":pass==Pass::Control?"control-":"late-")+std::to_string(pose);
     }
     bool start(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target) {
         if(!ctx || !target || file_) return false;

@@ -43,10 +43,7 @@ def original_comparison(folder, pose, threshold, height, width, y, samples, comp
     return result
 
 
-def audit(folder, pose=11, threshold=5, original=False):
-    if not 0 <= threshold <= 254 or not 0 <= pose <= 999:
-        raise ValueError("Invalid threshold or pose")
-    base = folder / (f"original-{pose}" if original else f"late-{pose}")
+def load_trace(base):
     lines = base.with_suffix(".tsv").read_text(encoding="utf8").splitlines()
     if not lines or not lines[0].startswith("start ") or not lines[-1].startswith("end "):
         raise ValueError("Incomplete late draw trace")
@@ -64,6 +61,46 @@ def audit(folder, pose=11, threshold=5, original=False):
     samples = np.memmap(raw, np.uint8, "r", shape=(frames, rows, width, 4))[..., :3]
     if fmt >= 87:
         samples = samples[..., ::-1]
+    return width, height, rows, fmt, draws, records, samples
+
+
+def depth_comparison(base, trace, threshold):
+    """Count the *contribution* of each draw in each pass separately.
+    A larger count alone is not evidence that the output is more accurate.
+    """
+    previous = load_trace(base)
+    width, height, rows, fmt, draws, records, eye = trace
+    if previous[:-1] != trace[:-1] or not np.array_equal(previous[-1][0], eye[0]):
+        raise ValueError("Depth comparison needs identical draw order, formats and initial colour")
+    raw = previous[-1]
+
+    def changed(a, b):
+        return np.max(np.abs(a.astype(np.int16) - b), axis=-1) > threshold
+
+    results = []
+    for i, record in enumerate(records, 1):
+        if not int(record[10]) & (1 << 12):
+            continue
+        old = changed(raw[i], raw[i - 1])
+        new = changed(eye[i], eye[i - 1])
+        results.append(dict(draw=i, elements=int(record[3]), prior=int(old.sum()),
+                            current=int(new.sum()), added=int((new & ~old).sum()),
+                            lost=int((old & ~new).sum())))
+    report = dict(draws=results, newly_active=sum(r["prior"] == 0 < r["current"] for r in results),
+                  newly_inactive=sum(r["current"] == 0 < r["prior"] for r in results))
+    if draws == len(records):
+        report["final_differences"] = int(changed(raw[-1], eye[-1]).sum())
+    return report
+
+
+def audit(folder, pose=11, threshold=5, original=False, compare_depth=False):
+    if not 0 <= threshold <= 254 or not 0 <= pose <= 999:
+        raise ValueError("Invalid threshold or pose")
+    base = folder / (f"original-{pose}" if original else f"late-{pose}")
+    if original and compare_depth:
+        raise ValueError("Depth comparison is specific to the eye")
+    trace = load_trace(base)
+    width, height, rows, _, draws, records, samples = trace
     y = (np.arange(rows) * 2 + 1) * height // (2 * rows)
     complete = draws == len(records)
     for stage, frame in (() if original else (("fx", 0), ("composed", -1))):
@@ -93,6 +130,8 @@ def audit(folder, pose=11, threshold=5, original=False):
     if original:
         result["comparison"] = original_comparison(folder, pose, threshold, height, width,
                                                    y, samples, complete)
+    if compare_depth:
+        result["depth"] = depth_comparison(folder / f"control-{pose}", trace, threshold)
     return result
 
 
@@ -102,5 +141,7 @@ if __name__ == "__main__":
     parser.add_argument("--pose", type=int, default=11)
     parser.add_argument("--original", action="store_true",
                         help="Compare the original-camera material replay with the actual game")
+    parser.add_argument("--compare-depth", action="store_true",
+                        help="Measure changes with the same pose and a depth-control pass")
     parser.add_argument("--threshold", type=int, default=5)
     print(json.dumps(audit(**vars(parser.parse_args())), indent=2))

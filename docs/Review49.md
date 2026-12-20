@@ -28,6 +28,16 @@ In a sampled left-eye trace, 1,391 changed pixels in the pool draw returned to t
 
 Each pass probes at most 127 readers and uses a staging allocation of at most 16 MiB. It retains up to four background versions, including the last observed change. Very small changes can miss every row and GPU pressure can invalidate a measurement. The fallback uses the earlier eye image. This approach still needs testing with other refractive effects and rapid action. See the [developer notes](Development.md) to repeat the comparison.
 
+### Soft particles and refraction
+
+Some effects faded out even with a correct draw order. Their pixel shaders read the distance to the wall or ground and compared it with the distance of the effect. The vertex data kept the game camera’s distance while the texture reported the eye’s. Those viewpoints were over 13 m apart in one capture.
+
+The late pass now reconstructs the position of the surface seen by each eye along the game camera’s forward axis. It uses that eye’s actual projection, depth and pose. A clear pixel stays clear. The test for whether an object is in front of another still uses the eye’s own depth buffer. The earlier water pass is separate.
+
+The audit rendered the same left-eye pose twice, changing only the distance input. During a turn, all 127 draws were identical and in the same order. Two refractive draws at the Forge changed 285 and 306 sample locations instead of zero. A particle draw around the character changed 1,342 instead of zero. A second test at the end of a shorter sweep replayed 117 draws. In each pair ten depth-reading draws that had no visible contribution now affected at least one sample. No active draw lost all its samples. Counts use 16 rows and a difference above eight in any RGB channel. They do not establish that every added pixel was appropriate.
+
+The second view also showed an overlapping player missing from the mesh pass. Only parts of that character were visible in the depth recovery pass. That issue is independent of the particle input.
+
 ### Earlier transparency work
 
 A faint copy of a transparent object could stay on the sky, ground or wall behind it after the viewer moved. The receiver behind the object lost a brightness correction that nearby clear pixels kept. The correction now comes from clear samples in the same game frame. A small GPU lookup table stores separate responses for sky and solid surfaces. Its inputs contain no object names, shader IDs or screen positions. The real foreground stays on its own depth. The sky cache also measures the age of neighboring observations so a cloud bank is less likely to end in a hard rectangle.

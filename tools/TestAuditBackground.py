@@ -57,6 +57,23 @@ class TestInputAudit(unittest.TestCase):
         log.write_text(log.read_text().replace("end 3 2", "end 3 4"))
         self.assertNotIn("missing", audit(self.folder, original=True)["comparison"])
 
+    def test_matched_depth_control(self):
+        meta = self.folder / "control-11.tsv"
+        meta.write_text(self.log.read_text())
+        raw = self.folder / "control-11.rgba"
+        raw.write_bytes(self.original * 3)
+        trial = audit(self.folder, compare_depth=True)["depth"]
+        self.assertEqual((trial["newly_active"], trial["newly_inactive"]), (1, 0))
+        self.assertEqual(trial["final_differences"], 0)
+        self.assertEqual(trial["draws"], [dict(draw=2, elements=6, prior=0, current=1, added=1, lost=0)])
+        raw.write_bytes(bytes(8) + self.original * 2)
+        with self.assertRaises(ValueError):
+            audit(self.folder, compare_depth=True)
+        raw.write_bytes(self.original * 3)
+        meta.write_text(self.log.read_text().replace("version=2", "version=3"))
+        with self.assertRaises(ValueError):
+            audit(self.folder, compare_depth=True)
+
     def test_control_and_budget(self):
         final = self.folder / "11-0-composed.ppm"
         final.write_bytes(final.read_bytes()[:-1] + b"x")

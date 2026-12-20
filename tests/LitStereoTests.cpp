@@ -227,6 +227,24 @@ void screenInputs(Fixture& f) {
         read(f.lit.linearDepth(ctx,z.Get(),3,1,100),linear,result);
         expect(std::abs(result[0]-.01f*i)<1.e-6f && std::abs(result[1]-.2f)<1.e-6f &&
                result[2]==1,"Particle depth has wrong units or stale eye");
+        Eye offset{};
+        offset.position[2]=-13.7f;
+        read(f.lit.linearDepth(ctx,z.Get(),3,1,100,offset),linear,result);
+        expect(std::abs(result[0]-(13.7f+i)/100)<1.e-6f && std::abs(result[1]-.337f)<1.e-6f &&
+               result[2]==1,"Eye translation erased a soft effect in front of a wall");
+        // Quarter turn about +Y. The source distance along -Z
+        // increases with local X. The middle of this lens is x/z=.5.
+        offset.orientation[1]=offset.orientation[3]=std::sqrt(.5f);
+        offset.left=-.25f;offset.right=1.25f;
+        read(f.lit.linearDepth(ctx,z.Get(),3,1,100,offset),linear,result);
+        expect(std::abs(result[0]-.137f)<1.e-6f && std::abs(result[1]-.237f)<1.e-6f &&
+               result[2]==1,"Depth followed the lens centre instead of each eye ray");
+        offset.orientation[1]=0;offset.orientation[0]=std::sqrt(.5f);
+        offset.up=.5f;offset.down=-1.5f;
+        read(f.lit.linearDepth(ctx,z.Get(),3,1,100,offset),linear,result);
+        expect(std::abs(result[1]-.237f)<1.e-6f && result[2]==1,"Pitch inverted the source forward axis");
+        offset.position[2]=std::numeric_limits<float>::quiet_NaN();
+        expect(!f.lit.linearDepth(ctx,z.Get(),3,1,100,offset),"Invalid pose reused the previous depth");
         expect(!f.lit.linearDepth(ctx,z.Get(),3,1,0) && !f.lit.background(ctx,rt.Get(),4,1),
                "Invalid input exposed a prior eye");
     }

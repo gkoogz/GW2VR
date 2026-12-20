@@ -1451,6 +1451,18 @@ public:
     lab::EyeOwners* ownership{};
 #ifdef GW2VR_FRAME_AUDIT
     lab::LateTrace* trace{};
+    template<class Render>
+    void measureLate(lab::LateTrace& control,Render render) {
+        const ledger::EyeScope excluded(2);
+        struct Restore {
+            NativeStereo& view;
+            Submission saved;
+            lab::LateTrace* previous;
+            ~Restore(){view.submission_=saved;view.trace=previous;}
+        } guard{*this,submission_,trace};
+        trace=&control;
+        render();
+    }
 #endif
 #endif
     // Do not depend on a display surface or on whether any transparent

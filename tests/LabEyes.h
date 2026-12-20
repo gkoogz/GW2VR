@@ -783,7 +783,7 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
         if(!index && late && solid && hasLighting && lighting_.separated && lighting_.opaqueColor) {
             LateTrace trace;
-            if(audit_.traceLate(trace,true)) {
+            if(audit_.traceLate(trace,LateTrace::Pass::Original)) {
                 struct Clear {NativeStereo& object; ~Clear(){object.trace=nullptr;}} clear{*live_};
                 live_->trace=&trace;
                 auto* before=lighting_.opaqueColor.Get();
@@ -912,17 +912,32 @@ public:
             const auto inputs=live_->screenInputs();
             const auto background=NativeStereo::SceneInput::localScratch(
                 (inputs&Material::background)?lit_.reserveBackground(ctx,rt,w,h):nullptr);
-            auto* depth=(inputs&Material::softDepth)?lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar):nullptr;
-#ifdef GW2VR_FRAME_AUDIT
-            LateTrace trace;
-            struct Clear {NativeStereo& object; ~Clear(){object.trace=nullptr;}} clear{*live_};
-            if(!index && audit_.traceLate(trace)) live_->trace=&trace;
-#endif
             // Only a frame with measured, separated far-plane coverage
             // can own the sky. Preserve the original material otherwise.
             const auto& source=stats_.projection;
             const bool integrated=finish && solid && stats_.fxLoaded && stats_.surfaceSubmitted &&
                 SurfaceDepth::farPlane(source.slope,source.offset,lighting_.info.zFar);
+#ifdef GW2VR_FRAME_AUDIT
+            // Same pose, input, depth, and draw order. Only the distance
+            // presented to the soft-particle shader differs.
+            LateTrace control;
+            if(!index && (inputs&Material::softDepth) &&
+               audit_.traceLate(control,LateTrace::Pass::Control)) {
+                if(auto copy=LateTrace::copyTarget(ctx,rt)) {
+                    auto* raw=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar);
+                    if(raw) live_->measureLate(control,[&]{
+                        live_->draw(ctx,copy.Get(),w,h,eye,false,true,true,false,&stableLight_,true,
+                                    background,raw,nullptr,nullptr,nullptr,integrated);
+                        control.finish(ctx);
+                    });
+                }
+            }
+            LateTrace trace;
+            struct Clear {NativeStereo& object; ~Clear(){object.trace=nullptr;}} clear{*live_};
+            if(!index && audit_.traceLate(trace)) live_->trace=&trace;
+#endif
+            auto* depth=(inputs&Material::softDepth)?
+                lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye):nullptr;
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
 #ifdef GW2VR_FRAME_AUDIT

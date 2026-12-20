@@ -450,7 +450,8 @@ float3 hiddenReceiver(float3 pre,bool sky) {
 void linearEyeDepth(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=targetSize)) return;
     float d=nativeDepth.Load(int3(id.xy,0));
-    effectZ[id.xy]=d>0 ? saturate(.08/(d*zFar)) : 1;
+    float slope=dot(float2(id.xy)+.5,axisZ.xy)+axisZ.z;
+    effectZ[id.xy]=d>0 ? saturate((.08*slope/d+axisZ.w)/zFar) : 1;
 }
 float3 encodeRGB(float3 c) {
     return lerp(c*12.92,1.055*pow(max(c,0),1.0/2.4)-.055,step(.0031308,c));
@@ -2402,7 +2403,27 @@ public:
         ctx->CopySubresourceRegion(dst.Get(),0,0,0,0,src.Get(),0,nullptr);
         return background_.Get();
     }
-    ID3D11ShaderResourceView* linearDepth(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,UINT w,UINT h,float farZ) {
+    // The game's vertex shader still interpolates a particle's distance
+    // in the source camera. Express the *eye's* hit on that same axis.
+    // For a fixed eye, axial distance per metre is affine in pixel XY.
+    static bool depthAxis(const Eye& eye,UINT w,UINT h,float (&axis)[4]) noexcept {
+        const auto* q=eye.orientation;
+        const float norm=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+        if(!w || !h || !(eye.left<eye.right && eye.down<eye.up) ||
+           !(std::abs(norm-1.f)<.01f)) return false;
+        const float k=2.f/norm;
+        const float x=k*(q[3]*q[1]-q[0]*q[2]);
+        const float y=-k*(q[3]*q[0]+q[1]*q[2]);
+        const float z=1-k*(q[0]*q[0]+q[1]*q[1]);
+        axis[0]=x*(eye.right-eye.left)/float(w);
+        axis[1]=y*(eye.down-eye.up)/float(h);
+        axis[2]=z+x*eye.left+y*eye.up;
+        axis[3]=-eye.position[2];
+        for(float value:axis) if(!std::isfinite(value)) return false;
+        return true;
+    }
+    ID3D11ShaderResourceView* linearDepth(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,UINT w,UINT h,
+                                          float farZ,const Eye& basis=Eye{}) {
         if(!owns(ctx) || !(farZ>.08f) || !std::isfinite(farZ) || format(depth,w,h)!=DXGI_FORMAT_R32_FLOAT) return nullptr;
         if(!linearDepthCS_) {
             auto cs=compile("linearEyeDepth","cs_5_0");
@@ -2419,6 +2440,7 @@ public:
                FAILED(device_->CreateUnorderedAccessView(tex.Get(),nullptr,linearOutput_.ReleaseAndGetAddressOf()))) return nullptr;
         }
         Constants p{};p.farZ=farZ;p.size[0]=float(w);p.size[1]=float(h);
+        if(!depthAxis(basis,w,h,p.axisZ)) return nullptr;
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
