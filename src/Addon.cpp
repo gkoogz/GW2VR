@@ -78,6 +78,7 @@ struct Addon {
     bool reportedFallback{};
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
+    unsigned lastStereoWindow{};
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
     struct {
@@ -309,6 +310,29 @@ struct Addon {
             // submissions during map travel do not add projection pixels.
             std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu.",
                 lastResources,display.presented,display.projectionPairs,display.projectionPixels);
+            api->Log(LOGL_INFO,title,line);
+        }
+        const auto& p=display.pacing;
+        if(!projected || !p.serial) lastStereoWindow=0;
+        else if(api->Log && p.serial!=lastStereoWindow) {
+            lastStereoWindow=p.serial;
+            char line[384];
+            std::snprintf(line,sizeof line,"Stereo window %u. Intervals %u, fresh %u, period %.2f ms, p95 %.0f ms, peak %.2f ms, over two periods %u, with fresh %u, prediction gaps %u. World age mean %.1f peak %.1f ms, longest refresh %.1f ms. Fixed step %.3f m back, %.3f m up including zoom. Shortened %u, light reuses %u.",
+                p.serial,p.intervals,p.fresh,p.period,p.p95,p.peak,p.slow,p.slowFresh,p.predictionGaps,
+                p.averageAge,p.maxAge,p.maxSceneGap,p.reachStep,p.heightStep,p.shortened,p.reuses);
+            api->Log(LOGL_INFO,title,line);
+            const auto& a=p.averageImport;
+            const auto& h=p.maxImport;
+            std::snprintf(line,sizeof line,"Stereo work %u. Worker peak ms prepare %.2f eyes %.2f submission %.2f. Over period %u, with fresh %u. GPU eye spans %u, mean %.2f peak %.2f ms, over period %u. Imports %u, mean/peak ms fence to read %.2f/%.2f decode %.2f/%.2f queue %.2f/%.2f upload %.2f/%.2f.",
+                p.serial,p.maxPrepare,p.maxEyes,p.maxSubmit,p.workOver,p.workOverFresh,
+                p.gpuSamples,p.averageGpu,p.maxGpu,p.gpuOver,p.imports,
+                a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
+            api->Log(LOGL_INFO,title,line);
+            const auto& e=p.evidence;
+            const auto& f=e.fit;
+            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u.",
+                p.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
+                e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early);
             api->Log(LOGL_INFO,title,line);
         }
         if(api->Log && projected && (display.width!=reportedWidth || display.height!=reportedHeight)) {
@@ -1153,11 +1177,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 4}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 5}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 4}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 5}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

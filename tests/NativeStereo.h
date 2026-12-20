@@ -11,6 +11,7 @@
 #include "GpuStreams.h"
 #include "VertexInput.h"
 #include "ViewHistory.h"
+#include "SceneryCatalog.h"
 #include "EyeOwners.h"
 #include "LateTrace.h"
 #include "OrbitCapture.h"
@@ -94,6 +95,7 @@ private:
         // Keep the source extent with each call across saved/rolling views.
         UINT lightW{},lightH{},auxLightW{},auxLightH{};
         uint64_t groupKey{};
+        scenery::Token token{};
 #ifdef GW2VR_EYE_AUDIT
         std::shared_ptr<PixelProgram> origin;
 #endif
@@ -196,6 +198,11 @@ private:
     DXGI_FORMAT encodedFormat_{};
     bool displayEncoded_{};
     View linearInput_;
+    // Rotate the private source-reference depth with the eye depth. One
+    // extra surface, no CopyResource or CPU read, valid for one scene.
+    View referenceZ_;
+    Ptr<ID3D11DepthStencilView> referenceTarget_;
+    Lens referenceLens_{};
     Ptr<ID3D11DepthStencilState> depthState_,overlayDepth_,strictOverlayDepth_;
     std::array<Ptr<ID3D11BlendState>,5> blend_;
     size_t overlayDraws_{};
@@ -210,7 +217,9 @@ private:
     std::array<unsigned,BetweenFrame::maxIntervals> intervalInputs_{};
     unsigned visibleIntervals_{},intervalCount_{},visibleInputs_{};
     uint64_t firstPair_{};
-    View mirror_;
+    LightLease mirror_;
+    struct Lighting {LightLease source,atlas;};
+    Lighting lighting_;
     void initOverlays(D3D11_DEPTH_STENCIL_DESC depth) {
         depth.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
         depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
@@ -243,6 +252,7 @@ private:
         CameraDelta transform;
         std::vector<Call> draws;
         std::vector<std::shared_ptr<BlockTexture>> blocks;
+        Lighting lighting;
         size_t bytes{};
         uint64_t acquiredMs{};
         bool packed{};
@@ -261,14 +271,16 @@ private:
         WalkAvatar avatar{};
         CameraDelta seedToStart{},toAvatar{};
         uint64_t time{};
-        bool visible{},seeded{},maskAvatar{};
+        bool visible{},seeded{},maskAvatar{},edgeOnly{},locatedExpired{};
     };
     struct Rolling {
         std::array<Keyframe,3> frames;
         size_t used{},bytes{},views{},draws{};
         size_t instanceCalls{},instanceIndices{},suppressed{},budgetDrops{};
+        unsigned located{},early{},locatedIndices{};
         bool packed{};
     } rolling_;
+    scenery::Fringe fringe_;
     static bool rigidPose(const CameraDelta& delta) {
         float m[16]{};
         return eyeClipMatrix({{1,1},1,1,-.1f},Eye{},m,&delta);
@@ -664,12 +676,8 @@ private:
         d.strictDepth=s.strictDepth;
         // Omit alpha/effect passes, single-instance draws and explicit
         // skinning. Repeated groups need another check at adoption.
-        d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) &&
-            std::none_of(s.layout.begin(),s.layout.end(),[](const Attribute& a) {
-                const auto name=a.semantic.c_str();
-                return !_strnicmp(name,"BLENDIND",8) || !_strnicmp(name,"BLENDWEIGHT",11) ||
-                       !_strnicmp(name,"BONE",4);
-            });
+        const bool skeletal=scenery::skinned(s);
+        d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal;
         d.instanceCount=s.instanceCount;
         d.instanceStride=s.instanceStride;
         d.source=source; d.count=UINT(s.indices.size()); d.stride=s.stride;
@@ -678,6 +686,8 @@ private:
         const auto programs=Clock::now();
         d.ps=pixel(data.program->code);
         d.fixedCoverage=data.program->fixedCoverage;
+        if(!interval && !s.surfaceOnly)
+            d.token=(skeletal || s.transientGeometry)?scenery::liveOnly:fringe_.tag(drawIndex);
 #ifdef GW2VR_EYE_AUDIT
         d.origin=data.program;
 #endif
@@ -768,10 +778,10 @@ private:
 public:
     struct LightViews {
         std::shared_ptr<const TransientImage> source;
-        View view;
-        View mirror;
+        LightLease view;
+        LightLease mirror;
         std::shared_ptr<const TransientImage> atlas;
-        View atlasView;
+        LightLease atlasView;
         BlockViews blocks;
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
@@ -831,7 +841,8 @@ public:
     }
     void init(ID3D11Device* device,const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,
               LightViews lights={},bool allowPacking=true,const std::vector<Snapshot>* surfaces=nullptr,
-              ClipSource projection={},const std::vector<BetweenFrame>* gaps=nullptr,SurfacePages* positions=nullptr) {
+              ClipSource projection={},const std::vector<BetweenFrame>* gaps=nullptr,SurfacePages* positions=nullptr,
+              scenery::Fringe fringe={}) {
         if(positions) *positions={};
         if(device_.Get()!=device || !raster_.back()) {
             *this=NativeStereo{};
@@ -859,12 +870,15 @@ public:
         draws_.clear();
         saved_={};
         rolling_={};
+        fringe_=std::move(fringe);
+        referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
         initialBackground_=false;
         intervalCount_=visibleIntervals_=visibleInputs_=0;
         intervalInputs_={};firstPair_=0;
         mirror_=std::move(lights.mirror);
+        lighting_={};
 #ifdef GW2VR_EYE_AUDIT
         surfaceErrors_.clear();
 #endif
@@ -932,17 +946,19 @@ public:
         lightBytes_=0;
         if(lights.atlas) {
             Ptr<ID3D11Device> owner;
-            if(lights.atlasView) lights.atlasView->GetDevice(&owner);
+            if(lights.atlasView && lights.atlasView->srv) lights.atlasView->srv->GetDevice(&owner);
             if(owner.Get()==device && lights.atlas->light && lights.atlas->format==DXGI_FORMAT_R32G32_FLOAT) {
-                cache.views.emplace(lights.atlas.get(),lights.atlasView);
+                lighting_.atlas=std::move(lights.atlasView);
+                cache.views.emplace(lights.atlas.get(),lighting_.atlas->srv);
                 payload_+=size_t(lights.atlas->pitch)*lights.atlas->h;
             } else ++lightFailures_;
         }
         if(lights.source) {
             Ptr<ID3D11Device> owner;
-            if(lights.view) lights.view->GetDevice(&owner);
+            if(lights.view && lights.view->srv) lights.view->srv->GetDevice(&owner);
             if(owner.Get()==device && lights.source->light) {
-                cache.views.emplace(lights.source.get(),lights.view);
+                lighting_.source=std::move(lights.view);
+                cache.views.emplace(lights.source.get(),lighting_.source->srv);
                 lightImports_=1;
                 lightBytes_=size_t(lights.source->pitch)*lights.source->h;
                 payload_+=lightBytes_;
@@ -1030,6 +1046,12 @@ public:
     // between the left and right draw calls.
     void beginPair(uint64_t now) noexcept {
         visibleIntervals_=visibleInputs_=0;
+        // A capture stall must not prolong object retention. Once an
+        // observed prop has expired, a clock reset cannot bring it back.
+        if(rolling_.located) for(size_t i=0;i<rolling_.used;++i) {
+            auto& frame=rolling_.frames[i];
+            frame.locatedExpired|=now<frame.time || now-frame.time>scenery::Fringe::maxAge;
+        }
         if(!now || !intervalCount_) return;
         if(!firstPair_) firstPair_=now;
         for(unsigned i=0;i<intervalCount_;++i)
@@ -1050,7 +1072,7 @@ public:
         return (surfaceReady_?screenInputs_:0) | (intervalReady_?visibleInputs_:0);
     }
     unsigned refractiveInputs() const {return refractiveInputs_;}
-    ID3D11ShaderResourceView* mirror() const {return mirror_.Get();}
+    ID3D11ShaderResourceView* mirror() const {return mirror_?mirror_->srv.Get():nullptr;}
     // A read-only view can belong to a measurement or another pass. Only
     // explicitly supplied pass-local storage may be populated during this draw.
     struct SceneInput {
@@ -1106,7 +1128,11 @@ public:
         entry.packed=other.packedDraws_!=0;
         entry.acquiredMs=acquiredMs;
         entry.draws=std::move(other.draws_);
+        // A saved angle has no current permit. It may contain a former
+        // primary, including a character that has since moved away.
+        for(auto& call:entry.draws) if(call.token!=scenery::unlocated) call.hidden=true;
         entry.blocks=std::move(other.blockRefs_);
+        entry.lighting=std::move(other.lighting_);
         saved_.count+=entry.draws.size();
         saved_.payload+=other.payload_;
         saved_.images+=other.images_;
@@ -1161,6 +1187,7 @@ public:
         // The previous front packet is retired, never kept as a fifth view.
         old.draws_.clear();
         old.blockRefs_.clear();
+        old.lighting_={};
         old.overlayDraws_=0;
         old.payload_=0;
         return true;
@@ -1176,7 +1203,7 @@ public:
            draws_.empty() || old.draws_.empty() || device_.Get()!=old.device_.Get() ||
            displayEncoded_!=old.displayEncoded_ || !nearStart(anchor,current) ||
            !relativeCamera(anchor,current,step)) return false;
-        auto eligible=[](const Call& d) {return d.retainable && !d.perInstance;};
+        auto eligible=[](const Call& d) {return d.retainable && !d.perInstance && d.token==scenery::unlocated;};
         struct Candidate {CameraDelta pose{};size_t count{};};
         std::array<Candidate,4> candidates{};
         for(size_t i=0;i<old.saved_.used;++i) {
@@ -1235,6 +1262,7 @@ public:
         old.saved_={};
         old.draws_.clear();
         old.blockRefs_.clear();
+        old.lighting_={};
         old.overlayDraws_=old.payload_=0;
         return true;
     }
@@ -1269,14 +1297,25 @@ public:
                 poses[i]=compose(frame.seedToStart,poses[i]);
                 valid[i]=rigidPose(poses[i]);
             }
-            if(valid[i] && relativeCamera(frame.camera,previous,prior) && !ViewHistory::distinct(prior))
+            if(valid[i] && frame.edgeOnly) {
+                valid[i]=currentMs-frame.time<=scenery::Fringe::maxAge &&
+                    std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& d){return fringe_.available(d.token);});
+            }
+            if(valid[i] && !frame.edgeOnly && relativeCamera(frame.camera,previous,prior) && !ViewHistory::distinct(prior))
                 distinct=false;
         }
         InstanceSet groups;
         for(const auto& call:draws_)
             if(call.perInstance && call.retainable) groups.add(call);
+        // Stable, located objects can survive a source cull that is too
+        // small for a whole history angle. A new capture explicitly names
+        // the allowed objects. Never keep a fresh-only or unconfirmed draw.
+        auto permitted=[&](const Call& d) {
+            return d.retainable && fringe_.available(d.token);
+        };
         auto keep=[&](const Call& d) {
-            return d.retainable && (!d.perInstance || groups.contains(d));
+            if(d.token!=scenery::unlocated) return permitted(d);
+            return distinct && d.retainable && (!d.perInstance || groups.contains(d));
         };
         // Charge the full packet bytes even after filtering. Shared streams,
         // constants and block leases can span many calls. Include dormant
@@ -1293,10 +1332,26 @@ public:
         auto activate=[&](Keyframe& frame,const CameraDelta& pose) {
             rolling_.bytes+=frame.bytes;
             frame.transform=pose;
-            frame.visible=ViewHistory::visible(pose);
-            if(!frame.visible) return;
+            const bool broad=!frame.edgeOnly && ViewHistory::visible(pose);
             const size_t before=rolling_.draws;
             for(auto& call:frame.draws) {
+                if(call.token!=scenery::unlocated) {
+                    // At most one old copy for both eyes, youngest first.
+                    // The duration is bounded by capture time, independently
+                    // of how often the same pair is submitted to OpenXR.
+                    call.hidden=frame.locatedExpired || currentMs-frame.time>scenery::Fringe::maxAge ||
+                                rolling_.located>=128 || call.count>500000-rolling_.locatedIndices ||
+                                !fringe_.claim(call.token);
+                    if(call.hidden) continue;
+                    ++rolling_.located;
+                    rolling_.early+=!broad;
+                    rolling_.locatedIndices+=call.count;
+                } else if(!broad) {
+                    call.hidden=true;
+                    continue;
+                } else {
+                    call.hidden=false;
+                }
                 if(call.perInstance) {
                     // Prefer the current scene, then newer history. Bound
                     // extra work even when many repeated groups disappear.
@@ -1315,9 +1370,24 @@ public:
                 rolling_.packed|=frame.packed;
             }
         };
-        const auto eligible=distinct ? std::count_if(old.draws_.begin(),old.draws_.end(),keep) : 0;
+        // A narrow packet must not compete with a different heading
+        // when an existing packet can already supply all these objects.
+        bool needNarrow=false;
+        if(!distinct && !fringe_.missing.empty()) {
+            for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
+                const auto& frame=old.rolling_.frames[i];
+                if(!frame.locatedExpired && currentMs-frame.time<=scenery::Fringe::maxAge)
+                    for(const auto& d:frame.draws) if(d.token>scenery::liveOnly) fringe_.resident(d.token);
+            }
+            needNarrow=std::any_of(old.draws_.begin(),old.draws_.end(),[&](const auto& d) {
+                return d.retainable && d.token>scenery::liveOnly && fringe_.needs(d.token);
+            });
+        }
+        const auto eligible=(distinct || needNarrow)?
+            std::count_if(old.draws_.begin(),old.draws_.end(),keep):0;
         if(eligible && reserve(size_t(eligible),old.payload_)) {
             auto& frame=rolling_.frames[rolling_.used++];
+            frame.edgeOnly=!distinct;
             frame.camera=previous;
             frame.avatar=previousAvatar;
             locateAvatar(frame);
@@ -1325,6 +1395,7 @@ public:
             frame.bytes=old.payload_;
             frame.packed=old.packedDraws_!=0;
             frame.blocks=std::move(old.blockRefs_);
+            frame.lighting=std::move(old.lighting_);
             frame.draws=std::move(old.draws_);
             auto& list=frame.draws;
             list.erase(std::remove_if(list.begin(),list.end(),[&](const Call& d){return !keep(d);}),list.end());
@@ -1341,9 +1412,9 @@ public:
         // view. Deduct rays the other selected views already cover.
         std::array<ViewHistory::Fringe,3> edges{};
         ViewHistory::Fringe covered;
-        if(rolling_.used && rolling_.frames[0].visible)
+        if(rolling_.used && !rolling_.frames[0].edgeOnly && rolling_.frames[0].visible)
             covered=ViewHistory::fringe(current,previous,step,optics);
-        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded &&
+        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
                                                     ViewHistory::visible(poses[i]))
             edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
         std::array<bool,3> selected{};
@@ -1378,10 +1449,13 @@ public:
         old.rolling_={};
         old.draws_.clear();
         old.blockRefs_.clear();
+        old.lighting_={};
         old.overlayDraws_=old.payload_=0;
         return true;
     }
     size_t rollingViews() const noexcept {return rolling_.views;}
+    unsigned heldObjects() const noexcept {return rolling_.located;}
+    unsigned earlyObjects() const noexcept {return rolling_.early;}
 #if defined(GW2VR_SIM_WALK) && defined(GW2VR_SIM_EYE_PAIRS)
     // Diagnostic copy on the simulated headset's private D3D11 device only.
     ID3D11Texture2D* diagnosticPrimaryDepth{};
@@ -1421,6 +1495,12 @@ public:
     size_t overlayDraws() const { return overlayDraws_+saved_.overlayDraws; }
     // Reversed infinite depth. Positive eye distance in metres = .08 / sample.
     ID3D11ShaderResourceView* depthView() const { return linearInput_.Get(); }
+    void keepPrimaryDepth(Lens lens) noexcept {
+        if(!rolling_.views || !z_ || !linearInput_ || !lens.valid()) return;
+        referenceZ_.Swap(linearInput_);
+        referenceTarget_.Swap(z_);
+        referenceLens_=lens;
+    }
     ID3D11DepthStencilView* walkingDepth() const {return z_.Get();}
     size_t images() const { return images_+saved_.images; }
     unsigned lightImports() const {return lightImports_+saved_.lightImports;}
@@ -1482,7 +1562,7 @@ public:
                             ID3D11ShaderResourceView* linear,ID3D11RenderTargetView* color=nullptr) {
         if(!depth || !incident || !linear || !refractiveInputs_) return;
         const auto prior=submission_;
-        const Refraction inputs{incident,linear,mirror_.Get()};
+        const Refraction inputs{incident,linear,mirror()};
         draw(ctx,color,w,h,source,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs,nullptr,depth);
         submission_=prior;
     }
@@ -1530,6 +1610,9 @@ public:
         if(packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
             check(ctx->QueryInterface(IID_PPV_ARGS(&ranged)));
         if(!privateDepth && (!z_ || width_!=w || height_!=h)) {
+            if(width_!=w || height_!=h) {
+                referenceZ_.Reset();referenceTarget_.Reset();referenceLens_={};
+            }
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width=w;desc.Height=h;
             desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
@@ -1621,12 +1704,15 @@ public:
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
         auto* activeDepth=depthState_.Get();
+        const bool comparePrimary=includeMerged && rolling_.views && !privateDepth &&
+                                  referenceZ_ && referenceLens_.valid();
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
-                        const CameraDelta* toAvatar=nullptr) {
+                        const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
-                if(call.hidden || call.refractive!=bool(transmission)) continue;
+                if(call.hidden || (expired && call.token>scenery::liveOnly) ||
+                   call.refractive!=bool(transmission)) continue;
                 if((call.screenInputs&Material::reflection) && (!transmission || !transmission->reflection) &&
                    !(measureTransmission && call.fixedCoverage)) continue;
                 if(call.surface && (!(call.interval?intervalReady_:surfaceReady_) || !effectsOnly || merged)) continue;
@@ -1659,18 +1745,27 @@ public:
                         if(!reflectionClipMatrix(call.source,*reflected,matrix)) continue;
                     } else {
                         const auto* transformPose=call.interval ? &intervals_[call.interval-1].toCurrent : &pose;
-                        if(!eyeClipMatrix(call.source,eye,matrix,transformPose)) continue;
+                        if(!eyePointMatrix(call.source,eye,matrix,transformPose)) continue;
+                        transform.depth[2]=call.source.zScale;
+                        transform.depth[3]=call.source.zBias;
                         const float k=.08f*call.source.unitsPerMeter/call.source.zBias;
-                        matrix[2]=matrix[6]=0; matrix[10]=k;matrix[14]=-k*call.source.zScale;
                         // Convert the source's constant forward-Z offset to
                         // eye reversed-Z units. Never bias the position itself.
                         if(call.sourceDepthBias) for(unsigned j=0;j<16;j+=4)
                             matrix[j+2]+=k*call.sourceDepthBias*matrix[j+3];
                     }
                     if(toAvatar) avatarMatrix(call.source,*toAvatar,transform.avatar);
+                    if(rolling && comparePrimary) {
+                        auto& primary=transform.primary;
+                        avatarMatrix(call.source,pose,primary);
+                        for(unsigned row=0;row<16;row+=4) {
+                            primary[row]/=referenceLens_.tanX;
+                            primary[row+1]/=referenceLens_.tanY;
+                        }
+                    }
                     if(integratedSky && effectsOnly && !privateDepth && call.surface && !call.interval) {
-                        transform.skyPlane[0]=1.f;
-                        transform.skyPlane[1]=SurfaceDepth::clipTolerance;
+                        transform.depth[0]=1.f;
+                        transform.depth[1]=SurfaceDepth::clipTolerance;
                     }
                     ctx->UpdateSubresource(transform_.Get(),0,nullptr,&transform,0,0);
                     ++submission_.transformUploads;
@@ -1783,9 +1878,15 @@ public:
 #endif
         if(includeMerged) for(size_t i=0;i<saved_.used;++i)
             submit(saved_.angles[i].draws,saved_.angles[i].transform,true);
+        if(comparePrimary) ctx->GSSetShaderResources(0,1,referenceZ_.GetAddressOf());
         if(includeMerged) for(size_t i=0;i<rolling_.used;++i) {
             const auto& frame=rolling_.frames[i];
-            if(frame.visible) submit(frame.draws,frame.transform,true,frame.maskAvatar ? &frame.toAvatar : nullptr);
+            if(frame.visible) submit(frame.draws,frame.transform,true,frame.maskAvatar ? &frame.toAvatar : nullptr,
+                                     frame.locatedExpired,true);
+        }
+        if(comparePrimary) {
+            ID3D11ShaderResourceView* clear=nullptr;
+            ctx->GSSetShaderResources(0,1,&clear);
         }
         if(overlay!=OverlayBlend::None) {
             ctx->OMSetBlendState(nullptr,nullptr,~0u);

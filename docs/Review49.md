@@ -1,6 +1,18 @@
-# GW2VR 0.9.49.4 · Experimental rendering review
+# GW2VR 0.9.49.5 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Scenery and head turns in 0.9.49.5
+
+**True VR Mode keeps characters live.** If GW2 stops drawing a player or mount, the new scenery catalog does not try to keep their last pose. It can reuse a verified stationary prop when it slips outside the desktop view during a small turn. Both eyes draw that prop from the current headset pose. There is no extra toggle or manual sweep.
+
+GW2 still controls what reaches Direct3D. A first look into an unseen area can expose a gap. Skinned models, effects and moving objects can disappear at the boundary. The renderer does not have a list of game entities or a reliable owner for every accessory. An object destroyed while off-screen could briefly remain until the next observation or expiry. The [scenery notes](Scenery.md) describe those limits and the tests.
+
+In **Fixed Mode**, the wheel reaches farther back and higher up at the long end of the game orbit. In one recorded 14.85 m orbit with the Steam Frame lens, the calculated position went from 4.18 m behind and 4.99 m high to 7.20 m behind and 7.41 m high. A wall, a smaller orbit or a different lens can limit the result. A confirmed obstruction is held through transient gaps in the depth probe.
+
+The camera now checks the captured viewpoint against rigid geometry before drawing either eye. The check is conditional. A disagreement between unrelated landmarks leaves the supplied camera alone. The solid surface renderer also compares older geometry against fresh depth to reduce switching between two versions of one surface.
+
+The tests include a moving actor in a wider stereo scene, a removed prop, a stuck source frame, two nearly coincident versions of one surface, scroll zoom and simulated head turns. The recorded image measurements use earlier game recordings. A fresh play session is needed to measure coverage and comfort on a headset.
 
 ## Wheel zoom and newly visible objects in 0.9.49.4
 

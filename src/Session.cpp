@@ -16,6 +16,7 @@
 #include <openxr/openxr_platform.h>
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
+#include "StereoGpuTime.h"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -155,6 +156,10 @@ struct Runtime {
     ProbeEyes probe;
 #elif defined(GW2VR_LAB)
     lab::Eyes materialEyes;
+    double locateAt{};
+#ifndef GW2VR_EYE_AUDIT
+    StereoGpuTime gpuTime;
+#endif
 #ifdef GW2VR_EYE_AUDIT
     lab::EyeAudit theaterAudit;
     lab::EyeTiming timing;
@@ -285,8 +290,10 @@ struct Runtime {
         lab::EyeTiming::Scope trace(timing,ctx.Get());
 #endif
         const auto tracked=bridge.latest(frame.info);
-        const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,settings.cameraOrigin,tracked);
+        const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,
+                                                  settings.cameraOrigin,tracked,geometrySelected);
         lab::eyeMark(2);
+        locateAt=CameraTrack::now();
 #else
         (void)bridge;
 #endif
@@ -339,6 +346,9 @@ struct Runtime {
         if (useHistory) surround.remember(ctx.Get(),frame,now);
         else surround.reset();
         if(!settings.lockHeading || settings.demo || seated) heading.reset();
+#if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
+        if(inspecting && geometrySelected) gpuTime.start(ctx.Get(),frame.info.generation);
+#endif
         for (unsigned i = 0; i < 2; ++i) {
             const auto& size = sizes[i];
             const unsigned w = std::min(size.maxImageRectWidth,
@@ -396,6 +406,9 @@ struct Runtime {
             out.subImage.swapchain = target.swap;
             out.subImage.imageRect.extent = {int32_t(w), int32_t(h)};
         }
+#if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
+        gpuTime.finish(ctx.Get());
+#endif
         ctx->Flush();
         return Views::Projected;
     }
@@ -448,6 +461,7 @@ void Session::run(LUID adapter) {
         r.init(adapter);
 #ifdef GW2VR_LAB
         lab::DisplayWait displayWait; // joined before Runtime releases the session
+        StereoPacing stereoPacing;
 #endif
         Settings s;
         {
@@ -540,6 +554,10 @@ void Session::run(LUID adapter) {
 #endif
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
             xr(xrBeginFrame(r.session, &begin), "Begin XR frame");
+#ifdef GW2VR_LAB
+            r.locateAt=0;
+            const auto begun=CameraTrack::now();
+#endif
             XrCompositionLayerQuad quads[2]{};
             XrCompositionLayerProjectionView views[2]{};
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -659,12 +677,34 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_EYE_AUDIT
             lab::stage(16);
 #endif
+#ifdef GW2VR_LAB
+            const auto submitting=CameraTrack::now();
+#endif
             xr(xrEndFrame(r.session, &end), "Submit XR frame");
 #ifdef GW2VR_EYE_AUDIT
             r.timing.submitFrame();
 #endif
 #ifdef GW2VR_LAB
             if(!projected) lab::shown=0;
+            StereoPacing::Report window{};
+            const auto submitted=CameraTrack::now();
+            StereoPacing::Work work;
+            work.prediction=double(time.predictedDisplayTime)*1.e-6;
+            work.age=lab::ageMs.load();
+            work.packet=r.materialEyes.takeImport();
+            if(r.locateAt>=begun && r.locateAt<=submitting) {
+                work.prepare=float(r.locateAt-begun);
+                work.eyes=float(submitting-r.locateAt);
+                work.submit=float(submitted-submitting);
+            }
+#ifndef GW2VR_EYE_AUDIT
+            work.gpu=r.gpuTime.take();
+#endif
+            const bool report=stereoPacing.pair(window,submitted,
+                float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
+                projected && geometrySelected?lab::shown.load():0u,
+                s.cameraOrigin?0.f:lab::fittedBack.load(),lab::fittedHeight.load(),
+                r.materialEyes.boomContact(),r.materialEyes.lightReuses(),work);
             if(projected && geometrySelected && geometrySelected_.load() && presenting &&
                !closing && !stop_ && !center_)
                 r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get());
@@ -699,6 +739,8 @@ void Session::run(LUID adapter) {
                     (s.immersive ? "Screen fallback - waiting for world, camera and depth" :
                         (state_.stereo ? "Depth stereo active" : "Virtual screen active"));
 #ifdef GW2VR_LAB
+                if(report) state_.pacing=window;
+                if(!geometrySelected || !projected) state_.pacing={};
                 if(geometrySelected && !projected) {
                     state_.message=worldReady ? "True VR Mode | Preparing both eyes" : "True VR Mode | Waiting for the world";
                 } else if(lab::shown) {

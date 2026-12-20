@@ -121,8 +121,8 @@ bool reflectionClipMatrix(const ClipSource& s,const ReflectionPlane& plane,float
     return true;
 }
 
-bool eyeClipMatrix(const ClipSource& s, const Eye& eye, float out[16],
-                   const CameraDelta* delta) noexcept {
+static bool eyeMatrix(const ClipSource& s, const Eye& eye, float out[16],
+                      const CameraDelta* delta,bool points) noexcept {
     if (!out) return false;
     std::fill_n(out, 16, 0.f);
     const V pos = load(eye.position), q = load(eye.orientation);
@@ -139,7 +139,10 @@ bool eyeClipMatrix(const ClipSource& s, const Eye& eye, float out[16],
         const double cz = i == 2, cw = i == 3;
         // Undo projection without a perspective divide. h=1 for standard
         // points, h=0 for directions. Input w may be negative on a turn.
-        const double h = (cz - s.zScale*cw) / s.zBias;
+        // Avoid multiplying a small difference of two large clip
+        // coordinates by the entire displacement of a third-person boom.
+        // For a finite point slot Z supplies the constant one directly.
+        const double h = points ? cz : (cz - s.zScale*cw) / s.zBias;
         V v{i == 0 ? s.lens.tanX : 0.f, i == 1 ? s.lens.tanY : 0.f, cw};
         if (delta) {
             const auto* m = delta->rotation;
@@ -159,7 +162,7 @@ bool eyeClipMatrix(const ClipSource& s, const Eye& eye, float out[16],
         const double row[4]{
             (2*v.x - (r+l)*depth)/(r-l),
             (2*v.y - (u+d)*depth)/(u-d),
-            cz + s.zScale*(depth-cw),
+            points ? .08*s.unitsPerMeter*h : cz + s.zScale*(depth-cw),
             depth
         };
         for (int j = 0; j < 4; ++j) {
@@ -169,6 +172,14 @@ bool eyeClipMatrix(const ClipSource& s, const Eye& eye, float out[16],
     }
     std::copy_n(result, 16, out);
     return true;
+}
+
+bool eyeClipMatrix(const ClipSource& s,const Eye& eye,float out[16],const CameraDelta* delta) noexcept {
+    return eyeMatrix(s,eye,out,delta,false);
+}
+
+bool eyePointMatrix(const ClipSource& s,const Eye& eye,float out[16],const CameraDelta* delta) noexcept {
+    return eyeMatrix(s,eye,out,delta,true);
 }
 
 } // namespace vr

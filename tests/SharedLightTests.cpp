@@ -2,6 +2,7 @@
 #include "TestDevice.h"
 #include "NativeStereo.h"
 #include "NeutralLight.h"
+#include "StereoGpuTime.h"
 #include <cstdio>
 #include <future>
 
@@ -64,6 +65,36 @@ struct Device {
 };
 // A replayed pixel shader may Load using absolute SV_Position. Check every
 // texel, including the last column of non-aligned rows and the far corner.
+void timing(Device& eyes,bool warp) {
+    StereoGpuTime meter;
+    auto ctx=eyes.ctx.Get();
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=128;
+    desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+    desc.Format=format;desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> view;
+    check(eyes.gpu->CreateTexture2D(&desc,nullptr,&target),"Timing target");
+    check(eyes.gpu->CreateRenderTargetView(target.Get(),nullptr,&view),"Timing RT");
+    unsigned valid=0;
+    for(unsigned i=1;i<=70;++i) {
+        // One disjoint query interval per seven pairs. Old-session
+        // results must be discarded when the capture generation changes.
+        meter.start(ctx,i<=7?1:2);
+        float rgba[]={.12f,.4f,float(i)/70,1.f};
+        ctx->ClearRenderTargetView(view.Get(),rgba);
+        meter.finish(ctx);
+        const auto span=meter.take();
+        expect(std::isfinite(span) && span>=0 && meter.take()==0,"Invalid or duplicate GPU duration");
+        if(span>0) {
+            ++valid;
+            expect(i%7==0 && i>14,"Timing leaked across refresh or generation");
+        }
+        if(i%7==0) {ctx->Flush();Sleep(3);}
+    }
+    expect(valid<=8 && (warp || valid>0),"Expected hardware timestamp samples");
+    std::printf("PASS: asynchronous GPU timing, %u usable results over 70 draws.\n",valid);
+}
 void verifyNeutral(Device& device,ID3D11ShaderResourceView* view,UINT w,UINT h,int expected=38) {
     expect(view!=nullptr,"Missing neutral light view");
     ComPtr<ID3D11Device> owner;
@@ -158,6 +189,8 @@ void verifyStereo(Device& eyes,std::vector<Snapshot>& batch,NativeStereo::LightV
     s.indices={0,1,2};
     SurfaceMesh mesh;
     mesh.parts.push_back({0,source});
+    const auto heldLight=lights.view;
+    const auto owners=heldLight.use_count();
     NativeStereo native;
     auto worker=std::async(std::launch::async,[&]{
         native.init(eyes.gpu.Get(),batch,mesh,std::move(lights));
@@ -165,6 +198,8 @@ void verifyStereo(Device& eyes,std::vector<Snapshot>& batch,NativeStereo::LightV
                native.count()==1 && !native.failed(),"Private builder did not bind the imported light");
     });
     worker.get();
+    expect(heldLight && heldLight.use_count()==owners,
+           "Resource builder discarded the lease after copying its shader view");
     D3D11_TEXTURE2D_DESC d{};
     d.Width=d.Height=128;
     d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
@@ -227,7 +262,8 @@ void mutableAtlas(Device& game,Device& eyes,UINT n) {
     expect(LightPublisher::atlas(d) && !LightPublisher::eligible(14,d.Format,d),"Atlas eligibility");
     d.Height=n-1;expect(!LightPublisher::atlas(d),"Nonsquare atlas");d.Height=n;
     ComPtr<ID3D11Texture2D> source;
-    ComPtr<ID3D11ShaderResourceView> srv,prior;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    LightLease prior;
     check(game.gpu->CreateTexture2D(&d,nullptr,&source),"Atlas source");
     check(game.gpu->CreateShaderResourceView(source.Get(),nullptr,&srv),"Atlas view");
     std::vector<UINT> expected(n*n*2),zeros(n*n*2);
@@ -280,12 +316,58 @@ void mutableAtlas(Device& game,Device& eyes,UINT n) {
         auto image=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),batch,nullptr,nullptr,nullptr,nullptr,nullptr,&imports);
         expect(image.atlasView && !image.source && !image.view && !image.mirror &&
                image.atlas==t && t->pixels.empty(),"Atlas did not cross as private data");
-        verify(image.atlasView.Get(),pass);
+        verify(image.atlasView->srv.Get(),pass);
         if(!pass) prior=image.atlasView;
-        if(prior) verify(prior.Get(),0);
+        if(prior) verify(prior->srv.Get(),0);
         ++onGpu;
     }
-    std::printf("PASS: 3 mutable RG32 atlases round tripped. GPU transfers %u, staging %u.\n",onGpu,3-onGpu);
+    if(onGpu==3) expect(imports.reuses()==1,"Released RG32 atlas was not reused");
+    std::printf("PASS: 3 mutable RG32 atlases round tripped. GPU transfers %u, staging %u, reuses %zu.\n",
+                onGpu,3-onGpu,imports.reuses());
+}
+void lifetime(Device& eyes,Device& other) {
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=width;d.Height=height;d.Format=format;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    LightPool pool;
+    // Five outstanding frames simulate both the active scene and saved
+    // views while the next one is copied. No readback on the copy path.
+    std::array<LightLease,5> held{};
+    std::array<UINT,5> colors{};
+    std::vector<UINT> pixels(width*height);
+    for(UINT i=0;i<100;++i) {
+        auto destination=pool.acquire(eyes.gpu.Get(),d);
+        expect(bool(destination),"Private target allocation");
+        for(const auto& image:held)
+            expect(!image || image->texture.Get()!=destination->texture.Get(),"Reused a live texture");
+        std::fill(pixels.begin(),pixels.end(),i*0x01010101u);
+        eyes.ctx->UpdateSubresource(destination->texture.Get(),0,nullptr,pixels.data(),width*4,0);
+        held[i%held.size()]=std::move(destination);
+        colors[i%held.size()]=pixels[0];
+    }
+    expect(pool.reuses()==94,"Unexpected number of light allocations");
+    auto sixth=pool.acquire(eyes.gpu.Get(),d);
+    auto extra=pool.acquire(eyes.gpu.Get(),d);
+    expect(sixth && extra && sixth!=extra,"Pool saturation overwrote the last view");
+    for(auto& image:held) expect(image!=extra && image!=sixth,"Saturation mutated a saved angle");
+    d.Width++;
+    auto resized=pool.acquire(eyes.gpu.Get(),d);
+    D3D11_TEXTURE2D_DESC checkSize{};
+    expect(bool(resized),"Resize allocation");
+    resized->texture->GetDesc(&checkSize);
+    expect(checkSize.Width==d.Width,"Reused a stale resolution");
+    auto migrated=pool.acquire(other.gpu.Get(),d);
+    ComPtr<ID3D11Device> owner;
+    expect(bool(migrated),"Device change allocation");
+    migrated->texture->GetDevice(&owner);
+    expect(owner.Get()==other.gpu.Get(),"Reused a surface across devices");
+    pool={};
+    for(size_t i=0;i<held.size();++i) {
+        std::fill(pixels.begin(),pixels.end(),colors[i]);
+        eyes.verify(held[i]->srv.Get(),pixels);
+    }
+    std::puts("PASS: 100 private light updates, six allocations, 94 reuses, five saved images exact after resize and reset.");
 }
 void exercise(Device& game,Device& eyes) {
     const char shader[]=R"(
@@ -380,8 +462,8 @@ void exercise(Device& game,Device& eyes) {
     const auto report=capture.finish();
     expect(report.find("copied image bytes 0 ")!=std::string::npos,"GPU bytes counted as CPU bytes");
     auto fresh=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),second,&imports);
-    eyes.verify(fresh.view.Get(),b);
-    eyes.verify(saved.view.Get(),a);
+    eyes.verify(fresh.view->srv.Get(),b);
+    eyes.verify(saved.view->srv.Get(),a);
     verifyStereo(eyes,first,std::move(saved),a[a.size()/2]);
     verifyStereo(eyes,second,std::move(fresh),b[b.size()/2]);
     check(game.gpu->GetDeviceRemovedReason(),"Producer device removed");
@@ -402,7 +484,9 @@ int main(int argc,char** argv) try {
     vr::check(game.gpu.As(&dx),"Producer DXGI device");
     vr::check(dx->GetAdapter(&adapter),"Producer adapter");
     expect(eyes.create(warp,adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private device creation failed");
+    timing(eyes,warp);
     neutralCache(eyes,game);
+    lifetime(eyes,game);
     exercise(game,eyes);
     mutableAtlas(game,eyes,773);
     mutableAtlas(game,eyes,2048);

@@ -44,6 +44,7 @@ Frame lastFrame();
 // Test-only rendezvous after both swapchain images have been submitted.
 void onNextPair(void (*deliver)());
 void onNextWait(void (*deliver)());
+void onNextBegin(void (*deliver)());
 #endif
 PoseStats stats(int token);
 void reset(LUID adapter);

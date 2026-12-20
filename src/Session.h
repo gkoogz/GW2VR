@@ -2,6 +2,7 @@
 #include "Bridge.h"
 #include "HeadSample.h"
 #include "Settings.h"
+#include "StereoPacing.h"
 #include <string>
 #include <thread>
 
@@ -26,6 +27,7 @@ struct Status {
     // Successful two-view projection submissions. Count both submitted
     // rectangles at their actual sizes, across resizes and screen changes.
     uint64_t projectionPairs = 0, projectionPixels = 0;
+    StereoPacing::Report pacing{};
 };
 
 class Session {

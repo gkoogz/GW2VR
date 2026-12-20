@@ -1,7 +1,47 @@
 #include "Pacing.h"
+#include "StereoPacing.h"
 #include "OrbitCapture.h"
 #include <iostream>
 int main() {
+    vr::StereoPacing pace;
+    vr::StereoPacing::Report result;
+    const auto frame=[&](double ms,unsigned scene,float period=12.5f,uint64_t generation=4) {
+        vr::StereoPacing::Work work;
+        work.prediction=ms;
+        work.age=50;
+        work.prepare=ms==1062.5?12.f:1.f;
+        work.eyes=5.f;
+        work.submit=.5f;
+        work.gpu=ms==1062.5?15.f:ms==1075?5.f:0.f;
+        if(ms==1062.5 || ms==1075) work.packet={15,2,2,ms==1075?4.f:6.f};
+        if(ms==1062.5) work.packet.evidence.fit={15,12,10,0,10,1,.23f,.87f};
+        if(ms==1075) work.packet.evidence.fit={11,11,10,2,10,0,0,0};
+        if(ms==1100) work.packet.evidence.held=3;
+        return pace.pair(result,ms,period,generation,scene,scene>10?4.f:3.7f,4.f,scene==8,scene*3,work);
+    };
+    // One long interval includes a new scene. A second uses the same
+    // scene. Interruptions, load screens and a mode switch split windows.
+    for(int i=0;i<=400;++i) {
+        if(i==3 || i==4 || i==9 || i==10) continue;
+        if(frame(1000+i*12.5,1+i/4)!=(i==400)) return 20;
+    }
+    if(result.intervals!=396 || result.fresh!=100 || result.slow!=2 ||
+       result.slowFresh!=1 || result.shortened!=4 || result.p95!=13 ||
+       result.peak!=37.5 || std::abs(result.reachStep-.3f)>.0001f ||
+       result.heightStep!=0 || result.reuses!=300) return 21;
+    if(result.predictionGaps!=2 || result.workOver!=1 || result.workOverFresh!=1 ||
+       result.gpuSamples!=2 || result.averageGpu!=10.f || result.gpuOver!=1 ||
+       result.maxGpu!=15.f || result.maxPrepare!=12.f || result.maxEyes!=5.f ||
+       result.maxSubmit!=.5f || result.averageAge!=50.f || result.maxAge!=50.f ||
+       result.maxSceneGap!=62.5f || result.imports!=2 || result.averageImport.upload!=5.f ||
+       result.maxImport.upload!=6.f || result.averageImport.fence!=15.f || result.serial!=1)
+        return 24;
+    if(result.evidence.fit.examined!=26 || result.evidence.supported!=2 || result.evidence.held!=3 ||
+       result.evidence.fit.corrected!=1 || result.evidence.fit.degrees!=.87f) return 25;
+    if(frame(6010,0) || frame(6009,3) || frame(7000,4,10,5) || frame(8000,5) ||
+       frame(9000,6) || frame(10000,7) || frame(11000,8) || frame(12000,9)) return 22;
+    pace.cut();
+    if(frame(13000,10)) return 23;
     vr::PosePacer p;
     if(p.next(100,10)!=100 || p.next(104,10)!=110 || p.next(157,10)!=150 || p.next(158,10)!=160) return 1;
     if(p.next(15,10)!=15) return 2;

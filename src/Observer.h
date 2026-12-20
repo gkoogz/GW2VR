@@ -39,6 +39,13 @@ bool relativeCamera(const good_render::Camera& from, const good_render::Camera& 
 bool eyeClipMatrix(const ClipSource& source, const Eye& eye, float out[16],
                    const CameraDelta* delta = nullptr) noexcept;
 
+// Multiply float4(sourceClip.xy,H,sourceClip.w) by this matrix for
+// eye clip space with reversed depth 0.08 / metres. Use H=1 for
+// finite points and H=0 for directions. Keep eyeClipMatrix for
+// callers working directly with the original source clip convention.
+bool eyePointMatrix(const ClipSource& source,const Eye& eye,float out[16],
+                    const CameraDelta* delta=nullptr) noexcept;
+
 // Plane in the game's left-handed camera space. The signed height of
 // a point in metres is dot(up,point) + height. Only the primary
 // capture's meshes belong in the guide to its reflection attachment.

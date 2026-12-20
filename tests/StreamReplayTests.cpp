@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <future>
+#include <string_view>
 
 namespace {
 using namespace vr;
@@ -131,9 +132,10 @@ struct Target {
     Device& eye;
     ComPtr<ID3D11Texture2D> output;
     ComPtr<ID3D11RenderTargetView> view;
-    explicit Target(Device& device):eye(device) {
+    const UINT extent;
+    explicit Target(Device& device,UINT size=side):eye(device),extent(size) {
         D3D11_TEXTURE2D_DESC d{};
-        d.Width=d.Height=side;
+        d.Width=d.Height=extent;
         d.MipLevels=d.SampleDesc.Count=d.ArraySize=1;
         d.BindFlags=D3D11_BIND_RENDER_TARGET;
         d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -142,32 +144,299 @@ struct Target {
     }
     std::vector<UINT> read(ID3D11Resource* resource,DXGI_FORMAT format) {
         D3D11_TEXTURE2D_DESC d{};
-        d.Width=d.Height=side;
+        d.Width=d.Height=extent;
         d.MipLevels=d.SampleDesc.Count=d.ArraySize=1;
         d.Format=format;
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> staging;
         check(eye.dev->CreateTexture2D(&d,nullptr,&staging),"compare staging");
         eye.ctx->CopyResource(staging.Get(),resource);
-        std::vector<UINT> pixels(side*side);
+        std::vector<UINT> pixels(size_t(extent)*extent);
         D3D11_MAPPED_SUBRESOURCE m{};
         check(eye.ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"compare map");
-        for(UINT y=0;y<side;++y)
-            std::memcpy(pixels.data()+side*y,static_cast<const BYTE*>(m.pData)+size_t(m.RowPitch)*y,side*4);
+        for(UINT y=0;y<extent;++y)
+            std::memcpy(pixels.data()+extent*y,static_cast<const BYTE*>(m.pData)+size_t(m.RowPitch)*y,extent*4);
         eye.ctx->Unmap(staging.Get(),0);
         return pixels;
     }
     Image render(NativeStereo& renderer,float offset,bool untextured=false,bool reuse=true,
-                 bool overlays=false,bool merged=true,bool rear=false) {
+                 bool overlays=false,bool merged=true,bool rear=false,float tangent=0) {
         Eye pose;
         pose.position[0]=offset;
         if(rear) {pose.orientation[1]=1;pose.orientation[3]=0;}
-        renderer.draw(eye.ctx.Get(),view.Get(),side,side,pose,untextured,reuse,overlays,merged);
+        if(tangent>0) {pose.left=-tangent;pose.right=tangent;}
+        renderer.draw(eye.ctx.Get(),view.Get(),extent,extent,pose,untextured,reuse,overlays,merged);
         ComPtr<ID3D11Resource> depth;
         renderer.depthView()->GetResource(&depth);
         return {read(output.Get(),DXGI_FORMAT_R8G8B8A8_UNORM),read(depth.Get(),DXGI_FORMAT_R32_FLOAT)};
     }
 };
+// A narrow source misses the red post after only 63 cm of camera travel.
+// An independent wider view can still see it. A blue live actor crosses
+// each eye, then the source looks back at the post after it was removed.
+void compareCatalog(Device& eyes,Target& target,const Scene& scene,bool stall) {
+    auto vs=std::make_shared<Program>();
+    vs->code=compile(R"(
+        cbuffer Camera : register(b0) { row_major float4x4 wvp; float4 shade; };
+        struct V {float4 pos:SV_Position; float2 uv:TEXCOORD0;};
+        V main(float3 p:POSITION) {
+            V o; o.pos=mul(float4(p,1),wvp); o.uv=shade.xy; return o;
+        })","vs_5_0");
+    const auto clip=ClipSource::perspective({1,1},1,.1f,100);
+    auto material=std::make_shared<Material>(*scene.draws[0].material);
+    material->program=std::make_shared<PixelProgram>(*material->program);
+    material->program->fixedCoverage=true;
+    auto post=[&](unsigned color,float x,float z,bool actor=false,unsigned rows=6) {
+        auto s=scene.draws.at(color);
+        s.vs=vs;s.material=material;
+        s.indices.clear();s.vb.clear();
+        if(actor) s.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R32G32B32_FLOAT,0});
+        for(unsigned j=0;j<=rows;++j) {
+            const float halfWidth=.36f-.055f*color;
+            const auto y=float(j)*2/rows-1;
+            const float row[]={-halfWidth,y,0,halfWidth,y,0};
+            auto ptr=reinterpret_cast<const uint8_t*>(row);
+            s.vb.insert(s.vb.end(),ptr,ptr+sizeof row);
+            if(j) for(unsigned k:{0u,2u,1u,1u,2u,3u}) s.indices.push_back((j-1)*2+k);
+        }
+        const float cb[]={1,0,0,0, 0,1,0,0, 0,0,clip.zScale,1, x,0,z*clip.zScale+clip.zBias,z,
+                          (color+.5f)/3,.5f,0,0};
+        s.cb.resize(sizeof cb);
+        std::memcpy(s.cb.data(),cb,sizeof cb);
+        return s;
+    };
+    scenery::CameraFit fit;
+    scenery::Catalog catalog;
+    std::unique_ptr<NativeStereo> live;
+    good_render::Camera previous{};
+    WalkAvatar avatar{{30,0,73},true};
+    const float sweep[]={.24f,.12f,0,-.63f,-.68f,-.70f,0,-.66f};
+    unsigned verified=0;
+    for(unsigned i=0;i<std::size(sweep);++i) {
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;
+        camera.aspect=1;camera.fov=1.5707963268f;
+        camera.position[0]=30+sweep[i];camera.position[1]=2;camera.position[2]=70;
+        const auto time=1000+90*i;
+        const bool expectHeld=i>=3 && i<6;
+        auto prop=post(0,9.75f-sweep[i],10);
+        std::vector<Snapshot> draws{post(1,-4-sweep[i],8),post(2,float(i)*.39f-1.25f,4,true)};
+        SurfaceMesh mesh;
+        mesh.parts={{0,clip},{1,clip}};
+        if(i<3) {
+            draws.push_back(prop);
+            mesh.parts.push_back({2,clip});
+            // An idle bystander and a separate rigid accessory have the
+            // same stable motion history as the prop. Both leave the
+            // desktop view at the same time as the prop. Neither may stay.
+            draws.push_back(post(2,6.9f-sweep[i],7,true,7));
+            mesh.parts.push_back({3,clip});
+            draws.push_back(post(2,4.65f-sweep[i],5,false,8));
+            mesh.parts.push_back({4,clip});
+        }
+        scenery::Evidence evidence;
+        evidence.fit=fit.update(camera,avatar,draws,mesh,i+1,time);
+        auto fringe=catalog.update(camera,avatar,draws,fit.landmarks(),i+1,time,evidence,fit.actors());
+        expect(fringe.missing.size()==unsigned(expectHeld),"Unexpected active object permits");
+        if(i==2) {
+            expect(fit.actors().size()==2,"Both moving and idle actors must be located");
+            expect(fringe.tag(3)<=scenery::liveOnly,"Idle actor admitted with stationary scenery");
+            expect(fringe.tag(4)==scenery::liveOnly,"Idle actor gear admitted with stationary scenery");
+            expect(fringe.tag(2)>scenery::liveOnly,"Separate scenery didn't get past actor protection");
+        }
+        auto current=std::make_unique<NativeStereo>();
+        current->init(eyes.dev.Get(),draws,mesh,{},true,nullptr,{},nullptr,nullptr,std::move(fringe));
+        expect(current->count()==draws.size(),"Live actor or scenery failed to prepare");
+        if(live) current->rollAngles(*live,previous,time-90,camera,time,avatar,avatar);
+        current->beginPair(time+12);
+        expect(current->heldObjects()==unsigned(expectHeld) && current->earlyObjects()==unsigned(expectHeld),
+               "Wrong number of objects held across small movement");
+        if(expectHeld) {draws.push_back(prop);mesh.parts.push_back({2,clip});}
+        NativeStereo reference;
+        reference.init(eyes.dev.Get(),draws,mesh);
+        for(float x:{-.032f,.032f}) {
+            const auto truth=target.render(reference,x,false,true,false,false,false,1.25f);
+            const auto actual=target.render(*current,x,false,true,false,true,false,1.25f);
+            expect(actual.color==truth.color && actual.depth==truth.depth,
+                   "Wider scene colors or depth diverged, stale actor, or prop not retired");
+            expect(std::count(actual.color.begin(),actual.color.end(),colors[2])>100,
+                   "Current character not visible in the catalog test");
+            unsigned atEdge=0;
+            for(unsigned y=0;y<side;++y) for(unsigned col=side*4/5;col<side;++col)
+                atEdge+=actual.color[y*side+col]==colors[2];
+            expect(i<3?atEdge>100:atEdge==0,"Idle actor missing from live view or left a ghost at the edge");
+            if(expectHeld) {
+                const auto narrow=target.render(*current,x,false,true,false,false,false,1.25f);
+                expect(std::count(narrow.color.begin(),narrow.color.end(),colors[0])==0 &&
+                       std::count(actual.color.begin(),actual.color.end(),colors[0])>100,
+                       "Wider cone did not restore the absent edge post");
+                ++verified;
+            }
+        }
+        if(stall && i==5) {
+            current->beginPair(time+scenery::Fringe::maxAge+1);
+            for(float x:{-.032f,.032f}) {
+                auto stale=target.render(*current,x,false,true,false,true,false,1.25f);
+                expect(std::count(stale.color.begin(),stale.color.end(),colors[0])==0,
+                       "Repeating the same pair extended a missing object's lifetime");
+            }
+        }
+        previous=camera;live=std::move(current);
+    }
+    expect(verified==6,"Not all missing edge views tested");
+    std::puts("PASS: early edge retention matched uncropped color and depth in both eyes with a live actor, a despawned actor and gear, and a destroyed prop.");
+}
+// Optional hardware measurement. Only this fixture waits for counters.
+// The headset's timing queries never block submission.
+int sceneryCost(Device& device) {
+    auto* ctx=device.ctx.Get();
+    auto* gpu=device.dev.Get();
+    constexpr UINT extent=1973,n=256;
+    constexpr UINT64 pairTriangles=2*2*n*n;
+    Target target(device,extent);
+    Scene scene;
+    const auto clip=scene.mesh.parts[0].source;
+    SurfaceMesh single;
+    single.parts={{0,clip}};
+    auto plane=[&](unsigned color,float z) {
+        auto d=scene.draws[color];
+        d.indices.clear();
+        d.indices.reserve(n*n*6);
+        std::vector<float> vertices;
+        vertices.reserve((n+1)*(n+1)*3);
+        for(unsigned j=0;j<=n;++j) for(unsigned i=0;i<=n;++i) {
+            vertices.push_back(6.f*i/n-3);
+            vertices.push_back(6.f*j/n-3);
+            vertices.push_back(z);
+            if(i<n && j<n) {
+                const auto k=i+j*(n+1);
+                for(unsigned index:{k,k+n+1,k+1,k+1,k+n+1,k+n+2}) d.indices.push_back(index);
+            }
+        }
+        d.vb.resize(vertices.size()*sizeof(float));
+        std::memcpy(d.vb.data(),vertices.data(),d.vb.size());
+        return d;
+    };
+    NativeStereo group[3];
+    for(unsigned pass=0;pass<3;++pass) {
+        NativeStereo from;
+        from.init(gpu,{plane(0,pass==2?6.f:5.244f)},single);
+        auto& to=group[pass];
+        to.init(gpu,{plane(1,4)},single);
+        good_render::Camera a{},b{};
+        a.position[2]=-1.25f;
+        a.front[2]=b.front[2]=a.up[1]=b.up[1]=1;
+        expect(to.rollAngles(from,a,1000,b,1070),"Overlapping surface unavailable");
+        to.draw(ctx,target.view.Get(),extent,extent,Eye{},false,true,false,false);
+        if(pass) to.keepPrimaryDepth(clip.lens);
+    }
+    auto query=[&](D3D11_QUERY type) {
+        ComPtr<ID3D11Query> q;
+        const D3D11_QUERY_DESC d{type,0};
+        check(gpu->CreateQuery(&d,&q),"Scenery measurement query");
+        return q;
+    };
+    auto clock=query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    auto first=query(D3D11_QUERY_TIMESTAMP),last=query(D3D11_QUERY_TIMESTAMP);
+    auto pipeline=query(D3D11_QUERY_PIPELINE_STATISTICS);
+    constexpr const char* labels[]={"current","both unchecked","overlap checked","distinct checked"};
+    std::array<std::vector<double>,4> samples;
+    std::array<D3D11_QUERY_DATA_PIPELINE_STATISTICS,4> counters{};
+    for(unsigned i=0;i<64;++i) {
+        const auto t=i%4;
+        auto& to=group[t?t-1:0];
+        ctx->Begin(clock.Get());
+        ctx->Begin(pipeline.Get());
+        ctx->End(first.Get());
+        for(float ipd:{-.032f,.032f}) {
+            Eye pose;
+            pose.position[0]=ipd;
+            to.draw(ctx,target.view.Get(),extent,extent,pose,false,true,false,t!=0);
+        }
+        ctx->End(last.Get());
+        ctx->End(pipeline.Get());
+        ctx->End(clock.Get());
+        device.fence();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
+        UINT64 start=0,end=0;
+        auto& stats=counters[t];
+        if(ctx->GetData(clock.Get(),&freq,sizeof(freq),0)!=S_OK || freq.Disjoint || !freq.Frequency ||
+           ctx->GetData(first.Get(),&start,sizeof(start),0)!=S_OK ||
+           ctx->GetData(last.Get(),&end,sizeof(end),0)!=S_OK || end<start ||
+           ctx->GetData(pipeline.Get(),&stats,sizeof(stats),0)!=S_OK) continue;
+        if(i>=12) samples[t].push_back(1000.*double(end-start)/freq.Frequency);
+    }
+    for(size_t t=0;t<samples.size();++t) {
+        auto& times=samples[t];
+        if(times.empty()) {std::puts("SKIP: no valid GPU samples");return 77;}
+        std::sort(times.begin(),times.end());
+        const auto& p=counters[t];
+        std::printf("%s | %llu submitted, %llu emitted, %llu PS invocations, %zu samples, GPU median %.5f ms\n",
+                    labels[t],p.GSInvocations,p.GSPrimitives,p.PSInvocations,times.size(),times[times.size()/2]);
+        expect(p.GSInvocations==(t?2:1)*pairTriangles,"Unexpected stereo mesh size");
+        if(t==2) expect(p.GSPrimitives>=pairTriangles && p.GSPrimitives<pairTriangles*11/10,
+                        "Expected most of the redundant mesh to be rejected");
+        else expect(p.GSPrimitives==p.GSInvocations,"Unexpected rejection of a separate surface");
+    }
+    return 0;
+}
+void compareFreshSurface(Device& eyes,Target& target,const Scene& scene) {
+    // Two versions of the same ground patch with a 6 mm discrepancy.
+    // A displaced fragment outside the desktop frustum must remain visible.
+    const auto clip=scene.mesh.parts[0].source;
+    SurfaceMesh mesh;
+    mesh.parts={{0,clip}};
+    auto panel=[&](unsigned color,float center,float half,float z,float source) {
+        auto draw=scene.draws[color];
+        const float quad[]={center-half,-.75f,z-source,center-half,.75f,z-source,
+                            center+half,-.75f,z-source,center+half,.75f,z-source};
+        std::memcpy(draw.vb.data(),quad,sizeof quad);
+        return draw;
+    };
+    good_render::Camera old{},current{};
+    old.front[2]=old.up[1]=current.front[2]=current.up[1]=1;
+    old.position[2]=-1.25f;
+    NativeStereo combined;
+    for(int pass=0;pass<2;++pass) {
+        NativeStereo earlier,truth;
+        const auto live=panel(1,0,1.5f,4,0);
+        const auto outer=panel(2,4.4f,.18f,4,0);
+        const auto stale=panel(0,0,1.25f,3.994f,-1.25f);
+        SurfaceMesh both;
+        both.parts={{0,clip},{1,clip}};
+        earlier.init(eyes.dev.Get(),{stale,panel(2,4.4f,.18f,4,-1.25f)},both);
+        combined.init(eyes.dev.Get(),{live},mesh);
+        truth.init(eyes.dev.Get(),{live,outer},both);
+        expect(combined.rollAngles(earlier,old,1000,current,1100),"Missing source history");
+        auto before=target.render(combined,0,false,true,false,true,false,1.25f);
+        expect(std::count(before.color.begin(),before.color.end(),colors[0])>1000,
+               "Fixture missed the original overlap or stale reference survived reuse");
+        target.render(combined,0,false,true,false,false);
+        combined.keepPrimaryDepth(clip.lens);
+        for(float x:{-.032f,.032f}) {
+            auto reference=target.render(truth,x,false,true,false,false,false,1.25f);
+            auto actual=target.render(combined,x,false,true,false,true,false,1.25f);
+            unsigned changed=0,depthMismatch=0,maxDelta=0;
+            for(size_t k=0;k<reference.color.size();++k) {
+                changed+=reference.color[k]!=actual.color[k];
+                if(reference.depth[k]!=actual.depth[k]) {
+                    ++depthMismatch;
+                    maxDelta=std::max(maxDelta,UINT(std::abs(int(reference.depth[k])-int(actual.depth[k]))));
+                }
+            }
+            std::printf("Fresh surface %d at %.3f | red %u blue %u | color %u depth %u delta %u\n",pass,x,
+                unsigned(std::count(actual.color.begin(),actual.color.end(),colors[0])),
+                unsigned(std::count(actual.color.begin(),actual.color.end(),colors[2])),changed,depthMismatch,maxDelta);
+            expect(std::count(reference.color.begin(),reference.color.end(),colors[2])>100 &&
+                   reference.color==actual.color && reference.depth==actual.depth,
+                   "Historical patch moved fresh pixels or the offscreen post was lost");
+        }
+        ComPtr<ID3D11ShaderResourceView> bound;
+        eyes.ctx->GSGetShaderResources(0,1,&bound);
+        expect(!bound,"Reference depth leaked to another pass");
+    }
+    std::puts("PASS: current surface wins a 6 mm discrepancy, offscreen geometry and exact stereo depth survive reuse.");
+}
 void compareGearHistory(Device& eyes,Target& target,const Scene& scene) {
     // Use game-scale clip coordinates and a camera facing world +X. The
     // whole old scene shares one opaque draw, without skinning attributes.
@@ -492,6 +761,17 @@ void compareSeed(Device& game,Device& eyes,Target& target,Scene scene) {
     NativeStereo sweep,walk,wrong;
     front(sweep);front(walk);
     append(sweep,mixed,delta(back,anchor),begin-120000);
+    {
+        NativeStereo control;
+        front(control);
+        append(control,panels,delta(back,anchor),begin-120000);
+        for(float x:{-.032f,.032f}) {
+            const auto expected=target.render(control,x,false,true,false,true,true);
+            const auto actual=target.render(sweep,x,false,true,false,true,true);
+            expect(sweep.submission().merged==2 && actual.color==expected.color && actual.depth==expected.depth,
+                   "Saved side view exposed an old actor before walking started");
+        }
+    }
     wrong.init(game.dev.Get(),scene.draws,blue);
     expect(!wrong.seedWalking(sweep,anchor,start,begin) && !walk.seedWalking(sweep,anchor,{},begin) &&
            !walk.seedWalking(sweep,anchor,camera(3.f),begin) && !walk.seedWalking(sweep,anchor,back,begin) &&
@@ -791,10 +1071,11 @@ void compareSubmission(Device& eyes,Target& target,const Scene& source) {
                 median(ordinary),median(reused));
 }
 }
-int main() try {
+int main(int argc,char** argv) try {
     using namespace vr;
     Device game,eyes;
     if(!game.create()) {std::puts("SKIP: hardware D3D11 unavailable");return 77;}
+    if(argc==2 && std::string_view(argv[1])=="--scenery-cost") return sceneryCost(game);
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
     check(game.dev.As(&dxgi),"source DXGI device");
@@ -812,6 +1093,8 @@ int main() try {
     Target target(eyes);
     compareSubmission(eyes,target,host);
     compareMerged(eyes,target,host);
+    for(bool stall:{false,true}) compareCatalog(eyes,target,host,stall);
+    compareFreshSurface(eyes,target,host);
     compareGearHistory(eyes,target,host);
     compareHistory(game,eyes,target,host);
     compareSeed(game,eyes,target,host);

@@ -515,7 +515,7 @@ void waterSurfaceMotion(Fixture& f) {
     NativeStereo scene;SurfaceMesh mesh;
     mesh.parts={{0,clip},{1,clip}};
     NativeStereo::LightViews lights;
-    lights.mirror=source;
+    lights.mirror=std::make_shared<PrivateLight>(PrivateLight{{},source});
     scene.init(f.device.Get(),{meshPart(false),meshPart(true)},mesh,std::move(lights));
     expect(scene.refractiveInputs()&Material::reflection,"planar surface missing");
     auto eye=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);

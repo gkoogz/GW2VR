@@ -94,6 +94,66 @@ void boomAngles() {
     depth[33]=std::numeric_limits<float>::quiet_NaN();
     require(!submit() && field.distance(ray,1010)==0,"Invalid depth treated as obstruction");
 }
+void steadyWall() {
+    WalkAvatar avatar{{29,5,6},true};
+    WalkAnchor anchor;
+    auto ray=[&](float yaw,float back,float heading=0.f) {
+        const auto c=camera(avatar,.6f*std::sin(yaw),yaw,12);
+        return BoomRay::from(c,anchor.measure(c,avatar,back,4.8f,heading));
+    };
+    BoomLimit plain,stable;
+    BoomContact contact;
+    float first=0,excursion=0,filtered=0;
+    float hit=0;
+    uint64_t sample=0;
+    // A new depth result every eight stereo pairs. A single depth field
+    // cannot confirm its own outlier. A head turn loses the wall entirely
+    // for over a second and reveals it again at a different level of detail.
+    for(int i=0;i<480;++i) {
+        uint64_t now=1000+10*i;
+        const auto probe=ray(.022f*i,5.f);
+        if(i%8==0) {
+            sample=now;
+            hit=i==40?2.5f:i>=80&&i<240?40.f:4.f+.04f*std::sin(float(i));
+        }
+        plain.measured(hit,now);
+        stable.measured(contact.observe(probe,hit,sample,now),now);
+        const float old=plain.distance(probe.length,now);
+        const float smooth=stable.distance(probe.length,now);
+        if(i==30) first=smooth;
+        if(i>30) {
+            excursion=std::max(excursion,std::abs(old-first));
+            filtered=std::max(filtered,std::abs(smooth-first));
+        }
+    }
+    require(first>=3.95f && first<=4.05f && excursion>1.f && filtered<.001f,
+            "Static wall followed a changing game camera");
+    const auto fixed=ray(0,5);
+    require(contact.observe(fixed,2.5f,5800,5800)>3.9f &&
+            contact.observe(fixed,2.5f,5800,5840)>3.9f &&
+            contact.observe(fixed,2.55f,5880,5880)<2.6f,
+            "Closer contact ignored or confirmed with a repeated depth field");
+    require(contact.observe(ray(1,5,.25f),2.1f,5890,5890)==2.1f,
+            "Real mouse turn retained a stale contact");
+    require(contact.observe(ray(1,8,.25f),40,5900,5900)==40,
+            "Changing zoom retained an unrelated wall");
+    for(int i=0;i<80;++i) {
+        avatar.position[0]+=.005f;
+        const uint64_t now=5910+10*i;
+        require(contact.observe(ray(1,8,.25f),2.f,now,now)==2.f,"Slow walking ignored a real obstruction");
+    }
+    require(contact.observe(fixed,40,1,1)==40,"Clock reset inherited an old contact");
+    contact={};
+    require(contact.observe(fixed,0,0,1000)==0 && contact.observe(fixed,4.f,1000,1204)==4.f,
+            "First asynchronous result missed the wall at slow startup");
+    require(contact.observe(fixed,4.f,1000,1234)==0 && contact.observe(fixed,40,1204,1290)==40,
+            "Slow startup contact persisted without a second depth field");
+    require(contact.observe(fixed,3.f,1290,1340)==0 && contact.observe(fixed,3.f,1340,1410)==3.f &&
+            contact.observe(fixed,0,0,1650)==3.f && contact.observe(fixed,40,2550,2670)==40,
+            "Short loss of depth and a real scene gap were treated alike");
+    std::printf("Stationary wall restraint | peak %.3f -> %.3f m in 480 simulated pairs.\n",excursion,filtered);
+}
+
 void wheelSeat() {
     WalkAvatar a{{29,5,6},true};
     WalkAnchor anchor;
@@ -261,7 +321,7 @@ void viewFit() {
     auto back=[&](const WalkObserver& v) {
         return std::hypot(v.pos[0]-player.position[0],v.pos[2]-player.position[2]);
     };
-    require(back(first)>4.f && back(first)<4.5f &&
+    require(back(first)>7.f && back(first)<7.8f &&
             first.pos[1]-player.position[1]<1.251f*back(first),
             "High pivot hid the character at level head pitch");
     for(int i=0;i<420;++i) {
@@ -313,7 +373,7 @@ void headsetFit() {
     };
     auto orig=pose(14.85f,7.17f,0,-13*rad,true,f);
     const auto back=a.position[2]-orig.pos[2],height=orig.pos[1]-a.position[1];
-    require(back>4.f && back<4.5f && height<5.3f && height>4.6f &&
+    require(back>6.9f && back<7.6f && height<7.8f && height>7.f &&
             height<=back*f.lowerSlope+.001f,"feet cropped or calibrated seat misplaced");
     auto target=fit.aim(orig,70*rad);
     auto wide=StereoFraming::from(-1.05f,.86f,-1.046f,.865f,-1.04f,1.032f);
@@ -810,7 +870,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

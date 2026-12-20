@@ -1,0 +1,69 @@
+# What the renderer can keep during a head turn
+
+The headset can see past the edges of GW2’s desktop view. A previous capture sometimes contains the missing geometry. Starting with 0.9.49.5, **True VR Mode** can select individual stationary objects during a small turn, before a whole saved angle would normally be useful. Live players, creatures and mounts continue to use the current world capture. They can still pop out if GW2 culls them.
+
+This is local visual history. The renderer has no authoritative entity IDs or notification when an object disappears. It cannot draw something the game has never submitted. It never asks the game to reveal entities, changes a target, or changes the game’s visibility rules. It stores no persistent object library.
+
+## Which geometry is eligible
+
+1. The capture worker looks for a perspective matrix consistent with the measured lens and depth equation of each accepted draw. It uses the existing private constant buffer. An unplaced batch, a shape hash or a buffer address cannot establish a stationary object.
+2. A candidate must be a single opaque, rigid model with at least 12 indexed triangles and a shader with fixed coverage. Skeletal input, dynamic or CPU-writable geometry, cutouts, glass, effects and screen-dependent materials are excluded from this new path. The player and every located skeleton exclude nearby props within 3.25 m. The body check continues through the packet after the camera fit reaches its limit. A rigid accessory with an unrecognized owner or a distant pivot can still be misclassified.
+3. The catalog checks world position, orientation and scale across at least three observations spanning 150 ms or more. The camera must change by more than 18 cm or about 0.69 degrees. The pivot must have been observed inside the desktop view. Displacement is checked against the original placement, so slow motion cannot accumulate through a chain of small steps.
+4. An object can reappear at the edge only while the new capture permits it. A current observation wins, including a replacement mesh near that pivot. A missing object inside the source view, a moved copy, an incompatible draw or the arrival of a nearby character can revoke permission. The renderer does not force an earlier level of detail over a new one.
+5. Outside the source view the renderer can keep a confirmed object for at most 1.6 seconds and 5 m of travel from the last observation. The retained draw has its own age check at the start of each stereo pair. The object may briefly remain if it is removed out of sight. A gap over 400 ms, a sequence break, a map restart or an avatar jump greater than 6 m clears recognition.
+
+[Catalog](../tests/SceneryCatalog.h) tracks up to 2,048 placements in memory. The extra path admits at most 128 retained draws and 500,000 indices. It shares the existing three saved angles, 3,840 draw records and 512 MiB packet budget in [NativeStereo](../tests/NativeStereo.h). The full cost of a retained packet counts even when part of it is hidden. A permit alone cannot restore an evicted resource.
+
+Terrain batches with only a common world transform and verified instance groups still use the earlier [view history](../tests/ViewHistory.h). Those views can last up to 12 seconds and 25 m of travel. The per-object lifetime applies only to the new catalog. Earlier manual angles also suppress recognized skeletal draws, writable meshes and objects requiring a current permit. Original captures are also used for rendering the current pair at headset cadence between game refreshes. That can show an older character pose briefly even though it is excluded from the catalog.
+
+## What prevents a jump
+
+[Scene registration](../tests/RigidScene.h) checks captured matrices against the camera. For a direct world projection at least four distinct draws must agree. For a model-relative correction it takes at least eight, using three separate origins. Both paths require two vertex programs, a three-quarter majority among plausible candidates and a small rotation about the existing orbit pivot. Relative correction alone is limited to three consecutive captures. A correction changes the private scene and its lighting metadata for both eyes. It never adjusts the input pose, the game camera or the player’s heading.
+
+Before drawing older meshes, the solid surface renderer can reuse the depth from its current reference render. The two private depth targets exchange roles. This costs one additional 32-bit depth surface per active renderer, roughly 14.9 MiB at 1,973 pixels square, without a CPU readback or an extra scene render. The [material geometry shader](../src/ShaderLink.cpp) checks triangles wholly inside the current source view. It drops an old triangle if the center and three interior positions agree with current depth, within 0.25 percent of distance bounded to 6–75 mm. Partial coverage, a closer occluder and triangles crossing the edge retain their normal depth test. This is a sampled check. Very narrow details and intersections can still be ambiguous.
+
+The same shader reconstructs the homogeneous coordinate before applying the camera translation. A finite point inside the rounding interval of its measured depth equation uses exactly one. Directions and custom depths retain their measured values. Base surfaces and effects share this calculation so equal-depth blending remains consistent.
+
+## What the measurements mean
+
+The [image check](../tools/MeasureRegistration.py) projects textured points from a recorded left eye with valid depth into a second stereo pair. A two-parameter fit uses alternating tiles from the second left eye. Remaining left tiles and the corresponding right tiles are held out. Matches are chosen before fitting. The image check runs offline. The add-on uses matrix evidence at runtime.
+
+In an earlier Lion’s Arch turn, two independent source frames singled out the same jump. These are held-out median errors in destination pixels, with depth edges excluded. They measure the part of the recorded motion a rotation about the game pivot could explain.
+
+| Reference → sample | Left as recorded | Left with fitted orbit | Right as recorded | Right with fitted orbit |
+| --- | ---: | ---: | ---: | ---: |
+| 5 → 7 | 10.31 | 0.58 | 10.10 | 0.57 |
+| 11 → 7 | 10.42 | 0.68 | 10.54 | 0.67 |
+| 5 → 6 | 0.08 | 0.08 | 0.07 | 0.07 |
+| 5 → 8 | 0.23 | 0.28 | 0.25 | 0.34 |
+
+Across nine earlier recordings, 174 of 198 comparisons had enough matches. The two source frames per recording reuse target frames, so several comparisons can reflect a single incident. Another take had roughly nine pixels of displacement in both eyes. A third contained neighboring surfaces with different motion. Some mismatches remained after fitting a single rotation. None of these numbers establish the new build’s performance or comfort in a headset.
+
+Run the check on a local simulator recording with eye images, native depth, and matching pose files. Only frames with saved native depth can serve as the reference. Use a stationary avatar and a fixed zoom.
+
+```powershell
+python -B tools/MeasureRegistration.py path/to/eyes/series/01 5 6 7 8 --smooth
+```
+
+[RegistrationTests](../tests/RegistrationTests.cpp) checks object identity, camera evidence and expiry. [StreamReplayTests](../tests/StreamReplayTests.cpp) compares both eye images and the depth buffers against an uncropped control. The fixture moves a live actor and culls a post during a small turn, then turns back after the post has been removed. A stationary bystander and its separately drawn accessory vanish on the same frame as the post. Only the post may be recovered at that edge. It also tests a 6 mm overlap with a separate off-screen object. These are controlled Direct3D scenes.
+
+For an optional measurement on the local GPU, run the following from the project root after a Windows release build. The test renders a 256 × 256 grid through both eyes at 1,973 × 1,973 pixels per eye. It uses a standalone D3D11 device and waits for hardware counters. Only the test does this.
+
+```powershell
+.\build\Release\StreamReplayTests.exe --scenery-cost
+```
+
+| Controlled input for one stereo pair | Triangles in | Triangles out | Pixel shader invocations |
+| --- | ---: | ---: | ---: |
+| Current surface alone | 262,144 | 262,144 | 4,374,882 |
+| Overlap with filtering off | 524,288 | 524,288 | 8,764,566 |
+| Overlap with filtering on | 524,288 | 266,224 | 4,436,884 |
+| Distinct depth with filtering on | 524,288 | 524,288 | 4,374,882 |
+
+On the development GPU the check removed 258,064 of the 262,144 extra triangles in the overlap case. All the different-depth triangles reached rasterization and the ordinary depth test hid the far surface. Timings depend on hardware and clock speed. This isolates a single operation, so it cannot predict gameplay frame rate.
+
+## Reading a live session
+
+In the Nexus log, **Scene evidence** counts recognized matrices, agreement, corrections, observations, retired records and admitted old draws for each reporting interval. These counts measure submitted work. A retained draw can still be clipped or occluded. If matrices, confirmed placements or early retentions stay at zero during turns, the corresponding path has not demonstrated coverage on that map.
+
+**Stereo window** reports submission cadence, age of the world capture and camera distance changes. **Stereo work** reports the worker, sampled GPU timing and time spent bringing in fresh scenes. A long gap between submissions is not a compositor drop count. Check both logs against actual head turns. Exact headset behavior and performance still require a live run.

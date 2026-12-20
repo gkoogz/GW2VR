@@ -13,6 +13,7 @@ class BoomProbe {
     Ptr<ID3D11Query> fence_;
     BoomRay previous_{};
     BoomLimit limit_;
+    BoomContact contact_;
     BoomField field_;
     uint64_t last_{};
     unsigned scene_{};
@@ -38,17 +39,17 @@ class BoomProbe {
     }
 public:
     void reset() noexcept {
-        field_.clear();previous_={};last_=0;limit_={};scene_=0;
+        field_.clear();previous_={};last_=0;limit_={};contact_={};scene_=0;
     }
     template<class World>
-    void update(ID3D11Device* device,ID3D11DeviceContext* ctx,World& world,
+    bool update(ID3D11Device* device,ID3D11DeviceContext* ctx,World& world,
                 const good_render::Camera& camera,WalkObserver& observer,bool history,
                 uint64_t now,unsigned sequence) noexcept {
         const auto ray=BoomRay::from(camera,observer);
-        if(!ray.length || !sequence) {reset();return;}
-        if(failed_) return;
+        if(!ray.length || !sequence) {reset();return false;}
+        if(failed_) return false;
         try {
-            if(!fence_ && !init(device)) {failed_=true;return;}
+            if(!fence_ && !init(device)) {failed_=true;return false;}
             if(pending_) {
                 const HRESULT ready=ctx->GetData(fence_.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
                 if(ready==S_OK) {
@@ -60,10 +61,10 @@ public:
                             ctx->Unmap(staging_.Get(),0);
                         }
                     }
-                } else if(FAILED(ready)) {failed_=true;return;}
+                } else if(FAILED(ready)) {failed_=true;return false;}
             }
             const float reach=field_.distance(ray,now);
-            limit_.measured(reach,now);
+            limit_.measured(contact_.observe(ray,reach,field_.stamp(),now),now);
             const float length=limit_.distance(ray.length,now);
             const bool changed=!previous_.matches(ray);
             if(!pending_ && (changed || (sequence!=scene_ && now-last_>=72))) {
@@ -80,8 +81,8 @@ public:
                 ctx->End(fence_.Get());
                 pending_=true;last_=now;scene_=sequence;previous_=ray;
             }
-            ray.shorten(camera,length,observer);
-        } catch(...) {failed_=true;}
+            return ray.shorten(camera,length,observer);
+        } catch(...) {failed_=true;return false;}
     }
 };
 } // namespace vr

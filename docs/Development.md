@@ -8,6 +8,7 @@ Use the [Windows build instructions](../README.md#build-the-headset-add-on) firs
 2. [Bridge.cpp](../src/Bridge.cpp) pairs the world color and depth supplied by Good Render with the camera that produced them. [LabControl.h](../tests/LabControl.h) handles capture, mode transitions and recovery.
 3. [LabEyes.h](../tests/LabEyes.h) adopts each complete scene, latches the pair settings and calls [NativeStereo.h](../tests/NativeStereo.h) to draw the mesh packets. [LitStereo.h](../tests/LitStereo.h) handles light, sky, depth recovery and compositing. The renderer submits later effects against the depth of the corresponding eye.
 4. [StereoFraming.h](../src/StereoFraming.h) computes the angular limits used by [LabHeadInput.h](../tests/LabHeadInput.h). [ViewHistory.h](../tests/ViewHistory.h) decides which earlier directions can extend a turn. Keep movement independent of headset orientation when testing any change here.
+5. [RigidScene.h](../tests/RigidScene.h) checks agreement between world transforms and the reported camera. [SceneryCatalog.h](../tests/SceneryCatalog.h) tracks stationary placements through consecutive captures. [Scenery.md](Scenery.md) explains how to check actual image motion and interpret the log.
 
 ## Local checks
 
@@ -17,13 +18,13 @@ With a configured build directory, build these targets and run CTest from the so
 $targets = @(
   'GW2VRLab', 'HostTests', 'LabTests', 'StreamReplayTests', 'InstanceTests',
   'WalkAnchorTests', 'WorldTransitionTests', 'HeadHoldTests', 'StrafeTests',
-  'MaterialTests', 'LitStereoTests', 'AuditRunTests'
+  'MaterialTests', 'LitStereoTests', 'AuditRunTests', 'RegistrationTests', 'ObserverTests', 'PacingTests'
 )
 cmake --build build --config Release --target $targets
-ctest --test-dir build -C Release --output-on-failure -R '^(LabHost|LabRetry|LabLightStart|StreamReplay|Instance|WalkAnchor|WorldTransitions|HeadHold|Strafe|Material|LitStereo|AuditRun)$'
+ctest --test-dir build -C Release --output-on-failure -R '^(LabHost|LabRetry|LabLightStart|StreamReplay|Instance|WalkAnchor|WorldTransitions|HeadHold|Strafe|Material|LitStereo|AuditRun|Registration|Observer|Pacing)$'
 ```
 
-Some checks need a D3D11 hardware adapter. Separate skipped tests from passed tests. For the complete offline group, build the test targets and run `ctest --test-dir build -C Release -L offline-vr --output-on-failure`. For the Python comparisons, install NumPy in a local Python environment and run `python -B -m unittest discover -s tools -p "Test*.py"`.
+Some checks need a D3D11 hardware adapter. Separate skipped tests from passed tests. For the complete offline group, build the test targets and run `ctest --test-dir build -C Release -L offline-vr --output-on-failure`. For the Python comparisons, install NumPy, SciPy and Pillow in a local Python environment and run `python -B -m unittest discover -s tools -p "Test*.py"`.
 
 ## Read a comparison
 

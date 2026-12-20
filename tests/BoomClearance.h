@@ -98,6 +98,7 @@ public:
         source_=ray;at_=at;
         return true;
     }
+    uint64_t stamp() const noexcept {return at_;}
     float distance(const BoomRay& ray,uint64_t now) const noexcept {
         if(!at_ || now<at_ || now-at_>340 || !source_.matches(ray)) return 0;
         float offset[3];
@@ -117,6 +118,65 @@ public:
             hits[k]=t;
         }
         return hits[4]>=40?40.f:std::max(BoomRay::start,hits[4]-BoomRay::clearance);
+    }
+};
+
+// A turn of the head changes which meshes GW2 submits, even though
+// the segment from the player to the Fixed Mode seat has not moved.
+// A newly empty probe is not evidence that a wall has gone away.
+// Retain only independently confirmed contacts on the same path.
+class BoomContact {
+    BoomRay path_{};
+    uint64_t changed_{},last_{},sample_{},candidateAt_{};
+    float candidate_{},held_{40.f};
+
+    bool samePath(const BoomRay& ray) const noexcept {
+        if(!path_.length) return false;
+        float start=0,end=0;
+        for(int k=0;k<3;++k) {
+            const float a=ray.pivot[k]-path_.pivot[k];
+            const float b=a+ray.axis[k]*ray.length-path_.axis[k]*path_.length;
+            start+=a*a;
+            end+=b*b;
+        }
+        // Compare to the last accepted path, so sub-threshold movement
+        // still accumulates when the player starts walking slowly.
+        return start<=.025f*.025f && end<=.025f*.025f;
+    }
+public:
+    float observe(const BoomRay& ray,float hit,uint64_t sample,uint64_t now) noexcept {
+        if(now<last_ || now-last_>1000 || !samePath(ray)) {
+            *this={};
+            path_=ray;
+            changed_=now;
+        }
+        last_=now;
+        const bool moving=now-changed_<160;
+        const bool solid=hit>=BoomRay::start && hit<ray.length;
+        // Re-evaluating a single depth field between XR pairs is never
+        // an independent observation. Do not lock a pre-turn sample.
+        const bool fresh=sample>sample_ && sample>=changed_ && sample<=now && now-sample<=340;
+        // The first GPU result may arrive after the motion grace period,
+        // especially at startup. Use it for immediate clearance. It must
+        // still be confirmed independently before it can persist.
+        const bool initial=fresh && !sample_;
+        if(fresh) {
+            sample_=sample;
+            if(!solid || hit>=held_-.08f) candidateAt_=0;
+            else if(candidateAt_ && sample-candidateAt_<=320 && std::abs(candidate_-hit)<=.35f) {
+                // The clearance already provides 70 cm of margin.
+                held_=std::min(candidate_,hit);
+                candidateAt_=0;
+            } else {
+                candidate_=hit;
+                candidateAt_=sample;
+            }
+        }
+        // During real travel, react immediately to walls. At rest,
+        // reject a transient sliver and sub-clearance surface noise.
+        if(moving || initial) return hit;
+        if(held_<40.f) return held_;
+        return solid ? 0.f : hit;
     }
 };
 

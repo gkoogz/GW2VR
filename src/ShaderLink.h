@@ -25,11 +25,14 @@ bool supportsMaterialInputs(const void* ps, std::size_t size) noexcept;
 struct MaterialTransform {
     float clip[16]{};
     float avatar[16]{};
-    // Positive only for a linked late surface with a measured directional
-    // backdrop. Geometry projected at this clip plane is already in the sky.
-    float skyPlane[4]{};
+    // Source-clip to the current primary camera, only for rolling geometry.
+    float primary[16]{};
+    // X,Y describe a measured sky plane on linked late surfaces.
+    // Z,W hold the source clip coefficients A,B. A zero B bypasses
+    // conversion for the independent reflection projection.
+    float depth[4]{};
 };
-static_assert(sizeof(MaterialTransform)==144);
+static_assert(sizeof(MaterialTransform)==208);
 // Preserve the original typed interpolants and position register for a
 // private material pass. Does not alter the original vertex program.
 bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason = nullptr);

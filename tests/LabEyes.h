@@ -2,6 +2,7 @@
 #include "CapturedBatch.h"
 #include "BoomProbe.h"
 #include "SceneClock.h"
+#include "StereoPacing.h"
 #include "NativeStereo.h"
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
@@ -139,6 +140,7 @@ class Eyes {
     WalkAnchor walkAnchor_;
     BoomProbe boom_;
     ZoomSmoothing zoomSmoothing_;
+    bool boomContact_{};
     SeatFit seatFit_;
     StereoFraming optics_{};
     WalkObserver observer_{};
@@ -175,7 +177,8 @@ class Eyes {
         observerYaw=std::numeric_limits<float>::quiet_NaN();
     }
     float advance_{};
-    bool refreshing_{},importedThisFrame_{};
+    StereoPacing::Work::Import lastImport_{};
+    bool refreshing_{},importedThisFrame_{},deferredToEnd_{};
     // Only the XR thread owns the immediate context. The producer has
     // completed its fence before publishing this single, immutable packet.
     // Import the textures and launch at most one builder per display frame.
@@ -186,10 +189,17 @@ class Eyes {
         if(!batch) return;
         importedThisFrame_=true;
         building_=batch->sequence;
+        const auto received=monotonicMs();
+        lastImport_.evidence=batch->evidence;
+        if(batch->sealedAt>0 && batch->sealedAt<=batch->readAt &&
+           batch->readAt<=batch->publishedAt && batch->publishedAt<=received) {
+            lastImport_.fence=float(batch->readAt-batch->sealedAt);
+            lastImport_.decode=float(batch->publishedAt-batch->readAt);
+            lastImport_.queue=float(received-batch->publishedAt);
+        }
 #ifdef GW2VR_EYE_AUDIT
         eyeState(sequence_,2);
         auditReceived_=GetTickCount64();
-        const auto received=monotonicMs();
         if((building_%3)==0) {
             FILE* log=nullptr;
             if(!fopen_s(&log,GW2VR_AUDIT_DIR "capture.tsv","a") && log) {
@@ -230,8 +240,8 @@ class Eyes {
                 FILE* fp=nullptr;
                 if(!fopen_s(&fp,GW2VR_AUDIT_DIR "uploads.tsv","a") && fp) {
                     std::fprintf(fp,"%u %llu %u %u %u %u\n",building_,batch->time,
-                         unsigned(lights.atlas!=nullptr),unsigned(lights.atlasView.Get()!=nullptr),
-                         unsigned(lights.view.Get()!=nullptr),unsigned(lights.mirror.Get()!=nullptr));
+                         unsigned(lights.atlas!=nullptr),unsigned(lights.atlasView!=nullptr),
+                         unsigned(lights.view!=nullptr),unsigned(lights.mirror!=nullptr));
                     std::fclose(fp);
                 }
             }
@@ -270,6 +280,7 @@ class Eyes {
                 catch(...) { nextLight_={}; }
             }
             stage(12);
+            lastImport_.upload=float(monotonicMs()-received);
             Microsoft::WRL::ComPtr<ID3D11Device> dev=device;
             if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) ||
                (lights.ticket && !lights.vb))) {
@@ -298,7 +309,7 @@ class Eyes {
                 ]() mutable {
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
-                                 &batch->between,positions.get());
+                                 &batch->between,positions.get(),std::move(batch->fringe));
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif
@@ -428,12 +439,18 @@ public:
         recenter();
         observer_={};player_={};nextPlayer_={};offset_={};
         sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
+        deferredToEnd_=false;lastImport_={};
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
         surfaceReport.store({});
         // The producer must see this acknowledgement before reusing sequence
         // numbers or releasing a single borrowed DXGI handle.
         retired=true;
+    }
+    StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
+    bool boomContact() const noexcept {return boomContact_;}
+    unsigned lightReuses() const noexcept {
+        return unsigned(lightReader_.reuses()+atlasReader_.reuses()+reflectionReader_.reuses());
     }
     // A game frame can finish while we are rendering the eyes. If the
     // builder is idle, let it run during the normal wait for the next
@@ -445,10 +462,11 @@ public:
             consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
     }
     void afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+        deferredToEnd_=false;
         if(acceptsEarlyPacket()) beginImport(device,ctx,true);
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& fresh,bool lockHeading=true,
-                 unsigned cameraOrigin=0,TrackedView tracked={}) {
+                 unsigned cameraOrigin=0,TrackedView tracked={},bool preferSubmission=false) {
         importedThisFrame_=false;
         if(discard.load()) {
             retireIfClosed();
@@ -595,6 +613,8 @@ public:
                         surveyViews=unsigned(result->rollingSeeds());
                         historyViews=unsigned(result->rollingViews());
                         historyDraws=unsigned(result->rollingDraws());
+                        lastImport_.evidence.held=result->heldObjects();
+                        lastImport_.evidence.early=result->earlyObjects();
                         origin_=anchor_=incoming_;
                         player_=nextPlayer_;
                         // A solve can arrive on a later scene. Adopt its
@@ -655,7 +675,17 @@ public:
         }
         stage(9);
         eyeMark(1);
-        beginImport(device,ctx,false);
+        // A newly arrived packet cannot change this pair. Its resource
+        // copies and builder would compete with the pending eye draws.
+        // Submit first whenever a live walking pair can already be drawn.
+        // One missed end callback (tracking loss, reset, etc.) restores
+        // the normal import path so a queued packet can never starve.
+        const bool defer=preferSubmission && !deferredToEnd_ && !pending_.valid() &&
+            live_ && show && sequence_>mapThrough.load() && !failed && !discard &&
+            continuous && rememberTurns && followAvatar && !menuActive_ && !panorama &&
+            !liveFront && GetTickCount64()-liveTime_<=staleAfterMs.load();
+        deferredToEnd_=defer;
+        if(!defer) beginImport(device,ctx,false);
         stage(13);
         // Latch per-pair settings together. Changes from the UI must
         // never affect only the second eye.
@@ -668,8 +698,9 @@ public:
         const auto now=GetTickCount64();
         const auto age=now-liveTime_;
         if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
-        const bool stale=continuous && !manual && (menuActive_ || age>staleAfterMs.load() ||
-                          (mapThrough.load() && sequence_<=mapThrough.load()));
+        const unsigned mapEnd=mapThrough.load();
+        const bool oldWorld=mapEnd && sequence_<=mapEnd;
+        const bool stale=continuous && !manual && (menuActive_ || age>staleAfterMs.load() || oldWorld);
         const bool chase=walking && followAvatar;
         if(!chase || !lockHeading || !player_.valid) walkAnchor_.reset();
         // Never acquire a new locked heading from an expired geometry packet.
@@ -688,9 +719,14 @@ public:
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);
+        boomContact_=false;
         if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
-            boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_);
-        else boom_.reset();
+            boomContact_=boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_);
+        // A transient gap in geometry must not discard confirmed wall
+        // clearance. World, mode and avatar changes still retire it.
+        else if(!fixed || !live_ || !show || failed || !player_.valid ||
+                menuActive_ || age>1000 || oldWorld)
+            boom_.reset();
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;
@@ -793,7 +829,9 @@ public:
         }
 #endif
         if(!index && solid && hasLighting && lighting_.separated) {
-            lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
+            bool captured=false;
+            const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
+                captured=true;
                 live_->draw(ctx,reference,w,h,camera,false,true,false,false,&stableLight_);
                 if(auto* log=ledger::observer)
                     parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Desktop,lighting_.info,
@@ -804,6 +842,7 @@ public:
 #endif
                 return live_->depthView();
             });
+            if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
         }
         if(!index && solid && hasLighting &&
            (live_->refractiveInputs()&Material::reflection) && live_->mirror()) {

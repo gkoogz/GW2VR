@@ -3,6 +3,7 @@
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <algorithm>
+#include <array>
 
 namespace vr {
 // One mutable attachment per publisher. Only the NT handle and metadata
@@ -161,13 +162,59 @@ public:
     }
 };
 
+// Lease one private copy per in-flight scene. The reader, both eyes and
+// every saved angle share the lease. A raw view by itself is a borrow.
+struct PrivateLight {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srv;
+};
+using LightLease=std::shared_ptr<const PrivateLight>;
+
+class LightPool {
+    // Primary, builder, three saved views and one spare. Keep at most
+    // one idle allocation after each acquisition. Unusually long-lived
+    // references can spill to unpooled, immutable private copies.
+    std::array<LightLease,6> slots_{};
+    ID3D11Device* device_{};
+    UINT width_{},height_{};
+    DXGI_FORMAT format_{};
+    size_t reuses_{};
+public:
+    size_t reuses() const noexcept {return reuses_;}
+    LightLease acquire(ID3D11Device* device,const D3D11_TEXTURE2D_DESC& d) {
+        if(device!=device_ || width_!=d.Width || height_!=d.Height || format_!=d.Format) {
+            slots_={};
+            device_=device;
+            width_=d.Width;height_=d.Height;format_=d.Format;
+        }
+        LightLease* empty=nullptr;
+        LightLease choice;
+        bool spare=false;
+        for(auto& target:slots_) {
+            if(target && target.use_count()==1) {
+                if(!choice) choice=target;
+                else if(!spare) spare=true;
+                else target.reset();
+            }
+            if(!target && !empty) empty=&target;
+        }
+        if(choice) {++reuses_;return choice;}
+        auto output=std::make_shared<PrivateLight>();
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&output->texture)) ||
+           FAILED(device->CreateShaderResourceView(output->texture.Get(),nullptr,&output->srv))) return {};
+        if(empty) *empty=output;
+        return output;
+    }
+};
+
 class LightReader {
     AtlasStrips strips_;
     std::shared_ptr<LightTicket> ticket_;
     std::shared_ptr<const LightHandle> opened_;
-    ComPtr<ID3D11Texture2D> shared_,local_;
+    ComPtr<ID3D11Texture2D> shared_;
     ComPtr<IDXGIKeyedMutex> mutex_;
-    ComPtr<ID3D11ShaderResourceView> view_;
+    LightPool pool_;
+    LightLease local_;
     bool held_{};
     bool release() {
         if(!held_) return true;
@@ -185,7 +232,7 @@ public:
     void reset() {
         release();
         ticket_.reset();opened_.reset();strips_={};
-        view_.Reset();mutex_.Reset();local_.Reset();shared_.Reset();
+        mutex_.Reset();local_.reset();shared_.Reset();pool_={};
     }
     // May be called by the private resource builder. No context access here.
     bool open(ID3D11Device* device,const std::shared_ptr<LightTicket>& ticket,UINT w,UINT h,
@@ -221,26 +268,26 @@ public:
         d.Format=format;
         d.MiscFlags=0;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        view_.Reset();
-        local_.Reset();
-        if(FAILED(device->CreateTexture2D(&d,nullptr,&local_)) ||
-           FAILED(device->CreateShaderResourceView(local_.Get(),nullptr,&view_)) ||
-           mutex_->AcquireSync(1,0)!=S_OK) return fail();
+        local_.reset();
+        try { local_=pool_.acquire(device,d); }
+        catch(const std::bad_alloc&) {return fail();}
+        if(!local_ || mutex_->AcquireSync(1,0)!=S_OK) return fail();
         ticket_=ticket;
         held_=true;
         return true;
     }
-    ID3D11ShaderResourceView* view() const { return view_.Get(); }
+    LightLease view() const {return local_;}
+    size_t reuses() const noexcept {return pool_.reuses();}
     // XR thread only. Both eyes and all later head poses sample the same
     // private copy, even if the game immediately reuses the shared surface.
     bool copy(ID3D11DeviceContext* ctx) {
         if(!held_ || !ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
         ComPtr<ID3D11Device> a,b;
         ctx->GetDevice(&a);
-        local_->GetDevice(&b);
+        local_->texture->GetDevice(&b);
         if(a.Get()!=b.Get()) return false;
-        if(ticket_->handle->format==DXGI_FORMAT_R32G32_FLOAT) strips_.copy(ctx,local_.Get(),shared_.Get(),false);
-        else ctx->CopyResource(local_.Get(),shared_.Get());
+        if(ticket_->handle->format==DXGI_FORMAT_R32G32_FLOAT) strips_.copy(ctx,local_->texture.Get(),shared_.Get(),false);
+        else ctx->CopyResource(local_->texture.Get(),shared_.Get());
         return release();
     }
 };

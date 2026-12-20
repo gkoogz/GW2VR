@@ -77,6 +77,8 @@ class DrawBatch {
     // angles fit their own mesh independently and cannot evict that map.
     // No source pixels, camera pose or geometry are restored from it.
     CalibrationCache primaryCalibration_;
+    scenery::CameraFit cameraFit_;
+    scenery::Catalog catalog_;
     size_t primaryPrograms_{};
     bool returningPrimary_{};
     good_render::Camera pose_{};
@@ -199,9 +201,7 @@ class DrawBatch {
     bool allowFx_{};
     unsigned fxStart_{};
     double startMs_{},stageMs_{};
-#ifdef GW2VR_EYE_AUDIT
     double sealedAt_{};
-#endif
     Ptr<ID3D11Query> fence_;
     std::shared_ptr<Calibration> camera_;
     UINT bytes_{}, totalIndices_{}, registered_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
@@ -475,9 +475,7 @@ class DrawBatch {
         auto frame=std::make_shared<CapturedBatch>();
         const auto readStarted=monotonicMs();
         frame->began=startMs_;
-#ifdef GW2VR_EYE_AUDIT
         frame->sealedAt=sealedAt_; frame->readAt=readStarted;
-#endif
         frame->stagingMs=stageMs_;
         frame->matched=matched_;
         frame->fx=fx_;
@@ -638,6 +636,22 @@ class DrawBatch {
                             +" | aligned draws "+std::to_string(frame->mesh.parts.size());
                 }
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
+                // Registration and scenery recognition use private, already
+                // mapped data on the capture worker. They must neither delay
+                // the game for a GPU read nor discard an otherwise good view.
+                try {
+                    if(frame->mergeAngle || frame->mesh.parts.empty()) {cameraFit_.reset();catalog_.reset();}
+                    else {
+                        frame->evidence.fit=cameraFit_.update(frame->camera,frame->avatar,frame->draws,
+                                                           frame->mesh,frame->sequence,frame->time);
+                        if(frame->evidence.fit.corrected) {
+                            frame->matched.info.camera=frame->fx.info.camera=frame->camera;
+                            if(frame->supplementTime==frame->time) frame->supplementCamera=frame->camera;
+                        }
+                        frame->fringe=catalog_.update(frame->camera,frame->avatar,frame->draws,
+                            cameraFit_.landmarks(),frame->sequence,frame->time,frame->evidence,cameraFit_.actors());
+                    }
+                } catch(...) {cameraFit_.reset();catalog_.reset();}
                 if(frame->sequence>1 && !frame->mesh.parts.empty()) {
                     try {
                         renewal_.collect(*frame,wantsShadows());
@@ -690,9 +704,7 @@ class DrawBatch {
                 finishedDraws_=unsigned(frame->draws.size());
                 finishedParts_=unsigned(frame->mesh.parts.size());
                 completed_=true;
-#ifdef GW2VR_EYE_AUDIT
                 frame->publishedAt=monotonicMs();
-#endif
                 if(publish) publishBatch(std::move(frame));
             }
             catch(...) {
@@ -771,6 +783,7 @@ public:
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
         primaryCalibration_={};primaryPrograms_=0;
+        cameraFit_.reset();catalog_.reset();
         sequence_=1;recalibrate_=true;
         returningPrimary_=learning_=interrupted_=sealed_=delivered_=false;
         unknownDraws_=constantBytes_=0;
@@ -1470,6 +1483,8 @@ public:
             p.draw.instanceCount=copies;
         }
         p.draw.stride=stride;
+        p.draw.transientGeometry=v.Usage>=D3D11_USAGE_DYNAMIC || i.Usage>=D3D11_USAGE_DYNAMIC ||
+                                 ((v.CPUAccessFlags|i.CPUAccessFlags)&D3D11_CPU_ACCESS_WRITE)!=0;
         if(!surfaceOnly && probe_.collect && overlay==OverlayBlend::None) try {
             probe_.stage(c,pool_,p.draw,!unfamiliar && primaryCalibration_.knownBinding(p.draw,b.ByteWidth),
                          UINT(expanded),cb.Get(),b.ByteWidth,{ib.Get(),UINT(startI),ibSize},indexSize,
@@ -1657,9 +1672,7 @@ public:
             materials_.sealGpu();
             stageMs_+=monotonicMs()-publishBegin;
             ctx->End(fence_.Get());
-#ifdef GW2VR_EYE_AUDIT
             sealedAt_=monotonicMs();
-#endif
             if(live && !recalibrate_ && matched_.color && matched_.depth) {
                 // Submit once, only after the last shared copies and key
                 // releases. Earlier staging-only fences can race the scene.

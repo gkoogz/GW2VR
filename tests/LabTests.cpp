@@ -748,6 +748,29 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         expect(seen.left!=seen.right,"Import during the wait broke stereo");
     }
     std::printf("PASS: imported during wait %u/6, submitted on following pair %u/6.\n",during.load(),nextDuring);
+    // Publish just after xrWaitFrame has returned. Building this new
+    // scene cannot affect the pair already due for submission.
+    static std::atomic<unsigned> lateImported{},lateShown{};
+    for(unsigned seq=61;seq<=66;++seq) {
+        delivery=walkingPanel(seq,8.f+.05f*float(seq-42));
+        lateImported=lateShown=0;
+        fake::onNextBegin([] {
+            publishBatch(std::move(delivery));
+            fake::onNextPair([] {
+                lateImported=importedBatch.load();
+                lateShown=lab::shown.load();
+            });
+        });
+        waitFor(session,[&]{return lab::shown==seq && consumedBatch==seq && lateShown!=0;},
+                "A packet delivered at frame begin never reached both eyes");
+        const auto stats=lab::surfaceReport.load();
+        expect(lateShown==seq-1 && lateImported==seq-1 && importedBatch==seq &&
+               stats.id==seq && stats.prefetched,
+               "Resource upload ran ahead of the stereo pair already due");
+        const auto seen=observe(session);
+        expect(seen.left!=seen.right,"Late packet changed only one eye");
+    }
+    std::puts("PASS: 6 late uploads deferred until both eyes submitted, then adopted.");
     session.selectGeometry(false);
     std::printf("PASS: submitted on the immediately following pair, ordinary import %u/6, early import %u/6.\n",
                 nextPair[0],nextPair[1]);

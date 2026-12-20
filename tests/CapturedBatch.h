@@ -6,6 +6,7 @@
 #include "SurfaceMesh.h"
 #include "good_render.h"
 #include "WalkAnchor.h"
+#include "SceneryCatalog.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -29,6 +30,8 @@ struct CapturedBatch {
     ULONGLONG time{};
     good_render::Camera camera{};
     WalkAvatar avatar{};
+    scenery::Evidence evidence{};
+    scenery::Fringe fringe;
     std::vector<Snapshot> draws;
     std::vector<Snapshot> surfaces;
     std::vector<BetweenFrame> between;
@@ -58,9 +61,7 @@ struct CapturedBatch {
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     double began{}, readMs{}, stagingMs{};
-#ifdef GW2VR_EYE_AUDIT
     double sealedAt{},readAt{},publishedAt{};
-#endif
 };
 // An atomic single-consumer handoff. No game objects are in this packet.
 inline std::shared_ptr<CapturedBatch> queuedBatch;

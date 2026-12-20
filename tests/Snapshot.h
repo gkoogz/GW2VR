@@ -62,6 +62,7 @@ struct Snapshot {
     // Always eligible for source depth. A complete original material can
     // also run in each eye. Never calibrate or retain as static scenery.
     bool surfaceOnly{};
+    bool transientGeometry{}; // CPU-writable, dynamic or staging source vertices or indices
     bool strictDepth{}; // source LESS, not LESS_EQUAL, on a read-only draw
     float sourceDepthBias{};
     uint64_t shadowId{}; // same-frame stream key only, zero if not paired

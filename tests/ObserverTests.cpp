@@ -1,6 +1,7 @@
 #include "Observer.h"
 #include "good_render.h"
 #include <DirectXMath.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -140,6 +141,8 @@ void reference() {
         const float n = scale*.1f, f = scale*1000;
         const auto src = ClipSource::perspective({1.7f, .81f}, scale, n, f, reversed);
         const Matrix m(src, eye);
+        Matrix finite=m;
+        expect(eyePointMatrix(src,eye,finite.m),"build finite point matrix");
         const float zn = reversed ? f : n, zf = reversed ? n : f;
         const auto projection = XMMatrixPerspectiveOffCenterLH(
             eye.left*zn, eye.right*zn, eye.down*zn, eye.up*zn, zn, zf);
@@ -152,6 +155,11 @@ void reference() {
             XMStoreFloat4(&expected, XMVector3Transform(p, projection));
             const auto actual = m(2.3f*scale/src.lens.tanX, -.47f*scale/src.lens.tanY,
                                   src.zScale*depth*scale + src.zBias, depth*scale);
+            const auto solid=finite(2.3f*scale/src.lens.tanX,-.47f*scale/src.lens.tanY,1,depth*scale);
+            nearValue(solid.x,expected.x,"point horizontal FOV");
+            nearValue(solid.y,expected.y,"point vertical FOV");
+            nearValue(solid.z,.08f*scale,"point clip depth");
+            nearValue(solid.w,expected.w,"point axial depth");
             nearValue(actual.x, expected.x, "asymmetric horizontal FOV");
             nearValue(actual.y, expected.y, "asymmetric vertical FOV");
             nearValue(actual.z, expected.z, "D3D depth");
@@ -160,6 +168,44 @@ void reference() {
     }
     expect(ClipSource{{1,1}, 1, 1, -.1f}.valid(), "infinite projection");
     expect(ClipSource{{1,1}, 1, 0, .1f}.valid(), "reversed infinite projection");
+}
+
+void longBoomPrecision() {
+    // An old view with a large camera baseline amplifies roundoff in
+    // h=(clip.z-A*clip.w)/B. Compare to direct double-precision projection.
+    double oldPeak=0,newPeak=0;
+    unsigned observations=0;
+    for(float scale:{1.f,39.37f}) for(float nearMetres:{.08f,.299f})
+    for(float side:{-.032f,.032f}) {
+        const auto clip=ClipSource::perspective({1.24517f,.700408f},scale,nearMetres*scale,702*scale);
+        Eye eye;
+        eye.left=side<0?-1.705f:-1.216f;eye.right=side<0?1.187f:1.668f;
+        eye.position[0]=side;
+        for(int i=0;i<720;++i) {
+            const float angle=i*6.2831853f/720;
+            const float sn=std::sin(angle),cs=std::cos(angle);
+            // Transform the saved camera into the new observer's basis.
+            const CameraDelta delta{{cs,0,-sn,0,1,0,sn,0,cs},
+                                     {-15.24f*sn,2.f,7.2f-15.24f*cs}};
+            Matrix prior(clip,eye,&delta),current(clip,eye,&delta);
+            expect(eyePointMatrix(clip,eye,current.m,&delta),"affine point projection");
+            const float x=scale*1.6f/clip.lens.tanX;
+            const float w=scale*16.3f;
+            const auto old=prior(x,0,clip.zScale*w+clip.zBias,w);
+            const auto point=current(x,0,1,w);
+            const double dx=double(x)*clip.lens.tanX*cs+double(w)*sn+
+                            scale*(double(delta.translation[0])-side);
+            const double depth=double(w)*cs-double(x)*clip.lens.tanX*sn+scale*double(delta.translation[2]);
+            const double exact=(2*dx/depth-(double(eye.right)+eye.left))/(double(eye.right)-eye.left);
+            oldPeak=std::max(oldPeak,1240*std::abs(double(old.x)/old.w-exact));
+            newPeak=std::max(newPeak,1240*std::abs(double(point.x)/point.w-exact));
+            nearValue(point.z/point.w,float(.08*scale/depth),"opaque reversed depth",1.e-7f);
+            ++observations;
+        }
+    }
+    std::printf("Long boom, %u observations at 2480 px. Largest X error %.6f px, finite point %.6f px.\n",
+                observations,oldPeak,newPeak);
+    expect(newPeak<.002 && newPeak<oldPeak*.1,"unstable affine eye projection");
 }
 
 void cameraMotion() {
@@ -224,6 +270,7 @@ int main() try {
     stereo();
     reference();
     cameraMotion();
+    longBoomPrecision();
     invalid();
     std::puts("PASS: observer turns, stereo, asymmetric projection, depth, camera motion, invalid inputs.");
     return 0;

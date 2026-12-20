@@ -26,6 +26,10 @@ Fixed Mode starts from the measured third-person camera on entry to a new instan
 
 Chat, the map and a background window suspend measurement and keep the last confirmed distance. A wheel event delivered to the foreground game while its focus flag is still catching up can wait up to 150 ms. A wall can shorten the measured orbit during a scroll. If that happens, move clear and scroll again. Previous slider values remain in the settings file for compatibility only.
 
+## Scenery during travel
+
+A new capture sequence clears the [scenery catalog](Scenery.md). A gap of more than 400 ms between captures also breaks recognition. The system needs fresh observations before it can reuse a stationary object outside the new view. It does not save objects to disk.
+
 ## Resolution and resources
 
 **Eye resolution** scales each dimension of the OpenXR recommended eye image. Smaller values reduce detail. You can select **42% (lighter)** before starting a session. At a constant runtime recommendation, the ratio of eye pixels to the 65% preset is approximately (42/65)², or 42%. Total frame time depends on rendering, transfer, reprojection and streaming costs. See [Steam Frame setup](SteamFrame.md).

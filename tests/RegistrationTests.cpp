@@ -1,0 +1,267 @@
+#include "SceneryCatalog.h"
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+using namespace vr;
+using namespace vr::scenery;
+namespace {
+void expect(bool value,const char* text) {if(!value) throw std::runtime_error(text);}
+WalkAvatar avatar{{-60.f,20.f,360.f},true};
+ClipSource clip{{1.24517f,.7004084f},39.37f,1.00008f,-3.15f};
+good_render::Camera orbit(float yaw,float pitch) {
+    good_render::Camera c{};
+    c.aspect=16.f/9.f;c.fov=2*std::atan(clip.lens.tanY);
+    c.projection[0]=1.f/clip.lens.tanX;c.projection[5]=1.f/clip.lens.tanY;
+    c.projection[10]=clip.zScale;c.projection[11]=1;c.projection[14]=clip.zBias;
+    Point x{std::cos(yaw),0,std::sin(yaw)};
+    Point z{-x.z*std::cos(pitch),std::sin(pitch),x.x*std::cos(pitch)};
+    const auto pos=Point::read(avatar.position)+Point{0,7.08f,0}-z*15.24f;
+    Rigid{x,z.cross(x),z,pos}.write(c);
+    return c;
+}
+std::vector<uint8_t> buffer(const Rigid& model,const good_render::Camera& camera,bool transposed) {
+    const auto v=model.then(Rigid::from(camera).inverse());
+    const Point rows[]={v.x,v.y,v.z,v.p*clip.unitsPerMeter};
+    float m[16];
+    for(unsigned r=0;r<4;++r) {
+        const float data[]={rows[r].x/clip.lens.tanX,rows[r].y/clip.lens.tanY,
+                            rows[r].z*clip.zScale+(r==3?clip.zBias:0.f),rows[r].z};
+        for(unsigned j=0;j<4;++j) m[transposed?4*j+r:4*r+j]=data[j];
+    }
+    std::vector<uint8_t> copy(208);
+    std::memcpy(copy.data()+48,m,64);
+    return copy;
+}
+struct Scene {
+    std::vector<Snapshot> draws;
+    SurfaceMesh mesh;
+    std::shared_ptr<Program> programs[2]={std::make_shared<Program>(),std::make_shared<Program>()};
+    Scene() {
+        for(unsigned n=0;n<18;++n) {
+            auto& s=draws.emplace_back();
+            s.vs=programs[n%2];s.material=std::make_shared<Material>();
+            s.indices.resize(72+6*n);s.stride=24;
+            mesh.parts.push_back({n,clip});
+        }
+    }
+    void pose(const good_render::Camera& camera,bool global,unsigned moving=0) {
+        for(unsigned i=0;i<draws.size();++i) {
+            Rigid model{{1,0,0},{0,0,-1},{0,1,0},{}};
+            if(!global) model.p=Point{float(i*7)-55.f,20.f,330.f+float(i)};
+            if(i<moving) model.p.x+=.27f;
+            draws[i].cb=buffer(model,camera,i%3==0);
+        }
+    }
+};
+void testRegistration(bool global) {
+    Scene data;
+    CameraFit fit;
+    unsigned corrected=0;
+    for(unsigned i=1;i<=240;++i) {
+        float a=float(i)*.03f,p=.36f*std::sin(float(i)*.024f);
+        auto truth=orbit(a,p);
+        const bool slip=i%7==0;
+        auto report=slip?orbit(a+.01467f,p+.00802f):truth;
+        data.pose(truth,global,slip?2:0);
+        const auto stats=fit.update(report,avatar,data.draws,data.mesh,i,100+i*43);
+        expect(stats.matrices==data.draws.size(),"Did not recognize projection in both matrix orders");
+        expect(stats.corrected==unsigned(slip),"Incorrect correction decision");
+        expect(Rigid::from(truth).agrees(Rigid::from(report),.00001f,.001f),"Rebuilt camera disagrees with draw pose");
+        corrected+=stats.corrected;
+    }
+    std::printf("PASS: %s matrices, %u corrected slips in 240 captures.\n",global?"world":"local",corrected);
+}
+struct Props {
+    Scene scene;
+    CameraFit fit;
+    Catalog catalog;
+    Evidence evidence;
+    unsigned seq{};
+    uint64_t now=100;
+    Token token{};
+    static constexpr unsigned moved=1,replaced=2,skinned=4,writable=8,alpha=16,closeBy=32,second=64,vanished=128,rider=256;
+    Fringe sample(float yaw,unsigned f=0,uint64_t advance=90,WalkAvatar player=avatar) {
+        auto c=orbit(yaw,0);
+        now+=advance;
+        evidence={};
+        scene.mesh.parts.clear();
+        for(auto& d:scene.draws) d.indices.clear();
+        auto push=[&](unsigned draw,Point p) {
+            auto& s=scene.draws.at(draw);
+            s.layout.clear();
+            s.indices.resize((f&replaced) && draw==0?96:72+6*(draw==2?0:draw));
+            s.vs=scene.programs[draw%2];
+            s.material->program=std::make_shared<PixelProgram>();
+            s.material->program->fixedCoverage=!(f&alpha);
+            s.transientGeometry=f&writable;
+            if((f&skinned) && !draw) s.layout.push_back({"BLENDINDICES"});
+            const Rigid model{{1,0,0},{0,0,-1},{0,1,0},p};
+            s.cb=buffer(model,c,draw%2==1);
+            scene.mesh.parts.push_back({draw,clip});
+        };
+        // A global transform must never be used as a model position.
+        push(1,{});
+        if(!(f&vanished))
+            push(0,Point::read(avatar.position)+((f&closeBy)?Point{1,0,0}:Point{f&moved?31.4f:30.3f,7.08f,10}));
+        if(f&second) push(2,Point::read(avatar.position)+Point{-6,7,10});
+        if(f&rider) {
+            push(4,Point::read(avatar.position)+Point{29.6f,5.9f,9.75f});
+            scene.draws[4].layout.push_back({"BLENDWEIGHT"});
+        }
+        evidence.fit=fit.update(c,player,scene.draws,scene.mesh,++seq,now);
+        return catalog.update(c,player,scene.draws,fit.landmarks(),seq,now,evidence,fit.actors());
+    }
+    Token establish(unsigned f=0) {
+        expect(sample(-.022f,f).tag(0)<=liveOnly,"Single observation granted retention");
+        expect(sample(-.012f,f).tag(0)<=liveOnly,"Premature retention");
+        const auto seen=sample(0,f);
+        expect(seen.tag(1)==unlocated,"Global camera pose catalogued as a prop");
+        return token=seen.tag(0);
+    }
+};
+void visibility() {
+    Props p;
+    expect(p.establish()>liveOnly,"Stable edge prop never admitted");
+    auto gap=p.sample(.04f,Props::vanished);
+    expect(gap.available(p.token) && gap.claim(p.token) && !gap.claim(p.token),"Duplicate or missing fringe draw");
+    expect(p.sample(.05f,Props::vanished).available(p.token),"Stale check discarded a nearby turn");
+    expect(p.sample(0,Props::vanished).missing.empty() && p.evidence.retired==1,"Destroyed prop in plain view survived");
+    expect(p.sample(.1f,Props::vanished).missing.empty(),"Destroyed prop resurrected after looking away");
+    for(auto flags:{Props::moved,Props::replaced,Props::skinned,Props::writable,Props::alpha,Props::closeBy,Props::rider}) {
+        Props t;
+        t.establish();
+        expect(!t.sample(.06f,flags).available(t.token),"Replaced, moving or unsafe surface retained");
+        expect(t.sample(.05f,Props::vanished).missing.empty(),"Retired surface reappeared");
+    }
+    for(auto flags:{Props::skinned,Props::writable,Props::alpha,Props::closeBy,Props::rider}) {
+        Props t;
+        expect(t.establish(flags)<=liveOnly,"Dynamic, cutout or near-player draw accepted as a landmark");
+    }
+    Props equipped;
+    equipped.establish();
+    expect(equipped.sample(.07f,Props::vanished|Props::rider).missing.empty(),
+           "Separate accessory retained at a new rider");
+    Props twins;
+    twins.establish(Props::second);
+    expect(twins.evidence.confirmed==2,"Identical meshes at distinct placements collided");
+    auto edge=twins.sample(.04f,Props::vanished|Props::second);
+    expect(edge.available(twins.token) && edge.missing.size()==1,"Did not preserve only the missing twin");
+    expect(twins.sample(.06f,Props::second).missing.empty(),"Live mesh doubled its retained twin");
+    Props still;
+    for(int i=0;i<10;++i) expect(still.sample(0).tag(0)<=liveOnly,"No independent camera baseline");
+    Props expired;
+    expired.establish();
+    for(int i=0;i<16;++i)
+        expect(expired.sample(.07f,Props::vanished,100).available(expired.token),"Unstable retention within horizon");
+    expect(expired.sample(.07f,Props::vanished,1).missing.empty(),"Expiry exceeded");
+    Props map;
+    map.establish();
+    map.seq=0;
+    expect(map.sample(.07f,Props::vanished).missing.empty(),"New map reused object ID");
+    Props pause;
+    pause.establish();
+    expect(pause.sample(.07f,Props::vanished,401).missing.empty(),"Interrupted captures reused a prop");
+    Props walk;
+    walk.establish();
+    auto travelled=avatar;travelled.position[0]+=5.1f;
+    expect(walk.sample(.07f,Props::vanished,170,travelled).missing.empty(),"Too much travel");
+    std::puts("PASS: stable props across a small turn, duplicate mesh placements, removal, motion, LOD, expiry and scene changes.");
+}
+void crowd() {
+    constexpr unsigned n=1600;
+    std::shared_ptr<Program> programs[]={std::make_shared<Program>(),std::make_shared<Program>()};
+    auto material=std::make_shared<Material>();
+    material->program=std::make_shared<PixelProgram>();
+    material->program->fixedCoverage=true;
+    std::vector<Snapshot> draws(n);
+    SurfaceMesh mesh;
+    for(unsigned i=0;i<n;++i) {
+        auto& d=draws[i];
+        d.material=material;d.vs=programs[i%2];d.indices.resize(60);d.stride=36;
+        // Distinct shape hints with a dense but regular arrangement.
+        d.vb.resize(36);
+        for(size_t k=0;k<d.vb.size();++k) d.vb[k]=uint8_t((i>>(k%2?8:0))&255);
+        mesh.parts.push_back({i,clip});
+    }
+    CameraFit fit;
+    Catalog catalog;
+    std::vector<double> costs;
+    for(unsigned j=1;j<=60;++j) {
+        auto camera=orbit(.09f*std::sin(j*.2f),-.04f);
+        for(unsigned i=0;i<n;++i) {
+            Rigid object{{1,0,0},{0,1,0},{0,0,1},{}};
+            object.p=Point::read(avatar.position)+Point{float(i%40)-20,5,float(i/40)+8};
+            draws[i].cb=buffer(object,camera,i%2);
+        }
+        const auto start=std::chrono::steady_clock::now();
+        Evidence evidence;
+        evidence.fit=fit.update(camera,avatar,draws,mesh,j,50*j);
+        const auto fringe=catalog.update(camera,avatar,draws,fit.landmarks(),j,50*j,evidence,fit.actors());
+        costs.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+        expect(!evidence.fit.corrected && evidence.fit.examined==1536 && evidence.fit.matrices==1536,
+               "Candidate ceiling or stable camera failed in dense scene");
+        expect(catalog.size()<=Catalog::capacity && fringe.missing.empty(),"Dense catalog exceeded its budget");
+        if(j>=4) expect(evidence.confirmed>=1500,"Stable landmarks lost at capacity");
+    }
+    // A crowd can exhaust both the landmark budget and the old
+    // 256-part body list before an idle actor is submitted. Its equipment
+    // must still lose permission, without suppressing the entire block.
+    auto camera=orbit(.09f*std::sin(60*.2f),-.04f);
+    constexpr unsigned nearGear=20+20*40,farProp=nearGear+10;
+    for(unsigned i=0;i<=256;++i) {
+        auto skin=draws[i<256?20:nearGear];
+        skin.layout.push_back({"BLENDINDICES"});
+        mesh.parts.push_back({unsigned(draws.size()),clip});
+        draws.push_back(std::move(skin));
+    }
+    Evidence late;
+    late.fit=fit.update(camera,avatar,draws,mesh,61,3050);
+    const auto last=catalog.update(camera,avatar,draws,fit.landmarks(),61,3050,late,fit.actors());
+    expect(fit.actors().size()==2 && late.fit.examined==1536,
+           "A late actor was lost or its identical body parts repeated");
+    expect(last.tag(nearGear)==liveOnly && last.tag(farProp)>liveOnly,
+           "Character protection failed beyond the landmark or body-part limit");
+    std::sort(costs.begin(),costs.end());
+    std::printf("PASS: dense synthetic scene, 1536 landmarks checked per capture. Median %.3f ms, p95 %.3f ms.\n",
+                costs[30],costs[56]);
+}
+void reject() {
+    Scene data;
+    CameraFit fit;
+    auto reported=orbit(.3f,.04f);
+    const auto captured=orbit(.32f,.04f);
+    data.pose(captured,true);
+    for(auto& d:data.draws) d.vs=data.programs[0];
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,1,10).corrected,"Single program steered the camera");
+    for(unsigned i=0;i<data.draws.size();++i) data.draws[i].vs=data.programs[i%2];
+    for(auto& d:data.draws) d.overlay=OverlayBlend::Add;
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,2,20).matrices,"Blended overlay voted");
+    for(auto& d:data.draws) {d.overlay=OverlayBlend::None;d.layout.push_back({"BLENDINDICES"});}
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,3,30).matrices,"Skeleton voted");
+    for(auto& d:data.draws) {d.layout.clear();d.cb.resize(24);}
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,4,40).matrices,"Truncated matrix voted");
+    data.pose(captured,false);
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,10,1500).corrected,"New world inherited previous landmarks");
+    data.pose(reported,false,12);
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,11,1550).corrected,"Moving props moved the world");
+    // One hovering object can contain many programs and submeshes
+    // with a shared origin. Its motion is never evidence of a slip.
+    const Rigid vehicle{{1,0,0},{0,1,0},{0,0,1},{-80,35,315}};
+    for(auto& d:data.draws) d.cb=buffer(vehicle,reported,false);
+    fit.reset();
+    fit.update(reported,avatar,data.draws,data.mesh,20,2000);
+    for(auto& d:data.draws) d.cb=buffer(vehicle,captured,false);
+    expect(!fit.update(reported,avatar,data.draws,data.mesh,21,2050).corrected,
+           "Multipart vehicle moved the camera");
+    data.pose(captured,true);
+    auto other=orbit(.9f,-.21f);
+    expect(!fit.update(other,avatar,data.draws,data.mesh,12,1700).corrected,"Unrelated camera accepted");
+}
+}
+int main() try {
+    testRegistration(true);testRegistration(false);reject();visibility();crowd();
+    std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"Scene registration failed. %s\n",e.what());
+    return 1;
+}

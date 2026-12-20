@@ -98,15 +98,19 @@ bool vertexLayout(const void* vs, std::size_t size, Layout& result, std::string*
 }
 
 bool eyeBuffer(ID3D11ShaderReflection* shader,bool material=false) {
-    const UINT matrices=material ? 2u : 1u;
+    const UINT matrices=material ? 3u : 1u;
     const UINT size=material ? sizeof(MaterialTransform) : 64u;
     D3D11_SHADER_INPUT_BIND_DESC b{};
-    if (FAILED(shader->GetResourceBindingDesc(0, &b)) || b.Type != D3D_SIT_CBUFFER ||
+    if(material && (FAILED(shader->GetResourceBindingDescByName("liveDepth",&b)) ||
+                    b.Type!=D3D_SIT_TEXTURE || b.Dimension!=D3D_SRV_DIMENSION_TEXTURE2D ||
+                    b.BindPoint || b.BindCount!=1)) return false;
+    if (FAILED(material ? shader->GetResourceBindingDescByName("Eye", &b) :
+                           shader->GetResourceBindingDesc(0, &b)) || b.Type != D3D_SIT_CBUFFER ||
         b.BindPoint != 0 || b.BindCount != 1) return false;
     auto* buffer = shader->GetConstantBufferByIndex(0);
     D3D11_SHADER_BUFFER_DESC cb{};
     if (!buffer || FAILED(buffer->GetDesc(&cb)) || cb.Type != D3D_CT_CBUFFER ||
-        cb.Size != size || cb.Variables != (material ? 3u : 1u)) return false;
+        cb.Size != size || cb.Variables != (material ? 4u : 1u)) return false;
     for(UINT i=0;i<matrices;++i) {
         auto* variable = buffer->GetVariableByIndex(i);
         auto* type = variable ? variable->GetType() : nullptr;
@@ -117,14 +121,14 @@ bool eyeBuffer(ID3D11ShaderReflection* shader,bool material=false) {
         if(FAILED(variable->GetDesc(&desc)) || desc.StartOffset!=64*i || desc.Size!=64) return false;
     }
     if(material) {
-        auto* plane=buffer->GetVariableByIndex(2);
+        auto* plane=buffer->GetVariableByIndex(matrices);
         auto* type=plane ? plane->GetType() : nullptr;
         D3D11_SHADER_TYPE_DESC t{};
         D3D11_SHADER_VARIABLE_DESC desc{};
         if(!type || FAILED(type->GetDesc(&t)) || t.Class!=D3D_SVC_VECTOR ||
            t.Type!=D3D_SVT_FLOAT || t.Rows!=1 || t.Columns!=4 || t.Elements ||
-           FAILED(plane->GetDesc(&desc)) || desc.StartOffset!=offsetof(MaterialTransform,skyPlane) ||
-           desc.Size!=sizeof(MaterialTransform::skyPlane)) return false;
+           FAILED(plane->GetDesc(&desc)) || desc.StartOffset!=offsetof(MaterialTransform,depth) ||
+           desc.Size!=sizeof(MaterialTransform::depth)) return false;
     }
     return true;
 }
@@ -213,8 +217,42 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
             cbuffer Eye : register(b0) {
                 row_major float4x4 clipTransform;
                 row_major float4x4 toAvatar;
-                float4 skyPlane;
+                row_major float4x4 toPrimary;
+                float4 depthParams;
             };
+            Texture2D<float> liveDepth : register(t0);
+            // Historical positions are expressed in the current desktop
+            // camera, with x and y already divided by the lens tangents.
+            // This test is shared by both eyes. No screen-space colour is
+            // ever stretched into a gap, and there is no depth bias.
+            bool insideSource(float3 p) {
+                return all(abs(p.xy)<p.z*.999);
+            }
+            bool occupied(float3 p) {
+                uint w,h;
+                liveDepth.GetDimensions(w,h);
+                float2 uv=p.xy/p.z*float2(.5,-.5)+.5;
+                float z=liveDepth.Load(int3(uv*float2(w,h),0));
+                // Native eye and source reference both store 0.08 / metres.
+                // Limit agreement to a thin band around the actual surface.
+                float band=clamp(.0025*p.z,.006,.075);
+                return z>0 && abs(p.z*z-.08)<=z*band;
+            }
+            bool currentSurface(float4 pa,float4 pb,float4 pc) {
+                float3 a=mul(float4(pa.xyw,1),toPrimary).xyz;
+                float3 b=mul(float4(pb.xyw,1),toPrimary).xyz;
+                float3 c=mul(float4(pc.xyw,1),toPrimary).xyz;
+                bool covered=false;
+                [branch] if(insideSource(a) && insideSource(b) && insideSource(c)) {
+                    float3 center=(a+b+c)/3;
+                    // Leave partially covered, disoccluded and boundary triangles
+                    // available. Never reject an entire draw from one depth tap.
+                    [branch] if(occupied(center))
+                        covered=occupied(lerp(center,a,.75)) && occupied(lerp(center,b,.75)) &&
+                                occupied(lerp(center,c,.75));
+                }
+                return covered;
+            }
             // A rigid weapon can have the same declaration as scenery.
             // Test the original capture, before applying head pose or IPD.
             bool nearPlayer(float3 p) {
@@ -229,10 +267,13 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 // scenery. The sky channel has already integrated it in the
                 // game's colour order. Check all three source vertices before
                 // the eye transform. Mixed-depth geometry is never rejected.
-                [branch] if(skyPlane.x>0) {
+                [branch] if(depthParams.x>0) {
                     float3 z=float3(src[0].pos.z,src[1].pos.z,src[2].pos.z);
                     float3 w=float3(src[0].pos.w,src[1].pos.w,src[2].pos.w);
-                    if(all(w>0) && all(abs(z-w*skyPlane.x)<=w*skyPlane.y)) return;
+                    if(all(w>0) && all(abs(z-w*depthParams.x)<=w*depthParams.y)) return;
+                }
+                [branch] if(toPrimary._44!=0) {
+                    if(currentSurface(src[0].pos,src[1].pos,src[2].pos)) return;
                 }
                 [branch] if(toAvatar._44!=0) {
                     float3 a=mul(float4(src[0].pos.xyw,1),toAvatar).xyz;
@@ -246,6 +287,16 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 }
                 [unroll] for (int i = 0; i < 3; ++i) {
                     Vertex v=src[i];
+                    // Reconstruct the homogeneous coordinate once, before
+                    // applying the boom translation. For finite points its
+                    // known value is one. Preserve directions and custom
+                    // depths outside the rounding interval of z=A*w+B.
+                    if(depthParams.w!=0) {
+                        float expected=depthParams.z*v.pos.w;
+                        float offset=v.pos.z-expected;
+                        float error=5.e-7*(abs(expected)+abs(v.pos.z)+abs(depthParams.w));
+                        v.pos.z=abs(offset-depthParams.w)<=error ? 1 : offset/depthParams.w;
+                    }
                     v.pos=mul(v.pos,clipTransform);
                     stream.Append(v);
                 }

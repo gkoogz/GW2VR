@@ -115,7 +115,10 @@ public:
         // Fit both offsets at once by projecting onto the disk. Fixing
         // the horizontal distance first gives height an infinite slope
         // at tangency and can reverse vertical motion during a scroll.
-        const float requested=std::min(16.f,.85f+.4f*room);
+        // Keep fine control close up. Past a 2.5 m safe radius, make
+        // use of the outer part of GW2's orbit. This is distance along
+        // the wheel curve, independent of how often XR samples the game.
+        const float requested=std::min(16.f,.85f+.4f*room+.52f*std::max(0.f,room-2.5f));
         const float slope=optics_.lowerSlope>0?std::min(1.25f,optics_.lowerSlope):1.25f;
         const float ceiling=std::max(shoulders,slope*requested);
         const float desired=std::min(shoulders+.8f*requested,ceiling);

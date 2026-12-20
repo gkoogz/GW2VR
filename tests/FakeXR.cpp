@@ -279,7 +279,8 @@ XrResult XRAPI_CALL requirements(XrInstance instance, XrSystemId id, XrGraphicsR
 
 namespace fake {
 #ifdef GW2VR_TEST_HANDOFF
-static std::atomic<void(*)()> delivery{},onWait{};
+static std::atomic<void(*)()> delivery{},onWait{},onBegin{};
+void onNextBegin(void (*deliver)()) {onBegin=deliver;}
 void onNextWait(void (*deliver)()) {onWait=deliver;}
 void onNextPair(void (*deliver)()) {delivery=deliver;}
 #endif
@@ -309,7 +310,7 @@ void finishAudit() {auditRun.done=true;}
 void reset(LUID adapter) {
     std::lock_guard guard(trackingLock);
 #ifdef GW2VR_TEST_HANDOFF
-    delivery=nullptr;onWait=nullptr;
+    delivery=nullptr;onWait=nullptr;onBegin=nullptr;
 #endif
     runtime = Runtime{};
     requestedDisplay=Display::Focused;
@@ -725,6 +726,9 @@ XrResult XRAPI_CALL xrBeginFrame(XrSession session, const XrFrameBeginInfo* info
     REQUIRE(active(session) && runtime.phase == Runtime::Waiting);
     REQUIRE(!info || info->type == XR_TYPE_FRAME_BEGIN_INFO);
     runtime.phase = Runtime::Drawing;
+#ifdef GW2VR_TEST_HANDOFF
+    if(auto deliver=fake::onBegin.exchange(nullptr)) deliver();
+#endif
     return XR_SUCCESS;
 }
 

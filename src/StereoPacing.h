@@ -1,0 +1,133 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include "SceneEvidence.h"
+
+namespace vr {
+// Observe successful stereo submissions only. Wall time is independent
+// of the OpenXR prediction clock. A wide gap is not proof that the
+// compositor dropped an image. Never retain a pose or a pointer sample.
+class StereoPacing {
+public:
+    // Wall durations include driver scheduling and any waits in the
+    // respective calls. A delayed GPU query belongs to an earlier pair.
+    struct Work {
+        double prediction{};
+        float prepare{},eyes{},submit{},gpu{};
+        unsigned age{};
+        struct Import {
+            float fence{},decode{},queue{},upload{};
+            scenery::Evidence evidence{};
+        } packet;
+    };
+    struct Report {
+        unsigned intervals{},fresh{},slow{},slowFresh{},shortened{};
+        float period{},p95{},peak{},reachStep{},heightStep{};
+        unsigned reuses{};
+        unsigned serial{},predictionGaps{},workOver{},workOverFresh{},imports{},gpuSamples{},gpuOver{};
+        float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
+        float averageAge{},maxAge{},maxSceneGap{};
+        Work::Import averageImport{},maxImport{};
+        scenery::Evidence evidence{};
+    };
+private:
+    static constexpr unsigned buckets=201;
+    std::array<unsigned,buckets> spread_{};
+    Report sample_{};
+    double start_{},last_{},prediction_{},lastFresh_{};
+    unsigned serial_{};
+    uint64_t generation_{};
+    unsigned scene_{},reuses_{};
+    float back_{},height_{};
+    bool fixed_{};
+public:
+    void cut() noexcept {scene_=0;}
+    bool pair(Report& out,double ms,float period,uint64_t generation,unsigned scene,
+              float back,float height,bool shortened,unsigned reuses,const Work& work) noexcept {
+        if(!scene || !generation || !std::isfinite(ms) || !(period>0 && period<=100)) {
+            cut();
+            return false;
+        }
+        const bool fixed=back>0 && std::isfinite(back) && std::isfinite(height);
+        const bool contiguous=scene_ && generation_==generation && scene>=scene_ &&
+            ms>last_ && ms-last_<=1000 && std::abs(period-sample_.period)<.1f;
+        if(!contiguous) {
+            start_=lastFresh_=ms;
+            sample_={};
+            sample_.period=period;
+            spread_={};
+            reuses_=reuses;
+        } else {
+            const float interval=float(ms-last_);
+            const bool fresh=scene!=scene_;
+            const bool slow=interval>2*period;
+            ++spread_[std::min(buckets-1,unsigned(std::ceil(interval)))];
+            ++sample_.intervals;
+            sample_.fresh+=fresh;
+            sample_.slow+=slow;
+            sample_.slowFresh+=slow && fresh;
+            sample_.shortened+=shortened;
+            if(work.prediction>0 && prediction_>0 && work.prediction-prediction_>period*1.5)
+                ++sample_.predictionGaps;
+            const bool over=work.prepare+work.eyes+work.submit>period;
+            sample_.workOver+=over;
+            sample_.workOverFresh+=over && fresh;
+            sample_.maxPrepare=std::max(sample_.maxPrepare,work.prepare);
+            sample_.maxEyes=std::max(sample_.maxEyes,work.eyes);
+            sample_.maxSubmit=std::max(sample_.maxSubmit,work.submit);
+            if(work.gpu>0 && std::isfinite(work.gpu)) {
+                ++sample_.gpuSamples;
+                sample_.gpuOver+=work.gpu>period;
+                sample_.averageGpu+=work.gpu;
+                sample_.maxGpu=std::max(sample_.maxGpu,work.gpu);
+            }
+            sample_.averageAge+=float(work.age);
+            sample_.maxAge=std::max(sample_.maxAge,float(work.age));
+            sample_.maxSceneGap=std::max(sample_.maxSceneGap,float(ms-lastFresh_));
+            if(fresh) lastFresh_=ms;
+            sample_.evidence.add(work.packet.evidence);
+            if(work.packet.upload>0) {
+                ++sample_.imports;
+                auto& avg=sample_.averageImport;
+                auto& high=sample_.maxImport;
+                auto duration=[](float ms,float& sum,float& peak){
+                    sum+=ms;
+                    peak=std::max(peak,ms);
+                };
+                duration(work.packet.fence,avg.fence,high.fence);
+                duration(work.packet.decode,avg.decode,high.decode);
+                duration(work.packet.queue,avg.queue,high.queue);
+                duration(work.packet.upload,avg.upload,high.upload);
+            }
+            sample_.peak=std::max(sample_.peak,interval);
+            if(fixed && fixed_) {
+                sample_.reachStep=std::max(sample_.reachStep,std::abs(back-back_));
+                sample_.heightStep=std::max(sample_.heightStep,std::abs(height-height_));
+            }
+        }
+        scene_=scene;generation_=generation;last_=ms;prediction_=work.prediction;
+        fixed_=fixed;back_=back;height_=height;
+        if(ms-start_<5000) return false;
+        unsigned n=0;
+        for(unsigned i=0;i<buckets;++i) {
+            n+=spread_[i];
+            if(n*20>=19*sample_.intervals) {sample_.p95=float(i);break;}
+        }
+        sample_.reuses=reuses>=reuses_?reuses-reuses_:0;
+        sample_.averageAge/=sample_.intervals;
+        if(sample_.gpuSamples) sample_.averageGpu/=sample_.gpuSamples;
+        if(sample_.imports) {
+            auto& avg=sample_.averageImport;
+            avg.fence/=sample_.imports;avg.decode/=sample_.imports;
+            avg.queue/=sample_.imports;avg.upload/=sample_.imports;
+        }
+        sample_.serial=++serial_;
+        out=sample_;
+        start_=ms;reuses_=reuses;
+        spread_={};sample_={};sample_.period=period;
+        return true;
+    }
+};
+} // namespace vr
