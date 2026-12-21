@@ -848,6 +848,18 @@ static void preview() {
     view.sample(58,.01f,0);
     view.sample(58.01,NAN,0);
     expect(!view.bias(),"Invalid input contaminated the view");
+    view.sample(59,.88f*rad,0);
+    expect(std::abs(view.bias()-.88f*rad)<1e-6f,"First fresh mouse movement discarded after a gap");
+    for(int i=1;i<=15;++i) {
+        view.sample(59+.016*i,1.8f*rad,(i%3==0)?1.7f*rad:0);
+        if(i<=7) expect(view.bias()<=4.801f*rad,"First tick expanded a short flick");
+    }
+    expect(view.bias()>5*rad && view.bias()<=8.401f*rad,
+           "Confirmed drag lost its reserve between body ticks");
+    for(int i=16;i<=30;++i) view.sample(59+.016*i,1.8f*rad,0);
+    expect(view.bias()<=4.801f*rad,"No response restored the unconfirmed limit");
+    view.sample(59.22,.8f*rad,0);
+    expect(!view.bias(),"A reversed clock replayed a turn");
 }
 static void run() {
     preview();
@@ -885,6 +897,10 @@ static void run() {
 int main(int argc,char** argv) try {
     if(argc==2 && (std::string(argv[1])=="--left" || std::string(argv[1])=="--left-trace")) {
         replay::leftMatrix(std::string(argv[1])=="--left-trace");
+        return replay::failures?1:0;
+    }
+    if(argc==2 && std::string(argv[1])=="--sensitivity") {
+        replay::sensitivitySuite(true);
         return replay::failures?1:0;
     }
     if(argc==2 && std::string(argv[1])=="--pause") {

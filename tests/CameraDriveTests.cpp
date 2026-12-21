@@ -514,6 +514,44 @@ void refineResponse() {
     }
 }
 
+// A short series of movements can agree with a fixed response per
+// frame until one slow game update empties the whole queue.
+void delayedReceipt() {
+    for(double sign:{-1.,1.}) for(int frames:{2,5,16}) {
+        CameraDrive::Axis a;
+        a.gain=-.15*rad;
+        const double sent=sign*1.2*rad;
+        double tail=0.,ratio=0.,unused=0.;
+        for(int i=0;i<frames;++i) {
+            const double dt=(i%2?.014:.016);
+            const double total=tail+sent*1.6;
+            const double step=total*dt/.050;
+            a.elapsed.measure(dt,sent,step,ratio,unused);
+            a.previousMotion=step;
+            tail=total-step;
+        }
+        a.calibrated=frames>2;
+        a.delay=a.calibrated?0:-1;
+        a.recent[0]=a.pending=sent;
+        a.recent[1]=sent;
+        const auto arrive=tail+sent*1.6;
+        require(a.expected(arrive,.055),"Fresh camera receipts lost an ongoing drag");
+        require(!a.expected(-arrive,.055) && !a.expected(arrive*1.7,.055) && !a.expected(arrive,.013),
+                "Hitch check admitted motion in the wrong direction, size or frame interval");
+        if(frames>2) {
+            const auto room=a.elapsed.headroom(sign,a.gain,13.9*rad,19.*rad);
+            require(room>0 && room<13.9*rad && room*1.6+std::abs(tail)<19.01*rad,
+                    "Early estimates queued a jump beyond the remaining camera range");
+            require(a.elapsed.headroom(-sign,a.gain,5.*rad,19.*rad)==5.*rad,
+                    "Outstanding angle restricted an opposite movement");
+            a.recent[0]=a.pending=0;
+            require(a.expected(tail,.055),"Idle display sample lost the final response");
+            a.recent[1]=0;
+            require(!a.expected(tail,.055),"A stale response survived an empty queue");
+        }
+    }
+}
+
 void brakingAfterQueue() {
     for(double sign:{-1.,1.}) for(int lag:{0,1,2}) {
         CameraDrive::Axis axis;
@@ -572,6 +610,7 @@ int main() {
     test("feedback between poses",duplicateFeedback);
     test("frame-dependent camera response",timeBasedResponse);
     test("refining a variable game rate",refineResponse);
+    test("early turn across a late frame",delayedReceipt);
     test("settling beyond the command queue",brakingAfterQueue);
     test("feedback stall",stalls);
     test("partial delivery after a turn",partialDelivery);

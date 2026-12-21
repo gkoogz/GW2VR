@@ -70,6 +70,8 @@ struct DisplayRun {
         std::printf("  Panning. Requested vs presented p95 %.2f deg, speed change p95 %.2f deg/s, paused %.2f%%\n",
                     visible,change,100*pauses);
         expect(change<65 && pauses<.09f && visible<10.f,"Jerky pan or visible mouse lag");
+        if(profile.timing==Timing::Recorded)
+            expect(change<25 && visible<4.5f && pauses<.018f,"Panning on recorded frame times regressed");
         expect(presses==expected && !lost && turns>=expected && !retries,"camera grip interrupted");
         expect(!different && !drift,"head motion changed body path or left body behind");
         expect(axis<profile.axis95 && outside()<profile.maxUnder95,"display coverage regression");
@@ -95,14 +97,14 @@ static Pose alternate(int mode,float ms,int seed) {
     return {32*std::sin(w*.80f)+3*std::sin(w*2.6f)+.1f*std::sin(w*14.5f),13*std::sin(w*.61f)};
 }
 static void displayTrial(unsigned kind,int seed,int motion,int delay,DisplayRun& d,int preparation=0,
-                         bool match=false) {
+                         bool match=false,float sensitivity=0) {
     const auto& profile=profiles[kind];
     const int hz=profile.game, xr=profile.display;
     const bool measured=profile.field;
     std::vector<float> path;
     for(int look=0;look<2;++look) {
         Rig r({"display",hz,xr,0,delay,profile.response,measured?51.f:120.f,
-               profile.gain,float(profile.age),measured?33:40,seed*3,true});
+               sensitivity>0?sensitivity:profile.gain,float(profile.age),measured?33:40,seed*3,true});
         r.ui|=64;
         // Alternate world metadata independently of mouse, head and key timing.
         if((seed+motion+delay)&1) {r.map=350;r.ui|=16;}
@@ -335,7 +337,35 @@ void presentedSuite() {
                 better,cases,total,before,after);
     expect(better+2>=cases && after<before,"No measurable delivered-camera improvement");
 }
+// A later game update can deliver several steps at once. Exercise
+// different sensitivities during the initial drag and after calibration.
+// The extra cases vary the start phase of short counter-steers.
+void sensitivitySuite(bool extensive) {
+    unsigned pairs{},failed{};
+    auto trial=[&](float gain,unsigned kind,int seed,int motion,int delay) {
+        DisplayRun d;
+        displayTrial(kind,seed,motion,delay,d,0,false,gain);
+        ++pairs;
+        if(!d.lost && !d.retries && !d.different && !d.drift && d.turns>=d.presses) return;
+        if(++failed<=10)
+            std::fprintf(stderr,"%s, gain %.4f, seed %d, pose %d, delay %d, lost %d, retries %d, path %d, drift %d\n",
+                profiles[kind].name,gain,seed,motion,delay,d.lost,d.retries,d.different,d.drift);
+    };
+    for(unsigned k:{2u,8u,12u,18u}) for(int motion:{0,1,2,3}) for(int delay:{0,1,2}) {
+        if(extensive) {
+            for(float gain:{.105f,.145f,.162f,.185f,.2394f,.25f,.28f,.29f,.31f,.32f})
+                for(int seed=1;seed<=72;++seed) trial(gain,k,seed,motion,delay);
+        } else {
+            for(int seed:{13,25,28,32}) trial(.32f,k,seed,motion,delay);
+            for(int seed:{48,53,56,59,60,70}) trial(.31f,k,seed,motion,delay);
+        }
+    }
+    std::printf("Uneven camera feedback, %u paired replays, %u interrupted or changed paths\n",pairs,failed);
+    expect(!failed && pairs,"Uneven camera feedback interrupted a drag");
+}
+
 void displaySuite(bool traceFrames) {
+    sensitivitySuite(false);
     if(traceFrames) {
         check(!fopen_s(&details,"display-pan.csv","w"),"could not open display-pan.csv");
         std::fprintf(details,"kind,seed,motion,delay,at,right,side,mouse,turn,target,body,desk,yaw,pitch,"

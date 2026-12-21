@@ -43,20 +43,37 @@ struct CameraSmoothing {
     // earlier measurements only. This does not adopt a new sensitivity,
     // clear an outstanding command, or authorize movement on its own.
     bool explains(double dt,double sent,double actual,double gain) const {
-        if(count<3 || dt*weight<2*sum) return false;
+        if(count<2 || dt*weight<2*sum) return false;
         for(Candidate c;c.index<std::size(trial);c.next()) {
             const auto& s=trial[c.index];
-            // Uncalibrated input angles can understate the command. For
-            // six or more observations allow a sub-degree estimate only
-            // when the measured energy and fit independently support it.
-            if(!s.usable(count>=6?.5:1.,2) || s.residual()>.001 ||
-               (s.xx<rad*rad && s.residual()>.0001)) continue;
+            // Early in a turn the timing history can be very short.
+            // Require near exact agreement on both the earlier samples
+            // and the current one before accepting a low-energy fit.
+            const bool brief=s.xx<rad*rad || s.yy<2*rad*rad;
+            if(!s.usable(.12,.25) || s.residual()>(count<3?.00001:brief?.0003:.001)) continue;
             const double scale=std::abs(gain*s.ratio());
             if(scale<.02*rad || scale>.50*rad) continue;
             const double predicted=(s.tail+sent)*s.ratio()*(1-remaining(dt,c.period(),c.linear()));
-            if(std::abs(predicted-actual)<.10*rad+.05*std::abs(actual)) return true;
+            const auto tolerance=count<3 ? .015*rad+.004*std::abs(actual) :
+                brief ? .05*rad+.035*std::abs(actual) : .10*rad+.05*std::abs(actual);
+            if(std::abs(predicted-actual)<tolerance) return true;
         }
         return false;
+    }
+
+    // A larger sensitivity than our initial guess can queue more
+    // travel than a single camera step can safely account for. Take
+    // the tightest remaining room among plausible fits before issuing
+    // a packet. No change to selected gain, timing or outstanding debt.
+    double headroom(double sign,double gain,double room,double limit) const {
+        if(count<3) return room;
+        for(const auto& s:trial) {
+            if(!s.usable(1,2) || s.residual()>.001) continue;
+            const double scale=std::abs(gain*s.ratio());
+            if(scale<.02*rad || scale>.50*rad) continue;
+            room=std::min(room,limit/s.ratio()-sign*s.tail);
+        }
+        return std::max(0.,room);
     }
 
     // Rebase predictors after sensitivity calibration. Observed angles

@@ -1,6 +1,16 @@
-# GW2VR 0.9.49.16 · Experimental rendering review
+# GW2VR 0.9.49.17 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Turning during uneven game updates in 0.9.49.17
+
+A right drag has three different measurements. The mouse supplies the requested turn, the avatar confirms how far GW2 has turned, and the headset sees a view between those steps. Keep the key decisions and the avatar heading separate from the preview. Allow the displayed heading to bridge a longer gap only once a sustained drag gets a response. Withdraw the extra range as responses age. A fresh, authorized stroke after an interruption starts without any old preview.
+
+Both drag paths use the same game camera feedback checks. During a hitch GW2 can apply several pending deltas in one update, even directly after a small counter-steer. Check the direction against actual commands and the preceding measured step. Predict the arriving movement from earlier observations before considering it a takeover. A tentative fit has a tighter error allowance. Bound new requests while calibrating or when a single long update can exhaust the smoothed turn. The existing hard limits on total rotation, silent commands, pose age and loss of focus remain.
+
+- `DisplayPan` includes shorter counter-steers and a tighter steering test on recorded frame timings. Run `StrafeTests.exe --sensitivity` for all 34,560 pairs. Each pair varies head motion with identical simulated mouse and A/D inputs. No changed avatar path or dropped grip in the extended run. All these inputs are in memory.
+- Across 20 simulated timing profiles, the 95th percentile of visible steering error and the 95th percentile of changes in angular speed fell in every profile. For recorded timing at 80 Hz, steering error fell from 5.82° to 3.50°, speed changes from 37.37 to 17.18°/s, and pauses from 2.03% to 1.07%. The scene camera still lagged. Its 95th percentile alignment error against the moving view rose from 10.80° to 11.43° on that profile. Eleven profiles had more short pauses.
+- In the live Lion’s Arch game with simulated 2480 × 2480 eyes, a programmed pan and a head sweep, the view paused on 0.66% of 754 moving pairs. The earlier 0.9.49.9 run measured 1.39% of 722. Steering error at the 95th percentile was 2.92° compared with 3.59°. Scene alignment error was 21.86° compared with 26.08°. Other rendering changes and different live scenery also affect this comparison. The longest moving-pair interval was 56.76 ms. This test exercises the render path with a stationary character. Physical grip, simultaneous strafing and Steam Frame presentation still need a wearer.
 
 ## Per-eye position rows in 0.9.49.16
 

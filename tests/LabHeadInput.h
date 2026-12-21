@@ -623,7 +623,9 @@ public:
         bodyTurning=step.following;
         activity_=ConeOverlap::activity(r.moving,gripping,step.following);
         presented_.sample(seconds,stroke.stroke,stroke.desk);
-        deskRate=presented_.speed(deskRate);
+        // The preview itself leads the body. Avoid predicting the
+        // same turn twice when approaching a stop or reversal.
+        deskRate=.90f*presented_.speed(deskRate);
         moveDesk(step.desk);
         // A late key-up tick can arrive with the next press. Apply it
         // before measuring any pre-existing body/desk misalignment.
@@ -641,7 +643,7 @@ public:
         auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
         // Keep both the confirmed heading and its smoothly presented
         // counterpart in the culling cone while a turn is in flight.
-        footprint.yaw+=.5f*presented_.bias();
+        footprint.yaw+=.4f*presented_.bias();
         const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
         if(!starting && !active) {
             if(now-started<((manualTurn || gripping)?1u:80u)) return;

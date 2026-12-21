@@ -9,7 +9,7 @@ namespace vr {
 class PresentedTurn {
     static constexpr float deg=.01745329252f;
     float offset_{},rate_{};
-    double moved_{},last_{};
+    double began_{},response_{},moved_{},last_{};
     bool active_{};
 public:
     float bias() const noexcept {return offset_;}
@@ -17,19 +17,37 @@ public:
     void sample(double seconds,float amount,float confirmed) noexcept {
         const double ms=seconds*1000.;
         if(!std::isfinite(ms)) {*this={};return;}
-        const double dt=last_ ? ms-last_ : 0.;
+        double dt=last_ ? ms-last_ : 0.;
         if(!dt && !amount && !confirmed) {last_=ms;return;}
-        if(!(dt>=0 && dt<=85) || !std::isfinite(amount) || !std::isfinite(confirmed)) {
+        if(dt<0 || !std::isfinite(amount) || !std::isfinite(confirmed)) {
             *this={};last_=ms;return;
         }
+        if(dt>85) {
+            // Discard a pre-hitch estimate. A new stroke has already
+            // passed capture checks and still deserves its first frame.
+            *this={};dt=0;confirmed=0;
+        }
         last_=ms;
-        if(amount) {active_=true;moved_=ms;}
+        if(amount) {
+            if(!active_) began_=ms;
+            active_=true;moved_=ms;
+        }
         if(!active_) return;
         const float before=offset_;
-        offset_=std::clamp((offset_+amount-confirmed)*float(std::exp(-dt/410.)),-4.8f*deg,4.8f*deg);
-        if(ms-moved_>32.) {
+        // Before the first body response show at most one coarse
+        // movement tick. Let a confirmed drag span uneven key updates.
+        // Lose the extra range gradually if the game stops answering.
+        if(confirmed) response_=ms;
+        const auto age=ms-response_;
+        const float recent=response_>0 ? std::clamp(float((195.-age)/108.),0.f,1.f) : 0.f;
+        // The first few steps of a fast flick often outrun the turn
+        // keys. Expand only for a sustained drag, never on its first tick.
+        const float sustained=std::clamp(float((ms-began_-120.)/100.),0.f,1.f);
+        const float bound=(4.8f+3.6f*recent*sustained)*deg;
+        offset_=std::clamp((offset_+amount-confirmed)*float(std::exp(-dt/780.)),-bound,bound);
+        if(ms-moved_>36.) {
             offset_*=float(std::exp(-dt/45.));
-            if(std::abs(offset_)<.02f*deg || ms-moved_>230.) {offset_=0;active_=false;}
+            if(std::abs(offset_)<.02f*deg || ms-moved_>230.) {offset_=0;active_=false;response_=0;}
         }
         if(dt>=2.0) {
             const float velocity=std::clamp(float((offset_-before+confirmed)*1000/dt),-3.2f,3.2f);

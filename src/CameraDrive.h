@@ -116,13 +116,19 @@ struct CameraDrive {
             if(period && dt>=.04 && coasting*measured>0 &&
                 std::abs(measured-(coasting+recent[0]))<=.12*rad+.08*std::abs(measured))
                 return true;
-            if(delay<0 && dt>=.032 && measured*pending>0 && previousMotion*measured>0 && elapsed.explains(dt,recent[0],measured,gain))
-                return true;
             double burst=0.;
             for(double sent:recent) {
                 if(sent*measured>0 && std::abs(measured)<=std::abs(sent)*2.5+.5*rad) return true;
                 if(sent*measured>0) burst+=std::abs(sent);
             }
+            // A long update can drain a whole smoothed turn, including
+            // the tail of a stroke that has just reversed. Require an
+            // actual command, matching motion on the preceding tick,
+            // and a prediction from earlier intervals alone. A delayed
+            // packet would need a different timing model.
+            if(delay<=0 && dt>=.032 && previousMotion*measured>0 &&
+               (burst>0 || measured*(pending+coasting)>0) &&
+               elapsed.explains(dt,recent[0],measured,gain)) return true;
             // GW2 can apply several pending deltas in one camera tick.
             // Require matching direction and still outstanding travel.
             return measured*pending>0 && std::abs(measured)<=std::min(burst,std::abs(pending))*1.25+.5*rad;
@@ -217,7 +223,12 @@ struct CameraDrive {
             double ratio=0,tail=0;
             const auto fit=elapsed.measure(dt,recent[0],measured,ratio,tail);
             const bool strong=elapsed.count>=14 && elapsed.residual<.00005;
-            const double drift=strong ? (period?.25:.60) : .10;
+            // A few even frames can make the fixed response look much
+            // slower than it is. Let a sustained time fit replace that
+            // first guess. Once the period is established keep the
+            // tighter limits on sensitivity changes.
+            const bool consistent=!period && elapsed.count>=24 && elapsed.residual<.00060;
+            const double drift=consistent ? 1.20 : strong ? (period?.25:.60) : .10;
             if(fit &&
                (!period || (elapsed.count>=14 && previous==elapsed.linear &&
                              std::abs(elapsed.period-period)<=.35*period)) &&
@@ -265,7 +276,7 @@ struct CameraDrive {
                     for(auto& value:recent) value*=ratio;
                     smoothedDelay=1.-travel.tail;
                     for(auto& fit:responses) fit={};
-                    elapsed={};
+                    elapsed.scale(ratio);
                     calibrated=true;
                 }
             }
@@ -369,8 +380,13 @@ struct CameraDrive {
             // Slow down before the outstanding queue reaches its safety
             // limit. At 30 Hz two otherwise valid steps can exhaust it.
             const double sign=std::copysign(1.,delta);
-            const double room=std::max(0.,std::min(budget-sign*pending,
+            double room=std::max(0.,std::min(budget-sign*pending,
                 (confirmed && delay==0 ? 2.5:1.55)*budget-sign*(pending+coasting)));
+            // A tick-based camera consumes a fixed fraction per call.
+            // Apply the single-step limit during calibration or when a
+            // longer update can deliver the whole outstanding movement.
+            if(smoothed && delay<=0 && room>0 && (!calibrated || (period && elapsed.linear)))
+                room=elapsed.headroom(sign,gain,room,1.5*budget);
             const int cap=std::min(48,int(room/std::abs(gain)));
             const int px=std::abs(needed)<.25*rad ? 0 : std::clamp(int(std::round(delta/gain)),-cap,cap);
             for(int i=3;i>0;--i) recent[i]=recent[i-1];
