@@ -259,7 +259,47 @@ void compareModes(LUID id, ID3D11Device* device, ID3D11DeviceContext* ctx) {
         const auto state = session.status();
         return state.projected && state.width==224 && state.height==200 && state.coverage==1;
     },"projection swapchain did not resize");
+    const auto resized=[&](unsigned w,unsigned h,bool failed=false) {
+        waitFor(session,[&] {
+            const auto state=session.status();
+            const auto& eyes=state.submitted.eye;
+            return state.projected && state.eyeLimits.recommended[0]==EyeExtent{448,400} &&
+                state.width==w && state.height==h && eyes[0]==EyeExtent{w,h} && eyes[1]==eyes[0] &&
+                state.resizeFailed==failed;
+        },"projection size or resize recovery incorrect");
+        const auto pair=observe(session,side,fake::Layer::Projection);
+        expect(pair.left && pair.right && pair.left!=pair.right,"lost stereo on resize");
+    };
+    s.renderScale=2.f;
+    session.configure(s);
+    resized(896,800);
+    s.eyePixels=439;
+    session.configure(s);
+    resized(439,439);
+    fake::rejectSecondEye(535);
+    s.eyePixels=535;
+    session.configure(s);
+    resized(439,439,true);
+    resized(439,439,true);
+    expect(fake::matchingCreations()==2,"failed resize retried every frame");
+    s.eyePixels=0;
+    s.renderScale=.75f;
+    session.configure(s);
+    resized(336,300);
     stop(session);
+    // A saved custom size must survive a new XR session. If allocation
+    // fails at startup, both eyes should still reach a working size.
+    fake::reset(id);
+    s.eyePixels=535;
+    fake::rejectSecondEye(s.eyePixels);
+    session.start(id,s);
+    resized(291,260,true);
+    stop(session);
+    fake::reset(id);
+    session.start(id,s);
+    resized(535,535);
+    stop(session);
+    std::puts("PASS: 200%, exact custom square, failed right-eye allocation, recovery and restart.");
     std::printf("Courtyard at 90 deg: %.2f full vs %.2f reconstructed. Live mode switches passed.\n",
                 full.lit, limited.lit);
 }

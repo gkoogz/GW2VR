@@ -6,11 +6,18 @@ namespace vr::scenery {
 struct PlayerEvidence {
     unsigned pairs{},nearby{},fresh{},joined{},parts{},streamed{},animated{},retained{};
     unsigned changed{},reversed{},mixed{},unequal{},oldest{};
+    struct Repair {
+        unsigned moved{},tagged{};
+    } repair[2]{};
     void add(const PlayerEvidence& e) noexcept {
         pairs+=e.pairs;nearby+=e.nearby;fresh+=e.fresh;joined+=e.joined;
         parts+=e.parts;streamed+=e.streamed;animated+=e.animated;retained+=e.retained;
         changed+=e.changed;reversed+=e.reversed;mixed+=e.mixed;unequal+=e.unequal;
         oldest=std::max(oldest,e.oldest);
+        for(unsigned i=0;i<2;++i) {
+            repair[i].moved+=e.repair[i].moved;
+            repair[i].tagged+=e.repair[i].tagged;
+        }
     }
 };
 struct TravelEvidence {

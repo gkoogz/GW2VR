@@ -92,10 +92,21 @@ struct Target {
     std::vector<ComPtr<ID3D11RenderTargetView>> rt;
     unsigned width = 0, height = 0;
 
+    Target()=default;
+    Target(const Target&)=delete;
+    Target& operator=(const Target&)=delete;
+    ~Target() { close(); }
+    void exchange(Target& other) noexcept {
+        std::swap(swap,other.swap);
+        rt.swap(other.rt);
+        std::swap(width,other.width);
+        std::swap(height,other.height);
+    }
     void close() {
         rt.clear();
         if (swap) xrDestroySwapchain(swap);
         swap = XR_NULL_HANDLE;
+        width = height = 0;
     }
     void ensure(XrSession session, ID3D11Device* device, DXGI_FORMAT format, unsigned w, unsigned h) {
         if (swap && w == width && h == height) return;
@@ -169,6 +180,8 @@ struct Runtime {
     Scene scene;
     bool sceneReady = false, projectReady = false;
     XrViewConfigurationView sizes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    EyeLimits eyeLimits{};
+    EyeSizePair submitted{}, rejected{};
     Target eyes[2];
     Target projected[2];
     ~Runtime() {
@@ -199,6 +212,15 @@ struct Runtime {
         xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
             2, &viewCount, sizes), "Get headset eye dimensions");
         if (viewCount != 2) throw std::runtime_error("This build requires two headset views.");
+        for(unsigned i=0;i<2;++i) {
+            const auto& v=sizes[i];
+            const auto& g=props.graphicsProperties;
+            eyeLimits.recommended[i]={v.recommendedImageRectWidth,v.recommendedImageRectHeight};
+            eyeLimits.maximum[i]={std::min(v.maxImageRectWidth,g.maxSwapchainImageWidth),
+                                  std::min(v.maxImageRectHeight,g.maxSwapchainImageHeight)};
+            if(!eyeLimits.recommended[i].valid() || !eyeLimits.maximum[i].valid())
+                throw std::runtime_error("OpenXR returned invalid eye dimensions.");
+        }
         PFN_xrGetD3D11GraphicsRequirementsKHR reqFn = nullptr;
         xr(xrGetInstanceProcAddr(instance, "xrGetD3D11GraphicsRequirementsKHR",
             reinterpret_cast<PFN_xrVoidFunction*>(&reqFn)), "Query OpenXR graphics support");
@@ -245,6 +267,42 @@ struct Runtime {
         for (auto f : {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB})
             if (std::find(formats.begin(), formats.end(), f) != formats.end()) { format = f; break; }
         if (format == DXGI_FORMAT_UNKNOWN) throw std::runtime_error("This headset lacks an 8-bit sRGB surface.");
+    }
+
+    void prepareProjection(const Settings& s) {
+        const auto request=eyeLimits.resolve(s.renderScale,s.eyePixels);
+        if(request.sameSize(submitted)) {
+            submitted.limited=request.limited;
+            rejected={};
+            return;
+        }
+        // Don't allocate again on every display frame after a size failed.
+        if(request.sameSize(rejected)) return;
+        // No eye image has been acquired yet. Retire any idle flat-screen
+        // chains, then replace both projection targets as a single operation.
+        // A failed second eye must leave the last good stereo pair intact.
+        if(submitted.eye[0].valid()) for(auto& eye:eyes) eye.close();
+        auto allocate=[&](const EyeSizePair& pair) {
+            Target next[2];
+            for(unsigned i=0;i<2;++i)
+                next[i].ensure(session,device.Get(),format,pair.eye[i].width,pair.eye[i].height);
+            for(unsigned i=0;i<2;++i) projected[i].exchange(next[i]);
+            submitted=pair;
+        };
+        try {
+            allocate(request);
+            rejected={};
+        } catch(const std::runtime_error&) {
+            if(FAILED(device->GetDeviceRemovedReason())) throw;
+            if(!submitted.eye[0].valid()) {
+                // A saved supersampled size may no longer fit at next start.
+                const auto fallback=eyeLimits.resolve(.65f);
+                if(fallback.eye[0].width>=request.eye[0].width &&
+                   fallback.eye[0].height>=request.eye[0].height) throw;
+                allocate(fallback);
+            }
+            rejected=request;
+        }
     }
 
     void prepare(const Settings& s) {
@@ -297,6 +355,7 @@ struct Runtime {
 #else
         (void)bridge;
 #endif
+        prepareProjection(settings);
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
         locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         locate.displayTime = when;
@@ -352,13 +411,8 @@ struct Runtime {
         if(inspecting && geometrySelected) gpuTime.start(ctx.Get(),frame.info.generation);
 #endif
         for (unsigned i = 0; i < 2; ++i) {
-            const auto& size = sizes[i];
-            const unsigned w = std::min(size.maxImageRectWidth,
-                std::max(1u, unsigned(size.recommendedImageRectWidth * settings.renderScale)));
-            const unsigned h = std::min(size.maxImageRectHeight,
-                std::max(1u, unsigned(size.recommendedImageRectHeight * settings.renderScale)));
             auto& target = projected[i];
-            target.ensure(session, device.Get(), format, w, h);
+            const unsigned w=target.width,h=target.height;
             Eye eye = seated ? theater.eyes[i] : anchor.relative(poses[i], settings);
 #if defined(GW2VR_SIM) || defined(GW2VR_LAB)
             const auto recordedEye=eye;
@@ -475,6 +529,7 @@ void Session::run(LUID adapter) {
         {
             std::lock_guard guard(lock_);
             state_.headset = r.props.systemName;
+            state_.eyeLimits = r.eyeLimits;
             s = settings_;
         }
         r.prepare(s);
@@ -781,6 +836,8 @@ void Session::run(LUID adapter) {
                 state_.height = output.height;
                 ++state_.presented;
                 if (projected) {
+                    state_.submitted=r.submitted;
+                    state_.resizeFailed=r.rejected.eye[0].valid();
                     ++state_.projectionPairs;
                     for (unsigned i=0;i<2;++i) {
                         const auto& view=views[i];

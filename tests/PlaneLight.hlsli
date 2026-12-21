@@ -31,8 +31,8 @@ void reducePlanes(uint3 i:SV_DispatchThreadID) {
     float2 cell=planeCoords(light.w*fieldRay(i.xy),surface.xyz,surface.w,base,alignment);
     if(alignment<.94 || cell.x<0 || cell.x>=159) return;
     uint index=base+uint(cell.x+.5)*10+uint(cell.y+.5);
-    // Integer additions are order independent. Even a 4096 square
-    // neutral view feeding a single bin stays below 2^31.
+    // For an 8192 square neutral view, the worst single bin gets
+    // 1024^2 tiles * (3.5 stops * 256) = 939524096, below 2^31.
     int3 energy=int3(round(light.rgb*256));
     InterlockedAdd(planeSums[index].x,energy.x);
     InterlockedAdd(planeSums[index].y,energy.y);

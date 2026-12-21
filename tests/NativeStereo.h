@@ -16,6 +16,7 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "AnimationPair.h"
+#include "PoseCoverage.h"
 #include "PlayerPresentation.h"
 #include "EyeOwners.h"
 #include "LateTrace.h"
@@ -65,6 +66,8 @@ public:
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
         PlayerSubmission player;
+        PoseCoverage::Mask moved;
+        unsigned groupMoved{},groupTagged{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
         unsigned samples{};
@@ -113,6 +116,7 @@ private:
         scenery::Token token{};
         scenery::MotionPermits::Id stationary{};
         unsigned animationSlot{},animationBytes{},animatedVertices{};
+        uint8_t poseTag{};
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
         unsigned sample{},primaryOrdinal{};
@@ -235,6 +239,8 @@ private:
     View referenceZ_;
     Ptr<ID3D11DepthStencilView> referenceTarget_;
     Lens referenceLens_{};
+    PoseStencil sourcePose_;
+    bool hasPoseLabels_{},measuredPoses_{};
     Ptr<ID3D11DepthStencilState> depthState_,overlayDepth_,strictOverlayDepth_;
     std::array<Ptr<ID3D11BlendState>,5> blend_;
     size_t overlayDraws_{};
@@ -1048,6 +1054,7 @@ public:
         fringe_=std::move(fringe);
         instanceTime_=0;
         animation_.scene(canOffset_?std::move(animation):nullptr);
+        hasPoseLabels_=measuredPoses_=false;
         referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
@@ -1168,6 +1175,19 @@ public:
                 ++failed_;
             }
         }
+        // The stencil has 255 distinct nonzero labels. Give the player
+        // first choice, then other articulated models, then moving props.
+        // Unlabelled draws retain normal repair. Never reuse a label for
+        // a different draw, even when the animation buffers are shared.
+        unsigned label=0;
+        for(unsigned pass=0;pass<3 && label<255;++pass) for(auto& d:draws_) {
+            if(!d.animationSlot || d.poseTag || !animation_.selected(d.animationSlot)) continue;
+            if(!pass && !animation_.priority(d.animationSlot)) continue;
+            if(pass==1 && !d.skinned && !d.animatedVertices) continue;
+            d.poseTag=uint8_t(++label);
+            if(label==255) break;
+        }
+        hasPoseLabels_=label!=0;
         projections_.reserve(device);
         images_=cache.views.size();
         if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) return;
@@ -1703,10 +1723,17 @@ public:
     size_t overlayDraws() const { return overlayDraws_+saved_.overlayDraws; }
     // Reversed infinite depth. Positive eye distance in metres = .08 / sample.
     ID3D11ShaderResourceView* depthView() const { return linearInput_.Get(); }
+    bool hasPoseDraws() const noexcept {return hasPoseLabels_;}
+    PoseCoverage poseCoverage() const noexcept {
+        if(!measuredPoses_) return {};
+        return {sourcePose_.depth(),sourcePose_.labels(),submission_.moved};
+    }
     void keepPrimaryDepth(Lens lens) noexcept {
         if(!rolling_.views || !z_ || !linearInput_ || !lens.valid()) return;
-        referenceZ_.Swap(linearInput_);
-        referenceTarget_.Swap(z_);
+        if(!measuredPoses_) {
+            referenceZ_.Swap(linearInput_);
+            referenceTarget_.Swap(z_);
+        }
         referenceLens_=lens;
     }
     ID3D11DepthStencilView* walkingDepth() const {return z_.Get();}
@@ -1809,6 +1836,21 @@ public:
              false,nullptr,nullptr,nullptr,nullptr,depth);
         submission_=prior;
     }
+    ID3D11ShaderResourceView* drawReference(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,
+                  UINT w,UINT h,const Eye& eye,NeutralLight* stable) {
+        measuredPoses_=false;
+        referenceLens_={};
+        const bool tag=hasPoseLabels_ && sourcePose_.prepare(device_.Get(),w,h);
+        if(!tag) hasPoseLabels_=false; // No repeat reference work on unsupported devices.
+        draw(ctx,rt,w,h,eye,false,true,false,false,stable,false,{},nullptr,
+             nullptr,nullptr,nullptr,false,false,tag);
+        if(!tag) return depthView();
+        // The tagged reference already has separate storage. Keep the
+        // ordinary eye depth available for reflection and stereo draws.
+        referenceZ_.Reset();referenceTarget_.Reset();
+        measuredPoses_=true;
+        return sourcePose_.depth();
+    }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  bool supplemental,bool history,NeutralLight* stable) {
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
@@ -1819,7 +1861,8 @@ public:
               NeutralLight* stable=nullptr,bool effectsOnly=false,
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
-              ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false) {
+              ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
+              bool tagSource=false) {
         refreshPose=refreshPose && animation_.active() && !privateDepth && !reflected &&
                     !transmission && !effectsOnly;
         auto* background=scene.view;
@@ -1852,6 +1895,7 @@ public:
         if(!privateDepth && (!z_ || width_!=w || height_!=h)) {
             if(width_!=w || height_!=h) {
                 referenceZ_.Reset();referenceTarget_.Reset();referenceLens_={};
+                measuredPoses_=false;
             }
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width=w;desc.Height=h;
@@ -1897,12 +1941,14 @@ public:
                 rt=encodedTarget_.Get();
             }
         }
+        auto* opaqueTarget=tagSource?sourcePose_.target():z_.Get();
         const float black[4]{0,0,0,1};
         // Recovery may just have written both buffers. The late pass reads
         // that depth and blends over the completed eye in the game's encoding.
         if(!effectsOnly && !transmission) {
             if(!reflected && !boom) ctx->ClearRenderTargetView(rt,black);
-            ctx->ClearDepthStencilView(boom?privateDepth:z_.Get(),D3D11_CLEAR_DEPTH,0,0);
+            ctx->ClearDepthStencilView(boom?privateDepth:opaqueTarget,
+                                       D3D11_CLEAR_DEPTH|(tagSource?D3D11_CLEAR_STENCIL:0),0,0);
         } else if(destination) {
             ctx->CopySubresourceRegion(encoded_.Get(),0,0,0,0,destination.Get(),0,nullptr);
         }
@@ -1913,7 +1959,7 @@ public:
 #endif
         if(boom || measureTransmission) ctx->OMSetRenderTargets(0,nullptr,privateDepth);
         else if(reflected) ctx->OMSetRenderTargets(0,nullptr,z_.Get());
-        else ctx->OMSetRenderTargets(1,&rt,privateDepth?privateDepth:z_.Get());
+        else ctx->OMSetRenderTargets(1,&rt,privateDepth?privateDepth:opaqueTarget);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         ctx->OMSetDepthStencilState(depthState_.Get(),0);
         unsigned currentRaster=UINT_MAX;
@@ -1944,8 +1990,10 @@ public:
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
         auto* activeDepth=depthState_.Get();
+        UINT activeTag=0;
+        auto* measuredZ=measuredPoses_?sourcePose_.depth():referenceZ_.Get();
         const bool comparePrimary=includeMerged && rolling_.views && !privateDepth &&
-                                  referenceZ_ && referenceLens_.valid();
+                                  measuredZ && referenceLens_.valid();
         // The reflection guide preserves the game's clip z, including
         // its rounding near the waterline. Only project ordinary eyes.
         auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
@@ -2040,9 +2088,15 @@ public:
                 // disagree on fragments coplanar with an opaque surface.
                 auto* nextDepth=overlay==OverlayBlend::None ? depthState_.Get() :
                                 (call.strictDepth?strictOverlayDepth_.Get():overlayDepth_.Get());
-                if(nextDepth!=activeDepth) {
+                // REPLACE runs only when the original material survived
+                // clipping, alpha test and depth. A nearer static surface
+                // must also erase the previous label.
+                if(tagSource) nextDepth=sourcePose_.write();
+                const UINT tag=tagSource?call.poseTag:0;
+                if(nextDepth!=activeDepth || tag!=activeTag) {
                     activeDepth=nextDepth;
-                    ctx->OMSetDepthStencilState(activeDepth,0);
+                    activeTag=tag;
+                    ctx->OMSetDepthStencilState(activeDepth,tag);
                 }
                 // A barrier may be one-sided in the main camera view.
                 const auto raster=boom?0u:call.rasterIndex;
@@ -2068,6 +2122,7 @@ public:
                     ++submission_.direct;
                 } else if(updated) {
                     animation_.bind(ranged.Get(),*updated.slice);
+                    submission_.moved.add(call.poseTag);
                     ++submission_.refreshed;
                     submission_.skinUpdates+=call.skinned;
                     submission_.poseOrdinal=animation_.ordinal();
@@ -2162,9 +2217,14 @@ public:
                 }
 #endif
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
-                if(!merged && call.animationSlot && animation_.priority(call.animationSlot))
-                    submission_.player.note(animation_.group(call.animationSlot),call.animatedVertices!=0,
-                                            updated?updated.time:0,updated.retained);
+                if(!merged && call.animationSlot && animation_.priority(call.animationSlot)) {
+                    const auto group=animation_.group(call.animationSlot);
+                    submission_.player.note(group,call.animatedVertices!=0,updated?updated.time:0,updated.retained);
+                    if(group && updated) {
+                        ++submission_.groupMoved;
+                        submission_.groupTagged+=call.poseTag!=0;
+                    }
+                }
                 if(!merged) submission_.skinned+=call.skinned;
                 priorPose=updated.camera;priorStream=stream!=nullptr;
                 priorProjection=direct;
@@ -2178,7 +2238,7 @@ public:
         };
         submit(draws_,CameraDelta{{1,0,0,0,1,0,0,0,1},{}},false);
 #if defined(GW2VR_SIM_WALK) && defined(GW2VR_SIM_EYE_PAIRS)
-        if(diagnosticPrimaryDepth && !effectsOnly && !reflected && !privateDepth) {
+        if(diagnosticPrimaryDepth && !effectsOnly && !reflected && !privateDepth && !tagSource) {
             Ptr<ID3D11Resource> depth;
             z_->GetResource(&depth);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -2188,7 +2248,7 @@ public:
 #endif
         if(includeMerged) for(size_t i=0;i<saved_.used;++i)
             submit(saved_.angles[i].draws,saved_.angles[i].transform,true);
-        if(comparePrimary) ctx->GSSetShaderResources(0,1,referenceZ_.GetAddressOf());
+        if(comparePrimary) ctx->GSSetShaderResources(0,1,&measuredZ);
         if(includeMerged) for(size_t i=0;i<rolling_.used;++i) {
             const auto& frame=rolling_.frames[i];
             if(frame.visible) submit(frame.draws,frame.transform,true,frame.maskAvatar ? &frame.toAvatar : nullptr,
@@ -2198,7 +2258,7 @@ public:
             ID3D11ShaderResourceView* clear=nullptr;
             ctx->GSSetShaderResources(0,1,&clear);
         }
-        if(overlay!=OverlayBlend::None) {
+        if(overlay!=OverlayBlend::None || tagSource) {
             ctx->OMSetBlendState(nullptr,nullptr,~0u);
             ctx->OMSetDepthStencilState(depthState_.Get(),0);
         }

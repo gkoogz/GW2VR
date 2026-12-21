@@ -752,18 +752,31 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::puts("PASS: map 24 to 350, animated arrival lens and two incompatible refresh sequences. Stereo resumed automatically.");
     // Resize both actual projection swapchains while replaying the same world.
     const auto count=h.visits;
-    for(const float scale : {.42f,.65f,.42f}) {
-        h.settings.renderScale=scale;
+    for(const unsigned percent : {42u,65u,200u,105u,42u}) {
+        h.settings.renderScale=float(percent)/100;
         h.xr.configure(h.settings);
         h.until(Frame::World,[&]{
             const auto state=h.xr.status();
-            return c.currentPair() && state.projected && state.width==unsigned(448*scale) &&
-                   state.height==unsigned(400*scale);
+            return c.currentPair() && state.projected && state.width==448*percent/100 &&
+                   state.height==400*percent/100;
         },"The projection did not adopt the selected resolution");
         h.play(2);
         expect(h.visits==count && c.currentPair(),"Resolution change lost the live Geometry scene");
     }
-    std::puts("PASS: automatic geometry at 42%, 65% and 42% with paired projection swapchains.");
+    h.settings.eyePixels=387;
+    h.xr.configure(h.settings);
+    h.until(Frame::World,[&] {
+        const auto state=h.xr.status();
+        return c.currentPair() && state.projected && state.width==387 && state.height==387 &&
+               state.submitted.eye[0]==state.submitted.eye[1];
+    },"True VR did not switch both eyes to the exact custom square");
+    h.play(2);
+    expect(h.visits==count && c.currentPair(),"Manual resolution restarted the active scene");
+    h.settings.eyePixels=0;
+    h.xr.configure(h.settings);
+    h.until(Frame::World,[&]{return h.xr.status().width==188 && c.currentPair();},
+            "Returning from a custom size lost the selected scale");
+    std::puts("PASS: live geometry from 42% to 200% and an exact square, preserving the active scene.");
     h.customZoom=true;
     h.reach(2.8f);
     h.play(c.captures+4);
@@ -846,6 +859,10 @@ void exerciseActorPipeline(ID3D11Device* gpu) {
                 "backward %u, full scenes %u, duration %.1f ms.\n",
                 h.serial,armed,recognized,both,animated,a.pairs,a.joined,a.parts,a.streamed,
                 a.animated,a.changed,a.mixed,a.unequal,a.reversed,report.fresh,report.elapsedMs);
+            std::printf("Repair tags / updates L %u/%u R %u/%u.\n",a.repair[0].tagged,a.repair[0].moved,
+                        a.repair[1].tagged,a.repair[1].moved);
+            for(auto& eye:a.repair) expect(eye.moved && eye.moved==a.animated && eye.moved==eye.tagged,
+                                           "An animated part bypassed pose-aware repair");
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
                    a.parts==2*a.joined && a.streamed==a.joined && !a.mixed && !a.unequal,
                    "The full actor path lost a draw or used mismatched poses");

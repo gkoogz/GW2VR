@@ -43,3 +43,16 @@ class MeasurePlayer(unittest.TestCase):
                         PLAYER.replace("255/1/", "1/2/")):
             with self.assertRaises(ValueError):
                 list(windows([WORLD, invalid]))
+
+    def test_repair_tags(self):
+        recent = PLAYER.replace("255/1/2/3", "255/0/0/0")
+        one = recent + " Repair tags / updates L 3100/3100 R 1550/3100."
+        data = summarize(list(windows([WORLD, recent, WORLD, one])))
+        self.assertEqual(data["windows"], 2)
+        self.assertEqual(data["repair"]["windows"], 1)
+        self.assertEqual(data["repair"]["left_fraction"], 1)
+        self.assertEqual(data["repair"]["right_fraction"], .5)
+        self.assertEqual(data["suspect_windows"], [2])
+        self.assertIsNone(summarize(list(windows([WORLD, PLAYER])))["repair"]["left_fraction"])
+        with self.assertRaises(ValueError):
+            list(windows([WORLD, one.replace("1550/", "4000/")]))

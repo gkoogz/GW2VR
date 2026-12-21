@@ -883,6 +883,7 @@ public:
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0) {
+        if(index>=2) return;
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
         eyeState(sequence_,0);
@@ -934,23 +935,23 @@ public:
             }
         }
 #endif
-        if(!index && solid && hasLighting && lighting_.separated) {
+        if(!index && solid && hasLighting && (lighting_.separated || live_->hasPoseDraws())) {
             bool captured=false;
             const ShineInput shine=live_->encodedOutput() && !basicGeometry.load() ?
                 ShineInput::from(live_->field(),live_->primaryLight(),live_->normals(),
                                  eye,eyeOffset,stableLight_.value()):ShineInput{};
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
-                live_->draw(ctx,reference,w,h,camera,false,true,false,false,&stableLight_);
+                auto* sourceDepth=live_->drawReference(ctx,reference,w,h,camera,&stableLight_);
                 if(auto* log=ledger::observer)
                     parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Desktop,lighting_.info,
-                        camera,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView());
+                        camera,w,h,lighting_.depth.Get(),lighting_.world.Get(),sourceDepth);
 #ifdef GW2VR_EYE_AUDIT
                 audit_.step(ctx,reference,0,"reference");
-                audit_.step(ctx,live_->depthView(),0,"reference-depth");
+                audit_.step(ctx,sourceDepth,0,"reference-depth");
 #endif
-                return live_->depthView();
-            },shine);
+                return sourceDepth;
+            },shine,live_->hasPoseDraws());
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
         }
         passMark(5);
@@ -979,6 +980,10 @@ public:
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
         playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
+        // Only count labels which made it into the compositor for this
+        // actual view. Draw submission alone doesn't prove this path ran.
+        auto& repair=lastImport_.evidence.actor.repair[index];
+        repair.moved+=live_->submission().groupMoved;
 #ifdef GW2VR_FRAME_AUDIT
         audit_.compareLinks(ctx,rt,index,"links-main-live");
         audit_.compareLinks(ctx,live_->depthView(),index,"links-z-live");
@@ -1033,8 +1038,10 @@ public:
             const auto refraction=solid ? live_->refractiveInputs() : 0u;
             const auto layer=refraction ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
-                                                solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer);
+                                                solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
+                                                live_->poseCoverage());
             const bool full=keep && lit_.denseActive();
+            if(keep && lit_.poseRepair()) repair.tagged+=live_->submission().groupTagged;
             finish=keep && lighting_.separated && lighting_.displayCurve;
             if(index==0) {
                 stats_.paired=keep;stats_.dense=full;

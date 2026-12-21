@@ -38,6 +38,10 @@ public:
     }
     const scenery::TravelEvidence& travel() const noexcept {return travel_;}
     bool active() const noexcept {return enabled_;}
+    bool selected(unsigned slot) const noexcept {
+        return feed_ && slot && slot<=AnimationFrame::maxSlots &&
+               feed_->ready.load(std::memory_order_acquire) && feed_->selected[slot];
+    }
     bool priority(unsigned slot) const noexcept {
         return feed_ && slot && slot<=AnimationFrame::maxSlots && feed_->priority[slot];
     }

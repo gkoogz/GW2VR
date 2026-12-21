@@ -1,6 +1,22 @@
-# GW2VR 0.9.49.25 · Experimental rendering review
+# GW2VR 0.9.49.26 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Movement and resolution in 0.9.49.26
+
+The previous player test stopped at mesh rendering. Extending the test through composition reproduced a second body. Gap repair could reinsert the older desktop pose, even covering part of the new pose during forward movement. The [source depth and draw checks](Animation.md#why-a-moving-character-can-appear-twice) now apply to the sparse, dense and combined recovery paths.
+
+The test renders a moving body and attachment in front of a wall with a separate, nearer object missing from the mesh pass. It checks both eyes with the protection off and on. Each count below sums samples across the stated views.
+
+| Synthetic scene | Eye images | Old samples before → after | Current samples overwritten before → after | Separate foreground retained |
+| --- | ---: | ---: | ---: | ---: |
+| WARP, 493 square | 16 | 80,773 → 0 | 34,369 → 0 | 5,791 of 5,791 |
+| Radeon, 1,973 square | 16 | 1,277,991 → 0 | 541,094 → 0 | 99,248 of 99,248 |
+| Radeon, 6,072 square | 4 | 4,820,236 → 0 | 2,517,606 → 0 | 196,275 of 196,275 |
+
+Run `MaterialTests.exe` and `MaterialTests.exe --player-hardware` for forward, backward and lateral translations with and without simultaneous head and mouse turns. The optional `MaterialTests.exe --frame-200` uses more video memory. It tests a forward step and a right strafe with turning at twice the 3,036-pixel reference size. It also exercises reflection allocation, depth and projection above 4,096. These are offscreen checks with synthetic inputs. They cannot establish sustained frame rate, reflection quality or disappearance of the real character's trail on a streamed headset.
+
+[Eye resolution](SteamFrame.md#choose-the-eye-image-size) has 31 scale positions and an exact square override. `EyeResolutionTests` drives the actual ImGui widgets in memory and checks persistence. `ProjectionTests` exercises a failed second-eye allocation and restart. `WorldTransitionTests` resizes a running scene without a new map visit. The desktop input bounds remain independent of the larger eye images.
 
 ## Source texture matching in 0.9.49.25
 

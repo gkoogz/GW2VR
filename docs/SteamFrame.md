@@ -10,7 +10,24 @@ Run GW2 on the Windows PC with Nexus, Good Render and **GW2VRLab.dll**. The Fram
 
 ## Choose the eye image size
 
-In **Ctrl+Alt+V → Settings → Eye resolution**, choose **42% (lighter)** or **50%** to reduce shading and image processing. True VR Mode defaults to 65%. If you change it, the next VR start uses your saved choice. The number scales both dimensions of the runtime recommendation. For example, a recommendation of 3,036 × 3,036 becomes 1,973 × 1,973 at 65% or 1,275 × 1,275 at 42%. The panel resolution and the field of view stay the same. Smaller images can look softer. When VR is running the menu shows the actual per-eye size.
+Open **Ctrl+Alt+V → Settings → Eye resolution**. **Now** shows the actual projection size per eye while the headset is displaying stereo. **OpenXR 100%** is the size your runtime recommends for this session.
+
+* **Scale** adjusts each dimension from 50% to 200% in steps of 5%. True VR Mode starts at 65% on a fresh install. Existing preferences, including 42%, still load.
+* **Custom** takes one number from 256 to 8,192. For example, enter **2160** for a 2,160 × 2,160 image per eye. The exact pixel choice persists when the headset reconnects.
+* **Apply resolution** commits the preview. Enter also commits a valid custom size. **Cancel** discards your edit. You can change sizes without restarting the game or VR. If the runtime sets a smaller maximum, the menu shows the limit. If a new pair cannot be allocated during play, the previous pair stays active. Pick a smaller size.
+
+Steam Frame has [2,160 × 2,160 physical pixels per eye](https://store.steampowered.com/hardware/steamframe). The [recommended render size](https://github.com/ValveSoftware/openvr/wiki/IVRSystem%3A%3AGetRecommendedRenderTargetSize) accounts for the field of view and lens distortion. Your recommendation can change with the headset or runtime configuration. For a 3,036 × 3,036 recommendation the following sizes apply before limits.
+
+| Choice | Pixels per eye |
+| --- | --- |
+| 50% | 1,518 × 1,518 |
+| 65% | 1,973 × 1,973 |
+| 70% | 2,125 × 2,125 |
+| Custom 2160 | 2,160 × 2,160 |
+| 100% | 3,036 × 3,036 |
+| 200% | 6,072 × 6,072 |
+
+Going from 100% to 200% quadruples pixel count. Changing eye size does not change the field of view or the resolution of the desktop source. Start from a comfortable setting and check smoothness while turning before raising it.
 
 ## If the headset won’t start
 

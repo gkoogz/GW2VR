@@ -34,6 +34,16 @@ When GW2 replaces a dynamic buffer, the producer copies the ranges used by that 
 
 The inspection pass can stage at most 48 candidate ranges totaling 12 MiB in a full scene. The pose path accepts up to 16 pieces, 256 KiB each and 768 KiB of vertices combined, plus the index data needed for comparison. The limits bound work. They do not guarantee that every attachment or actor will qualify.
 
+## Why a moving character can appear twice
+
+The game image can still show a body at its previous position after both eyes have drawn the next pose. A gap-filling pass can mistakenly bring those old pixels back. A successful pose update alone cannot detect this.
+
+[PoseCoverage](../tests/PoseCoverage.h) labels the visible source draw during the neutral depth pass. There are 255 nonzero stencil labels per scene. Player draws have priority, followed by other animated characters and moving props. Stationary foreground geometry clears the label wherever it wins the depth test. If the scene lacks a separate lighting pass, the renderer uses the first eye as scratch before drawing its normal image.
+
+The [repair shaders](../tests/LitStereo.h) check the label, the old surface depth and the set of updates actually bound for this eye. Only an old sample that passes all checks is excluded. A fresh scene, unsupported stencil format, unmatched draw or exhausted label budget leaves the ordinary repair path available. A matching depth at the center takes priority over neighboring labels at a silhouette.
+
+The log's **Repair tags / updates** counts show how many updated parts in verified player groups had this protection in each eye. They cannot measure how many pixels were visible or whether a headset user saw a trail.
+
 ## Checking player updates in a game session
 
 The regular add-on writes one `Actor` line per stereo reporting window when the renderer receives both eyes. To inspect an existing Nexus log, run the following from the source directory.

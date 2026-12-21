@@ -31,6 +31,7 @@ struct Settings {
     bool arrowTurn = false; // Requires Turn Left / Right on the two arrow keys.
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
     bool wheelZoom = true; // v3 compatibility only
+    unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
     static Settings read(const std::filesystem::path&);

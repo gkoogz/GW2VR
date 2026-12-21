@@ -5,6 +5,8 @@
 #include "Observer.h"
 #include "LightArchive.h"
 #include "LightField.h"
+#include "PoseCoverage.h"
+#include "EyeResolution.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -121,10 +123,13 @@ private:
         FrameInfo info;
         ComPtr<ID3D11ShaderResourceView> decoded;
         UINT bandFlags=~0u;
-        bool matches(const Sample& scene) const noexcept {
-            return scene.separated && world && world==scene.world && depth && depth==scene.depth &&
+        ComPtr<ID3D11ShaderResourceView> taggedDepth;
+        bool separated=true;
+        bool belongsTo(const Sample& scene) const noexcept {
+            return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
         }
+        bool matches(const Sample& scene) const noexcept {return scene.separated && belongsTo(scene);}
     } reference_;
     DXGI_FORMAT materialFormat_{DXGI_FORMAT_UNKNOWN};
     UINT materialWidth_{},materialHeight_{};
@@ -172,7 +177,7 @@ private:
     ComPtr<ID3D11UnorderedAccessView> candidates_;
     ComPtr<ID3D11ShaderResourceView> candidateView_;
     UINT candidateW_{},candidateH_{};
-    bool attemptedCoverage_{},dense_{};
+    bool attemptedCoverage_{},dense_{},poseRepair_{};
     struct Counter {
         ComPtr<ID3D11Query> query;
         UINT pixels{};
@@ -197,8 +202,9 @@ private:
         LightingHistory::Transform previous[2]{};
         float sceneOrigin[4]{};
         LightingHistory::Transform archive[4]{};
+        PoseCoverage::Mask moved{};
     };
-    static_assert(sizeof(Constants)==544);
+    static_assert(sizeof(Constants)==576);
     static constexpr char code_[]=R"hlsl(
 struct Observation { float4 x,y,z,projection; };
 cbuffer Params:register(b0) {
@@ -215,6 +221,7 @@ cbuffer Params:register(b0) {
     Observation previous[2];
     float4 sceneOrigin;
     Observation archive[4];
+    uint4 moved[2];
 };
 Texture2D<float4> world:register(t0);
 Texture2D<float> sourceDepth:register(t1);
@@ -229,6 +236,8 @@ Texture2D<float4> receiverTiles:register(t21);
 Texture2D<float4> decodedWorld:register(t25);
 Texture2D<float4> baselineColor:register(t15);
 Texture2D<float> baselineDepth:register(t16);
+Texture2D<float> poseDepth:register(t28);
+Texture2D<uint2> poseTags:register(t29);
 static const int BAND_WIDTH=64;
 float4 vs(uint id:SV_VertexID):SV_Position {
     float2 t=float2((id<<1)&2,id&2);
@@ -243,6 +252,30 @@ float readZ(float2 uv) {
 bool agrees(float sampleZ,float z) {
     if(z==0) return farSample(sampleZ); // sky in a forward-facing hole only
     return sampleZ>0 && sampleZ<1 && abs(sampleZ*zFar-z)<=max(.015,.01*z);
+}
+bool poseUpdated(int2 pixel) {
+    uint code=poseTags.Load(int3(pixel,0)).y;
+    return code && (moved[code>>7][(code>>5)&3]&(1u<<(code&31)))!=0;
+}
+bool poseDepthAgrees(int2 pixel,float z) {
+    float sample=poseDepth.Load(int3(pixel,0));
+    return sample>0 && abs(sample*z-.08)<=max(.015*sample,.0004);
+}
+// The reference uses the desktop lens at eye resolution. The closest
+// sample takes precedence, including a surviving static occluder. At
+// silhouettes the sample centre can land on the floor. Check only the
+// remaining texels straddling this ray, still requiring depth agreement.
+bool supersededPose(int2 source,float z) {
+    [branch] if((flags&32768u)==0) return false;
+    float2 at=(source+.5)*targetSize/sourceSize;
+    int2 pixel=int2(at);
+    [branch] if(poseDepthAgrees(pixel,z)) return poseUpdated(pixel);
+    int2 step=int2(sign(frac(at)-.5));
+    [unroll] for(int i=1;i<4;++i) {
+        int2 tap=pixel+step*int2(i&1,i>>1);
+        if(poseUpdated(tap) && poseDepthAgrees(tap,z)) return true;
+    }
+    return false;
 }
 // Resolve a point on the actual eye ray. Never paint a foreground texel
 // over a replay fragment merely because it is nearer at the original UV.
@@ -274,7 +307,7 @@ bool resolveScene(float3 ray,float2 map,float d,out float2 uv,out float z) {
         if(!(scene>0 && scene<.998)) return false;
         distanceM=scene*zFar;
     }
-    if(!agrees(readZ(uv),z)) return false;
+    if(!agrees(readZ(uv),z) || supersededPose(int2(uv*sourceSize),distanceM)) return false;
     // Reject roots that oscillate between objects or slide along an edge.
     float2 residual=abs((base+offset/distanceM-uv)*sourceSize);
     if(any(residual>.75)) return false;
@@ -1117,13 +1150,14 @@ float3 sourceToEye(uint2 pixel,float z) {
     return r+2*cross(-q.xyz,cross(-q.xyz,r)+q.w*r);
 }
 uint addressBits() {return max(1u,firstbithigh(sourceSize.x*sourceSize.y-1)+1u);}
-void propose(int2 at,uint key,float w) {
+void propose(int2 at,uint key,float w,int2 source,float z) {
     if(any(at<0) || any(at>=int2(targetSize))) return;
     // Keep real triangles at the same depth, including the floor under
     // particles. Native depth uses .08 / eye-axial distance in metres.
     float d=nativeDepth.Load(int3(at,0));
     float bias=(flags&32u)!=0 ? -.002 : max(.06,.025*w);
     if(!(d>=0 && d<.08/(w+bias))) return;
+    if(supersededPose(source,z)) return;
     InterlockedMax(candidates[at],key);
 }
 [numthreads(16,16,1)]
@@ -1159,9 +1193,9 @@ void scatter(uint3 index:SV_DispatchThreadID) {
     int2 hi=int2(ceil(dst-.5+.5*span))-1;
     int2 centre=int2(dst);
     lo=min(lo,centre); hi=max(hi,centre);
-    [branch] if(all(hi==lo)) {propose(centre,key,w);return;}
+    [branch] if(all(hi==lo)) {propose(centre,key,w,p,z);return;}
     [loop] for(int y=lo.y;y<=hi.y;++y)
-        [loop] for(int x=lo.x;x<=hi.x;++x) propose(int2(x,y),key,w);
+        [loop] for(int x=lo.x;x<=hi.x;++x) propose(int2(x,y),key,w,p,z);
 }
 struct Filled {float4 rgb:SV_Target;float depth:SV_Depth;};
 Filled resolveCoverage(float4 pixel:SV_Position) {
@@ -1227,6 +1261,7 @@ float4 recoverPS(Recovered i):SV_Target {
     float scene=sourceDepth.Load(int3(texel,0));
     if(coveredByEffect(texel,scene)) discard;
     if(!(scene>0 && scene<.998 && abs(scene*zFar-z)<max(.035,.008*z))) discard;
+    if(supersededPose(texel,scene*zFar)) discard;
     float3 rgb=world.Load(int3(texel,0)).rgb;
     if(!all(isfinite(rgb))) discard;
     return float4(displayColor(linearColor(rgb)),1);
@@ -2524,7 +2559,7 @@ public:
     template<class Render>
     bool measureReflection(ID3D11DeviceContext* ctx,UINT w,UINT h,const FrameInfo& f,
                            ID3D11ShaderResourceView* mirror,Render render) {
-        if(!owns(ctx) || !w || !h || w>4096 || h>4096 || !f.sequence || !f.capturedMs ||
+        if(!owns(ctx) || !w || !h || w>maxEyeSide || h>maxEyeSide || !f.sequence || !f.capturedMs ||
            !(f.zFar>0) || !std::isfinite(f.zFar) || !f.width || !f.height ||
            format(mirror,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM) return false;
         if(guide_.matches(f,mirror) && texture(guide_.view.Get(),w,h)) return true;
@@ -2595,7 +2630,7 @@ public:
     }
     ID3D11ShaderResourceView* reflection(ID3D11DeviceContext* ctx,UINT w,UINT h,const Eye& eye,
                                         const FrameInfo& f,ID3D11ShaderResourceView* mirror) {
-        if(!owns(ctx) || !valid(eye) || !f.lens.valid() || !w || !h || w>4096 || h>4096) return nullptr;
+        if(!owns(ctx) || !valid(eye) || !f.lens.valid() || !w || !h || w>maxEyeSide || h>maxEyeSide) return nullptr;
         if(mirror && format(mirror,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM) return nullptr;
         if(!mirrorCS_) {
             auto code=compile("mirrorEye","cs_5_0");
@@ -2750,26 +2785,42 @@ public:
     // calculation uses the observer centre and never a prior eye image.
     template<class Render>
     bool measureReference(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,
-                          Sample& frame,Render render,const ShineInput& sample={}) {
-        const auto& f=frame.info;
-        if(!owns(ctx) || !texture(rt,w,h) || !frame.separated || !f.lens.valid() || !f.sequence ||
-           !f.capturedMs || !(f.zFar>0) || !std::isfinite(f.zFar) ||
-           format(frame.depth.Get(),f.width,f.height)!=DXGI_FORMAT_R32_FLOAT) return false;
-        const auto worldFormat=format(frame.world.Get(),f.width,f.height);
+                          Sample& frame,Render render,const ShineInput& sample={},bool trackCombined=false) {
+        const auto& info=frame.info;
+        if(!owns(ctx) || !texture(rt,w,h) || (!frame.separated && !trackCombined) || !info.lens.valid() || !info.sequence ||
+           !info.capturedMs || !(info.zFar>0) || !std::isfinite(info.zFar) ||
+           format(frame.depth.Get(),info.width,info.height)!=DXGI_FORMAT_R32_FLOAT) return false;
+        const auto worldFormat=format(frame.world.Get(),info.width,info.height);
+        Eye eye{};
+        eye.left=-info.lens.tanX;eye.right=info.lens.tanX;eye.down=-info.lens.tanY;eye.up=info.lens.tanY;
+        if(!frame.separated) {
+            // Early captures and graphics settings without a split pass
+            // still need ownership. Use the unwritten first eye as scratch.
+            // Its normal opaque draw clears it immediately afterwards.
+            // Never use this combined image as a neutral lighting sample.
+            if(worldFormat==DXGI_FORMAT_UNKNOWN) return false;
+            if(reference_.belongsTo(frame) && texture(reference_.taggedDepth.Get(),w,h)) return true;
+            reference_={};
+            auto* z=render(rt,eye);
+            if(format(z,w,h)!=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) return false;
+            reference_={frame.world,frame.depth,info,{}};
+            reference_.separated=false;
+            reference_.taggedDepth=z;
+            return true;
+        }
         if(worldFormat!=DXGI_FORMAT_R8G8B8A8_UNORM && worldFormat!=DXGI_FORMAT_B8G8R8A8_UNORM) return false;
         D3D11_RENDER_TARGET_VIEW_DESC desc{};rt->GetDesc(&desc);
         if((desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && desc.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
            !prepareGain(w,h,desc.Format)) return false;
         if(measured(frame)) return true;
         reference_={};
-        Eye eye{};
-        eye.left=-f.lens.tanX;eye.right=f.lens.tanX;eye.down=-f.lens.tanY;eye.up=f.lens.tanY;
         auto* z=render(materialRT_.Get(),eye);
         lab::passMark(0);
-        if(format(z,w,h)!=DXGI_FORMAT_R32_FLOAT) return false;
-        Constants data{{0,0,0,1},{},f.zFar,{eye.left,eye.right,eye.down,eye.up},
-            {f.lens.tanX,f.lens.tanY},{float(w),float(h)},f.width,f.height,0,1,{},0};
-        planes_.valid=w<=4096 && h<=4096 && lightAxes(data,f.camera) && preparePlanes();
+        const auto depthFormat=format(z,w,h);
+        if(depthFormat!=DXGI_FORMAT_R32_FLOAT && depthFormat!=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) return false;
+        Constants data{{0,0,0,1},{},info.zFar,{eye.left,eye.right,eye.down,eye.up},
+            {info.lens.tanX,info.lens.tanY},{float(w),float(h)},info.width,info.height,0,1,{},0};
+        planes_.valid=w<=maxEyeSide && h<=maxEyeSide && lightAxes(data,info.camera) && preparePlanes();
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
@@ -2795,10 +2846,11 @@ public:
         if(planes_.valid) {
             reducePlanes(ctx,w,h);
             lab::passMark(3);
-            archive_.record(device_.Get(),ctx,f,(w+7)/8,(h+7)/8,gainSRV_.Get(),receiverSRV_.Get());
+            archive_.record(device_.Get(),ctx,info,(w+7)/8,(h+7)/8,gainSRV_.Get(),receiverSRV_.Get());
         } else archive_.invalidate();
         lab::passMark(4);
-        reference_={frame.world,frame.depth,f,{}};
+        reference_={frame.world,frame.depth,info,{}};
+        if(depthFormat==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) reference_.taggedDepth=z;
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
         if(worldFormat==DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -2807,7 +2859,7 @@ public:
             frame.world->GetResource(&r);
             if(SUCCEEDED(r.As(&image))) {
                 D3D11_TEXTURE2D_DESC d{};image->GetDesc(&d);
-                if(d.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS && d.Width==f.width && d.Height==f.height &&
+                if(d.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS && d.Width==info.width && d.Height==info.height &&
                    d.MipLevels==1 && d.ArraySize==1 && d.SampleDesc.Count==1) {
                     D3D11_SHADER_RESOURCE_VIEW_DESC srgb{};
                     srgb.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srgb.Texture2D.MipLevels=1;
@@ -3195,7 +3247,9 @@ public:
     }
 #endif
     bool prepareCoverage(UINT w,UINT h) {
-        if(!device_ || uint64_t(w)*h>16u*1024*1024) return false;
+        // The packed winner addresses a desktop source pixel. The destination
+        // is a separate 2D texture and can exceed 2^24 pixels.
+        if(!device_ || !w || !h || w>maxEyeSide || h>maxEyeSide) return false;
         if(!attemptedCoverage_) {
             attemptedCoverage_=true;
             try {
@@ -3219,6 +3273,7 @@ public:
     }
     int effectCount(unsigned eye) const {return eye<2?effectCounters_[eye].count:-1;}
     bool denseActive() const {return dense_;}
+    bool poseRepair() const noexcept {return poseRepair_;}
     int repairedPerMille(unsigned eye) const {return dense_ && eye<2 ? counters_[eye].perMille : -1;}
     // Count actual depth-test winners in a single fullscreen triangle.
     // Poll a previous sample without flushing or mapping either image.
@@ -3396,8 +3451,8 @@ public:
               const Sample& frame,ID3D11ShaderResourceView* eyeDepth,bool fillGaps=false,
               bool shadeUnmatched=false,bool extendSky=false,bool aerial=false,bool holesOnly=false,
               ID3D11DepthStencilView* recover=nullptr,bool dense=true,unsigned eyeIndex=2,
-              Layer layer=Layer::Combined) {
-        dense_=false;
+              Layer layer=Layer::Combined,PoseCoverage actors={}) {
+        dense_=poseRepair_=false;
         const auto& f=frame.info;
         if(!constants_ || !owns(ctx) || !texture(rt,w,h) || !valid(eye) || !f.lens.valid() ||
            !std::isfinite(f.lens.tanX) || !std::isfinite(f.lens.tanY) ||
@@ -3466,6 +3521,10 @@ public:
         } else archive_.invalidate();
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
+        const bool moved=holesOnly && actors.depth && actors.depth==reference_.taggedDepth.Get() &&
+            reference_.belongsTo(frame) && actors.moved.any() && format(actors.labels,w,h)==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+        ID3D11ShaderResourceView* poses[]{actors.depth,actors.labels};
+        if(moved) {data.flags|=32768u;data.moved=actors.moved;poseRepair_=true;}
         ID3D11ShaderResourceView* prior[4]{};
         if(carryLight) history_.prepare(frame,data.previous,prior);
         else history_={};
@@ -3500,6 +3559,7 @@ public:
             if(data.sceneOrigin[3]>0) ctx->PSSetShaderResources(23,2,archive);
         }
         if(mask) ctx->PSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
+        if(moved) ctx->PSSetShaderResources(28,2,poses);
         if(scatter) {
             dense_=true;
             constexpr UINT clear[4]{};
@@ -3507,6 +3567,7 @@ public:
             ctx->CSSetShader(coverageCS_.Get(),nullptr,0);
             ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
             ctx->CSSetShaderResources(1,2,input+1);
+            if(moved) ctx->CSSetShaderResources(28,2,poses);
             if(mask) ctx->CSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
             ctx->CSSetUnorderedAccessViews(0,1,candidates_.GetAddressOf(),nullptr);
             ctx->Dispatch((f.width+15)/16,(f.height+15)/16,1);
@@ -3514,6 +3575,7 @@ public:
             ID3D11Buffer* noCB=nullptr;
             ctx->CSSetUnorderedAccessViews(0,1,&noUav,nullptr);
             ctx->CSSetShaderResources(1,2,none);
+            if(moved) ctx->CSSetShaderResources(28,2,none);
             if(mask) ctx->CSSetShaderResources(7,1,none);
             ctx->CSSetConstantBuffers(0,1,&noCB);
             ctx->CSSetShader(nullptr,nullptr,0);
@@ -3606,6 +3668,7 @@ public:
             ctx->RSSetState(nullptr);
         }
         if(mask) ctx->PSSetShaderResources(7,1,none);
+        if(moved) ctx->PSSetShaderResources(28,2,none);
         return true;
     }
 };

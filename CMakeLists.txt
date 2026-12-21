@@ -240,13 +240,13 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/LitStereo.h tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli
+        DEPENDS BakeStereo tests/LitStereo.h tests/PoseCoverage.h tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)
     target_include_directories(LightingCost PRIVATE tests)
     target_link_libraries(LightingCost PRIVATE video)
-    foreach(t GW2VRLab LabTests LitStereoTests WorldTransitionTests LightingCost)
+    foreach(t GW2VRLab LabTests LitStereoTests MaterialTests WorldTransitionTests LightingCost)
         add_dependencies(${t} FixedStereoShaders)
         target_include_directories(${t} PRIVATE "${fixed_dir}")
         target_compile_definitions(${t} PRIVATE GW2VR_FIXED_SHADERS)
@@ -315,9 +315,13 @@ if(BUILD_TESTING)
     target_link_libraries(SceneTests PRIVATE video)
     add_test(NAME Scene COMMAND SceneTests)
     add_executable(ProjectionTests tests/ProjectionTests.cpp tests/FakeXR.cpp src/Session.cpp)
+    target_compile_definitions(ProjectionTests PRIVATE GW2VR_TEST_RESIZE)
     target_include_directories(ProjectionTests PRIVATE ${openxr_SOURCE_DIR}/include)
     target_link_libraries(ProjectionTests PRIVATE video)
     add_test(NAME Projection COMMAND ProjectionTests)
+    add_executable(EyeResolutionTests tests/EyeResolutionTests.cpp)
+    target_link_libraries(EyeResolutionTests PRIVATE video imgui)
+    add_test(NAME EyeResolution COMMAND EyeResolutionTests)
     foreach(t HeadSample Projection)
         add_test(NAME ${t}Software COMMAND ${t}Tests --warp)
         set_tests_properties(${t}Software PROPERTIES LABELS "offline-vr" TIMEOUT 90

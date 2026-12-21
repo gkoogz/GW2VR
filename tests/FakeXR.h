@@ -48,6 +48,10 @@ void onNextBegin(void (*deliver)());
 #endif
 PoseStats stats(int token);
 void reset(LUID adapter);
+#ifdef GW2VR_TEST_RESIZE
+void rejectSecondEye(unsigned width);
+unsigned matchingCreations();
+#endif
 int frames();
 int stereoFrames();
 int monoFrames();

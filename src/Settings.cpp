@@ -1,4 +1,5 @@
 #include "Settings.h"
+#include "EyeResolution.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -17,7 +18,8 @@ void Settings::clamp() {
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
-    renderScale = safe(renderScale, .42f, 1.f, defaults.renderScale);
+    renderScale = safe(renderScale, .42f, 2.f, defaults.renderScale);
+    if(eyePixels<minCustomSide || eyePixels>maxEyeSide) eyePixels=0;
     if(detail>2) detail=defaults.detail;
     // Value 1 used to mean a second form of fixed zoom. All old fixed
     // presets now use wheel control. Preserve the v3 fields for rollback.
@@ -59,7 +61,11 @@ Settings Settings::read(const std::filesystem::path& path) {
                     if(in >> sensitivity) {
                         s.turnSensitivity=sensitivity;
                         bool zoom;
-                        if(in >> zoom) s.wheelZoom=zoom;
+                        if(in >> zoom) {
+                            s.wheelZoom=zoom;
+                            unsigned pixels;
+                            if(in >> pixels) s.eyePixels=pixels;
+                        }
                     }
                 }
             }
@@ -81,7 +87,7 @@ bool Settings::write(const std::filesystem::path& path) const {
         << lockHeading << ' ' << surround << ' ' << desk << ' ' << horizontal << ' ' << detail
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
-        << ' ' << wheelZoom << '\n';
+        << ' ' << wheelZoom << ' ' << eyePixels << '\n';
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }

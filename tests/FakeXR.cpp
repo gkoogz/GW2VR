@@ -123,6 +123,9 @@ struct Runtime {
 std::atomic<int> completed{}, mono{}, stereo{}, projected{}, emptyFramesCount{}, live{};
 std::atomic<uint64_t> submittedPixels{};
 std::atomic<bool> ok{true};
+#ifdef GW2VR_TEST_RESIZE
+std::atomic<unsigned> failWidth{},createCount{};
+#endif
 
 bool active(XrInstance instance) { return runtime.created && instance == &runtime.instance; }
 bool active(XrSession session) { return runtime.device && session == &runtime.session; }
@@ -307,7 +310,14 @@ PoseStats stats(int token) {
 #ifdef GW2VR_EYE_AUDIT
 void finishAudit() {auditRun.done=true;}
 #endif
+#ifdef GW2VR_TEST_RESIZE
+void rejectSecondEye(unsigned width) {createCount=0;failWidth=width;}
+unsigned matchingCreations() {return createCount;}
+#endif
 void reset(LUID adapter) {
+#ifdef GW2VR_TEST_RESIZE
+    rejectSecondEye(0);
+#endif
     std::lock_guard guard(trackingLock);
 #ifdef GW2VR_TEST_HANDOFF
     delivery=nullptr;onWait=nullptr;onBegin=nullptr;
@@ -614,6 +624,9 @@ XrResult XRAPI_CALL xrEnumerateSwapchainFormats(XrSession session, uint32_t capa
 
 XrResult XRAPI_CALL xrCreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
     REQUIRE(active(session) && info && info->type == XR_TYPE_SWAPCHAIN_CREATE_INFO && out);
+#ifdef GW2VR_TEST_RESIZE
+    if(info->width==failWidth && ++createCount==2) return XR_ERROR_OUT_OF_MEMORY;
+#endif
     REQUIRE(info->width && info->height && info->width <= 8192 && info->height <= 8192 &&
             info->arraySize == 1 && info->mipCount == 1 && info->sampleCount == 1 && info->faceCount == 1);
     REQUIRE((info->usageFlags & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) != 0);

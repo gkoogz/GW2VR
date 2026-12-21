@@ -3,6 +3,7 @@
 #include "MaterialCapture.h"
 #include "TestDevice.h"
 #include "NativeStereo.h"
+#include "LitStereo.h"
 #include "GeometryPages.h"
 #include "Diffuse.h"
 #include <DirectXMath.h>
@@ -1465,10 +1466,12 @@ void sparseUpdates(const Snapshot& base) {
     std::puts("PASS: sparse pose order, alternating cameras, successor, reference, pause and scene reset.");
 }
 
+#include "PoseRecoveryTests.inl"
+
 // One character rendered with two update mechanisms. Compare the actual
 // eye buffers against complete, independently rebuilt scenes. Include a
 // third draw so a stale vertex binding can also fail the comparison.
-void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr) {
+void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,bool supersample=false) {
     good_render::Camera camera{};
     camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
     WalkAvatar feet{{0,0,2},true};
@@ -1631,6 +1634,24 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr) {
     expect(evidence.changed==8 && !evidence.mixed && !evidence.unequal && evidence.retained==4,
            "Head rotation changed player pose continuity");
     std::puts("PASS: ten walking stereo pairs with yaw reversals and two missing attachment samples.");
+    poseRecovery(xr,camera,target);
+    // The desktop and headset now have different aspect ratios. Put
+    // solid geometry behind the original actor instead of clear depth.
+    auto wall=panel(0,0,0);
+    for(unsigned i=0;i<4;++i) {
+        float pos[]={i%2?10.f:-10.f,i/2?-8.f:8.f,4.f};
+        std::memcpy(wall.vb.data()+i*wall.stride,pos,sizeof pos);
+    }
+    actors.push_back(wall);
+    mesh.parts.push_back({3,source});
+    feed=std::make_shared<AnimationFeed>();
+    feed->scene=10;feed->reference=source;feed->streamed[3]=1;
+    feed->sourceImage[2]=feed->sourceImage[3]=1;
+    feed->prioritize(actors,camera,feet,inputs);
+    feed->select(actors,mesh,{});
+    xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+    expect(!xr.native.poseCoverage().depth,"Reused a tagged surface across scenes");
+    poseScreen(xr,camera,device!=nullptr,actors,*feed,feet,supersample);
 }
 
 void betweenScenes(const Snapshot& base) {
@@ -1762,13 +1783,14 @@ void run() {
 } // namespace
 
 int main(int argc,char** argv) try {
-    if(argc==2 && !std::strcmp(argv[1],"--player-hardware")) {
+    const bool supersample=argc==2 && !std::strcmp(argv[1],"--frame-200");
+    if(supersample || (argc==2 && !std::strcmp(argv[1],"--player-hardware"))) {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
-        streamedActor(fixture(),gpu.Get());
+        streamedActor(fixture(),gpu.Get(),supersample);
         return 0;
     }
-    if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
+    if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-200 or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");
     return 0;

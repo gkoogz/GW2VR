@@ -4,6 +4,7 @@
 #include "ViewWatch.h"
 #include "Nexus.h"
 #include "imgui.h"
+#include "EyeResolutionControl.h"
 #include "good_render.h"
 #ifdef GW2VR_LAB
 #include "LabControl.h"
@@ -178,6 +179,7 @@ struct Addon {
     Survey survey;
     ViewWatch watch;
     Settings settings;
+    EyeResolutionControl resolution;
     std::filesystem::path file;
     good_render::Link link;
     good_render::Slot* slot = nullptr;
@@ -337,9 +339,10 @@ struct Addon {
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
             if(const auto& p=e.actor;p.pairs) {
-                std::snprintf(line,sizeof line,"Actor %u. Pairs %u. Near draws / fresh %u/%u. Joined pairs %u. Parts / streamed / animated / retained %u/%u/%u/%u. Changes / backward / mixed / eye mismatch %u/%u/%u/%u. Oldest %u ms.",
+                std::snprintf(line,sizeof line,"Actor %u. Pairs %u. Near draws / fresh %u/%u. Joined pairs %u. Parts / streamed / animated / retained %u/%u/%u/%u. Changes / backward / mixed / eye mismatch %u/%u/%u/%u. Oldest %u ms. Repair tags / updates L %u/%u R %u/%u.",
                     windowStats.serial,p.pairs,p.nearby,p.fresh,p.joined,p.parts,p.streamed,p.animated,p.retained,
-                    p.changed,p.reversed,p.mixed,p.unequal,p.oldest);
+                    p.changed,p.reversed,p.mixed,p.unequal,p.oldest,p.repair[0].tagged,p.repair[0].moved,
+                    p.repair[1].tagged,p.repair[1].moved);
                 api->Log(LOGL_INFO,title,line);
             }
             if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued) {
@@ -352,9 +355,12 @@ struct Addon {
             }
         }
         if(api->Log && projected && (display.width!=reportedWidth || display.height!=reportedHeight)) {
-            char msg[156];
-            snprintf(msg,sizeof msg,"OpenXR stereo active at %u x %u per eye. Scale %.0f%%, texture detail %u.",
-                     display.width,display.height,settings.renderScale*100.,settings.detail);
+            char msg[208];
+            const auto rec=display.eyeLimits.recommended[0];
+            const double scale=rec.width ? 100.*display.width/rec.width : 100.*settings.renderScale;
+            snprintf(msg,sizeof msg,"OpenXR stereo active at %u x %u per eye. Scale %.0f%%, texture detail %u. Recommended %u x %u.%s",
+                     display.width,display.height,scale,settings.detail,rec.width,rec.height,
+                     display.resizeFailed ? " Resize failed." : (display.submitted.limited ? " Size capped." : ""));
             api->Log(LOGL_INFO,title,msg);
             // Lens calibration travels with a projected pair. The image
             // rectangle and refresh rate alone do not specify the FOV.
@@ -728,20 +734,6 @@ struct Addon {
 #endif
     }
 
-    bool eyeResolution() {
-        static const char* sizes[]={"42% (lighter)","50%","65%","80%","90%","100%"};
-        static const float factors[]={.42f,.5f,.65f,.8f,.9f,1.f};
-        static_assert(IM_ARRAYSIZE(sizes)==IM_ARRAYSIZE(factors));
-        int scale=0;
-        for(int i=1;i<IM_ARRAYSIZE(factors);++i)
-            if(std::abs(factors[i]-settings.renderScale)<std::abs(factors[scale]-settings.renderScale)) scale=i;
-        const bool changed=ImGui::Combo("Eye resolution",&scale,sizes,IM_ARRAYSIZE(sizes));
-        if(changed) settings.renderScale=factors[scale];
-        if(ImGui::IsItemHovered())
-            ImGui::SetTooltip("Scales each side of the OpenXR recommended image.\nLower settings draw fewer pixels and soften detail. Field of view stays the same.");
-        return changed;
-    }
-
     void show() {
         const auto state = xr.status();
         const bool busy = xr.active() || start;
@@ -860,9 +852,7 @@ struct Addon {
         ImGui::Separator();
         ImGui::Spacing();
         if(!ImGui::CollapsingHeader("Settings")) return;
-        changed|=eyeResolution();
-        if(active && state.projected && state.width && state.height)
-            ImGui::TextDisabled("%u x %u per eye",state.width,state.height);
+        changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
         if(active && state.projected && cameraChoices && !settings.cameraOrigin && lab::fittedBack.load()>0)
             ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
         ImGui::Spacing();
@@ -949,7 +939,7 @@ struct Addon {
             changed |= ImGui::SliderFloat("World scale", &settings.worldScale, .5f, 2.f, "%.2fx", clamp);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("1.00x maps one metre of head movement to one metre in the world.");
 #ifndef GW2VR_LAB
-            changed|=eyeResolution();
+            changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
 #endif
 #ifdef GW2VR_LAB
             if(labControl.walking()) ImGui::TextWrapped("True VR Mode hides the HUD. Press Ctrl+Alt+B for menus.");
@@ -1011,6 +1001,7 @@ struct Addon {
 #ifdef GW2VR_LAB
             labControl.headInput.stop();
 #endif
+            resolution.cancel();
             settings = {}; settings.immersive = true; changed = true;
 #ifdef GW2VR_LAB
             settings.renderScale=.65f;
@@ -1157,6 +1148,7 @@ void load(AddonAPI_t* api) {
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
     a.settings.renderScale=1.f;
+    a.settings.eyePixels=0;
     a.settings.hud=a.settings.cursor=false;
     a.settings.effects=true;
     captureOverlays=true;
@@ -1211,11 +1203,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 25}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 26}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 25}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 26}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

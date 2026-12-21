@@ -240,14 +240,21 @@ class EyeAudit {
         D3D11_TEXTURE2D_DESC d{};
         std::string path;
         bool bytes,bgr,curve;
-        size_t size() const noexcept {return size_t(d.Width)*d.Height*(curve?16:4);}
+        bool tagged() const noexcept {return d.Format==DXGI_FORMAT_R32G8X24_TYPELESS;}
+        size_t size() const noexcept {return size_t(d.Width)*d.Height*(curve?16:tagged()?8:4);}
         bool save(ID3D11DeviceContext* ctx) const {
             const size_t pitch=size_t(d.Width)*(curve?16:4);
-            std::vector<unsigned char> buffer(size());
+            std::vector<unsigned char> buffer(pitch*d.Height);
             D3D11_MAPPED_SUBRESOURCE m{};
             if(FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m))) return false;
-            for(unsigned y=0;y<d.Height;++y)
-                std::memcpy(buffer.data()+size_t(y)*pitch,static_cast<unsigned char*>(m.pData)+size_t(y)*m.RowPitch,pitch);
+            for(unsigned y=0;y<d.Height;++y) {
+                auto* out=buffer.data()+size_t(y)*pitch;
+                const auto* row=static_cast<const unsigned char*>(m.pData)+size_t(y)*m.RowPitch;
+                // Keep the .f32 audit contract for the private D32/S8
+                // reference. No stencil labels enter saved depth images.
+                if(tagged()) for(unsigned x=0;x<d.Width;++x) std::memcpy(out+4*x,row+8*x,4);
+                else std::memcpy(out,row,pitch);
+            }
             ctx->Unmap(staging.Get(),0);
             FILE* fp=nullptr;
             if(fopen_s(&fp,path.c_str(),"wb") || !fp) return false;
@@ -307,7 +314,7 @@ class EyeAudit {
             const bool packed=!std::strcmp(name,"light-bgra") || !std::strcmp(name,"normal-bgra");
             if(packed && !bgr) return;
             const bool bytes=bgr || f==27 || f==28 || f==29;
-            const bool depth=f==39 || f==40 || f==41;
+            const bool depth=f==39 || f==40 || f==41 || f==DXGI_FORMAT_R32G8X24_TYPELESS;
             const bool sky=f==DXGI_FORMAT_R32_UINT && !std::strcmp(name,"sky-atlas");
             const bool curve=f==DXGI_FORMAT_R32G32B32A32_FLOAT && d.Width==7 && d.Height==1;
             if(d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1 || (!bytes && !depth && !curve && !sky)) return;

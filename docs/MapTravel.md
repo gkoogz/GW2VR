@@ -46,7 +46,7 @@ A new capture sequence clears the [scenery catalog](Scenery.md). A gap of more t
 
 ## Resolution and resources
 
-**Eye resolution** scales each dimension of the OpenXR recommended eye image. Smaller values reduce detail. You can select **42% (lighter)** before starting a session. At a constant runtime recommendation, the ratio of eye pixels to the 65% preset is approximately (42/65)², or 42%. Total frame time depends on rendering, transfer, reprojection and streaming costs. See [Steam Frame setup](SteamFrame.md).
+**Eye resolution** uses either a percentage of the OpenXR recommendation or a fixed square size. Resize both eyes with **Apply resolution**. A loading image has its own dimensions. The selected resolution takes effect on the next stereo pair. See [Steam Frame setup](SteamFrame.md#choose-the-eye-image-size).
 
 Every ten seconds during VR capture the local Nexus log includes [process memory](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex), handles, system commit and [adapter usage and budget](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info) for the game process. The game and its loaded add-ons share those numbers. Values of −1 mean unavailable. The log contains no temperature or power measurements.
 
