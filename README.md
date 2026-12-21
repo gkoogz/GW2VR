@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.23** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.24** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -17,7 +17,7 @@ After a left drag, you can pick up the turn with the right button. With independ
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
 
-In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. While walking or strafing, both updates check whether the game camera and the objects it drew came from different steps. Partial character updates keep each part on its last valid pose until the next update or a new full scene. See the [motion checks](docs/Review49.md#partial-animation-updates-in-094923).
+In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. While walking or strafing, both updates check whether the game camera and the objects it drew came from different steps. The player gets priority when the pose queue is busy. Verified moving attachments share a pose with their connected body parts. See the [player tests](docs/Review49.md#player-animation-in-094924) and the [offscreen test setup](docs/IsolatedTesting.md).
 
 ## Build the headset add-on
 

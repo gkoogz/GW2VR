@@ -1,6 +1,18 @@
-# GW2VR 0.9.49.23 · Experimental rendering review
+# GW2VR 0.9.49.24 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Player animation in 0.9.49.24
+
+A character can use two animation paths in the same frame. The shader moves some parts from a table of joint transforms. GW2 rewrites the vertices of others before drawing. Updating just the joints can leave a head ahead of its hair or separate a moving torso from its clothing.
+
+In an earlier stationary game capture with a simulated headset, 263 complete scene samples each contained seven nearby joint-driven draws sharing a texture with three rewritten meshes. In 949 of 959 corresponding stereo pairs at least one joint-driven part used a pose sample. Its newest observed pose timestamp was typically 47 ms ahead of the scene. The old path had no update slot for the rewritten meshes. A separate view with draw identifiers placed several such pieces on the character’s face and clothing. These observations show a timing mismatch. They cannot identify every reported ghost or prove what appeared on a moving player’s headset.
+
+The [player update path](Animation.md#how-the-player-gets-priority) reserves room for nearby character draws first. It verifies dynamic pieces against the captured scene and moves recognized groups together. This does not change camera control, headset resolution or the number of full scenes requested.
+
+* The capture test fills the ordinary queue before the player arrives, reorders actors, changes the topology, discards buffers and supplies missing or ambiguous draws. A deliberately late sample expires and the next one is accepted in the same scene.
+* The image test compares both eyes against separate full redraws. A partial scene handoff originally changed 6,400 pixels in one test eye. With the link check, the tested frames matched byte for byte, including ten walking pairs with head turns and two missed updates. These are authored test surfaces rendered on D3D11 hardware and software. The test excludes streaming compression and the physical headset.
+* The normal build records aggregate [player timing](Animation.md#checking-player-updates-in-a-game-session). A game session with this build is still needed to measure the effect on the original symptom. See [offscreen checks](IsolatedTesting.md) for the independent test procedure.
 
 ## Partial animation updates in 0.9.49.23
 
