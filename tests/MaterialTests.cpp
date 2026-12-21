@@ -7,6 +7,7 @@
 #include "Diffuse.h"
 #include <DirectXMath.h>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -1508,7 +1509,31 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr) {
     inputs.add({3,reinterpret_cast<const uint8_t*>(part.indices.data()),part.vb.data(),
         UINT(part.indices.size()*4),4,UINT(part.vb.size())});
     auto feed=std::make_shared<AnimationFeed>();
+    // Equal-looking private images can originate from different game
+    // views. A missing input, a foreign view or a nonlocal vertex
+    // must not link the meshes, even if the images share storage.
+    for(unsigned test=0;test<6;++test) {
+        auto invalid=std::make_shared<AnimationFeed>();
+        invalid->scene=7;invalid->reference=source;invalid->streamed[3]=1;
+        invalid->sourceImage[2]=1;
+        invalid->sourceImage[3]=test==0?2:test==1?0:1;
+        auto probe=actors;
+        auto& piece=probe[1];
+        if(test==2) piece.indices[0]=UINT_MAX;
+        if(test==3) {
+            const float bad=std::numeric_limits<float>::quiet_NaN();
+            std::memcpy(piece.vb.data(),&bad,sizeof bad);
+        }
+        if(test==4) for(auto& id:piece.indices) ++id;
+        PlayerGeometry::Inputs streams;
+        if(test!=5) streams.add({3,reinterpret_cast<const uint8_t*>(piece.indices.data()),piece.vb.data(),
+            UINT(piece.indices.size()*4),4,UINT(piece.vb.size())});
+        invalid->prioritize(probe,camera,feet,streams);
+        expect(!probe[1].animatedVertices && invalid->pieces.empty() &&
+               !invalid->cohort[2] && !invalid->cohort[3],"Unsafe streamed geometry association");
+    }
     feed->scene=7;feed->reference=source;feed->streamed[3]=1;
+    feed->sourceImage[2]=feed->sourceImage[3]=1;
     feed->prioritize(actors,camera,feet,inputs);
     feed->select(actors,mesh,{});
     expect(feed->selected[2] && feed->selected[3] && feed->cohort[2] &&
@@ -1590,6 +1615,7 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr) {
     // viewed through the *current* head orientation.
     feed=std::make_shared<AnimationFeed>();
     feed->scene=9;feed->reference=source;feed->streamed[3]=1;
+    feed->sourceImage[2]=feed->sourceImage[3]=1;
     feed->prioritize(actors,camera,feet,inputs);
     feed->select(actors,mesh,{});
     xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);

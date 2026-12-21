@@ -2,14 +2,15 @@
 
 For daily renderer work, run the offscreen programs locally. `WorldTransitionTests` exercises the real capture, shader calibration, shared resources and stereo path with a synthetic scene and a simulated OpenXR runtime. `GpuStreamsTests` and `SharedLightTests` exercise transfers between D3D11 devices. All three work without Steam, a headset, visible windows or mouse and keyboard input. Omit `--warp` to require the hardware path.
 
-Two additional checks exercise [player updates](Animation.md) on a hardware adapter. One saturates the pose queue, moves and discards dynamic vertex buffers, and changes index topology. The other compares both rendered eyes against an independently generated full scene on the software device. This is a synthetic character made from test surfaces. No GW2 assets are included.
+Three additional checks exercise [player updates](Animation.md) on a hardware adapter. One saturates the pose queue, moves and discards dynamic vertex buffers, and changes index topology. The second compares both rendered eyes against an independently generated full scene on the software device. The third runs a moving torso and an attachment through the production capture worker and simulated headset on a hardware device. It checks that connected draws reach both eyes at matching times. These are synthetic characters made from test surfaces. No GW2 assets are included.
 
 ```powershell
 ./build/Release/DrawBatchTests.exe --player-hardware
 ./build/Release/MaterialTests.exe --player-hardware
+./build/Release/WorldTransitionTests.exe --player-hardware
 ```
 
-The test programs write to standard output. Code 77 means unavailable, so a skipped hardware test needs separate investigation.
+The test programs write to standard output. Code 77 means unavailable, so a skipped hardware test needs separate investigation. Run one suite at a time. The transition test requires a new frame for a requested pose. The player test requires a continuous five-second timing window. An overloaded machine can miss either deadline. Keep a failed report and compare a repeat under normal load.
 
 ## Optional Windows Sandbox check
 
@@ -27,4 +28,4 @@ To check an ordinary Windows host or guest, run `Bin\Probe.cmd --local` inside t
 
 On a PC with [Windows Sandbox enabled](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install), open `Check stereo.wsb`. Check the final line of the newest file in `Results`. A missing report or an incomplete file is inconclusive. Close the guest when finished. It discards its local state.
 
-A pass verifies D3D11 feature level 11, the stereo path, the two player checks and shared transfers. It cannot verify a Steam login, game compatibility, live controls, headset tracking or frame pacing under gameplay load. Windows Sandbox uses [virtualized graphics](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-architecture). Both systems still share GPU capacity. Keep private files, game credentials and the live add-on folder outside these mounts.
+A pass verifies D3D11 feature level 11, the stereo path, the three player checks and shared transfers. It cannot verify a Steam login, game compatibility, live controls, headset tracking or frame pacing under gameplay load. Windows Sandbox uses [virtualized graphics](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-architecture). Both systems still share GPU capacity. Keep private files, game credentials and the live add-on folder outside these mounts.

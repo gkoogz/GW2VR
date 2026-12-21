@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.24 · Turning at your desk
+# GW2 VR 0.9.49.25 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 

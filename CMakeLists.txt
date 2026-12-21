@@ -215,6 +215,8 @@ if(BUILD_TESTING)
     target_compile_options(WorldTransitionTests PRIVATE /W4)
     target_link_libraries(WorldTransitionTests PRIVATE imgui video)
     add_test(NAME WorldTransitions COMMAND WorldTransitionTests)
+    add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
+    set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)
     set_tests_properties(WorldTransitions PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 50)
     # This label is self-contained. It never needs a headset, Steam or a
     # hardware graphics device. Keep the original driver tests independent.

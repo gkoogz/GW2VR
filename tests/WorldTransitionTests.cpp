@@ -39,6 +39,86 @@ void postInterval() {
     } else Sleep(5);
 }
 
+// Submit a synthetic character through the same capture and worker as
+// a world. The torso uses immutable geometry and a changing transform.
+// The attachment rewrites two dynamic buffers in the game context.
+// No input, file capture or real game process is needed.
+struct TestActor {
+    ComPtr<ID3D11InputLayout> skin;
+    ComPtr<ID3D11Buffer> torso,faces,bodyCB,partCB,part,triangles;
+    static constexpr UINT count=6,vertices=666,step=56;
+    const std::array<uint16_t,count> indices{{0,1,2,2,1,vertices-1}};
+
+    explicit TestActor(drawfixture::Fixture& f) {
+        D3D11_INPUT_ELEMENT_DESC layout[]{drawfixture::element,
+            {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        expect(SUCCEEDED(f.device->CreateInputLayout(layout,2,f.code->GetBufferPointer(),
+                         f.code->GetBufferSize(),&skin)),"Actor input");
+        drawsurvey::batch.layout(skin.Get(),layout,2);
+        const auto make=[&](UINT bind,UINT bytes,D3D11_USAGE usage,const void* initial=nullptr) {
+            D3D11_BUFFER_DESC desc{};
+            desc.Usage=usage;desc.ByteWidth=bytes;desc.BindFlags=bind;
+            if(usage==D3D11_USAGE_DYNAMIC) desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            D3D11_SUBRESOURCE_DATA data{initial};
+            ComPtr<ID3D11Buffer> result;
+            expect(SUCCEEDED(f.device->CreateBuffer(&desc,initial?&data:nullptr,&result)),"Actor buffer");
+            return result;
+        };
+        const float body[4][4]={{-.18f,0,2.8f,0},{.18f,0,2.8f,0},{-.18f,-.52f,2.8f,0},{.18f,-.52f,2.8f,0}};
+        const uint16_t ids[]{0,1,2,2,1,3};
+        torso=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
+        faces=make(D3D11_BIND_INDEX_BUFFER,sizeof ids,D3D11_USAGE_IMMUTABLE,ids);
+        bodyCB=make(D3D11_BIND_CONSTANT_BUFFER,16656,D3D11_USAGE_DEFAULT);
+        partCB=make(D3D11_BIND_CONSTANT_BUFFER,400,D3D11_USAGE_DEFAULT);
+        part=make(D3D11_BIND_VERTEX_BUFFER,vertices*step,D3D11_USAGE_DYNAMIC);
+        triangles=make(D3D11_BIND_INDEX_BUFFER,sizeof indices,D3D11_USAGE_DYNAMIC);
+    }
+    void draw(drawfixture::Fixture& f,bool full,float x) {
+        using namespace DirectX;
+        auto* c=f.ctx.Get();
+        auto& batch=drawsurvey::batch;
+        auto& pose=batch.animation();
+        if(!full && pose.available()) pose.start(c);
+        auto upload=[&](ID3D11Buffer* cb,float dx) {
+            std::array<uint8_t,16656> raw{};
+            XMFLOAT4X4 projection;
+            XMStoreFloat4x4(&projection,XMMatrixTranslation(dx,0,0)*
+                XMMatrixPerspectiveFovLH(XM_PIDIV2,drawfixture::aspect,.1f,drawfixture::farZ));
+            std::memcpy(raw.data(),&projection,sizeof projection);
+            const float transform[]={1,0,0,0,0,1,0,0,0,0,1,2.8f};
+            std::memcpy(raw.data()+19*16,transform,sizeof transform);
+            c->UpdateSubresource(cb,0,nullptr,raw.data(),0,0);
+            c->VSSetConstantBuffers(0,1,&cb);
+        };
+        auto draw=[&](ID3D11InputLayout* layout,ID3D11Buffer* vb,UINT stride,ID3D11Buffer* ib) {
+            const UINT zero=0;
+            c->IASetInputLayout(layout);
+            c->IASetVertexBuffers(0,1,&vb,&stride,&zero);
+            c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,0);
+            if(full) batch.sample(c,f.vs.Get(),count,0,0);
+            else if(pose.active()) pose.observe(c,count,0,0);
+            c->DrawIndexed(count,0,0);
+        };
+        upload(bodyCB.Get(),x);
+        draw(skin.Get(),torso.Get(),16,faces.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        expect(SUCCEEDED(c->Map(part.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Vertex stream");
+        for(unsigned i=0;i<vertices;++i) {
+            float v[step/sizeof(float)]={x+(i%2?.15f:-.15f),i<2?.21f:0,2.8f};
+            std::memcpy(static_cast<uint8_t*>(map.pData)+i*step,v,sizeof v);
+        }
+        c->Unmap(part.Get(),0);
+        expect(SUCCEEDED(c->Map(triangles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Index stream");
+        std::memcpy(map.pData,indices.data(),sizeof indices);
+        c->Unmap(triangles.Get(),0);
+        upload(partCB.Get(),0);
+        draw(f.layout.Get(),part.Get(),step,triangles.Get());
+        c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&drawfixture::stride,&drawfixture::stride);
+        c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+        c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+    }
+};
+
 enum class Frame { World, Opening, MapBit, Covered, NoCamera, NoDepth, Loading, Closing, NoHeartbeat };
 struct Host {
     drawfixture::Fixture scene;
@@ -67,7 +147,8 @@ struct Host {
     }
     void put(size_t at,uint32_t value) {std::memcpy(data+at,&value,4);}
 
-    explicit Host(ID3D11Device* gpu):scene(gpu) {
+    std::unique_ptr<TestActor> actor;
+    explicit Host(ID3D11Device* gpu,bool withActor=false):scene(gpu) {
         ComPtr<IDXGIDevice> dev;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
@@ -76,7 +157,7 @@ struct Host {
         check(adapter->GetParent(IID_PPV_ARGS(&factory)),"source factory");
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width=width;desc.Height=height;
-        desc.Format=ledger::observer ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Format=(ledger::observer || withActor) ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.BufferCount=2;desc.SampleDesc.Count=1;
         desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
@@ -100,6 +181,8 @@ struct Host {
         if(auto* log=ledger::observer) {
             log->program(scene.vs.Get(),scene.code->GetBufferPointer(),scene.code->GetBufferSize());
             log->program(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
+        }
+        if(ledger::observer || withActor) {
             D3D11_TEXTURE2D_DESC d{};
             d.Width=width;d.Height=height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
             d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
@@ -136,6 +219,7 @@ struct Host {
         drawsurvey::watching=gpu;
         drawsurvey::installed=true;
         scene.registerInputs(drawsurvey::batch);
+        if(withActor) actor=std::make_unique<TestActor>(scene);
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
         settings.stereo=true;
@@ -213,6 +297,7 @@ struct Host {
                     control.observe(m);
                 }
             }
+            if(actor && sceneVisible) actor->draw(scene,control.waiting,.18f*std::sin(.054f*serial));
             m.moment=good_render::MOMENT_WORLD_FINISHED;
             control.observe(m);
             xr.bridge.onWorld(m);
@@ -730,6 +815,46 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
+void exerciseActorPipeline(ID3D11Device* gpu) {
+    auto host=std::make_unique<Host>(gpu,true);
+    host->play();
+    const auto started=GetTickCount64();
+    unsigned armed{},recognized{},both{},animated{};
+    for(;;) {
+        auto& h=*host;
+        const float phase=.054f*h.serial;
+        fake::setHead({.13f*std::sin(phase),0,0});
+        h.post(Frame::World);
+        const auto& live=drawsurvey::batch.animation().feed();
+        if(live && live->ready.load(std::memory_order_acquire)) {
+            ++armed;
+            if(live->pieces.size()==1 && live->vertexBudget==TestActor::vertices*TestActor::step) {
+                ++recognized;
+                unsigned used{};
+                for(unsigned i=1;i<live->cohort.size();++i) if(live->cohort[i] && live->selected[i]) ++used;
+                both+=used==2;
+                const auto frame=std::atomic_load(&live->latest);
+                if(frame && frame->count && frame->vertices.size()==TestActor::vertices*TestActor::step)
+                    ++animated;
+            }
+        }
+        const auto report=h.xr.status().pacing;
+        if(report.serial || GetTickCount64()-started>8000) {
+            const auto& a=report.evidence.actor;
+            std::printf("Actor pipeline posts %u ready %u recognized %u both %u updated %u. "
+                "Pairs %u joined %u, parts %u streamed %u animated %u, changes %u, mixed %u unequal %u, "
+                "backward %u, full scenes %u, duration %.1f ms.\n",
+                h.serial,armed,recognized,both,animated,a.pairs,a.joined,a.parts,a.streamed,
+                a.animated,a.changed,a.mixed,a.unequal,a.reversed,report.fresh,report.elapsedMs);
+            expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
+                   a.parts==2*a.joined && a.streamed==a.joined && !a.mixed && !a.unequal,
+                   "The full actor path lost a draw or used mismatched poses");
+            std::puts("PASS: dynamic attachment and torso through capture, worker and stereo presentation.");
+            return;
+        }
+        postInterval();
+    }
+}
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -747,7 +872,8 @@ int main(int argc,char** argv) try {
     }
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
-    const bool warp=vr::test::software((soak || idle) ? 2 : argc,argv);
+    const bool actor=argc==2 && !std::strcmp(argv[1],"--player-hardware");
+    const bool warp=!actor && vr::test::software((soak || idle) ? 2 : argc,argv);
     const auto sample=[](const char* phase) {
         char line[320];
         SessionResources::read(nullptr).report(line,sizeof line);
@@ -756,12 +882,13 @@ int main(int argc,char** argv) try {
     if(soak || idle) sample("Before WARP");
     vr::ComPtr<ID3D11Device> gpu;
     UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if(journal) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
+    if(journal || actor) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
     if(!vr::test::create(warp,nullptr,flags,&gpu,nullptr) ||
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(idle) idleSoak(gpu.Get());
+    if(actor) exerciseActorPipeline(gpu.Get());
+    else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());
     if(ledger::observer) {

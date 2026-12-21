@@ -95,9 +95,18 @@ class AnimationCapture {
         if(!source_ || !building_) return;
         building_=false;
         try {
+            // These entries keep the actual views alive until this scene
+            // retires. Pass only a local ordinal to the pose channel.
+            std::unordered_map<ID3D11ShaderResourceView*,uint16_t> images;
             for(auto& pair:entries_) {
                 auto& entry=pair.second;
-                if(entry.ambiguous || !entry.skin) continue;
+                if(entry.ambiguous) continue;
+                if(entry.diffuse && (entry.skin || source_->streamed[entry.slot])) {
+                    auto tag=images.emplace(entry.diffuse.Get(),uint16_t(entry.slot)).first->second;
+                    for(unsigned j=0;j<entry.members.count;++j)
+                        source_->sourceImage[entry.members.slot[j]]=tag;
+                }
+                if(!entry.skin) continue;
                 PoseMembers before;
                 if(auto it=previous_.find(pair.first);it!=previous_.end()) {
                     const auto& old=it->second;

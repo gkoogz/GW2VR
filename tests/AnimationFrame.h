@@ -129,31 +129,32 @@ struct AnimationFeed {
         for(const auto& p:pieces) if(p.slot==slot) return &p;
         return nullptr;
     }
-    // Bind a streamed part only when an animated mesh near the player
-    // has the same resolved material image. A second check uses the
-    // translated vertices themselves. Both checks run before publication.
+    // Scene-local tags refer to the original shader resource views.
+    // Private staging images may be copied or deduplicated independently.
+    // A matching tag grants no authority to bypass the spatial checks.
+    std::array<uint16_t,AnimationFrame::maxSlots+1> sourceImage{};
     void prioritize(std::vector<Snapshot>& draws,const good_render::Camera& camera,
                     const WalkAvatar& avatar,const PlayerGeometry::Inputs& inputs) {
         if(!avatar.valid || !reference.valid()) return;
-        const auto texture=[](const Snapshot& d)->const void* {
-            return d.material ? d.material->textures[0].get() : nullptr;
+        const auto texture=[&](const Snapshot& d)->unsigned {
+            const auto tag=sourceImage[d.animationSlot];
+            return tag<=AnimationFrame::maxSlots && d.material && d.material->textures[0] ? tag : 0;
         };
-        std::array<const void*,AnimationFrame::maxSlots+1> materials{};
+        std::array<bool,AnimationFrame::maxSlots+1> bodies{},joined{};
         for(const auto& d:draws) {
             unsigned slot=d.animationSlot;
             if(!slot || slot>AnimationFrame::maxSlots || !PlayerGeometry::nearBody(d,reference,camera,avatar)) continue;
             priority[slot]=1;
-            if(scenery::skinned(d) && eligible(d,0)) materials[slot]=texture(d);
+            if(scenery::skinned(d) && eligible(d,0)) bodies[texture(d)]=true;
         }
         const auto previous=prior.lock();
         for(auto& d:draws) {
             unsigned slot=d.animationSlot;
             if(!slot || slot>AnimationFrame::maxSlots || !streamed[slot]) continue;
             const auto* in=inputs.find(slot);
-            const auto* image=texture(d);
+            const auto image=texture(d);
             PlayerGeometry::Piece part;
-            if(!in || !image || pieces.size()>=PlayerGeometry::maxPieces ||
-               std::find(materials.begin(),materials.end(),image)==materials.end() ||
+            if(!in || !image || !bodies[image] || pieces.size()>=PlayerGeometry::maxPieces ||
                !part.layout(d,*in) || part.vertexBytes>PlayerGeometry::maxBytes-vertexBudget ||
                !part.locate(d.cb.data(),UINT(d.cb.size()),in->vertices,in->available,
                             reference,camera,avatar,part.center)) {
@@ -167,9 +168,13 @@ struct AnimationFeed {
             d.animatedVertices=pieces.back().vertexBytes;
             priority[slot]=1;
             vertexBudget+=d.animatedVertices;
-            const auto group=uint16_t(std::find(materials.begin(),materials.end(),image)-materials.begin());
-            for(unsigned i=1;i<materials.size();++i) if(materials[i]==image)
-                cohort[i]=cohort[slot]=group;
+            cohort[slot]=uint16_t(image);
+            joined[image]=true;
+        }
+        if(!pieces.empty()) for(const auto& d:draws) {
+            unsigned slot=d.animationSlot;
+            if(slot && slot<=AnimationFrame::maxSlots && priority[slot] && scenery::skinned(d) &&
+               eligible(d,0) && joined[texture(d)]) cohort[slot]=sourceImage[slot];
         }
     }
     // Require the whole visible group to come from one sample. When

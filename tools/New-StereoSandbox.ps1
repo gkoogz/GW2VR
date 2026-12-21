@@ -34,7 +34,7 @@ if exist "%OUT%" exit /b 2
 echo GW2VR offscreen stereo and player tests>"%OUT%" || exit /b 2
 set "FAIL=0"
 for %%P in (WorldTransitionTests GpuStreamsTests SharedLightTests) do call :test %%P
-for %%P in (DrawBatchTests MaterialTests) do call :test %%P --player-hardware
+for %%P in (DrawBatchTests MaterialTests WorldTransitionTests) do call :test %%P --player-hardware
 if "%FAIL%"=="0" (
   echo PASS - all hardware checks completed. No live game or physical headset tested.>>"%OUT%"
 ) else (
@@ -43,7 +43,7 @@ if "%FAIL%"=="0" (
 exit /b %FAIL%
 
 :test
-echo Running %1>>"%OUT%"
+echo Running %1 %2>>"%OUT%"
 "%~dp0%1.exe" %2 >>"%OUT%" 2>&1
 set "RC=%ERRORLEVEL%"
 >>"%OUT%" echo %1 exit %RC%

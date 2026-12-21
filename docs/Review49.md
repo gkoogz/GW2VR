@@ -1,6 +1,16 @@
-# GW2VR 0.9.49.24 · Experimental rendering review
+# GW2VR 0.9.49.25 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Source texture matching in 0.9.49.25
+
+The full capture test exposed an assumption in 0.9.49.24. Two draws can sample the same Direct3D texture view while the material importer makes separate private copies. Comparing those copies prevented the renderer from linking a moving attachment to a nearby body. The producer now labels the original shared view within the scene. A match still needs the [player geometry checks](Animation.md#how-the-player-gets-priority).
+
+In a five-second hardware test, the original code recognized no joined parts in 254 simulated stereo pairs. After the correction a repeat recognized both parts in 258 of 259 pairs. The remaining pair had no verified group. The test observed 232 distinct pose changes and 200 full scene changes. There were no backward timestamps, mixed poses or eye disagreements. The test moves two authored surfaces and turns the simulated head. It exercises the production capture worker and OpenXR submission with synthetic game callbacks. Frame rates in the full game will differ from this small scene.
+
+When the portable checks ran alongside a build on the same CPU cores, one transition timed out and one run did not produce a complete timing report. The standalone repeat met the same deadlines and joined the actor on all 257 stereo pairs with no mixed poses or eye disagreement. Those outcomes do not identify a specific cause for the timeouts.
+
+Run `WorldTransitionTests.exe --player-hardware` to reproduce this check. The [portable suite](IsolatedTesting.md) also tests two different source views that share a private image, a corrupted index range, an invalid position and a missed readback. A live headset run is needed to evaluate the reported double.
 
 ## Player animation in 0.9.49.24
 
