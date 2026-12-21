@@ -1,6 +1,39 @@
-# GW2VR 0.9.49.28 · Experimental rendering review
+# GW2VR 0.9.49.29 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Character motion and pointing in 0.9.49.29
+
+### What made a moving jacket come apart
+
+The pose could change before the full scene supplied new lighting. Looking up the older lit image at the new position then sampled unrelated colors across the moving mesh. A skin or cloth material could look like two layers even with a single draw at the correct pose.
+
+The [triangle lighting pass](Animation.md#keeping-light-on-a-moving-surface) tracks the same point on a moving triangle in the source view and each eye. It reuses shading only where position, object label, source depth and eye depth support that match. The GPU prioritizes the player's meshes. The approach requires no outfit, class or map identifiers.
+
+In a controlled game recording the renderer displaced animated geometry sideways by 36 cm relative to the reference. The pink and gray patches across a Mesmer's robe and head cleared up when the new pass ran on the same pair. This exaggerated displacement was limited to the diagnostic renderer. The game character stayed in place. A separate synthetic stripe test on the software renderer and Radeon compared lighting at a known torso and attachment location, including when the old location overlapped the new one.
+
+### Matched live comparison
+
+These captures used the same character, starting location in Heart of the Mists, Fixed Mode, game graphics settings, scripted wide head turn and simulated display at 3036 × 3036 per eye. Timing excludes the first five scenes. Both runs lasted about 13 seconds. Other players and their effects can change between logins. The first attempt with the previous version stalled at the loading screen and produced no samples. The retry and the new build both completed.
+
+| Measurement | 0.9.49.28 | 0.9.49.29 |
+| --- | ---: | ---: |
+| Stereo pairs checked | 680 | 816 |
+| Pairs per second | 51.29 | 61.86 |
+| Full scenes per second | 17.31 | 19.67 |
+| Distinct skinned pose updates per second | 35.18 | 37.75 |
+| Newest skinned pose age, median / 95th percentile | 47 / 78 ms | 32 / 62 ms |
+| Oldest skinned pose age, median / 95th percentile | 93 / 141 ms | 78 / 125 ms |
+| Elapsed time from pose capture to a completed read, median (after 60 records) | 32 ms | 16 ms |
+| Independent particle packets per second | unavailable | 34.90 |
+
+The current build refreshed 22,132 of 27,527 eligible transparent draw submissions in the measured interval, counting each stereo pair once. Both eyes used identical effect counters and packet IDs across all 816 pairs. The new packets use a narrow, validated class of dynamic draws. These numbers do not count visible bullets or demonstrate that a given effect is present. A separate run with pointing probes measured 62.42 pairs, 39.19 poses and 37.45 packets per second. [Measurement notes](Animation.md) explain how to reproduce the counts.
+
+During active True VR gameplay the add-on requests a one-frame queue on compatible game devices and restores the prior value when leaving. It avoids sending full desktop images across devices when the world is already drawn by both eyes. A visible 3D cursor still receives depth for its game pixel. Depth Mode and the loading panel retain full images. The measured speedup includes these changes, the lighting pass and particle updates together. The simulator excludes streaming and physical headset costs.
+
+### Pointer checks
+
+The gold wedge points up and left. The renderer uses the original gesture and recent depth reads to solve for an aim direction that GW2 can reach. At the edge of vision, a smooth turn brings the tip back within reach. A 115° turn exercised nine stationary and nine moving positions against real game depth. After startup the measured directions stayed within 47° of the headset axis, rounded to the nearest degree. A trace without the visor correction could leave the pointer more than 90° away. These probes do not send clicks. A physical click can still hit a nearer object, a nameplate or the HUD.
 
 ## Hidden surfaces in 0.9.49.28
 

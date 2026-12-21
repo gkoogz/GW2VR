@@ -503,9 +503,14 @@ struct Control {
         } else if(waiting && canRecapture(captures)) {
             waiting=false;
         } else if(waiting && now>=deadline) {
-            const bool queued=walking() && currentPair() && GeometryStart::queued(captures,
-                drawsurvey::batch.readyForImport(),shown.load(),consumedBatch.load(),importedBatch.load());
-            const bool pending=drawsurvey::batch.waitingForGpu() || queued;
+            // Resizing the swapchains can temporarily clear shown. The
+            // last *completed* pair still identifies this world's queue.
+            // Check the reader before publication to cover the handoff.
+            const bool processing=walking() && drawsurvey::batch.processingCapture(captures);
+            const auto last=surfaceReport.load().id;
+            const bool queued=walking() && last>mapThrough.load() && GeometryStart::queued(captures,
+                drawsurvey::batch.readyForImport(),last,consumedBatch.load(),importedBatch.load());
+            const bool pending=drawsurvey::batch.waitingForGpu() || processing || queued;
             deadline+=startup.queueGrace(captures,timeout(),pending);
             if(now>=deadline) {
                 // A queued packet behind a slow initial compilation is not

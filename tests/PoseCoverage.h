@@ -4,6 +4,10 @@
 #include <array>
 #include <cstdint>
 #include <utility>
+#include "PoseStreams.h"
+#ifdef GW2VR_FRAME_AUDIT
+#include <functional>
+#endif
 
 namespace vr {
 // A source texel can belong to the *old* position of a draw which was
@@ -20,9 +24,22 @@ struct PoseCoverage {
             for(auto word:words) if(word) return true;
             return false;
         }
+        bool has(uint8_t tag) const noexcept {
+            return tag && (words[tag>>5]&(uint32_t(1)<<(tag&31)))!=0;
+        }
     };
     ID3D11ShaderResourceView *depth{},*labels{};
     Mask moved{};
+    const PoseStreams* streams{};
+#ifdef GW2VR_FRAME_AUDIT
+    // Compare the exact same raster twice, separated only by the transport
+    // pass. This switch and the displacement never reach the headset DLL.
+    static bool motionControl() noexcept {
+        static const bool run=GetFileAttributesA(GW2VR_AUDIT_DIR "motion-control")!=INVALID_FILE_ATTRIBUTES;
+        return run;
+    }
+    std::function<void()> beforeTransport{};
+#endif
 };
 
 class PoseStencil {

@@ -54,6 +54,17 @@ class MotionCadence(unittest.TestCase):
         self.assertEqual(out["bindings"]["changes"], 2)
         self.assertEqual(out["shapes"][13]["distinct"], 1)
 
+    def test_rigid_only_refresh_cannot_advance_held_skin(self):
+        held = 3 + (26 << 16) + (1 << 24) + (2 << 25)
+        self.pairs((100, 80, 6, 2, 1, 1, 1, 6, 90, 3),
+                   (120, 80, 6, 2, 2, 1, 1, 7, 115, held),
+                   (130, 105, 7, 3, 1, 1, 0, 7, 125, 8))
+        out = report(self.path)
+        self.assertEqual(out["pose_samples"]["distinct"], 2)
+        self.assertEqual(out["pose_samples"]["reversals"], 0)
+        self.assertEqual(out["pose_age_ms"], dict(median=25, p95=30))
+        self.assertEqual(out["oldest_skin_age_ms"], out["pose_age_ms"])
+
     def test_invalid_retained_timestamp_and_duplicates(self):
         for packed in (3, 5 + (122 << 16) + (1 << 25), 5 + (1 << 16) + (3 << 25)):
             self.pairs((100, 80, 6, 2, 2, 2, 2, 6, 90, 3, 5),

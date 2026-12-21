@@ -87,8 +87,8 @@ float4 intersectGold(float3 p,float3 v,float3 light,float3 specular) {
     return float4(c,1);
 }
 // Screen Y increases down. The tapered edges bisect at 60.3 degrees in
-// model space. Aim the heel up-right, leaving the point down-left.
-static const float goldHeel=-.7853981634;
+// model space. Aim the heel down-right, leaving the point up-left.
+static const float goldHeel=.7853981634;
 static const float goldAxis=1.0526;
 // p is the ray's intersection with the contact plane. vx and vy are
 // the separation of adjacent pixel rays there. All motion pivots about

@@ -662,8 +662,10 @@ void Session::run(LUID adapter) {
                 lab::stage(2);
 #endif
                 const Sample& frame = reader.frame;
-                waitingForGame=!s.demo && !frame.color;
-                if(!s.immersive || !frame.depth || !frame.world || !frame.info.lens.valid() || s.demo ||
+                const bool camera=geometrySelected && frame.info.cameraOnly;
+                const bool source=camera || (frame.color && frame.world && frame.depth);
+                waitingForGame=!s.demo && !frame.color && !camera;
+                if(!s.immersive || !source || !frame.info.lens.valid() || s.demo ||
                    frame.info.generation!=lastWorldGeneration) {
                     r.heading.reset(); r.surround.reset();
 #ifdef GW2VR_LAB
@@ -672,7 +674,7 @@ void Session::run(LUID adapter) {
                 }
                 lastWorldGeneration=frame.info.generation;
                 if (anchor.valid && (s.demo || (s.immersive && frame.info.lens.valid() &&
-                    frame.info.zFar > 0 && frame.depth && frame.world && frame.color))) {
+                    frame.info.zFar > 0 && source))) {
                     const auto result=r.renderViews(end.displayTime,anchor,s,reader.frame,bridge,views,coverage,ticket,
                                                     geometrySelected);
                     trackingLost=result==Runtime::Views::LostTracking;

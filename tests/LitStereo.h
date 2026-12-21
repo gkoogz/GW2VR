@@ -147,6 +147,9 @@ private:
     ComPtr<ID3D11ShaderResourceView> readersDepth_;
     ComPtr<ID3D11PixelShader> responsePS_;
     ComPtr<ID3D11VertexShader> pointerVS_;
+    ComPtr<ID3D11VertexShader> poseVS_;
+    ComPtr<ID3D11PixelShader> posePS_;
+    bool poseLight_{};
     ComPtr<ID3D11PixelShader> pointerPS_;
     ComPtr<ID3D11Buffer> pointerParams_;
     struct PointerParams {
@@ -805,6 +808,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         float2 target=float2(dot(d,v.lateral),dot(d,v.downward));
         float angle=atan2(target.y,target.x)-goldHeel;
         if(angle>3.14159265) angle-=6.28318531;
+        if(angle< -3.14159265) angle+=6.28318531;
         float s,c;
         sincos(angle*nearEdge,s,c);
         float3 old=v.lateral;
@@ -1824,15 +1828,19 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             // 'upper' is twice the last in-bounds half-stride node plus
             // half a stride, even when the texture ends between two nodes.
             int2 upper=((2*int2(fieldSize()-1)) & ~(stride-1))+stride/2;
-            [loop] for(int j=0;j<(small?4:16);++j) {
-                int2 select=small?int2(j%2,j/2):int2(j%4,j/4);
-                int2 knot=(originCell+select)*stride;
-                int2 at=min(upper-knot,max(knot,-knot-stride/2));
-                float4 t=gainTiles.Load(int3(at,0));
-                // Test the reflected tap at its actual location but
-                // measure kernel distance to the original grid point.
-                float weight=lightWeight(r,angleTolerance,at,t,(knot-center)/stride,small);
-                sum+=float4(t.rgb,1)*weight;
+            // Issue four independent texel addresses together. Keep the
+            // same fine-to-coarse and within-row accumulation order.
+            [loop] for(int row=0;row<(small?1:4);++row) {
+                [unroll] for(int i=0;i<4;++i) {
+                    int2 select=small?int2(i&1,i>>1):int2(i,row);
+                    int2 knot=(originCell+select)*stride;
+                    int2 at=min(upper-knot,max(knot,-knot-stride/2));
+                    float4 t=gainTiles.Load(int3(at,0));
+                    // Test the reflected tap at its actual location but
+                    // measure kernel distance to the original grid point.
+                    float weight=lightWeight(r,angleTolerance,at,t,(knot-center)/stride,small);
+                    sum+=float4(t.rgb,1)*weight;
+                }
             }
         }
         float confidence=smoothstep(0,.62,sum.w)*saturate(level+1-lod);
@@ -2324,7 +2332,9 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
-)hlsl";
+)hlsl"
+#include "PoseLighting.hlsli"
+    ;
 #ifdef GW2VR_BAKE_SHADERS
 public:
 #endif
@@ -2887,6 +2897,9 @@ public:
         auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");
         check(device->CreateVertexShader(point->GetBufferPointer(),point->GetBufferSize(),nullptr,&pointerVS_),"3D cursor VS");
         check(device->CreatePixelShader(ink->GetBufferPointer(),ink->GetBufferSize(),nullptr,&pointerPS_),"3D cursor PS");
+        auto previous=compile("poseVS","vs_5_0"),transfer=compile("posePS","ps_5_0");
+        device->CreateVertexShader(previous->GetBufferPointer(),previous->GetBufferSize(),nullptr,&poseVS_);
+        device->CreatePixelShader(transfer->GetBufferPointer(),transfer->GetBufferSize(),nullptr,&posePS_);
         D3D11_TEXTURE2D_DESC bands{};
         bands.Width=bandWidth;
         bands.Height=bandHeight;
@@ -3274,6 +3287,7 @@ public:
     int effectCount(unsigned eye) const {return eye<2?effectCounters_[eye].count:-1;}
     bool denseActive() const {return dense_;}
     bool poseRepair() const noexcept {return poseRepair_;}
+    bool poseLighting() const noexcept {return poseLight_;}
     int repairedPerMille(unsigned eye) const {return dense_ && eye<2 ? counters_[eye].perMille : -1;}
     // Count actual depth-test winners in a single fullscreen triangle.
     // Poll a previous sample without flushing or mapping either image.
@@ -3452,7 +3466,7 @@ public:
               bool shadeUnmatched=false,bool extendSky=false,bool aerial=false,bool holesOnly=false,
               ID3D11DepthStencilView* recover=nullptr,bool dense=true,unsigned eyeIndex=2,
               Layer layer=Layer::Combined,PoseCoverage actors={}) {
-        dense_=poseRepair_=false;
+        dense_=poseRepair_=poseLight_=false;
         const auto& f=frame.info;
         if(!constants_ || !owns(ctx) || !texture(rt,w,h) || !valid(eye) || !f.lens.valid() ||
            !std::isfinite(f.lens.tanX) || !std::isfinite(f.lens.tanY) ||
@@ -3633,6 +3647,12 @@ public:
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
         ctx->Draw(3,0);
+#ifdef GW2VR_FRAME_AUDIT
+        if(actors.beforeTransport) actors.beforeTransport();
+#endif
+        if(moved && carryLight && actors.streams && actors.streams->pairs() && prepareRecovery())
+            poseLight_=actors.streams->render(ctx,poseVS_.Get(),posePS_.Get(),surfaceRaster_.Get(),
+                                              [&](uint8_t tag){return actors.moved.has(tag);});
         lab::eyeMark(7+7*eyeIndex);
         if((data.flags&2048u)!=0) {
             ID3D11SamplerState* blank=nullptr;

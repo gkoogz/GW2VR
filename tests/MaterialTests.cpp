@@ -1467,6 +1467,7 @@ void sparseUpdates(const Snapshot& base) {
 }
 
 #include "PoseRecoveryTests.inl"
+#include "ParticleTests.inl"
 
 // One character rendered with two update mechanisms. Compare the actual
 // eye buffers against complete, independently rebuilt scenes. Include a
@@ -1758,6 +1759,7 @@ void run() {
     poseLimits();
     sparseUpdates(draws.front());
     streamedActor(draws.front());
+    particleMotion(draws.front());
     transparentPane(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);
@@ -1791,6 +1793,7 @@ int main(int argc,char** argv) try {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
         streamedActor(fixture(),gpu.Get(),requested);
+        if(!requested) particleMotion(fixture(),gpu.Get());
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");

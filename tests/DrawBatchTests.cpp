@@ -1439,6 +1439,27 @@ struct IntervalTest {
         using Microsoft::WRL::ComPtr;
         Fixture f;
         auto batch=std::make_unique<DrawBatch>();
+        // Reproduce the resize stall with no dependence on host speed.
+        // Capture 12 was past its fence, but still owned by the reader
+        // when the display temporarily stopped reporting scene 11.
+        {
+            auto step=std::make_unique<DrawBatch>();
+            vr::lab::GeometryStart timing;
+            step->sequence_=12;
+            step->enabled_=step->sealed_=true;
+            expect(!step->processingCapture(12),"An unsubmitted job requested CPU time");
+            step->delivered_=true;
+            expect(step->processingCapture(12) && !step->processingCapture(11) &&
+                   timing.queueGrace(12,1500,step->processingCapture(12))==3500,
+                   "A delayed scene reader restarted the renderer");
+            step->completed_=true;
+            step->published_=true;
+            expect(!step->processingCapture(12) && timing.queued(12,step->readyForImport(),11,11,11) &&
+                   !timing.queueGrace(12,1500,true),"Publication extended the same timeout twice");
+            step->enabled_=false;
+            step->completed_=false;
+            expect(!step->processingCapture(12),"A cancelled copy requested time on the next map");
+        }
         f.registerInputs(*batch);
         const auto now=GetTickCount64();
         auto& gate=batch->historyGate_;

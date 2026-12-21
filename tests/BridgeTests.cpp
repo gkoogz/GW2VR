@@ -1,6 +1,7 @@
 // Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
 #include "Session.h"
 #include "PointerDepth.h"
+#include "PresentBudget.h"
 #include "FakeXR.h"
 #include "good_render.h"
 #include <chrono>
@@ -148,6 +149,33 @@ int main() try {
         std::puts("No D3D11 GPU available. Skipping hardware test.");
         return 77;
     }
+    {
+        ComPtr<IDXGIDevice1> q;
+        expect(SUCCEEDED(game.gpu.As(&q)),"DXGI device missing");
+        auto value=[&] {
+            UINT n=99;
+            expect(SUCCEEDED(q->GetMaximumFrameLatency(&n)),"Read queue depth");
+            return n;
+        };
+        const UINT original=value();
+        {
+            PresentBudget budget;
+            budget.acquire(game.gpu.Get(),DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+            expect(!budget.limit() && value()==original,"Changed a waitable chain");
+            expect(SUCCEEDED(q->SetMaximumFrameLatency(3)),"Seed game preference");
+            budget.acquire(game.gpu.Get(),0);
+            expect(budget.limit()==1 && value()==1,"Could not shorten game queue");
+            budget.update(nullptr,nullptr,false);
+            expect(!budget.limit() && value()==3,"Leaving VR did not restore the game queue");
+            budget.acquire(game.gpu.Get(),0);
+            expect(SUCCEEDED(q->SetMaximumFrameLatency(2)),"External preference");
+            budget.clear();
+            expect(value()==2,"Clobbered an external preference");
+            budget.acquire(game.gpu.Get(),0);
+        }
+        expect(value()==2,"Destruction failed to restore queue");
+        expect(SUCCEEDED(q->SetMaximumFrameLatency(original)),"Return queue to default");
+    }
     cursorReadback(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
@@ -209,6 +237,42 @@ int main() try {
         test.discardWorld();
         expect(!test.clearOrbitStart(screen.Get()),"Expired world patch reused");
         game.ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+    }
+    {
+        Bridge cameraFeed;
+        Bridge::Reader xr;
+        // A unique texel far from the top-left catches a misaddressed
+        // crop. The desktop and the actual depth grid have different sizes.
+        const UINT witness=0x3e800000u;
+        const D3D11_BOX box{193,22,0,194,23,1};
+        game.ctx->UpdateSubresource(depth.Get(),0,&box,&witness,4,0);
+        const float x=193.5f/320,y=22.5f/180;
+        const auto take=[&] {
+            waitFor([&]{return xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,true);},
+                    "No native packet");
+        };
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},{nullptr,0,true}),
+               "Native pointer publication");
+        take();
+        expect(xr.frame.info.cameraOnly && !xr.frame.color && !xr.frame.world && xr.frame.depth &&
+               xr.frame.info.width==640 && xr.frame.info.height==360 && xr.frame.info.cursorContact.z==4 &&
+               other.read(xr.frame.depth.Get())==witness,"Native pointer depth or camera lost");
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},{nullptr,0,true}),
+               "Native metadata publication");
+        take();
+        expect(xr.frame.info.cameraOnly && xr.frame.info.zFar==m.z_far && !xr.frame.depth &&
+               !xr.frame.color && !xr.frame.world,"Stale cursor ownership while steering");
+        expect(!xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get()) && !xr.frame.info.cameraOnly,
+               "Depth mode accepted a camera-only pair");
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),x,y),"Return to depth");
+        take();
+        expect(!xr.frame.info.cameraOnly && xr.frame.color && xr.frame.world && xr.frame.depth &&
+               other.read(xr.frame.depth.Get())==0x3f000000u,"Depth mode lost the full packet");
+        const UINT old=0x3f000000u;
+        game.ctx->UpdateSubresource(depth.Get(),0,&box,&old,4,0);
     }
     Bridge::Reader reader;
     auto receive = [&] {

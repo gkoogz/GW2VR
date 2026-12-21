@@ -87,8 +87,8 @@ struct GeometryStart {
         if(!published || capture<=3 || !displayed || displayed!=consumed || consumed>=capture) return false;
         return capture-consumed==1 || (capture-consumed==2 && imported==capture-1);
     }
-    // Both the GPU fence and the XR consumer use the same one-shot
-    // extension. Never wait on the game thread or extend it twice.
+    // The GPU fence, CPU reader and XR consumer share one extension.
+    // Never wait on the game thread or extend it twice.
     unsigned queueGrace(unsigned capture,unsigned budget,bool pending) {
         if(!pending || budget>=warmupMs || capture==extended) return 0;
         extended=capture;

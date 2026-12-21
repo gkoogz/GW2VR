@@ -19,7 +19,8 @@ class PointerAudit {
     unsigned serial_{};
 public:
     void sample(unsigned ms,ID3D11Device* device,const Bridge::PendingRay& scene,
-                const float* avatar,bool compensate,int width,int height,const float* arm) {
+                const float* avatar,bool compensate,int width,int height,const float* arm,bool orbit=false,
+                const PointerView* headset=nullptr) {
         if(!ms || !scene.depth || !avatar || !device || width<=0 || height<=0 || serial_>=4000) return;
         if(enabled_<0) {
             enabled_=GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-study")!=INVALID_FILE_ATTRIBUTES;
@@ -51,7 +52,8 @@ public:
             const int px=int((.295f+.205f*float(k%3))*width)+(k>=9?dx:0);
             const int py=int((.295f+.22f*float(k%9/3))*height)+(k>=9?dy:0);
             const float u=(px+.5f)/width,v=(py+.5f)/height;
-            r.update(device,scene,tick,avatar,px,py,width,height,compensate,k<18 ? arm:nullptr);
+            r.update(device,scene,tick,avatar,px,py,width,height,compensate,k<18 ? arm:nullptr,k<18 && orbit,
+                     k<18 ? headset:nullptr);
             const float x=(r.px+.5f)/width;
             const float y=(r.py+.5f)/height;
             const auto& c=scene.camera;

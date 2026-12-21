@@ -107,17 +107,39 @@ struct PointerPick {
     float inverse{-1};
     PointerContact contact{};
     int px{},py{};
-    void clear() noexcept {aim.reset();depth.clear();contact={};}
+    float orbitOrigin[3]{},lastFeet[3]{};
+    uint64_t orbitTime{};
+    void clear() noexcept {aim.reset();depth.clear();contact={};orbitTime=0;}
     PointerField update(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,
                         const float* avatar,int x,int y,int width,int height,bool compensate,
-                        const float* arm=nullptr) {
+                        const float* arm=nullptr,bool orbit=false,const PointerView* headset=nullptr) {
+        // Orbit changes the observer's position as well as its orientation.
+        // Measure the ray at gesture entry. Following the new position
+        // every frame would restart acquisition on every head turn.
+        if(orbit && avatar && compensate) {
+            const float step=std::hypot(avatar[0]-lastFeet[0],avatar[1]-lastFeet[1],avatar[2]-lastFeet[2]);
+            if(!orbitTime || now<orbitTime || now-orbitTime>150 || step>2.5f) {
+                clear();
+                for(unsigned i=0;i<3;++i) orbitOrigin[i]=world.camera.position[i]-avatar[i];
+            }
+            orbitTime=now;
+            std::copy_n(avatar,3,lastFeet);
+            arm=orbitOrigin;
+        } else if(orbitTime) clear();
         const float u=(x+.5f)/width,v=(y+.5f)/height;
         const auto was=aim.field();
         inverse=depth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
         const auto f=aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm,
-                                depth.submitted,depth.patch());
+                                depth.submitted,depth.patch(),headset);
         px=PointerField::pixel(x,width,f.x);py=PointerField::pixel(y,height,f.y);
-        contact=aim.contact().at(px,py,width,height) ? aim.contact():PointerContact{};
+        contact=aim.contact();
+        // pixel() preserves the physical endpoints, including the last
+        // half-pixel. Snap only that axis to the endpoint's true centre.
+        if(arm && contact.z) {
+            if(x==0 || x==width-1) contact.x=u;
+            if(y==0 || y==height-1) contact.y=v;
+        }
+        if(!contact.at(px,py,width,height)) contact={};
         const auto sample=PointerSample::capture(world.camera,world.lens,avatar,u,v,
                                                  (px+.5f)/width,(py+.5f)/height,depth.submitted,arm);
         depth.submit(device,world.depth,now,sample,world.farMetres);

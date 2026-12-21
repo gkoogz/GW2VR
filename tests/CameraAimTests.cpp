@@ -270,6 +270,21 @@ void movingStart() {
                 "Lost physical delta on the first moving desk sample");
     };
     for(int i=0;i<=8;++i) start(i);
+    for(bool moving:{false,true}) {
+        vr::PointerAim aim;
+        vr::PointerSample last;
+        for(int i=0;i<8;++i) {
+            const float u=.5f+(moving ? i*.004f:0),v=.6f;
+            const auto field=aim.update(200+11*i,base,lens,feet,u,v,i ? .2f : -1,true,
+                                        i ? &last:nullptr,arm,20+i);
+            const auto mark=aim.contact();
+            if(i<2) require(mark.z==0,"Pinned a single surface behind the observer");
+            else require(mark.z<0 && std::abs(mark.x-u)<.00001f && std::abs(mark.y-v)<.00001f,
+                         "Repeated behind-seat depth lost or mirrored the direction");
+            last=vr::PointerSample::capture(base,lens,feet,u,v,vr::PointerField::apply(u,field.x),
+                                             vr::PointerField::apply(v,field.y),20+i,arm);
+        }
+    }
 }
 
 void depthPatch() {
@@ -310,7 +325,99 @@ void depthPatch() {
     d.rotation[8]=-1;
     require(solve()==.03f,"Sampled behind the camera");
 }
+void delayedStart() {
+    constexpr vr::Lens lens{1.24f,.7f};
+    const float arm[]{0,3,-10},feet[]{0,0,0};
+    good_render::Camera c{};
+    c.front[2]=1;c.up[1]=1;c.position[2]=-14;
+    const float u=.4f,v=.6f;
+    for(unsigned lag=1;lag<=7;++lag) for(unsigned test=0;test<4;++test) {
+        vr::PointerAim aim;
+        const auto read=vr::PointerSample::capture(c,lens,feet,u,v,u,v,21,arm);
+        for(unsigned i=0;i<lag;++i) {
+            const auto x=test==1 && !i ? u+.01f:u+i*.004f;
+            aim.update(1+i*10,c,lens,feet,x,v,-1,true,nullptr,arm,21+i);
+        }
+        const auto x=u+lag*.004f;
+        aim.update(test==2?96:1+lag*10,c,lens,feet,x,v,1.f/24,test!=3,&read,arm,21+lag);
+        const auto mark=aim.contact();
+        if(test) require(!mark.z,"Delayed read from a different or expired gesture");
+        else require(std::abs(mark.z-24)<.0001f && std::abs(mark.x-(u+(x-u)*20/24))<.00001f,
+                     "Skipped or delayed the hand while waiting on depth");
+    }
+}
+void edgeTracking() {
+    // A fixed desk with the game camera sweeping over the player's
+    // shoulder, into the ground and back. At the edge the game depth
+    // alternates from a nearby surface to a distant wall and sky.
+    constexpr vr::Lens lens{1.24517f,.700408f};
+    constexpr int width=2560,height=1440;
+    float feet[3]{},arm[]{0,8.36f,-8.45f};
+    float peak=0;
+    unsigned tracked=0;
+    for(int startX:{755,1280,1805}) for(int startY:{424,741,1059}) for(int move:{0,1}) {
+        vr::PointerAim aim;
+        vr::PointerSample read{};
+        float lastX=0,lastY=0;
+        for(unsigned i=0;i<1250;i++) {
+            const float t=.01f*i;
+            const float turn=1.02f*std::sin(1.12f*t);
+            const float pitch=.445f-.68f*std::cos(1.68f*t);
+            const float range=std::clamp(11.f-16.f*pitch,3.1f,15.24f);
+            const float c=std::cos(turn),s=std::sin(turn),cp=std::cos(pitch),sp=std::sin(pitch);
+            good_render::Camera cam{};
+            cam.front[0]=-s*cp;cam.front[1]=sp;cam.front[2]=c*cp;
+            cam.up[0]=s*sp;cam.up[1]=cp;cam.up[2]=-c*sp;
+            for(int k=0;k<3;k++) cam.position[k]=(k==1?2.f:0.f)-range*cam.front[k];
+            const int x=startX+move*int(94*std::sin(2.2f*t));
+            const int y=startY+move*int(16*std::sin(3.f*t));
+            const float u=(x+.5f)/width,v=(y+.5f)/height;
+            const float inverse=i<10 ? 1.f/25 : (i/17)%3==0 ? 0.f : (i/17)%3==1 ? 1.f/3.1f:1.f/73;
+            const auto f=aim.update(i*10+1,cam,lens,feet,u,v,i?inverse:-1,true,&read,arm,i+1);
+            const int px=vr::PointerField::pixel(x,width,f.x),py=vr::PointerField::pixel(y,height,f.y);
+            read=vr::PointerSample::capture(cam,lens,feet,u,v,(px+.5f)/width,(py+.5f)/height,i+1,arm);
+            if(i) {
+                const auto m=aim.contact();
+                require(m.at(px,py,width,height)!=0,"Dropped desk cursor at a clamped edge");
+                if(i>1) peak=std::max({peak,std::abs(m.x-lastX),std::abs(m.y-lastY)});
+                lastX=m.x;lastY=m.y;++tracked;
+            }
+        }
+    }
+    std::printf("Desk sweep: %u contacts, largest normalized step %.5f.\n",tracked,peak);
+    require(peak<.08f,"Saturated pointer crossed the rectangle");
+}
+void visorEdge() {
+    // A continuous sweep through the back of the desk and home again.
+    // Use opposite turns for the HMD and GW2 to catch a swapped basis.
+    vr::Lens lens{1.24f,.70f};
+    float previous[2]{};
+    for(int n=0;n<=1440;++n) {
+        const float yaw=n*.00436332313f;
+        const float pitch=.6f*std::sin(yaw);
+        const auto view=vr::PointerView::direction(yaw,pitch);
+        auto camera=vr::PointerView::direction(-yaw,-pitch*.7f).head;
+        vr::CameraDelta base,local;
+        require(vr::relativeCamera(vr::PointerView::direction(0,0).head,camera,base) &&
+                vr::relativeCamera(camera,view.head,local),"Cursor fixture basis");
+        float held[]{base.rotation[6],base.rotation[7],base.rotation[8]};
+        float inverse=.03f;
+        const bool guided=view.guide(camera,held,inverse,lens,.5f,.5f);
+        auto component=[&](int i) {
+            return held[0]*local.rotation[i]+held[1]*local.rotation[i+3]+held[2]*local.rotation[i+6];
+        };
+        const float z=component(2),x=component(0)/z,y=component(1)/z;
+        require(z>.15f && std::hypot(x,y)<1.051f,"Lost the pointer beyond the visor");
+        if(n<90 || n>1350)
+            require(!guided && held[0]==base.rotation[6] && inverse==.03f,"Normal head motion pulled on the cursor");
+        if(n) require(std::hypot(x-previous[0],y-previous[1])<.03f,"Edge guide flipped during a turn");
+        previous[0]=x;previous[1]=y;
+    }
+}
 void run() {
+    visorEdge();
+    delayedStart();
+    edgeTracking();
     movingStart();
     depthPatch();
     deskMotion();

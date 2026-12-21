@@ -435,8 +435,10 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
         views[i].recommendedImageRectHeight = 400;
 #endif
 #ifdef GW2VR_FRAME_AUDIT
-        views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=vr::audit::Run::extent;
-        views[i].maxImageRectHeight=views[i].recommendedImageRectHeight=vr::audit::Run::extent;
+        const UINT edge=GetFileAttributesA(GW2VR_AUDIT_DIR "frame-recommended")!=INVALID_FILE_ATTRIBUTES ?
+                        3036u:vr::audit::Run::extent;
+        views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=edge;
+        views[i].maxImageRectHeight=views[i].recommendedImageRectHeight=edge;
 #else
         views[i].maxImageRectWidth = views[i].maxImageRectHeight = 2048;
 #endif

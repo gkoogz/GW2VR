@@ -273,14 +273,21 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         world_->GetDevice(&owner);
         stereo = device.Get() == owner.Get();
     }
+    const bool camera=motion.nativePair && stereo && panel==GamePanel::Ordinary;
+    const bool pointing=camera && x>=0 && x<1 && y>=0 && y<1;
+    auto transfer=d;
+    if(camera) {
+        transfer.Width=transfer.Height=1;
+        transfer.Format=DXGI_FORMAT_R32_FLOAT;
+    }
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
-    if (!slot_ || (trim && slot_->planes[1].tex) || !matches(slot_->planes[0].tex.Get(), device.Get(), d) ||
-        (stereo && (!matches(slot_->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
+    if (!slot_ || (trim && slot_->planes[1].tex) || !matches(slot_->planes[0].tex.Get(), device.Get(), transfer) ||
+        (stereo && !camera && (!matches(slot_->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
                     !matches(slot_->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
         auto next = std::make_shared<SharedFrames>();
-        next->planes[0].create(device.Get(), d);
-        if (stereo) {
+        next->planes[0].create(device.Get(), transfer);
+        if (stereo && !camera) {
             next->planes[1].create(device.Get(), descriptor(world_.Get()));
             next->planes[2].create(device.Get(), descriptor(depth_.Get()));
         }
@@ -289,13 +296,20 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     ComPtr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);
     Locks locks{slot_->planes};
-    if (!locks.take(stereo ? 3 : 1)) { ++skipped; return false; }
-    ctx->CopyResource(slot_->planes[0].tex.Get(), game);
-    if (stereo) {
+    const size_t count=camera ? size_t(pointing) : stereo ? 3 : 1;
+    if (!locks.take(count)) { ++skipped; return false; }
+    if(pointing) {
+        const auto grid=descriptor(depth_.Get());
+        const UINT u=std::min(UINT(x*grid.Width),grid.Width-1);
+        const UINT v=std::min(UINT(y*grid.Height),grid.Height-1);
+        const D3D11_BOX region{u,v,0,u+1,v+1,1};
+        ctx->CopySubresourceRegion(slot_->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
+    } else if(!camera) ctx->CopyResource(slot_->planes[0].tex.Get(), game);
+    if (stereo && !camera) {
         ctx->CopyResource(slot_->planes[1].tex.Get(), world_.Get());
         ctx->CopyResource(slot_->planes[2].tex.Get(), depth_.Get());
     }
-    ctx->Flush();
+    if(count) ctx->Flush();
     slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
@@ -303,6 +317,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     slot_->info.edge=pointer_.at(now);
     slot_->info.mapped=mapped;
     slot_->info.panel=stereo?GamePanel::Ordinary:panel;
+    slot_->info.cameraOnly=camera;
     slot_->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
     slot_->ready = true;
     return true;
@@ -320,10 +335,20 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
     // or anything from a previous generation.
     const bool panel=keepFlat && !frame.depth && !frame.world && frame.info.zFar==0 &&
                      frame.info.generation==generation;
-    if(frame.color && !panel && stale(frame.info)) frame={};
+    if((frame.color && !panel && stale(frame.info)) ||
+       (frame.info.cameraOnly && (!keepFlat || stale(frame.info)))) frame={};
     auto& packet = bridge.slot_;
     if (!packet || !packet->ready) return false;
     if(stale(packet->info)) { packet->ready=false; return false; }
+    const bool camera=packet->info.cameraOnly;
+    if(camera && !keepFlat) {packet->ready=false;return false;}
+    if(camera && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
+                   packet->info.cursorY>=0 && packet->info.cursorY<1)) {
+        frame={};
+        frame.info=packet->info;
+        packet->ready=false;
+        return true;
+    }
     if (!source_ || source_->generation.lock() != packet) {
         auto next = std::make_shared<ReadState>();
         next->generation = packet;
@@ -335,7 +360,7 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
         }
         source_ = std::move(next);
     }
-    const bool stereo = packet->info.zFar > 0;
+    const bool stereo = !camera && packet->info.zFar > 0;
     const size_t count = stereo ? 3 : 1;
     Locks locks{source_->input};
     if (!locks.take(count)) return false;
@@ -343,9 +368,9 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
         ctx->CopyResource(source_->local[i].Get(), source_->input[i].tex.Get());
     ctx->Flush();
     frame.info = packet->info;
-    frame.color = source_->views[0];
+    frame.color = camera ? nullptr : source_->views[0].Get();
     frame.world = stereo ? source_->views[1].Get() : nullptr;
-    frame.depth = stereo ? source_->views[2].Get() : nullptr;
+    frame.depth = camera ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
     packet->ready = false;
     return true;
 }
@@ -357,7 +382,7 @@ TrackedView Bridge::latest(FrameInfo& frame) {
     // that pick. A newer pixel on an older camera doubles its motion.
     // Hiding, however, always takes priority over pending packets.
     if(!view.valid || view.x<0 || view.y<0) frame.cursorX=frame.cursorY=-1.f;
-    else if(!frame.mapped) {frame.cursorX=view.x;frame.cursorY=view.y;}
+    else if(!frame.mapped && !frame.cameraOnly) {frame.cursorX=view.x;frame.cursorY=view.y;}
     return view;
 }
 void Bridge::reset() {

@@ -6,6 +6,7 @@
 #include "SceneryAudit.h"
 #if defined(GW2VR_LAB)
 #include "AnimationCapture.h"
+#include "ParticleCapture.h"
 #endif
 #include "CalibrationCache.h"
 #include "MaterialCapture.h"
@@ -43,6 +44,40 @@ namespace vr {
 class DrawBatch {
 #ifdef GW2VR_FRAME_AUDIT
     audit::InputSurvey inputs_;
+    std::unordered_map<const void*,unsigned> effectIDs_;
+    std::ostringstream motions_;
+    unsigned motionCount_{};
+    void surveyEffect(ID3D11DeviceContext* ctx,void* vs,void* ps,void* tex,unsigned blend,
+                      UINT n,UINT first,INT base,UINT copies,UINT start,bool direct,bool strip,
+                      unsigned group) {
+        static const bool enabled=GetFileAttributesA(GW2VR_AUDIT_DIR "surface-motion")!=INVALID_FILE_ATTRIBUTES;
+        if(!enabled || motionCount_>=40000 || sequence_>100) return;
+        auto number=[&](const void* p) {
+            return p?effectIDs_.try_emplace(p,unsigned(effectIDs_.size()+1)).first->second:0;
+        };
+        using Buffer=Microsoft::WRL::ComPtr<ID3D11Buffer>;
+        Buffer vb,ib,vc,pc[4];
+        UINT stride{},offset{},indexOffset{};
+        DXGI_FORMAT fmt{};
+        ctx->IAGetVertexBuffers(0,1,&vb,&stride,&offset);
+        ctx->IAGetIndexBuffer(&ib,&fmt,&indexOffset);
+        ctx->VSGetConstantBuffers(0,1,&vc);
+        ID3D11Buffer* data[4]{};
+        ctx->PSGetConstantBuffers(0,4,data);
+        for(unsigned i=0;i<4;++i) pc[i].Attach(data[i]);
+        if(!motionCount_++)
+            motions_<<"scene gap vs ps tex blend count first base copies start direct strip stride off fmt ioff"
+                       " vb use size ib iuse isize vc vuse vsize pc puse psize p1 u1 s1 p2 u2 s2 p3 u3 s3\n";
+        motions_<<sequence_<<' '<<group<<' '<<number(vs)<<' '<<number(ps)<<' '<<number(tex)<<' '<<blend
+                <<' '<<n<<' '<<first<<' '<<base<<' '<<copies<<' '<<start<<' '<<direct<<' '<<strip
+                <<' '<<stride<<' '<<offset<<' '<<fmt<<' '<<indexOffset;
+        for(auto* b:{vb.Get(),ib.Get(),vc.Get(),pc[0].Get(),pc[1].Get(),pc[2].Get(),pc[3].Get()}) {
+            D3D11_BUFFER_DESC d{};
+            if(b) b->GetDesc(&d);
+            motions_<<' '<<number(b)<<' '<<d.Usage<<' '<<d.ByteWidth;
+        }
+        motions_<<'\n';
+    }
 #endif
     friend struct IntervalTest; // offline staging and clock-boundary fixture
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
@@ -97,6 +132,7 @@ class DrawBatch {
     scenery::InstanceHistory placements_;
 #ifdef GW2VR_LAB
     AnimationCapture animation_;
+    ParticleCapture particles_;
     MeshResidency residency_;
 #endif
     size_t primaryPrograms_{};
@@ -403,7 +439,8 @@ class DrawBatch {
             ignore=urgent=false;
             schedule.started(now);
         }
-        void stage(ID3D11DeviceContext* ctx,StagePool& pool,const Snapshot& d,bool familiar,
+        template<class Prepare>
+        void stage(ID3D11DeviceContext* ctx,StagePool& pool,const Snapshot& d,bool familiar,Prepare prepare,
                    unsigned count,ID3D11Buffer* cb,UINT cbBytes,GeometryPages::Range ib,UINT indexSize,
                    GeometryPages::Range vb,GeometryPages::Range instances,DrawShape shape={}) {
             if(!collect || !enabled || d.overlay!=OverlayBlend::None || pending.size()>=16 ||
@@ -422,7 +459,7 @@ class DrawBatch {
             }
             // Limit failed allocations too when a large vertex stream
             // exhausts the byte budget before reaching the draw count.
-            if(++attempts>24) return;
+            if(++attempts>24 || !prepare()) return;
             Item p;
             Ptr<ID3D11Device> device;
             ctx->GetDevice(&device);
@@ -540,6 +577,14 @@ class DrawBatch {
         audit_.finish(ctx,sequence_);
 #ifdef GW2VR_FRAME_AUDIT
         inputs_.flush();
+        if(motions_.tellp()>0) {
+            FILE* out=nullptr;
+            if(!fopen_s(&out,GW2VR_AUDIT_DIR "surface-motion.tsv","a") && out) {
+                std::fputs(motions_.str().c_str(),out);
+                std::fclose(out);
+            }
+            motions_.str("");motions_.clear();
+        }
 #endif
 #if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
         {
@@ -874,7 +919,7 @@ public:
     // memory, so retain all page storage until it has surrendered the views.
     void cancelCapture() {
 #ifdef GW2VR_LAB
-        animation_.cancel();residency_.clear();
+        particles_.cancel();animation_.cancel();residency_.clear();
 #endif
         discardBetween();
         pickup_=Pickup::None;
@@ -888,7 +933,7 @@ public:
     void releaseExports() {
         travel_.reset();
 #ifdef GW2VR_LAB
-        animation_.cancel();residency_.clear();
+        particles_.cancel();animation_.cancel();residency_.clear();
 #endif
         discardBetween();
         probe_.clear();
@@ -1015,6 +1060,7 @@ public:
         enabled_=SUCCEEDED(dev->CreateQuery(&q,&fence_));
 #ifdef GW2VR_LAB
         animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference());
+        particles_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
         residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled);
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -1067,6 +1113,11 @@ public:
     bool needsNewView() const noexcept {return completed_.load() && emptyScene_;}
     bool projectionChanged() const noexcept {return needsNewView() && changedProjection_!=0;}
     bool waitingForGpu() const noexcept {return sealed_ && !delivered_ && fenceStatus_==S_FALSE;}
+    // Between GPU readback and publication the packet belongs to the
+    // reader. Only its completion flag is shared with the producer.
+    bool processingCapture(unsigned capture) const noexcept {
+        return enabled_ && sequence_==capture && sealed_ && delivered_ && !completed_.load();
+    }
     // Producer thread only. The worker can take ownership after sealing,
     // so never inspect the packet once the GPU fence has been submitted.
     bool calibrationInFlight() const noexcept {
@@ -1105,7 +1156,7 @@ public:
     bool interruptRefresh() {
         travel_.reset();
 #ifdef GW2VR_LAB
-        animation_.cancel();residency_.clear();
+        particles_.cancel();animation_.cancel();residency_.clear();
 #endif
         discardBetween();
         pickup_=Pickup::None;
@@ -1190,6 +1241,7 @@ public:
             const auto player=running && !m.map ?
                 travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};
             animation_.end(m,running && enabled_,player);
+            particles_.finish(m,player);
         }
 #endif
         if(!running || !m.context || m.map || !enabled_ || !allowFx_ || !layer_.single) {
@@ -1203,12 +1255,18 @@ public:
             }
             if(sealed_ && m.linear_depth) {
                 historyGate_->begin(m,GetTickCount64());
+#ifdef GW2VR_LAB
+                if(historyGate_->active()) particles_.begin(m.context);
+#endif
                 if(gap_) gap_->materials.restartSurface();
             } else historyGate_->end(0);
         } else if(historyGate_ && m.moment==good_render::MOMENT_SURFACE_END) {
             if(historyGate_->active()) {
                 Ptr<ID3D11RenderTargetView> rt;
                 m.context->OMGetRenderTargets(1,&rt,nullptr);
+#ifdef GW2VR_LAB
+                particles_.boundary(rt.Get());
+#endif
                 historyGate_->end(reinterpret_cast<uintptr_t>(rt.Get()));
             } else if(!sealed_) completeBoundary_=true;
         } else if(historyGate_ && m.moment==good_render::MOMENT_WORLD_FINISHED && sealed_) {
@@ -1223,6 +1281,9 @@ public:
         const auto prior=ledger::drawRoute;
         if(before<BetweenFrame::maxDraws)
             observeSurface(c,w,h,n,first,base,copies,start,direct,true);
+#ifdef GW2VR_LAB
+        else particles_.truncate();
+#endif
         // Missed submissions retain Between as their original reason.
         ledger::drawRoute=gap_ && gap_->work.size()>before && gap_->work.back().material.data ?
             ledger::Pulse:prior;
@@ -1485,16 +1546,25 @@ public:
         c->VSGetShader(&vs,nullptr,nullptr);
         SurfaceBlend factors;
         const auto blend=unmasked ? OverlayCapture::mode(desc,mask,&factors) : OverlayBlend::None;
+        Ptr<ID3D11PixelShader> ps;
+        Ptr<ID3D11ShaderResourceView> diffuse;
+        BetweenFrames::Key key{};
         if(vs && historyGate_ && blend!=OverlayBlend::None) {
-            Ptr<ID3D11PixelShader> ps;
-            Ptr<ID3D11ShaderResourceView> diffuse;
             c->PSGetShader(&ps,nullptr,nullptr);
             c->PSGetShaderResources(0,1,&diffuse);
             const auto& b=desc.RenderTarget[0];
-            BetweenFrames::Key key{reinterpret_cast<uintptr_t>(vs.Get()),reinterpret_cast<uintptr_t>(ps.Get()),
+            key={reinterpret_cast<uintptr_t>(vs.Get()),reinterpret_cast<uintptr_t>(ps.Get()),
                 reinterpret_cast<uintptr_t>(diffuse.Get()),unsigned(b.SrcBlend)*256u+unsigned(b.DestBlend)};
+#ifdef GW2VR_FRAME_AUDIT
+            surveyEffect(c,vs.Get(),ps.Get(),diffuse.Get(),key.blend,n,first,base,copies,start,direct,shape.strip,
+                         between?historyGate_->current():0);
+#endif
             if(!between) historyGate_->full(key);
             else {
+#ifdef GW2VR_LAB
+                particles_.observe(c,key,vs.Get(),ps.Get(),bs.Get(),state.Get(),raster.Get(),rt.Get(),n,first,
+                                   !direct && !shape.strip && !copies && !base,true);
+#endif
                 if(!historyGate_->eligible(key,reinterpret_cast<uintptr_t>(rt.Get()))) return;
                 const auto group=historyGate_->current();
                 if(!gap_) gap_=std::make_unique<Interval>();
@@ -1506,10 +1576,18 @@ public:
             }
         }
         if(between) return;
-#ifdef GW2VR_EYE_AUDIT
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_LAB)
         const auto staged=coverage_.count;
 #endif
         if(vs) sample(c,vs.Get(),n,first,base,copies,start,blend,true,factors,shape,nullptr,strict);
+#ifdef GW2VR_LAB
+        if(key.valid()) {
+            auto* item=coverage_.count>staged ? &work_.back():nullptr;
+            particles_.observe(c,key,vs.Get(),ps.Get(),bs.Get(),state.Get(),raster.Get(),rt.Get(),n,first,
+                               !direct && !shape.strip && !copies && !base,false,item?&item->draw:nullptr,
+                               item?item->material.data.get():nullptr);
+        }
+#endif
 #ifdef GW2VR_EYE_AUDIT
         if(coverage_.count>staged && work_.back().draw.overlay==OverlayBlend::None) {
             if(!unmasked) ++coverage_.stencil;
@@ -1681,16 +1759,28 @@ public:
             // each tick. Keep its geometry and texture in this packet.
             if(surfaceOnly || overlay!=OverlayBlend::None) return;
             ++inputEvidence_.vertexReads;
-            p.draw.vertexSample=materials_.vertex(c,p.draw.vs->vertex);
-            if(!p.draw.vertexSample) return;
             p.draw.transientGeometry=true;
         }
+        // An unknown displacement program can be bound dozens of times
+        // in one scene. Snapshot its writable map only for a selected
+        // calibration draw or an accepted replay, once per invocation.
+        bool attempted=false;
+        auto prepare=[&] {
+            if(!p.draw.vs->vertex.active()) return true;
+            if(!attempted) {
+                attempted=true;
+                p.draw.vertexSample=materials_.vertex(c,p.draw.vs->vertex);
+                if(unfamiliar && p.draw.vertexSample) ++inputEvidence_.position.probed;
+            }
+            return bool(p.draw.vertexSample);
+        };
         if(!surfaceOnly && probe_.collect && overlay==OverlayBlend::None) try {
-            probe_.stage(c,pool_,p.draw,!unfamiliar && primaryCalibration_.knownBinding(p.draw,b.ByteWidth),
+            probe_.stage(c,pool_,p.draw,!unfamiliar && primaryCalibration_.knownBinding(p.draw,b.ByteWidth),prepare,
                          UINT(expanded),cb.Get(),b.ByteWidth,{ib.Get(),UINT(startI),ibSize},indexSize,
                          {vb.Get(),UINT(startV),vbSize},{perInstance.Get(),instanceStart,instanceBytes},shape);
         } catch(...) {probe_.collect=false;}
         if(unfamiliar) {ledger::mark(ledger::Learning);return;}
+        if(!prepare()) return;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         if(!surfaceOnly && shadowFrame_ && !p.draw.splitVertices && overlay==OverlayBlend::None && !shape.strip && !shape.direct && !shape.shift)
             p.draw.shadowId=shadows_.match(vb.Get(),ib.Get(),UINT(startV),UINT(startI),stride,n,indexSize);

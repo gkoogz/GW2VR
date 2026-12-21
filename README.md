@@ -1,8 +1,10 @@
 # GW2VR
 
-**0.9.49.28** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.29** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
+
+This build keeps lighting on moving character triangles, refreshes compatible particles between scenery updates and brings the gold cursor back into reach during wide turns. See the [matched in-game measurements](docs/Review49.md#character-motion-and-pointing-in-094929).
 
 ## Choose a view
 

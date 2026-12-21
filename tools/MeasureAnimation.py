@@ -57,6 +57,20 @@ def draw_sample(sample, packed):
     return draw, (scene, ordinal), when, True
 
 
+def skin_interval(row):
+    """Use the bindings consumed by the eyes, including held rows.
+
+    A sparse packet may update only rigid meshes. Counting its time as
+    the pose then invents an advance and a rewind at the next handoff.
+    Old traces lack individual IDs and can only report packet timing.
+    """
+    if len(row) == 10:
+        sample = ((row[8], row[4]), row[9]) if row[7] else ((row[2], 1), row[1])
+        return sample, None
+    used = [draw_sample(row, packed)[1:3] for packed in row[10:]]
+    return max(used), min(t for _, t in used)
+
+
 def binding_cadence(eyes):
     """Measure consecutive uses of the same draw inside one complete scene."""
     if not eyes or any(len(s) != 10 + s[6] for s in eyes):
@@ -138,14 +152,18 @@ def report(path, skip=5, shapes=()):
     # Ordinal 1 is the full scene. It may already have been shown in
     # the prior scene. Count that only once, regardless of scene adoption.
     skinned = [s for s in eyes if s[6]]
-    keys = [(s[8], s[4]) if s[7] else (s[2], 1) for s in skinned]
+    intervals = [skin_interval(row) for row in skinned]
+    keys = [newest[0] for newest, _ in intervals]
+    oldest = [row[0] - low for row, (_, low) in zip(skinned, intervals) if low is not None]
     out = dict(pairs_checked=count, pairs=len(eyes), duration_ms=span,
                pairs_hz=rate(len(eyes)-1, span),
                full_scenes=sequence([s[2] for s in eyes], span),
                pose_samples=sequence(keys, span),
                bindings=binding_cadence(skinned),
                scene_age_ms=age([s[0] - s[1] for s in eyes]),
-               pose_age_ms=age([s[0] - (s[9] if s[7] else s[1]) for s in skinned]),
+               pose_age_ms=age([s[0] - newest[1] for s, (newest, _) in zip(skinned, intervals)]),
+               oldest_skin_age_ms=age(oldest),
+               per_draw_pairs=len(oldest),
                refreshed_skin_fraction=fraction(sum(s[7] for s in eyes), sum(s[6] for s in eyes)))
     if shapes:
         out["shapes"] = track_shapes(path, eyes, shapes, span)

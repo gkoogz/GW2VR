@@ -46,6 +46,11 @@ struct Calibration {
 };
 struct StreamTicket;
 struct MeshRange;
+struct ParticleGroup;
+struct ParticleTag {
+    std::shared_ptr<const ParticleGroup> group;
+    unsigned part{};
+};
 struct Snapshot {
     std::shared_ptr<Program> vs;
     std::shared_ptr<const VertexSample> vertexSample;
@@ -71,6 +76,7 @@ struct Snapshot {
     // Always eligible for source depth. A complete original material can
     // also run in each eye. Never calibrate or retain as static scenery.
     bool surfaceOnly{};
+    ParticleTag particle;
     unsigned animatedVertices{}; // verified, zero-based streamed actor bytes
     unsigned animationSlot{}; // belongs only to this scene's animation feed, zero for no match
     bool transientGeometry{}; // CPU-writable, dynamic or staging source vertices or indices

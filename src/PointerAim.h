@@ -32,6 +32,48 @@ struct PointerSample {
     }
 };
 
+// The measured OpenXR direction can differ markedly from the current
+// game camera, especially at the ground stop of a high-pitch orbit.
+struct PointerView {
+    good_render::Camera head{};
+    static PointerView direction(float heading,float pitch) noexcept {
+        PointerView result;
+        if(!std::isfinite(heading) || !std::isfinite(pitch)) return result;
+        const float c=std::cos(heading),s=std::sin(heading),v=std::cos(pitch),u=std::sin(pitch);
+        auto& h=result.head;
+        h.front[0]=-s*v;h.front[1]=u;h.front[2]=c*v;
+        h.up[0]=s*u;h.up[1]=v;h.up[2]=-c*u;
+        return result;
+    }
+    // Leave normal desk motion alone. As a held ray leaves the visible
+    // area, ease it into the outer ring of the visor. The original desk
+    // direction is never modified. Return through exactly the same arc.
+    bool guide(const good_render::Camera& camera,float* ray,float& inverse,
+               Lens lens,float u,float v) const noexcept {
+        CameraDelta basis;
+        auto view=head;
+        std::copy_n(camera.position,3,view.position);
+        if(!relativeCamera(view,camera,basis)) return false;
+        const auto* r=basis.rotation;
+        auto dot=[&](int i){return ray[0]*r[i]+ray[1]*r[i+1]+ray[2]*r[i+2];};
+        const float x=dot(0),y=dot(3),z=dot(6),side=std::hypot(x,y);
+        constexpr float inside=.90f,soft=.15f;
+        if(side<=inside*z) return false;
+        const float miss=side-inside*z;
+        const float radius=inside+soft*miss/(miss+soft*side);
+        // Behind the player azimuth is singular. Blend back onto the
+        // physical mouse before crossing the antipode, with zero endpoint
+        // velocity. Never wrap the pointer through the opposite edge.
+        float f=std::clamp((.3f-z/std::max(.0001f,side))/1.6f,0.f,1.f);
+        f=f*f*(3-2*f);
+        const float gain=(1-f)*radius/std::max(.0001f,side);
+        const float a=x*gain+f*(2*u-1)*lens.tanX,b=y*gain+f*(1-2*v)*lens.tanY;
+        for(int k=0;k<3;++k) ray[k]=a*r[k]+b*r[k+3]+r[k+6];
+        inverse*=gain;
+        return true;
+    }
+};
+
 // In Fixed Mode the game camera orbits independently of the observer.
 // Express the first pick as a direction from the observer, in the
 // original camera's axes. Moving a mouse changes only that direction.
@@ -43,6 +85,71 @@ public:
     explicit operator bool() const noexcept {return lens_.valid();}
     float x(float u) const noexcept {return a_+2*(u-u_)*lens_.tanX;}
     float y(float v) const noexcept {return b_-2*(v-v_)*lens_.tanY;}
+
+    // Intersect the whole ray from the seat with the reachable portion
+    // of GW2's frustum. In inverse seat depth, every plane test is
+    // linear. When a turn leaves no exact intersection, choose the
+    // least squared miss across all planes instead of changing anchors.
+    struct Window {
+        float left,right,top,bottom;
+        static Window around(const PointerField& field,float u,float v,float step) noexcept {
+            const float x=PointerField::apply(u,field.x),y=PointerField::apply(v,field.y);
+            const float s=PointerField::maxShift;
+            return {std::max(x-step,PointerField::apply(u,-s)),std::min(x+step,PointerField::apply(u,s)),
+                    std::max(y-step,PointerField::apply(v,-s)),std::min(y+step,PointerField::apply(v,s))};
+        }
+    };
+    static float reachable(const CameraDelta& d,Lens lens,float a,float b,
+                           Window bounds,float wanted) noexcept {
+        const auto* t=d.translation;
+        const auto* r=d.rotation;
+        auto dir=[&](int k){return a*r[k]+b*r[3+k]+r[6+k];};
+        const float x0=(2*bounds.left-1)*lens.tanX,x1=(2*bounds.right-1)*lens.tanX;
+        const float y0=(1-2*bounds.bottom)*lens.tanY,y1=(1-2*bounds.top)*lens.tanY;
+        struct Plane {float c,g;};
+        const Plane planes[]={
+            {dir(0)-x0*dir(2),t[0]-x0*t[2]},{x1*dir(2)-dir(0),x1*t[2]-t[0]},
+            {dir(1)-y0*dir(2),t[1]-y0*t[2]},{y1*dir(2)-dir(1),y1*t[2]-t[1]},
+            {dir(2)-.08f,t[2]},{dir(2),t[2]-.30f}};
+        const float maxQ=std::max(.6f,wanted);
+        float lo=0,hi=maxQ;
+        for(auto p:planes) {
+            if(p.g>0) lo=std::max(lo,-p.c/p.g);
+            else if(p.g<0) hi=std::min(hi,-p.c/p.g);
+            else if(p.c<0) {hi=-1;break;}
+        }
+        if(lo<=hi) return std::clamp(wanted,lo,hi);
+        lo=0;hi=maxQ;
+        for(unsigned i=0;i<20;++i) {
+            const float q=.5f*(lo+hi);
+            float slope=.01f*(q-wanted);
+            for(auto p:planes) slope+=p.g*std::min(0.f,p.c+p.g*q);
+            if(slope>0) hi=q;
+            else lo=q;
+        }
+        return lo;
+    }
+
+    // A different depth can move the pick a long way across the
+    // desktop even though both depths are on the same observer ray.
+    // Limit that change along the projected line, before the divide.
+    // Do not low-pass the hand, the direction or the camera rotation.
+    static float refineRange(const CameraDelta& d,Lens lens,float a,float b,
+                             float from,float to,float step) noexcept {
+        if(from==to || !(to>=0 && to<12.5f)) return from;
+        const auto* r=d.rotation;
+        const auto* t=d.translation;
+        auto dir=[&](int i){return a*r[i]+b*r[i+3]+r[i+6];};
+        const float z0=dir(2)+from*t[2],z1=dir(2)+to*t[2];
+        if(!(z0>.15f && z1>.15f)) return from;
+        auto delta=[&](int i) {
+            return (dir(i)+to*t[i])/z1-(dir(i)+from*t[i])/z0;
+        };
+        const float distance=std::max(std::abs(delta(0))/lens.tanX,std::abs(delta(1))/lens.tanY)*.5f;
+        if(distance<=step) return to;
+        const float f=step/distance;
+        return from+(to-from)*(f*z0)/((1-f)*z1+f*z0);
+    }
 
     void begin(const float* arm,good_render::Camera& origin,const PointerSample& first,
                float& a,float& b,float& inverse) noexcept {
@@ -97,6 +204,11 @@ class PointerAim {
     good_render::Camera previous_{},origin_{};
     Lens lens_{};
     uint64_t time_{},quietSince_{},lastSample_{};
+    uint64_t lastRead_{};
+    uint64_t behind_{};
+    struct Motion {uint64_t serial{},when{};float x{},y{};};
+    static constexpr uint64_t trailSize=8;
+    Motion trail_[trailSize]{};
     float lastDepth_{-1};
     float lastU_{},lastV_{},a_{},b_{},inv_{};
     bool hadAvatar_{},anchored_{};
@@ -116,7 +228,8 @@ public:
     PointerField update(uint64_t now,const good_render::Camera& camera,Lens lens,
                         const float* avatar,float u,float v,float inverseDepth,bool compensate,
                         const PointerSample* observation=nullptr,const float* arm=nullptr,
-                        uint64_t serial=0,const PointerPatch* patch=nullptr) noexcept {
+                        uint64_t serial=0,const PointerPatch* patch=nullptr,
+                        const PointerView* headset=nullptr) noexcept {
         contact_={};
         if(!(u>=0 && u<1 && v>=0 && v<1 && lens.valid() &&
              std::isfinite(lens.tanX) && std::isfinite(lens.tanY))) {reset();return {};}
@@ -141,14 +254,27 @@ public:
         const auto moved=[](const float* p,const float* q) {
             return std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
         };
-        // After a drag, the mouse can move on every sample. Use the
-        // last submitted point to establish a desk ray, then apply the
-        // entire new delta below. Never reuse its pixel as today's pick.
+        // A new gesture can move on every game frame while the GPU is
+        // several submissions behind. Accept only a *known* point from
+        // this uninterrupted gesture. Applying today's entire physical
+        // delta keeps delayed reads from pulling the hand backwards.
+        const bool smallMotion=std::abs(u-lastU_)<.08f && std::abs(v-lastV_)<.10f;
+        if(!continuous || !compensate || !arm || !avatar || !smallMotion) {
+            behind_=0;
+            for(auto& point:trail_) point={};
+        }
+        const auto known=[&] {
+            if(!observation->serial || serial<=observation->serial || serial-observation->serial>=trailSize)
+                return false;
+            const auto& point=trail_[observation->serial%trailSize];
+            return point.serial==observation->serial && now>=point.when && now-point.when<=90 &&
+                   point.x==observation->mouseX && point.y==observation->mouseY &&
+                   std::abs(u-point.x)<.08f && std::abs(v-point.y)<.10f;
+        };
         const bool movingStart=!anchored_ && !sameMouse && continuous && compatible &&
-            compensate && arm && serial>1 && observation->serial==serial-1 && now-time_<=90 &&
-            observation->mouseX==lastU_ && observation->mouseY==lastV_ &&
-            moved(avatar,observation->feet)<=2.5f && moved(arm,observation->arm)<=.35f &&
-            std::abs(u-lastU_)<.08f && std::abs(v-lastV_)<.10f;
+            compensate && arm && known() && moved(avatar,observation->feet)<=2.5f &&
+            moved(arm,observation->arm)<=.35f;
+        if(serial && compensate && arm && avatar) trail_[serial%trailSize]={serial,now,u,v};
         if(anchored_ && measured_ && avatar) {
             const auto distance=[](const float* p){return std::hypot(p[0],p[1],p[2]);};
             if(desk_) {
@@ -161,17 +287,18 @@ public:
                       std::abs(distance(current.position)-distance(origin_.position))>.8f)
                 anchored_=false;
         }
-        // Remember an off-screen target during a head-only look away.
-        // Moving the mouse there starts a pick in the new view instead.
-        const bool movingPick=anchored_ && desk_ && compensate && (sameMouse || !outside_) &&
-            now-lastSample_<=165 &&
-            std::abs(u-lastU_)<.08f && std::abs(v-lastV_)<.10f;
+        // A clipped hover is still the same desk gesture. Re-anchoring
+        // with the first one-pixel motion would promote its edge texel
+        // (often sky or foreground) to a completely different reference.
+        const bool movingPick=anchored_ && desk_ && compensate &&
+            now-lastSample_<=165 && smallMotion;
         if(!sameMouse && !movingPick) anchored_=false;
         const bool tracked=movingPick && compatible &&
             std::abs(u-observation->mouseX)<.08f && std::abs(v-observation->mouseY)<.10f;
         if(movingPick) {
             a_=desk_.x(u);b_=desk_.y(v);
-            if(tracked) {
+            if(tracked && !outside_ && (!observation->serial || observation->serial!=lastRead_)) {
+                lastRead_=observation->serial;
                 const float prior=inv_;
                 desk_.refine(origin_,*observation,inverseDepth,inv_);
                 if(patch && observation->serial && moved(avatar,observation->feet)<=.6f) {
@@ -181,6 +308,10 @@ public:
                     if(relativeCamera(seat,observation->relative,delta))
                         inv_=patch->resolve(delta,observation->lens,a_,b_,prior,inv_);
                 }
+                CameraDelta present{};
+                const float interval=float(std::clamp<uint64_t>(now-time_,4,25));
+                inv_=relativeCamera(origin_,current,present) ?
+                    DeskRay::refineRange(present,lens,a_,b_,prior,inv_,.0012f*interval) : prior;
             }
         }
         // A loading camera or a moving avatar can leave us anchored to a
@@ -216,7 +347,24 @@ public:
                     a_=(2*observation->u-1)*observation->lens.tanX;
                     b_=(1-2*observation->v)*observation->lens.tanY;
                     for(int i=0;i<3;++i) baseAvatar_[i]=avatar[i];
-                    desk_.begin(movingStart ? observation->arm : arm,origin_,*observation,a_,b_,inv_);
+                    const float* seat=movingStart ? observation->arm : arm;
+                    desk_.begin(seat,origin_,*observation,a_,b_,inv_);
+                    if(seat && !desk_ && compensate && observation->serial && known()) {
+                        // Looking up under the avatar can put the sampled
+                        // surface behind the observer for many frames. Wait
+                        // for a second distinct observation, then anchor
+                        // orientation alone. A subsequent valid hit can
+                        // refine range without ever mirroring through z=0.
+                        if(behind_ && observation->serial>behind_ && observation->serial-behind_<trailSize) {
+                            inv_=0;
+                            desk_.begin(seat,origin_,*observation,a_,b_,inv_);
+                        }
+                        if(!desk_) {
+                            behind_=observation->serial;
+                            anchored_=measured_=false;
+                        }
+                    }
+                    if(desk_) behind_=0;
                     if(movingStart) {
                         if(desk_) {
                             anchored_=measured_=true;
@@ -236,23 +384,50 @@ public:
             if(relativeCamera(origin_,current,d)) {
                 const auto* r=d.rotation;
                 const auto* t=d.translation;
-                auto view=[&](int k){return a_*r[k]+b_*r[3+k]+r[6+k]+t[k]*inv_;};
+                const bool seat=anchored_ && measured_ && observing && desk_;
+                const float travel=.0040f*float(std::clamp<uint64_t>(now-time_,8,20));
+                const auto window=DeskRay::Window::around(field_,u,v,travel);
+                float ray[3]{},q=inv_;
+                for(int k=0;k<3;++k) ray[k]=a_*r[k]+b_*r[3+k]+r[6+k];
+                const bool guided=seat && headset && headset->guide(current,ray,q,lens,u,v);
+                if(guided && ray[2]>.15f) {
+                    // Express the constrained ray in current camera axes
+                    // and solve for a real client coordinate as usual.
+                    const float scale=1/ray[2];
+                    for(auto& k:ray) k*=scale;
+                    const CameraDelta local{{1,0,0,0,1,0,0,0,1},{t[0],t[1],t[2]}};
+                    q=DeskRay::reachable(local,lens,ray[0],ray[1],window,q*scale);
+                } else if(seat) {
+                    if(guided) {
+                        // GW2 cannot aim behind its own camera. Use a
+                        // bounded return until the source has caught up.
+                        ray[0]=(2*u-1)*lens.tanX;ray[1]=(1-2*v)*lens.tanY;ray[2]=1;
+                        q=0;
+                    } else q=DeskRay::reachable(d,lens,a_,b_,window,inv_);
+                }
+                auto view=[&](int k){return ray[k]+t[k]*q;};
                 const float z=view(2);
-                // A surface outside the source frustum cannot be selected.
-                // Ease back into normal client coordinates during a large
-                // turn, retaining the world point for the return journey.
-                const float hold=smooth((r[8]-.10f)/.25f)*smooth((z-.15f)/.14f);
-                const float x=.5f+.5f*view(0)/(std::max(z,.15f)*lens.tanX);
-                const float y=.5f-.5f*view(1)/(std::max(z,.15f)*lens.tanY);
-                outside_=hold<.9999f || !(x>=0 && y>=0 && x<1 && y<1);
-                const float tx=hold*PointerField::shift(u,x,PointerField::maxShift);
-                const float ty=hold*PointerField::shift(v,y,PointerField::maxShift);
-                field_.x=movingPick ? tx : std::clamp(tx,field_.x-.095f,field_.x+.095f);
-                field_.y=movingPick ? ty : std::clamp(ty,field_.y-.105f,field_.y+.105f);
-                // The depth used for parallax and the depth used in both
-                // eyes must name the same point, even when an object
-                // crosses the pick ray. Never pin a clipped or stale ray.
-                if(anchored_ && measured_ && observing && z>.15f && hold>.9999f)
+                // Orbit mode has no independent seat. Only that mode
+                // eases back into client coordinates during a large turn.
+                const float hold=seat ? 1.f:smooth((r[8]-.10f)/.25f)*smooth((z-.15f)/.14f);
+                const float safeZ=std::max(z,seat ? std::max(.08f,.30f*q):.15f);
+                const float x=.5f+.5f*view(0)/(safeZ*lens.tanX);
+                const float y=.5f-.5f*view(1)/(safeZ*lens.tanY);
+                outside_=guided || q!=inv_ || hold<.9999f || !(x>=0 && y>=0 && x<1 && y<1);
+                const float tx=hold*PointerField::shift(u,seat?std::clamp(x,window.left,window.right):x,PointerField::maxShift);
+                const float ty=hold*PointerField::shift(v,seat?std::clamp(y,window.top,window.bottom):y,PointerField::maxShift);
+                field_.x=seat ? tx : std::clamp(tx,field_.x-.095f,field_.x+.095f);
+                field_.y=seat ? ty : std::clamp(ty,field_.y-.105f,field_.y+.105f);
+                // A constrained field may not reach the intended point.
+                // Keep convergence continuous at the actual client ray.
+                // In particular, never let an incidental ground/sky
+                // boundary at a saturated edge drive the inverse solver.
+                if(seat) {
+                    const float px=PointerField::apply(u,field_.x);
+                    const float py=PointerField::apply(v,field_.y);
+                    outside_=outside_ || std::abs(px-x)>.00001f || std::abs(py-y)>.00001f;
+                    contact_={px,py,q>0 ? safeZ/q : -1.f};
+                } else if(anchored_ && measured_ && observing && z>.15f && hold>.9999f)
                     contact_={x,y,inv_>0 ? z/inv_ : -1.f};
             }
         } else if(continuous && step.rotation[8]<.99996f) anchored_=false;

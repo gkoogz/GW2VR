@@ -1052,11 +1052,27 @@ public:
             // latter's background even with planar reflections disabled.
             const auto refraction=solid ? live_->refractiveInputs() : 0u;
             const auto layer=refraction ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
+            auto actorCoverage=live_->poseCoverage();
+#ifdef GW2VR_FRAME_AUDIT
+            if(PoseCoverage::motionControl())
+                actorCoverage.beforeTransport=[&]{audit_.step(ctx,rt,index,"unmapped");};
+#endif
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
-                                                live_->poseCoverage());
+                                                actorCoverage);
             const bool full=keep && lit_.denseActive();
             if(keep && lit_.poseRepair()) repair.tagged+=live_->submission().groupTagged;
+#ifdef GW2VR_FRAME_AUDIT
+            if(const auto* stream=live_->poseCoverage().streams) {
+                FILE* out=nullptr;
+                if(!fopen_s(&out,GW2VR_AUDIT_DIR "pose-light.tsv","a") && out) {
+                    std::fprintf(out,"%llu %u %u %u %u %u %u %u\n",pairTime_,sequence_,index,
+                        live_->submission().skinUpdates,live_->submission().groupTagged,stream->pairs(),
+                        unsigned(keep && lit_.poseRepair()),unsigned(keep && lit_.poseLighting()));
+                    std::fclose(out);
+                }
+            }
+#endif
             finish=keep && lighting_.separated && lighting_.displayCurve;
             if(index==0) {
                 stats_.paired=keep;stats_.dense=full;
@@ -1159,6 +1175,15 @@ public:
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
 #ifdef GW2VR_FRAME_AUDIT
+            {
+                FILE* out=nullptr;
+                if(!fopen_s(&out,GW2VR_AUDIT_DIR "particle-pair.tsv","a") && out) {
+                    const auto& s=live_->submission();
+                    std::fprintf(out,"%llu %u %u %llu %llu %llu %u %u %u\n",pairTime_,sequence_,unsigned(index),
+                                 liveTime_,s.particleOrdinal,s.particleTime,s.particleCalls,s.particleUpdates,s.particleElements);
+                    std::fclose(out);
+                }
+            }
             audit_.compareLinks(ctx,rt,index,"links-effects-live");
             if(live_->trace) trace.finish(ctx);
 #endif

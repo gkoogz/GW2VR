@@ -665,6 +665,13 @@ public:
         // 23.5 MiB pre-recovery depth field after the paused turn.
         const bool edges=visibility && revolution;
 #ifdef GW2VR_FRAME_AUDIT
+        if(record && checking && !skyline && !visibility && samplePasses() &&
+           GetFileAttributesA(GW2VR_AUDIT_DIR "motion-control")!=INVALID_FILE_ATTRIBUTES) {
+            if(n && (!std::strcmp(name,"unmapped") || !std::strcmp(name,"recovered") ||
+               !std::strcmp(name,"native") || !std::strcmp(name,"native-depth")))
+                write(ctx,rt,index,name);
+            return;
+        }
         // Keep the final pair and the matched desktop input in the
         // bounded queue. Omit intermediate exposures on an ownership run.
         if(record && checking && !index && !skyline && !visibility && samplePasses() &&

@@ -1738,7 +1738,7 @@ void pointerStereo() {
     // satisfy the old test even if the whole body missed the target.
     auto tipAt=[](const Image& i,UINT x) {
         const auto c=i.at(x);
-        return i.at(x+1,H/2-1)!=blue && i.at(x-1,H/2+1)==blue &&
+        return i.at(x+1,H/2+1)!=blue && i.at(x-1,H/2-1)==blue &&
                (c&255)<230 && ((c>>8)&255)<230;
     };
     const auto left=f.render(pose(-.032f),eyeDepth),right=f.render(pose(.032f),eyeDepth);
@@ -1766,14 +1766,14 @@ void pointerStereo() {
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     auto sky=f.render(pose(.032f),eyeDepth);
     expect(tipAt(sky,250) && sky.at(255)==blue,"Sky tip should stay on the ray at infinity");
-    expect(sky.at(254,146)!=blue && sky.at(257,145)!=sky.at(254,146),"Missing wedge facets");
+    expect(sky.at(254,154)!=blue && sky.at(257,155)!=sky.at(254,154),"Missing wedge facets");
     double xsum=0,ysum=0;
     unsigned pixels=0;
     for(unsigned y=120;y<=180;++y) for(unsigned x=220;x<=280;++x) if(sky.at(x,y)!=blue) {
-        xsum+=int(x)-250;ysum+=150-int(y);++pixels;
+        xsum+=int(x)-250;ysum+=int(y)-150;++pixels;
     }
     const double direction=std::atan2(ysum,xsum)*180/3.141592653589793;
-    std::printf("Wedge footprint %u px, tip %.2f degrees down from left.\n",pixels,direction);
+    std::printf("Wedge footprint %u px, tip %.2f degrees up from left.\n",pixels,direction);
     expect(pixels>30 && std::abs(direction-45)<6,"Wedge size or direction changed");
     depths[150*W+250]=0;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());

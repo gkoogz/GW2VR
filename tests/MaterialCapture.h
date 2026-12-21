@@ -126,6 +126,7 @@ class MaterialCapture {
     std::unordered_map<ID3D11ShaderResourceView*,PositionTile> positionTiles_;
     size_t positionBytes_{};
     unsigned positionPlanes_{},positionLimit_{};
+    scenery::PositionEvidence position_;
     void clearTiles() noexcept {
         for(auto& tiles:primaryTiles_) tiles.clear();
         surfaceTiles_.clear();
@@ -633,41 +634,56 @@ public:
         }
         return true;
     }
-    // Exact position inputs share the scene's existing staging pool,
-    // nonblocking fence and worker. Never use a reduced colour mip or
-    // a view-sized depth, light or background as a vertex displacement.
+    // A displacement field can be authored by a previous GPU pass.
+    // Preserve the actual vertex-stage binding at the draw. No pixel
+    // shader slot, desktop color or depth fallback may supply its data.
     std::shared_ptr<const VertexSample> vertex(ID3D11DeviceContext* c,VertexRead slots) {
         if(!c || !slots.valid() || intervalLimit_) return {};
         Ptr<ID3D11ShaderResourceView> view;
         c->VSGetShaderResources(slots.resource-1,1,&view);
-        if(!view) return {};
+        if(!view) {++position_.missing;return {};}
         auto out=std::make_shared<VertexSample>();
         if(slots.sampler) {
             Ptr<ID3D11SamplerState> sampler;
             c->VSGetSamplers(slots.sampler-1,1,&sampler);
-            if(!sampler) return {};
+            if(!sampler) {++position_.sampler;return {};}
             sampler->GetDesc(&out->sampler);
-            if(D3D11_DECODE_IS_COMPARISON_FILTER(out->sampler.Filter)) return {};
+            if(D3D11_DECODE_IS_COMPARISON_FILTER(out->sampler.Filter)) {++position_.sampler;return {};}
         }
         auto found=positionTiles_.find(view.Get());
         if(found!=positionTiles_.end()) {
             out->map=found->second.map;
+            ++position_.accepted;
             return out;
         }
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         view->GetDesc(&srv);
-        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) return {};
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) {++position_.view;return {};}
         Ptr<ID3D11Resource> resource;
         Ptr<ID3D11Texture2D> tex;
         view->GetResource(&resource);
-        if(!resource || FAILED(resource.As(&tex))) return {};
+        if(!resource || FAILED(resource.As(&tex))) {++position_.view;return {};}
         D3D11_TEXTURE2D_DESC desc{};
         tex->GetDesc(&desc);
         const UINT first=srv.Texture2D.MostDetailedMip;
+        constexpr UINT outputs=D3D11_BIND_RENDER_TARGET|D3D11_BIND_UNORDERED_ACCESS;
+        // A generated position map can change after the mesh is captured.
+        // Only the explicit simulator experiment snapshots these maps.
+#ifdef GW2VR_FRAME_AUDIT
+        static const bool generated=GetFileAttributesA(GW2VR_AUDIT_DIR "generated-positions")!=INVALID_FILE_ATTRIBUTES;
+#else
+        constexpr bool generated=false;
+#endif
+        if(!generated && (desc.BindFlags&outputs)) {++position_.resource;return {};}
         if(desc.ArraySize!=1 || desc.SampleDesc.Count!=1 || first>=desc.MipLevels || first>=15 ||
-           desc.BindFlags!=D3D11_BIND_SHADER_RESOURCE || desc.MiscFlags) return {};
+           !(desc.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
+           (desc.BindFlags&~(D3D11_BIND_SHADER_RESOURCE|outputs)) ||
+           (desc.MiscFlags&~UINT(D3D11_RESOURCE_MISC_GENERATE_MIPS))) {
+            ++position_.resource;
+            return {};
+        }
         const UINT count=std::min(srv.Texture2D.MipLevels,desc.MipLevels-first);
-        if(!count || count>VertexMap::levels) return {};
+        if(!count || count>VertexMap::levels) {++position_.view;return {};}
         if(planes_.size()+count>2048 || positionPlanes_+count>192) {++positionLimit_;return {};}
         auto map=std::make_shared<VertexMap>();
         map->count=count;
@@ -679,7 +695,10 @@ public:
             image->w=std::max(1u,desc.Width>>(first+i));
             image->h=std::max(1u,desc.Height>>(first+i));
             image->format=srv.Format;
-            if(!VertexMap::shape(image->format,image->w,image->h,image->pitch,level.rows)) return {};
+            if(!VertexMap::shape(image->format,image->w,image->h,image->pitch,level.rows)) {
+                ++position_.format;
+                return {};
+            }
             bytes+=size_t(image->pitch)*level.rows;
             map->mips[i]=level.result=std::move(image);
         }
@@ -688,11 +707,14 @@ public:
         c->GetDevice(&device);
         auto staging=desc;
         staging.MipLevels=1;staging.Usage=D3D11_USAGE_STAGING;
-        staging.BindFlags=0;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        staging.BindFlags=staging.MiscFlags=0;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         for(UINT i=0;i<count;++i) {
             const auto& image=*map->mips[i];
             staging.Width=image.w;staging.Height=image.h;
-            if(!pool_.texture(device.Get(),staging,size_t(image.pitch)*levels[i].rows,levels[i].staging)) return {};
+            if(!pool_.texture(device.Get(),staging,size_t(image.pitch)*levels[i].rows,levels[i].staging)) {
+                ++position_.allocation;
+                return {};
+            }
         }
         for(UINT i=0;i<count;++i) {
             c->CopySubresourceRegion(levels[i].staging.Get(),0,0,0,0,tex.Get(),first+i,nullptr);
@@ -704,6 +726,8 @@ public:
         if(desc.Usage==D3D11_USAGE_IMMUTABLE)
             positionTiles_.emplace(view.Get(),PositionTile{view,map});
         out->map=std::move(map);
+        ++position_.accepted;
+        position_.generated+=bool(desc.BindFlags&outputs);
         return out;
     }
     void limitInterval(size_t bytes) noexcept {intervalLimit_=bytes;}
@@ -855,6 +879,7 @@ public:
     void detailEvidence(scenery::Evidence& e) const noexcept {
         e.inputs.kiB=unsigned((positionBytes_+1023)/1024);
         e.inputs.positionBudget=positionLimit_;
+        e.inputs.position.add(position_);
         e.blockViews=unsigned(blocks_.count());
         e.sharper=unsigned(upgraded_);
         e.fallback=unsigned(blocks_.fallback());
@@ -1023,6 +1048,7 @@ public:
 #endif
         intervalConstants_=0;
         positionBytes_=positionPlanes_=positionLimit_=0;
+        position_={};
         clearTiles();tileHits_=0;
         mirrorInput_.Reset();mirrorCopy_.reset();
         atlasImage_.reset();atlasView_.Reset();

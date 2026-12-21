@@ -1,10 +1,11 @@
 # How often does the view change?
 
-True VR Mode uses three different clocks. Updates run automatically. The renderer chooses the work it can do safely for each frame.
+True VR Mode can refresh four parts of the image independently. Updates run automatically.
 
 * **Stereo pairs** use a new headset pose for each pair. Both eyes draw the world from their own viewpoint. Slow updates of scenery data should never freeze head tracking.
 * **Full scenes** describe what the desktop renderer submitted. Each one updates the draw list, visibility, placement, lighting inputs, material bindings and effects. The builder still processes each visible object, even when the mesh can stay in video memory. A turn can reveal new scenery on the next full scene.
 * **Pose samples** carry fresh vertex shader constants and selected player vertex ranges on intervening game frames. They can change a character, creature or moving prop while the next full scene is in progress. The eyes use one sample together. These are game samples. There is no predicted animation between them.
+* **Particle samples** replace the geometry and constants of compatible transparent draws between full scenes. Both eyes share a sample. A new material, a changed texture or an incomplete group needs a full scene. The game still determines which effects reach the renderer.
 
 ## What stays in memory
 
@@ -22,7 +23,19 @@ The [scenery history](Scenery.md) has a different job. It can supply a previousl
 
 [AnimationFrame](../tests/AnimationFrame.h) and [AnimationPair](../tests/AnimationPair.h) connect a sample to the current scene and at most its immediate predecessor. A newer pose can appear while the matching full scene is being built. If that happens, the incoming scene can carry forward its own already displayed pose. A new pose must arrive within 120 ms of its scene. If the scene is already over 120 ms old when the eyes use it, the pose needs its own calibrated camera, at least 12 agreeing bindings and a pose age of at most 120 ms. Expiry blocks new stale poses. It does not rewind an already presented pose to an older one during a stall.
 
-Each eye uses the sample’s capture camera for the affected draws. The desktop reference, saved scenery, shadow, reflection and screen-space inputs retain their original timing. Transparent wing effects can therefore lag the animated mesh. The fast path cannot introduce a missing enemy, repair a culled object, or guarantee every piece of a character updates together.
+Each eye uses the sample’s capture camera for the affected draws. The desktop reference, saved scenery, shadow, reflection and screen-space inputs retain their original timing. Some transparent wing effects can therefore lag the animated mesh. The fast path cannot introduce a missing enemy, repair a culled object, or guarantee every piece of a character updates together.
+
+## Keeping light on a moving surface
+
+The renderer records the projected corners of each eligible triangle on the GPU, once from the reference draw and again for the current eye. It uses the correspondence to find where the visible point on a moving triangle was shaded. The source must belong to the same tagged draw at a matching depth. The destination must still own the eye depth. Anything uncertain keeps the ordinary shading. This uses the actual vertex shader, including animation and clothing deformation. It cannot provide reference shading for a surface hidden from the game camera.
+
+The stream holds up to 393,216 vertices per view, with nearby player parts first. It stays on the renderer device. No mesh or pixel readback is needed for this step.
+
+## Refreshing effects
+
+The capture thread compares dynamic indexed transparent draws to the active scene, including their shaders, resources, layout, constant buffer sizes and draw state. It copies bounded geometry and constants into a three-slot staging ring without waiting on the GPU. The renderer validates every index, group size and camera before updating existing draws in the original transparency order. It cannot add another copy of the effect. A missing or ambiguous match keeps the scene version. Expired updates cannot cross into a new map.
+
+Run `python tools/MeasureParticles.py path/to/eyes` on a simulator recording with `particle-pair.tsv`. Each new packet counts once, regardless of the number of effects inside it. The tool checks both eyes and compares the pair sequence with `animation-eyes.tsv` when present. It rejects lost lines. A packet rate cannot establish the rate of a particular bullet trail.
 
 ## How the player gets priority
 
@@ -75,6 +88,8 @@ The tool checks matching left and right rows before skipping the first five scen
 With `motion-survey` and an extended per-draw recording, use `--shape N` for a shape label in column 3 of `structure.tsv`. Match the visible character back to its scene and draw using the optional owner pass. Only unique shapes within a scene can be tracked this way. The low bit of each extra eye column flags animation constants and bits 1–15 give the source draw index. For a held update the remaining bits encode the time gap plus one in milliseconds (16–23), the difference in scene numbers (24) and the original ordinal (25 and up). The same label across maps or runs has no meaning. Keep recordings local.
 
 The `bindings` result counts drops in the timestamp of the same skinned draw within a full scene. It reports held rows separately. Use `--skip 0` to include startup. For older extended recordings without held rows, the offline replay checks the same draw and time sequence with the new selection code.
+
+With individual draw records, `pose_age_ms` uses the newest pose actually applied to a skinned draw in each pair. `oldest_skin_age_ms` reports the other extreme. An update that only moved a rigid object leaves the skinned clock alone. Older traces without draw IDs can only estimate age from packet timing.
 
 ```powershell
 cmake --build build --config Release --target ReplayBindings

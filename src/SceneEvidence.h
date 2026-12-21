@@ -35,18 +35,31 @@ struct Registration {
     float displacement{},degrees{};
     TravelEvidence travel;
 };
+// One outcome per attempted vertex texture binding. A successful copy
+// for a depth-fit probe is not yet a submitted mesh.
+struct PositionEvidence {
+    unsigned missing{},sampler{},view{},resource{},format{},allocation{},accepted{};
+    unsigned generated{},probed{};
+    void add(const PositionEvidence& p) noexcept {
+        missing+=p.missing;sampler+=p.sampler;view+=p.view;resource+=p.resource;
+        format+=p.format;allocation+=p.allocation;accepted+=p.accepted;
+        generated+=p.generated;probed+=p.probed;
+    }
+};
 // Per-capture staging and per-presentation eye counts are separate.
 // A display may issue the same imported scene more than once.
 struct InputEvidence {
     unsigned layouts{},ordinary{},unbound{},varying{},placed{},split{};
     unsigned vertexReads{},vertexStaged{},vertexReady{},positionBudget{},kiB{};
     unsigned vertexWait{},pixelWait{},depthWait{},pageWait{},textureWait{};
+    PositionEvidence position;
     struct Eye {unsigned placed{},mapped{},split{};} eye[2]{};
     void add(const InputEvidence& e) noexcept {
         layouts+=e.layouts;ordinary+=e.ordinary;unbound+=e.unbound;varying+=e.varying;placed+=e.placed;
         split+=e.split;
         vertexReads+=e.vertexReads;vertexStaged+=e.vertexStaged;vertexReady+=e.vertexReady;
         positionBudget+=e.positionBudget;kiB+=e.kiB;
+        position.add(e.position);
         vertexWait+=e.vertexWait;pixelWait+=e.pixelWait;
         depthWait+=e.depthWait;pageWait+=e.pageWait;textureWait+=e.textureWait;
         for(unsigned i=0;i<2;++i) {

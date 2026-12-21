@@ -16,6 +16,7 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "AnimationPair.h"
+#include "ParticlePair.h"
 #include "PoseCoverage.h"
 #include "PlayerPresentation.h"
 #include "EyeOwners.h"
@@ -68,6 +69,8 @@ public:
         PlayerSubmission player;
         PoseCoverage::Mask moved;
         unsigned groupMoved{},groupTagged{};
+        unsigned particleCalls{},particleUpdates{},particleElements{};
+        uint64_t particleOrdinal{},particleTime{};
         unsigned placed{},mapped{},split{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
@@ -80,6 +83,7 @@ public:
 private:
     Submission submission_;
     AnimationPair animation_;
+    ParticlePair particles_;
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     using Buffer=Ptr<ID3D11Buffer>;
     using View=Ptr<ID3D11ShaderResourceView>;
@@ -118,7 +122,9 @@ private:
         scenery::Token token{};
         scenery::MotionPermits::Id stationary{};
         unsigned animationSlot{},animationBytes{},animatedVertices{};
+        ParticleTag particle;
         uint8_t poseTag{};
+        Ptr<ID3D11GeometryShader> paired;
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
         unsigned sample{},primaryOrdinal{};
@@ -244,6 +250,7 @@ private:
     Ptr<ID3D11DepthStencilView> referenceTarget_;
     Lens referenceLens_{};
     PoseStencil sourcePose_;
+    PoseStreams poses_;
     bool hasPoseLabels_{},measuredPoses_{};
     Ptr<ID3D11DepthStencilState> depthState_,overlayDepth_,strictOverlayDepth_;
     std::array<Ptr<ID3D11BlendState>,5> blend_;
@@ -419,6 +426,8 @@ private:
         std::vector<Layout> layouts;
         unsigned frame{};
         ProjectionRows rows;
+        Ptr<ID3D11GeometryShader> paired;
+        bool attemptedPair{};
     };
     struct Pixel {
         std::vector<uint8_t> bytes;
@@ -710,6 +719,25 @@ private:
         d.historyGS=control;
     }
 #endif
+    // CurrentOnly never drops or expands an opaque, indexed triangle.
+    // Asking for stream output on this variant leaves the normal shader
+    // and the history/transparent paths unaffected.
+    void pairShader(const std::vector<uint8_t>& code,Vertex* cached,Call& d) {
+        if(!cached || (!d.skinned && !d.animatedVertices) || !d.animationSlot || d.overlay!=OverlayBlend::None ||
+           d.surface || d.refractive) return;
+        if(!cached->attemptedPair) {
+            cached->attemptedPair=true;
+            try {
+                ShaderLink link;
+                if(!links_->get(code.data(),code.size(),link,LinkUse::CurrentOnly)) return;
+                const D3D11_SO_DECLARATION_ENTRY entry{0,"SV_Position",0,0,4,0};
+                const UINT stride=16;
+                device_->CreateGeometryShaderWithStreamOutput(link.bytecode->GetBufferPointer(),
+                    link.bytecode->GetBufferSize(),&entry,1,&stride,1,0,nullptr,&cached->paired);
+            } catch(...) {} // Ordinary rendering remains available.
+        }
+        d.paired=cached->paired;
+    }
     ProjectionRows vertex(const Snapshot& s,Call& d) {
         const auto& code=s.vs->code;
         const auto key=fingerprint(code.data(),code.size(),0);
@@ -725,6 +753,7 @@ private:
             auto& stage=cached->gs[size_t(use)];
             if(!stage) stage=materialShader(code,use);
             d.gs=stage;
+            pairShader(code,cached,d);
 #ifdef GW2VR_FRAME_AUDIT
             compareProgram(use,cached,code,d);
 #endif
@@ -742,6 +771,7 @@ private:
             if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit)) {
                 cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
                 cached->gs[size_t(use)]=d.gs;
+                pairShader(code,cached,d);
             }
 #ifdef GW2VR_FRAME_AUDIT
             compareProgram(use,cached,code,d);
@@ -945,6 +975,10 @@ private:
             screenInputs_|=d.screenInputs;
             if((d.screenInputs&Material::background) && !d.backgroundVersion) initialBackground_=true;
         }
+        if(canOffset_ && s.particle.group && d.surface && !interval && !instanced && !d.refractive) {
+            d.particle=s.particle;
+            particles_.include(s,d.viewport?&d.viewport->scale:nullptr);
+        }
         draws_.push_back(std::move(d));
         s.witness.add(ledger::Prepared);
         if(s.overlay!=OverlayBlend::None) ++overlayDraws_;
@@ -1059,7 +1093,9 @@ public:
         fringe_=std::move(fringe);
         instanceTime_=0;
         animation_.scene(canOffset_?std::move(animation):nullptr);
+        particles_.reset();
         hasPoseLabels_=measuredPoses_=false;
+        poses_.reset();
         referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
@@ -1190,9 +1226,15 @@ public:
             if(!pass && !animation_.priority(d.animationSlot)) continue;
             if(pass==1 && !d.skinned && !d.animatedVertices) continue;
             d.poseTag=uint8_t(++label);
+#ifdef GW2VR_FRAME_AUDIT
+            static const bool nearOnly=GetFileAttributesA(GW2VR_AUDIT_DIR "near-light")!=INVALID_FILE_ATTRIBUTES;
+            if(!nearOnly || !pass)
+#endif
+            if(d.paired && !d.perInstance) poses_.reserve(d.poseTag,d.count);
             if(label==255) break;
         }
         hasPoseLabels_=label!=0;
+        if(hasPoseLabels_) poses_.prepare(device);
         projections_.reserve(device);
         images_=cache.views.size();
         if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) return;
@@ -1264,6 +1306,7 @@ public:
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
                  uint64_t start,uint64_t now) noexcept {
         animation_.select(ctx,base,player,start,now);
+        particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
     void beginPair(uint64_t now) noexcept {
@@ -1731,7 +1774,7 @@ public:
     bool hasPoseDraws() const noexcept {return hasPoseLabels_;}
     PoseCoverage poseCoverage() const noexcept {
         if(!measuredPoses_) return {};
-        return {sourcePose_.depth(),sourcePose_.labels(),submission_.moved};
+        return {sourcePose_.depth(),sourcePose_.labels(),submission_.moved,&poses_};
     }
     void keepPrimaryDepth(Lens lens) noexcept {
         if(!rolling_.views || !z_ || !linearInput_ || !lens.valid()) return;
@@ -1849,6 +1892,7 @@ public:
         measuredPoses_=false;
         referenceLens_={};
         const bool tag=hasPoseLabels_ && sourcePose_.prepare(device_.Get(),w,h);
+        poses_.begin(true);
         if(!tag) hasPoseLabels_=false; // No repeat reference work on unsupported devices.
         draw(ctx,rt,w,h,eye,false,true,false,false,stable,false,{},nullptr,
              nullptr,nullptr,nullptr,false,false,tag);
@@ -1861,6 +1905,7 @@ public:
     }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  bool supplemental,bool history,NeutralLight* stable) {
+        poses_.begin(false);
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
              nullptr,nullptr,nullptr,false,true);
     }
@@ -1898,7 +1943,9 @@ public:
         ID3D11ShaderResourceView* substitute=nullptr;
         UINT neutralW=0,neutralH=0;
         Ptr<ID3D11DeviceContext1> ranged;
-        if(refreshPose || packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
+        const bool movingEffects=effectsOnly && !privateDepth && !reflected && canOffset_ &&
+                                 particles_.prepare(ctx,device_.Get(),w,h);
+        if(refreshPose || movingEffects || packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
             check(ctx->QueryInterface(IID_PPV_ARGS(&ranged)));
         if(!privateDepth && (!z_ || width_!=w || height_!=h)) {
             if(width_!=w || height_!=h) {
@@ -2011,7 +2058,8 @@ public:
             const Call* previous=nullptr;
             const VertexBinding* boundMap=nullptr;
             const CameraDelta* priorPose=nullptr;
-            bool priorProjection=false,priorStream=false;
+            bool priorProjection=false,priorStream=false,priorParticle=false;
+            bool priorPair=false,wrotePairs=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
@@ -2047,6 +2095,8 @@ public:
                 const bool transition=(reflected || measureTransmission) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
                 const auto& c=reuseState && previous && !transition && previous+1==&call ? call.changes : full;
+                const auto* particle=movingEffects && call.surface && !merged ? particles_.lookup(call.particle):nullptr;
+                if(effectsOnly && call.particle.group) ++submission_.particleCalls;
                 auto updated=refreshPose && !merged ?
                     animation_.lookup(call.animationSlot,call.animationBytes) : PoseContinuity::Binding{};
                 ID3D11Buffer* stream=nullptr;
@@ -2057,8 +2107,11 @@ public:
                 // The normal binding deltas describe the original scene.
                 // Consecutive updates can belong to different camera
                 // samples when only part of a pose was refreshed.
-                const bool retarget=priorPose!=updated.camera;
-                const bool direct=projected && !merged && !updated && call.projected.count;
+                const auto* refreshedCamera=particle?particles_.camera():updated.camera;
+                const bool retarget=priorPose!=refreshedCamera;
+                const bool paired=!merged && (tagSource || updated) && call.paired &&
+                                  poses_.records(call.poseTag,tagSource);
+                const bool direct=projected && !merged && !updated && !paired && call.projected.count;
                 const bool switchProjection=direct!=priorProjection;
                 if(!direct && (c.transform || retarget || switchProjection)) {
                     MaterialTransform transform{};
@@ -2066,8 +2119,18 @@ public:
                     if(reflected) {
                         if(!reflectionClipMatrix(call.source,*reflected,matrix)) continue;
                     } else {
-                        const auto* transformPose=updated ? updated.camera :
+                        const auto* transformPose=refreshedCamera ? refreshedCamera :
                             call.interval ? &intervals_[call.interval-1].toCurrent : &pose;
+#ifdef GW2VR_FRAME_AUDIT
+                        // Give actual animation draws a known lateral lead over
+                        // the reference, in metres, on the private device only.
+                        CameraDelta displaced{};
+                        if(updated && PoseCoverage::motionControl()) {
+                            displaced=*transformPose;
+                            displaced.translation[0]+=.36f;
+                            transformPose=&displaced;
+                        }
+#endif
                         if(!eyePointMatrix(call.source,eye,matrix,transformPose)) continue;
                         transform.depth[2]=call.source.zScale;
                         transform.depth[3]=call.source.zBias;
@@ -2119,14 +2182,15 @@ public:
                     currentRaster=raster;
                     ctx->RSSetState(raster_[currentRaster].Get());
                 }
-                const bool bindStreams=c.streams || stream || priorStream;
+                const bool bindStreams=c.streams || stream || priorStream || particle || priorParticle;
                 if(bindStreams) {
-                    ID3D11Buffer* streams[]={stream?stream:call.vb.Get(),call.perInstance.Get()};
+                    ID3D11Buffer* streams[]={particle?particles_.buffer():stream?stream:call.vb.Get(),call.perInstance.Get()};
                     const UINT strides[]={call.stride,call.instanceStride};
-                    const UINT offsets[]={stream?updated.slice->vertexOffset:call.vbOffset,call.instanceOffset};
+                    const UINT offsets[]={particle?particle->vertex:stream?updated.slice->vertexOffset:call.vbOffset,call.instanceOffset};
                     ctx->IASetVertexBuffers(0,2,streams,strides,offsets);
                 }
-                if(c.index) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
+                if(particle) ctx->IASetIndexBuffer(particles_.buffer(),DXGI_FORMAT_R16_UINT,particle->index);
+                else if(c.index || priorParticle) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
                 if(c.layout) ctx->IASetInputLayout(call.layout.Get());
                 if(c.vs) ctx->VSSetShader(call.vs.Get(),nullptr,0);
                 if(call.vertexMap.texture || boundMap) {
@@ -2136,10 +2200,16 @@ public:
                 }
                 const bool changeBuffer=direct ?
                     (!previous || !reuseState || switchProjection || previous->projected.first!=call.projected.first) :
-                    (c.vertexConstants || updated || retarget || switchProjection);
+                    (c.vertexConstants || updated || retarget || switchProjection || particle || priorParticle);
                 if(direct) {
                     if(changeBuffer) ranged->VSSetConstantBuffers1(0,1,&projected,&call.projected.first,&call.projected.count);
                     ++submission_.direct;
+                } else if(particle) {
+                    particles_.bind(ranged.Get(),*particle,*call.particle.group);
+                    ++submission_.particleUpdates;
+                    submission_.particleElements+=particle->count;
+                    submission_.particleOrdinal=particles_.ordinal();
+                    submission_.particleTime=particles_.time();
                 } else if(updated) {
                     animation_.bind(ranged.Get(),*updated.slice);
                     submission_.moved.add(call.poseTag);
@@ -2161,7 +2231,13 @@ public:
                     ++historyDraws;
                 }
 #endif
-                if(changeGS) ctx->GSSetShader(gs,nullptr,0);
+                if(paired) {
+                    poses_.emit(ctx,call.poseTag,tagSource);
+                    wrotePairs=true;
+                    gs=call.paired.Get();
+                }
+                if(changeGS || paired!=priorPair) ctx->GSSetShader(gs,nullptr,0);
+                priorPair=paired;
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
                 const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
                 if(bindTextures) {
@@ -2196,7 +2272,7 @@ public:
                     ctx->PSSetSamplers(c.samplers.first,c.samplers.count,samplers);
                     submission_.samplerSlots+=c.samplers.count;
                 }
-                if(!depthOnly && c.pixelConstants) {
+                if(!depthOnly && !particle && (c.pixelConstants || priorParticle)) {
                     ID3D11Buffer* constants[4];
                     for(UINT i=0;i<4;++i) constants[i]=call.constants[i].Get();
                     if(call.ranges.count[0])
@@ -2217,6 +2293,7 @@ public:
                     const auto n=call.instanceCount+(extend?call.extraInstances:0);
                     ctx->DrawIndexedInstanced(call.count,n,call.firstIndex,0,0);
                 }
+                else if(particle) ctx->DrawIndexed(particle->count,0,0);
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
                 submission_.placed+=call.singlePlacement;
                 submission_.split+=call.splitVertices;
@@ -2249,7 +2326,7 @@ public:
                     }
                 }
                 if(!merged) submission_.skinned+=call.skinned;
-                priorPose=updated.camera;priorStream=stream!=nullptr;
+                priorPose=refreshedCamera;priorStream=stream!=nullptr;priorParticle=particle!=nullptr;
                 priorProjection=direct;
                 submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
@@ -2258,6 +2335,7 @@ public:
                 if(merged) ++submission_.merged;
                 previous=&call;
             }
+            if(wrotePairs) ctx->SOSetTargets(0,nullptr,nullptr);
             if(boundMap) submission_.bindingCalls+=VertexBinding::switchTo(ctx,boundMap,nullptr);
         };
         submit(draws_,CameraDelta{{1,0,0,0,1,0,0,0,1},{}},false);

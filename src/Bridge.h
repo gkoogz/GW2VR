@@ -26,6 +26,7 @@ bool sameAdapter(LUID, LUID);
 struct ViewMotion {
     const float* feet{};
     float turn{};
+    bool nativePair{};
 };
 
 struct FrameInfo {
@@ -42,6 +43,9 @@ struct FrameInfo {
     bool mapped{};
     PointerContact cursorContact{};
     GamePanel panel=GamePanel::Ordinary;
+    // True VR has its own paired material packet. Its fast camera path
+    // carries at most one actual depth texel for the 3D pointer.
+    bool cameraOnly{};
 };
 
 struct SharedFrames;

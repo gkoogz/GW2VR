@@ -40,6 +40,10 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
         if(!moved && !absent) continue;
         metres[y*w+x]=2.f/f;
         colors[y*w+x]=moved?0xff0000ffu:0xff00ffffu;
+        // A stripe traverses both the overlap with the old torso and
+        // the leading edge over the background. A depth-only colour
+        // transfer leaves the stripe behind even with perfect poses.
+        if((x>=143 && x<177) || (x>=313 && x<347)) colors[y*w+x]=0xff00ff00u;
     }
     frame.depth=input(DXGI_FORMAT_R32_FLOAT,metres.data());
     frame.world=input(DXGI_FORMAT_R8G8B8A8_UNORM,colors.data());
@@ -47,37 +51,52 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
         return xr.native.drawReference(ctx,rt,w,h,original,nullptr);
     }),"Actor desktop light reference");
     expect(travel>.22f && travel<.25f,"Actor recovery fixture did not expose the old position");
-    unsigned errors=0;
-    for(unsigned path=0;path<3;++path) for(int side:{-1,1}) {
+    unsigned errors=0,controls=0;
+    for(unsigned path=0;path<3;++path) for(int side:{-1,1}) for(int transfer:{0,1}) {
         Eye eye;
         eye.position[0]=side*.032f;eye.down=-lens.tanY;eye.up=lens.tanY;
         xr.native.drawEye(ctx,target.Get(),w,h,eye,false,false,nullptr);
         expect(xr.native.submission().refreshed==2,"No pose before colour recovery");
+        auto coverage=xr.native.poseCoverage();
+        if(!transfer) coverage.streams=nullptr;
         const bool filled=lit.draw(ctx,target.Get(),w,h,eye,frame,xr.native.depthView(),
             true,false,false,false,true,path==2?nullptr:xr.native.walkingDepth(),path==0,side>0,
-            LitStereo::Layer::Combined,xr.native.poseCoverage());
+            LitStereo::Layer::Combined,coverage);
         expect(filled && lit.denseActive()==(path==0),"Actor recovery pass unavailable");
         ctx->CopyResource(stage.Get(),output.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
         expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&map)),"Actor recovery readback");
-        unsigned body=0,hair=0,extra=0;
+        unsigned body=0,hair=0,extra=0,wrong=0;
         for(int y=117;y<183;++y) {
             const auto* row=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(map.pData)+y*map.RowPitch);
             for(int x=0;x<20;++x) {
-                const auto red=[](Pixel pixel) {return pixel.r>200 && pixel.g<40 && pixel.b<40;};
-                body+=red(row[115+x-side*4]);hair+=red(row[285+x-side*4]);
+                const auto stale=[](Pixel p) {return p.b<40 &&
+                    ((p.r>200 && p.g<40) || (p.g>200 && p.r<40));};
+                body+=stale(row[115+x-side*4]);hair+=stale(row[285+x-side*4]);
             }
             for(int x=239;x<256;++x) {
                 auto value=row[x-side*4];
                 extra+=value.r>200 && value.g>200 && value.b<40;
             }
+            for(int start:{0,170}) for(int x=149;x<204;++x) {
+                if(x>=170 && x<176) continue;
+                const auto p=row[x+start-side*4];
+                const bool green=p.g>200 && p.r<40 && p.b<40;
+                wrong+=green!=(x>=173);
+            }
         }
         ctx->Unmap(stage.Get(),0);
         std::printf("Recovery path %u eye %d. Old torso %u, attachment %u, missing surface %u/1122.\n",
                     path,side,body,hair,extra);
-        errors+=body+hair+(extra!=1122);
+        std::printf("Animated stripe mismatches %u, joined draws %u, light pass %d.\n",
+                    wrong,xr.native.poseCoverage().streams->pairs(),int(lit.poseLighting()));
+        if(!transfer) {
+            expect(!lit.poseLighting() && wrong>200,"The motion control no longer exposes the split stripe");
+            controls+=wrong;
+        } else errors+=body+hair+(extra!=1122)+wrong+!lit.poseLighting();
     }
-    expect(!errors,"Desktop recovery resurrected an old pose or dropped an unrelated object");
+    std::printf("Two eyes, three paths. Stripe errors without transport %u, errors with transport %u.\n",controls,errors);
+    expect(!errors,"Desktop lighting separated from the moving pose or dropped an unrelated object");
     // Recycled texture storage on the next map is insufficient to use
     // the previous labels, even when the lens and the frame number agree.
     const auto poses=xr.native.poseCoverage();
@@ -87,7 +106,8 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
     next.down=-lens.tanY;next.up=lens.tanY;
     xr.native.drawEye(ctx,target.Get(),w,h,next,false,false,nullptr);
     expect(lit.draw(ctx,target.Get(),w,h,next,frame,xr.native.depthView(),true,false,false,false,true,
-                    xr.native.walkingDepth(),true,0,LitStereo::Layer::Combined,poses) && !lit.poseRepair(),
+                    xr.native.walkingDepth(),true,0,LitStereo::Layer::Combined,poses) &&
+                    !lit.poseRepair() && !lit.poseLighting(),
            "Stale actor labels survived a map change");
 }
 
