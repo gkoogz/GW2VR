@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.19** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.20** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -41,7 +41,7 @@ In True VR Mode, left drag looks around your character. Right drag steers while 
 
 This is an independent prototype. It intercepts graphics calls, uses camera and depth data from Good Render and can send camera and steering input to GW2. Review [ArenaNet’s third-party program policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs) before using it. It has no endorsement from ArenaNet.
 
-GW2 decides what to draw for a single camera. True VR Mode replays available geometry, steers that camera and can retain recent stationary scenery. Distant objects can still disappear and fast effects can be missing or misplaced. A fresh headset pose can use an older world capture. Loading screens, the full map and interruptions may temporarily use a panel. Native headset performance, all graphics settings and all maps remain open test cases.
+GW2 decides what to draw for a single camera. True VR Mode replays available geometry, steers that camera and can retain recent stationary scenery. Distant objects can still disappear and fast effects can be missing or misplaced. A fresh headset pose can use an older world capture. During [map travel](docs/MapTravel.md), the headset holds GW2’s loading artwork while both eyes prepare. The full map and interruptions can still use a panel. Native headset performance, all graphics settings and all maps remain open test cases.
 
 ## Development
 

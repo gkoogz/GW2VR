@@ -22,6 +22,23 @@ void* links(const char* key) {
 }
 void logLine(ELogLevel,const char*,const char* line) {std::puts(line);}
 
+// On a default Windows clock Sleep(5) can round up to a full 15.6 ms
+// tick. Each synthetic frame polls asynchronous work, so coarse sleeps
+// multiply across several polls and starve the independent XR worker of
+// recent test scenes. Use a local timer without changing system timing.
+void postInterval() {
+    struct Timer {
+        HANDLE handle=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+        ~Timer() { if(handle) CloseHandle(handle); }
+    };
+    thread_local Timer interval;
+    LARGE_INTEGER due{};
+    due.QuadPart=-50000;
+    if(interval.handle && SetWaitableTimer(interval.handle,&due,0,nullptr,nullptr,FALSE)) {
+        WaitForSingleObject(interval.handle,30);
+    } else Sleep(5);
+}
+
 enum class Frame { World, Opening, MapBit, Covered, NoCamera, NoDepth, Loading, Closing, NoHeartbeat };
 struct Host {
     drawfixture::Fixture scene;
@@ -30,6 +47,7 @@ struct Host {
     Session xr;
     Settings settings;
     ComPtr<IDXGISwapChain1> chain;
+    ComPtr<ID3D11Query> frameEnd;
     ComPtr<ID3D11Texture2D> color;
     ComPtr<ID3D11RenderTargetView> back;
     ComPtr<ID3D11DepthStencilView> measuredDepth;
@@ -65,6 +83,10 @@ struct Host {
         check(factory->CreateSwapChainForComposition(gpu,&desc,nullptr,&chain),"offscreen swapchain");
         check(chain->GetBuffer(0,IID_PPV_ARGS(&color)),"swapchain buffer");
         check(gpu->CreateRenderTargetView(color.Get(),nullptr,&back),"color view");
+        if(gpu->GetCreationFlags()&D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS) {
+            D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
+            check(gpu->CreateQuery(&event,&frameEnd),"Software host pacing");
+        }
         auto* c=scene.ctx.Get();
         for(unsigned i=0;i<2;++i) c->DrawIndexed(fixtureCount,3+i*fixtureCount,1);
         c->OMSetRenderTargets(1,back.GetAddressOf(),nullptr);
@@ -207,7 +229,8 @@ struct Host {
             xr.bridge.suspendDesk();
         }
         if(control.pendingStart) xr.bridge.recenterDesk();
-        xr.bridge.publish(color.Get(),-1,-1,control.walking()?DeskDrag::Relative:DeskDrag::Disabled);
+        xr.bridge.publish(color.Get(),-1,-1,control.walking()?DeskDrag::Relative:DeskDrag::Disabled,
+                          false,{},{},control.gamePanel(linkData.IsGameplay));
         if(!control.withholdWorld(linkData.IsGameplay)) control.afterBridge();
         if(ledger::observer)
             ledger::observer->post(control.walking() && !control.mapPaused && !control.parked && !control.changes);
@@ -221,7 +244,22 @@ struct Host {
                 expect(!drawsurvey::batch.nextDraw(ctx),"Repeated draw checked the GPU twice");
             }
         }
+        // This offscreen swapchain has no Present to limit queue depth.
+        // A single-core WARP run can otherwise queue dozens of simulated
+        // posts ahead of the source device, manufacturing an old scene
+        // before we can inject the missing heartbeat. Pace only this fake
+        // producer. The add-on and independent XR worker never wait here.
+        if(frameEnd) ctx->End(frameEnd.Get());
         ctx->Flush();
+        if(frameEnd) {
+            const auto began=GetTickCount64();
+            for(;;) {
+                const auto status=ctx->GetData(frameEnd.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                if(status==S_OK) break;
+                expect(status==S_FALSE && GetTickCount64()-began<2000,"Stalled WARP source");
+                postInterval();
+            }
+        }
         expect(xr.active() && fake::valid(),"Runtime rejected a submitted layer");
     }
     template<class Check> void until(Frame frame,Check done,const char* desc,bool selected=true) {
@@ -236,7 +274,7 @@ struct Host {
                 throw std::runtime_error(desc);
             }
             if(done()) return;
-            Sleep(5);
+            postInterval();
         } while(true);
     }
     fake::Frame picture(Frame frame,fake::Layer layer,fake::Head pose={},bool selected=true) {
@@ -265,7 +303,17 @@ struct Host {
         until(Frame::World,[&]{
             return control.currentPair() && lab::shown>=minimum && lab::avatarActive && xr.status().projected;
         },"No fresh native pair");
-        const auto scenePair=picture(Frame::World,fake::Layer::Projection);
+        // The next requested pose can be served by a delayed scene. It
+        // is correct to keep projecting that scene with steering disabled.
+        // Require a fresh, steerable pair at the new pose, not a readiness
+        // check from before the pose request and a different frame after.
+        const int token=fake::setHead({});
+        fake::Frame scenePair{};
+        until(Frame::World,[&]{
+            scenePair=fake::lastFrame();
+            return scenePair.token==token && scenePair.layer==fake::Layer::Projection &&
+                   lab::shown>=minimum && control.canSteer(true) && xr.status().projected;
+        },"No new pose with a fresh native pair");
         const bool walking=control.walking(),steerable=control.canSteer(true);
         const unsigned shown=lab::shown.load(),through=lab::mapThrough.load(),failed=lab::failed.load();
         if(!walking || !steerable || shown<=through || !scenePair.left || !scenePair.right ||
@@ -366,7 +414,49 @@ void idleSoak(ID3D11Device* gpu) {
                 finalCount,h.visits,h.serial,fake::projectionFrames()-before,GetTickCount64()-started);
 }
 
+void exerciseTravelScreen() {
+    TravelScreen t;
+    using P=GamePanel;
+    auto hold=[&](uint64_t ms,P source=P::Ordinary) {return t.hold(true,false,true,source,ms);};
+    expect(!hold(100),"A normal startup held an uninitialised loading screen");
+    t.presented(1920,1080,2,101);
+    t.presented(1920,1080,2,105);
+    expect(!hold(120),"A single missed gameplay signal armed a loading screen");
+    t.presented(1920,1080,3,130);
+    t.presented(1920,1080,4,140);
+    expect(hold(150) && hold(10150) && t.width==1920 && t.height==1080,
+           "Loading artwork changed during a long arrival");
+    expect(!hold(150+TravelScreen::maxHoldMs) && !hold(30000),"Failed travel left a permanent cover");
+    t.presented(2560,1440,5,31000);
+    expect(hold(31400) && !hold(31500,P::WorldMap) && !hold(31600),
+           "An open world map did not release the loading image");
+    t.presented(900,500,6,32000);
+    expect(hold(32300) && !t.hold(false,false,true,P::Ordinary,32400) && !hold(32500),
+           "Depth selection did not cancel travel");
+    t.presented(1600,900,7,33000);
+    expect(hold(34000) && !hold(34050,P::Loading),"Second travel did not get a fresh image");
+    t.presented(1280,720,8,34050);
+    expect(hold(34300) && t.width==1280 && t.height==720 &&
+           t.hold(true,true,true,P::Ordinary,34301) && hold(34302),
+           "One isolated stereo pair uncovered flat gameplay");
+    expect(t.hold(true,true,true,P::Ordinary,34500) && t.hold(true,true,true,P::Ordinary,35000) &&
+           !t.hold(true,true,true,P::Ordinary,35012) && !hold(35013),
+           "Only consecutive stereo pairs should release the new loading image");
+    auto stereo=[&](uint64_t ms,bool lit){return t.hold(true,true,true,P::Ordinary,ms,lit);};
+    t.presented(1280,720,9,36000);
+    expect(stereo(37000,false) && stereo(37012,false) && stereo(37025,true) &&
+           !stereo(37038,true),"Unlit calibration leaked through the cover");
+    t.presented(1280,720,10,38000);
+    const auto deadline=39000+TravelScreen::materialGraceMs;
+    expect(stereo(39000,false) && stereo(deadline-1,false) && stereo(deadline,false) &&
+           !stereo(deadline+12,false),"A missing optional pass held back a healthy stereo view");
+    t.presented(1280,720,11,40000);
+    expect(stereo(40500,false) && !t.hold(true,false,true,P::WorldMap,40512) && !hold(40524),
+           "The optional lighting wait hid the world map");
+}
+
 void exerciseWorldTransitions(ID3D11Device* gpu) {
+    exerciseTravelScreen();
     Host h(gpu);
     auto& c=h.control;
     const auto loading=h.flat(Frame::Loading);
@@ -381,6 +471,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.until(Frame::World,[&]{return c.captures==1;},"No calibration after loading");
     expect(h.xr.status().worldReady && !h.xr.status().projected && fake::projectionFrames()==projected,
            "Initial calibration briefly entered Live Depth");
+    expect(fake::lastFrame().layer==fake::Layer::Mono && fake::lastFrame().left==loading,
+           "Flat gameplay replaced the loading picture before calibration");
     h.post(Frame::Opening);
     expect(c.closed && c.pendingStart,"Map cancelled initial calibration");
     const auto chart=h.flat(Frame::Covered);
@@ -404,8 +496,12 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     // limit, all original projection assertions and the long-gap test.
     const auto startupScene=lab::shown.load();
     h.until(Frame::World,[&]{
-        return lab::shown.load()>startupScene && c.currentPair() && h.xr.status().projected &&
-               lab::ageMs.load()<150 && c.canSteer(true);
+        if(lab::shown.load()<=startupScene || !c.currentPair() || !h.xr.status().projected ||
+           !c.canSteer(true)) return false;
+        const unsigned age=lab::ageMs.load();
+        if(age>=150) return false;
+        std::printf("New moving stream before heartbeat test at %u ms.\n",age);
+        return true;
     },"No fresh moving stream before heartbeat test");
     const auto first=h.visits;
     const auto monoCount=fake::monoFrames(), viewCount=fake::projectionFrames();
@@ -414,7 +510,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.post(Frame::NoHeartbeat);
         expect(!c.mapPaused && c.continuity.holding && !c.canSteer(true),
                "Fresh frames went flat or steering remained active during a heartbeat dip");
-        Sleep(5);
+        postInterval();
     } while(GetTickCount64()-dip<105);
     h.play(3);
     expect(fake::monoFrames()==monoCount && fake::projectionFrames()>viewCount,
@@ -450,7 +546,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     }
     std::puts("PASS: opening, map bit, missing camera/depth, lost heartbeat and fully covered world.");
     h.post(Frame::Opening);
-    h.flat(Frame::Loading);
+    const auto travel=h.flat(Frame::Loading);
     // Cross the bridge's idle trim threshold to exercise the replacement
     // of both shared world textures before a different zone starts.
     for(unsigned i=0;i<96;++i) h.post(Frame::Loading);
@@ -458,6 +554,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     lab::levelHorizon=false;
     ++h.map;
     h.until(Frame::World,[&]{return c.pendingStart && h.xr.status().worldReady;},"No new world arriving");
+    expect(h.picture(Frame::World,fake::Layer::Mono,{.14f,.1f}).left==travel,
+           "Arrival showed the desktop before the first pair");
     const auto previous=fake::projectionFrames();
     for(int i=0;i<4;++i) {
         ++h.instance;
@@ -468,6 +566,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     expect(c.captures==1 && !lab::shown && !lab::historyViews && !lab::shadowLayers &&
            !lab::historyDraws && !lab::hasLighting && !lab::mapThrough && fake::projectionFrames()==previous,
            "A previous world or Live Depth reached the next calibration");
+    expect(fake::lastFrame().left==travel && fake::lastFrame().layer==fake::Layer::Mono,
+           "Unstable arrival replaced the original map artwork");
     h.play(3);
     expect(!lab::levelHorizon && c.refreshHz==37,"New calibration overwrote user preferences");
     lab::levelHorizon=true;
@@ -531,11 +631,12 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.map=24;
     h.play(3);
     h.post(Frame::Opening);
-    h.flat(Frame::Loading);
+    const auto lobby=h.flat(Frame::Loading);
     h.map=350;h.ui=8|16;
     const auto initialFov=h.scene.camera.fov;
     const unsigned beforeLobby=h.visits;
     h.until(Frame::World,[&]{return c.pendingStart && c.arrival.first;},"Missing arrival window");
+    const auto afterLoad=fake::projectionFrames();
     const auto begin=GetTickCount64();
     for(unsigned step=1;GetTickCount64()-begin<470;++step) {
         h.scene.camera.fov=initialFov*(step%2 ? .89f : .96f);
@@ -551,6 +652,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.until(Frame::World,[&]{return c.pendingStart;},"A second incompatible refresh cancelled Geometry");
         expect(c.closed && !c.startup.recovered && !lab::basicGeometry && !c.canSteer(true),
             "A changed lens was mistaken for an effects failure");
+        expect(h.picture(Frame::World,fake::Layer::Mono,{zoom-.9f,-.03f}).left==lobby &&
+               fake::projectionFrames()==afterLoad,"An interrupted calibration flashed flat gameplay");
     }
     h.play(4);
     expect(h.visits==beforeLobby+3 && !c.startup.basic && !c.pendingStart &&

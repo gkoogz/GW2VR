@@ -95,6 +95,32 @@ inline unsigned maxAge(int refreshHz) {
     return std::max(650u,1000u/unsigned(std::max(1,refreshHz))+250u);
 }
 
+// A healthy capture stream can arrive late under GPU contention. Distinguish
+// time in transit from time with no new scene. Allow only a previously live
+// view to bridge the gap. Input and camera feedback keep the shorter limit.
+struct SceneContinuity {
+    uint64_t generation{};
+    void reset() noexcept {generation=0;}
+    bool bridge(bool enabled,uint64_t current,bool late,uint64_t capture,
+                uint64_t adopted,uint64_t now) noexcept {
+        if(!enabled || !current || !capture || !adopted || adopted<capture || now<adopted) {
+            reset();
+            return false;
+        }
+        if(!late) {
+            generation=current;
+            return false;
+        }
+        // Bound both a stuck importer and a backlogged producer. Redrawing
+        // a scene for another pose never renews either timestamp.
+        if(current!=generation || now-adopted>=1000 || now-capture>=2000) {
+            reset();
+            return false;
+        }
+        return true;
+    }
+};
+
 // Retiring a capture can free thousands of buffers and texture leases.
 // Keep this off the presentation path, and never allow a queue to grow.
 // Only CPU-side data crosses this boundary, after the renderer has stopped
@@ -174,6 +200,8 @@ class Eyes {
         shadowLayers=0;
     }
     ULONGLONG liveTime_{},nextTime_{};
+    SceneContinuity continuity_;
+    bool delayed_{};
     unsigned sequence_{}, building_{};
 #ifdef GW2VR_EYE_AUDIT
     EyeAudit audit_;
@@ -425,16 +453,24 @@ public:
     // With heading lock disabled the current stereo pair is still valid.
     // Acquire a new heading only at the next pair boundary.
     void unlockHeading() {heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
-    void recenter() {releaseHeading();unlockHeading();}
+    void recenter() {continuity_.reset();releaseHeading();unlockHeading();}
     // A temporary Screen view can drop the source frame. Retain only the
     // neutral heading and wait for a new walking pair on the way back.
     void missingProjection(bool screen,bool lockHeading) {
+        continuity_.reset();
         if((screen || menuActive_) && continuous && show && !panorama && !discard && followAvatar && rememberTurns) {
             if(screen) {menuActive_=true;menuThrough_=GetTickCount64();}
             releaseHeading();
             if(!lockHeading) unlockHeading();
             shown=0;
         } else recenter();
+    }
+    // Called on the XR worker after both eyes have completed. Match the
+    // light and material decision to this pair, including optional passes
+    // that are intentionally disabled during early calibration.
+    bool arrivalMaterialsReady() const noexcept {
+        return !overlays_ || mode_!=solidSurfaces || basicGeometry.load() ||
+               (stats_.paired && stats_.fxLoaded);
     }
     void optics(StereoFraming value) noexcept {optics_=value;}
     ~Eyes() { draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=shadowLayers=0;hasLighting=false;releaseHeading();surfaceReport.store({}); }
@@ -720,8 +756,15 @@ public:
         if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
         const unsigned mapEnd=mapThrough.load();
         const bool oldWorld=mapEnd && sequence_<=mapEnd;
-        const bool stale=continuous && !manual && (menuActive_ || age>staleAfterMs.load() || oldWorld);
         const bool chase=walking && followAvatar;
+        const bool late=age>staleAfterMs.load();
+        const bool blocked=menuActive_ || oldWorld;
+        // The new pose still renders both eyes from the same native scene.
+        // Never let a late packet start a world, bridge a map or authorize aim.
+        const bool active=preferSubmission && chase && live_ && sequence_>1 && player_.valid &&
+                          show && !blocked && !failed && !discard;
+        delayed_=continuity_.bridge(active,fresh.generation,late,liveTime_,stats_.adoptedAt,now);
+        const bool stale=continuous && !manual && (blocked || (late && !delayed_));
         if(!chase || !lockHeading || !player_.valid) walkAnchor_.reset();
         // Never acquire a new locked heading from an expired geometry packet.
         const bool aligned=tracked.valid && std::isfinite(tracked.desk);
@@ -731,7 +774,7 @@ public:
 #endif
         const bool fixed=chase && !cameraOrigin;
         const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
-        const bool lateFeet=fixed && !stale && lockHeading;
+        const bool lateFeet=fixed && !stale && !delayed_ && lockHeading;
         if(!lateFeet) walkFollow_.reset();
         const auto seat=lateFeet ? walkFollow_.sample(player_,liveTime_,fresh.generation,tracked) : player_;
         observer_=chase && !stale ? walkAnchor_.measure(anchor_,seat,2.8f,1.9f,
@@ -808,7 +851,7 @@ public:
             shown=0;
             return false;
         }
-        if(observer_.valid) {
+        if(observer_.valid && !delayed_) {
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;
         } else releaseHeading();
@@ -816,6 +859,7 @@ public:
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0) {
+        if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
         eyeState(sequence_,0);
         eyeMark(step);
@@ -828,7 +872,7 @@ public:
             audit_.lens(index,eye,anchor_.aspect*v,v);
 #endif
             if(!index) leftCone_=lens;
-            else coneReading.store(ConeOverlap::both(leftCone_,lens));
+            else if(!delayed_) coneReading.store(ConeOverlap::both(leftCone_,lens));
         }
         else if(level_ && !aligned_) Heading::level(anchor_,eye);
         aligned_=false;

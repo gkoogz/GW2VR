@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.19 · Turning at your desk
+# GW2 VR 0.9.49.20 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -88,7 +88,7 @@ Choose **True VR Mode**. Automatic recovery starts on. Face a fence, crowd or gr
 
 Choose **True VR Mode** once. The panel can show **Waiting for the world**, **Waiting for scenery** or **Preparing both eyes**. It changes to **True VR Mode active** once the first stereo pair is displayed. Optional effects capture starts after the initial frames.
 
-Open the world map as usual. The map and loading screens appear on a fixed panel in front of your seat. Automatic camera control and world targeting pause. The normal screen cursor can be used on the map with the cursor setting enabled. On return to the same instance, the add-on reuses a healthy calibration and waits for a new pair. A different zone, shard or instance clears the old scene and triggers a new calibration. Allow a few seconds for scenery to load. You can leave the map open as long as you like.
+Open the world map as usual. The map and loading screens appear on a fixed panel in front of your seat. Automatic camera control and world targeting pause. The normal screen cursor can be used on the map with the cursor setting enabled. On return to the same instance, the add-on reuses a healthy calibration and waits for a new pair. A different zone, shard or instance clears the old scene and triggers a new calibration. The loading artwork stays on the panel while the new scene prepares. Gameplay can already be running on the desktop. Wait for True VR Mode to return before moving. You can leave the world map open as long as you like.
 
 **Depth Mode** and **Stop VR** cancel automatic recovery. Manually frozen scenes and panoramas stay tied to their original world. Your selection lasts for the current VR session.
 

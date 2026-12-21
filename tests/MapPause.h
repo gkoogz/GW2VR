@@ -76,6 +76,7 @@ struct WorldArrival {
     MapIdentity candidate{};
     CaptureProjection initial{};
     uint64_t first{},steady{},last{};
+    unsigned lensSteps{};
     static constexpr uint64_t settleMs=350, maxGapMs=150;
     bool ready(const MapIdentity& id,uint64_t stamp,uint64_t now,bool complete,uint64_t delay=settleMs,
                const CaptureProjection& view={}) noexcept {
@@ -87,19 +88,26 @@ struct WorldArrival {
         // against the first sample of the interval so slow drift also resets
         // the wait. Panning or walking never restarts this timer.
         // Backoff applies to the cost of retrying, not to lens stability.
-        // A late zoom need only settle for one normal interval. Keep a
-        // bounded first attempt even on maps with animated camera values.
+        // Keep a bounded first attempt even on maps with animated camera values.
         // This never authorizes stale fits, whose checks remain per draw.
         const bool newWorld=!candidate.same(id) || stamp<last || stamp-last>=maxGapMs;
         if(newWorld) first=stamp;
         if(newWorld || !view.matches(initial)) {
+            if(newWorld || view.width!=initial.width || view.height!=initial.height) lensSteps=0;
+            else if(lensSteps<2 && !CaptureProjection::sameLens(view.lens,initial.lens)) ++lensSteps;
             steady=stamp;
             initial=view;
         }
         candidate=id;
         last=stamp;
         const auto elapsed=last-first;
-        return elapsed>=delay && (last-steady>=settleMs || elapsed-delay>=1500);
+        // GW2 eases the FOV in discrete steps on arrival. The pause before
+        // the final step can exceed a normal settle interval. A fit started
+        // in that pause costs a full calibration and fails on refresh #2.
+        // Extend the quiet period only for an animated lens. Keep the same
+        // hard limit, and validate every fit against the incoming projection.
+        const auto quiet=lensSteps>=2 ? 2*settleMs : settleMs;
+        return elapsed>=delay && (last-steady>=quiet || elapsed-delay>=1500);
     }
 };
 } // namespace vr::lab

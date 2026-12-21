@@ -234,7 +234,7 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset) const {
 }
 
 bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool mapped,PointerContact contact,
-                     ViewMotion motion) {
+                     ViewMotion motion,GamePanel panel) {
     const float farPlane = std::exchange(pending_, 0.f);
     // Invalidate even when a paused headset still owns the preceding packet.
     const auto now=GetTickCount64();
@@ -299,6 +299,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     slot_->info.edge=pointer_.at(now);
     slot_->info.mapped=mapped;
+    slot_->info.panel=stereo?GamePanel::Ordinary:panel;
     slot_->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
     slot_->ready = true;
     return true;

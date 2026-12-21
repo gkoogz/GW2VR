@@ -1,4 +1,18 @@
-# Geometry after map travel
+# True VR Mode after map travel
+
+## What you see in 0.9.49.20
+
+While travelling, the headset shows GW2’s own loading image against black. When the desktop enters the game, the panel holds its last loading image. The character may already be in the world during this interval. The add-on neither pauses the game nor moves the character. The full world map remains interactive.
+
+The game thread labels the color image as loading, world map or ordinary. The headset thread keeps using the last released loading image at its original aspect ratio while accepting new gameplay frames. No map art is bundled or saved to disk by this feature. An isolated missed gameplay signal is insufficient to freeze the image. Once the camera settles, the first refresh must work and two successive frames must render both eyes. This avoids a brief switch to stereo during a failed calibration.
+
+- With solid surfaces and effects enabled, the early scene may still lack the extra lighting pass. The panel waits up to 500 ms from the first usable refreshed pair for the effects to reach both eyes. This wait ends as soon as the pass is ready.
+- A world map, a manual choice of **Depth Mode** or stopping VR cancels the hold. Direct transfers without a recognized loading image can still show the game panel.
+- A 20-second limit after gameplay resumes prevents a failed rebuild from hiding the game indefinitely. A bridge gap during the loading screen does not start the countdown.
+- A steady lens still needs 350 ms. After multiple lens changes the quiet period is 700 ms with the same overall limit. This only affects initial calibration and retries.
+- In an established True VR view, a late scene can still be drawn for both eyes at new head poses. The scene must belong to the current world, have arrived within the last second and have been captured less than two seconds ago. The additional time never authorizes camera steering or cursor targeting. A map change or loss of the world clears this allowance.
+
+The older terms Geometry and Live Depth below correspond to True VR Mode and Depth Mode.
 
 ## What changed in 0.9.48
 

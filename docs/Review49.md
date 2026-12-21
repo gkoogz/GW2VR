@@ -1,6 +1,18 @@
-# GW2VR 0.9.49.19 · Experimental rendering review
+# GW2VR 0.9.49.20 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Map changes in 0.9.49.20
+
+When GW2 sends loading artwork, True VR Mode keeps the last loading image on a stationary panel over black while the new map prepares. The desktop keeps running. The headset waits for the first successful scene refresh and two consecutive stereo frames. There is no fixed delay before switching into stereo. Opening the full map or selecting Depth Mode cancels the hold. [Map travel](MapTravel.md) describes the limits.
+
+In live GW2 with a simulated headset, a trip from Lion’s Arch to the Heart of the Mists and back exposed a 406 ms pause before the final zoom step in **both** directions. The previous 350 ms check started a calibration that the first scene refresh rejected. An animated lens now gets an extra settling interval within the existing upper limit.
+
+A second run under heavy graphics memory pressure kept the Mists artwork through ten seconds of preparation. After that, many incoming scenes were already older than the 650 ms input deadline. The fix separates display continuity from input. A recently delivered scene can still render at the current head pose for a bounded time. Stale steering and targeting remain disabled. This cannot make slow gameplay comfortable or restore missing frames.
+
+In a live GW2 round trip before the final lighting check, using the simulated headset at 2480 × 2480 per eye, the final hold lasted 5.61 s on entering the Heart of the Mists and 4.38 s returning to Lion’s Arch. Each hold used one released image. All 33 and 25 sampled headset images respectively matched the corresponding artwork. The desktop had 39 and 31 distinct samples during the same intervals. From the first stereo submission the recorder saw 2,513 consecutive pairs in the Mists and 624 on return, with no intervening flat gameplay. The first pair looked darker than the settled scene, particularly around the Mists waypoint. This test covers those trips and does not measure the Steam Frame compositor.
+
+With the lighting check enabled, a further live transfer into the Mists held one image for 5.17 s after the desktop resumed. All 30 sampled headset images matched while 37 desktop images changed. The first two scene refreshes had no effect materials ready. The headset switched 282 ms after the first of these, with the fourth capture lit in both eyes. The recorder then saw 3,521 consecutive stereo submissions over about 56 s with no flat frames. This last recording ended before the return journey. The lighting check has a 500 ms limit for scenes where effects never arrive.
 
 ## Preparing effect shaders in 0.9.49.19
 

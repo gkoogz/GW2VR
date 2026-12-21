@@ -7,6 +7,7 @@
 #include <cstdint>
 #include "View.h"
 #include "DeskTurn.h"
+#include "TravelScreen.h"
 #include "CameraTrack.h"
 #include "PointerBounds.h"
 #include "PointerField.h"
@@ -39,6 +40,7 @@ struct FrameInfo {
     PointerFlash edge{};
     bool mapped{};
     PointerContact cursorContact{};
+    GamePanel panel=GamePanel::Ordinary;
 };
 
 struct SharedFrames;
@@ -86,7 +88,8 @@ public:
         return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_};
     }
     bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
-                 bool mapped=false,PointerContact contact={},ViewMotion motion={});
+                 bool mapped=false,PointerContact contact={},ViewMotion motion={},
+                 GamePanel panel=GamePanel::Ordinary);
     void steerDesk(float delta) noexcept {desk_.steer(delta);}
     void recenterDesk() noexcept {desk_.reset();}
     void suspendDesk() noexcept {desk_.suspend();}

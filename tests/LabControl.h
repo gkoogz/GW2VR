@@ -4,6 +4,7 @@
 #include "imgui.h"
 #include "LabHeadInput.h"
 #include "MapPause.h"
+#include "TravelScreen.h"
 #include "WheelZoom.h"
 #include "GeometryStart.h"
 #include <utility>
@@ -58,6 +59,16 @@ struct Control {
         if(m.map || (m.moment==good_render::MOMENT_WORLD_FINISHED && MapIdentity::read(m).mapOpen))
             changes.fetch_or(overlayOpen);
         return false;
+    }
+    bool overlayThisPost{},worldThisPost{},mapInterface{};
+    GamePanel gamePanel(bool gameplay) noexcept {
+        // The first fully covered map frame may have no callback of its
+        // own. The opening packet can be skipped by the shared bridge.
+        if(overlayThisPost) mapInterface=true;
+        else if(worldThisPost || !gameplay) mapInterface=false;
+        if(mapInterface) return GamePanel::WorldMap;
+        if(!gameplay && !worldThisPost && wantsGeometry()) return GamePanel::Loading;
+        return GamePanel::Ordinary;
     }
     bool withholdWorld(bool gameplay) const {
         return mapPaused || (!gameplay && !continuity.holding);
@@ -248,6 +259,8 @@ struct Control {
         // Retire an unfinished interval at the producer's PostRender
         // boundary, never from a nested world/map callback in a GPU copy.
         const unsigned change=changes.exchange(0);
+        overlayThisPost=(change&overlayOpen)!=0;
+        worldThisPost=completeWorld || (change&changedWorld)!=0;
         if(change) {
             completeWorld=mapReady=false;
             continuity={};

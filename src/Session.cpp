@@ -480,6 +480,7 @@ void Session::run(LUID adapter) {
         bool running = false, closing = false, done = false, presenting = false;
         auto deadline = std::chrono::steady_clock::time_point::max();
         Bridge::Reader reader;
+        TravelScreen travel;
         Anchor anchor;
         uint64_t lastSequence = 0, lastWorldGeneration = 0;
         Settings previous{};
@@ -621,28 +622,43 @@ void Session::run(LUID adapter) {
                     projected=result==Runtime::Views::Projected;
                     worldReady=!trackingLost && !s.demo;
                     if (trackingLost) headSample.invalidate();
-                    if (projected) {
-                        projection.space = r.local;
-                        projection.viewCount = 2;
-                        projection.views = views;
-                        layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
-                        end.layerCount = 1;
-                    }
                 }
-                if (!projected && !trackingLost && anchor.valid && frame.color) {
+                // Keep consuming arriving frames while the game prepares the
+                // next pair. Report worldReady independently of what is shown.
+                bool ready=projected,materialsReady=true;
+#ifdef GW2VR_LAB
+                // The first calibration can render but fail on the first
+                // refresh if the map's arrival zoom was still moving.
+                if(travel.sequence && lab::continuous && !lab::panorama) {
+                    ready=ready && lab::shown.load()>=2;
+                    if(ready) materialsReady=r.materialEyes.arrivalMaterialsReady();
+                }
+#endif
+                const bool hold=travel.hold(geometrySelected,ready,!!frame.color,
+                                            frame.info.panel,GetTickCount64(),materialsReady);
+                if (hold) projected=false;
+                if (projected) {
+                    projection.space = r.local;
+                    projection.viewCount = 2;
+                    projection.views = views;
+                    layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
+                    end.layerCount = 1;
+                }
+                if (!projected && !trackingLost && anchor.valid && (frame.color || hold)) {
                     headSample.invalidate();
                     const auto& lim = r.props.graphicsProperties;
                     const auto& f = frame.info;
-                    const float scale = std::min({1.f, float(lim.maxSwapchainImageWidth) / f.width,
-                                                   float(lim.maxSwapchainImageHeight) / f.height});
-                    const unsigned w = std::max(1u, unsigned(f.width * scale));
-                    const unsigned h = std::max(1u, unsigned(f.height * scale));
+                    const unsigned width=hold?travel.width:f.width, height=hold?travel.height:f.height;
+                    const float scale = std::min({1.f, float(lim.maxSwapchainImageWidth) / width,
+                                                   float(lim.maxSwapchainImageHeight) / height});
+                    const unsigned w = std::max(1u, unsigned(width * scale));
+                    const unsigned h = std::max(1u, unsigned(height * scale));
                     bool stereo = !s.immersive && s.stereo && s.strength > 0 && f.zFar > 0 && lim.maxLayerCount >= 2;
                     // The compositor can reuse the last released images between game frames.
                     // Placement changes need only new poses, not another shader pass.
-                    bool redraw = lastSequence != f.sequence || wasStereo != stereo ||
+                    bool redraw = !hold && (lastSequence != f.sequence || wasStereo != stereo ||
                                   previous.cursor != s.cursor || previous.strength != s.strength ||
-                                  previous.focus != s.focus;
+                                  previous.focus != s.focus);
                     end.layerCount = stereo ? 2 : 1;
                     for (uint32_t i = 0; i < end.layerCount; ++i) {
                         auto& eye = r.eyes[i];
@@ -669,13 +685,17 @@ void Session::run(LUID adapter) {
                         q.subImage.swapchain = eye.swap;
                         q.subImage.imageRect.extent = {int32_t(w), int32_t(h)};
                         q.pose = anchor.pose(s);
-                        q.size = {s.width, s.width * float(f.height) / f.width};
+                        q.size = {s.width, s.width * float(height) / width};
                         layers[i] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q);
                     }
-                    if (redraw) r.ctx->Flush();
-                    lastSequence = f.sequence;
-                    previous = s;
-                    wasStereo = stereo;
+                    if (redraw) {
+                        r.ctx->Flush();
+                        if(geometrySelected && f.panel==GamePanel::Loading)
+                            travel.presented(width,height,f.sequence,GetTickCount64());
+                        lastSequence = f.sequence;
+                        previous = s;
+                        wasStereo = stereo;
+                    }
                 } else if (!projected) {
                     headSample.invalidate();
                 }

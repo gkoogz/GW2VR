@@ -198,6 +198,15 @@ void mapIdentity() {
         expect(arrival.ready(before,t,t,true,2800,view)==(t==4800),
                "Late wheel zoom restarted the full delay");
     }
+    // Replay the slow end of an arrival zoom. The penultimate value
+    // lasted 406 ms both entering the lobby and returning to the city.
+    arrival={};
+    for(uint64_t t=0;t<=1300;t+=100) {
+        if(t==100 || t==200 || t==600) view.lens.tanY+=.001f;
+        expect(notify(t+500)==(t==1300),"Fitted a transient plateau in an animated lens");
+    }
+    expect(!notify(2100) && !notify(2200) && !notify(2300) && !notify(2400) && notify(2450),
+           "A stable new arrival inherited an earlier zoom delay");
     arrival={};
     for(uint64_t t=5000;t<=6900;t+=100) {
         view.lens.tanY+=.001f;
@@ -775,6 +784,49 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::printf("PASS: submitted on the immediately following pair, ordinary import %u/6, early import %u/6.\n",
                 nextPair[0],nextPair[1]);
 #endif
+    // A GPU-bound run delivered scenes after the normal steering deadline.
+    // Re-render head poses while the stream advances, without authorizing a
+    // late cursor, stale heading, a pre-map capture or a startup shortcut.
+    lab::SceneContinuity stream;
+    auto arrivalLate=[&](uint64_t world,uint64_t shot,uint64_t accepted,uint64_t now,bool current=true) {
+        return stream.bridge(current,world,now-shot>650,shot,accepted,now);
+    };
+    expect(!arrivalLate(2,100,840,850) && !arrivalLate(2,850,900,901) &&
+           arrivalLate(2,880,1568,1569) && arrivalLate(2,880,1568,2567) &&
+           !arrivalLate(2,880,1568,2568) && !arrivalLate(2,2000,2690,2691),
+           "A stalled stream never expired or a cold late packet armed presentation");
+    expect(!arrivalLate(3,3000,3010,3011) && arrivalLate(3,3015,4400,5014) &&
+           !arrivalLate(3,3015,4400,5015),"Capture age was renewed at adoption");
+    expect(!arrivalLate(3,5100,5110,5111) && !arrivalLate(4,5200,6000,6010) &&
+           !arrivalLate(3,5200,6000,6011),"Late packets crossed world generations");
+    expect(!arrivalLate(5,6200,6210,6211) && !arrivalLate(5,6215,7050,7051,false) &&
+           !arrivalLate(5,6215,7050,7052),"Late packet survived a gap or a map");
+    session.selectGeometry(true);
+    lab::staleAfterMs=650;
+    std::atomic_store(&queuedBatch,walkingPanel(70,8.f));
+    waitFor(session,[]{return lab::shown==70 && lab::avatarActive;},"Late display test was not armed");
+    observe(session);
+    const int nFlat=fake::monoFrames();
+    for(unsigned seq=71;seq<=73;++seq) {
+        auto pressure=walkingPanel(seq,8.f);
+        pressure->time-=850;
+        std::atomic_store(&queuedBatch,std::move(pressure));
+        waitFor(session,[&]{return consumedBatch==seq;},"A late packet jammed the stream");
+        const auto a=observe(session),b=observe(session,{.16f,.05f});
+        expect(lab::shown==seq && !lab::avatarActive && !std::isfinite(lab::observerYaw.load()) &&
+               a.left!=a.right && b.left!=b.right && a.left!=b.left && b.right!=a.right &&
+               fake::monoFrames()==nFlat,"Late display went flat, lost head tracking or steered from stale geometry");
+    }
+    std::atomic_store(&queuedBatch,walkingPanel(74,8.f));
+    waitFor(session,[]{return lab::shown==74 && lab::avatarActive;},"Fresh geometry did not rearm normal input");
+    auto expiredScene=walkingPanel(75,8.f);
+    expiredScene->time-=3000;
+    std::atomic_store(&queuedBatch,std::move(expiredScene));
+    waitFor(session,[]{return consumedBatch==75 && !lab::shown && !lab::avatarActive;},
+            "Geometry beyond the display deadline did not retire");
+    session.selectGeometry(false);
+    lab::staleAfterMs=4000;
+    std::puts("PASS: head tracking through late captures, independent input cutoff, bounded expiry and recovery.");
     session.bridge.reset();
     waitFor(session,[]{return !lab::avatarActive && !std::isfinite(lab::observerYaw.load());},
             "World loss retained the previous heading");
