@@ -275,6 +275,11 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             return false;
         }
         if(phase!=Phase::Color) return false;
+#ifdef GW2VR_LAB
+        if(n==3 && !copies && !afterOpaque) {
+            try { batch.directional(c,width,height); } catch(...) { ++captureErrors; }
+        }
+#endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         // One square depth-only pass can come after the linear depth
         // marker. ShadowBridge still rejects RT0 and non-square views.

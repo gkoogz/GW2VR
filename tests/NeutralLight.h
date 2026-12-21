@@ -19,6 +19,7 @@ class NeutralLight {
         applied_=intensity_;
     }
 public:
+    float value() const noexcept {return std::round(intensity_*255)/255;}
     void intensity(float value) noexcept {
         if(std::isfinite(value)) intensity_=std::clamp(value,.03f,.5f);
     }

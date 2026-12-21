@@ -253,6 +253,10 @@ class EyeAudit {
     mutable size_t pendingBytes_{};
     mutable bool imageError_{};
     const bool allStages_=GetFileAttributesA(GW2VR_AUDIT_DIR "stages")!=INVALID_FILE_ATTRIBUTES;
+    // Exchange two intermediate previews for the four-channel light
+    // and normal observations without increasing the staging budget.
+    const bool channels_=checking && skyline && !visibility && allStages_ &&
+                         GetFileAttributesA(GW2VR_AUDIT_DIR "light-channels")!=INVALID_FILE_ATTRIBUTES;
     bool saveImages(ID3D11DeviceContext* ctx) noexcept {
         for(auto& shot:pendingImages_) {
             try {if(!shot.save(ctx)) imageError_=true;} catch(...) {imageError_=true;}
@@ -278,6 +282,8 @@ class EyeAudit {
             texture->GetDesc(&d);
             const auto f=d.Format;
             const bool bgr=f==87 || f==90 || f==91;
+            const bool packed=!std::strcmp(name,"light-bgra") || !std::strcmp(name,"normal-bgra");
+            if(packed && !bgr) return;
             const bool bytes=bgr || f==27 || f==28 || f==29;
             const bool depth=f==39 || f==40 || f==41;
             const bool sky=f==DXGI_FORMAT_R32_UINT && !std::strcmp(name,"sky-atlas");
@@ -287,8 +293,8 @@ class EyeAudit {
             d.BindFlags=d.MiscFlags=0;
             d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             char path[640];
-            std::snprintf(path,sizeof path,"%s%02u-%u-%s.%s",directory.c_str(),n,index,name,bytes?"ppm":sky?"u32":"f32");
-            Exposure shot{nullptr,d,path,bytes,bgr,curve};
+            std::snprintf(path,sizeof path,"%s%02u-%u-%s.%s",directory.c_str(),n,index,name,packed?"bgra":bytes?"ppm":sky?"u32":"f32");
+            Exposure shot{nullptr,d,path,bytes && !packed,bgr,curve};
 #ifdef GW2VR_FRAME_AUDIT
             if(checking && (pendingImages_.size()>=80 || pendingBytes_+shot.size()>(size_t(1280)<<20))) {
                 imageError_=true;return;
@@ -544,6 +550,24 @@ public:
             eye.right=cam.aspect*eye.up;eye.left=-eye.right;
         }
     }
+#ifdef GW2VR_FRAME_AUDIT
+    void observeLight(ID3D11DeviceContext* ctx,const NativeStereo& objects,const Sample& source) const {
+        const auto& frame=source.info;
+        if(!record || !channels_ || !samplePasses()) return;
+        write(ctx,objects.primaryLight(),0,"light-bgra");
+        write(ctx,objects.normals(),0,"normal-bgra");
+        FILE* values=nullptr;
+        if(!append(&values,"field.tsv") && values) {
+            const auto& f=objects.field();
+            std::fprintf(values,"%u %llu %d %d %d",unsigned(n),frame.sequence,objects.normals()?1:0,
+                         f.fits(frame.lens.tanX,frame.lens.tanY)?1:0,source.observerLight?1:0);
+            for(auto& r:{f.right,f.up,f.forward,f.light,f.color,f.ambient[0],f.ambient[1],f.ambient[2]})
+                for(float v:r) std::fprintf(values," %.9g",v);
+            std::fputc('\n',values);
+            std::fclose(values);
+        }
+    }
+#endif
     void owners(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,NativeStereo& objects,
                 UINT w,UINT h,const Eye& eye,bool history,NeutralLight* neutral) const {
         if(!record || (compact && (!checking || n!=11)) ||
@@ -651,9 +675,14 @@ public:
             write(ctx,frame.depth.Get(),0,"depth");
             if(!visibility) {
                 write(ctx,frame.auditSource?frame.auditSource.Get():frame.world.Get(),0,"world");
-                if(frame.auditSource) write(ctx,frame.world.Get(),0,"clean");
                 write(ctx,frame.opaqueColor.Get(),0,"before");
-                write(ctx,frame.surfaceColor.Get(),0,"after");
+#ifdef GW2VR_FRAME_AUDIT
+                if(!channels_)
+#endif
+                {
+                    if(frame.auditSource) write(ctx,frame.world.Get(),0,"clean");
+                    write(ctx,frame.surfaceColor.Get(),0,"after");
+                }
             }
         }
 #endif

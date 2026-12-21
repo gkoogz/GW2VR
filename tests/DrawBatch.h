@@ -845,6 +845,7 @@ public:
         importedBatch=consumedBatch=0;
         return true;
     }
+    void directional(ID3D11DeviceContext* c,UINT w,UINT h) {materials_.observeLight(c,w,h);}
     void pixel(ID3D11PixelShader* ps,const void* src,SIZE_T len) { materials_.program(ps,src,len); }
     ~DrawBatch(){ join(); }
     static constexpr bool programFits(size_t count,size_t used,size_t incoming) noexcept {
@@ -962,6 +963,7 @@ public:
     // once the matching GPU frame has been imported on the XR thread.
     // Only one further batch may be outstanding during private preparation.
     unsigned unknownDraws() const noexcept {return unknownDraws_;}
+    bool readyForImport() const noexcept {return completed_.load() && published_;}
     bool emptyResult() const noexcept {return completed_.load() && !published_;}
     bool missingCalibration() const noexcept {return completed_.load() && missingCalibration_;}
     // A completed but unmatched view can be surveyed again. A driver,

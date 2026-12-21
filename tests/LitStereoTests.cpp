@@ -492,6 +492,107 @@ void measuredLighting(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: translated world observation survives binocular reveal and rejects unrelated depth and map changes.");
 }
+void directionalReference(Fixture& f) {
+    LightField::Source src{};
+    src[0]={.25f,4,1.f/128,128};
+    src[7]={1.f/W,1.f/H,0,0};
+    src[8][0]=1;src[9][1]=.6f;src[10][3]=1;
+    src[11]={0,0,-.099f,.1f};
+    src[53]=src[55]={0,0,-1,0};
+    src[54]={1,1,1,1};
+    // The neighbouring pose is stale. The light uses the inverse at 8.
+    src[39][1]=1;
+    LightField field;
+    expect(field.decode(src,W,H) && field.fits(1,.6f) &&
+           field.right[0]==1 && field.forward[2]==1,"Directional basis was not reconstructed");
+    expect(!field.fits(.94f,.6f),"Mismatched source lens");
+    for(unsigned i:{0u,7u,8u,10u,11u,13u,50u,53u,54u,55u}) {
+        auto bad=src;
+        bad[i][0]=std::numeric_limits<float>::quiet_NaN();
+        LightField rejected;
+        expect(!rejected.decode(bad,W,H),"Nonfinite light calibration");
+    }
+    auto changed=src;
+    changed[13][2]=40;
+    LightField rejected;
+    expect(!rejected.decode(changed,W,H) && !rejected.decode(src,H,W),"Displaced camera or dimensions accepted");
+    for(int i:{0,9,10,53,54,55}) {
+        changed=src;changed[i]={};
+        expect(!rejected.decode(changed,W,H),"Unsupported directional light layout");
+    }
+    const auto saved=f.frame;
+    const auto rgb=f.rgb;
+    const auto depths=f.depth;
+    std::fill(f.depth.begin(),f.depth.end(),.1f);
+    std::fill(f.rgb.begin(),f.rgb.end(),0xc8848484);
+    constexpr unsigned mid=W*H/2+W/2;
+    std::vector<float> depth(W*H,.008f);
+    std::vector<uint32_t> raw(W*H,0xff3c3c3c),normal(W*H,0xff808000),light(W*H,0x20404040);
+    depth[mid+1]=.016f;        // Different receiver.
+    light[mid+2]=0x95404040;  // Independent illumination.
+    light[mid+3]=0x00404040;  // No measured highlight.
+    normal[mid+4]=0;           // Background.
+    f.rgb[mid+5]=0xc8646464;  // No positive material response.
+    f.depth[mid+6]=1;         // Far clear.
+    auto& s=f.frame;
+    s.info.sequence=99;s.info.capturedMs=4000;s.info.generation=5;
+    s.separated=true;s.observerLight=false;
+    f.upload();
+    auto initial=s.world;
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,depth.data());
+    auto a=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,normal.data());
+    auto b=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,light.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Directional reference target");
+    auto measure=[&](const ShineInput& input) {
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,s,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,raw.data(),W*4,0);
+            return z.Get();
+        },input),"Measuring the directional reference");
+    };
+    auto evidence=[&](float origin,float side) {
+        return ShineInput::from(field,b.Get(),a.Get(),pose(origin+side),side,38.f/255);
+    };
+    auto left=evidence(6,-.03f),right=evidence(6,.03f);
+    expect(left.center==right.center,"Each eye saw a different reference origin");
+    auto skip=[&](ShineInput in) {
+        ++s.info.sequence;
+        measure(in);
+        expect(!s.observerLight && s.world==initial,"Unverified light modified the source");
+    };
+    skip(evidence(0,-.03f));
+    auto mismatch=left;
+    mismatch.field.right[3]=.5f;
+    skip(mismatch);
+    mismatch=left;mismatch.normals=nullptr;skip(mismatch);
+    ++s.info.sequence;
+    measure(left);
+    expect(s.observerLight && s.world!=initial,"No view-dependent correction");
+    auto read=[&](ID3D11ShaderResourceView* input) {
+        ComPtr<ID3D11Resource> source;input->GetResource(&source);
+        auto out=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM,0);
+        f.ctx->CopyResource(out.Get(),source.Get());
+        D3D11_MAPPED_SUBRESOURCE view{};
+        check(f.ctx->Map(out.Get(),0,D3D11_MAP_READ,0,&view),"Read corrected material");
+        std::array<uint32_t,7> result{};
+        auto p=static_cast<const uint8_t*>(view.pData)+view.RowPitch*(H/2);
+        std::memcpy(result.data(),p+W/2*4,sizeof(result));
+        f.ctx->Unmap(out.Get(),0);
+        return result;
+    };
+    const auto result=read(s.world.Get());
+    expect((result[0]>>24)==0xc8 && (result[0]&255)>=99 && (result[0]&255)<=104,
+           "Wrong incident colour after moving off the specular peak");
+    for(unsigned i=1;i<result.size();++i)
+        expect(result[i]==f.rgb[mid+i],"Invalid light evidence altered a receiver");
+    expect(read(initial.Get())[0]==f.rgb[mid],"Desktop light was modified");
+    auto paired=s.world;
+    measure(right);
+    expect(s.world==paired && read(paired.Get())==result,"Duplicate correction on second eye");
+    f.frame=saved;f.rgb=rgb;f.depth=depths;
+}
 void stationaryReference(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -3437,6 +3538,7 @@ int main(int argc,char** argv) try {
     translucentRim(f);
     receiverLight(f);
     measuredLighting(f);
+    directionalReference(f);
     stationaryReference(f);
     grazingReceiver(f);
     remoteSupport(f);

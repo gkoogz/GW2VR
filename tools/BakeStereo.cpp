@@ -38,7 +38,7 @@ int main(int argc,char** argv) try {
         {"vs_5_0",{"vs","recoverVS","pointerVS"}},
         {"ps_5_0",{"ps","gatherSky","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","separateSurface","linearEyeDepth",
-                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes"}}
+                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes","adjustShine"}}
     });
     pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
     out<<"}\n";

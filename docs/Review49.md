@@ -1,6 +1,32 @@
-# GW2VR 0.9.49.13 · Experimental rendering review
+# GW2VR 0.9.49.14 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Directional highlights in 0.9.49.14
+
+In Fixed Mode the GW2 camera can travel around the character while the seated observer stays in place. A broad, bright patch swept across paving during a simple head turn. The game shaded that reflection correctly for its own camera. Copying it to VR made the light move as if the observer had changed position.
+
+The capture now pairs the normal and gloss image with the exact light texture that the opaque materials consume. It checks the screen dimensions, projection, inverse camera basis and direction of the light. Only a small block of constants reaches the CPU for this calculation. The image travels through a keyed GPU surface. The game render targets stay untouched.
+
+The private renderer predicts the directional component at the game camera and compares it to the observed fourth light channel. When the depth and light agree, it estimates the material response from the existing neutral pass, then recomputes the reflection for the middle of the VR eye pair. This runs once per adopted scene. Both eyes retain independent geometry. Unsupported layouts, absent evidence, incompatible depth and nearly coincident origins use the existing lighting. An individual material’s response is an estimate. The method needs a measurable highlight and cannot recover an entirely unseen one. It does not solve water, transparent effects or local light sources.
+
+### Motion evidence
+
+A stationary character in Lion’s Arch faced a plaza. The live game supplied the scene for an 80 Hz simulated headset with 2,480 × 2,480 pixels per eye. A mount passed through the view. To hold its moving shadow constant across the comparison, the private GPU replay used exactly the same two observations with the correction off and on. The comparison tracked 30,430 positions on the left-eye paving after removing the head rotation. Differences are absolute changes in 8-bit brightness between two angles, before the final display response.
+
+| Same two observations | Mean change | Positions changing by more than 20 |
+| --- | ---: | ---: |
+| Previous lighting, replay | 17.67 | 11,366 |
+| Directional update, replay | 5.17 | 2,055 |
+| Directional update, live game | 5.23 | 2,064 |
+
+The live run produced 872 pairs in 13.19 seconds. The 95th percentile of common image motion after subtracting head rotation was 0.086 pixels at 620 × 620. None of 1,676 tracked transitions exceeded one pixel. After the first 1.2 seconds the 95th percentile interval was 24.46 ms, with a 63.79 ms peak. The previous run measured 24.08 and 71.89 ms. The scenes had different players. Neither result proves smooth 80 Hz headset delivery. These measurements end before SteamVR, encoding and display.
+
+The simulator’s optional `light-channels` marker alongside `motion-check`, `stages` and `skyline` exchanges the clean and after-pass previews for two raw BGRA images. Each `field.tsv` row starts with pose, source sequence, normals present, lens matched and correction dispatched. The remaining eight float4 values are the camera axes with lens and scale, directional light with gloss scale, light colour and three ambient coefficients. The playable add-on does not record those files.
+
+### A delayed display worker
+
+The final diagnostic image write held the display worker past a 1.5-second deadline. Capture 170 was published, 169 imported and 168 still displayed. The worker finished saving 23 ms after a retry had begun. A healthy contiguous queue in that state now shares the existing one-time GPU allowance, up to five seconds total. This changes neither the normal frame interval nor the timeout for an empty result, failed capture or stale map. Queue agreement, a missing intermediate capture and the hard deadline are covered by automated tests.
 
 ## Repeated scenery in 0.9.49.13
 

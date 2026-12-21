@@ -134,7 +134,7 @@ class Eyes {
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
     MatchedFrame::Imports imports_,fxImports_;
-    LightReader lightReader_,reflectionReader_,atlasReader_;
+    LightReader lightReader_,reflectionReader_,atlasReader_,normalReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
         std::shared_ptr<StreamTicket> ticket;
@@ -248,7 +248,8 @@ class Eyes {
         nextTime_=batch->time;
         try {
             stage(10);
-            auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_,&blocks_,&streams_,&batch->surfaces,&reflectionReader_,&atlasReader_);
+            auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_,&blocks_,&streams_,
+                                                     &batch->surfaces,&reflectionReader_,&atlasReader_,&normalReader_);
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -449,7 +450,7 @@ public:
         record_.abort();
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};blocks_={};streams_={};
         pendingSurfaces_={};
-        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();stableLight_={};
+        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();normalReader_.reset();stableLight_={};
         surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
         fittedBack=fittedHeight=sourceFov=0.f;
         recenter();
@@ -867,6 +868,9 @@ public:
 #endif
         if(!index && solid && hasLighting && lighting_.separated) {
             bool captured=false;
+            const ShineInput shine=live_->encodedOutput() && !basicGeometry.load() ?
+                ShineInput::from(live_->field(),live_->primaryLight(),live_->normals(),
+                                 eye,eyeOffset,stableLight_.value()):ShineInput{};
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
                 live_->draw(ctx,reference,w,h,camera,false,true,false,false,&stableLight_);
@@ -878,7 +882,7 @@ public:
                 audit_.step(ctx,live_->depthView(),0,"reference-depth");
 #endif
                 return live_->depthView();
-            });
+            },shine);
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
         }
         if(!index && solid && hasLighting &&
@@ -918,7 +922,10 @@ public:
         }
 #ifdef GW2VR_EYE_AUDIT
 #ifdef GW2VR_FRAME_AUDIT
-        if(!index) audit_.history(sequence_,*live_,history_);
+        if(!index) {
+            audit_.history(sequence_,*live_,history_);
+            audit_.observeLight(ctx,*live_,lighting_);
+        }
 #endif
         audit_.step(ctx,rt,index,"native");
         audit_.step(ctx,live_->depthView(),index,"native-depth");

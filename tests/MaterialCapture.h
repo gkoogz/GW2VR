@@ -2,6 +2,7 @@
 #include "Material.h"
 #include "SceneColorVersions.h"
 #include "SharedLight.h"
+#include "LightField.h"
 #include "SharedBlocks.h"
 #include "Snapshot.h"
 #include "Diffuse.h"
@@ -87,6 +88,7 @@ class MaterialCapture {
     unsigned registered_{},unsupported_{};
     size_t diffusePrograms_{},diffuseDraws_{},diffuseStaged_{};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
+    NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
     Ptr<ID3D11ShaderResourceView> mirrorInput_;
     std::shared_ptr<LightTicket> mirrorCopy_;
@@ -383,7 +385,10 @@ class MaterialCapture {
             // Keep only one export surface per capture. Subsequent distinct
             // views and unsupported devices use the normal capped CPU path.
             if(!gpuBytes_) img->light=lighting_.publish(c,tex.Get());
-            if(img->light) gpuBytes_+=size;
+            if(img->light) {
+                gpuBytes_+=size;
+                try {img->normals=normals_.match(c,tex.Get());} catch(...) {normals_.reset();}
+            }
             else ++gpuFallbacks_;
         }
         if(atlas && !level) img->light=atlasPublisher_.publish(c,tex.Get(),DXGI_FORMAT_R32G32_FLOAT);
@@ -746,14 +751,15 @@ public:
         if(program->needsDiffuse) ++diffuseStaged_;
         pending.data=std::move(data);
     }
+    void observeLight(ID3D11DeviceContext* c,UINT w,UINT h) {normals_.observe(c,w,h);}
     void sealGpu() { blocks_.seal(); }
-    void cancelGpu() noexcept { blocks_.cancel(); }
+    void cancelGpu() noexcept { blocks_.cancel(); normals_.reset(); }
     void clearGpu() {
         versions_.clear();
         clearTiles();
         atlasImage_.reset();atlasView_.Reset();
         comparisonView_.Reset();comparisonImage_.reset();
-        lighting_={};atlasPublisher_={};
+        lighting_={};atlasPublisher_={};normals_={};
         mirrorInput_.Reset();mirrorCopy_.reset();reflections_={};
         blocks_.clear();
     }
@@ -763,6 +769,7 @@ public:
     void mapReadback(ID3D11DeviceContext* c) {
         sealGpu(); // Also supports stand-alone callers without DrawBatch.
         versions_.resolve(c);
+        normals_.resolve(c);
 #ifdef GW2VR_EYE_AUDIT
         inputAudit_.poll(c);
 #endif
@@ -893,6 +900,7 @@ public:
     }
     void nextFrame() {
         versions_.reset();
+        normals_.reset();
 #ifdef GW2VR_EYE_AUDIT
         audit_={};
 #ifdef GW2VR_FRAME_AUDIT

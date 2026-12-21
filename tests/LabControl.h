@@ -490,8 +490,10 @@ struct Control {
         } else if(waiting && canRecapture(captures)) {
             waiting=false;
         } else if(waiting && now>=deadline) {
-            const bool pending=drawsurvey::batch.waitingForGpu();
-            deadline+=startup.gpuGrace(captures,timeout(),pending);
+            const bool queued=walking() && currentPair() && GeometryStart::queued(captures,
+                drawsurvey::batch.readyForImport(),shown.load(),consumedBatch.load(),importedBatch.load());
+            const bool pending=drawsurvey::batch.waitingForGpu() || queued;
+            deadline+=startup.queueGrace(captures,timeout(),pending);
             if(now>=deadline) {
                 // A queued packet behind a slow initial compilation is not
                 // proof that effects failed. Permit the one bounded retry

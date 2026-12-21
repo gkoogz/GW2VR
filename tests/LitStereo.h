@@ -4,6 +4,7 @@
 #include "EyeTiming.h"
 #include "Observer.h"
 #include "LightArchive.h"
+#include "LightField.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -27,6 +28,31 @@ inline void sourceWorldUp(const good_render::Camera& camera,float (&up)[3]) {
         up[1]=1;
     }
 }
+
+// The light is updated at the observer midpoint once, before either
+// eye. Keep the stereo baselines in the geometry, never in the shared
+// reference. In Orbit Mode the displacement often vanishes.
+struct ShineInput {
+    ID3D11ShaderResourceView *light{},*normals{};
+    LightField field{};
+    LightField::Row center{};
+    bool valid(float x,float y) const noexcept {
+        return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
+               LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
+    }
+    static ShineInput from(const LightField& data,ID3D11ShaderResourceView* light,
+                           ID3D11ShaderResourceView* normals,const Eye& pose,float offset,float neutral) {
+        const auto& q=pose.orientation;
+        const float x=pose.position[0]-offset*(1-2*(q[1]*q[1]+q[2]*q[2]));
+        const float y=pose.position[1]-2*offset*(q[0]*q[1]+q[2]*q[3]);
+        const float z=pose.position[2]-2*offset*(q[0]*q[2]-q[1]*q[3]);
+        LightField::Row displacement{};
+        for(unsigned i=0;i<3;++i)
+            displacement[i]=x*data.right[i]+y*data.up[i]-z*data.forward[i];
+        displacement[3]=neutral;
+        return {light,normals,data,displacement};
+    }
+};
 
 // On the private XR device only, immediately after NativeStereo::draw.
 // The world image, linear depth and eye geometry must describe one capture.
@@ -81,6 +107,11 @@ private:
         ComPtr<ID3D11ShaderResourceView> light;
         bool attempted{},valid{};
     } planes_;
+    struct {
+        ComPtr<ID3D11ComputeShader> adjust;
+        ComPtr<ID3D11Buffer> constants;
+        bool attempted{};
+    } shine_;
     ComPtr<ID3D11Texture2D> materialCopy_;
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
     ComPtr<ID3D11RenderTargetView> gainRT_,ambientRT_,receiverRT_;
@@ -658,6 +689,7 @@ RWTexture2D<uint> candidates:register(u0);
 Texture2D<uint> winners:register(t4);
 Texture2D<float> opaqueDepth:register(t5);
 )hlsl"
+#include "Specular.hlsli"
 #include "Wedge.hlsli"
 R"hlsl(
 // The unrounded world anchor and GW2 hover must share a desktop pixel.
@@ -2638,12 +2670,65 @@ public:
         ctx->CSSetShader(nullptr,nullptr,0);
         return mirrored_.Get();
     }
+private:
+    // Optional correction on a private, separated scene only. Never
+    // mutate a surface shared with the game or with lighting history.
+    bool adaptLight(ID3D11DeviceContext* ctx,Sample& frame,ID3D11ShaderResourceView* z,
+                    const ShineInput& sample) {
+        const auto& f=frame.info;
+        if(frame.observerLight || !frame.separated || !sample.valid(f.lens.tanX,f.lens.tanY) ||
+           format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM ||
+           format(sample.normals,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+        struct Model {LightField field;LightField::Row center;};
+        static_assert(sizeof(Model)==144);
+        if(!shine_.attempted) {
+            shine_.attempted=true;
+            try {
+                auto cs=compile("adjustShine","cs_5_0");
+                D3D11_BUFFER_DESC b{};
+                b.ByteWidth=sizeof(Model);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+                if(FAILED(device_->CreateBuffer(&b,nullptr,&shine_.constants)) ||
+                   FAILED(device_->CreateComputeShader(cs->GetBufferPointer(),cs->GetBufferSize(),nullptr,
+                                                       &shine_.adjust))) return false;
+            } catch(...) {return false;}
+        }
+        if(!shine_.adjust) return false;
+        ComPtr<ID3D11ShaderResourceView> lit;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        if(!incidentTexture(device_.Get(),f.width,f.height,lit,output)) return false;
+        const Model model{sample.field,sample.center};
+        ctx->UpdateSubresource(shine_.constants.Get(),0,nullptr,&model,0,0);
+        ctx->CSSetShader(shine_.adjust.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        ctx->CSSetConstantBuffers(2,1,shine_.constants.GetAddressOf());
+        ID3D11ShaderResourceView* source[]={frame.world.Get(),frame.depth.Get(),z};
+        ID3D11ShaderResourceView* field[]={sample.light,sample.normals};
+        ctx->CSSetShaderResources(0,3,source);
+        ctx->CSSetShaderResources(10,1,materialSRV_.GetAddressOf());
+        ctx->CSSetShaderResources(28,2,field);
+        ctx->CSSetUnorderedAccessViews(2,1,output.GetAddressOf(),nullptr);
+        ctx->Dispatch((f.width+7)/8,(f.height+7)/8,1);
+        ID3D11UnorderedAccessView* none=nullptr;
+        ID3D11ShaderResourceView* empty[3]{};
+        ID3D11Buffer* blank=nullptr;
+        ctx->CSSetUnorderedAccessViews(2,1,&none,nullptr);
+        ctx->CSSetShaderResources(0,3,empty);
+        ctx->CSSetShaderResources(10,1,empty);
+        ctx->CSSetShaderResources(28,2,empty);
+        ctx->CSSetConstantBuffers(0,1,&blank);
+        ctx->CSSetConstantBuffers(2,1,&blank);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        frame.world=std::move(lit);
+        frame.observerLight=true;
+        return true;
+    }
+public:
     // One neutral replay from the source camera for each adopted scene.
-    // The callback runs before either eye, so the native renderer can
-    // reuse its DSV. Neither headset pose nor IPD enters this pass.
+    // The neutral witness stays at the source pose. The optional light
+    // calculation uses the observer centre and never a prior eye image.
     template<class Render>
     bool measureReference(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,
-                          const Sample& frame,Render render) {
+                          Sample& frame,Render render,const ShineInput& sample={}) {
         const auto& f=frame.info;
         if(!owns(ctx) || !texture(rt,w,h) || !frame.separated || !f.lens.valid() || !f.sequence ||
            !f.capturedMs || !(f.zFar>0) || !std::isfinite(f.zFar) ||
@@ -2674,6 +2759,7 @@ public:
         ctx->VSSetShader(vs_.Get(),nullptr,0);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        adaptLight(ctx,frame,z,sample);
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(0,3,input);
@@ -2918,6 +3004,7 @@ public:
         frame.displayCurve=std::move(result[3]);
         frame.effectSlope=1;frame.effectOffset=-.08f;
         frame.separated=true;
+        frame.observerLight=false;
         if(!frame.auditSource) {frame.opaqueColor.Reset();frame.surfaceColor.Reset();}
         return true;
     }

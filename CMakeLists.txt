@@ -228,7 +228,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/LitStereo.h tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli
+        DEPENDS BakeStereo tests/LitStereo.h tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)

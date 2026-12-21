@@ -57,6 +57,7 @@ struct Sample {
     // Seven RGB coefficients shared by both eyes for this scene only.
     // No source silhouettes or screen-space masks may enter this stage.
     ComPtr<ID3D11ShaderResourceView> displayCurve;
+    bool observerLight{}; // world contains the paired directional correction
 };
 
 // Single producer (GW2), single consumer (OpenXR). The CPU lock only protects

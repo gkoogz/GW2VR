@@ -79,9 +79,17 @@ struct GeometryStart {
         const auto normal=timeout(capture,automatic,calibrating);
         return normal<warmupMs && warmingLayers(capture) ? warmupMs : normal;
     }
-    // A pending GPU event means the game has not finished producing the
-    // packet. Allow the warmup budget once, without blocking a game post.
-    unsigned gpuGrace(unsigned capture,unsigned budget,bool pending) {
+    // A ready packet can wait behind one private build while the last
+    // pair remains on screen. This is queue pressure only when the IDs
+    // form a continuous chain. An old map or an empty survey never fits.
+    static bool queued(unsigned capture,bool published,unsigned displayed,
+                       unsigned consumed,unsigned imported) {
+        if(!published || capture<=3 || !displayed || displayed!=consumed || consumed>=capture) return false;
+        return capture-consumed==1 || (capture-consumed==2 && imported==capture-1);
+    }
+    // Both the GPU fence and the XR consumer use the same one-shot
+    // extension. Never wait on the game thread or extend it twice.
+    unsigned queueGrace(unsigned capture,unsigned budget,bool pending) {
         if(!pending || budget>=warmupMs || capture==extended) return 0;
         extended=capture;
         return warmupMs-budget;
@@ -91,9 +99,9 @@ struct GeometryStart {
     bool allowLayer(unsigned capture,unsigned lastPair) const {
         return !basic && capture>3 && lastPair>=2 && lastPair<capture;
     }
-    bool recover(bool walking,unsigned capture=4,bool pendingGpu=false) {
+    bool recover(bool walking,unsigned capture=4,bool pendingWork=false) {
         if(!walking || basic || recovered) return false;
-        canRestore=(capture>0 && capture<=3) || pendingGpu;
+        canRestore=(capture>0 && capture<=3) || pendingWork;
         recovered=true;extended=firstLayer=0;
         basic=true;reported=retried=0;
         return true;

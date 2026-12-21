@@ -6,6 +6,7 @@
 #include "Snapshot.h"
 #include "BetweenFrames.h"
 #include "SharedLight.h"
+#include "LightField.h"
 #include "NeutralLight.h"
 #include "SharedBlocks.h"
 #include "GpuStreams.h"
@@ -244,6 +245,8 @@ private:
     unsigned visibleIntervals_{},intervalCount_{},visibleInputs_{};
     uint64_t firstPair_{};
     LightLease mirror_;
+    LightLease normals_;
+    LightField field_{};
     struct Lighting {LightLease source,atlas;};
     Lighting lighting_;
     void initOverlays(D3D11_DEPTH_STENCIL_DESC depth) {
@@ -888,6 +891,7 @@ public:
         LightLease mirror;
         std::shared_ptr<const TransientImage> atlas;
         LightLease atlasView;
+        LightLease normals;
         BlockViews blocks;
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
@@ -899,7 +903,7 @@ public:
                                     const std::vector<Snapshot>& batch,LightReader* imports=nullptr,
                                     BlockReader* blocks=nullptr,StreamReader* streams=nullptr,
                                     const std::vector<Snapshot>* surfaces=nullptr,LightReader* reflections=nullptr,
-                                    LightReader* maps=nullptr) {
+                                    LightReader* maps=nullptr,LightReader* normals=nullptr) {
         LightViews result;
         for(const auto& draw:batch) if(auto& m=draw.material; m && m->refractive && m->mirror) {
             LightReader temporary;
@@ -945,6 +949,12 @@ public:
             auto& reader=imports?*imports:temporary;
             if(reader.open(device,image->light,image->w,image->h) && reader.copy(ctx))
                 result.view=reader.view();
+            if(result.view && image->normals && image->normals->image) try {
+                LightReader backup;
+                auto& read=normals?*normals:backup;
+                if(read.open(device,image->normals->image,image->w,image->h) && read.copy(ctx))
+                    result.normals=read.view();
+            } catch(...) {} // Optional light evidence must never invalidate the surface.
         }
         return result;
     }
@@ -990,7 +1000,7 @@ public:
         intervalCount_=visibleIntervals_=visibleInputs_=0;
         intervalInputs_={};firstPair_=0;
         mirror_=std::move(lights.mirror);
-        lighting_={};
+        lighting_={};normals_.reset();field_={};
 #ifdef GW2VR_EYE_AUDIT
         surfaceErrors_.clear();
 #endif
@@ -1077,6 +1087,13 @@ public:
             if(owner.Get()==device && lights.source->light) {
                 lighting_.source=std::move(lights.view);
                 cache.views.emplace(lights.source.get(),lighting_.source->srv);
+                if(lights.normals && lights.normals->srv && lights.source->normals) {
+                    lights.normals->srv->GetDevice(owner.ReleaseAndGetAddressOf());
+                    if(owner.Get()==device) {
+                        normals_=std::move(lights.normals);
+                        field_=lights.source->normals->field;
+                    }
+                }
                 lightImports_=1;
                 lightBytes_=size_t(lights.source->pitch)*lights.source->h;
                 payload_+=lightBytes_;
@@ -1659,6 +1676,9 @@ public:
     double programMs() const {return programMs_;}
     double bufferMs() const {return bufferMs_;}
     double imageMs() const {return imageMs_;}
+    const LightField& field() const noexcept {return field_;}
+    ID3D11ShaderResourceView* normals() const noexcept {return normals_?normals_->srv.Get():nullptr;}
+    ID3D11ShaderResourceView* primaryLight() const noexcept {return lighting_.source?lighting_.source->srv.Get():nullptr;}
     unsigned failed() const { return failed_; }
     unsigned mipViews() const { return mipViews_+saved_.mipViews; }
 #ifdef GW2VR_EYE_AUDIT

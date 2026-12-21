@@ -736,12 +736,19 @@ void returnToPrimary() {
            cold.beginLayer(8,6) && cold.budget(8,true,false)==5000 &&
            cold.beginLayer(9,8) && cold.budget(9,true,false)==1500 &&
            cold.budget(9,true,true)==20000 && cold.budget(8,false,false)==20000 &&
-           !cold.gpuGrace(8,cold.budget(8,true,false),true),
+           !cold.queueGrace(8,cold.budget(8,true,false),true),
            "Cold material compilation needs exactly one bounded in-flight window");
+    vr::lab::GeometryStart latePair;
+    expect(latePair.queued(170,true,168,168,169) && latePair.queued(170,true,169,169,169) &&
+           !latePair.queued(170,true,168,168,168) && !latePair.queued(170,true,0,168,169) &&
+           !latePair.queued(170,false,168,168,169) && !latePair.queued(170,true,44,44,169) &&
+           !latePair.queued(170,true,169,168,169) && !latePair.queued(170,true,170,170,170) &&
+           latePair.queueGrace(170,1500,true)==3500 && !latePair.queueGrace(170,1500,true),
+           "A late stereo pair received no grace or extended the wrong queue");
     vr::lab::GeometryStart busy;
-    expect(!busy.gpuGrace(17,1500,false) && !busy.gpuGrace(1,20000,true) &&
-           busy.gpuGrace(17,1500,true)==3500 && !busy.gpuGrace(17,1500,true) &&
-           busy.gpuGrace(18,1500,true)==3500 && busy.recover(true,18,true) &&
+    expect(!busy.queueGrace(17,1500,false) && !busy.queueGrace(1,20000,true) &&
+           busy.queueGrace(17,1500,true)==3500 && !busy.queueGrace(17,1500,true) &&
+           busy.queueGrace(18,1500,true)==3500 && busy.recover(true,18,true) &&
            !busy.restore(23) && busy.restore(24) && !busy.recover(true,30,true),
            "GPU delay lost effects permanently or removed the hard recovery bound");
     expect(!startup.allowLayer(2,1) && !startup.allowLayer(5,0) && startup.allowLayer(4,3) &&

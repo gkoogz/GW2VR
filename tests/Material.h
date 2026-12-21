@@ -7,6 +7,7 @@
 #include <array>
 namespace vr {
 struct LightTicket;
+struct NormalTicket;
 struct BlockTicket;
 struct PixelProgram {
     std::vector<uint8_t> code;
@@ -34,6 +35,7 @@ struct TransientImage {
     // Mutually exclusive with pixels. A one-shot GPU light publication,
     // containing no game device COM references.
     std::shared_ptr<LightTicket> light;
+    std::shared_ptr<NormalTicket> normals;
     // Coordinates in 4x4 blocks in a one-shot shared UINT texture.
     std::shared_ptr<BlockTicket> blocks;
     UINT blockX{},blockY{};
