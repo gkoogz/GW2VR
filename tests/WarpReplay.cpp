@@ -55,6 +55,8 @@ void check(HRESULT hr) {
 struct Device {
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID3D11DeviceContext> ctx;
+    VertexMapCache vertexMaps;
+    VertexBinding currentVertex;
     ComPtr<ID3D11Texture2D> mask, pixels;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11Query> stats;
@@ -126,6 +128,12 @@ struct Device {
 
     void bind(const Snapshot& s) {
         const auto& vs = s.vs->code;
+        VertexBinding next;
+        if(s.vs->vertex.active() && !next.prepare(gpu.Get(),vertexMaps,s.vs->vertex,s.vertexSample))
+            throw ReplayError{};
+        if(currentVertex.texture || next.texture)
+            VertexBinding::switchTo(ctx.Get(),&currentVertex,&next);
+        currentVertex=std::move(next);
         ComPtr<ID3D11VertexShader> shader;
         check(gpu->CreateVertexShader(vs.data(), vs.size(), nullptr, &shader));
         std::vector<D3D11_INPUT_ELEMENT_DESC> elements;

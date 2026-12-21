@@ -13,6 +13,8 @@
 #include "EffectLayer.h"
 #include "SurfaceAudit.h"
 #include "VertexInput.h"
+#include "PlacementInput.h"
+#include "InputSurvey.h"
 #include "StagePool.h"
 #include "GeometryPages.h"
 #include "WarpReplay.h"
@@ -39,10 +41,17 @@ namespace vr {
 // substitutions on the application's device. Only bounded staging copies.
 // Transient input streams are consumed by another D3D device and discarded.
 class DrawBatch {
+#ifdef GW2VR_FRAME_AUDIT
+    audit::InputSurvey inputs_;
+#endif
     friend struct IntervalTest; // offline staging and clock-boundary fixture
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     struct ProgramEntry { Ptr<ID3D11VertexShader> ref; std::shared_ptr<Program> program; };
-    struct LayoutEntry { Ptr<ID3D11InputLayout> ref; std::vector<Attribute> elements; };
+    struct LayoutEntry {
+        Ptr<ID3D11InputLayout> ref;
+        std::vector<Attribute> elements;
+        PlacementInput placement;
+    };
     struct Pending {
         Snapshot draw;
         MaterialCapture::Pending material;
@@ -76,6 +85,7 @@ class DrawBatch {
 #endif
 #endif
     UINT constantBytes_{};
+    scenery::InputEvidence inputEvidence_{};
     UINT instanceCalls_{},instancedVS_{},instancedLayouts_{},instancedCaptured_{},expanded_{};
     // Only the first camera establishes the refresh shader map. Appended
     // angles fit their own mesh independently and cannot evict that map.
@@ -463,6 +473,9 @@ class DrawBatch {
     void startCopy(ID3D11DeviceContext* ctx) {
 #ifdef GW2VR_EYE_AUDIT
         audit_.finish(ctx,sequence_);
+#ifdef GW2VR_FRAME_AUDIT
+        inputs_.flush();
+#endif
 #if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
         {
             const auto& r=residency_.report;
@@ -523,6 +536,7 @@ class DrawBatch {
         frame->mergeAngle=recalibrate_ && sequence_>1 && !learning_;
         frame->camera=pose_;
         frame->avatar=avatar_;
+        frame->evidence.inputs=inputEvidence_;
         materials_.detailEvidence(frame->evidence);
         auto& batch=frame->draws;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -627,6 +641,8 @@ class DrawBatch {
                 indices_.finish(frame->draws);
                 for(const auto& s:frame->draws) {
                     if(s.indices.empty()) continue;
+                    if(s.vertexSample && s.vertexSample->map && s.vertexSample->map->valid())
+                        ++frame->evidence.inputs.vertexReady;
                     s.witness.add(ledger::Resolved);
                     if(s.material && s.material->program) s.witness.add(ledger::Material);
                 }
@@ -868,7 +884,11 @@ public:
     }
     void program(ID3D11VertexShader* vs,const void* code,SIZE_T len) {
         if(!vs) return;
-        const auto use=classifyVertex(code,len);
+        VertexRead vertex;
+        const auto use=classifyVertex(code,len,&vertex);
+#ifdef GW2VR_FRAME_AUDIT
+        {std::lock_guard lock(registry_);inputs_.program(vs,code,len);}
+#endif
         if(use==VertexUse::Unsupported) {
 #ifdef GW2VR_EYE_AUDIT
             std::lock_guard guard(registry_);
@@ -882,6 +902,7 @@ public:
         if(!programFits(registry.size(),used,len) || registry.count(vs)) return;
         const auto bytes=static_cast<const uint8_t*>(code);
         auto item=std::make_shared<Program>();
+        item->vertex=vertex;
         item->code.assign(bytes,bytes+len);
         registry[vs]={vs,item};used+=UINT(len);
     }
@@ -895,24 +916,30 @@ public:
         if(!object || !elements || !count || count>32) return;
         std::lock_guard guard(registry_);
         size_t bytes=sizeof(LayoutEntry)+sizeof(Attribute)*count;
+#ifdef GW2VR_FRAME_AUDIT
+        inputs_.layout(object,elements,count);
+#endif
         if(!layoutFits(layouts_.size(),layoutBytes_,bytes) || layouts_.count(object)) return;
         LayoutEntry item;
         item.ref=object;
         item.elements.reserve(count);
+        UINT next=0;
+        bool vertex=false;
         for(UINT i=0;i<count;++i) {
             const auto& a=elements[i];
-            if(!a.SemanticName || a.InputSlot>1 ||
-               (a.InputSlot==0 && (a.InputSlotClass!=D3D11_INPUT_PER_VERTEX_DATA || a.InstanceDataStepRate)) ||
-               (a.InputSlot==1 && (a.InputSlotClass!=D3D11_INPUT_PER_INSTANCE_DATA || a.InstanceDataStepRate!=1))) return;
+            if(!a.SemanticName || !item.placement.add(a,next)) return;
+            vertex|=!a.InputSlot;
             bytes+=std::strlen(a.SemanticName)+1;
             if(!layoutFits(layouts_.size(),layoutBytes_,bytes)) return;
-            item.elements.push_back({a.SemanticName,a.SemanticIndex,a.Format,a.AlignedByteOffset,a.InputSlot,a.InstanceDataStepRate});
+            item.elements.push_back({a.SemanticName,a.SemanticIndex,a.Format,a.AlignedByteOffset,a.InputSlot,a.InputSlot});
         }
+        if(!vertex) return;
         layouts_.emplace(object,std::move(item));
         layoutBytes_+=bytes;
     }
     bool arm(ID3D11Device* dev,bool requireCalibration=false) {
         eligible_=0;
+        inputEvidence_={};
         pickup_=Pickup::None;
         fenceStatus_=S_OK;
         needCalibration_=requireCalibration && sequence_==1;
@@ -957,9 +984,10 @@ public:
         shadows_.sample(c,n,first,base,[this](ID3D11VertexShader* vs,ID3D11InputLayout* il,Snapshot& s) {
             std::lock_guard guard(registry_);
             const auto p=programs_.find(vs);
-            if(p!=programs_.end()) s.vs=p->second.program;
+            if(p!=programs_.end() && !p->second.program->vertex.active()) s.vs=p->second.program;
             const auto layout=layouts_.find(il);
-            if(layout!=layouts_.end()) s.layout=layout->second.elements;
+            if(layout!=layouts_.end() && (layout->second.placement.kind==PlacementInput::Kind::None ||
+               layout->second.placement.kind==PlacementInput::Kind::Instance)) s.layout=layout->second.elements;
         },copies,start);
     }
 #endif
@@ -1106,7 +1134,7 @@ public:
         if(!running || m.map) travel_.reset();
         if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
             const auto player=running && !m.map ?
-                travel_.finish(WalkAvatar::read(m),CameraTrack::now()) : WalkAvatar{};
+                travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};
             animation_.end(m,running && enabled_,player);
         }
 #endif
@@ -1469,11 +1497,16 @@ public:
         const auto stageStart=monotonicMs();
         if(!interval && !time_) {time_=GetTickCount64();startMs_=stageStart;}
         bool unfamiliar=false;
+        PlacementInput placement;
+        const bool explicitInstances=copies!=0;
         Ptr<ID3D11InputLayout> input;
         c->IAGetInputLayout(&input);
         {
             std::lock_guard guard(registry_);
             const auto& registry=surfaceOnly && exactOnly_.count(vs)?exactOnly_:programs_;
+#ifdef GW2VR_FRAME_AUDIT
+            if(!interval && !surfaceOnly) inputs_.draw(sequence_,c,vs,input.Get(),copies,n);
+#endif
             const auto a=registry.find(vs);
             if(a==registry.end()) {
                 ledger::mark(ledger::Shader);
@@ -1495,23 +1528,28 @@ public:
             ledger::mark(ledger::Layout);
             const auto b=layouts_.find(input.Get());
             if(b==layouts_.end()) {
+                if(!surfaceOnly) ++inputEvidence_.layouts;
 #ifdef GW2VR_EYE_AUDIT
                 if(surfaceOnly) ++charge.missingLayout;
 #endif
                 return;
             }
-            const bool expectsInstance=std::any_of(b->second.elements.begin(),b->second.elements.end(),
-                [](const Attribute& a){return a.slot==1;});
+            placement=b->second.placement;
+            const bool expectsInstance=placement.kind!=PlacementInput::Kind::None;
             // A single logical instance may be submitted through DrawInstanced
             // without binding per-instance data. Generated IDs were excluded.
             if(!expectsInstance && copies==1) copies=0;
+            if(expectsInstance && !copies && !start) {
+                copies=1;
+                if(!surfaceOnly) ++inputEvidence_.ordinary;
+            }
             if(expectsInstance!=bool(copies)) {
 #ifdef GW2VR_EYE_AUDIT
                 if(surfaceOnly) ++charge.instanceMismatch;
 #endif
                 return;
             }
-            if(!interval && copies) ++instancedLayouts_;
+            if(!interval && copies && explicitInstances) ++instancedLayouts_;
             if(!interval) ++knownLayout_;
             p.draw.vs=a->second.program;
             p.draw.layout=b->second.elements;
@@ -1555,21 +1593,34 @@ public:
         if(copies) {
             UINT step{},offset{};
             c->IAGetVertexBuffers(1,1,&perInstance,&step,&offset);
-            if(!perInstance || !step || step>256) return;
+            if(!perInstance) {
+                if(!surfaceOnly) ++inputEvidence_.unbound;
+                return;
+            }
+            if(placement.kind==PlacementInput::Kind::Vertex && step && !surfaceOnly) ++inputEvidence_.varying;
             D3D11_BUFFER_DESC desc{};
             perInstance->GetDesc(&desc);
-            const auto firstByte=uint64_t(offset)+uint64_t(step)*start;
-            const auto bytes=uint64_t(step)*copies;
-            if(desc.MiscFlags || bytes>8*1024*1024 || firstByte+bytes>desc.ByteWidth ||
-               inputUsed+vbSize+ibSize+b.ByteWidth+bytes>192*1024*1024) return;
-            instanceBytes=UINT(bytes);
-            instanceStart=UINT(firstByte);
-            p.draw.instanceStride=step;
+            PlacementInput::Range range{};
+            if(desc.MiscFlags || !placement.read(step,offset,start,copies,desc.ByteWidth,range) ||
+               inputUsed+vbSize+ibSize+b.ByteWidth+range.size>192*1024*1024) return;
+            instanceBytes=range.size;
+            instanceStart=range.offset;
+            p.draw.singlePlacement=!explicitInstances || placement.kind!=PlacementInput::Kind::Instance || !step;
+            p.draw.instanceStride=range.stride;
             p.draw.instanceCount=copies;
         }
         p.draw.stride=stride;
         p.draw.transientGeometry=v.Usage>=D3D11_USAGE_DYNAMIC || i.Usage>=D3D11_USAGE_DYNAMIC ||
                                  ((v.CPUAccessFlags|i.CPUAccessFlags)&D3D11_CPU_ACCESS_WRITE)!=0;
+        if(p.draw.vs->vertex.active()) {
+            // A position map can bend the same stream differently on
+            // each tick. Keep its geometry and texture in this packet.
+            if(surfaceOnly || overlay!=OverlayBlend::None) return;
+            ++inputEvidence_.vertexReads;
+            p.draw.vertexSample=materials_.vertex(c,p.draw.vs->vertex);
+            if(!p.draw.vertexSample) return;
+            p.draw.transientGeometry=true;
+        }
         if(!surfaceOnly && probe_.collect && overlay==OverlayBlend::None) try {
             probe_.stage(c,pool_,p.draw,!unfamiliar && primaryCalibration_.knownBinding(p.draw,b.ByteWidth),
                          UINT(expanded),cb.Get(),b.ByteWidth,{ib.Get(),UINT(startI),ibSize},indexSize,
@@ -1598,12 +1649,12 @@ public:
         if(!staging.buffer(device.Get(),b.ByteWidth,p.b)) return;
         bool inspectVertices=false;
 #ifdef GW2VR_LAB
-        if(!interval && !surfaceOnly && !copies && overlay==OverlayBlend::None && !shape.shift &&
+        if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None && !shape.shift &&
            !shape.direct && !shape.strip && v.Usage==D3D11_USAGE_DYNAMIC && i.Usage==D3D11_USAGE_DYNAMIC &&
            n<=PlayerGeometry::maxIndices && vbSize<=PlayerGeometry::maxPrefix && b.ByteWidth<=4096 &&
            !scenery::skinned(p.draw) && PlayerGeometry::position(p.draw)!=UINT_MAX)
             inspectVertices=animation_.canInspect(vbSize);
-        if(!interval && !surfaceOnly && !copies && !shape.shift && !shape.direct && !shape.strip)
+        if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
             residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n);
 #endif
         if(!p.draw.reuseMesh &&
@@ -1655,7 +1706,7 @@ public:
             }
         } else materials_.sample(c,p.material,overlay!=OverlayBlend::None);
 #ifdef GW2VR_LAB
-        if(!surfaceOnly && !shape.direct && !shape.strip && !copies && overlay==OverlayBlend::None &&
+        if(!surfaceOnly && !shape.direct && !shape.strip && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None &&
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
            p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
@@ -1666,7 +1717,11 @@ public:
             overlays_.elements+=UINT(expanded);
             overlays_.geometry+=inputBytes;
         }
-        if(copies && !interval){++instancedCaptured_;expanded_+=UINT(expanded);}
+        if(!surfaceOnly) {
+            inputEvidence_.placed+=p.draw.singlePlacement;
+            inputEvidence_.vertexStaged+=bool(p.draw.vertexSample);
+        }
+        if(copies && explicitInstances && !interval){++instancedCaptured_;expanded_+=UINT(expanded);}
         if(!surfaceOnly) totalIndices_+=UINT(expanded);
         if(!interval) bytes_+=vbSize+ibSize+b.ByteWidth+instanceBytes;
         p.draw.witness=ledger::current;

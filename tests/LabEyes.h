@@ -917,6 +917,9 @@ public:
                           stats_.fxStart,pairTime_);
 #ifdef GW2VR_EYE_AUDIT
         audit_.begin(observer_.valid && hasLighting && mode_,index,eye,anchor_,!lit_.hasReference(lighting_));
+#ifdef GW2VR_FRAME_AUDIT
+        live_->omitRestored=audit_.omitRestored();
+#endif
         if(!index && sequence_ && coverageSequence_==sequence_ && lighting_.separated) {
             audit_.step(ctx,surfaceReplay_.coverageDepth(),0,"coverage");
             audit_.step(ctx,surfaceReplay_.nativeDepth(),0,"accepted");
@@ -967,6 +970,15 @@ public:
         eyeMark(step+1);
         const ledger::EyeScope visible(index);
 #ifdef GW2VR_FRAME_AUDIT
+        if(!index && audit_.checkInputs()) {
+            if(auto copy=LateTrace::copyTarget(ctx,rt)) {
+                NativeStereo::ControlPass guard(*live_);
+                live_->omitRestored=!live_->omitRestored;
+                live_->drawEye(ctx,copy.Get(),w,h,eye,overlays_ && !late,history_,
+                               (mode_ || shadowPair_)?&stableLight_:nullptr);
+                audit_.inputDepth(ctx,*live_);
+            }
+        }
         if(audit_.checkLinks()) {
             if(auto copy=LateTrace::copyTarget(ctx,rt)) {
                 const unsigned tested=live_->compareLinks([&] {
@@ -980,12 +992,14 @@ public:
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
         playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
+        lastImport_.evidence.inputs.eye[index]={live_->submission().placed,live_->submission().mapped};
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
         auto& repair=lastImport_.evidence.actor.repair[index];
         repair.moved+=live_->submission().groupMoved;
 #ifdef GW2VR_FRAME_AUDIT
         audit_.compareLinks(ctx,rt,index,"links-main-live");
+        audit_.inputStats(index,false,*live_);
         audit_.compareLinks(ctx,live_->depthView(),index,"links-z-live");
         {
             const auto& p=live_->submission();

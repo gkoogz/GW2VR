@@ -9,6 +9,7 @@
 #include <atomic>
 #include "View.h"
 #include "Material.h"
+#include "VertexMap.h"
 #include "WorldLedger.h"
 namespace vr {
 // Optional replay of a bounded subset of the read-only scene depth pass.
@@ -35,6 +36,7 @@ struct Attribute {
 };
 struct Program {
     std::vector<uint8_t> code;
+    VertexRead vertex{};
 };
 struct Calibration {
     UINT width{}, height{};
@@ -46,6 +48,8 @@ struct StreamTicket;
 struct MeshRange;
 struct Snapshot {
     std::shared_ptr<Program> vs;
+    std::shared_ptr<const VertexSample> vertexSample;
+    bool singlePlacement{}; // a placement row normalized at capture
     std::vector<Attribute> layout; // per-vertex slot 0, optional per-instance slot 1
     std::vector<uint8_t> vb, cb; // trimmed vertices with base vertex already applied
     std::shared_ptr<StreamTicket> streamedVB;

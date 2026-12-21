@@ -68,8 +68,10 @@ public:
         PlayerSubmission player;
         PoseCoverage::Mask moved;
         unsigned groupMoved{},groupTagged{};
+        unsigned placed{},mapped{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
+        unsigned omitted{};
         unsigned samples{};
 #endif
         double cpuMs{};
@@ -137,6 +139,8 @@ private:
         bool strictDepth{};
         ClipSource source;
         Ptr<ID3D11VertexShader> vs;
+        VertexBinding vertexMap;
+        bool singlePlacement{};
         Ptr<ID3D11GeometryShader> gs;
         Ptr<ID3D11PixelShader> ps;
         Ptr<ID3D11InputLayout> layout;
@@ -431,6 +435,7 @@ private:
     std::vector<Sampler> samplers_;
     // These addresses are valid only for the duration of init's input batch.
     struct BatchCache {
+        VertexMapCache vertexMaps;
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
         std::unordered_set<ID3D11Buffer*> charged;
@@ -776,6 +781,10 @@ private:
             throw std::runtime_error("Invalid cull mode");
         d.rasterIndex=2u*(unsigned(s.cull)-1u)+unsigned(s.frontCCW);
         d.overlay=s.overlay;
+        d.singlePlacement=s.singlePlacement;
+        if(s.vs->vertex.active() && !d.vertexMap.prepare(device_.Get(),cache.vertexMaps,s.vs->vertex,
+           s.vertexSample,[this](const D3D11_SAMPLER_DESC& desc){return sampler(desc);}))
+            throw std::runtime_error("Missing position texture");
         if(custom) {
             auto& state=cache.blends[(UINT(s.factors.src)<<8)|UINT(s.factors.dst)];
             if(!state) {
@@ -799,7 +808,7 @@ private:
             d.animationSlot=s.animationSlot;
             d.animationBytes=UINT(s.cb.size());d.animatedVertices=s.animatedVertices;
         }
-        d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal;
+        d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal && !s.vertexSample;
         d.instanceCount=s.instanceCount;
         d.instanceStride=s.instanceStride;
         d.source=source; d.count=UINT(s.indices.size()); d.stride=s.stride;
@@ -1769,6 +1778,7 @@ public:
     lab::EyeOwners* ownership{};
 #ifdef GW2VR_FRAME_AUDIT
     lab::LateTrace* trace{};
+    bool omitRestored{};
     bool historyProgram{};
     unsigned historyDraws{};
     struct ControlPass {
@@ -1777,14 +1787,16 @@ public:
         Submission saved;
         lab::LateTrace* previous;
         bool previousMode;
+        bool previousInputs;
         unsigned previousDraws;
         explicit ControlPass(NativeStereo& source)
             :view(source),saved(view.submission_),previous(view.trace),
-             previousMode(view.historyProgram),previousDraws(view.historyDraws) {}
+             previousMode(view.historyProgram),previousInputs(view.omitRestored),previousDraws(view.historyDraws) {}
         ~ControlPass() {
             view.submission_=saved;
             view.trace=previous;
             view.historyProgram=previousMode;
+            view.omitRestored=previousInputs;
             view.historyDraws=previousDraws;
         }
     };
@@ -2001,6 +2013,7 @@ public:
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
+            const VertexBinding* boundMap=nullptr;
             const CameraDelta* priorPose=nullptr;
             bool priorProjection=false,priorStream=false;
             for(const auto& call:packet) {
@@ -2015,6 +2028,12 @@ public:
                 if((call.screenInputs&Material::softDepth) && !softDepth) continue;
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None) continue;
+#ifdef GW2VR_FRAME_AUDIT
+                if(omitRestored && (call.singlePlacement || call.vertexMap.texture)) {
+                    ++submission_.omitted;
+                    continue;
+                }
+#endif
                 if(updateBackdrop && call.surface && !call.interval &&
                    (call.screenInputs&Material::background) && call.backgroundVersion>sceneVersion) {
                     sceneVersion=call.backgroundVersion;
@@ -2114,6 +2133,11 @@ public:
                 if(c.index) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
                 if(c.layout) ctx->IASetInputLayout(call.layout.Get());
                 if(c.vs) ctx->VSSetShader(call.vs.Get(),nullptr,0);
+                if(call.vertexMap.texture || boundMap) {
+                    const auto* next=call.vertexMap.texture?&call.vertexMap:nullptr;
+                    submission_.bindingCalls+=VertexBinding::switchTo(ctx,boundMap,next);
+                    boundMap=next;
+                }
                 const bool changeBuffer=direct ?
                     (!previous || !reuseState || switchProjection || previous->projected.first!=call.projected.first) :
                     (c.vertexConstants || updated || retarget || switchProjection);
@@ -2198,6 +2222,8 @@ public:
                     ctx->DrawIndexedInstanced(call.count,n,call.firstIndex,0,0);
                 }
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
+                submission_.placed+=call.singlePlacement;
+                submission_.mapped+=bool(call.vertexMap.texture);
 #ifdef GW2VR_FRAME_AUDIT
                 if(trace && effectsOnly) trace->drawn(ctx,call);
                 if(!merged && call.skinned && submission_.samples<submission_.actors.size() &&
@@ -2235,6 +2261,7 @@ public:
                 if(merged) ++submission_.merged;
                 previous=&call;
             }
+            if(boundMap) submission_.bindingCalls+=VertexBinding::switchTo(ctx,boundMap,nullptr);
         };
         submit(draws_,CameraDelta{{1,0,0,0,1,0,0,0,1},{}},false);
 #if defined(GW2VR_SIM_WALK) && defined(GW2VR_SIM_EYE_PAIRS)

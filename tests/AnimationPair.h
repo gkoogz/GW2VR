@@ -69,6 +69,7 @@ public:
         }
         // Expiry closes admission. An already latched pose lasts exactly
         // as long as its scene. Returning to the base pose would rewind it.
+        travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
         bool inherited=false;
@@ -144,7 +145,7 @@ public:
         // Count an adopted pose once, even when several headset
         // frames (or a scene handoff) reuse its constants.
         if(!inherited) {
-            travel_=candidate->travel;
+            travel_.add(candidate->travel);
             travel_.continued=kept_ ? kept_->count() : 0;
             travel_.freshOnOlderScene=now-start>AnimationFrame::lifetime;
         }

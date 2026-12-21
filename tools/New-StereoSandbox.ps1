@@ -11,7 +11,7 @@ $cache = Get-Content -Raw -LiteralPath (Join-Path $Build 'CMakeCache.txt')
 if($cache -notmatch '(?m)^CMAKE_MSVC_RUNTIME_LIBRARY:[^=]+=MultiThreaded\s*$') {
     throw 'Configure a separate Release build with -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded for the clean guest.'
 }
-$files = foreach($target in 'WorldTransitionTests','GpuStreamsTests','SharedLightTests','DrawBatchTests','MaterialTests') {
+$files = foreach($target in 'WorldTransitionTests','GpuStreamsTests','SharedLightTests','DrawBatchTests','MaterialTests','InstanceTests') {
     Get-Item -LiteralPath (Join-Path $Build "Release/$target.exe")
 }
 $inputFolder = Join-Path $root 'Bin'
@@ -35,6 +35,8 @@ echo GW2VR offscreen stereo and player tests>"%OUT%" || exit /b 2
 set "FAIL=0"
 for %%P in (WorldTransitionTests GpuStreamsTests SharedLightTests) do call :test %%P
 for %%P in (DrawBatchTests MaterialTests WorldTransitionTests) do call :test %%P --player-hardware
+call :test InstanceTests --position-hardware
+call :test InstanceTests --canopy-hardware
 if "%FAIL%"=="0" (
   echo PASS - all hardware checks completed. No live game or physical headset tested.>>"%OUT%"
 ) else (

@@ -1,6 +1,37 @@
-# GW2VR 0.9.49.26 · Experimental rendering review
+# GW2VR 0.9.49.27 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Foliage and walking in 0.9.49.27
+
+In Fixed Mode the two eyes can see behind a character who blocks part of the desktop camera's image. In that area a copy of the desktop color and depth cannot supply a missing tree. If the tree is in the game's draw list we can instead draw its triangles, including the original cutout pattern, for each eye.
+
+The forest recording from 0.9.49.26 counted 1,036,320 calls stopped at the layout check over 4,292 captures. Three vertex and pixel shader pairs accounted for 900,891 of those calls. Those pairs also reached the eyes through instanced draws. These counters locate a gap in the capture path. They do not identify which pixels belonged to the trees or how many of the calls are now supported.
+
+The renderer now handles single placements supplied alongside ordinary draws and validated 2D vertex textures, including the selected mip levels and sampler. Mutable textures are read for each use. Changes within a batch cannot reuse an earlier upload based on a partial hash. A placement or deformation texture from this path is excluded from long-term scenery. Other layouts, unsupported resources and exhausted capture budgets can still leave gaps.
+
+| Controlled check | Original or omission control | With the change |
+| --- | ---: | ---: |
+| Missing leaf samples where the desktop figure blocked the tree | 41,035 of 41,035 | 0 of 41,035 |
+| Visible leaf samples retained outside the silhouette | 263,273 of 263,273 | 263,273 of 263,273 |
+| True openings left clear | 80,070 of 80,070 | 80,070 of 80,070 |
+| Walking samples with over half a pixel of sideways error | 456 of 3,072 | 0 of 3,072 |
+
+The [foliage test](../tests/CanopyTests.inl) uses an artificial foreground figure, a textured grid with deliberate gaps and twelve tilted poses in each eye. The control deliberately omits the grid from native replay while keeping desktop recovery active. WARP and Radeon gave the same counts. The [walking test](../tests/RegistrationTests.cpp) uses a 1,973-pixel eye model, four walking directions, head circles and mouse steering. Maximum modeled error fell from 42.14 to 0.013 pixels. A measured partial step or a recent matching camera can now confirm which view belongs to a draw. This requires agreement among calibrated independent bindings. Contradictory animation updates cannot overwrite a valid pair.
+
+These are controlled regressions. The two subsequent simulator test windows stopped at character selection before reaching the forest. The actual canopy, headset motion and live frame cost still need verification.
+
+### Measuring a tilted view
+
+Run `InstanceTests --canopy` for software, `InstanceTests --canopy-hardware` for hardware and `RegistrationTests` for walking. The [isolated test package](IsolatedTesting.md) includes the foliage check. The regular headset build only records counts for these inputs.
+
+For a local frame audit, use `motion-check`, `skyline`, `canopy`, `stages`, `compare-input` and `input-survey` with the per-take `fixed`, `physical` and `probe-10` markers. Keep the character still. The simulator omits the new inputs for the first part of the sweep, then includes them. For poses 5 and 10 it draws the opposite condition again from the **same recorded scene and eye**. Readbacks affect timing, so use a separate run for frame cost.
+
+```powershell
+python tools/CompareCanopy.py path/to/eyes/series/01 5 10
+```
+
+[CompareCanopy](../tools/CompareCanopy.py) verifies both eyes' submission counts, compares left-eye native depth before desktop recovery, and separates new coverage, nearer surfaces, lost coverage and receding surfaces. A newly drawn surface counts as hidden from the desktop only when all four neighboring source depths support that conclusion. Edges and offscreen rays stay separate. Use `--overview` for an older capture with no control. It can describe a scene but cannot measure improvement. Inspect both final images as well. A depth difference alone cannot establish the right material, visibility or animation.
 
 ## Movement and resolution in 0.9.49.26
 

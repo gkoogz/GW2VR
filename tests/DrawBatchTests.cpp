@@ -1266,6 +1266,7 @@ namespace vr {
 // WARP has no need for an XR device or cross-device keyed handles in
 // this test. Use real state, the production staging and an event fence.
 struct IntervalTest {
+#include "PlacementCaptureTests.inl"
     static void run() {
         using namespace drawfixture;
         using Microsoft::WRL::ComPtr;
@@ -1445,10 +1446,12 @@ int main(int argc,char** argv) try {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
         posePasses(gpu.Get());
+        vr::IntervalTest::placementCapture(gpu.Get());
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
     posePasses();
+    vr::IntervalTest::placementCapture();
     vr::IntervalTest::run();
     Fixture f;
     restartCensus(f);

@@ -17,6 +17,12 @@ struct WalkAvatar {
     float position[3]{};
     bool valid{};
     float step[3]{};
+    // A second, independent witness when the game publishes the camera
+    // one tick ahead of its draw constants. Never used as a seat.
+    struct View {
+        float p[3]{},forward[3]{},up[3]{};
+        bool valid{};
+    } previous{};
 
     static WalkAvatar read(const good_render::Moment& m) noexcept {
         WalkAvatar a;
@@ -36,11 +42,13 @@ struct WalkAvatar {
 // This is evidence for evaluating a projection, never a seat prediction.
 class WalkTravel {
     WalkAvatar previous_{};
+    WalkAvatar::View view_{};
     double time_{};
 public:
     void reset() noexcept { *this={}; }
     WalkAvatar sample(WalkAvatar current,double ms) const noexcept {
         for(float& v:current.step) v=0;
+        current.previous={};
         const double dt=ms-time_;
         if(!current.valid || !previous_.valid || !(dt>0 && dt<=85.)) return current;
         const auto* p=previous_.position;
@@ -49,15 +57,24 @@ public:
         const float horizontal=std::hypot(x,z);
         // Reject discontinuities, vertical-only travel and implausible
         // speeds. Tiny position noise is already covered by the static fit.
-        if(horizontal>=.004f && std::abs(y)<=horizontal+.025f &&
-           std::hypot(horizontal,y)<=std::min(.60,.04+.020*dt)) {
-            current.step[0]=x;current.step[1]=y;current.step[2]=z;
+        if(std::hypot(horizontal,y)<=std::min(.60,.04+.020*dt)) {
+            current.previous=view_;
+            if(horizontal>=.004f && std::abs(y)<=horizontal+.025f) {
+                current.step[0]=x;current.step[1]=y;current.step[2]=z;
+            }
         }
         return current;
     }
-    WalkAvatar finish(WalkAvatar current,double ms) noexcept {
+    WalkAvatar finish(WalkAvatar current,double ms,const good_render::Camera* camera=nullptr) noexcept {
         const auto out=sample(current,ms);
         previous_=current;
+        view_={};
+        if(camera && current.valid) {
+            std::memcpy(view_.p,camera->position,sizeof view_.p);
+            std::memcpy(view_.forward,camera->front,sizeof view_.forward);
+            std::memcpy(view_.up,camera->up,sizeof view_.up);
+            view_.valid=true;
+        }
         time_=ms;
         return out;
     }

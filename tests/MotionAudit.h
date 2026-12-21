@@ -82,6 +82,18 @@ struct MotionCheck {
         }
         return {a->yaw,a->pitch};
     }
+    // Follow a level look with a gradual lift, two circles and the same
+    // high view again. Hold the two stage captures still long enough for
+    // the desktop orbit to settle below the character.
+    static fake::Head canopy(unsigned at) noexcept {
+        static constexpr Key keys[]{
+            {0,0,0},{950,0,0},{2350,0,.44f},{3170,0,.44f},{4150,0,.83f},{5360,0,.83f},
+            {6100,-.12f,.60f},{6590,0,.49f},{7100,.12f,.60f},{7580,0,.71f},
+            {8070,-.12f,.60f},{8560,0,.49f},{9050,.12f,.60f},{9540,0,.71f},
+            {9950,0,.83f},{10900,0,.83f},{12400,0,0},{duration,0,0}
+        };
+        return path(at,keys);
+    }
     static fake::Head skyline(unsigned at) noexcept {
         static constexpr Key keys[]{
             {0,0,0},{800,0,0},{1900,-.5f,.3f},{2650,-.5f,.3f},

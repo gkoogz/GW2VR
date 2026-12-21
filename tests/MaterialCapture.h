@@ -119,9 +119,17 @@ class MaterialCapture {
     // primary pass seed the transparent pass or the next packet.
     using Tiles=std::unordered_map<ID3D11ShaderResourceView*,size_t>;
     Tiles primaryTiles_[2],surfaceTiles_;
+    struct PositionTile {
+        Ptr<ID3D11ShaderResourceView> source;
+        std::shared_ptr<VertexMap> map;
+    };
+    std::unordered_map<ID3D11ShaderResourceView*,PositionTile> positionTiles_;
+    size_t positionBytes_{};
+    unsigned positionPlanes_{},positionLimit_{};
     void clearTiles() noexcept {
         for(auto& tiles:primaryTiles_) tiles.clear();
         surfaceTiles_.clear();
+        positionTiles_.clear();
     }
     size_t tileHits_{};
     BlockPublisher blocks_;
@@ -625,6 +633,79 @@ public:
         }
         return true;
     }
+    // Exact position inputs share the scene's existing staging pool,
+    // nonblocking fence and worker. Never use a reduced colour mip or
+    // a view-sized depth, light or background as a vertex displacement.
+    std::shared_ptr<const VertexSample> vertex(ID3D11DeviceContext* c,VertexRead slots) {
+        if(!c || !slots.valid() || intervalLimit_) return {};
+        Ptr<ID3D11ShaderResourceView> view;
+        c->VSGetShaderResources(slots.resource-1,1,&view);
+        if(!view) return {};
+        auto out=std::make_shared<VertexSample>();
+        if(slots.sampler) {
+            Ptr<ID3D11SamplerState> sampler;
+            c->VSGetSamplers(slots.sampler-1,1,&sampler);
+            if(!sampler) return {};
+            sampler->GetDesc(&out->sampler);
+            if(D3D11_DECODE_IS_COMPARISON_FILTER(out->sampler.Filter)) return {};
+        }
+        auto found=positionTiles_.find(view.Get());
+        if(found!=positionTiles_.end()) {
+            out->map=found->second.map;
+            return out;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        view->GetDesc(&srv);
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) return {};
+        Ptr<ID3D11Resource> resource;
+        Ptr<ID3D11Texture2D> tex;
+        view->GetResource(&resource);
+        if(!resource || FAILED(resource.As(&tex))) return {};
+        D3D11_TEXTURE2D_DESC desc{};
+        tex->GetDesc(&desc);
+        const UINT first=srv.Texture2D.MostDetailedMip;
+        if(desc.ArraySize!=1 || desc.SampleDesc.Count!=1 || first>=desc.MipLevels || first>=15 ||
+           desc.BindFlags!=D3D11_BIND_SHADER_RESOURCE || desc.MiscFlags) return {};
+        const UINT count=std::min(srv.Texture2D.MipLevels,desc.MipLevels-first);
+        if(!count || count>VertexMap::levels) return {};
+        if(planes_.size()+count>2048 || positionPlanes_+count>192) {++positionLimit_;return {};}
+        auto map=std::make_shared<VertexMap>();
+        map->count=count;
+        Plane levels[VertexMap::levels]{};
+        size_t bytes=0;
+        for(UINT i=0;i<count;++i) {
+            auto& level=levels[i];
+            auto image=std::make_shared<TransientImage>();
+            image->w=std::max(1u,desc.Width>>(first+i));
+            image->h=std::max(1u,desc.Height>>(first+i));
+            image->format=srv.Format;
+            if(!VertexMap::shape(image->format,image->w,image->h,image->pitch,level.rows)) return {};
+            bytes+=size_t(image->pitch)*level.rows;
+            map->mips[i]=level.result=std::move(image);
+        }
+        if(bytes+positionBytes_>VertexMap::budget || !fits(bytes,false,false)) {++positionLimit_;return {};}
+        Ptr<ID3D11Device> device;
+        c->GetDevice(&device);
+        auto staging=desc;
+        staging.MipLevels=1;staging.Usage=D3D11_USAGE_STAGING;
+        staging.BindFlags=0;staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        for(UINT i=0;i<count;++i) {
+            const auto& image=*map->mips[i];
+            staging.Width=image.w;staging.Height=image.h;
+            if(!pool_.texture(device.Get(),staging,size_t(image.pitch)*levels[i].rows,levels[i].staging)) return {};
+        }
+        for(UINT i=0;i<count;++i) {
+            c->CopySubresourceRegion(levels[i].staging.Get(),0,0,0,0,tex.Get(),first+i,nullptr);
+            planes_.push_back(std::move(levels[i]));
+        }
+        bytes_+=bytes;positionBytes_+=bytes;positionPlanes_+=count;
+        // UpdateSubresource can replace any DEFAULT mip between draws,
+        // even with no CPU access flag. Only IMMUTABLE permits aliasing.
+        if(desc.Usage==D3D11_USAGE_IMMUTABLE)
+            positionTiles_.emplace(view.Get(),PositionTile{view,map});
+        out->map=std::move(map);
+        return out;
+    }
     void limitInterval(size_t bytes) noexcept {intervalLimit_=bytes;}
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
                 MaterialCapture* programsFrom=nullptr) {
@@ -772,6 +853,8 @@ public:
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { blocks_.cancel(); normals_.reset(); }
     void detailEvidence(scenery::Evidence& e) const noexcept {
+        e.inputs.kiB=unsigned((positionBytes_+1023)/1024);
+        e.inputs.positionBudget=positionLimit_;
         e.blockViews=unsigned(blocks_.count());
         e.sharper=unsigned(upgraded_);
         e.fallback=unsigned(blocks_.fallback());
@@ -925,6 +1008,7 @@ public:
         // Previous copies stay in the frame budget until the GPU finishes.
         // Do not reuse mutable material views across opaque writes.
         surfaceTiles_.clear();
+        positionTiles_.clear();
     }
     void nextFrame() {
         versions_.reset();
@@ -936,6 +1020,7 @@ public:
 #endif
 #endif
         intervalConstants_=0;
+        positionBytes_=positionPlanes_=positionLimit_=0;
         clearTiles();tileHits_=0;
         mirrorInput_.Reset();mirrorCopy_.reset();
         atlasImage_.reset();atlasView_.Reset();

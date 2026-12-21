@@ -338,6 +338,12 @@ struct Addon {
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
+            if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed) {
+                std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u.",
+                    windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
+                    i.vertexReady,i.positionBudget,i.kiB,i.eye[0].placed,i.eye[0].mapped,i.eye[1].placed,i.eye[1].mapped);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& p=e.actor;p.pairs) {
                 std::snprintf(line,sizeof line,"Actor %u. Pairs %u. Near draws / fresh %u/%u. Joined pairs %u. Parts / streamed / animated / retained %u/%u/%u/%u. Changes / backward / mixed / eye mismatch %u/%u/%u/%u. Oldest %u ms. Repair tags / updates L %u/%u R %u/%u.",
                     windowStats.serial,p.pairs,p.nearby,p.fresh,p.joined,p.parts,p.streamed,p.animated,p.retained,
@@ -345,12 +351,14 @@ struct Addon {
                     p.repair[1].tagged,p.repair[1].moved);
                 api->Log(LOGL_INFO,title,line);
             }
-            if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued) {
+            if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued ||
+               f.travel.previous || e.poses.previous || e.poses.withheld) {
                 const auto& scenes=f.travel;
                 const auto& poses=e.poses;
-                std::snprintf(line,sizeof line,"Travel %u. Moving / measured / aligned / step corrections / declined. Scenes %u/%u/%u/%u/%u, poses %u/%u/%u/%u/%u. Fresh poses on older scenes %u. Partial updates kept %u bindings.",
+                std::snprintf(line,sizeof line,"Travel %u. Moving / measured / aligned / step corrections / declined. Scenes %u/%u/%u/%u/%u, poses %u/%u/%u/%u/%u. Fresh poses on older scenes %u. Partial updates kept %u bindings. Fractional steps / previous camera. Scenes %u/%u, poses %u/%u. Withheld %u.",
                     windowStats.serial,scenes.moving,scenes.measured,scenes.aligned,scenes.translated,scenes.rejected,
-                    poses.moving,poses.measured,poses.aligned,poses.translated,poses.rejected,poses.freshOnOlderScene,poses.continued);
+                    poses.moving,poses.measured,poses.aligned,poses.translated,poses.rejected,poses.freshOnOlderScene,poses.continued,
+                    scenes.segment,scenes.previous,poses.segment,poses.previous,poses.withheld);
                 api->Log(LOGL_INFO,title,line);
             }
         }
@@ -1203,11 +1211,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 26}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 27}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 26}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 27}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

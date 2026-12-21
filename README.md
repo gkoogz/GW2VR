@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.26** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.27** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -18,6 +18,8 @@ Open **Ctrl+Alt+V → Settings → Eye resolution**. Drag the scale from 50% to 
 After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
+
+When looking up, GW2 can place its camera below the character while the headset stays above and behind. This release handles more geometry that the desktop camera can see only in part. See [the foliage and walking checks](docs/Review49.md#foliage-and-walking-in-094927) for what has been verified.
 
 In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. While walking or strafing, both updates check whether the game camera and the objects it drew came from different steps. The player gets priority when the pose queue is busy. Verified moving attachments share a pose with their connected body parts. When filling gaps in the scene, the renderer checks whether a newer pose has already replaced that part of the character. See the [player tests](docs/Review49.md#movement-and-resolution-in-094926) and the [offscreen test setup](docs/IsolatedTesting.md).
 

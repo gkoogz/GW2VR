@@ -31,6 +31,11 @@ int main(int argc,char** argv) try {
                    "A trace displaced the baseline, missed its source, or exceeded its staging budget");
         }
     }
+    for(unsigned sample:{5u,10u}) for(int offset=-200;offset<=150;offset+=10) {
+        const auto h=MotionCheck::canopy(unsigned(int(MotionCheck::times[sample])+offset));
+        expect(std::abs(h.yaw)<.00001f && std::abs(h.pitch-.83f)<.00001f && !h.x,
+               "Canopy comparison must hold the same upward pose");
+    }
     using namespace std::chrono_literals;
     // Check against SteamVR's independent projection matrix. A swapped
     // vertical sign silently inflates high-angle coverage over the ground.

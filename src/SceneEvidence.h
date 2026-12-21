@@ -22,10 +22,12 @@ struct PlayerEvidence {
 };
 struct TravelEvidence {
     unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{},continued{};
+    unsigned segment{},previous{},withheld{};
     void add(const TravelEvidence& e) noexcept {
         moving+=e.moving;measured+=e.measured;aligned+=e.aligned;
         translated+=e.translated;rejected+=e.rejected;
         freshOnOlderScene+=e.freshOnOlderScene;continued+=e.continued;
+        segment+=e.segment;previous+=e.previous;withheld+=e.withheld;
     }
 };
 struct Registration {
@@ -33,15 +35,32 @@ struct Registration {
     float displacement{},degrees{};
     TravelEvidence travel;
 };
+// Per-capture staging and per-presentation eye counts are separate.
+// A display may issue the same imported scene more than once.
+struct InputEvidence {
+    unsigned layouts{},ordinary{},unbound{},varying{},placed{};
+    unsigned vertexReads{},vertexStaged{},vertexReady{},positionBudget{},kiB{};
+    struct Eye {unsigned placed{},mapped{};} eye[2]{};
+    void add(const InputEvidence& e) noexcept {
+        layouts+=e.layouts;ordinary+=e.ordinary;unbound+=e.unbound;varying+=e.varying;placed+=e.placed;
+        vertexReads+=e.vertexReads;vertexStaged+=e.vertexStaged;vertexReady+=e.vertexReady;
+        positionBudget+=e.positionBudget;kiB+=e.kiB;
+        for(unsigned i=0;i<2;++i) {
+            eye[i].placed+=e.eye[i].placed;
+            eye[i].mapped+=e.eye[i].mapped;
+        }
+    }
+};
 struct Evidence {
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
+    InputEvidence inputs;
     unsigned candidates{},confirmed{},retired{},missing{},held{},early{},supported{};
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);
+        fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;

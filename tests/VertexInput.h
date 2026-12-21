@@ -3,13 +3,46 @@
 #include <wrl/client.h>
 #include <d3dcompiler.h>
 #include <cstring>
+#include <charconv>
+#include <string_view>
 
 namespace vr {
 // Capturing a complete b0 and both input streams is sufficient to run a
 // position program with its original inputs. A probe that edits constants
 // or runs on WARP has a stricter contract and must not execute loops.
 enum class VertexUse { Unsupported, ExactOnly, Calibratable };
-inline VertexUse classifyVertex(const void* code,SIZE_T length) {
+// DXBC declarations survive stripped reflection metadata. Permit exactly
+// one read-only float Texture2D and at most one ordinary sampler. This
+// covers SampleLevel and Load. Reject arrays, UAVs and indirect tables.
+inline bool positionRead(std::string_view text,VertexRead& read) noexcept {
+    const auto slot=[](std::string_view l,std::string_view prefix,UINT& value) {
+        auto i=l.find(prefix);
+        if(i==l.npos || value) return false;
+        UINT v=0;
+        auto end=l.data()+l.size();
+        auto r=std::from_chars(l.data()+i+prefix.size(),end,v);
+        if(r.ec!=std::errc{} || v>=16 || (r.ptr!=end && *r.ptr!=',' && *r.ptr!=' ' && *r.ptr!='\r')) return false;
+        value=v+1;
+        return true;
+    };
+    VertexRead found;
+    while(!text.empty()) {
+        const auto newline=text.find('\n');
+        auto line=text.substr(0,newline);
+        if(line.find("dcl_resource")!=line.npos &&
+           (line.find("dcl_resource_texture2d ")==line.npos ||
+            line.find("(float,float,float,float)")==line.npos || !slot(line," t",found.resource))) return false;
+        if(line.find("dcl_sampler")!=line.npos &&
+           (line.find("mode_default")==line.npos || !slot(line," s",found.sampler))) return false;
+        if(newline==text.npos) break;
+        text.remove_prefix(newline+1);
+    }
+    if(!found.valid()) return false;
+    read=found;
+    return true;
+}
+inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=nullptr) {
+    if(read) *read={};
     if(!code || length<32 || length>256*1024 || std::memcmp(code,"DXBC",4)) return VertexUse::Unsupported;
     Microsoft::WRL::ComPtr<ID3DBlob> blob;
     if(FAILED(D3DDisassemble(code,length,0,nullptr,&blob))) return VertexUse::Unsupported;
@@ -19,9 +52,12 @@ inline VertexUse classifyVertex(const void* code,SIZE_T length) {
     text.erase(0,first);
     if(text.find("dcl_constantbuffer CB0[")==std::string::npos ||
        text.find("dcl_constantbuffer",text.find("dcl_constantbuffer")+1)!=std::string::npos) return VertexUse::Unsupported;
-    for(auto test:{"dcl_resource","dcl_sampler","dcl_uav","dcl_interface","dcl_function","dcl_thread_group",
+    for(auto test:{"dcl_uav","dcl_interface","dcl_function","dcl_thread_group",
                    "vertex_id","instance_id","dcl_input_sgv","dcl_input_siv","\ncall"})
         if(text.find(test)!=std::string::npos) return VertexUse::Unsupported;
+    if(text.find("dcl_resource")!=std::string::npos || text.find("dcl_sampler")!=std::string::npos) {
+        if(!read || text.find("\nloop")!=std::string::npos || !positionRead(text,*read)) return VertexUse::Unsupported;
+    }
     return text.find("\nloop")!=std::string::npos ? VertexUse::ExactOnly : VertexUse::Calibratable;
 }
 // One vertex input contract for material replay and source-depth replay.

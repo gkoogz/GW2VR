@@ -202,6 +202,82 @@ void running() {
     expect(count>1200 && !missScene && !missPose && worstScene<.002f && worstPose<.002f,
            "Adjacent camera sample displaced a moving scene or character");
 }
+// Keep the desk heading independent of a circling headset during a right
+// hold. A delayed camera report isn't always exactly one player step off.
+// Project fixed targets in the *current* eyes after registering each
+// source. Measuring a camera delta alone misses parallax on a near target.
+void circles() {
+    const auto saved=avatar;
+    unsigned eyes=0,fullSlips=0,poseSlips=0,disagreements=0;
+    float sceneWorst=0,poseWorst=0;
+    for(int axis=0;axis<4;++axis) for(bool steer:{false,true}) {
+        avatar=saved;
+        Scene data;
+        CameraFit fit;
+        auto feed=std::make_shared<AnimationFeed>();
+        auto approx=clip;
+        approx.unitsPerMeter*=.99969f;
+        for(auto& part:data.mesh.parts) part.source=approx;
+        feed->reference=approx;
+        WalkTravel history;
+        double ms=100;
+        for(unsigned n=0;n<192;++n) {
+            const float phase=n*.084f;
+            const float yaw=steer?.32f*std::sin(.43f*phase):.10f;
+            const float right=axis==0||axis==2?0.f:axis==1?1.f:-1.f;
+            const float front=axis==1||axis==3?0.f:axis==0?1.f:-1.f;
+            const float dt=.016f+.006f*std::cos(phase*3);
+            const Point side{std::cos(yaw),0,std::sin(yaw)},ahead{-side.z,0,side.x};
+            const auto step=(side*right+ahead*front+Point{0,.035f,0})*(n<3?0.f:5.8f*dt);
+            (Point::read(avatar.position)+step).write(avatar.position);
+            ms+=1000.*dt;
+            auto measured=history.finish(avatar,ms);
+            const auto rig=[&](float p){return orbit(yaw+.20f*std::cos(p),-.25f+.12f*std::sin(p));};
+            auto report=rig(phase);
+            const float offsets[]={0,.38f,-.65f,0,-1.45f,1,0,1.32f};
+            const float offset=n<3 ? 0 : offsets[n%8];
+            auto truth=rig(phase+.084f*offset);
+            (Point::read(truth.position)+step*offset).write(truth.position);
+            data.pose(truth,true);
+            AnimationFrame frame;
+            frame.camera=report;frame.player=measured;frame.time=uint64_t(ms);frame.ordinal=2;
+            for(unsigned j=0;j<data.draws.size();++j) {
+                auto& s=data.draws[j];
+                feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+                expect(frame.place(j+1,s.cb.data(),UINT(s.cb.size())),"Circle pose binding");
+            }
+            feed->registerView(frame);
+            fit.update(report,measured,data.draws,data.mesh,n+1,frame.time);
+            const auto actual=Rigid::from(truth);
+            const auto full=Rigid::from(report),pose=Rigid::from(frame.camera);
+            const auto eye=Rigid::from(orbit(yaw+.20f*std::cos(phase+.31f),-.25f+.12f*std::sin(phase+.31f)));
+            for(int i=0;i<2;++i) {
+                ++eyes;
+                // Use Frame's measured horizontal and vertical tangents.
+                const float sx=1973.f/(i?2.88366f:2.89151f),sy=1973.f/(i?2.89969f:2.90582f);
+                const auto origin=Point::read(avatar.position)+Point{0,2.5f,0}-ahead*5.f+side*(i?.032f:-.032f);
+                const auto image=[&](Point p) {
+                    const auto q=eye.unrotate(p-origin);
+                    expect(q.z>1,"Circle target behind viewer");
+                    return Point{sx*q.x/q.z,sy*q.y/q.z,0};
+                };
+                float fs=0,ps=0;
+                for(const Point target:{origin+ahead*4.f+side*1.1f,origin+ahead*9.f-side*2.f,origin+ahead*31.f}) {
+                    const auto local=actual.local(target),ref=image(target);
+                    fs=std::max(fs,std::sqrt((image(full.world(local))-ref).norm2()));
+                    ps=std::max(ps,std::sqrt((image(pose.world(local))-ref).norm2()));
+                }
+                if(offset && !frame.registered) ++disagreements;
+                fullSlips+=fs>.5f;poseSlips+=ps>.5f;
+                sceneWorst=std::max(sceneWorst,fs);poseWorst=std::max(poseWorst,ps);
+            }
+        }
+    }
+    avatar=saved;
+    std::printf("Right hold, WASD, circling head: %u eyes. Over half a pixel: scene %u, poses %u, unverified %u. Peak %.4f / %.4f px.\n",
+                eyes,fullSlips,poseSlips,disagreements,sceneWorst,poseWorst);
+    expect(!fullSlips && !poseSlips && !disagreements,"Variable travel misregistered a camera during a head circle");
+}
 void travelChecks() {
     WalkTravel travel;
     WalkAvatar a{{0,0,0},true};
@@ -241,6 +317,87 @@ void travelChecks() {
         expect(changed==(k==8),"Uncorroborated translation was applied or a measured step was lost");
         expect(Rigid::from(test).agrees(changed?pose:report,.00001f,.001f),"Partial pose on rejection");
     }
+}
+void conflictedSamples() {
+    const auto camera=orbit(.32f,-.21f);
+    const auto reported=Rigid::from(camera);
+    const auto arm=OrbitSample::read(camera.position,camera.front,avatar.position);
+    const Point step{.12f,0,0};
+    for(int i=0;i<8;++i) {
+        Registration evidence{};
+        evidence.inliers=i==4?11:18;
+        auto sample=camera;
+        auto model=reported;
+        const auto fraction=i==1?-1.4f:(i==2?1.8f:.43f);
+        model.p=model.p+step*fraction;
+        if(i==3) model.p.y+=.02f;
+        const auto changed=ViewRegistration::apply(reported,model,arm,i!=5,i!=6,evidence,sample,
+                                                   i==7 ? Point{} : step);
+        expect(changed==(i<2) && evidence.travel.segment==unsigned(changed) &&
+               Rigid::from(sample).agrees(changed?model:reported,.00001f,.001f),
+               "Fractional travel accepted the wrong axis, distance or source");
+    }
+    // The previous camera was shortened by a wall. It is only evidence
+    // when it agrees with the draw transforms in every component.
+    auto wall=camera;
+    wall.position[1]+=.38f;
+    WalkTravel history;
+    history.finish(avatar,100,&wall);
+    auto actor=avatar;
+    actor.position[0]+=.08f;
+    auto measured=history.sample(actor,116);
+    expect(measured.previous.valid && !history.sample(actor,100).previous.valid &&
+           !history.sample(actor,186).previous.valid,"Previous camera exceeded its clock window");
+    actor.position[0]+=12;
+    expect(!history.sample(actor,116).previous.valid,"Camera witness survived teleport");
+    history.reset();
+    expect(!history.sample(measured,117).previous.valid,"Camera evidence persisted across worlds");
+    for(unsigned i=0;i<6;++i) {
+        auto last=measured.previous;
+        if(i==1) last.p[0]+=.02f;
+        if(i==2) last.forward[0]+=.002f;
+        if(i==3) last.up[1]+=.002f;
+        Registration stats{};stats.inliers=i==4?10:18;
+        auto sample=camera;
+        const auto ok=ViewRegistration::apply(reported,Rigid::from(wall),arm,true,i!=5,stats,sample,step,&last);
+        expect(ok==(i==0) && stats.travel.previous==unsigned(ok),"Previous camera used without corroboration");
+    }
+    Scene data;
+    auto feed=std::make_shared<AnimationFeed>(),front=std::make_shared<AnimationFeed>();
+    front->scene=7;feed->scene=8;feed->prior=front;feed->reference=clip;
+    auto packet=[&](const good_render::Camera& actual,unsigned ordinal,uint64_t time) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->ordinal=ordinal;f->camera=camera;f->player=avatar;f->time=time;
+        step.write(f->player.step);
+        data.pose(actual,true);
+        for(unsigned i=0;i<data.draws.size();++i) {
+            auto& d=data.draws[i];
+            feed->witness[i+1]={uintptr_t(i%2+1),i+1};
+            expect(f->place(i+1,d.cb.data(),UINT(d.cb.size())),"Creating camera-conflict sample");
+        }
+        return f;
+    };
+    auto good=packet(camera,2,120);
+    feed->publish(good);
+    expect(good->registered && front->latest==good && feed->latest==good,"First camera not latched");
+    auto disputed=packet(wall,3,132);
+    feed->publish(disputed);
+    CameraDelta delta{};
+    expect(disputed->conflict && !disputed->relative(camera,avatar,110,135,delta) && feed->withheld==1 &&
+           front->latest==good && feed->latest==good,"Fresh but contradictory camera evicted a verified pose");
+    feed->accept(disputed);
+    feed->publish(packet(camera,4,119));
+    expect(feed->latest==good && front->latest==good,"Backwards timestamp or conflict admitted");
+    auto matched=packet(wall,5,140);
+    matched->player.previous=measured.previous;
+    feed->publish(matched);
+    expect(feed->latest==matched && front->latest==matched && matched->registered && matched->travel.previous &&
+           Rigid::from(matched->camera).agrees(Rigid::from(wall),.00004f,.002f),"Valid pose did not resume");
+    auto sparse=packet(wall,6,140);
+    for(auto& vote:feed->witness) vote.binding=1;
+    feed->publish(sparse);
+    expect(feed->latest==sparse && !sparse->conflict && !sparse->registered,
+           "Equal timestamp or lack of evidence blocked an ordinary update");
 }
 struct Props {
     Scene scene;
@@ -503,7 +660,7 @@ void testSavedMotion() {
 }
 
 int main() try {
-    testSavedMotion();precision();running();travelChecks();
+    testSavedMotion();precision();running();travelChecks();circles();conflictedSamples();
     testRegistration(true);testRegistration(false);reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

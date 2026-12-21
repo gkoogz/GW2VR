@@ -1,6 +1,11 @@
 // One six-index mesh. Slot 1 carries three independent positions, sizes and
 // texture coordinates. The calibration and material devices are separate.
 #include "NativeStereo.h"
+#include "FrameLens.h"
+#include "CalibrationCache.h"
+#include "LitStereo.h"
+#include <DirectXMath.h>
+#include "MaterialCapture.h"
 #include "WarpReplay.h"
 #include <cmath>
 #include <cstdio>
@@ -96,14 +101,16 @@ Snapshot fixture(bool nearLast) {
     return s;
 }
 struct Renderer {
+    D3D_DRIVER_TYPE driver;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Texture2D> color,staging;
     ComPtr<ID3D11RenderTargetView> target;
     NativeStereo native;
-    Renderer() {
-        expect(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,
-              D3D11_SDK_VERSION,&device,nullptr,&ctx)),"Private instance device");
+    explicit Renderer(D3D_DRIVER_TYPE type=D3D_DRIVER_TYPE_WARP):driver(type) {
+        const auto hr=D3D11CreateDevice(nullptr,type,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&ctx);
+        if(type==D3D_DRIVER_TYPE_HARDWARE && hr==DXGI_ERROR_UNSUPPORTED) return;
+        expect(SUCCEEDED(hr),"Private instance device");
         D3D11_TEXTURE2D_DESC d{};
         d.Width=width;d.Height=height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
         d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -142,6 +149,8 @@ struct Renderer {
         }
     }
 };
+#include "VertexMapTests.inl"
+#include "CanopyTests.inl"
 // Three copies of one rigid part move in and out of GW2's source
 // camera. The third copy stays inside a wider headset frustum.
 struct Repeated {
@@ -602,7 +611,22 @@ void replay(Renderer& r,bool nearLast) {
     expect(mesh.parts.empty() && mesh.vertices.empty(),"Calibrated truncated instance buffer");
 }
 } // namespace
-int main() try {
+int main(int argc,char** argv) try {
+    if(argc==2 && (!std::strcmp(argv[1],"--canopy-hardware") || !std::strcmp(argv[1],"--canopy"))) {
+        Renderer r(!std::strcmp(argv[1],"--canopy")?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
+        if(!r.device) return 77;
+        canopy(r);
+        expect(r.device->GetDeviceRemovedReason()==S_OK,"Lost canopy device");
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--position-hardware")) {
+        Renderer gpu(D3D_DRIVER_TYPE_HARDWARE);
+        if(!gpu.device) return 77;
+        positionTextures(gpu);
+        expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost position map device");
+        return 0;
+    }
+    expect(argc==1,"Unrecognised instance test option");
     Renderer r;
     replay(r,false);
     replay(r,true);
@@ -610,6 +634,7 @@ int main() try {
     shaderTurn(r);
     walking(r);
     individualPlacement(r);
+    positionTextures(r);
     retiredBatch(r);
     expect(r.device->GetDeviceRemovedReason()==S_OK,"Lost instance device");
     std::puts("PASS: instanced stream calibration, three UV selections, two draw orders, 8/4 px disparity and truncation.");

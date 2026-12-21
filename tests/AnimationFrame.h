@@ -31,14 +31,14 @@ struct AnimationFrame {
     uint64_t time{};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
-    bool registered{};
+    bool registered{},conflict{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
     // bindings shared by that pair of consecutive captures, including
     // matching topology for verified streamed pieces.
     std::array<uint16_t,maxSlots+1> fromPrevious{};
     bool newerThan(const AnimationFrame& other) const noexcept {
-        return scene==other.scene ? ordinal>other.ordinal : scene>other.scene;
+        return time>=other.time && (scene==other.scene ? ordinal>other.ordinal : scene>other.scene);
     }
     bool place(unsigned slot,const void* dataIn,UINT bytes,const void* vertex=nullptr,UINT vertexBytes=0) {
         if(vertexBytes && (!vertex || vertexBytes%4 || vertexBytes>PlayerGeometry::maxPiece ||
@@ -104,7 +104,7 @@ struct AnimationFrame {
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
-        return count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
+        return !conflict && count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
                (alreadyShown || now-start<=lifetime || (registered && now-time<=lifetime)) &&
                locate(camera,player,time,base,feet,start,now,toBase);
     }
@@ -118,6 +118,7 @@ struct AnimationFeed {
     std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
     std::weak_ptr<AnimationFeed> prior;
     std::shared_ptr<const AnimationFrame> latest;
+    std::atomic<unsigned> withheld{};
     // The producer builds a new list for every full scene. This is
     // scheduling information, never an independent source of geometry.
     std::array<uint8_t,AnimationFrame::maxSlots+1> priority{},streamed{};
@@ -269,6 +270,7 @@ struct AnimationFeed {
         }
     }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
+        if(!frame || frame->conflict) return;
         auto old=std::atomic_load(&latest);
         while(!old || frame->newerThan(*old))
             if(std::atomic_compare_exchange_weak(&latest,&old,frame)) return;
@@ -286,7 +288,7 @@ struct AnimationFeed {
     scenery::Registration registerView(AnimationFrame& f) {
         using Match=scenery::ViewRegistration;
         scenery::Registration stats;
-        f.registered=false;
+        f.registered=f.conflict=false;
         const auto step=scenery::Point::read(f.player.step);
         stats.travel.moving=step.norm2()>0;
         if(!f.player.valid || !reference.valid() || f.count<4) return stats;
@@ -311,9 +313,14 @@ struct AnimationFeed {
         if(Match::consensus(views,true,pose,stats.inliers)) {
             metric.adjust(pose,reported,orbit,reference.unitsPerMeter,step.norm2()>0);
             const bool calibrated=metric.known(reference.unitsPerMeter);
-            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step);
+            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
             f.registered=calibrated && stats.inliers>=12 &&
                 (stats.corrected || pose.agrees(reported,.00004f,.004f));
+            // A freshly timestamped pose can still be in the wrong camera.
+            // Only a calibrated majority across independent bindings can
+            // contradict the report. Missing witnesses alone are harmless.
+            f.conflict=calibrated && stats.inliers>=12 && !f.registered &&
+                       !pose.agrees(reported,.0003f,.012f);
         }
         return stats;
     }
@@ -341,6 +348,10 @@ struct AnimationFeed {
         }
 #endif
         frame->scene=scene;
+        if(frame->conflict) {
+            withheld.fetch_add(1,std::memory_order_relaxed);
+            return; // Leave both mailboxes and any latched pair intact.
+        }
         if(frame->ordinal>1) accept(frame);
         if(front && front->scene+1==scene) front->accept(frame);
     }

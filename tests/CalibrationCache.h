@@ -58,6 +58,9 @@ public:
     // Instance count may vary between frames. A valid declaration always
     // addresses the full set of rebased, densely packed instance records.
     static bool validStreams(const Snapshot& d) {
+        if(d.vs && d.vs->vertex.active() &&
+           (!d.vs->vertex.valid() || !d.vertexSample || !d.vertexSample->map || !d.vertexSample->map->valid()))
+            return false;
         bool vertex=false,instance=false;
         for(const auto& a:d.layout) {
             if(a.slot>1 || a.step!=a.slot) return false;

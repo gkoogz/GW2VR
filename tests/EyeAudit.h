@@ -38,6 +38,7 @@ class EyeAudit {
     audit::StabilityTrace trace_;
 #endif
     const bool skyline=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "skyline")!=INVALID_FILE_ATTRIBUTES;
+    const bool canopy=skyline && GetFileAttributesA(GW2VR_AUDIT_DIR "canopy")!=INVALID_FILE_ATTRIBUTES;
     // A separate bounded take compares every measured desktop depth
     // point with both reprojected eyes. Exclude the startup pose and
     // exchange the detailed shader snapshots for the two depth images.
@@ -280,6 +281,8 @@ class EyeAudit {
     mutable size_t pendingBytes_{};
     mutable bool imageError_{};
     const bool allStages_=GetFileAttributesA(GW2VR_AUDIT_DIR "stages")!=INVALID_FILE_ATTRIBUTES;
+    const bool inputs_=allStages_ && canopy && !linkCheck && !visibility &&
+                       GetFileAttributesA(GW2VR_AUDIT_DIR "compare-input")!=INVALID_FILE_ATTRIBUTES;
     // Exchange two intermediate previews for the four-channel light
     // and normal observations without increasing the staging budget.
     const bool channels_=checking && skyline && !visibility && allStages_ &&
@@ -502,7 +505,7 @@ public:
                 const auto at=unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now()-poseStart).count());
                 audit::motionCheck.ms=std::min(at,Check::duration);
-                auto head=fixedHead?fake::Head{}:gentle?Check::gentle(at):revolution?Check::revolution(at):
+                auto head=fixedHead?fake::Head{}:canopy?Check::canopy(at):gentle?Check::gentle(at):revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);
                 if(reverseYaw) head.yaw=-head.yaw;
@@ -621,6 +624,25 @@ public:
 #endif
 #ifdef GW2VR_FRAME_AUDIT
     bool checkLinks() const {return linkCheck && !timingOnly && record && samplePasses();}
+    // Both passes share the same captured scene, eye pose and animation.
+    // At the first hold, omit the restored input paths in the whole pipeline.
+    // At each hold also save the opposite native Z from this exact frame.
+    bool omitRestored() const {return inputs_ && running && n<=stages_.first;}
+    bool checkInputs() const {return inputs_ && !timingOnly && record && samplePasses();}
+    void inputStats(unsigned index,bool opposite,const NativeStereo& scene) const {
+        if(!checkInputs()) return;
+        const auto& s=scene.submission();
+        FILE* f=nullptr;
+        if(!append(&f,"input-coverage.tsv") && f) {
+            std::fprintf(f,"%u %u %u %u %u %u %u %u\n",n,index,unsigned(opposite),
+                         unsigned(scene.omitRestored),s.draws,s.placed,s.mapped,s.omitted);
+            std::fclose(f);
+        }
+    }
+    void inputDepth(ID3D11DeviceContext* ctx,NativeStereo& scene) const {
+        write(ctx,scene.depthView(),0,"alternate-depth");
+        inputStats(0,true,scene);
+    }
     void compareLinks(ID3D11DeviceContext* ctx,ID3D11View* rt,unsigned index,
                       const char* name,unsigned tested=0) const {
         if(!checkLinks()) return;
@@ -695,6 +717,11 @@ public:
             trace_.sample(ctx,rt,unsigned(pairs.size())-index,index,sequence,directory);
 #endif
         if(!record) return;
+#ifdef GW2VR_FRAME_AUDIT
+        // Exchange two intermediate stereo pairs for exact-pose alternate
+        // depth controls. Stay inside the original simulator staging cap.
+        if(!inputs_ || (n!=1 && n!=8))
+#endif
         write(ctx,rt,index,"final");
 #if defined(GW2VR_BOUNDED_STUDY) || defined(GW2VR_FRAME_AUDIT)
         if(!index && !visibility && skyline && n==0)
