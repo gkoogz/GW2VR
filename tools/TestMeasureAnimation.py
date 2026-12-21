@@ -37,6 +37,30 @@ class MotionCadence(unittest.TestCase):
         self.assertEqual(out["refreshed_skin_fraction"], .625)
         self.assertEqual(out["mesh_transfers"]["eligible_bytes_skipped"], .75)
 
+        self.assertEqual(out["bindings"]["older_bindings"], 1)
+        self.assertEqual(out["bindings"]["backward_ms"]["median"], 10)
+
+    def test_different_cameras_and_retained_bindings(self):
+        # Draw 2 keeps scene 6, ordinal 2 across two partial refreshes.
+        held = 5 + (16 << 16) + (1 << 24) + (2 << 25)
+        self.pairs((100, 80, 6, 2, 2, 2, 2, 6, 90, 3, 5),
+                   (115, 80, 6, 1, 2, 2, 2, 7, 105, 3, held),
+                   (120, 80, 6, 2, 2, 2, 2, 7, 110, 3, held + (5 << 16)),
+                   (125, 105, 7, 0, 0, 1, 0, 0, 0, 4))
+        (self.path / "structure.tsv").write_text("6 2 13 1 42 32 1 50 400 8 0 0 0 0 0 0\n")
+        out = report(self.path, shapes=[13])
+        self.assertEqual(out["bindings"]["older_bindings"], 0)
+        self.assertEqual(out["bindings"]["held_bindings"], 2)
+        self.assertEqual(out["bindings"]["changes"], 2)
+        self.assertEqual(out["shapes"][13]["distinct"], 1)
+
+    def test_invalid_retained_timestamp_and_duplicates(self):
+        for packed in (3, 5 + (122 << 16) + (1 << 25), 5 + (1 << 16) + (3 << 25)):
+            self.pairs((100, 80, 6, 2, 2, 2, 2, 6, 90, 3, 5),
+                       (115, 80, 6, 3, 2, 2, 2, 6, 105, 3, packed))
+            with self.assertRaises(ValueError):
+                report(self.path)
+
     def test_no_skin_is_not_a_pose(self):
         self.pairs((100, 60, 6, 0, 0, 0, 0, 0, 0), (125, 100, 7, 0, 0, 0, 0, 0, 0))
         out = report(self.path)

@@ -986,9 +986,9 @@ public:
             if(!fopen_s(&file,GW2VR_AUDIT_DIR "animation-eyes.tsv","a") && file) {
                 std::fprintf(file,"%llu %llu %u %u %u %u %u %u %u %llu",pairTime_,liveTime_,sequence_,index,
                              p.poseOrdinal,p.refreshed,p.skinned,p.skinUpdates,p.poseScene,p.poseTime);
-                // The high bits identify the submitted source draw in
-                // structure.tsv. The low bit says which constants it bound.
-                for(unsigned j=0;j<p.samples;++j) std::fprintf(file," %u",unsigned(p.actors[j]));
+                // Draw index, pose flag and optional per-draw pose age.
+                // See tools/MeasureAnimation.py for the packed layout.
+                for(unsigned j=0;j<p.samples;++j) std::fprintf(file," %llu",p.actors[j]);
                 std::fputc('\n',file);
                 std::fclose(file);
             }

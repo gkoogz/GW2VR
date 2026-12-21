@@ -1271,6 +1271,175 @@ void actorOrder(const Snapshot& base) {
     std::puts("PASS: reordered mobs, crossings, displacement, disappearance and cross-scene association.");
 }
 
+// Validate admission without a device, including the case in which
+// the new pose already fills the dynamic constant buffer.
+void poseLimits() {
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->scene=14;
+    auto old=std::make_shared<AnimationFrame>();
+    auto next=std::make_shared<AnimationFrame>();
+    old->scene=next->scene=14;
+    old->ordinal=2;next->ordinal=3;
+    old->time=72;next->time=88;
+    std::array<uint8_t,272> data{};
+    data[271]=17;
+    expect(old->place(5,data.data(),272) && old->place(6,data.data(),272) &&
+           next->place(8,data.data(),272),"Pose limit fixture");
+    CameraDelta origin{};
+    origin.translation[0]=.5f;
+    auto hold=[&] {return PoseContinuity::prepare(*feed,*next,*old,origin,nullptr);};
+    expect(!hold(),"Unconfirmed roster admitted poses");
+    feed->ready=true;
+    expect(!hold(),"Unused rows entered a sparse pose");
+    feed->ready=false;
+    feed->selected[5]=1;
+    feed->ready=true;
+    const auto kept=hold();
+    expect(kept && kept->bytes()==512 && kept->count()==1,"Bad carry size or count");
+    auto read=[&](unsigned slot,unsigned bytes) {
+        return PoseContinuity::lookup(*next,origin,kept.get(),14,slot,bytes);
+    };
+    const auto row=read(5,272);
+    expect(row && row.retained && row.time==72 && row.ordinal==2 && row.scene==14 &&
+           row.camera->translation[0]==.5f && !read(5,256) && !read(6,272) &&
+           !read(0,272) && !read(AnimationFrame::maxSlots+1,272),"Bad sparse pose identity");
+    auto upload=next->data;
+    upload.resize(upload.size()+kept->bytes());
+    kept->append(upload.data());
+    expect(row.slice->valid(upload.size(),272) && upload.at(row.slice->first+271)==17,
+           "Incorrect sparse upload");
+    next->time=60;
+    expect(!hold(),"Admitted backwards time");
+    next->time=88;next->scene=16;
+    expect(!hold(),"Crossed a scene gap");
+    next->scene=14;next->ordinal=2;
+    expect(!hold(),"Repeated an old update");
+    next->ordinal=3;
+    next->data.resize(AnimationFrame::maxBytes-256);
+    expect(!hold(),"Exceeded the upload budget");
+    next->data.resize(AnimationFrame::maxBytes-512);
+    expect(hold()!=nullptr,"Exact fit did not use the available space");
+    ++old->rows[5].first;
+    expect(!hold(),"Retained an invalid prior range");
+    std::puts("PASS: same-scene animation admission, alignment, slot identity and upload limit.");
+}
+
+// Real ranged constant buffers, two consecutive skinned draws and two
+// eyes. When a pose contains only one binding the other must neither jump
+// to the base animation nor inherit the newer binding's camera.
+void sparseUpdates(const Snapshot& base) {
+    good_render::Camera camera{};
+    camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
+    WalkAvatar feet{{0,0,2},true};
+    auto constants=[&](float x) {
+        DirectX::XMFLOAT4X4 result;
+        DirectX::XMStoreFloat4x4(&result,DirectX::XMMatrixTranslation(x,0,0)*
+            DirectX::XMMatrixPerspectiveFovLH(camera.fov,camera.aspect,n,f));
+        return result;
+    };
+    auto panel=[&](unsigned slot,float x) {
+        auto actor=base;
+        actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        actor.indices.resize(6);
+        actor.animationSlot=slot;
+        const auto m=constants(x);
+        assign(actor.cb,&m,sizeof m);
+        return actor;
+    };
+    std::vector<Snapshot> actors{panel(2,-1.2f),panel(5,1.2f)};
+    const auto source=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;
+    mesh.parts={{0,source},{1,source}};
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->scene=7;
+    feed->select(actors,mesh,{});
+    Replay xr({base});
+    auto start=[&] {
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+        expect(xr.native.count()==2,"Missing sparse animation fixture");
+    };
+    start();
+    auto update=[&](const std::shared_ptr<AnimationFeed>& stream,unsigned ordinal,uint64_t t,
+                    float origin,unsigned left,float x,unsigned right,float y) {
+        auto frame=std::make_shared<AnimationFrame>();
+        frame->time=t;frame->ordinal=ordinal;
+        frame->camera=camera;frame->camera.position[0]=origin;
+        frame->player=feet;
+        const auto a=constants(x-origin),b=constants(y-origin);
+        if(left) expect(frame->place(left,&a,sizeof a),"Left actor update");
+        if(right) expect(frame->place(right,&b,sizeof b),"Right actor update");
+        stream->publish(frame);
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,t+6);
+    };
+    auto check=[&](float a,float b,bool animate=true) {
+        for(float offset:{-.032f,.032f}) {
+            auto image=xr.draw(offset,false,nullptr,animate);
+            for(unsigned i=0;i<2;++i) {
+                double sum=0;
+                unsigned count=0;
+                for(unsigned p=i*w/2;p<(i+1)*w/2;++p)
+                    if(image[w*(h/2)+p].g>170) {sum+=p+.5;++count;}
+                const double wanted=w*.5+(double(i?b:a)-offset)*w*.25;
+                if(count!=80 || std::abs(sum/count-wanted)>.05) {
+                    std::printf("Actor %u, expected %.2f, got %.2f, coverage %u\n",i,wanted,count?sum/count:0,count);
+                    throw std::runtime_error("A partial update rewound a draw or used the wrong camera");
+                }
+            }
+        }
+    };
+    check(-1.2f,1.2f);
+    update(feed,2,1016,.16f,2,-.96f,5,.88f);
+    check(-.96f,.88f);
+    update(feed,3,1032,-.24f,2,-.80f,0,0);
+    check(-.80f,.88f);
+    expect(xr.native.poseTravel().continued==1,"Missing sparse update counter");
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,1045);
+    expect(!xr.native.poseTravel().continued,"Counted the same sparse pose twice");
+    check(-.80f,.88f);
+    update(feed,4,1048,.08f,2,-.64f,0,0);
+    check(-.64f,.88f);
+    update(feed,5,1064,-.08f,0,0,5,.72f);
+    check(-.64f,.72f);
+    // While the successor is being prepared only the second draw is
+    // linked. Old constants must never create a draw in the successor.
+    auto next=std::make_shared<AnimationFeed>();
+    next->scene=8;next->prior=feed;next->link(12,5);next->link(14,2);
+    update(next,2,1080,.32f,0,0,12,.56f);
+    check(-.64f,.56f);
+    update(next,3,1096,-.08f,14,-.88f,0,0);
+    check(-.88f,.56f);
+    check(-1.2f,1.2f,false);
+    // Both updates above belong to the incoming scene. Its first
+    // presentation must keep their own timestamps, rebased to the new
+    // camera. The first scene's slot numbers have no meaning here.
+    NativeStereo prior=std::move(xr.native);
+    actors={panel(14,-1.2f),panel(12,1.2f)};
+    next->select(actors,mesh,{});
+    feed=next;
+    start();
+    xr.native.inheritAnimation(prior);
+    auto newCamera=camera;
+    newCamera.position[0]=.16f;
+    xr.native.animate(xr.ctx.Get(),newCamera,feet,1070,1140);
+    check(-1.04f,.40f);
+    check(-1.2f,1.2f,false);
+    // Repeat with a later start. The earlier actor pose predates this
+    // scene, so its rest position must win even though the slots match.
+    start();
+    xr.native.inheritAnimation(prior);
+    xr.native.animate(xr.ctx.Get(),newCamera,feet,1088,1140);
+    check(-1.04f,1.2f);
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,0);
+    check(-1.2f,1.2f);
+    feed=std::make_shared<AnimationFeed>();
+    actors={panel(2,-1.2f),panel(5,1.2f)};
+    feed->scene=7;feed->select(actors,mesh,{});
+    start();
+    update(feed,2,1096,-.16f,0,0,5,.80f);
+    check(-1.2f,.80f);
+    std::puts("PASS: sparse pose order, alternating cameras, successor, reference, pause and scene reset.");
+}
+
 void betweenScenes(const Snapshot& base) {
     auto actor=base;
     actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
@@ -1346,16 +1515,19 @@ void betweenScenes(const Snapshot& base) {
     expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center)<.05,"Menu retained a live pose");
     CameraDelta delta{};
     expect(!pose->relative(camera,feet,1000,1121,delta),"Accepted an unverified late replacement");
+    // A published frame is immutable. Submit a separate verified sample.
+    pose=std::make_shared<AnimationFrame>(*pose);
+    ++pose->ordinal;
     pose->registered=true;
     expect(pose->relative(camera,feet,1000,1121,delta),"Discarded a verified 61 ms old pose");
     expect(!pose->relative(camera,feet,1000,1181,delta),"Revived an expired pose");
     expect(!pose->relative(camera,feet,939,1121,delta),"Exceeded the source-to-pose interval");
     expect(!pose->relative(camera,feet,1000,1059,delta),"Accepted a future pose");
+    next->accept(pose);
     handoff(false,1168);
     xr.native.animate(xr.ctx.Get(),camera,feet,1045,1170);
     expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center-20)<.05,
            "Freshly verified pose did not reach the eye on an older scene");
-    pose->registered=false;
     camera.fov+=.1f;
     expect(!pose->relative(camera,feet,1000,1070,delta),"Pose crossed a projection change");
     std::puts("PASS: independent animated mesh, offset camera, stereo latch, source reference and expiry.");
@@ -1367,6 +1539,8 @@ void run() {
     actorOrder(draws.front());
     residentGeometry(draws.front());
     betweenScenes(draws.front());
+    poseLimits();
+    sparseUpdates(draws.front());
     transparentPane(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);

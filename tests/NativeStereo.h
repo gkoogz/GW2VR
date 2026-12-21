@@ -64,7 +64,7 @@ public:
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
 #ifdef GW2VR_FRAME_AUDIT
-        std::array<uint16_t,AnimationFrame::maxSlots> actors{};
+        std::array<uint64_t,AnimationFrame::maxSlots> actors{};
         unsigned samples{};
 #endif
         double cpuMs{};
@@ -1951,7 +1951,8 @@ public:
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
-            bool priorPose=false,priorProjection=false;
+            const CameraDelta* priorPose=nullptr;
+            bool priorProjection=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
@@ -1981,12 +1982,12 @@ public:
                 const bool transition=(reflected || measureTransmission) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
                 const auto& c=reuseState && previous && !transition && previous+1==&call ? call.changes : full;
-                const auto* updated=refreshPose && !merged ?
-                    animation_.lookup(call.animationSlot,call.animationBytes) : nullptr;
+                const auto updated=refreshPose && !merged ?
+                    animation_.lookup(call.animationSlot,call.animationBytes) : PoseContinuity::Binding{};
                 // The normal binding deltas describe the original scene.
-                // Entering or leaving a pose run also changes the camera
-                // matrix and requires an explicit slot-zero rebind.
-                const bool retarget=priorPose!=bool(updated);
+                // Consecutive updates can belong to different camera
+                // samples when only part of a pose was refreshed.
+                const bool retarget=priorPose!=updated.camera;
                 const bool direct=projected && !merged && !updated && call.projected.count;
                 const bool switchProjection=direct!=priorProjection;
                 if(!direct && (c.transform || retarget || switchProjection)) {
@@ -1995,7 +1996,7 @@ public:
                     if(reflected) {
                         if(!reflectionClipMatrix(call.source,*reflected,matrix)) continue;
                     } else {
-                        const auto* transformPose=updated ? &animation_.delta() :
+                        const auto* transformPose=updated ? updated.camera :
                             call.interval ? &intervals_[call.interval-1].toCurrent : &pose;
                         if(!eyePointMatrix(call.source,eye,matrix,transformPose)) continue;
                         transform.depth[2]=call.source.zScale;
@@ -2057,7 +2058,7 @@ public:
                     if(changeBuffer) ranged->VSSetConstantBuffers1(0,1,&projected,&call.projected.first,&call.projected.count);
                     ++submission_.direct;
                 } else if(updated) {
-                    animation_.bind(ranged.Get(),*updated);
+                    animation_.bind(ranged.Get(),*updated.slice);
                     ++submission_.refreshed;
                     submission_.skinUpdates+=call.skinned;
                     submission_.poseOrdinal=animation_.ordinal();
@@ -2136,12 +2137,24 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
                 if(trace && effectsOnly) trace->drawn(ctx,call);
                 if(!merged && call.skinned && submission_.samples<submission_.actors.size() &&
-                   call.primaryOrdinal<32767)
-                    submission_.actors[submission_.samples++]=uint16_t(2*call.primaryOrdinal+bool(updated));
+                   call.primaryOrdinal<32767) {
+                    uint64_t encoded=2*call.primaryOrdinal+bool(updated);
+                    if(updated.retained) {
+                        // Low 16 bits stay compatible with the original audit.
+                        // The upper fields identify the actual old constants,
+                        // even for poses that share a millisecond timestamp.
+                        static_assert(AnimationFrame::lifetime<255);
+                        const auto gap=animation_.captured()-updated.time;
+                        encoded|=(gap+1)<<16;
+                        encoded|=uint64_t(animation_.sceneId()-updated.scene)<<24;
+                        encoded|=uint64_t(updated.ordinal)<<25;
+                    }
+                    submission_.actors[submission_.samples++]=encoded;
+                }
 #endif
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
                 if(!merged) submission_.skinned+=call.skinned;
-                priorPose=updated!=nullptr;
+                priorPose=updated.camera;
                 priorProjection=direct;
                 submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);

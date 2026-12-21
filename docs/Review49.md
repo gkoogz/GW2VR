@@ -1,6 +1,14 @@
-# GW2VR 0.9.49.22 · Experimental rendering review
+# GW2VR 0.9.49.23 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Partial animation updates in 0.9.49.23
+
+A newer animation sample can omit some parts of a character. Those draws used to revert to the original full scene for a few frames, even as the rest of the character kept moving. [Pose continuity](Animation.md#when-an-update-is-incomplete) keeps the last eligible constants and the matching camera for each omitted draw. It can never add an actor to the scene.
+
+* In a 500-pixel-wide D3D11 software stereo test, alternating updates previously moved an unchanged part by 40 pixels. A second case moved it 100 pixels when the next scene became active. Both now stay within 0.05 pixel of the expected position in both eyes. The tests also cover a different camera for each part, a pose that predates the scene, a menu, a channel reset and a full upload buffer.
+* The offline [binding replay](../tools/ReplayBindings.cpp) processed 48 older simulator recordings of live GW2. The recordings contained 40,968 stereo pairs and 5,774,577 observations of skinned draws. Within a full scene, 24,057 draws used older animation data than their previous appearance in 3,579 pairs. Replaying those decisions with the new code left 91 such observations in one pair. That pair had no recorded refresh and the replay resets there. These counts describe animation timing. They cannot tell which pixels were visible or measure perceived judder.
+* The replay uses small tagged constants to verify slot, timestamp and camera. It resets on a full scene change. The stereo tests exercise the scene change separately. A separate estimate using actual recorded sizes found a peak of 4.07 MiB for all incoming data plus the omitted skinned rows, across 2,250 partial updates with both sizes available. That estimate excludes missing size records and any additional rigid rows. The renderer still limits the total to 6 MiB.
 
 ## Walking in 0.9.49.22
 
@@ -23,7 +31,7 @@ A brief sideways snap can occur on a straight run when the reported camera and t
 | Square, keep diagonal angle | 100.00 | 56.11 | 49.69 | 48.85 |
 | Square, keep horizontal angle | 100.00 | 78.22 | 70.10 | 65.97 |
 
-Each column compares the same poses within one run. The Fixed recording has 937 pairs and the Orbit recording has 983. The two runs use different scenes and trajectories, so they cannot rank the two cameras. These are image-plane intersections only. A real window change can also affect the game lens, submitted geometry and workload. A useful option would have to preserve horizontal coverage while adding vertical coverage.
+Each column compares the same poses within one run. The Fixed recording has 937 pairs and the Orbit recording has 983. The two runs use different scenes and trajectories, so they cannot rank the two cameras. These are image-plane intersections only. A real window change can also affect the game lens, submitted geometry and workload. A useful option would have to preserve horizontal coverage while adding vertical coverage. The [historical WSGF report](https://www.wsgf.org/dr/guild-wars-2/en) describes different behavior for single and multiple screens. A controlled test on the current client would compare a 2,560 × 1,440 source with a 1,920 × 1,920 source, which has exactly the same pixel count. Record both lens angles at identical zoom before measuring overlap and game time.
 
 The desktop render supplies world submissions, material bindings, depth and lighting to the add-on. Hiding the final desktop picture behind a small menu would leave those costs in place. Keep the game visible and measure changes in source resolution separately from eye resolution before making any default change.
 

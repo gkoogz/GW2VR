@@ -43,21 +43,27 @@ struct AnimationFrame {
         ++count;
         return true;
     }
+    // The slot may already have been presented while the full scene
+    // was still uploading. Rebuild its transform in the new base frame
+    // with the same bounds as the original stereo pair.
+    static bool locate(const good_render::Camera& source,const WalkAvatar& actor,uint64_t captured,
+                       const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
+                       uint64_t now,CameraDelta& toBase) noexcept {
+        if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>lifetime ||
+           !(std::abs(source.fov-base.fov)<.0001f) || !(std::abs(source.aspect-base.aspect)<.0001f) ||
+           !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(actor.position),
+                                1.f+.04f*float(captured-start))) return false;
+        return relativeCamera(source,base,toBase) && toBase.rotation[8]>.7f;
+    }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
                   uint64_t now,CameraDelta& toBase,bool alreadyShown=false) const noexcept {
         // A newly captured actor can have a much younger timestamp than
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
-        if(!player.valid || !feet.valid || !time || !start || time<start || time>now ||
-           time-start>lifetime || (!alreadyShown && now-start>lifetime &&
-                (!registered || now-time>lifetime)) ||
-           !count || !ordinal || data.empty() || data.size()>maxBytes ||
-           data.size()%256 || !(std::abs(camera.fov-base.fov)<.0001f) ||
-           !(std::abs(camera.aspect-base.aspect)<.0001f) ||
-           !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(player.position),
-                                1.f+.04f*float(time-start))) return false;
-        return relativeCamera(camera,base,toBase) && toBase.rotation[8]>.7f;
+        return count && ordinal && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
+               (alreadyShown || now-start<=lifetime || (registered && now-time<=lifetime)) &&
+               locate(camera,player,time,base,feet,start,now,toBase);
     }
 };
 struct AnimationFeed {

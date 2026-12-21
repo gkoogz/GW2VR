@@ -336,12 +336,12 @@ struct Addon {
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
-            if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene) {
+            if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued) {
                 const auto& scenes=f.travel;
                 const auto& poses=e.poses;
-                std::snprintf(line,sizeof line,"Travel %u. Moving / measured / aligned / step corrections / declined. Scenes %u/%u/%u/%u/%u, poses %u/%u/%u/%u/%u. Fresh poses on older scenes %u.",
+                std::snprintf(line,sizeof line,"Travel %u. Moving / measured / aligned / step corrections / declined. Scenes %u/%u/%u/%u/%u, poses %u/%u/%u/%u/%u. Fresh poses on older scenes %u. Partial updates kept %u bindings.",
                     windowStats.serial,scenes.moving,scenes.measured,scenes.aligned,scenes.translated,scenes.rejected,
-                    poses.moving,poses.measured,poses.aligned,poses.translated,poses.rejected,poses.freshOnOlderScene);
+                    poses.moving,poses.measured,poses.aligned,poses.translated,poses.rejected,poses.freshOnOlderScene,poses.continued);
                 api->Log(LOGL_INFO,title,line);
             }
         }
@@ -1205,11 +1205,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 22}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 23}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 22}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 23}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

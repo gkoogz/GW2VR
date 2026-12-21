@@ -4,11 +4,11 @@ namespace vr::scenery {
 // Only aggregate counts and maximum corrections leave the capture worker.
 // All positional evidence and short-lived object IDs stay in memory.
 struct TravelEvidence {
-    unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{};
+    unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{},continued{};
     void add(const TravelEvidence& e) noexcept {
         moving+=e.moving;measured+=e.measured;aligned+=e.aligned;
         translated+=e.translated;rejected+=e.rejected;
-        freshOnOlderScene+=e.freshOnOlderScene;
+        freshOnOlderScene+=e.freshOnOlderScene;continued+=e.continued;
     }
 };
 struct Registration {

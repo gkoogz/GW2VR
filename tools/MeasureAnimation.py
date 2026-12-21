@@ -40,6 +40,59 @@ def sequence(keys, span):
                 reversals=sum(x > y for x, y in zip(keys, keys[1:])))
 
 
+def draw_sample(sample, packed):
+    """Decode original and extended animation-eyes columns."""
+    draw = (packed & 65535) >> 1
+    if packed < 65536:
+        if packed & 1:
+            return draw, (sample[8], sample[4]), sample[9], False
+        return draw, (sample[2], 1), sample[1], False
+    gap = ((packed >> 16) & 255) - 1
+    scene, ordinal = sample[8] - ((packed >> 24) & 1), packed >> 25
+    when = sample[9] - gap
+    if (not packed & 1 or not 0 <= gap <= 120 or not sample[1] <= when <= sample[0] or
+            scene < sample[2] or not 1 <= ordinal <= 0xffffffff or
+            (scene, ordinal) >= (sample[8], sample[4])):
+        raise ValueError("Invalid retained animation binding")
+    return draw, (scene, ordinal), when, True
+
+
+def binding_cadence(eyes):
+    """Measure consecutive uses of the same draw inside one complete scene."""
+    if not eyes or any(len(s) != 10 + s[6] for s in eyes):
+        return None
+    last = {}
+    scene = None
+    changes = lost = retained = retained_pairs = observed = 0
+    backwards = []
+    for row in eyes:
+        if row[2] != scene:
+            last = {}
+            scene = row[2]
+        current = {}
+        rewound = held = False
+        for packed in row[10:]:
+            draw, key, when, kept = draw_sample(row, packed)
+            if draw in current:
+                raise ValueError("Duplicate draw in one stereo pair")
+            current[draw] = (key, when)
+            observed += 1
+            retained += kept
+            held |= kept
+            if draw in last:
+                old_key, old_time = last[draw]
+                changes += key != old_key
+                if when < old_time:
+                    backwards.append(old_time - when)
+                    rewound = True
+        lost += rewound
+        retained_pairs += held
+        last = current
+    return dict(samples=observed, changes=changes, older_bindings=len(backwards),
+                pairs_with_older_bindings=lost, backward_ms=age(backwards),
+                held_bindings=retained, pairs_with_held_bindings=retained_pairs)
+
+
 def track_shapes(path, eyes, shapes, span):
     # Only follow unique local shape labels that also occur in the
     # full capture. Identical meshes are not a persistent actor ID.
@@ -52,10 +105,10 @@ def track_shapes(path, eyes, shapes, span):
     for sample in eyes:
         if len(sample) != 10 + sample[6]:
             raise ValueError("Per-draw tracking requires the extended simulator trace")
-        for draw in sample[10:]:
-            shape = identity.get((sample[2], draw >> 1))
+        for packed in sample[10:]:
+            draw, key, _, _ = draw_sample(sample, packed)
+            shape = identity.get((sample[2], draw))
             if shape is not None:
-                key = (sample[8], sample[4]) if draw & 1 else (sample[2], 1)
                 seen[shape].append(key)
     return {k: dict(pairs=len(v), coverage=fraction(len(v), len(eyes)), **sequence(v, span))
             for k, v in seen.items()}
@@ -90,6 +143,7 @@ def report(path, skip=5, shapes=()):
                pairs_hz=rate(len(eyes)-1, span),
                full_scenes=sequence([s[2] for s in eyes], span),
                pose_samples=sequence(keys, span),
+               bindings=binding_cadence(skinned),
                scene_age_ms=age([s[0] - s[1] for s in eyes]),
                pose_age_ms=age([s[0] - (s[9] if s[7] else s[1]) for s in skinned]),
                refreshed_skin_fraction=fraction(sum(s[7] for s in eyes), sum(s[6] for s in eyes)))

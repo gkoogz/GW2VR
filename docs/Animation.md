@@ -24,6 +24,12 @@ The [scenery history](Scenery.md) has a different job. It can supply a previousl
 
 Each eye uses the sample’s capture camera for the affected draws. The desktop reference, saved scenery, shadow, reflection and screen-space inputs retain their original timing. Transparent wing effects can therefore lag the animated mesh. The fast path cannot introduce a missing enemy, repair a culled object, or guarantee every piece of a character updates together.
 
+## When an update is incomplete
+
+[PoseContinuity](../tests/PoseContinuity.h) can keep a previously presented draw on its most recent pose when the next sample has no update for it. Each row keeps the camera used to draw that pose. The renderer checks the slot and constant-buffer size, then uploads the missing rows alongside the new sample in one transfer. New data has priority under the 6 MiB limit.
+
+The full scene controls visibility. A missing update cannot create another copy of a mesh. On a scene change only an update originating in the incoming scene can follow it. Its slot correspondence, time, player position and lens must still match. The eye transform is recomputed from the original capture camera. A changed channel, pause or map reset discards pending rows.
+
 ## Measuring a simulator recording
 
 Run the following against the folder containing `animation-eyes.tsv` from a local frame audit.
@@ -34,4 +40,13 @@ python tools/MeasureAnimation.py path/to/eyes
 
 The tool checks matching left and right rows before skipping the first five scene numbers for timing. Rates use the number of changes over elapsed time. A newer sample shown on two successive scenes counts once. A pair with no skeletal draws provides no evidence of a character pose. The reported rate is for the aggregate stream whenever at least one skinned draw uses a pose. Use the separate coverage, age and reversal counts as well. None of these counters measures what the headset compositor ultimately displays.
 
-With `motion-survey` and an extended per-draw recording, use `--shape N` for a shape label in column 3 of `structure.tsv`. Match the visible character back to its scene and draw using the optional owner pass. Only unique shapes within a scene can be tracked this way. The low bit of each extra eye column flags the new constants. The remaining bits give the source draw index. The same label across maps or runs has no meaning. Keep recordings local.
+With `motion-survey` and an extended per-draw recording, use `--shape N` for a shape label in column 3 of `structure.tsv`. Match the visible character back to its scene and draw using the optional owner pass. Only unique shapes within a scene can be tracked this way. The low bit of each extra eye column flags animation constants and bits 1–15 give the source draw index. For a held update the remaining bits encode the time gap plus one in milliseconds (16–23), the difference in scene numbers (24) and the original ordinal (25 and up). The same label across maps or runs has no meaning. Keep recordings local.
+
+The `bindings` result counts drops in the timestamp of the same skinned draw within a full scene. It reports held rows separately. Use `--skip 0` to include startup. For older extended recordings without held rows, the offline replay checks the same draw and time sequence with the new selection code.
+
+```powershell
+cmake --build build --config Release --target ReplayBindings
+build/Release/ReplayBindings.exe path/to/eyes/animation-eyes.tsv
+```
+
+The replay uses synthetic constants with known contents. It checks the upload offsets and camera choice independently for every recorded draw. It does not simulate missed capture deadlines or estimate frame rate.
