@@ -38,7 +38,7 @@ class MaterialCapture {
         std::shared_ptr<TransientImage> result;
         UINT rows{};
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        bool light{},immutable{};
+        bool light{},immutable{},busy{};
     };
     std::mutex guard_;
     std::unordered_map<ID3D11PixelShader*,Entry> programs_;
@@ -51,6 +51,22 @@ class MaterialCapture {
     };
     std::vector<DiffusePair> diffusePairs_;
     std::vector<Plane> planes_;
+    size_t busy_{},recovered_{};
+    void tryMap(ID3D11DeviceContext* c,Plane& p) noexcept {
+        auto& image=*p.result;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        const HRESULT hr=c->Map(p.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+        p.busy=hr==DXGI_ERROR_WAS_STILL_DRAWING;
+        if(p.busy) {++busy_;return;}
+        if(FAILED(hr)) {++failed_;return;}
+        if(!m.pData || m.RowPitch<image.pitch) {
+            c->Unmap(p.staging.Get(),0);
+            ++failed_;
+            return;
+        }
+        p.mapped=m;
+        image.pendingCopy=true;
+    }
     StagePool pool_;
     ImmutableImages immutable_;
     SceneColorVersions versions_;
@@ -774,19 +790,21 @@ public:
         inputAudit_.poll(c);
 #endif
         for(auto& p:planes_) {
-            auto& image=*p.result;
-            if(image.light || image.blocks) continue;
-            D3D11_MAPPED_SUBRESOURCE m{};
-            if(FAILED(c->Map(p.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
-                ++failed_;continue;
-            }
-            if(!m.pData || m.RowPitch<image.pitch) {
-                c->Unmap(p.staging.Get(),0);
-                ++failed_;continue;
-            }
-            p.mapped=m;
-            image.pendingCopy=true;
+            const auto& image=*p.result;
+            if(!image.light && !image.blocks && !p.mapped.pData && !p.busy) tryMap(c,p);
         }
+    }
+    // An event can finish slightly before a staging texture is mappable.
+    // The capture thread gets one more nonblocking attempt after other
+    // setup. Never touch a successful map, failed resource or keyed view.
+    bool retryBusy(ID3D11DeviceContext* c) noexcept {
+        if(!busy_) return true;
+        busy_=0;
+        for(auto& p:planes_) if(p.busy) {
+            tryMap(c,p);
+            if(p.mapped.pData) ++recovered_;
+        }
+        return !busy_;
     }
     void copyReadback() {
         for(auto& p:planes_) {
@@ -826,10 +844,13 @@ public:
                 pool_.recycle(p.staging);
             } catch(...) {} // Optional caches never prevent later unmaps.
         }
+        failed_+=busy_;
+        busy_=0;
         planes_.clear();
     }
     void resolve(ID3D11DeviceContext* c) {
         mapReadback(c);
+        retryBusy(c);
         try { copyReadback(); }
         catch(...) { unmapReadback(c); throw; }
         unmapReadback(c);
@@ -918,7 +939,7 @@ public:
         pool_.nextFrame();
         immutable_.advance();
         blocks_.next();
-        bytes_=visited_=matched_=ready_=sampled_=failed_=0;
+        bytes_=visited_=matched_=ready_=sampled_=failed_=busy_=recovered_=0;
         gpuBytes_=gpuFallbacks_=overlayBytes_=0;
         lightDescription_={};
         lightPlanes_=lightBinds_=missingProgram_=0;
@@ -930,7 +951,8 @@ public:
         std::ostringstream out;
         out<<"Pixel programs observed "<<registered_<<" | excluded "<<unsupported_<<" | eligible "<<(programs_.size()-diffusePrograms_)
             <<" | draws checked "<<visited_<<" | matched "<<matched_<<" | complete "<<sampled_<<" | ready "<<ready_
-            <<" | copied image bytes "<<(bytes_-gpuBytes_-blocks_.bytes())<<" | map failures "<<failed_<<" | material "<<pool_.report();
+            <<" | copied image bytes "<<(bytes_-gpuBytes_-blocks_.bytes())<<" | map failures "<<(failed_+busy_)
+           <<" | map recoveries "<<recovered_<<" | material "<<pool_.report();
         out<<"\nColor pass | missing PS "<<missingProgram_<<" | light views "<<lightPlanes_
             <<" | light bindings "<<lightBinds_;
         for(int i=0;i<16;++i) if(lostSlot_[i]) out<<" | missing t"<<i<<" "<<lostSlot_[i];

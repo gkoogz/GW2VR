@@ -1,6 +1,24 @@
-# GW2VR 0.9.49.15 · Experimental rendering review
+# GW2VR 0.9.49.16 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Per-eye position rows in 0.9.49.16
+
+Some opaque draws now send the eye projection directly to the original vertex program on the private rendering device. This saves an extra geometry stage on every eligible triangle. The renderer reads a program's layout once and accepts only an isolated sequence of four dot products with a point whose fourth component is exactly one. It checks the captured depth law, deduplicates packed ranges and writes a single buffer per view. The game device and shader bytecode stay unchanged.
+
+Unrecognised programs, old scenery, skeletal pose updates, biased depth, glass and effects retain their existing paths. The same fallback covers missing D3D11.1 range support, the 2 MiB page limit or a failed upload. Reflection guides retain the original clip calculation. A trial applying the new path there changed the presence of depth at 932 and 745 pixels in two 2480² samples, mostly on edges.
+
+In a same-frame comparison in Lion's Arch, 483 of 743 and 542 of 856 main draws used the direct route. Across both stereo pairs at 2480 × 2480, average worst-channel differences ranged from 0.016 to 0.032 on a 0–255 scale. Between 65 and 160 pixels per eye differed by more than 15. The largest contiguous group above that threshold was two pixels. This test compares two projection paths over identical inputs. It cannot establish that GW2 supplied every object.
+
+After removing the comparison renders, a gentle turn with simulated head steering produced 1,804 eye images. Of 1,746 tracked transitions, none had a common shift over one pixel at the 620 × 620 tracking resolution. The 95th percentile shift was 0.080 pixels and the peak was 0.902 pixels. A timing-only repeat delivered 73.43 pairs/s after the first 1.2 seconds. Median GPU time for geometry on reused pairs was 1.42 ms, compared with 1.82 ms in the previous timing survey. The latter had the game camera still. Scene content and input differed.
+
+The worst gap was 82.18 ms with 75.62 ms in the graphics driver flush. The 95th percentile gap was 19.56 ms. This still misses a 12.5 ms refresh budget. A physical Steam Frame check remains necessary.
+
+### Busy texture copies
+
+One regression test found a race on the CPU staging fallback when the shared lighting surface was occupied. Even after the GPU event, 48 of 4,000 forced fallback reads reported `DXGI_ERROR_WAS_STILL_DRAWING`. All returned correct data later. The forced fallback rate does not measure how often this happens in gameplay.
+
+The game now checks those busy copies once more after other setup, with `DO_NOT_WAIT` on both attempts. It leaves successful maps and GPU tickets alone, then continues even if a texture is still unavailable. The offline test can wait for up to a second to check both aliases against the source. This also covers the smaller packets of short-lived effects.
 
 ## Stereo timing in 0.9.49.15
 

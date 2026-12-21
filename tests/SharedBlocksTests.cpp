@@ -203,10 +203,11 @@ void material(Device& game,Device& eyes) {
         // just after the event. Only this single-plane fixture waits. Never
         // remap a successful view or enter this loop for a GPU publication.
         const auto deadline=GetTickCount64()+1000;
-        while(!image->blocks && !image->pendingCopy && GetTickCount64()<deadline) {
+        while(!capture.retryBusy(game.ctx.Get())) {
+            expect(GetTickCount64()<deadline,"Busy material staging timeout");
             Sleep(1);
-            capture.mapReadback(game.ctx.Get());
         }
+        expect(image->blocks || image->pendingCopy,"No usable material copy");
         auto data=capture.take(game.ctx.Get(),pending,[](auto*,auto*,auto&){return false;});
         capture.copyReadback();
         capture.unmapReadback(game.ctx.Get());

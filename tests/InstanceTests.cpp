@@ -501,6 +501,51 @@ void sharedSurfacePages(Renderer& r,const SurfaceMesh& mesh) {
     input[1]=2;
     expect(!colliding.add(input,again,1) && !again.count[1],"Oversized buffer exposed an invalid range");
 }
+// Fold the eye matrix only into isolated position rows. Alternate those
+// draws with a regular VS + GS, keeping the same PS, input and constants
+// where possible. A stale range or a GS left on will break these panels.
+void directProjection(Renderer& r) {
+    Snapshot regular=fixture(false),dot=regular;
+    dot.vs=std::make_shared<Program>();
+    dot.vs->code=compile(R"(
+        cbuffer Camera:register(b0) { float4 rows[4]; };
+        struct V { float4 position:SV_Position; float2 uv:TEXCOORD0; };
+        V main(float2 corner:POSITION,float3 offset:TEXCOORD1,float2 extent:TEXCOORD2,float2 uv:TEXCOORD3) {
+            V v;
+            float4 p=float4(offset+float3(corner*extent,0),1);
+            v.position=float4(dot(p,rows[0]),dot(p,rows[1]),dot(p,rows[2]),dot(p,rows[3]));
+            v.uv=uv;
+            return v;
+        })","vs_5_0");
+    const float transposed[]{
+        units,0,0,0, 0,units/.6f,0,0, 0,0,units,-units*.1f, 0,0,units,0
+    };
+    dot.cb=copyBytes(transposed,sizeof(transposed));
+    expect(bool(ProjectionRows::inspect(dot.vs->code.data(),dot.vs->code.size())),"No isolated rows");
+    expect(!ProjectionRows::inspect(regular.vs->code.data(),regular.vs->code.size()),"Misidentified VS");
+    for(bool first:{true,false}) {
+        std::vector<Snapshot> batch;
+        SurfaceMesh mesh;
+        for(unsigned i=0;i<3;++i) {
+            auto s=((i==1)!=first)?dot:regular;
+            s.instances=copyBytes(s.instances.data()+i*s.instanceStride,s.instanceStride);
+            s.instanceCount=1;
+            batch.push_back(std::move(s));
+            mesh.parts.emplace_back();
+            mesh.parts.back().draw=i;
+            mesh.parts.back().source={{1,.6f},units,1,-units*.1f};
+        }
+        for(bool packed:{true,false,true}) {
+            r.native.init(r.device.Get(),batch,mesh,{},packed);
+            expect(r.native.count()==3 && !r.native.failed(),"Partial packed projection");
+            for(int side:{-1,1,-1}) {
+                r.verify(side);
+                expect(r.native.submission().direct==(packed?(first?2u:1u):0u),"Wrong direct set");
+            }
+        }
+    }
+}
+
 void replay(Renderer& r,bool nearLast) {
     auto draw=fixture(nearLast);
     SurfaceMesh mesh;
@@ -561,6 +606,7 @@ int main() try {
     Renderer r;
     replay(r,false);
     replay(r,true);
+    directProjection(r);
     shaderTurn(r);
     walking(r);
     individualPlacement(r);

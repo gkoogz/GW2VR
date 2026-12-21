@@ -153,8 +153,9 @@ class DrawBatch {
         }
         // Only after the next complete packet's fence. No flush or spin.
         void map(ID3D11DeviceContext* c) {
-            pages.map(c);
             materials.mapReadback(c);
+            pages.map(c);
+            materials.retryBusy(c);
             for(size_t i=0;i<work.size();++i) {
                 const auto& stamp=stamps[i];
                 if(!stamp.accepted) continue;
@@ -555,6 +556,7 @@ class DrawBatch {
         slices.reserve(work_.size());
         const auto beforeGeometry=monotonicMs();
         pages_.map(ctx);
+        materials_.retryBusy(ctx);
         const auto geometryMapMs=monotonicMs()-beforeGeometry;
         for(auto& p:work_) {
             auto& data=p.draw;

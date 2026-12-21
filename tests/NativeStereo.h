@@ -12,6 +12,7 @@
 #include "GpuStreams.h"
 #include "MeshResidency.h"
 #include "VertexInput.h"
+#include "ProjectionRows.h"
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "AnimationPair.h"
@@ -59,7 +60,7 @@ public:
         // calls and one transform upload per draw, excluding raster changes
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
-        unsigned backgroundCopies{};
+        unsigned backgroundCopies{},direct{};
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
 #ifdef GW2VR_FRAME_AUDIT
@@ -134,6 +135,7 @@ private:
         Ptr<ID3D11InputLayout> layout;
         Buffer vb,ib,cb,perInstance;
         Ranges ranges;
+        ProjectionPage::Range projected;
         std::array<Buffer,4> constants;
         std::array<View,16> textures;
         std::array<Ptr<ID3D11SamplerState>,16> samplers;
@@ -354,6 +356,7 @@ private:
     unsigned bufferHits_{},bufferCreates_{},programHits_{},layoutHits_{};
     size_t bufferBytesReused_{},bufferCacheBytes_{};
     bool canOffset_{};
+    ProjectionPage projections_;
     size_t packedDraws_{},packedBytes_{},packedRanges_{};
     // The sampled key is a lookup hint only. Require identical bytes, size
     // and role before recycling a buffer. No game device object is retained.
@@ -402,6 +405,7 @@ private:
         Ptr<ID3D11GeometryShader> gs;
         std::vector<Layout> layouts;
         unsigned frame{};
+        ProjectionRows rows;
     };
     struct Pixel {
         std::vector<uint8_t> bytes;
@@ -658,7 +662,7 @@ private:
             if(sources.size()>1) links_->prepare(sources);
         } catch(...) {} // vertex() still validates every program on use
     }
-    void vertex(const Snapshot& s,Call& d) {
+    ProjectionRows vertex(const Snapshot& s,Call& d) {
         const auto& code=s.vs->code;
         const auto key=fingerprint(code.data(),code.size(),0);
         const auto range=vertices_.equal_range(key);
@@ -673,7 +677,7 @@ private:
             for(const auto& l:cached->layouts) if(l.matches(s.layout)) {
                 ++layoutHits_;
                 d.layout=l.gpu;
-                return;
+                return cached->rows;
             }
             break;
         }
@@ -684,10 +688,11 @@ private:
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
             check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),link.bytecode->GetBufferSize(),nullptr,&d.gs));
             if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit))
-                cached=&vertices_.emplace(key,Vertex{code,d.vs,d.gs,{},serial_})->second;
+                cached=&vertices_.emplace(key,Vertex{code,d.vs,d.gs,{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
         }
         check(VertexInput::create(device_.Get(),s,&d.layout));
         if(cached && cached->layouts.size()<16) cached->layouts.push_back({s.layout,d.layout});
+        return cached?cached->rows:ProjectionRows{};
     }
     Ptr<ID3D11SamplerState> sampler(const D3D11_SAMPLER_DESC& desc) {
         for(const auto& entry:samplers_)
@@ -764,7 +769,7 @@ private:
         d.sample=fringe_.sample;d.primaryOrdinal=drawIndex;
 #endif
 #endif
-        vertex(s,d);
+        const auto cameraRows=vertex(s,d);
         const auto buffers=Clock::now();
         programMs_+=Ms(buffers-programs).count();
         const auto* page=cache.pages;
@@ -867,6 +872,9 @@ private:
         imageMs_+=Ms(Clock::now()-imageStart).count();
         if(instanced) {instances_+=s.instanceCount;++instanceCalls_;}
         if(d.ranges.count[0]) ++packedDraws_;
+        if(d.ranges.count[0] && !d.surface && !d.refractive && !skeletal && !interval &&
+           d.overlay==OverlayBlend::None && !d.sourceDepthBias)
+            d.projected=projections_.add(cameraRows,s.cb,d.source,d.ranges.first[0]);
         if(draws_.empty()) displayEncoded_=s.displayEncoded;
         else d.changes=compareBindings(draws_.back(),d);
         // The clip projection can be identical while the game camera
@@ -988,6 +996,7 @@ public:
             }
         }
         draws_.clear();
+        projections_.reset(canOffset_ && allowPacking);
         saved_={};
         rolling_={};
         fringe_=std::move(fringe);
@@ -1113,6 +1122,7 @@ public:
                 ++failed_;
             }
         }
+        projections_.reserve(device);
         images_=cache.views.size();
         if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) return;
         // The original VS runs unchanged. The material link remaps clip
@@ -1867,10 +1877,14 @@ public:
         auto* activeDepth=depthState_.Get();
         const bool comparePrimary=includeMerged && rolling_.views && !privateDepth &&
                                   referenceZ_ && referenceLens_.valid();
+        // The reflection guide preserves the game's clip z, including
+        // its rounding near the waterline. Only project ordinary eyes.
+        auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
+            projections_.upload(ctx,eye) : nullptr;
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
-            bool priorPose=false;
+            bool priorPose=false,priorProjection=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
@@ -1906,7 +1920,9 @@ public:
                 // Entering or leaving a pose run also changes the camera
                 // matrix and requires an explicit slot-zero rebind.
                 const bool retarget=priorPose!=bool(updated);
-                if(c.transform || retarget) {
+                const bool direct=projected && !merged && !updated && call.projected.count;
+                const bool switchProjection=direct!=priorProjection;
+                if(!direct && (c.transform || retarget || switchProjection)) {
                     MaterialTransform transform{};
                     auto& matrix=transform.clip;
                     if(reflected) {
@@ -1967,19 +1983,26 @@ public:
                 if(c.index) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
                 if(c.layout) ctx->IASetInputLayout(call.layout.Get());
                 if(c.vs) ctx->VSSetShader(call.vs.Get(),nullptr,0);
-                if(updated) {
+                const bool changeBuffer=direct ?
+                    (!previous || !reuseState || switchProjection || previous->projected.first!=call.projected.first) :
+                    (c.vertexConstants || updated || retarget || switchProjection);
+                if(direct) {
+                    if(changeBuffer) ranged->VSSetConstantBuffers1(0,1,&projected,&call.projected.first,&call.projected.count);
+                    ++submission_.direct;
+                } else if(updated) {
                     animation_.bind(ranged.Get(),*updated);
                     ++submission_.refreshed;
                     submission_.skinUpdates+=call.skinned;
                     submission_.poseOrdinal=animation_.ordinal();
                     submission_.poseScene=animation_.sceneId();
                     submission_.poseTime=animation_.captured();
-                } else if(c.vertexConstants || retarget) {
+                } else if(changeBuffer) {
                     if(call.ranges.count[0])
                         ranged->VSSetConstantBuffers1(0,1,call.cb.GetAddressOf(),call.ranges.first,call.ranges.count);
                     else ctx->VSSetConstantBuffers(0,1,call.cb.GetAddressOf());
                 }
-                if(c.gs) ctx->GSSetShader(call.gs.Get(),nullptr,0);
+                const bool changeGS=direct ? (!previous || switchProjection || !reuseState) : (c.gs || switchProjection);
+                if(changeGS) ctx->GSSetShader(direct?nullptr:call.gs.Get(),nullptr,0);
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
                 const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
                 if(bindTextures) {
@@ -2045,7 +2068,8 @@ public:
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
                 if(!merged) submission_.skinned+=call.skinned;
                 priorPose=updated!=nullptr;
-                submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+(c.vertexConstants || updated || retarget)+c.gs+c.ps+
+                priorProjection=direct;
+                submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}

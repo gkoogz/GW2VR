@@ -425,6 +425,15 @@ void exercise(Device& game,Device& eyes) {
         c->UpdateSubresource(surface.Get(),0,nullptr,zero.data(),width*4,0);
         game.fence();
         capture.mapReadback(c);
+        // The intentionally occupied light surface uses CPU staging.
+        // A driver may still report WAS_STILL_DRAWING after the event.
+        // Only the test waits to verify the exact copy and both aliases.
+        const auto deadline=GetTickCount64()+1000;
+        while(!capture.retryBusy(c)) {
+            expect(GetTickCount64()<deadline,"Busy light staging timeout");
+            Sleep(1);
+        }
+        expect(capture.retryBusy(c),"Ready light remapped");
         std::vector<Snapshot> batch(2);
         auto noConstants=[](ID3D11DeviceContext*,ID3D11Buffer*,std::vector<uint8_t>&){return false;};
         for(unsigned i=0;i<2;++i) {
