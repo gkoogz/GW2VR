@@ -1,5 +1,7 @@
 #pragma once
 #include <d3d11.h>
+#include <wrl/client.h>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 
@@ -16,6 +18,19 @@ inline bool software(int argc,char** argv) {
        !SetProcessAffinityMask(GetCurrentProcess(),process&(~process+1)))
         throw std::runtime_error("Cannot limit the software test process to one core");
     return true;
+}
+inline bool hardware(ID3D11Device* gpu) {
+    if(!gpu || gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0) return false;
+    // A sandbox can expose a software adapter even when vGPU was requested.
+    Microsoft::WRL::ComPtr<IDXGIDevice> dx;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> details;
+    DXGI_ADAPTER_DESC1 d{};
+    if(FAILED(gpu->QueryInterface(IID_PPV_ARGS(&dx))) || FAILED(dx->GetAdapter(&adapter)) ||
+       FAILED(adapter.As(&details)) || FAILED(details->GetDesc1(&d))) return false;
+    std::printf("D3D11 adapter %ls, feature level 0x%04X, software %u.\n",
+                d.Description,UINT(gpu->GetFeatureLevel()),unsigned(bool(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)));
+    return !(d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE);
 }
 inline bool create(bool warp,IDXGIAdapter* adapter,UINT flags,ID3D11Device** gpu,
                    ID3D11DeviceContext** ctx) {

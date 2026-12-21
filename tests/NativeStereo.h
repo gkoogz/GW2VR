@@ -16,6 +16,7 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "AnimationPair.h"
+#include "PlayerPresentation.h"
 #include "EyeOwners.h"
 #include "LateTrace.h"
 #include "OrbitCapture.h"
@@ -63,6 +64,7 @@ public:
         unsigned backgroundCopies{},direct{};
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
+        PlayerSubmission player;
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
         unsigned samples{};
@@ -110,7 +112,7 @@ private:
         unsigned extraInstances{};
         scenery::Token token{};
         scenery::MotionPermits::Id stationary{};
-        unsigned animationSlot{},animationBytes{};
+        unsigned animationSlot{},animationBytes{},animatedVertices{};
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
         unsigned sample{},primaryOrdinal{};
@@ -789,7 +791,7 @@ private:
         d.skinned=skeletal;
         if(!interval && s.animationSlot && !instanced && AnimationFeed::eligible(s,fringe_.motion.tag(drawIndex))) {
             d.animationSlot=s.animationSlot;
-            d.animationBytes=UINT(s.cb.size());
+            d.animationBytes=UINT(s.cb.size());d.animatedVertices=s.animatedVertices;
         }
         d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal;
         d.instanceCount=s.instanceCount;
@@ -1952,7 +1954,7 @@ public:
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const Call* previous=nullptr;
             const CameraDelta* priorPose=nullptr;
-            bool priorProjection=false;
+            bool priorProjection=false,priorStream=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
@@ -1982,8 +1984,13 @@ public:
                 const bool transition=(reflected || measureTransmission) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
                 const auto& c=reuseState && previous && !transition && previous+1==&call ? call.changes : full;
-                const auto updated=refreshPose && !merged ?
+                auto updated=refreshPose && !merged ?
                     animation_.lookup(call.animationSlot,call.animationBytes) : PoseContinuity::Binding{};
+                ID3D11Buffer* stream=nullptr;
+                if(updated && (call.animatedVertices || updated.slice->vertexBytes)) {
+                    if(call.animatedVertices==updated.slice->vertexBytes) stream=animation_.stream(*updated.slice);
+                    if(!stream) updated={};
+                }
                 // The normal binding deltas describe the original scene.
                 // Consecutive updates can belong to different camera
                 // samples when only part of a pose was refreshed.
@@ -2043,9 +2050,11 @@ public:
                     currentRaster=raster;
                     ctx->RSSetState(raster_[currentRaster].Get());
                 }
-                if(c.streams) {
-                    ID3D11Buffer* streams[]={call.vb.Get(),call.perInstance.Get()};
-                    const UINT strides[]={call.stride,call.instanceStride},offsets[]={call.vbOffset,call.instanceOffset};
+                const bool bindStreams=c.streams || stream || priorStream;
+                if(bindStreams) {
+                    ID3D11Buffer* streams[]={stream?stream:call.vb.Get(),call.perInstance.Get()};
+                    const UINT strides[]={call.stride,call.instanceStride};
+                    const UINT offsets[]={stream?updated.slice->vertexOffset:call.vbOffset,call.instanceOffset};
                     ctx->IASetVertexBuffers(0,2,streams,strides,offsets);
                 }
                 if(c.index) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
@@ -2153,10 +2162,13 @@ public:
                 }
 #endif
                 if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
+                if(!merged && call.animationSlot && animation_.priority(call.animationSlot))
+                    submission_.player.note(animation_.group(call.animationSlot),call.animatedVertices!=0,
+                                            updated?updated.time:0,updated.retained);
                 if(!merged) submission_.skinned+=call.skinned;
-                priorPose=updated.camera;
+                priorPose=updated.camera;priorStream=stream!=nullptr;
                 priorProjection=direct;
-                submission_.bindingCalls+=c.streams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
+                submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}

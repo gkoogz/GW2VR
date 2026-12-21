@@ -571,7 +571,16 @@ class DrawBatch {
         }
         work_.clear(); depth_.Reset(); fence_.Reset(); camera_.reset();
         if(frame->animation) try {
-            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time);
+            PlayerGeometry::Inputs inputs;
+            for(size_t j=0;j<batch.size();++j) {
+                const auto& d=batch[j];
+                if(!d.animationSlot || !d.transientGeometry) continue;
+                pages_.inspect(slices[j],[&](const uint8_t* ib,const uint8_t* vb,UINT bytes,UINT size,UINT available){
+                    inputs.add({d.animationSlot,ib,vb,bytes,size,available});
+                });
+            }
+            frame->animation->prioritize(batch,frame->camera,frame->avatar,inputs);
+            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs);
         } catch(...) {} // A missed pose may never invalidate the complete scene.
         frame->readMs=monotonicMs()-readStarted;
         delivered_=true;
@@ -1587,14 +1596,20 @@ public:
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
         if(!staging.buffer(device.Get(),b.ByteWidth,p.b)) return;
+        bool inspectVertices=false;
 #ifdef GW2VR_LAB
+        if(!interval && !surfaceOnly && !copies && overlay==OverlayBlend::None && !shape.shift &&
+           !shape.direct && !shape.strip && v.Usage==D3D11_USAGE_DYNAMIC && i.Usage==D3D11_USAGE_DYNAMIC &&
+           n<=PlayerGeometry::maxIndices && vbSize<=PlayerGeometry::maxPrefix && b.ByteWidth<=4096 &&
+           !scenery::skinned(p.draw) && PlayerGeometry::position(p.draw)!=UINT_MAX)
+            inspectVertices=animation_.canInspect(vbSize);
         if(!interval && !surfaceOnly && !copies && !shape.shift && !shape.direct && !shape.strip)
             residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n);
 #endif
         if(!p.draw.reuseMesh &&
            !pages.stage(c,staging,interval ? BetweenFrame::geometryBytes : 192u*1024*1024-constantBytes_-b.ByteWidth,
                          {ib.Get(),UINT(startI),ibSize},indexSize,{vb.Get(),UINT(startV),vbSize},
-                         {perInstance.Get(),instanceStart,instanceBytes},p.slice,shape)) return;
+                         {perInstance.Get(),instanceStart,instanceBytes},p.slice,shape,inspectVertices)) return;
         c->CopyResource(p.b.Get(),cb.Get());
 #ifdef GW2VR_EYE_AUDIT
         if(surfaceOnly) --charge.capacity;
@@ -1641,9 +1656,10 @@ public:
         } else materials_.sample(c,p.material,overlay!=OverlayBlend::None);
 #ifdef GW2VR_LAB
         if(!surfaceOnly && !shape.direct && !shape.strip && !copies && overlay==OverlayBlend::None &&
-           v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE && p.material.data && p.material.data->program)
+           (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
+           p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
-                                v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE);
+                                !inspectVertices,inspectVertices);
 #endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {
             ++overlays_.staged;

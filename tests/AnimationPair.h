@@ -9,6 +9,11 @@ namespace vr {
 // Never mutate the base scene, its lighting reference, or saved views.
 class AnimationPair {
     Microsoft::WRL::ComPtr<ID3D11Buffer> buffer_;
+    // WRITE_DISCARD invalidates the old contents. Alternate vertex
+    // buffers so a failed constant upload leaves both old bindings valid.
+    struct Stream {Microsoft::WRL::ComPtr<ID3D11Buffer> gpu;UINT capacity{};};
+    std::array<Stream,2> streams_{};
+    unsigned liveStream_{},streamBytes_{};
     unsigned capacity_{},ordinal_{};
     std::shared_ptr<AnimationFeed> feed_;
     std::shared_ptr<const AnimationFrame> frame_,carried_;
@@ -33,12 +38,19 @@ public:
     }
     const scenery::TravelEvidence& travel() const noexcept {return travel_;}
     bool active() const noexcept {return enabled_;}
+    bool priority(unsigned slot) const noexcept {
+        return feed_ && slot && slot<=AnimationFrame::maxSlots && feed_->priority[slot];
+    }
+    unsigned group(unsigned slot) const noexcept {return priority(slot)?feed_->cohort[slot]:0;}
     unsigned ordinal() const noexcept {return enabled_?ordinal_:0;}
     unsigned sceneId() const noexcept {return enabled_?frame_->scene:0;}
     uint64_t captured() const noexcept {return enabled_?frame_->time:0;}
     PoseContinuity::Binding lookup(unsigned slot,UINT size) const noexcept {
         if(!enabled_) return {};
         return PoseContinuity::lookup(*frame_,delta_,kept_.get(),feed_->scene,slot,size);
+    }
+    ID3D11Buffer* stream(const AnimationFrame::Slice& slice) const noexcept {
+        return enabled_ && slice.vertexBytes && slice.verticesFit(streamBytes_) ? streams_[liveStream_].gpu.Get() : nullptr;
     }
     void bind(ID3D11DeviceContext1* ctx,const AnimationFrame::Slice& slice) const noexcept {
         const UINT offset=slice.first/16;
@@ -91,6 +103,27 @@ public:
             d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
             if(!device || FAILED(device->CreateBuffer(&d,nullptr,&larger))) return;
         }
+        const auto vertexBytes=UINT(candidate->vertices.size())+(kept?kept->vertexBytes():0);
+        if(vertexBytes>PlayerGeometry::maxBytes) return;
+        if(vertexBytes) {
+            auto& stream=streams_[1-liveStream_];
+            if(stream.capacity<vertexBytes) {
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                ctx->GetDevice(&device);
+                D3D11_BUFFER_DESC d{};
+                d.Usage=D3D11_USAGE_DYNAMIC;d.ByteWidth=(vertexBytes+65535u)&~65535u;
+                d.BindFlags=D3D11_BIND_VERTEX_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+                Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+                if(!device || FAILED(device->CreateBuffer(&d,nullptr,&buffer))) return;
+                stream.gpu=std::move(buffer);stream.capacity=d.ByteWidth;
+            }
+            D3D11_MAPPED_SUBRESOURCE payload{};
+            if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&payload))) return;
+            if(!candidate->vertices.empty())
+                std::memcpy(payload.pData,candidate->vertices.data(),candidate->vertices.size());
+            if(kept) kept->appendVertices(payload.pData);
+            ctx->Unmap(stream.gpu.Get(),0);
+        }
         auto* target=larger?larger.Get():buffer_.Get();
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if(FAILED(ctx->Map(target,0,D3D11_MAP_WRITE_DISCARD,0,&mapped))) return;
@@ -99,6 +132,8 @@ public:
         ctx->Unmap(target,0);
         // Commit offsets, storage and cameras only after a successful upload.
         if(larger) {capacity_=required;buffer_=std::move(larger);}
+        if(vertexBytes) liveStream_=1-liveStream_;
+        streamBytes_=vertexBytes;
         carried_.reset();incoming_.reset();
         kept_=std::move(kept);
         delta_=delta;

@@ -4,7 +4,7 @@ True VR Mode uses three different clocks. Updates run automatically. The rendere
 
 * **Stereo pairs** use a new headset pose for each pair. Both eyes draw the world from their own viewpoint. Slow updates of scenery data should never freeze head tracking.
 * **Full scenes** describe what the desktop renderer submitted. Each one updates the draw list, visibility, placement, lighting inputs, material bindings and effects. The builder still processes each visible object, even when the mesh can stay in video memory. A turn can reveal new scenery on the next full scene.
-* **Pose samples** carry fresh vertex shader constants on intervening game frames. They can change a character, creature or moving prop while the next full scene is in progress. The eyes use one sample together. These are game samples. There is no predicted animation between them.
+* **Pose samples** carry fresh vertex shader constants and selected player vertex ranges on intervening game frames. They can change a character, creature or moving prop while the next full scene is in progress. The eyes use one sample together. These are game samples. There is no predicted animation between them.
 
 ## What stays in memory
 
@@ -16,13 +16,35 @@ The [scenery history](Scenery.md) has a different job. It can supply a previousl
 
 ## How a pose reaches the eyes
 
-[AnimationCapture](../tests/AnimationCapture.h) observes the game’s indexed draws. It checks immutable bindings, vertex program, layout, ranges, pixel shader, first texture, depth writes and render target. The extra path copies only the vertex constants. Its three staging slots have a 6 MiB payload limit each. There is no wait for a query or a busy readback. When the full list of eligible draws is available, unrelated static objects are skipped.
+[AnimationCapture](../tests/AnimationCapture.h) observes the game’s indexed draws. It checks immutable bindings, vertex program, layout, ranges, pixel shader, first texture, depth writes and render target. Most updates copy only the vertex constants. Each of three staging slots accepts up to 6 MiB of constants. Verified dynamic pieces have a separate limit. There is no wait for a query or a busy readback. When the full list of eligible draws is available, unrelated static objects are skipped.
 
 [PoseMatch](../tests/PoseMatch.h) compares corresponding landmarks on repeated skinned models. The closest match must be unambiguous in both directions. Group overflow, overlapping actors, missing evidence or an excessive jump can prevent a refresh. This is an estimate using submitted geometry. GW2 provides no authoritative character identifier to this path. Replacing one actor with another identical actor at the same position may still be ambiguous.
 
 [AnimationFrame](../tests/AnimationFrame.h) and [AnimationPair](../tests/AnimationPair.h) connect a sample to the current scene and at most its immediate predecessor. A newer pose can appear while the matching full scene is being built. If that happens, the incoming scene can carry forward its own already displayed pose. A new pose must arrive within 120 ms of its scene. If the scene is already over 120 ms old when the eyes use it, the pose needs its own calibrated camera, at least 12 agreeing bindings and a pose age of at most 120 ms. Expiry blocks new stale poses. It does not rewind an already presented pose to an older one during a stall.
 
 Each eye uses the sample’s capture camera for the affected draws. The desktop reference, saved scenery, shadow, reflection and screen-space inputs retain their original timing. Transparent wing effects can therefore lag the animated mesh. The fast path cannot introduce a missing enemy, repair a culled object, or guarantee every piece of a character updates together.
+
+## How the player gets priority
+
+[PlayerGeometry](../tests/PlayerGeometry.h) measures the location of possible character parts relative to the current player. Space for nearby parts is reserved within the existing 384-row queue before ordinary draws can fill it. If a visible model has several identical instances, the producer must capture the candidates as a group and match them before applying selection. A depth-only or otherwise incompatible pass cannot use up the main pass’s place.
+
+An attachment needs evidence from a nearby animated body sharing the resolved texture, a supported vertex layout, a bounded zero-based index range and positions close to the player. No names, shader lists, item numbers or specific triangle counts identify the character. A neighbor can also receive priority, and an unsupported attachment can still update only with a complete scene.
+
+When GW2 replaces a dynamic buffer, the producer copies the ranges used by that draw before the game can discard them. It compares the complete index sequence and checks the new positions before admitting the piece. A changed or ambiguous match waits for a full capture. A missing piece holds its connected group at the last matching pose where possible. A handoff into an older scene must also cover that scene’s selected members. If the entire group cannot fit, the complete scene supplies it. The two eyes share one upload and the same sample camera.
+
+The inspection pass can stage at most 48 candidate ranges totaling 12 MiB in a full scene. The pose path accepts up to 16 pieces, 256 KiB each and 768 KiB of vertices combined, plus the index data needed for comparison. The limits bound work. They do not guarantee that every attachment or actor will qualify.
+
+## Checking player updates in a game session
+
+The regular add-on writes one `Actor` line per stereo reporting window when the renderer receives both eyes. To inspect an existing Nexus log, run the following from the source directory.
+
+```powershell
+python tools/MeasurePlayer.py "path/to/addons/Nexus/Nexus.log" --windows
+```
+
+The tool reports stereo pairs, full scenes and observed changes in the newest grouped pose timestamp per second. Coverage shows the fraction of measured pairs that included both types of part. If no group qualified, the player rate is unknown. A repeated pose can serve multiple stereo pairs. The draw counters count submitted pieces in one eye after comparing both eyes. A fresh binding uses the latest packet, which may already have been used for a previous pair. Retained draws use an older sample.
+
+A backward timestamp, a mixture of sample times within a group, or a disagreement between eyes flags that reporting window. A change in which nearby character qualifies can also affect the newest time. These counters measure submitted draws. They cannot establish pixel visibility, identify a particular character or measure the motion a person sees through the headset. The normal log contains no mesh data, coordinates or images from this check.
 
 ## When an update is incomplete
 

@@ -3,6 +3,16 @@
 namespace vr::scenery {
 // Only aggregate counts and maximum corrections leave the capture worker.
 // All positional evidence and short-lived object IDs stay in memory.
+struct PlayerEvidence {
+    unsigned pairs{},nearby{},fresh{},joined{},parts{},streamed{},animated{},retained{};
+    unsigned changed{},reversed{},mixed{},unequal{},oldest{};
+    void add(const PlayerEvidence& e) noexcept {
+        pairs+=e.pairs;nearby+=e.nearby;fresh+=e.fresh;joined+=e.joined;
+        parts+=e.parts;streamed+=e.streamed;animated+=e.animated;retained+=e.retained;
+        changed+=e.changed;reversed+=e.reversed;mixed+=e.mixed;unequal+=e.unequal;
+        oldest=std::max(oldest,e.oldest);
+    }
+};
 struct TravelEvidence {
     unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{},continued{};
     void add(const TravelEvidence& e) noexcept {
@@ -19,11 +29,12 @@ struct Registration {
 struct Evidence {
     Registration fit;
     TravelEvidence poses;
+    PlayerEvidence actor;
     unsigned candidates{},confirmed{},retired{},missing{},held{},early{},supported{};
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        fit.travel.add(e.fit.travel);poses.add(e.poses);
+        fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;

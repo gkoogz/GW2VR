@@ -19,8 +19,8 @@ class PoseContinuity {
     };
     std::array<uint16_t,AnimationFrame::maxSlots+1> index_{},incoming_{};
     std::vector<Row> rows_;
-    std::vector<uint8_t> data_;
-    UINT offset_{};
+    std::vector<uint8_t> data_,vertices_;
+    UINT offset_{},vertexOffset_{};
 
     const Row* held(unsigned slot,bool handoff=false) const noexcept {
         const unsigned i=handoff ? incoming_[slot] : index_[slot];
@@ -34,6 +34,43 @@ class PoseContinuity {
     static const Slice& source(const AnimationFrame& frame,unsigned base,unsigned slot) noexcept {
         if(frame.scene!=base) slot=frame.fromPrevious[slot];
         return frame.rows[slot<=AnimationFrame::maxSlots ? slot : 0];
+    }
+    // A group can fit the first upload and then lose just its last
+    // piece when the next packet is almost full. Either carry every
+    // selected member from a single instant or use the whole base pose.
+    void completeGroups(const AnimationFeed& feed,size_t& payload,size_t& vertices) {
+        if(std::none_of(rows_.begin(),rows_.end(),[&](const Row& r){return feed.cohort[r.slot]!=0;})) return;
+        std::array<uint16_t,AnimationFrame::maxSlots+1> first{};
+        bool incomplete=false;
+        for(unsigned slot=1;slot<feed.cohort.size();++slot) {
+            const auto group=feed.cohort[slot];
+            if(!group || !feed.selected[slot]) continue;
+            auto& sample=first[group];
+            const auto id=index_[slot];
+            if(!id || (feed.streamed[slot] && !rows_[id-1].slice.vertexBytes)) sample=UINT16_MAX;
+            else if(!sample) sample=id;
+            else if(sample!=UINT16_MAX) {
+                const auto& a=rows_[sample-1];
+                const auto& b=rows_[id-1];
+                if(a.scene!=b.scene || a.ordinal!=b.ordinal || a.time!=b.time) sample=UINT16_MAX;
+            }
+            incomplete|=sample==UINT16_MAX;
+        }
+        if(!incomplete) return;
+        rows_.erase(std::remove_if(rows_.begin(),rows_.end(),[&](const Row& r) {
+            return first[feed.cohort[r.slot]]==UINT16_MAX;
+        }),rows_.end());
+        index_.fill(0);incoming_.fill(0);
+        payload=vertices=0;
+        for(auto& row:rows_) {
+            row.slice.first=offset_+UINT(payload);
+            row.slice.vertexOffset=vertexOffset_+UINT(vertices);
+            payload+=AnimationFrame::rounded(row.slice.bytes);
+            vertices+=row.slice.vertexBytes;
+            index_[row.slot]=uint16_t(&row-rows_.data()+1);
+            if(row.scene==feed.scene+1 && row.ordinal>1)
+                incoming_[row.originSlot]=index_[row.slot];
+        }
     }
 public:
     struct Handoff {
@@ -54,7 +91,7 @@ public:
         if(!slot || slot>AnimationFrame::maxSlots) return {};
         const auto& s=source(frame,base,slot);
         if(s.bytes) {
-            if(!s.valid(frame.data.size(),bytes)) return {};
+            if(!s.valid(frame.data.size(),bytes) || !s.verticesFit(frame.vertices.size())) return {};
             return {&s,&camera,frame.time,frame.scene,frame.ordinal,false};
         }
         if(kept) {
@@ -78,13 +115,17 @@ public:
            (old.scene!=feed.scene && old.scene!=feed.scene+1) ||
            (next.scene!=feed.scene && next.scene!=feed.scene+1)) return {};
         std::shared_ptr<PoseContinuity> out;
-        size_t payload=0;
+        size_t payload=0,vertices=0;
+        // Let a verified player group retain its pose before a large
+        // unrelated gap consumes the remaining room.
+        for(unsigned pass=feed.pieces.empty()?1:0;pass<2;++pass)
         for(unsigned slot=1;slot<=AnimationFrame::maxSlots;++slot) {
-            if(!feed.selected[slot] || source(next,feed.scene,slot).bytes) continue;
+            if(!feed.selected[slot] || bool(feed.cohort[slot])!=(pass==0) ||
+               source(next,feed.scene,slot).bytes) continue;
             const auto& before=source(old,feed.scene,slot);
             Row row;
             if(before.bytes) {
-                if(!before.valid(old.data.size(),before.bytes)) continue;
+                if(!before.valid(old.data.size(),before.bytes) || !before.verticesFit(old.vertices.size())) continue;
                 const unsigned origin=old.scene==feed.scene ? slot : old.fromPrevious[slot];
                 if(!origin || origin>AnimationFrame::maxSlots) continue;
                 row={before,camera,old.time,old.scene,old.ordinal,slot,origin,old.camera,old.player};
@@ -101,12 +142,17 @@ public:
             }
             const auto bytes=AnimationFrame::rounded(row.slice.bytes);
             const auto position=next.data.size()+payload;
-            if(position+bytes>AnimationFrame::maxBytes) continue;
+            const auto vertexPosition=next.vertices.size()+vertices;
+            if(position+bytes>AnimationFrame::maxBytes ||
+               vertexPosition+row.slice.vertexBytes>PlayerGeometry::maxBytes) continue;
             if(!out) {
                 out=std::make_shared<PoseContinuity>();
                 out->offset_=UINT(next.data.size());
+                out->vertexOffset_=UINT(next.vertices.size());
             }
             row.slice.first=UINT(position);
+            row.slice.vertexOffset=UINT(vertexPosition);
+            vertices+=row.slice.vertexBytes;
             out->rows_.push_back(row);
             out->index_[slot]=uint16_t(out->rows_.size());
             if(row.scene==feed.scene+1 && row.ordinal>1)
@@ -116,18 +162,32 @@ public:
         // A crowd can lose many bindings together. Reserve once so a
         // burst does not repeatedly copy an increasing buffer.
         if(out) {
+            if(!feed.pieces.empty()) out->completeGroups(feed,payload,vertices);
+            if(out->rows_.empty()) return {};
             out->data_.reserve(payload);
+            out->vertices_.reserve(vertices);
             for(const auto& row:out->rows_) {
                 const auto& before=source(old,feed.scene,row.slot);
                 const auto* src=before.bytes ? old.data.data()+before.first :
                     previous->contents(*previous->held(row.slot,handoff!=nullptr));
                 out->data_.insert(out->data_.end(),src,src+AnimationFrame::rounded(row.slice.bytes));
+                if(row.slice.vertexBytes) {
+                    const auto* geometry=before.bytes ? old.vertices.data()+before.vertexOffset :
+                        previous->vertices_.data()+(previous->held(row.slot,handoff!=nullptr)->slice.vertexOffset-
+                                                    previous->vertexOffset_);
+                    out->vertices_.insert(out->vertices_.end(),geometry,geometry+row.slice.vertexBytes);
+                }
             }
         }
         return out;
     }
     unsigned count() const noexcept {return unsigned(rows_.size());}
     UINT bytes() const noexcept {return UINT(data_.size());}
+    UINT vertexBytes() const noexcept {return UINT(vertices_.size());}
+    void appendVertices(void* mapped) const noexcept {
+        if(!vertices_.empty())
+            std::memcpy(static_cast<uint8_t*>(mapped)+vertexOffset_,vertices_.data(),vertices_.size());
+    }
     void append(void* mapped) const noexcept {
         std::memcpy(static_cast<uint8_t*>(mapped)+offset_,data_.data(),data_.size());
     }

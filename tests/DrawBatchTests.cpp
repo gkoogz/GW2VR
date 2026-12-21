@@ -1,6 +1,8 @@
 // An offline source device. The worker creates its own private WARP device.
 // All shaders, constant data, indices and camera samples are authored here.
 #include "DrawFixture.h"
+#include "TestDevice.h"
+#include "AnimationCapture.h"
 #include "GeometryStart.h"
 #include "DrawCensus.h"
 #include "CalibrationCache.h"
@@ -32,6 +34,260 @@ static_assert(!vr::SurfaceLimits::accepts(424,vr::SurfaceLimits::elements,0,3,3)
 static_assert(!vr::SurfaceLimits::accepts(424,250000,0,3,UINT64_MAX));
 static_assert(!vr::SurfaceLimits::accepts(1,3,UINT64_MAX));
 using namespace drawfixture;
+
+// Intervening game frames can draw the same mesh many times, with
+// different targets, materials and purposes. Exercise real D3D11 state
+// capture and asynchronous readback, including a roster change in flight.
+void posePasses(ID3D11Device* sourceDevice=nullptr) {
+    Fixture f(sourceDevice);
+    auto* c=f.ctx.Get();
+    ComPtr<ID3D11RenderTargetView> color;
+    ComPtr<ID3D11DepthStencilView> z;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=width;d.Height=height;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> t;
+    expect(SUCCEEDED(f.device->CreateTexture2D(&d,nullptr,&t)) &&
+           SUCCEEDED(f.device->CreateRenderTargetView(t.Get(),nullptr,&color)),"Pose color");
+    d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    expect(SUCCEEDED(f.device->CreateTexture2D(&d,nullptr,t.ReleaseAndGetAddressOf())) &&
+           SUCCEEDED(f.device->CreateDepthStencilView(t.Get(),nullptr,&z)),"Pose depth");
+    c->OMSetRenderTargets(1,color.GetAddressOf(),z.Get());
+    D3D11_DEPTH_STENCIL_DESC dept{};
+    dept.DepthEnable=TRUE;dept.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+    dept.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+    ComPtr<ID3D11DepthStencilState> transparent;
+    expect(SUCCEEDED(f.device->CreateDepthStencilState(&dept,&transparent)),"Pose read-only depth");
+    f.moment.moment=good_render::MOMENT_WORLD_FINISHED;
+    vr::WalkAvatar avatar{};
+    avatar.valid=true;
+    const auto body=[](float x) {
+        vr::Snapshot s;
+        s.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        s.stride=stride;
+        s.cb.resize(2048);
+        for(unsigned j=0;j<8;++j) {
+            const float a[12]={1,0,0,x, 0,1,0,float(j*3), 0,0,1,25};
+            std::memcpy(s.cb.data()+16*(19+j*4),a,sizeof a);
+        }
+        return s;
+    };
+    auto one=body(-100),two=body(100);
+    auto uniforms=f.buffer(D3D11_BIND_CONSTANT_BUFFER,UINT(one.cb.size()),one.cb.data());
+    auto capture=std::make_unique<vr::AnimationCapture>();
+    auto remember=[&](vr::Snapshot& s) {
+        capture->remember(c,s,f.vertices.Get(),f.indices.Get(),f.vs.Get(),f.layout.Get(),stride,2,
+                          fixtureCount,3,1,DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),true);
+    };
+    unsigned serial{};
+    auto start=[&](bool crowd,bool selected,bool late=false) {
+        capture->scene(f.device.Get(),++serial,true,{});
+        remember(one);
+        if(crowd) remember(two);
+        capture->end(f.moment,true,avatar);
+        auto& feed=*capture->feed();
+        expect(one.animationSlot==1 && (!crowd || (two.animationSlot==2 && feed.repeated.size()==1)),
+               "No repeated pose slots");
+        feed.locate(crowd ? std::vector<vr::Snapshot>{one,two} : std::vector<vr::Snapshot>{one},
+                    GetTickCount64(),nullptr);
+        feed.selected[1]=1;
+        feed.selected[2]=crowd && selected;
+        if(!late) feed.ready.store(true);
+        capture->start(c);
+        expect(capture->active(),"Pose observer did not start");
+    };
+    auto submit=[&](float x) {
+        auto s=body(x);
+        c->UpdateSubresource(uniforms.Get(),0,nullptr,s.cb.data(),0,0);
+        c->VSSetConstantBuffers(0,1,uniforms.GetAddressOf());
+        capture->observe(c,fixtureCount,3,1);
+    };
+    auto end=[&]() {
+        capture->feed()->ready.store(true);
+        capture->end(f.moment,true,avatar);
+        f.waitHost();
+        capture->poll(c);
+        return std::atomic_load(&capture->feed()->latest);
+    };
+    auto has=[&](const std::shared_ptr<const vr::AnimationFrame>& packet,unsigned slot,float x) {
+        if(!packet || !packet->rows[slot].valid(packet->data.size(),UINT(one.cb.size()))) return false;
+        const auto* row=packet->data.data()+packet->rows[slot].first;
+        return !std::memcmp(row,body(x).cb.data(),one.cb.size());
+    };
+    // Wait for the fixture setup outside the measured capture window.
+    // A device can be cold. The producer itself still never waits.
+    if(sourceDevice) f.waitHost();
+    const auto started=GetTickCount64();
+    start(false,false);
+    submit(-101);
+    const auto issued=GetTickCount64();
+    const auto control=end();
+    if(!has(control,1,-101)) {
+        std::printf("Actor first-packet submit %llu ms, fence and consume %llu ms, lifetime %llu ms.\n",
+                    issued-started,GetTickCount64()-issued,vr::AnimationFrame::lifetime);
+        throw std::runtime_error("Single pose control");
+    }
+    // A real over-age readback must be rejected, but must not wedge
+    // the ring or require a replacement world to resume updates.
+    start(false,false);
+    submit(-102);
+    capture->end(f.moment,true,avatar);
+    f.waitHost();
+    Sleep(DWORD(vr::AnimationFrame::lifetime+20));
+    capture->poll(c);
+    expect(!std::atomic_load(&capture->feed()->latest),"Expired readback advanced the actor");
+    capture->start(c);
+    submit(-103);
+    expect(has(end(),1,-103),"Expired readback stalled the next player update");
+    start(false,false);
+    c->OMSetDepthStencilState(transparent.Get(),0);
+    submit(342);
+    c->OMSetDepthStencilState(nullptr,0);
+    submit(-101);
+    c->PSSetShader(nullptr,nullptr,0);
+    submit(343);
+    c->PSSetShader(f.ps.Get(),nullptr,0);
+    expect(has(end(),1,-101),"Secondary draw suppressed a valid actor update");
+    for(bool late:{false,true}) {
+        start(true,false,late);
+        submit(102);
+        submit(-103);
+        const auto packet=end();
+        expect(has(packet,1,-103) && packet->count==1 && !packet->rows[2].bytes,
+               "Pre-filtering by submission order lost a selected actor");
+    }
+    start(true,true);
+    c->OMSetRenderTargets(1,f.target.GetAddressOf(),z.Get());
+    submit(-200);
+    c->OMSetRenderTargets(1,color.GetAddressOf(),z.Get());
+    submit(105);
+    c->PSSetShaderResources(0,1,f.depth.GetAddressOf());
+    submit(-199);
+    ID3D11ShaderResourceView* empty=nullptr;
+    c->PSSetShaderResources(0,1,&empty);
+    submit(-104);
+    const auto both=end();
+    expect(has(both,1,-104) && has(both,2,105),"Secondary draw displaced a crowd member");
+    start(false,false);
+    submit(-101);
+    submit(-102);
+    expect(!end(),"Two compatible draws selected an arbitrary single actor");
+    start(true,true);
+    submit(-101);
+    submit(102);
+    submit(-103);
+    expect(!end(),"Overflow selected an arbitrary pair of actors");
+    start(true,false);
+    submit(-101);
+    expect(!end(),"Incomplete crowd was rebound");
+    // A second path uses two dynamic buffers on each game frame.
+    // Saturate the ordinary 384-row queue before the actor arrives.
+    // The clock, readback query, DISCARDs and slot offsets are real.
+    {
+        using namespace vr;
+        const ClipSource source=ClipSource::perspective(Lens::perspective(f.camera.fov,f.camera.aspect),1,.1f,farZ);
+        WalkAvatar feet{{0.f,0.f,25.f},true};
+        auto armor=body(0);
+        XMFLOAT4X4 projection{};
+        XMStoreFloat4x4(&projection,XMMatrixPerspectiveFovLH(f.camera.fov,f.camera.aspect,.1f,farZ));
+        std::memcpy(armor.cb.data(),&projection,sizeof projection);
+        armor.material=std::make_shared<Material>();
+        armor.material->textures[0]=std::make_shared<TransientImage>();
+        Snapshot strand;
+        strand.transientGeometry=true;
+        strand.stride=stride;strand.material=armor.material;
+        strand.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0}};
+        strand.cb.resize(sizeof(projection));
+        std::memcpy(strand.cb.data(),&projection,sizeof projection);
+        using Vertices=std::array<XMFLOAT3,4>;
+        const Vertices shape{{{-.05f,.75f,25.f},{.05f,.75f,25.f},{.05f,.9f,25.f},{-.05f,.9f,25.f}}};
+        using Triangles=std::array<uint16_t,6>;
+        const Triangles faces{0,1,2,2,3,0};
+        const auto makeBuffer=[&](UINT binding) {
+            ComPtr<ID3D11Buffer> buf;
+            D3D11_BUFFER_DESC desc{};
+            desc.Usage=D3D11_USAGE_DYNAMIC;desc.ByteWidth=256;desc.BindFlags=binding;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            expect(SUCCEEDED(f.device->CreateBuffer(&desc,nullptr,&buf)),"Dynamic mesh buffer");
+            return buf;
+        };
+        const auto write=[&](ID3D11Buffer* buf,UINT where,const void* data,UINT length) {
+            D3D11_MAPPED_SUBRESOURCE m{};
+            expect(SUCCEEDED(c->Map(buf,0,D3D11_MAP_WRITE_DISCARD,0,&m)),"Mesh discard");
+            std::memcpy(static_cast<uint8_t*>(m.pData)+where,data,length);
+            c->Unmap(buf,0);
+        };
+        auto vb=makeBuffer(D3D11_BIND_VERTEX_BUFFER),ib=makeBuffer(D3D11_BIND_INDEX_BUFFER);
+        std::vector<uint16_t> objects(AnimationFrame::maxRows*6);
+        auto hardware=f.buffer(D3D11_BIND_INDEX_BUFFER,UINT(objects.size()*2),objects.data());
+        c->PSSetShaderResources(0,1,f.depth.GetAddressOf());
+        capture->scene(f.device.Get(),++serial,true,source);
+        auto object=armor;
+        object.layout.clear();
+        for(UINT i=0;i<AnimationFrame::maxRows;++i)
+            capture->remember(c,object,f.vertices.Get(),hardware.Get(),f.vs.Get(),f.layout.Get(),
+                stride,0,6,6*i,0,DXGI_FORMAT_R16_UINT,UINT(object.cb.size()),true);
+        remember(armor);
+        capture->remember(c,strand,vb.Get(),ib.Get(),f.vs.Get(),f.layout.Get(),0,0,6,0,0,
+                          DXGI_FORMAT_R16_UINT,UINT(strand.cb.size()),false,true);
+        capture->end(f.moment,true,feet);
+        auto& feed=*capture->feed();
+        std::vector<Snapshot> list{armor,strand};
+        PlayerGeometry::Inputs inputs;
+        inputs.add({strand.animationSlot,reinterpret_cast<const uint8_t*>(faces.data()),
+                    reinterpret_cast<const uint8_t*>(shape.data()),sizeof faces,2,sizeof shape});
+        feed.prioritize(list,f.camera,feet,inputs);
+        feed.locate(list,GetTickCount64(),nullptr);
+        expect(feed.pieces.size()==1 && feed.priority[armor.animationSlot] && feed.priority[strand.animationSlot] &&
+               feed.vertexBudget==sizeof shape && feed.cohort[armor.animationSlot] &&
+               feed.cohort[armor.animationSlot]==feed.cohort[strand.animationSlot],"No ownership proof for attachment");
+        for(unsigned i=1;i<=strand.animationSlot;++i) feed.selected[i]=1;
+        feed.ready.store(true);
+        const auto pass=[&](unsigned mode) {
+            capture->start(c);
+            c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+            c->IASetIndexBuffer(hardware.Get(),DXGI_FORMAT_R16_UINT,0);
+            c->UpdateSubresource(uniforms.Get(),0,nullptr,armor.cb.data(),0,0);
+            c->VSSetConstantBuffers(0,1,uniforms.GetAddressOf());
+            if(!mode) for(unsigned i=0;i<AnimationFrame::maxRows;++i) capture->observe(c,6,i*6,0);
+            c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+            capture->observe(c,fixtureCount,3,1);
+            auto moved=shape;
+            for(auto& p:moved) p.x+=.08f;
+            const auto expected=moved;
+            if(mode==2) for(auto& p:moved) p.x+=12.f;
+            auto topology=faces;if(mode==1) topology[1]=2;
+            const UINT offset=24;
+            write(vb.Get(),offset+stride,moved.data(),sizeof moved);
+            write(ib.Get(),10,topology.data(),sizeof topology);
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+            c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,4);
+            c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+            if(mode!=3) capture->observe(c,6,3,1);
+            if(mode==4) capture->observe(c,6,3,1);
+            write(vb.Get(),offset+stride,shape.data(),sizeof shape);
+            capture->end(f.moment,true,feet);
+            f.waitHost();
+            capture->poll(c);
+            auto fresh=std::atomic_load(&feed.latest);
+            expect(fresh && fresh->count==AnimationFrame::maxRows &&
+                   fresh->rows[armor.animationSlot].bytes && fresh->rows[strand.animationSlot].vertexBytes==sizeof moved &&
+                   fresh->vertices.size()==sizeof moved &&
+                   !std::memcmp(fresh->vertices.data(),expected.data(),sizeof expected) && fresh->ordinal==2,
+                   "Lost priority, refreshed an invalid player or split streamed vertices from their owner");
+        };
+        for(unsigned i=0;i<=4;++i) pass(i);
+        c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+        c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+        c->PSSetShaderResources(0,1,&empty);
+        std::puts("PASS: full crowd before player, mutable VB and IB, offsets, topology, disappearance, duplicates and distance.");
+    }
+    c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+    c->OMSetRenderTargets(1,f.target.GetAddressOf(),nullptr);
+    f.unchanged();
+    std::puts("PASS: pose pass identity, reordered visibility, late selection and ambiguous crowd rejection.");
+}
 
 void restartCensus(Fixture& f) {
     D3D11_TEXTURE2D_DESC d{};
@@ -1184,7 +1440,15 @@ struct IntervalTest {
 };
 } // namespace vr
 
-int main() try {
+int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--player-hardware")) {
+        Microsoft::WRL::ComPtr<ID3D11Device> gpu;
+        if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        posePasses(gpu.Get());
+        return 0;
+    }
+    if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
+    posePasses();
     vr::IntervalTest::run();
     Fixture f;
     restartCensus(f);

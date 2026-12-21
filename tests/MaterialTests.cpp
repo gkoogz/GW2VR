@@ -1,6 +1,7 @@
 // Synthetic materials on two independent WARP devices. The replay receives
 // only the transient Snapshot, after all source COM objects are released.
 #include "MaterialCapture.h"
+#include "TestDevice.h"
 #include "NativeStereo.h"
 #include "GeometryPages.h"
 #include "Diffuse.h"
@@ -28,7 +29,8 @@ void expect(bool ok,const char* reason) {
 struct Device {
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID3D11DeviceContext> ctx;
-    Device() {
+    explicit Device(ID3D11Device* device=nullptr) {
+        if(device) {gpu=device;gpu->GetImmediateContext(&ctx);return;}
         expect(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,
              D3D11_SDK_VERSION,&gpu,nullptr,&ctx)),"Create WARP device");
     }
@@ -297,7 +299,7 @@ struct Replay:Device {
     NativeStereo native;
     ComPtr<ID3D11Texture2D> out,stage;
     ComPtr<ID3D11RenderTargetView> target;
-    explicit Replay(const std::vector<Snapshot>& draws) {
+    explicit Replay(const std::vector<Snapshot>& draws,ID3D11Device* device=nullptr):Device(device) {
         SurfaceMesh mesh;
         mesh.parts.push_back({0,ClipSource::perspective(lens,1,n,f)});
         native.init(gpu.Get(),draws,mesh);
@@ -314,9 +316,12 @@ struct Replay:Device {
         td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         expect(SUCCEEDED(gpu->CreateTexture2D(&td,nullptr,&stage)),"Stereo readback");
     }
-    Image draw(float offset,bool skip,NeutralLight* stable=nullptr,bool animate=false) {
+    Image draw(float offset,bool skip,NeutralLight* stable=nullptr,bool animate=false,float yaw=0) {
         Eye eye;
-        eye.position[0]=offset;
+        eye.position[0]=offset*std::cos(yaw);
+        eye.position[2]=-offset*std::sin(yaw);
+        eye.orientation[1]=std::sin(.5f*yaw);
+        eye.orientation[3]=std::cos(.5f*yaw);
         eye.down=-lens.tanY; eye.up=lens.tanY;
         const float black[4]{};
         ctx->ClearRenderTargetView(target.Get(),black);
@@ -1319,8 +1324,27 @@ void poseLimits() {
     expect(!hold(),"Exceeded the upload budget");
     next->data.resize(AnimationFrame::maxBytes-512);
     expect(hold()!=nullptr,"Exact fit did not use the available space");
+    // Two selected pieces of the same actor need two rows. At the
+    // boundary even a single valid row must not advance in isolation.
+    feed->selected[6]=1;
+    feed->cohort[5]=feed->cohort[6]=5;
+    feed->pieces.emplace_back();
+    expect(!hold(),"A full packet left half of the actor ahead");
+    next->data.resize(AnimationFrame::maxBytes-1024);
+    const auto full=hold();
+    expect(full && full->count()==2 && full->bytes()==1024,"Complete group failed exact fit");
+    feed->selected[6]=0;feed->cohort[5]=feed->cohort[6]=0;feed->pieces.clear();
     ++old->rows[5].first;
     expect(!hold(),"Retained an invalid prior range");
+    auto sparse=std::make_shared<AnimationFrame>();
+    auto a=data,b=data;b[0]=11;
+    expect(sparse->place(40,a.data(),272,a.data(),272) && sparse->place(1,a.data(),272,a.data(),272) &&
+           sparse->place(3,b.data(),272,b.data(),272),"Sparse repack setup");
+    sparse->rows[1]={};--sparse->count;
+    sparse->repack();
+    expect(sparse->data.size()==1024 && sparse->rows[40].first==0 && sparse->rows[3].first==512 &&
+           sparse->data[512]==11 && sparse->vertices.size()==544 && sparse->rows[3].vertexOffset==272 &&
+           sparse->vertices[272]==11,"Repacking reordered ranges or corrupted the surviving pose");
     std::puts("PASS: same-scene animation admission, alignment, slot identity and upload limit.");
 }
 
@@ -1440,6 +1464,149 @@ void sparseUpdates(const Snapshot& base) {
     std::puts("PASS: sparse pose order, alternating cameras, successor, reference, pause and scene reset.");
 }
 
+// One character rendered with two update mechanisms. Compare the actual
+// eye buffers against complete, independently rebuilt scenes. Include a
+// third draw so a stale vertex binding can also fail the comparison.
+void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr) {
+    good_render::Camera camera{};
+    camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
+    WalkAvatar feet{{0,0,2},true};
+    const auto source=ClipSource::perspective(lens,1,n,f);
+    auto material=std::make_shared<Material>(*base.material);
+    material->textures[0]=material->textures[3];
+    auto panel=[&](unsigned slot,float x,float origin) {
+        auto d=base;
+        d.material=material;d.animationSlot=slot;
+        d.indices.resize(6);d.vb.resize(4*d.stride);
+        const bool stream=slot==3;
+        d.transientGeometry=stream;
+        if(stream) for(unsigned i=0;i<4;++i) {
+            auto* ptr=d.vb.data()+i*d.stride;
+            float v;
+            std::memcpy(&v,ptr,4);v+=x;std::memcpy(ptr,&v,4);
+        }
+        DirectX::XMFLOAT4X4 matrix;
+        DirectX::XMStoreFloat4x4(&matrix,DirectX::XMMatrixTranslation((stream?0:x)-origin,0,0)*
+            DirectX::XMMatrixPerspectiveFovLH(camera.fov,camera.aspect,n,f));
+        assign(d.cb,&matrix,sizeof matrix);
+        if(slot==2) {
+            d.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+            d.cb.resize(512);
+            const float joint[]={1,0,0,0,0,1,0,0,0,0,1,2};
+            std::memcpy(d.cb.data()+19*16,joint,sizeof joint);
+        }
+        return d;
+    };
+    auto scene=[&](float dx) {
+        return std::vector<Snapshot>{panel(2,-.8f+dx,0),panel(3,.56f+dx,0),panel(0,1.60f,0)};
+    };
+    auto actors=scene(0);
+    SurfaceMesh mesh;
+    mesh.parts={{0,source},{1,source},{2,source}};
+    const auto& part=actors[1];
+    PlayerGeometry::Inputs inputs;
+    inputs.add({3,reinterpret_cast<const uint8_t*>(part.indices.data()),part.vb.data(),
+        UINT(part.indices.size()*4),4,UINT(part.vb.size())});
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->scene=7;feed->reference=source;feed->streamed[3]=1;
+    feed->prioritize(actors,camera,feet,inputs);
+    feed->select(actors,mesh,{});
+    expect(feed->selected[2] && feed->selected[3] && feed->cohort[2] &&
+           feed->cohort[2]==feed->cohort[3] && feed->pieces.size()==1,"Unverified player group");
+    Replay xr({base},device),oracle({base});
+    xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+    expect(xr.native.count()==3,"Missing actor draws");
+    PlayerPresentation monitor;
+    scenery::PlayerEvidence evidence{};
+    uint64_t now=1000;
+    const auto compare=[&](float dx,bool animate=true,float yaw=0) {
+        auto reference=scene(dx);
+        oracle.native.init(oracle.gpu.Get(),reference,mesh);
+        for(float eye:{-.032f,.032f}) {
+            auto truth=oracle.draw(eye,false,nullptr,false,yaw);
+            auto observed=xr.draw(eye,false,nullptr,animate,yaw);
+            if(animate) monitor.submit(eye>0,xr.native.submission().player,1000,now,evidence);
+            unsigned changed=0,green=0;
+            for(size_t i=0;i<truth.size();++i) {
+                changed+=std::memcmp(&truth[i],&observed[i],sizeof(Pixel))!=0;
+                green+=truth[i].g>170;
+            }
+            if(green<15000 || changed) {
+                std::printf("Actor dx %.2f eye %.3f coverage %u changed %u\n",dx,eye,green,changed);
+                throw std::runtime_error("Streamed actor diverged from the full scene");
+            }
+        }
+    };
+    auto update=[&](const std::shared_ptr<AnimationFeed>& channel,unsigned ordinal,uint64_t t,
+                    float dx,float origin,bool body,bool piece) {
+        auto packet=std::make_shared<AnimationFrame>();
+        packet->time=t;packet->ordinal=ordinal;packet->player=feet;
+        packet->player.position[0]+=dx;
+        packet->camera=camera;packet->camera.position[0]=origin;
+        auto a=panel(2,-.8f+dx,origin),b=panel(3,.56f+dx,origin);
+        if(body) expect(packet->place(2,a.cb.data(),UINT(a.cb.size())),"Actor constants");
+        if(piece) expect(packet->place(3,b.cb.data(),UINT(b.cb.size()),b.vb.data(),UINT(b.vb.size())),
+                         "Actor vertices");
+        expect(packet->place(25,base.cb.data(),UINT(base.cb.size())),"Independent update");
+        channel->publish(packet);
+        now=t+1;
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+    };
+    compare(0);
+    update(feed,2,1016,.16f,.08f,true,true);
+    compare(.16f);
+    update(feed,3,1032,-.16f,-.24f,true,false);
+    compare(.16f);
+    update(feed,4,1048,.24f,.16f,false,true);
+    compare(.16f);
+    update(feed,5,1064,-.24f,-.08f,true,true);
+    compare(-.24f);
+    compare(0,false);
+    auto next=std::make_shared<AnimationFeed>();
+    next->scene=8;next->prior=feed;next->link(2,2);
+    update(next,2,1080,.08f,.16f,true,false);
+    compare(-.24f);
+    next->link(3,3);
+    update(next,3,1096,.24f,-.16f,true,true);
+    compare(.24f);
+    if(evidence.pairs!=7 || evidence.joined!=7 || evidence.parts!=14 || evidence.streamed!=7 ||
+       evidence.animated!=12 || evidence.retained!=6 || evidence.changed!=4 || evidence.reversed ||
+       evidence.mixed || evidence.unequal) {
+        std::printf("Actor pairs %u joined %u parts %u streamed %u animated %u retained %u changes %u errors %u/%u/%u\n",
+                    evidence.pairs,evidence.joined,evidence.parts,evidence.streamed,evidence.animated,
+                    evidence.retained,evidence.changed,evidence.reversed,evidence.mixed,evidence.unequal);
+        throw std::runtime_error("Unreliable player timing evidence");
+    }
+    PlayerSubmission a,b;
+    a.note(1,false,1040,false);a.note(1,true,1040,false);
+    b.note(1,false,1040,false);b.note(1,true,0,false);
+    monitor.submit(0,a,1000,1130,evidence);monitor.submit(1,b,1000,1130,evidence);
+    monitor.submit(0,a,1000,1140,evidence);monitor.submit(1,a,1000,1140,evidence);
+    expect(evidence.mixed==1 && evidence.unequal==1 && evidence.reversed==1,"Missed split or reversed pose");
+    std::puts("PASS: player pose, streamed attachment, rebind, sparse ticks and scene handoff match both reference eyes.");
+    // Reuse the verified scene for one 120 ms admission interval.
+    // Walk and yaw together. At two steps one attachment is absent.
+    // Both eyes must match a full rebuild at the last coherent pose
+    // viewed through the *current* head orientation.
+    feed=std::make_shared<AnimationFeed>();
+    feed->scene=9;feed->reference=source;feed->streamed[3]=1;
+    feed->prioritize(actors,camera,feet,inputs);
+    feed->select(actors,mesh,{});
+    xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+    monitor={};evidence={};
+    float target=0;
+    for(unsigned step=1;step<=10;++step) {
+        const float dx=(int(step)-5)*.048f;
+        const bool missing=step==4 || step==8;
+        if(!missing) target=dx;
+        update(feed,step+1,1000+11*step,dx,(int(step)-6)*.032f,true,!missing);
+        compare(target,true,.15f*std::sin(.67f*step));
+    }
+    expect(evidence.changed==8 && !evidence.mixed && !evidence.unequal && evidence.retained==4,
+           "Head rotation changed player pose continuity");
+    std::puts("PASS: ten walking stereo pairs with yaw reversals and two missing attachment samples.");
+}
+
 void betweenScenes(const Snapshot& base) {
     auto actor=base;
     actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
@@ -1541,6 +1708,7 @@ void run() {
     betweenScenes(draws.front());
     poseLimits();
     sparseUpdates(draws.front());
+    streamedActor(draws.front());
     transparentPane(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);
@@ -1567,7 +1735,14 @@ void run() {
 }
 } // namespace
 
-int main() try {
+int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--player-hardware")) {
+        Microsoft::WRL::ComPtr<ID3D11Device> gpu;
+        if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        streamedActor(fixture(),gpu.Get());
+        return 0;
+    }
+    if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");
     return 0;

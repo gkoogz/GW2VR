@@ -1,17 +1,23 @@
 #pragma once
 #include "PoseMatch.h"
+#include "PlayerGeometry.h"
 #include <atomic>
 #include <memory>
 
 namespace vr {
 // A channel belongs to exactly one complete capture. A fresh scene
 // never matches poses by mesh name, address, material hash or list order.
-// Only copied constants and camera data leave the game render thread.
+// Poses contain copied constants, validated vertex ranges and camera
+// data. Source buffers and mapped pointers never cross this channel.
 struct AnimationFrame {
     static constexpr unsigned maxSlots=1024, maxRows=384, maxBytes=6u<<20;
     static constexpr uint64_t lifetime=120;
     struct Slice {
-        UINT first{},bytes{};
+        UINT first{},bytes{},vertexOffset{},vertexBytes{};
+        bool verticesFit(size_t size) const noexcept {
+            return !vertexBytes || (vertexBytes<=PlayerGeometry::maxPiece && !(vertexBytes%4) &&
+                   !(vertexOffset%4) && uint64_t(vertexOffset)+vertexBytes<=size);
+        }
         bool valid(size_t size,unsigned expected) const noexcept {
             return bytes && !(first%256) && !(bytes%16) && bytes<=65536 &&
                    bytes==expected && uint64_t(first)+rounded(bytes)<=size;
@@ -19,7 +25,7 @@ struct AnimationFrame {
     };
     static constexpr unsigned rounded(unsigned n) noexcept {return (n+255u)&~255u;}
     std::array<Slice,maxSlots+1> rows{};
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data,vertices;
     good_render::Camera camera{};
     WalkAvatar player{};
     uint64_t time{};
@@ -28,20 +34,57 @@ struct AnimationFrame {
     bool registered{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
-    // immutable bindings shared by that pair of consecutive captures.
+    // bindings shared by that pair of consecutive captures, including
+    // matching topology for verified streamed pieces.
     std::array<uint16_t,maxSlots+1> fromPrevious{};
     bool newerThan(const AnimationFrame& other) const noexcept {
         return scene==other.scene ? ordinal>other.ordinal : scene>other.scene;
     }
-    bool place(unsigned slot,const void* dataIn,UINT bytes) {
+    bool place(unsigned slot,const void* dataIn,UINT bytes,const void* vertex=nullptr,UINT vertexBytes=0) {
+        if(vertexBytes && (!vertex || vertexBytes%4 || vertexBytes>PlayerGeometry::maxPiece ||
+           vertices.size()+vertexBytes>PlayerGeometry::maxBytes)) return false;
         if(!slot || slot>maxSlots || !bytes || bytes%16 || bytes>65536 || !dataIn ||
            rows[slot].bytes || count>=maxRows || data.size()+rounded(bytes)>maxBytes) return false;
         const auto pos=UINT(data.size());
         data.resize(pos+rounded(bytes),0);
         std::memcpy(data.data()+pos,dataIn,bytes);
-        rows[slot]={pos,bytes};
+        const auto offset=UINT(vertices.size());
+        if(vertexBytes) {
+            auto begin=static_cast<const uint8_t*>(vertex);
+            vertices.insert(vertices.end(),begin,begin+vertexBytes);
+        }
+        rows[slot]={pos,bytes,offset,vertexBytes};
         ++count;
         return true;
+    }
+    // Sparse rows can arrive in any order after matching repeated meshes.
+    // Reclaim the discarded ranges in upload order so a previous complete
+    // pose can still fit, even when its original group filled the budget.
+    void repack() noexcept {
+        if(!count) {data.clear();vertices.clear();return;}
+        std::array<uint16_t,maxRows> slots{};
+        unsigned used=0;
+        for(unsigned i=1;i<rows.size();++i) if(rows[i].bytes) {
+            if(used==slots.size() || !rows[i].valid(data.size(),rows[i].bytes) ||
+               !rows[i].verticesFit(vertices.size())) return;
+            slots[used++]=uint16_t(i);
+        }
+        std::sort(slots.begin(),slots.begin()+used,[&](unsigned a,unsigned b){
+            return rows[a].first<rows[b].first;
+        });
+        UINT dst=0,vb=0;
+        for(unsigned i=0;i<used;++i) {
+            auto& row=rows[slots[i]];
+            const auto bytes=rounded(row.bytes);
+            if(dst!=row.first) std::memmove(data.data()+dst,data.data()+row.first,bytes);
+            row.first=dst;
+            dst+=bytes;
+            if(row.vertexBytes && vb!=row.vertexOffset)
+                std::memmove(vertices.data()+vb,vertices.data()+row.vertexOffset,row.vertexBytes);
+            row.vertexOffset=vb;
+            vb+=row.vertexBytes;
+        }
+        data.resize(dst);vertices.resize(vb);
     }
     // The slot may already have been presented while the full scene
     // was still uploading. Rebuild its transform in the new base frame
@@ -61,7 +104,7 @@ struct AnimationFrame {
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
-        return count && ordinal && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
+        return count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
                (alreadyShown || now-start<=lifetime || (registered && now-time<=lifetime)) &&
                locate(camera,player,time,base,feet,start,now,toBase);
     }
@@ -75,6 +118,85 @@ struct AnimationFeed {
     std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
     std::weak_ptr<AnimationFeed> prior;
     std::shared_ptr<const AnimationFrame> latest;
+    // The producer builds a new list for every full scene. This is
+    // scheduling information, never an independent source of geometry.
+    std::array<uint8_t,AnimationFrame::maxSlots+1> priority{},streamed{};
+    std::array<uint16_t,AnimationFrame::maxSlots+1> cohort{};
+    std::vector<PlayerGeometry::Piece> pieces;
+    unsigned vertexBudget{};
+    const PlayerGeometry::Piece* piece(unsigned slot) const noexcept {
+        if(!slot || slot>AnimationFrame::maxSlots || !streamed[slot]) return nullptr;
+        for(const auto& p:pieces) if(p.slot==slot) return &p;
+        return nullptr;
+    }
+    // Bind a streamed part only when an animated mesh near the player
+    // has the same resolved material image. A second check uses the
+    // translated vertices themselves. Both checks run before publication.
+    void prioritize(std::vector<Snapshot>& draws,const good_render::Camera& camera,
+                    const WalkAvatar& avatar,const PlayerGeometry::Inputs& inputs) {
+        if(!avatar.valid || !reference.valid()) return;
+        const auto texture=[](const Snapshot& d)->const void* {
+            return d.material ? d.material->textures[0].get() : nullptr;
+        };
+        std::array<const void*,AnimationFrame::maxSlots+1> materials{};
+        for(const auto& d:draws) {
+            unsigned slot=d.animationSlot;
+            if(!slot || slot>AnimationFrame::maxSlots || !PlayerGeometry::nearBody(d,reference,camera,avatar)) continue;
+            priority[slot]=1;
+            if(scenery::skinned(d) && eligible(d,0)) materials[slot]=texture(d);
+        }
+        const auto previous=prior.lock();
+        for(auto& d:draws) {
+            unsigned slot=d.animationSlot;
+            if(!slot || slot>AnimationFrame::maxSlots || !streamed[slot]) continue;
+            const auto* in=inputs.find(slot);
+            const auto* image=texture(d);
+            PlayerGeometry::Piece part;
+            if(!in || !image || pieces.size()>=PlayerGeometry::maxPieces ||
+               std::find(materials.begin(),materials.end(),image)==materials.end() ||
+               !part.layout(d,*in) || part.vertexBytes>PlayerGeometry::maxBytes-vertexBudget ||
+               !part.locate(d.cb.data(),UINT(d.cb.size()),in->vertices,in->available,
+                            reference,camera,avatar,part.center)) {
+                unlink(slot);continue;
+            }
+            if(toPrevious[slot]) {
+                const auto* old=previous?previous->piece(toPrevious[slot]):nullptr;
+                if(!old || !old->same(part)) unlink(slot);
+            }
+            pieces.push_back(std::move(part));
+            d.animatedVertices=pieces.back().vertexBytes;
+            priority[slot]=1;
+            vertexBudget+=d.animatedVertices;
+            const auto group=uint16_t(std::find(materials.begin(),materials.end(),image)-materials.begin());
+            for(unsigned i=1;i<materials.size();++i) if(materials[i]==image)
+                cohort[i]=cohort[slot]=group;
+        }
+    }
+    // Require the whole visible group to come from one sample. When
+    // projecting a packet into an older scene only its links can change.
+    // The incoming scene may have a different set of attachments.
+    void cohere(AnimationFrame& f,bool previous=false) const noexcept {
+        if(pieces.empty()) return;
+        const bool filtered=ready.load(std::memory_order_acquire);
+        std::array<bool,AnimationFrame::maxSlots+1> missing{};
+        bool incomplete=false;
+        for(unsigned slot=1;slot<cohort.size();++slot) {
+            if(!cohort[slot] || (filtered && !selected[slot])) continue;
+            const auto id=previous ? unsigned(f.fromPrevious[slot]) : slot;
+            if(!id || id>AnimationFrame::maxSlots || !f.rows[id].bytes ||
+               (streamed[slot] && !f.rows[id].vertexBytes)) {
+                missing[cohort[slot]]=true;
+                incomplete=true;
+            }
+        }
+        if(!incomplete) return;
+        for(unsigned slot=1;slot<cohort.size();++slot) if(missing[cohort[slot]]) {
+            if(previous) f.fromPrevious[slot]=0;
+            else if(f.rows[slot].bytes) {
+                f.rows[slot]={};--f.count;
+            }
+        }
+    }
     // Only the producer touches the roster. Immutable base anchors are
     // also needed when a single visible mob becomes part of a group.
     std::vector<PoseGroup> repeated;
@@ -103,7 +225,7 @@ struct AnimationFeed {
     }
     // Rows for a repeated model arrive in arbitrary submission order.
     // Remove all guesses before trying to put them into the base slots.
-    void resolve(AnimationFrame& f) const noexcept {
+    void resolve(AnimationFrame& f,bool filtered=false) const noexcept {
         for(const auto& g:repeated) {
             if(g.here.count<2) continue;
             PoseMembers seen;
@@ -126,6 +248,8 @@ struct AnimationFeed {
                 [&](unsigned k)->const PoseLandmarks& {return root(k);},
                 [&](unsigned k)->const PoseLandmarks& {return poses[k-1];},
                 [&](unsigned slot,unsigned row){
+                    // Apply the consumer's selection to the proven identity.
+                    if(filtered && !selected[slot]) return;
                     f.rows[slot]=rows[row-1];++f.count;++f.matched;
                 });
         }
@@ -190,6 +314,13 @@ struct AnimationFeed {
     }
     void publish(std::shared_ptr<AnimationFrame> frame) {
         if(!frame || !frame->count) return;
+        frame->fromPrevious=fromPrevious;
+        const auto submitted=frame->count;
+        cohere(*frame);
+        if(frame->count!=submitted) frame->repack();
+        const auto front=prior.lock();
+        if(front && front->scene+1==scene) front->cohere(*frame,true);
+        if(!frame->count) return;
         const auto stats=registerView(*frame);
         frame->travel=stats.travel;
 #ifdef GW2VR_FRAME_AUDIT
@@ -204,15 +335,18 @@ struct AnimationFeed {
             }
         }
 #endif
-        frame->scene=scene;frame->fromPrevious=fromPrevious;
+        frame->scene=scene;
         if(frame->ordinal>1) accept(frame);
-        if(auto front=prior.lock();front && front->scene+1==scene) front->accept(frame);
+        if(front && front->scene+1==scene) front->accept(frame);
     }
     static bool eligible(const Snapshot& s,scenery::MotionPermits::Id stationary) noexcept {
         if(!s.animationSlot || s.animationSlot>AnimationFrame::maxSlots || stationary ||
-           s.surfaceOnly || s.transientGeometry || s.instanceStride || s.instanceCount!=1 ||
+           s.surfaceOnly || s.instanceStride || s.instanceCount!=1 ||
            s.overlay!=OverlayBlend::None || !s.material || s.material->screenInputs ||
            s.material->refractive || s.cb.empty()) return false;
+        if(s.transientGeometry)
+            return s.animatedVertices && s.animatedVertices<=PlayerGeometry::maxPiece &&
+                   s.vb.size()==s.animatedVertices && !s.streamedVB && !s.reuseMesh;
         if(scenery::skinned(s)) return true;
         scenery::ObjectSpace pair;
         return scenery::rigidDraw(s) && scenery::ObjectSpace::read(s.cb,pair);
@@ -220,7 +354,7 @@ struct AnimationFeed {
     // Deliver the fresh base pose to the previous pair as soon as the
     // primary uniforms have arrived, ahead of shader and texture import.
     void refreshPrior(const std::vector<Snapshot>& draws,const good_render::Camera& camera,
-                      const WalkAvatar& avatar,uint64_t time) {
+                      const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr) {
         const auto front=prior.lock();
         locate(draws,time,front.get());
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
@@ -233,7 +367,14 @@ struct AnimationFeed {
         };
         for(const auto& d:draws) if(wanted(d)) bytes+=AnimationFrame::rounded(UINT(d.cb.size()));
         f->data.reserve(std::min<size_t>(bytes,AnimationFrame::maxBytes));
-        for(const auto& d:draws) if(wanted(d)) f->place(d.animationSlot,d.cb.data(),UINT(d.cb.size()));
+        f->vertices.reserve(vertexBudget);
+        for(unsigned pass=0;pass<2;++pass) for(const auto& d:draws) if(wanted(d)) {
+            const auto slot=d.animationSlot;
+            if((priority[slot] || front->priority[toPrevious[slot]])!=(pass==0)) continue;
+            const auto* in=streamed[slot] && inputs ? inputs->find(slot) : nullptr;
+            if(streamed[slot] && (!in || !d.animatedVertices || in->available<d.animatedVertices)) continue;
+            f->place(slot,d.cb.data(),UINT(d.cb.size()),in?in->vertices:nullptr,d.animatedVertices);
+        }
         publish(std::move(f));
     }
     void select(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,

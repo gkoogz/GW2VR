@@ -5,8 +5,8 @@
 #include <unordered_map>
 
 namespace vr {
-// On intervening game frames copy only the vertex constants of a
-// verifiable draw. Keep references on the producer for one full scene
+// On intervening frames refresh vertex constants and a bounded set of
+// player vertex streams. Keep references on the producer for one full scene
 // so the driver cannot recycle a buffer address under a live match.
 // No pipeline changes, draw calls, flushes or waits.
 class AnimationCapture {
@@ -19,6 +19,12 @@ class AnimationCapture {
         UINT stride{},vertexOffset{},indexOffset{},count{},first{};
         INT base{};
         DXGI_FORMAT format{};
+        // Ring addresses and offsets change as the game streams vertices.
+        // This key is only a candidate. Check shader, texture, topology,
+        // exact index bytes and current player-relative bounds separately.
+        Mesh streamKey() const noexcept {
+            return {nullptr,nullptr,vs,layout,stride,0,0,count,0,0,format};
+        }
         bool operator==(const Mesh& b) const noexcept {
             return vb==b.vb && ib==b.ib && vs==b.vs && layout==b.layout && stride==b.stride &&
                    vertexOffset==b.vertexOffset && indexOffset==b.indexOffset && count==b.count &&
@@ -28,7 +34,8 @@ class AnimationCapture {
     struct Hash {
         size_t operator()(const Mesh& m) const noexcept {
             return (size_t(m.vb)>>4) ^ (size_t(m.ib)<<3) ^ size_t(m.count)*293 ^
-                   m.first ^ m.vertexOffset ^ m.indexOffset ^ UINT(m.base);
+                   m.first ^ m.vertexOffset ^ m.indexOffset ^ UINT(m.base) ^
+                   (size_t(m.vs)>>5) ^ (size_t(m.layout)>>6);
         }
     };
     struct Binding {
@@ -40,14 +47,27 @@ class AnimationCapture {
         PoseMembers members;
         unsigned slot{},bytes{};
         bool skin{},immutable{},ambiguous{};
+        bool wanted(const AnimationFeed& feed) const noexcept {
+            for(unsigned j=0;j<members.count;++j)
+                if(feed.selected[members.slot[j]]) return true;
+            return false;
+        }
     };
-    struct Copy {unsigned slot{},bytes{};Ptr<ID3D11Buffer> buffer;};
+    struct Copy {
+        unsigned slot{},bytes{};
+        Ptr<ID3D11Buffer> buffer;
+        bool grouped{};
+        Ptr<ID3D11Buffer> geometry;
+        UINT vertexBytes{},indexBytes{};
+    };
     struct Pending {
         StagePool pool{AnimationFrame::maxBytes};
         std::shared_ptr<AnimationFeed> feed;
         std::vector<Copy> copies;
         std::array<uint8_t,AnimationFrame::maxSlots+1> seen{},hits{};
         Ptr<ID3D11Query> ready;
+        unsigned vertexBytes{},reservedRows{},reservedBytes{};
+        std::array<uint8_t,AnimationFrame::maxSlots+1> protectedSlot{};
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
         good_render::Camera camera{};
@@ -56,7 +76,8 @@ class AnimationCapture {
         void clear() noexcept {
             waiting=false;copies.clear();feed.reset();
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
-            seen.fill(0);hits.fill(0);
+            seen.fill(0);hits.fill(0);protectedSlot.fill(0);
+            vertexBytes=reservedRows=reservedBytes=0;
         }
         void release() noexcept {clear();ready.Reset();pool.clear();}
     };
@@ -67,7 +88,8 @@ class AnimationCapture {
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11DeviceContext1> ctx1_;
     Pending* writing_{};
-    unsigned sequence_{},ordinal_{},slots_{};
+    unsigned sequence_{},ordinal_{},slots_{},inspected_{},inspectBytes_{};
+    bool streamKeys_{};
     bool building_{};
     void finishGroups() noexcept {
         if(!source_ || !building_) return;
@@ -101,20 +123,36 @@ class AnimationCapture {
         fresh->camera=p.camera;fresh->player=p.player;
         fresh->time=p.time;fresh->ordinal=p.ordinal;
         fresh->data.reserve(p.bytes);
+        fresh->vertices.reserve(p.vertexBytes);
         const bool filtered=p.feed->ready.load(std::memory_order_acquire);
         for(auto& row:p.copies) {
-            if(p.seen[row.slot]==1 && (!filtered || p.feed->selected[row.slot])) {
+            // For shared meshes this slot names a staging position.
+            // Filtering it as a character before matching loses the
+            // update whenever two actors trade submission order.
+            if(p.seen[row.slot]==1 && (!filtered || row.grouped || p.feed->selected[row.slot])) {
                 D3D11_MAPPED_SUBRESOURCE m{};
                 if(SUCCEEDED(ctx->Map(row.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
                     // All storage has been reserved before mapping.
-                    fresh->place(row.slot,m.pData,row.bytes);
+                    if(!row.geometry) fresh->place(row.slot,m.pData,row.bytes);
+                    else if(const auto* part=p.feed->piece(row.slot)) {
+                        D3D11_MAPPED_SUBRESOURCE stream{};
+                        if(part->vertexBytes==row.vertexBytes && SUCCEEDED(ctx->Map(row.geometry.Get(),0,
+                                D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream))) {
+                            const auto* vb=static_cast<const uint8_t*>(stream.pData);
+                            if(part->matches(static_cast<const uint8_t*>(m.pData),row.bytes,vb+row.vertexBytes,
+                                             row.indexBytes,vb,row.vertexBytes,p.feed->reference,p.camera,p.player))
+                                fresh->place(row.slot,m.pData,row.bytes,vb,row.vertexBytes);
+                            ctx->Unmap(row.geometry.Get(),0);
+                        }
+                    }
                     ctx->Unmap(row.buffer.Get(),0);
                 }
             }
             p.pool.recycle(row.buffer);
+            if(row.geometry) p.pool.recycle(row.geometry);
         }
         p.pool.nextFrame();
-        p.feed->resolve(*fresh);
+        p.feed->resolve(*fresh,filtered);
 #ifdef GW2VR_FRAME_AUDIT
         FILE* file=nullptr;
         if(!fopen_s(&file,GW2VR_AUDIT_DIR "animation.tsv","a") && file) {
@@ -125,6 +163,31 @@ class AnimationCapture {
         }
 #endif
         p.feed->publish(std::move(fresh));
+    }
+    // The two extra copies come from this exact draw, before the game
+    // can discard either dynamic range. Pack both into one staging map.
+    bool capturePiece(ID3D11DeviceContext* c,Pending& p,Copy& row,const Mesh& draw,
+                      const PlayerGeometry::Piece& part) {
+        if(draw.base<0 || !draw.vb || !draw.ib || !part.vertexBytes) return false;
+        D3D11_BUFFER_DESC vb{},ib{};
+        draw.vb->GetDesc(&vb);draw.ib->GetDesc(&ib);
+        if(vb.Usage!=D3D11_USAGE_DYNAMIC || ib.Usage!=D3D11_USAGE_DYNAMIC || vb.MiscFlags || ib.MiscFlags)
+            return false;
+        const auto size=draw.format==DXGI_FORMAT_R16_UINT?2u:draw.format==DXGI_FORMAT_R32_UINT?4u:0u;
+        const uint64_t vx=draw.vertexOffset+uint64_t(draw.base)*draw.stride;
+        const uint64_t ix=draw.indexOffset+uint64_t(draw.first)*size;
+        row.vertexBytes=part.vertexBytes;
+        row.indexBytes=UINT(part.indices.size());
+        if(!size || row.indexBytes!=uint64_t(draw.count)*size || vx+row.vertexBytes>vb.ByteWidth ||
+           ix+row.indexBytes>ib.ByteWidth || vx%4 || ix%size ||
+           p.vertexBytes+row.vertexBytes>PlayerGeometry::maxBytes) return false;
+        if(!p.pool.buffer(device_.Get(),row.vertexBytes+row.indexBytes,row.geometry)) return false;
+        const D3D11_BOX verts{UINT(vx),0,0,UINT(vx)+row.vertexBytes,1,1};
+        const D3D11_BOX indices{UINT(ix),0,0,UINT(ix)+row.indexBytes,1,1};
+        c->CopySubresourceRegion(row.geometry.Get(),0,0,0,0,draw.vb,0,&verts);
+        c->CopySubresourceRegion(row.geometry.Get(),0,row.vertexBytes,0,0,draw.ib,0,&indices);
+        p.vertexBytes+=row.vertexBytes;
+        return true;
     }
     void copy(ID3D11DeviceContext* c,UINT count,UINT first,INT base) {
         if(!writing_ || count<6) return;
@@ -140,25 +203,22 @@ class AnimationCapture {
         mesh.vb=vb.Get();mesh.ib=ib.Get();mesh.vs=vs.Get();mesh.layout=layout.Get();
         mesh.first=first;mesh.base=base;mesh.count=count;
         auto it=entries_.find(mesh);
+        if(it==entries_.end() && streamKeys_ && count<=PlayerGeometry::maxIndices)
+            it=entries_.find(mesh.streamKey());
         if(it==entries_.end() || it->second.ambiguous) return;
         const auto& entry=it->second;
-        unsigned slot=entry.slot;
-        if(entry.members.count>1) {
-            const auto hit=p.hits[slot];
-            if(hit>=entry.members.count) {
-                for(unsigned j=0;j<entry.members.count;++j) p.seen[entry.members.slot[j]]=2;
-                return;
-            }
-            ++p.hits[entry.slot];
-            slot=entry.members.slot[hit];
+        if(p.seen[entry.slot]==2) return;
+        const PlayerGeometry::Piece* part=nullptr;
+        if(!it->first.vb) {
+            part=p.feed->piece(entry.slot);
+            if(!part && !p.feed->origin && previousFeed_)
+                part=previousFeed_->piece(p.feed->toPrevious[entry.slot]);
+            if(!part) return;
         }
-        if((filtered_ && !p.feed->selected[slot]) ||
-           (!filtered_ && !entry.skin && previousFeed_ && p.feed->toPrevious[slot] &&
+        if((filtered_ && !entry.wanted(*p.feed)) ||
+           (!filtered_ && !entry.skin && previousFeed_ && p.feed->toPrevious[entry.slot] &&
             previousFeed_->ready.load(std::memory_order_acquire) &&
-            !previousFeed_->selected[p.feed->toPrevious[slot]])) {++p.staticSkipped;return;}
-        if(p.seen[slot]) {p.seen[slot]=2;return;}
-        p.seen[slot]=1;
-        if(p.copies.size()>=AnimationFrame::maxRows || p.bytes+AnimationFrame::rounded(entry.bytes)>AnimationFrame::maxBytes) return;
+            !previousFeed_->selected[p.feed->toPrevious[entry.slot]])) {++p.staticSkipped;return;}
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         c->IAGetPrimitiveTopology(&topology);
         if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return;
@@ -188,8 +248,29 @@ class AnimationCapture {
         D3D11_BUFFER_DESC desc{};
         constants->GetDesc(&desc);
         if(desc.MiscFlags || desc.ByteWidth!=entry.bytes) return;
-        Copy row{slot,entry.bytes,{}};
+        // Only a compatible body pass can consume a slot. The same
+        // mesh also appears in depth, shadow, outline and effect draws.
+        unsigned slot=entry.slot;
+        if(entry.members.count>1) {
+            const auto hit=p.hits[slot];
+            if(hit>=entry.members.count) {
+                for(unsigned j=0;j<entry.members.count;++j) p.seen[entry.members.slot[j]]=2;
+                return;
+            }
+            ++p.hits[entry.slot];
+            slot=entry.members.slot[hit];
+        }
+        if(p.seen[slot]) {p.seen[slot]=2;return;}
+        p.seen[slot]=1;
+        const auto rounded=AnimationFrame::rounded(entry.bytes);
+        if(p.protectedSlot[slot]) {
+            --p.reservedRows;p.reservedBytes-=rounded;
+        }
+        if(p.copies.size()+p.reservedRows>=AnimationFrame::maxRows ||
+           p.bytes+rounded+p.reservedBytes>AnimationFrame::maxBytes) return;
+        Copy row{slot,entry.bytes,{},entry.members.count>1};
         if(!p.pool.buffer(device_.Get(),entry.bytes,row.buffer)) return;
+        if(part && !capturePiece(c,p,row,mesh,*part)) {p.pool.recycle(row.buffer);return;}
         c->CopyResource(row.buffer.Get(),constants.Get());
         p.bytes+=AnimationFrame::rounded(entry.bytes);
         p.copies.push_back(std::move(row));
@@ -214,6 +295,7 @@ public:
             previousFeed_=std::move(source_);
         }
         entries_.clear();source_.reset();sequence_=sequence;ordinal_=1;slots_=0;building_=true;
+        inspected_=inspectBytes_=0;streamKeys_=false;
         try {
             source_=std::make_shared<AnimationFeed>();
             source_->scene=sequence_;
@@ -223,17 +305,24 @@ public:
         } catch(...) {}
     }
     const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
+    bool canInspect(UINT bytes) noexcept {
+        if(!source_ || !bytes || inspected_>=PlayerGeometry::maxInputs ||
+           bytes>(12u<<20)-inspectBytes_) return false;
+        ++inspected_;inspectBytes_+=bytes;return true;
+    }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
-                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable) noexcept {
+                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false) noexcept {
         if(!source_ || !vb || !ib || !vs || !input || !bytes || bytes%16 || bytes>65536 ||
-           s.transientGeometry || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
+           s.transientGeometry!=streamed || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
            s.overlay!=OverlayBlend::None || !s.stride) return;
         try {
             Mesh mesh{vb,ib,vs,input,s.stride,vo,io,count,first,base,fmt};
+            if(streamed) {mesh=mesh.streamKey();streamKeys_=true;}
             if(auto it=entries_.find(mesh);it!=entries_.end()) {
                 auto& e=it->second;
                 source_->unlink(e.slot);
+                if(streamed) source_->streamed[e.slot]=0;
                 if(e.ambiguous || !e.skin || !immutable || !e.immutable || bytes!=e.bytes ||
                    e.members.count>=PoseMembers::limit || slots_>=AnimationFrame::maxSlots ||
                    !scenery::skinned(s)) {e.ambiguous=true;return;}
@@ -256,10 +345,11 @@ public:
             entry.skin=scenery::skinned(s);entry.immutable=immutable;
             const auto& current=entries_.emplace(mesh,std::move(entry)).first->second;
             s.animationSlot=current.slot;
-            source_->witness[current.slot]={reinterpret_cast<uintptr_t>(s.vs.get()),current.slot};
-            if(auto old=previous_.find(mesh);immutable && old!=previous_.end()) {
+            source_->streamed[current.slot]=streamed;
+            if(!streamed) source_->witness[current.slot]={reinterpret_cast<uintptr_t>(s.vs.get()),current.slot};
+            if(auto old=previous_.find(mesh);(immutable || streamed) && old!=previous_.end()) {
                 const auto& prev=old->second;
-                if(!prev.ambiguous && prev.members.count==1 && prev.immutable && prev.skin==current.skin && prev.bytes==bytes &&
+                if(!prev.ambiguous && prev.members.count==1 && (prev.immutable || streamed) && prev.skin==current.skin && prev.bytes==bytes &&
                    prev.ps==current.ps && prev.diffuse==current.diffuse)
                     source_->link(current.slot,prev.slot);
             }
@@ -274,7 +364,8 @@ public:
                 // The query can complete earlier than the full scene's
                 // depth readback. Leave it in the ring until the producer
                 // has read that scene's anchors. Never wait for the GPU.
-                if(p.feed && p.feed==source_ && !p.feed->origin && !p.feed->repeated.empty()) continue;
+                if(p.feed && p.feed==source_ && !p.feed->origin &&
+                   (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) continue;
                 try {publish(ctx,p);} catch(...) {}
             }
             p.clear();
@@ -291,6 +382,24 @@ public:
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
             filtered_=source_->ready.load(std::memory_order_acquire);
+            // Hold space until each player binding arrives. A repeated
+            // mesh needs all candidates for the identity check.
+            for(const auto& pair:entries_) {
+                const auto& item=pair.second;
+                if(item.ambiguous || (filtered_ && !item.wanted(*source_))) continue;
+                const auto& m=item.members;
+                bool protect=false;
+                for(unsigned j=0;j<m.count && !protect;++j) {
+                    const auto k=m.slot[j];
+                    protect=source_->priority[k] || (!source_->origin && previousFeed_ &&
+                        previousFeed_->priority[source_->toPrevious[k]]);
+                }
+                if(!protect || p.reservedRows+m.count>AnimationFrame::maxRows ||
+                   p.reservedBytes+m.count*AnimationFrame::rounded(item.bytes)>AnimationFrame::maxBytes) continue;
+                for(unsigned j=0;j<m.count;++j) p.protectedSlot[m.slot[j]]=1;
+                p.reservedRows+=m.count;
+                p.reservedBytes+=m.count*AnimationFrame::rounded(item.bytes);
+            }
 #ifdef GW2VR_FRAME_AUDIT
             for(auto& item:entries_) if(!item.second.ambiguous) {
                 const auto n=item.second.members.count;

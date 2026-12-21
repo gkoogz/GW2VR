@@ -124,7 +124,7 @@ public:
     // Caller checked source byte ranges against the bound buffer descriptors.
     // The remaining budget includes all pages, alignment gaps and VS constants.
     bool stage(ID3D11DeviceContext* ctx,StagePool& pool,UINT budget,Range ib,UINT indexSize,
-               Range vb,Range instances,Slice& s,DrawShape shape={}) {
+               Range vb,Range instances,Slice& s,DrawShape shape={},bool inspectVertices=false) {
         const bool invalidIndex=shape.direct ? indexSize || ib.source || ib.first || ib.bytes || shape.shift :
             !ib.source || !ib.bytes || (indexSize!=2 && indexSize!=4) || ib.bytes%indexSize;
         if(!views_.empty() || invalidIndex || !vb.source || !vb.bytes ||
@@ -139,7 +139,7 @@ public:
         UINT gpuOffset=UINT_MAX;
         // A direct draw has an exact vertex extent and no IB to map.
         // Keep the small contiguous payload in the same page as instances.
-        const bool streamed=!shape.direct && streaming_ && !(vb.first%4) && !(vb.bytes%4) &&
+        const bool streamed=!inspectVertices && !shape.direct && streaming_ && !(vb.first%4) && !(vb.bytes%4) &&
             publisher_->append(ctx,vb.source,vb.first,vb.bytes,gpuOffset);
         const auto bytes=UINT(bytes64)-(streamed?vb.bytes:0);
         // Preserve natural IB alignment even with an odd vertex stride.
@@ -189,6 +189,18 @@ public:
             }
             views_[i]={static_cast<const uint8_t*>(m.pData),page.used};
         }
+    }
+    // A short-lived view for checking the streamed part of the player
+    // before the CPU worker takes over. Use only on the producer, while
+    // mapped. No staging pointer belongs to an animation packet.
+    template<class F> void inspect(const Slice& s,F&& read) const {
+        if(s.page>=views_.size() || s.gpuOffset!=UINT_MAX || s.shape.direct || s.shape.strip ||
+           s.shape.shift || s.instanceBytes || !s.vertexBytes ||
+           (s.indexSize!=2 && s.indexSize!=4) || !s.indexBytes || s.indexBytes%s.indexSize) return;
+        const auto& view=views_[s.page];
+        if(!view.data || uint64_t(s.at)+s.indexBytes+s.vertexBytes>view.size) return;
+        const auto* indices=view.data+s.at;
+        read(indices,indices+s.indexBytes,s.indexBytes,s.indexSize,s.vertexBytes);
     }
     // Worker only. No COM access or context calls. Invalid snapshots are
     // removed in submission order, before assigning any destination indices.

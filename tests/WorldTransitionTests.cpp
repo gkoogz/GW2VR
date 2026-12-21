@@ -760,6 +760,7 @@ int main(int argc,char** argv) try {
     if(!vr::test::create(warp,nullptr,flags,&gpu,nullptr) ||
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
+    if(!warp && !vr::test::hardware(gpu.Get())) return 77;
     if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());

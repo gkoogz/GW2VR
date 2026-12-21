@@ -193,6 +193,7 @@ class Eyes {
     NeutralLight stableLight_;
     std::shared_ptr<CapturedBatch> pendingShadow_;
     ULONGLONG pairTime_{};
+    PlayerPresentation playerPresentation_;
     unsigned shadowPair_{};
     void resetShadows() {
         pendingShadow_.reset();
@@ -505,7 +506,7 @@ public:
         recenter();
         observer_={};player_={};nextPlayer_={};offset_={};
         sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
-        deferredToEnd_=false;lastImport_={};
+        deferredToEnd_=false;lastImport_={};playerPresentation_={};
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
         surfaceReport.store({});
@@ -977,6 +978,7 @@ public:
         }
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+        playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
 #ifdef GW2VR_FRAME_AUDIT
         audit_.compareLinks(ctx,rt,index,"links-main-live");
         audit_.compareLinks(ctx,live_->depthView(),index,"links-z-live");
