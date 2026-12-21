@@ -41,3 +41,17 @@ Going from 100% to 200% quadruples pixel count. Changing eye size does not chang
 Open and close the full map. It should stay on a stationary panel, followed by a return to stereo. Travel to another zone and allow time for the new scene to load. In a quiet spot, look up at the sky, then lean sideways while looking at a reflection near a bank. The reflection should change with your viewpoint. Gaps remain possible where the game has supplied no surface behind an object.
 
 For controls, switching modes and the optional independent strafe setting, see [Turning at your desk](Desk.md).
+
+## Compare two sizes after playing
+
+Use the same camera mode and route at each size. Spend at least 30 seconds moving and turning at each setting. With Python installed, run the following from the source directory. The SteamVR log arguments are optional.
+
+```powershell
+$steam = "${env:ProgramFiles(x86)}\Steam"
+$nexus = "$steam\steamapps\common\Guild Wars 2\addons\Nexus\Nexus.log"
+python tools/MeasurePacing.py $nexus --compositor "$steam\logs\vrcompositor.txt" --server "$steam\logs\vrserver.txt"
+```
+
+The report groups completed five-second intervals by actual per-eye size. It lists stereo submissions, new world scenes, scene age and sampled GPU time. The headset can receive several new views of one world scene, with character animation updated separately. These rates cannot measure how many frames the headset displayed. A window spanning a size change goes under `transition_or_unknown`.
+
+Add `--windows` for individual timings. The optional SteamVR comparison counts compositor timeouts and stream resets near those windows. Reports can arrive a game frame late, so overlap alone cannot establish a cause. Check `windows_in_steamvr_log_span` for partial logs. A null event count means there was no overlapping log data. The script reads local logs and outputs numbers and times only.
