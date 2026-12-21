@@ -495,10 +495,15 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     // isolating a 105 ms Nexus heartbeat dip. Keep the production age
     // limit, all original projection assertions and the long-gap test.
     const auto startupScene=lab::shown.load();
+    unsigned lastScene=startupScene;
     h.until(Frame::World,[&]{
-        if(lab::shown.load()<=startupScene || !c.currentPair() || !h.xr.status().projected ||
-           !c.canSteer(true)) return false;
-        const unsigned age=lab::ageMs.load();
+        const unsigned shown=lab::shown.load(),age=lab::ageMs.load();
+        if(shown!=lastScene) {
+            lastScene=shown;
+            std::printf("Heartbeat setup, post %u scene %u age %u current %d projected %d steerable %d.\n",
+                h.serial,shown,age,int(c.currentPair()),int(h.xr.status().projected),int(c.canSteer(true)));
+        }
+        if(shown<=startupScene || !c.currentPair() || !h.xr.status().projected || !c.canSteer(true)) return false;
         if(age>=150) return false;
         std::printf("New moving stream before heartbeat test at %u ms.\n",age);
         return true;

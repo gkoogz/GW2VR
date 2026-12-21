@@ -189,14 +189,16 @@ struct ViewRegistration {
         bool known(float source) const noexcept {
             return units>0 && std::abs(source-units)<.0015f*units;
         }
-        void adjust(Rigid& pose,const Rigid& reported,const OrbitSample& orbit,float source) noexcept {
+        void adjust(Rigid& pose,const Rigid& reported,const OrbitSample& orbit,float source,bool moving=false) noexcept {
             const float reach=orbit.reach;
             if(!(reach>1 && source>0)) return;
             const auto ref=reported.p+(reported.z-pose.z)*reach+(pose.x-reported.x)*orbit.side;
             const float q=pose.p.norm2();
             if(!(q>16)) return;
             const float fit=ref.dot(pose.p)/q;
-            if(std::abs(fit-1.f)<.0015f && pose.sameAxes(reported,.000015f) &&
+            // A step toward world zero can look exactly like a change
+            // of scale. Retain a calibrated scale during locomotion.
+            if(!(moving && known(source)) && std::abs(fit-1.f)<.0015f && pose.sameAxes(reported,.000015f) &&
                nearPoint(pose.p*fit,ref,.0015f))
                 units=source/fit;
             const float ratio=known(source) ? source/units : fit;
@@ -275,7 +277,7 @@ struct ViewRegistration {
         if(plausible(pose,reported,true)) votes.push_back({pose,key,program});
     }
     static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
-                      bool direct,bool calibrated,Registration& stats,good_render::Camera& camera) noexcept {
+                      bool direct,bool calibrated,Registration& stats,good_render::Camera& camera,Point step={}) noexcept {
         const float reach=orbit.reach;
         const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
         const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
@@ -286,15 +288,40 @@ struct ViewRegistration {
         // across the turn, allowing the arm to shorten along the view
         // direction as GW2 interpolates between samples.
         const bool wide=direct && calibrated && stats.inliers>=12;
-        const auto shift=other-pivot;
+        if(step.norm2()>0 && direct) stats.travel.measured=1;
+        auto shift=other-pivot;
+        // The camera report can lead or trail the draw by one tick.
+        // A translating pivot needs an independently measured step in
+        // that direction. Do not widen the static gate or let relative
+        // landmarks, crowd movement or a nearby prop move the camera.
+        bool translated=false;
+        if(wide && step.norm2()>0) {
+            const auto movement=step*(step.dot(shift)<0?-1.f:1.f);
+            const auto residual=shift-movement;
+            const float error=.004f+.18f*std::sqrt(step.norm2());
+            const float along=residual.dot(pose.z);
+            const auto across=residual-pose.z*along;
+            if(residual.norm2()<shift.norm2() && across.norm2()<=error*error &&
+               std::abs(along)<=error+std::min(.65f,reach*radians*.14f)) {
+                shift=residual;
+                translated=true;
+            }
+        }
         const float travel=wide ? shift.dot(pose.z) : 0.f;
         const auto lateral=shift-pose.z*travel;
         const float allowance=.012f+std::min(.085f,radians*reach*.35f);
         if(!(reach>1.f && plausible(pose,reported,wide) &&
-             radians>(direct?.000035f:.0005f) &&
+             (translated || radians>(direct?.000035f:.0005f)) &&
              std::abs(travel)<=allowance+std::min(.65f,reach*radians*.14f) &&
              lateral.norm2()<=allowance*allowance &&
-             std::abs(pose.x.y-reported.x.y)<.001f)) return false;
+             std::abs(pose.x.y-reported.x.y)<.001f)) {
+            if(stats.travel.measured) {
+                if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
+                else stats.travel.rejected=1;
+            }
+            return false;
+        }
+        stats.travel.translated=translated;
         stats.corrected=1;
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
@@ -377,12 +404,14 @@ public:
         const bool direct=consensus(absolute_,true,absolute,a);
         const bool matched=consensus(relative_,false,relative,b);
         const auto orbit=OrbitSample::read(camera.position,camera.front,avatar.position);
-        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits);
+        const auto step=Point::read(avatar.step);
+        stats.travel.moving=step.norm2()>0;
+        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits,step.norm2()>0);
         if((direct || (matched && corrected_<3)) && orbit.valid && orbit.reach>1.f &&
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera)) chosen=proposal;
+            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step)) chosen=proposal;
         }
 #ifdef GW2VR_FRAME_AUDIT
         if(sequence<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {

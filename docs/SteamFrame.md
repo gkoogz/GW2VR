@@ -10,7 +10,7 @@ Run GW2 on the Windows PC with Nexus, Good Render and **GW2VRLab.dll**. The Fram
 
 ## Choose the eye image size
 
-In **Ctrl+Alt+V → Settings → Eye resolution**, choose **42% (lighter)** or **50%** to reduce shading and image processing. True VR Mode starts at 65% or your lower saved choice. The number scales both dimensions of the runtime recommendation. For example, a recommendation of 3,036 × 3,036 becomes 1,973 × 1,973 at 65% or 1,275 × 1,275 at 42%. The panel resolution and the field of view stay the same. Smaller images can look softer. When VR is running the menu shows the actual per-eye size.
+In **Ctrl+Alt+V → Settings → Eye resolution**, choose **42% (lighter)** or **50%** to reduce shading and image processing. True VR Mode defaults to 65%. If you change it, the next VR start uses your saved choice. The number scales both dimensions of the runtime recommendation. For example, a recommendation of 3,036 × 3,036 becomes 1,973 × 1,973 at 65% or 1,275 × 1,275 at 42%. The panel resolution and the field of view stay the same. Smaller images can look softer. When VR is running the menu shows the actual per-eye size.
 
 ## If the headset won’t start
 

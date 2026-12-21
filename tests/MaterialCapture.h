@@ -4,6 +4,7 @@
 #include "SharedLight.h"
 #include "LightField.h"
 #include "SharedBlocks.h"
+#include "SceneEvidence.h"
 #include "Snapshot.h"
 #include "Diffuse.h"
 #include "ShaderLink.h"
@@ -770,6 +771,12 @@ public:
     void observeLight(ID3D11DeviceContext* c,UINT w,UINT h) {normals_.observe(c,w,h);}
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { blocks_.cancel(); normals_.reset(); }
+    void detailEvidence(scenery::Evidence& e) const noexcept {
+        e.blockViews=unsigned(blocks_.count());
+        e.sharper=unsigned(upgraded_);
+        e.fallback=unsigned(blocks_.fallback());
+        e.pressured=pressured_;
+    }
     void clearGpu() {
         versions_.clear();
         clearTiles();

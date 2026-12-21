@@ -1345,7 +1345,17 @@ void betweenScenes(const Snapshot& base) {
     xr.native.animate(xr.ctx.Get(),camera,feet,1000,0);
     expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center)<.05,"Menu retained a live pose");
     CameraDelta delta{};
-    expect(!pose->relative(camera,feet,1000,1121,delta),"Accepted a late replacement");
+    expect(!pose->relative(camera,feet,1000,1121,delta),"Accepted an unverified late replacement");
+    pose->registered=true;
+    expect(pose->relative(camera,feet,1000,1121,delta),"Discarded a verified 61 ms old pose");
+    expect(!pose->relative(camera,feet,1000,1181,delta),"Revived an expired pose");
+    expect(!pose->relative(camera,feet,939,1121,delta),"Exceeded the source-to-pose interval");
+    expect(!pose->relative(camera,feet,1000,1059,delta),"Accepted a future pose");
+    handoff(false,1168);
+    xr.native.animate(xr.ctx.Get(),camera,feet,1045,1170);
+    expect(std::abs(centre(xr.draw(0,false,nullptr,true),true)-center-20)<.05,
+           "Freshly verified pose did not reach the eye on an older scene");
+    pose->registered=false;
     camera.fov+=.1f;
     expect(!pose->relative(camera,feet,1000,1070,delta),"Pose crossed a projection change");
     std::puts("PASS: independent animated mesh, offset camera, stereo latch, source reference and expiry.");

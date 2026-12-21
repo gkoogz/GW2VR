@@ -1,6 +1,31 @@
-# GW2VR 0.9.49.21 · Experimental rendering review
+# GW2VR 0.9.49.22 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Walking in 0.9.49.22
+
+A brief sideways snap can occur on a straight run when the reported camera and the submitted objects are a game tick apart. Previously the camera fit assumed that the pivot stayed put throughout a turn. A reliable world projection could fail that check while walking. The renderer now checks that translation against [a measured step](Scenery.md#what-prevents-a-jump). The steering, tracked head pose and avatar heading are unchanged.
+
+* `RegistrationTests` pairs full scenes with intervening character poses at 30, 60 and 90 Hz. Of 4,320 simulated samples, 1,428 have a deliberate offset in either direction. The old check missed 983 in each path. The new check missed zero. Maximum error at the test point near the avatar went from 38.1 cm to 0.10 mm. These are synthetic projection errors. A headset can still show timing, animation, visibility and transport artifacts.
+* Fresh, independently verified [pose samples](Animation.md#how-a-pose-reaches-the-eyes) can now reach both eyes even when the full scene has crossed its age limit. Each of the two intervals, scene to sample and sample to use, is limited to 120 ms for a new pose.
+* In the Nexus log, `Travel` separates scenes from poses. It counts moving samples, measured camera comparisons, agreements, corrections supported by a measured step and rejected comparisons. A step can corroborate a small correction that the original check already allowed. The counters do not represent an exact count of visible jumps.
+* The gold pointer is about 16% larger. Its point faces down-left and the white light at the tip is gone. The stereo shader test measures the projected angle, tip and boundary behavior.
+* Starting True VR Mode again respects a saved eye scale above 65%. The original report of a soft image occurred at a constant 1,973 × 1,973 per eye across three starts. The scale change alone cannot explain it. The log now includes material transfer and fallback counts alongside the per-eye dimensions.
+
+### Would a square window help?
+
+`cmake --build build --config Release --target MeasureViewport` builds an offline tool. Pass it a directory with paired `frusta.tsv` and `pairs.tsv` files. It checks that the original geometry of each frustum reproduces the logged near and distant overlap before substituting a square lens. The table reports the mean percentage of the narrower overlap between the two eyes at each distance. Both recordings used a simulated headset with live GW2.
+
+| Source lens | Fixed 5 m | Fixed 100 m | Orbit 5 m | Orbit 100 m |
+| --- | ---: | ---: | ---: | ---: |
+| Recorded 102.46° × 70.02° | 96.47 | 43.74 | 41.10 | 38.53 |
+| Square, keep vertical angle | 91.04 | 27.42 | 23.54 | 24.06 |
+| Square, keep diagonal angle | 100.00 | 56.11 | 49.69 | 48.85 |
+| Square, keep horizontal angle | 100.00 | 78.22 | 70.10 | 65.97 |
+
+Each column compares the same poses within one run. The Fixed recording has 937 pairs and the Orbit recording has 983. The two runs use different scenes and trajectories, so they cannot rank the two cameras. These are image-plane intersections only. A real window change can also affect the game lens, submitted geometry and workload. A useful option would have to preserve horizontal coverage while adding vertical coverage.
+
+The desktop render supplies world submissions, material bindings, depth and lighting to the add-on. Hiding the final desktop picture behind a small menu would leave those costs in place. Keep the game visible and measure changes in source resolution separately from eye resolution before making any default change.
 
 ## Steering in 0.9.49.21
 

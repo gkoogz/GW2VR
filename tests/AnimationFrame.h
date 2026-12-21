@@ -24,6 +24,8 @@ struct AnimationFrame {
     WalkAvatar player{};
     uint64_t time{};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
+    scenery::TravelEvidence travel;
+    bool registered{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
     // immutable bindings shared by that pair of consecutive captures.
@@ -43,8 +45,14 @@ struct AnimationFrame {
     }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
                   uint64_t now,CameraDelta& toBase,bool alreadyShown=false) const noexcept {
+        // A newly captured actor can have a much younger timestamp than
+        // the scene carrying its meshes. In that case require the pose's
+        // own verified projection. Bound both intervals separately. Never
+        // stretch the allowed source-to-pose travel or admit an old pose.
         if(!player.valid || !feet.valid || !time || !start || time<start || time>now ||
-           (alreadyShown ? time-start : now-start)>lifetime || !count || !ordinal || data.empty() || data.size()>maxBytes ||
+           time-start>lifetime || (!alreadyShown && now-start>lifetime &&
+                (!registered || now-time>lifetime)) ||
+           !count || !ordinal || data.empty() || data.size()>maxBytes ||
            data.size()%256 || !(std::abs(camera.fov-base.fov)<.0001f) ||
            !(std::abs(camera.aspect-base.aspect)<.0001f) ||
            !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(player.position),
@@ -143,6 +151,9 @@ struct AnimationFeed {
     scenery::Registration registerView(AnimationFrame& f) {
         using Match=scenery::ViewRegistration;
         scenery::Registration stats;
+        f.registered=false;
+        const auto step=scenery::Point::read(f.player.step);
+        stats.travel.moving=step.norm2()>0;
         if(!f.player.valid || !reference.valid() || f.count<4) return stats;
         const auto reported=scenery::Rigid::from(f.camera);
         const auto orbit=OrbitSample::read(f.camera.position,f.camera.front,f.player.position);
@@ -163,14 +174,18 @@ struct AnimationFeed {
         stats.absolute=unsigned(views.size());
         scenery::Rigid pose;
         if(Match::consensus(views,true,pose,stats.inliers)) {
-            metric.adjust(pose,reported,orbit,reference.unitsPerMeter);
-            Match::apply(reported,pose,orbit,true,metric.known(reference.unitsPerMeter),stats,f.camera);
+            metric.adjust(pose,reported,orbit,reference.unitsPerMeter,step.norm2()>0);
+            const bool calibrated=metric.known(reference.unitsPerMeter);
+            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step);
+            f.registered=calibrated && stats.inliers>=12 &&
+                (stats.corrected || pose.agrees(reported,.00004f,.004f));
         }
         return stats;
     }
     void publish(std::shared_ptr<AnimationFrame> frame) {
         if(!frame || !frame->count) return;
-        [[maybe_unused]] const auto stats=registerView(*frame);
+        const auto stats=registerView(*frame);
+        frame->travel=stats.travel;
 #ifdef GW2VR_FRAME_AUDIT
         if(scene<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
             FILE* fp=nullptr;

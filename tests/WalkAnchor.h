@@ -16,6 +16,7 @@ namespace vr {
 struct WalkAvatar {
     float position[3]{};
     bool valid{};
+    float step[3]{};
 
     static WalkAvatar read(const good_render::Moment& m) noexcept {
         WalkAvatar a;
@@ -26,6 +27,39 @@ struct WalkAvatar {
         const float distance=std::hypot(a.position[0]-p[0],a.position[1]-p[1],a.position[2]-p[2]);
         a.valid=distance<=42.f;
         return a;
+    }
+};
+
+// A camera report and a draw can come from adjacent game ticks. Measure
+// just the displacement from the preceding world finish. Read it without
+// advancing on the opaque callback so both paths see the same interval.
+// This is evidence for evaluating a projection, never a seat prediction.
+class WalkTravel {
+    WalkAvatar previous_{};
+    double time_{};
+public:
+    void reset() noexcept { *this={}; }
+    WalkAvatar sample(WalkAvatar current,double ms) const noexcept {
+        for(float& v:current.step) v=0;
+        const double dt=ms-time_;
+        if(!current.valid || !previous_.valid || !(dt>0 && dt<=85.)) return current;
+        const auto* p=previous_.position;
+        const auto* q=current.position;
+        const float x=q[0]-p[0],y=q[1]-p[1],z=q[2]-p[2];
+        const float horizontal=std::hypot(x,z);
+        // Reject discontinuities, vertical-only travel and implausible
+        // speeds. Tiny position noise is already covered by the static fit.
+        if(horizontal>=.004f && std::abs(y)<=horizontal+.025f &&
+           std::hypot(horizontal,y)<=std::min(.60,.04+.020*dt)) {
+            current.step[0]=x;current.step[1]=y;current.step[2]=z;
+        }
+        return current;
+    }
+    WalkAvatar finish(WalkAvatar current,double ms) noexcept {
+        const auto out=sample(current,ms);
+        previous_=current;
+        time_=ms;
+        return out;
     }
 };
 

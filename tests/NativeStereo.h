@@ -1233,6 +1233,7 @@ public:
     }
     // Take one time sample for the pair so an effect never expires
     // between the left and right draw calls.
+    const scenery::TravelEvidence& poseTravel() const noexcept {return animation_.travel();}
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
                  uint64_t start,uint64_t now) noexcept {
         animation_.select(ctx,base,player,start,now);

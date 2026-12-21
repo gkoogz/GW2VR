@@ -14,6 +14,7 @@ class AnimationPair {
     std::shared_ptr<const AnimationFrame> frame_,carried_;
     CameraDelta delta_{};
     bool enabled_{};
+    scenery::TravelEvidence travel_{};
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();enabled_=false;ordinal_=0;
@@ -25,6 +26,7 @@ public:
         if(feed_ && old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene &&
            old.feed_ && old.feed_==feed_->prior.lock()) carried_=old.frame_;
     }
+    const scenery::TravelEvidence& travel() const noexcept {return travel_;}
     bool active() const noexcept {return enabled_;}
     unsigned ordinal() const noexcept {return enabled_?ordinal_:0;}
     unsigned sceneId() const noexcept {return enabled_?frame_->scene:0;}
@@ -43,6 +45,7 @@ public:
     }
     void select(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
                 uint64_t start,uint64_t now) noexcept {
+        travel_={};
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
             carried_.reset();enabled_=false;return;
         }
@@ -50,11 +53,13 @@ public:
         // as long as its scene. Returning to the base pose would rewind it.
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
+        bool inherited=false;
         if(!candidate || (frame_ && !candidate->newerThan(*frame_)) ||
            (candidate->scene!=feed_->scene && candidate->scene!=feed_->scene+1) ||
            (carried_ && !candidate->newerThan(*carried_)) ||
            !candidate->relative(base,player,start,now,delta)) {
             candidate=std::move(carried_);
+            inherited=true;
             if(!candidate || !candidate->relative(base,player,start,now,delta,true)) return;
         }
         carried_.reset();
@@ -75,6 +80,12 @@ public:
         std::memcpy(mapped.pData,candidate->data.data(),bytes);
         ctx->Unmap(buffer_.Get(),0);
         delta_=delta;
+        // Count an adopted pose once, even when several headset
+        // frames (or a scene handoff) reuse its constants.
+        if(!inherited) {
+            travel_=candidate->travel;
+            travel_.freshOnOlderScene=now-start>AnimationFrame::lifetime;
+        }
         frame_=candidate;
         ordinal_=candidate->ordinal;
         enabled_=true;

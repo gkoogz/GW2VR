@@ -304,7 +304,7 @@ public:
         try {copy(c,count,first,base);}
         catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
     }
-    void end(const good_render::Moment& m,bool walking) noexcept {
+    void end(const good_render::Moment& m,bool walking,const WalkAvatar& player) noexcept {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
         armed_=walking && m.context && m.camera && !m.map && m.linear_depth;
         finishGroups();
@@ -314,7 +314,7 @@ public:
         writing_=nullptr;
         if(!p) return;
         if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
-        p->camera=*m.camera;p->player=WalkAvatar::read(m);
+        p->camera=*m.camera;p->player=player;
         m.context->End(p->ready.Get());
         p->waiting=true;
     }

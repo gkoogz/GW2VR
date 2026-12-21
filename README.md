@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.21** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.22** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -17,7 +17,7 @@ After a left drag, you can pick up the turn with the right button. With independ
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
 
-In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. Camera registration now covers animation updates and full scenes. See the [head-turn measurements](docs/Review49.md#keeping-the-world-steady-in-09497).
+In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. While walking or strafing, both updates check whether the game camera and the objects it drew came from different steps. See the [motion checks](docs/Review49.md#walking-in-094922).
 
 ## Build the headset add-on
 

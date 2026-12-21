@@ -837,6 +837,7 @@ public:
             live_->animate(ctx,anchor_,player_,liveTime_,pair);
 #endif
         }
+        if(live_) lastImport_.evidence.poses=live_->poseTravel();
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
         if(!allowShadows && (casters_.count() || pendingShadow_)) resetShadows();

@@ -183,7 +183,7 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab) {
     }
 }
 
-void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = false, bool light = false) {
+void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = false, bool light = false, bool sharp = false) {
     HMODULE module = LoadLibraryW(dll.c_str());
     check(module != nullptr, "cannot load addon DLL");
     using GetDef = AddonDefinition_t* (*)();
@@ -205,7 +205,8 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         // Test both the older, expensive Screen preset and a lighter choice.
         check(fs::create_directory(settings.parent_path()), "cannot create Lab settings folder");
         std::ofstream out(settings);
-        out << "3\n2.8 2 -0.1 1 0 0.25 5\n0 1 " << (light ? .42f : .8f) << " 1\n1 0 1";
+        out << "3\n2.8 2 -0.1 1 0 0.25 5\n" << int(sharp) << " 1 "
+            << (light ? .42f : sharp ? .9f : .8f) << " 1\n1 0 1";
         if(light) out << " 1 2 15.3 9.2 1 1 1 1 100 1"; // old Steady zoom
         out << '\n';
         out.close();
@@ -255,7 +256,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         check((in >> version >> width >> distance >> height >> cursor >> stereo >> strength >> focus
                   >> immersive >> worldScale >> renderScale >> hud >> lockHeading >> surround >> desk)
                   && version == 3, "missing or incomplete third-person settings");
-        check(immersive == 1 && renderScale == (light ? .42f : .65f), "True VR Mode replaced the selected eye resolution");
+        check(immersive == 1 && renderScale == (light ? .42f : sharp ? .9f : .65f), "True VR Mode replaced the selected eye resolution");
         check(lockHeading == 1 && desk == 1,
               "True VR Mode did not select headset steering with separate desk heading");
         int horizontal,detail,effects,origin,pointer,turn,wheel;
@@ -270,7 +271,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     check(FreeLibrary(module) != FALSE, "cannot unload addon DLL");
 }
 
-void missingRuntime(const fs::path& dll, bool light) {
+void missingRuntime(const fs::path& dll, bool light, bool sharp) {
     // Process-local override, set before loading the addon. No registry writes.
     const auto missing = root / "nonexistent-openxr-runtime.json";
     check(!fs::exists(missing) && SetEnvironmentVariableW(L"XR_RUNTIME_JSON", missing.c_str()),
@@ -291,7 +292,7 @@ void missingRuntime(const fs::path& dll, bool light) {
     check(SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
                     0, D3D11_SDK_VERSION, &desc, &swap, &device, nullptr, nullptr)),
           "cannot create WARP swap chain");
-    cycle(dll,swap.Get(),false,light);
+    cycle(dll,swap.Get(),false,light,sharp);
     swap.Reset();
     device.Reset();
     DestroyWindow(window);
@@ -300,11 +301,12 @@ void missingRuntime(const fs::path& dll, bool light) {
 
 int wmain(int argc, wchar_t** argv) {
     const bool light = argc == 3 && std::wcscmp(argv[2], L"--missing-runtime-light") == 0;
-    const bool testMissing = light || (argc == 3 && std::wcscmp(argv[2], L"--missing-runtime") == 0);
+    const bool sharp = argc == 3 && std::wcscmp(argv[2], L"--missing-runtime-sharp") == 0;
+    const bool testMissing = sharp || light || (argc == 3 && std::wcscmp(argv[2], L"--missing-runtime") == 0);
     const bool once = argc == 3 && std::wcscmp(argv[2], L"--one-audit") == 0;
     const bool idle = argc == 3 && std::wcscmp(argv[2], L"--inactive-audit") == 0;
     check(argc == 2 || testMissing || once || idle,
-          "pass the addon DLL path and optionally --missing-runtime, --missing-runtime-light, --one-audit or --inactive-audit");
+          "pass the addon DLL path and optionally --missing-runtime, --missing-runtime-light, --missing-runtime-sharp, --one-audit or --inactive-audit");
     const fs::path dll = fs::absolute(argv[1]);
     root = fs::current_path() / ("host-test-" + std::to_string(GetCurrentProcessId()));
     check(fs::create_directory(root), "could not create an isolated settings folder");
@@ -320,7 +322,7 @@ int wmain(int argc, wchar_t** argv) {
         cycle(dll,nullptr,idle);
         cycle(dll,nullptr,true);
     } else if (testMissing) {
-        missingRuntime(dll,light);
+        missingRuntime(dll,light,sharp);
     } else {
         cycle(dll);
         cycle(dll); // Nexus itself and the ImGui context survive addon reloads.

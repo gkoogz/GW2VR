@@ -128,12 +128,119 @@ void precision() {
                     expect(!feed->registerView(sample).corrected,"Sparse vote moved the camera on a wide turn");
                 }
                 for(auto& key:feed->witness) key.binding=1;
-                expect(!feed->registerView(sample).inliers,"Repeated pose steered the view");
+                expect(!feed->registerView(sample).inliers && !sample.registered,"Repeated pose steered the view");
             }
         }
     }
     avatar=saved;
     std::puts("PASS: 1080 positions, rounded optics and metric scale, matching animation and full scene.");
+}
+// Same rigid scenery and independent poses, sampled one game tick apart.
+// Exchange the lead/lag and cross both axes. The live avatar is a witness
+// for movement only. It must never steer the desk or the physical eyes.
+void running() {
+    const auto old=avatar;
+    unsigned count=0,missScene=0,missPose=0;
+    float worstScene=0,worstPose=0;
+    for(int sign:{-1,1}) for(bool turning:{false,true}) for(float rate:{30.f,60.f,90.f}) {
+        Scene data;
+        CameraFit fit;
+        auto feed=std::make_shared<AnimationFeed>();
+        auto approx=clip;
+        approx.unitsPerMeter*=.99969f;
+        for(auto& part:data.mesh.parts) part.source=approx;
+        feed->reference=approx;
+        avatar=old;
+        WalkTravel history;
+        const float dt=1.f/rate;
+        for(int i=0;i<360;++i) {
+            const float t=dt*i;
+            const Point step=i<2 ? Point{} : i<90 ? Point{5.8f,0,0} :
+                i<180 ? Point{0,0,-5.8f} : i<270 ? Point{-5.8f,0,0} : Point{0,0,5.8f};
+            const Point travel=step*dt;
+            (Point::read(avatar.position)+travel).write(avatar.position);
+            auto measured=history.finish(avatar,1.+1000.*dt*i);
+            // One in every three packets has the wrong source pose.
+            const int offset=i>3 && i%3==1 ? sign : 0;
+            const auto yaw=[&](float at){return turning?.72f*std::sin(at*3.6f):.23f;};
+            const auto tilt=[&](float at){return turning?.15f*std::cos(at*2.1f)-.26f:-.21f;};
+            auto reported=orbit(yaw(t),tilt(t));
+            const float at=t+offset*dt;
+            auto truth=orbit(yaw(at),tilt(at));
+            (Point::read(truth.position)+travel*float(offset)).write(truth.position);
+            data.pose(truth,true);
+            AnimationFrame f;
+            f.camera=reported;f.player=measured;
+            for(unsigned j=0;j<data.draws.size();++j) {
+                auto& s=data.draws[j];
+                feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+                expect(f.place(j+1,s.cb.data(),unsigned(s.cb.size())),"Invalid moving pose");
+            }
+            const auto anim=feed->registerView(f);
+            expect(f.registered,"Dense moving pose did not recover its own camera");
+            const auto full=fit.update(reported,measured,data.draws,data.mesh,i+1,100+uint64_t(t*1000));
+            if(!offset) {
+                expect(!anim.corrected && !full.corrected,"Changed an aligned frame during movement");
+                continue;
+            }
+            expect(full.travel.moving && full.travel.measured && full.travel.translated &&
+                   anim.travel.translated && !anim.travel.rejected,"No walking correction telemetry");
+            ++count;
+            auto delta=[&](const good_render::Camera& sample) {
+                const auto actual=Rigid::from(sample),wanted=Rigid::from(truth);
+                const auto point=Point::read(avatar.position)+Point{2,1.25f,1};
+                return std::sqrt((actual.world(wanted.local(point))-point).norm2());
+            };
+            worstScene=std::max(worstScene,delta(reported));
+            worstPose=std::max(worstPose,delta(f.camera));
+            missScene+=!full.corrected;missPose+=!anim.corrected;
+        }
+    }
+    avatar=old;
+    std::printf("Walking: %u offset samples. Missed full %u poses %u. Largest near-object error %.6f / %.6f m.\n",
+                count,missScene,missPose,worstScene,worstPose);
+    expect(count>1200 && !missScene && !missPose && worstScene<.002f && worstPose<.002f,
+           "Adjacent camera sample displaced a moving scene or character");
+}
+void travelChecks() {
+    WalkTravel travel;
+    WalkAvatar a{{0,0,0},true};
+    const auto moved=[](const WalkAvatar& a){return Point::read(a.step).norm2()>0;};
+    expect(!moved(travel.finish(a,10)),"First callback invented travel");
+    a.position[0]=.12f;
+    const auto early=travel.sample(a,24),late=travel.finish(a,26);
+    expect(moved(early) && moved(late) && early.step[0]==late.step[0],
+           "Opaque callback consumed movement before the animation packet");
+    expect(!moved(travel.finish(a,42)),"Stop retained travel");
+    a.position[0]+=.1f;
+    expect(!moved(travel.finish(a,290)),"Paused world retained travel");
+    a.position[1]+=.3f;
+    expect(!moved(travel.finish(a,306)),"Vertical-only jump voted for horizontal movement");
+    a.position[0]+=4.f;
+    expect(!moved(travel.finish(a,322)),"Teleport counted as a step");
+    travel.reset();
+    expect(!moved(travel.finish(early,340)),"Generation reset retained annotated movement");
+    travel.finish({},356);
+    expect(!moved(travel.finish(a,372)),"Missing avatar joined different movements");
+    const auto c=orbit(0,-.18f);
+    const auto report=Rigid::from(c);
+    const auto arm=OrbitSample::read(c.position,c.front,avatar.position);
+    for(int k=0;k<9;++k) {
+        auto pose=report;
+        pose.p.x+=.12f;
+        Point step{.12f,0,0};
+        Registration stats{};
+        stats.inliers=k==3?11:80;
+        if(k==0) step={};
+        if(k==1) step={.03f,0,0};
+        if(k==2) step={0,0,.12f};
+        if(k==6) pose.p.y+=.3f;
+        if(k==7) pose.p.x+=.2f;
+        auto test=c;
+        const bool changed=ViewRegistration::apply(report,pose,arm,k!=4,k!=5,stats,test,step);
+        expect(changed==(k==8),"Uncorroborated translation was applied or a measured step was lost");
+        expect(Rigid::from(test).agrees(changed?pose:report,.00001f,.001f),"Partial pose on rejection");
+    }
 }
 struct Props {
     Scene scene;
@@ -396,7 +503,7 @@ void testSavedMotion() {
 }
 
 int main() try {
-    testSavedMotion();precision();
+    testSavedMotion();precision();running();travelChecks();
     testRegistration(true);testRegistration(false);reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

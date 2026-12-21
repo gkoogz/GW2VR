@@ -1734,45 +1734,58 @@ void pointerStereo() {
     depths[150*W+250]=.02f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     const std::vector<float> eyeDepth(W*H,.01f);
-    auto white=[](const Image& i,UINT x) {const auto c=i.at(x);
-        return (c&255)>248 && ((c>>8)&255)>245 && ((c>>16)&255)>225;};
+    // Test actual geometry at the click ray. A white overlay could
+    // satisfy the old test even if the whole body missed the target.
+    auto tipAt=[](const Image& i,UINT x) {
+        const auto c=i.at(x);
+        return i.at(x+1,H/2-1)!=blue && i.at(x-1,H/2+1)==blue &&
+               (c&255)<230 && ((c>>8)&255)<230;
+    };
     const auto left=f.render(pose(-.032f),eyeDepth),right=f.render(pose(.032f),eyeDepth);
     std::printf("Stereo cursor samples %08x %08x\n",left.at(264),right.at(256));
-    expect(white(left,264) && white(right,256),"Pointer missed stereo click ray");
+    expect(tipAt(left,264) && tipAt(right,256),"Pointer missed stereo click ray");
     f.baseline=-.032f;
     const auto high=f.render(pose(-.032f),eyeDepth);
     f.baseline=.032f;
     const auto low=f.render(pose(-.032f),eyeDepth);
-    expect(white(high,264) && white(low,264) && high.rgb!=low.rgb,"Missing raised ridge or displaced tip");
+    expect(tipAt(high,264) && tipAt(low,264) && high.rgb!=low.rgb,"Missing raised ridge or displaced tip");
     unsigned differing=0;
     const auto parked=high;
     m.pointerPhase=1.57f;
     const auto rocking=f.render(pose(-.032f),eyeDepth);
     for(size_t k=0;k<parked.rgb.size();++k)
         differing+=parked.rgb[k]!=rocking.rgb[k];
-    expect(white(rocking,264) && differing>16,"The solid must rotate around a stationary tip");
+    expect(tipAt(rocking,264) && differing>16,"The solid must rotate around a stationary tip");
     m.pointerPhase=0;
     auto off=pose(.032f);off.left=-1.2f;off.right=.8f;
-    expect(white(f.render(off,eyeDepth),306),"Pointer ignored asymmetric lens");
+    expect(tipAt(f.render(off,eyeDepth),306),"Pointer ignored asymmetric lens");
     m.height=H+40;
-    expect(white(f.render(off,eyeDepth),306),"Pointer indexed depth with the final desktop dimensions");
+    expect(tipAt(f.render(off,eyeDepth),306),"Pointer indexed depth with the final desktop dimensions");
     m.height=H;
     depths[150*W+250]=1;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     auto sky=f.render(pose(.032f),eyeDepth);
-    expect(white(sky,250) && sky.at(255)==blue,"Sky tip should stay on the ray at infinity");
-    expect(sky.at(253,157)!=blue && sky.at(257,155)!=sky.at(253,157),"Missing wedge facets");
+    expect(tipAt(sky,250) && sky.at(255)==blue,"Sky tip should stay on the ray at infinity");
+    expect(sky.at(254,146)!=blue && sky.at(257,145)!=sky.at(254,146),"Missing wedge facets");
+    double xsum=0,ysum=0;
+    unsigned pixels=0;
+    for(unsigned y=120;y<=180;++y) for(unsigned x=220;x<=280;++x) if(sky.at(x,y)!=blue) {
+        xsum+=int(x)-250;ysum+=150-int(y);++pixels;
+    }
+    const double direction=std::atan2(ysum,xsum)*180/3.141592653589793;
+    std::printf("Wedge footprint %u px, tip %.2f degrees down from left.\n",pixels,direction);
+    expect(pixels>30 && std::abs(direction-45)<6,"Wedge size or direction changed");
     depths[150*W+250]=0;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"Cleared sky depth made the marker blink");
     m.cursorContact={m.cursorX,m.cursorY,2};
     const auto behind=f.render(pose(.032f),eyeDepth);
-    expect(white(behind,256) && !white(behind,250),"Uncovered sky displaced a held contact");
+    expect(tipAt(behind,256) && !tipAt(behind,250),"Uncovered sky displaced a held contact");
     depths[150*W+250]=.009f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     const auto obstruction=f.render(pose(.032f),eyeDepth);
-    expect(white(obstruction,256) && obstruction.rgb==behind.rgb,"New foreground moved aim");
-    expect(white(f.render(pose(-.032f),eyeDepth),264),"Obstruction split the tip between eyes");
+    expect(tipAt(obstruction,256) && obstruction.rgb==behind.rgb,"New foreground moved aim");
+    expect(tipAt(f.render(pose(-.032f),eyeDepth),264),"Obstruction split the tip between eyes");
     m.cursorContact={m.cursorX,m.cursorY,-1};
     expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"An occluder pulled a sky ray forward");
     m.cursorContact={m.cursorX,m.cursorY,0};
@@ -1802,7 +1815,8 @@ void pointerStereo() {
     for(float offset:{-.032f,.032f}) {
         const auto clipped=f.render(pose(offset),eyeDepth);
         unsigned tip=offset<0 ? 456u:448u;
-        expect(white(clipped,tip),"edge turn shifted the true contact");
+        expect(clipped.at(tip-1,150)!=blue && clipped.at(tip,150)!=blue,
+               "edge turn shifted the true contact");
         expect((clipped.at(tip+2,150)&255)>50 && (clipped.at(W-1,150)&255)==0,
                "cursor and border projected at different depths");
         m.edge={};
@@ -1819,7 +1833,7 @@ void pointerStereo() {
     m.edge={};
     m.cursorX=-1;
     const auto hidden=f.render(pose(),eyeDepth);
-    expect(hidden.at(250)==blue && hidden.at(253,157)==blue,"Hidden drag cursor retained");
+    expect(hidden.at(250)==blue && hidden.at(254,146)==blue,"Hidden drag cursor retained");
 }
 void receiverRegressions() {
     Fixture f;
@@ -3505,7 +3519,7 @@ int main(int argc,char** argv) try {
             expect(!std::filesystem::exists(name),"Wedge output already exists");
             std::ofstream out(name,std::ios::binary);
             out<<"P6\n72 72\n255\n";
-            for(UINT y=142;y<214;y++) for(UINT x=242;x<314;x++) {
+            for(UINT y=87;y<159;y++) for(UINT x=242;x<314;x++) {
                 auto c=result.at(x,y);
                 out.write(reinterpret_cast<char*>(&c),3);
             }

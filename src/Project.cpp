@@ -146,18 +146,12 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             float4 flash=pointerEdge(ui,pulse);
             combined=flash.rgb+(1-flash.a)*combined;
         }
-        float2 uvPixels=2*lens*targetSize/(angles.yw-angles.xz);
-        float2 d=(ui-cursor)*uvPixels;
-        float2 extent=float2(.029*lens.y/lens.x,.029);
+        float2 extent=float2(.034*lens.y/lens.x,.034);
         float2 model=(ui-cursor)/extent;
         float2 sx=ddx(model),sy=ddy(model);
-        [branch] if(all(model>-.50) && all(model<1.6)) {
+        [branch] if(all(abs(model)<1.6)) {
             float3 toEye=float3(-slope.x,slope.y,1);
-            float2 det=float2(sy.y,-sy.x);
-            float2 pixelOffset=float2(dot(det,model),dot(float2(-sx.y,sx.x),model));
-            float f=dot(det,sx);
-            pixelOffset=abs(f)>1e-8 ? pixelOffset/f : d;
-            float4 marker=wedge(float3(model,0),toEye,float3(sx,0),float3(sy,0),pointerPhase,pixelOffset);
+            float4 marker=wedge(float3(model,0),toEye,float3(sx,0),float3(sy,0),pointerPhase);
             combined=marker.rgb+(1-marker.a)*combined;
         }
     }

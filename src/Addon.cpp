@@ -318,7 +318,7 @@ struct Addon {
         if(!projected || !windowStats.serial) lastStereoWindow=0;
         else if(api->Log && windowStats.serial!=lastStereoWindow) {
             lastStereoWindow=windowStats.serial;
-            char line[480];
+            char line[640];
             std::snprintf(line,sizeof line,"Stereo window %u. Intervals %u, fresh %u, period %.2f to %.2f ms, changes %u, elapsed %.2f ms, p95 %.0f ms, peak %.2f ms, over two periods %u, with fresh %u, prediction gaps %u. World age mean %.1f peak %.1f ms, longest refresh %.1f ms. Fixed step %.3f m back, %.3f m up including zoom. Shortened %u, light reuses %u.",
                 windowStats.serial,windowStats.intervals,windowStats.fresh,windowStats.period,windowStats.maxPeriod,windowStats.periodChanges,windowStats.elapsedMs,windowStats.p95,windowStats.peak,windowStats.slow,windowStats.slowFresh,windowStats.predictionGaps,
                 windowStats.averageAge,windowStats.maxAge,windowStats.maxSceneGap,windowStats.reachStep,windowStats.heightStep,windowStats.shortened,windowStats.reuses);
@@ -332,14 +332,23 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;
-            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u.",
+            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
-                e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed);
+                e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
+            if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene) {
+                const auto& scenes=f.travel;
+                const auto& poses=e.poses;
+                std::snprintf(line,sizeof line,"Travel %u. Moving / measured / aligned / step corrections / declined. Scenes %u/%u/%u/%u/%u, poses %u/%u/%u/%u/%u. Fresh poses on older scenes %u.",
+                    windowStats.serial,scenes.moving,scenes.measured,scenes.aligned,scenes.translated,scenes.rejected,
+                    poses.moving,poses.measured,poses.aligned,poses.translated,poses.rejected,poses.freshOnOlderScene);
+                api->Log(LOGL_INFO,title,line);
+            }
         }
         if(api->Log && projected && (display.width!=reportedWidth || display.height!=reportedHeight)) {
-            char msg[128];
-            snprintf(msg,sizeof msg,"OpenXR stereo active at %u x %u per eye.",display.width,display.height);
+            char msg[156];
+            snprintf(msg,sizeof msg,"OpenXR stereo active at %u x %u per eye. Scale %.0f%%, texture detail %u.",
+                     display.width,display.height,settings.renderScale*100.,settings.detail);
             api->Log(LOGL_INFO,title,msg);
             // Lens calibration travels with a projected pair. The image
             // rectangle and refresh rate alone do not specify the FOV.
@@ -759,9 +768,6 @@ struct Addon {
                 closeOnReady=true;
                 applyTurning();
                 if(!busy || !labControl.captures) {
-                    // Keep lower resolutions across launches. Retain the
-                    // original start ceiling for expensive saved profiles.
-                    settings.renderScale=std::min(.65f,settings.renderScale);
                     settings.surround=false;
                     xr.bridge.recenterDesk();
                 }
@@ -851,8 +857,6 @@ struct Addon {
         changed|=eyeResolution();
         if(active && state.projected && state.width && state.height)
             ImGui::TextDisabled("%u x %u per eye",state.width,state.height);
-        if(!busy && settings.renderScale>.65f)
-            ImGui::TextWrapped("True VR Mode starts at up to 65%%. Higher settings are available during play.");
         if(active && state.projected && cameraChoices && !settings.cameraOrigin && lab::fittedBack.load()>0)
             ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
         ImGui::Spacing();
@@ -1138,6 +1142,9 @@ void load(AddonAPI_t* api) {
             ledger::observer->desktopEnabled() ?
             "Desktop and Geometry draw measurements enabled. Local counters only." :
             "Geometry draw measurements enabled. Local counters only.");
+    // Migrate the legacy flat-screen preset only once. Neither selecting
+    // True VR Mode nor reconnecting the headset may lower a chosen scale.
+    if(!a.settings.immersive) a.settings.renderScale=std::min(.65f,a.settings.renderScale);
     textureQuality=a.settings.detail;
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
@@ -1198,11 +1205,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 21}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 22}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 21}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 22}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -3,15 +3,29 @@
 namespace vr::scenery {
 // Only aggregate counts and maximum corrections leave the capture worker.
 // All positional evidence and short-lived object IDs stay in memory.
+struct TravelEvidence {
+    unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{};
+    void add(const TravelEvidence& e) noexcept {
+        moving+=e.moving;measured+=e.measured;aligned+=e.aligned;
+        translated+=e.translated;rejected+=e.rejected;
+        freshOnOlderScene+=e.freshOnOlderScene;
+    }
+};
 struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
     float displacement{},degrees{};
+    TravelEvidence travel;
 };
 struct Evidence {
     Registration fit;
+    TravelEvidence poses;
     unsigned candidates{},confirmed{},retired{},missing{},held{},early{},supported{};
     unsigned stationary{},absent{},replayed{};
+    unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
+        fit.travel.add(e.fit.travel);poses.add(e.poses);
+        blockViews+=e.blockViews;sharper+=e.sharper;
+        fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;
         fit.absolute+=e.fit.absolute;fit.relative+=e.fit.relative;
         fit.inliers+=e.fit.inliers;fit.corrected+=e.fit.corrected;

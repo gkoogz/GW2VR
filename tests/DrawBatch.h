@@ -93,6 +93,7 @@ class DrawBatch {
     bool returningPrimary_{};
     good_render::Camera pose_{};
     WalkAvatar avatar_{};
+    WalkTravel travel_;
     bool recalibrate_=true;
     bool learning_{}, interrupted_{};
     unsigned unknownDraws_{};
@@ -522,6 +523,7 @@ class DrawBatch {
         frame->mergeAngle=recalibrate_ && sequence_>1 && !learning_;
         frame->camera=pose_;
         frame->avatar=avatar_;
+        materials_.detailEvidence(frame->evidence);
         auto& batch=frame->draws;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         if(shadowFrame_) {
@@ -806,6 +808,7 @@ public:
     // Only after capture and XR have released all shared surfaces.
     // The paired world/depth handles are borrowed rather than NT handles.
     void releaseExports() {
+        travel_.reset();
 #ifdef GW2VR_LAB
         animation_.cancel();residency_.clear();
 #endif
@@ -843,7 +846,7 @@ public:
         bytes_=totalIndices_=known_=knownLayout_=rejected_=polls_=0;
         learnedShapes_=0;completed_=false;
         startMs_=stageMs_=0;time_=0;
-        pose_={};avatar_={};result_.clear();
+        pose_={};avatar_={};travel_.reset();result_.clear();
         importedBatch=consumedBatch=0;
         return true;
     }
@@ -1009,6 +1012,7 @@ public:
     // On a map transition an incomplete interval has no matching camera
     // and cannot be sealed. No worker or importer owns this sequence yet.
     bool interruptRefresh() {
+        travel_.reset();
 #ifdef GW2VR_LAB
         animation_.cancel();residency_.clear();
 #endif
@@ -1090,7 +1094,12 @@ public:
     // inside a D3D query. Begin only records scalars and never re-enters it.
     void betweenMoment(const good_render::Moment& m,bool running) noexcept {
 #ifdef GW2VR_LAB
-        animation_.end(m,running && enabled_);
+        if(!running || m.map) travel_.reset();
+        if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
+            const auto player=running && !m.map ?
+                travel_.finish(WalkAvatar::read(m),CameraTrack::now()) : WalkAvatar{};
+            animation_.end(m,running && enabled_,player);
+        }
 #endif
         if(!running || !m.context || m.map || !enabled_ || !allowFx_ || !layer_.single) {
             if(historyGate_) discardBetween();
@@ -1668,7 +1677,7 @@ public:
         camera_->width=d.Width; camera_->height=d.Height;
         camera_->lens=Lens::perspective(m.camera->fov,m.camera->aspect); camera_->zFar=m.z_far;
         pose_=*m.camera;
-        avatar_=WalkAvatar::read(m);
+        avatar_=travel_.sample(WalkAvatar::read(m),CameraTrack::now());
         // This callback sometimes fires before ANY opaque colours are
         // drawn. Never subtract a clear colour from a complete scene.
         if(layer_.single && allowFx_ && !haveOpaque_ && overlays_.color && overlays_.depth) {

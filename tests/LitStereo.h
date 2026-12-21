@@ -770,9 +770,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         float3 d=float3(towards.xy*float2(.5,-.5)*renderSize/focal+
                          (.5*renderSize-optical)/focal*towards.w,towards.w);
         float2 target=float2(dot(d,v.lateral),dot(d,v.downward));
-        // The model's long axis is about 63 degrees down from +X.
-        float angle=atan2(target.y,target.x)-1.10;
-        if(angle<-3.14159265) angle+=6.28318531;
+        float angle=atan2(target.y,target.x)-goldHeel;
+        if(angle>3.14159265) angle-=6.28318531;
         float s,c;
         sincos(angle*nearEdge,s,c);
         float3 old=v.lateral;
@@ -802,8 +801,8 @@ float4 pointerPS(PointerVertex v):SV_Target {
     p-=ray*(p.z/max(ray.z,.0001));
     vx-=ray*(vx.z/max(ray.z,.0001));
     vy-=ray*(vy.z/max(ray.z,.0001));
-    [branch] if(any(p.xy<-.3) || any(p.xy>1.3)) return 0;
-    float4 ink=wedge(p,ray,vx,vy,pointerPhase,v.offset);
+    [branch] if(any(abs(p.xy)>1.3)) return 0;
+    float4 ink=wedge(p,ray,vx,vy,pointerPhase);
     float y=dot(ink.rgb,float3(.40,.50,.10));
     float3 silver=min(ink.a,y*float3(1.13,1.27,1.42));
     ink.rgb=lerp(ink.rgb,silver,v.uncertain*smoothstep(1.4,3.4,length(v.offset)));
@@ -3304,7 +3303,7 @@ public:
         CameraDelta delta;
         const float fx=w/(eye.right-eye.left),fy=h/(eye.up-eye.down);
         if(!(fx>0 && fy>0 && std::isfinite(fx) && std::isfinite(fy))) return false;
-        const float size=std::clamp(.031f*fy,12.f,54.f);
+        const float size=std::clamp(.036f*fy,14.f,63.f);
         PointerParams data{{},{f.cursorX,f.cursorY},{float(w),float(h)},dw,dh,
                            f.zFar,size,std::isfinite(eyeOffset)?eyeOffset:0.f,
                            f.pointerPhase,{fx,fy},{},f.cursorContact.z,{-eye.left*fx,eye.up*fy},
