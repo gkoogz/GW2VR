@@ -71,4 +71,23 @@ inline bool claim(const std::filesystem::path& dir,std::time_t now) noexcept {
         return true;
     } catch(...) {return false;}
 }
+
+// The lab may inspect several locations in one game process. A completed
+// take cannot start another one. Each subsequent folder must be armed
+// individually after the preceding receipt, with its own fresh request.
+// The caller also requires a stopped, joined session and in-world gameplay.
+inline bool claimNext(const std::filesystem::path& root,unsigned next,std::time_t now) noexcept {
+    namespace fs=std::filesystem;
+    try {
+        if(next<2 || next>16 || !fs::exists(root/"route") || !fs::exists(root/"motion-check") ||
+           fs::exists(root/"stop")) return false;
+        auto folder=[&](unsigned index) {
+            return root/"series"/((index<10?"0":"")+std::to_string(index));
+        };
+        const auto prior=folder(next-1),current=folder(next);
+        return fs::is_regular_file(prior/"complete") && fs::is_regular_file(current/"ready") &&
+               !fs::exists(current/"started") && !fs::exists(current/"complete") &&
+               claim(current,now);
+    } catch(...) {return false;}
+}
 } // namespace vr::audit

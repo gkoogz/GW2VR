@@ -31,6 +31,10 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#ifdef GW2VR_FRAME_AUDIT
+#include <sstream>
+#include <cctype>
+#endif
 namespace vr {
 namespace program_cache {
 // One head turn can briefly remove a shader from many consecutive captures.
@@ -137,7 +141,7 @@ private:
         bool retainable{},hidden{};
         OverlayBlend overlay{};
         Ptr<ID3D11BlendState> capturedBlend;
-        bool surface{},refractive{},fixedCoverage{};
+        bool surface{},surfaceLight{},refractive{},fixedCoverage{};
         uint8_t interval{};
         unsigned screenInputs{},backgroundVersion{};
         std::shared_ptr<ScreenConstants> viewport;
@@ -935,6 +939,14 @@ private:
         }
         const auto imageStart=Clock::now();
         adaptViewport(d,data,cache);
+        // A late blend can still consume the SAME deferred lighting as
+        // the solid receiver. Preserve the shader and original UV remap
+        // but feed it the same neutral light as the rest of the material.
+        if(data.surfaceLight && d.surface && !interval && d.screenInputs==Material::background) {
+            d.surfaceLight=true;
+            d.lightW=data.sourceW;
+            d.lightH=data.sourceH;
+        }
         bufferMs_+=Ms(imageStart-buffers).count();
         for(unsigned i=0;i<16;++i) {
             // Screen images are substituted at draw time. Their samplers
@@ -956,6 +968,7 @@ private:
             if(data.program->samplers&(1u<<i))
                 d.samplers[i]=sampler(data.samplers[i]);
         }
+        if(d.surfaceLight) d.screenInputs=0;
         imageMs_+=Ms(Clock::now()-imageStart).count();
         if(instanced) {instances_+=s.instanceCount;++instanceCalls_;}
         if(d.ranges.count[0]) ++packedDraws_;
@@ -975,7 +988,7 @@ private:
             screenInputs_|=d.screenInputs;
             if((d.screenInputs&Material::background) && !d.backgroundVersion) initialBackground_=true;
         }
-        if(canOffset_ && s.particle.group && d.surface && !interval && !instanced && !d.refractive) {
+        if(canOffset_ && s.particle.group && d.surface && !d.surfaceLight && !interval && !instanced && !d.refractive) {
             d.particle=s.particle;
             particles_.include(s,d.viewport?&d.viewport->scale:nullptr);
         }
@@ -1551,6 +1564,9 @@ public:
         std::array<CameraDelta,3> poses{};
         std::array<float,3> travel{};
         std::array<bool,3> valid{};
+        std::array<bool,3> replace{};
+        const auto qualified=[](const Call& d) {return d.retainable && d.stationary!=0;};
+        const bool measured=std::any_of(old.draws_.begin(),old.draws_.end(),qualified);
         bool distinct=true;
         for(size_t i=0;i<old.rolling_.used;++i) {
             const auto& frame=old.rolling_.frames[i];
@@ -1569,8 +1585,16 @@ public:
                 valid[i]=currentMs-frame.time<=scenery::Fringe::maxAge &&
                     std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& d){return fringe_.available(d.token);});
             }
-            if(valid[i] && !frame.edgeOnly && relativeCamera(frame.camera,previous,prior) && !ViewHistory::distinct(prior))
-                distinct=false;
+            if(valid[i] && !frame.edgeOnly && relativeCamera(frame.camera,previous,prior) && !ViewHistory::distinct(prior)) {
+                // The first view can predate motion classification. A packet
+                // containing only instances must not block the first verified
+                // stationary geometry at this heading for the next 12 s.
+                // Replace it only after the new packet fits in the budget.
+                replace[i]=measured && !frame.seeded && prior.rotation[8]>.9781476f &&
+                    ViewHistory::distance(prior)<3.f &&
+                    std::none_of(frame.draws.begin(),frame.draws.end(),qualified);
+                if(!replace[i]) distinct=false;
+            }
         }
         InstanceSet groups;
         for(const auto& call:draws_)
@@ -1620,7 +1644,10 @@ public:
                     ++rolling_.located;
                     rolling_.early+=!broad;
                     rolling_.locatedIndices+=call.count;
-                } else if(!broad || (call.stationary && !fringe_.motion.claim(call.stationary))) {
+                } else if(call.stationary ? !fringe_.motion.claim(call.stationary) : !broad) {
+                    // A current permit confirms both a stable pose and
+                    // absence in this frame. A small turn can expose that
+                    // surface even without a metre of camera travel.
                     call.hidden=true;
                     continue;
                 } else {
@@ -1677,6 +1704,8 @@ public:
             // Filtering can break the original delta-binding chain.
             for(size_t i=1;i<list.size();++i) list[i].changes=compareBindings(list[i-1],list[i]);
             activate(frame,step);
+            if(distinct) for(size_t i=0;i<old.rolling_.used;++i)
+                if(replace[i]) valid[i]=false;
         }
         // Under pressure the newest two observations often contain nearly
         // identical geometry. Reserve room first for a different heading,
@@ -2066,12 +2095,20 @@ public:
                    call.refractive!=bool(transmission)) continue;
                 if((call.screenInputs&Material::reflection) && (!transmission || !transmission->reflection) &&
                    !(measureTransmission && call.fixedCoverage)) continue;
-                if(call.surface && (!(call.interval?intervalReady_:surfaceReady_) || !effectsOnly || merged)) continue;
+                if(call.surface) {
+                    if(merged || !(call.interval?intervalReady_:surfaceReady_)) continue;
+                    // Composite light consumers before light recovery at
+                    // both lenses and the source lens. Drawing them again
+                    // over finished colour would light the receiver twice.
+                    if(call.surfaceLight) {
+                        if(effectsOnly || !stable || !rt || reflected || privateDepth || untextured) continue;
+                    } else if(!effectsOnly) continue;
+                }
                 if(call.interval && (privateDepth || !(visibleIntervals_&(1u<<(call.interval-1))))) continue;
                 if((call.screenInputs&Material::background) && !background) continue;
                 if((call.screenInputs&Material::softDepth) && !softDepth) continue;
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
-                if(!includeSupplemental && call.overlay!=OverlayBlend::None) continue;
+                if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
 #ifdef GW2VR_FRAME_AUDIT
                 if(omitRestored && (call.singlePlacement || call.splitVertices || call.vertexMap.texture)) {
                     ++submission_.omitted;
@@ -2169,7 +2206,7 @@ public:
                 // REPLACE runs only when the original material survived
                 // clipping, alpha test and depth. A nearer static surface
                 // must also erase the previous label.
-                if(tagSource) nextDepth=sourcePose_.write();
+                if(tagSource && !call.surfaceLight) nextDepth=sourcePose_.write();
                 const UINT tag=tagSource?call.poseTag:0;
                 if(nextDepth!=activeDepth || tag!=activeTag) {
                     activeDepth=nextDepth;

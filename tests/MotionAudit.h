@@ -94,6 +94,18 @@ struct MotionCheck {
         };
         return path(at,keys);
     }
+    // Give the same riverbank and distant ridgeline several crossings
+    // of the desktop frustum. No translation or simulated player input.
+    static fake::Head shoreSweep(unsigned at) noexcept {
+        static constexpr Key keys[]{
+            {0,0,0},{900,0,0},{1900,-.36f,-.26f},{2550,-.75f,-.16f},
+            {3030,-.97f,.23f},{3970,-1.f,.68f},{4700,-1.f,.68f},
+            {5900,-1.10f,-.28f},{6500,-.84f,-.58f},{7290,-.34f,-.37f},
+            {7950,.19f,-.29f},{9200,1.20f,-.24f},{9850,1.20f,.14f},
+            {11220,.4f,.12f},{12400,0,0},{duration,0,0}
+        };
+        return path(at,keys);
+    }
     static fake::Head skyline(unsigned at) noexcept {
         static constexpr Key keys[]{
             {0,0,0},{800,0,0},{1900,-.5f,.3f},{2650,-.5f,.3f},

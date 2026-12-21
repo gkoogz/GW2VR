@@ -25,6 +25,7 @@ struct StereoFraming {
     struct Offset { float yaw{},pitch{}; };
     struct Aim {
         float back{},abovePivot{},centre{},budget{},left{},right{},halfGame{},reach{};
+        float verticalRatio{};
         // The desktop orbits the avatar. Bring its axis towards the
         // middle of the eye views 20 m away, keeping an angular margin
         // for real head motion. Never move the seat or steer the body.
@@ -49,8 +50,17 @@ struct StereoFraming {
             // back toward zero over the first two margins of downward
             // gaze. Never lift the axis above the viewer's direction.
             const float low=std::min(0.f,-budget-.5f*std::min(pitch,0.f));
-            return {std::abs(std::sin(pitch))*std::clamp(horizontal,-side,side),
-                    std::clamp(vertical,low,budget)};
+            float elevation=std::clamp(vertical,low,budget);
+            if(verticalRatio>0 && verticalRatio<1) {
+                // A wide lower lens still sees the river when the head
+                // rises. Keep the horizon at its fraction of the vertical
+                // angular field instead of pushing it past the desktop's
+                // lower edge. Bound the correction so an overhead target
+                // stays in the game lens. This affects capture only.
+                const float horizon=(pitch+centre)*verticalRatio;
+                elevation=std::min(elevation,std::max(-2*budget,horizon-pitch));
+            }
+            return {std::abs(std::sin(pitch))*std::clamp(horizontal,-side,side),elevation};
         }
         // The display sees beyond the game's horizontal lens. While
         // turning, request the emerging edge early. Check the trailing
@@ -132,7 +142,8 @@ struct StereoFraming {
         // for tracking error, even on games with narrower vertical FOV.
         const float spare=std::clamp(.5f*verticalFov-25.f*rad,0.f,10.f*rad);
         const float half=aspect>0 && aspect<=5 ? std::atan(aspect*std::tan(.5f*verticalFov)) : 0.f;
-        return {back,abovePivot,.5f*(top+bottom),spare,left,right,half,reach>0 && reach<42?reach:0.f};
+        return {back,abovePivot,.5f*(top+bottom),spare,left,right,half,reach>0 && reach<42?reach:0.f,
+                half>0 && left>0 && right>0 ? std::clamp(verticalFov/(top-bottom),.5f,1.f) : 0.f};
     }
 };
 } // namespace vr

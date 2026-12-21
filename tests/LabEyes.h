@@ -956,6 +956,9 @@ public:
                 return sourceDepth;
             },shine,live_->hasPoseDraws());
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
+#ifdef GW2VR_FRAME_AUDIT
+            if(ready) audit_.observeLight(ctx,lit_.lightObservations(),lighting_.info,w,h);
+#endif
         }
         passMark(5);
         if(!index && solid && hasLighting &&
@@ -1029,6 +1032,11 @@ public:
         if(!index) {
             audit_.history(sequence_,*live_,history_);
             audit_.observeLight(ctx,*live_,lighting_);
+            audit_.inspectPasses(ctx,lighting_,sequence_);
+            audit_.character(ctx,lighting_.auditSource?lighting_.auditSource.Get():lighting_.world.Get(),
+                             lighting_.info.camera,observer_.avatar,nullptr,
+                             audit::AvatarTrace::Game,sequence_,lighting_.info.lens);
+            audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,audit::AvatarTrace::Opaque,sequence_);
         }
 #endif
         audit_.step(ctx,rt,index,"native");
@@ -1054,8 +1062,17 @@ public:
             const auto layer=refraction ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
             auto actorCoverage=live_->poseCoverage();
 #ifdef GW2VR_FRAME_AUDIT
-            if(PoseCoverage::motionControl())
-                actorCoverage.beforeTransport=[&]{audit_.step(ctx,rt,index,"unmapped");};
+            if(PoseCoverage::motionControl() || (!index && audit_.inspectPlayer()))
+                actorCoverage.beforeTransport=[&]{
+                    if(PoseCoverage::motionControl()) audit_.step(ctx,rt,index,"unmapped");
+                    if(!index) audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,
+                                                audit::AvatarTrace::BeforePose,sequence_);
+                };
+            if(!index && audit_.inspectPlayer())
+                actorCoverage.directOnly=[&]{
+                    audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,
+                                     audit::AvatarTrace::Direct,sequence_);
+                };
 #endif
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
@@ -1090,6 +1107,9 @@ public:
             if(combined_ && solid && keep && soften_ && !stats_.dome) scenes_.sky(ctx,rt,w,h,eye,live_->depthView());
 #ifdef GW2VR_EYE_AUDIT
             audit_.step(ctx,rt,index,"recovered");
+#ifdef GW2VR_FRAME_AUDIT
+            if(!index) audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,audit::AvatarTrace::Lit,sequence_);
+#endif
             audit_.step(ctx,live_->depthView(),index,"visible-depth");
 #ifdef GW2VR_FRAME_AUDIT
             if(!index && stats_.dome) audit_.step(ctx,lit_.skyObservations(),index,"sky-atlas");
@@ -1101,13 +1121,26 @@ public:
             // three screen resources have this eye's size and projection.
             if(keep && refraction) {
                 auto* background=lit_.background(ctx,rt,w,h);
-                auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar);
                 passMark(8,index);
                 auto* mirror=refraction&Material::reflection ?
                     lit_.reflection(ctx,w,h,eye,lighting_.info,live_->mirror()):nullptr;
+                // As with soft particles, the unmodified material interpolates
+                // surface depth along the original camera axis. Compare that
+                // distance with this eye's opaque hit in the same coordinates.
+#ifdef GW2VR_FRAME_AUDIT
+                if(!index && audit_.probeReaders() && (refraction&Material::reflection)) {
+                    auto* raw=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar);
+                    audit_.mirrorProbe(ctx,*live_,eye,{background,raw,mirror},true);
+                }
+#endif
+                auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye);
                 const NativeStereo::Refraction inputs{background,depth,mirror};
                 passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
+#ifdef GW2VR_FRAME_AUDIT
+                audit_.surface(ctx,depth,live_->depthView(),lighting_.info.zFar,w,h,index,sequence_,eye);
+                if(!index) audit_.mirrorProbe(ctx,*live_,eye,inputs);
+#endif
 #ifdef GW2VR_EYE_AUDIT
                 audit_.step(ctx,mirror,index,"mirror");
                 if(!index) {
@@ -1119,6 +1152,10 @@ public:
 #endif
                 if(record_.active() && !index) record_.copy(ctx,rt,"refracted");
             }
+#ifdef GW2VR_FRAME_AUDIT
+            if(!keep || !refraction)
+                audit_.surface(ctx,nullptr,live_->depthView(),lighting_.info.zFar,w,h,index,sequence_,eye);
+#endif
             passMark(10,index);
             const bool fx=keep && overlays_ && lighting_.effectColor &&
                 lit_.effects(ctx,rt,w,h,eye,lighting_,live_->depthView(),index);
@@ -1130,6 +1167,10 @@ public:
             (index?stats_.fxRight:stats_.fxLeft)=fx;
         }
         eyeMark(step+5);
+#ifdef GW2VR_FRAME_AUDIT
+        if(!index) audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,
+                                    audit::AvatarTrace::BeforeLate,sequence_);
+#endif
         if(late) {
             const auto inputs=live_->screenInputs();
             const auto background=NativeStereo::SceneInput::localScratch(
@@ -1205,6 +1246,9 @@ public:
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");
+#ifdef GW2VR_FRAME_AUDIT
+        audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,index?audit::AvatarTrace::Right:audit::AvatarTrace::Left,sequence_);
+#endif
 #endif
         if(record_.active()) record_.end(ctx,rt,index);
         const bool pointed=observer_.valid && pointer && hasLighting && mode_ &&

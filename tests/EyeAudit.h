@@ -7,6 +7,9 @@
 #include "MotionAudit.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "StabilityTrace.h"
+#include "AvatarTrace.h"
+#include "LightTape.h"
+#include "PassTrace.h"
 #endif
 #include <atomic>
 #include <chrono>
@@ -36,8 +39,16 @@ class EyeAudit {
                          GetFileAttributesA(GW2VR_AUDIT_DIR "compare-links")!=INVALID_FILE_ATTRIBUTES;
     const bool steady=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "steady-images")!=INVALID_FILE_ATTRIBUTES;
     audit::StabilityTrace trace_;
+    const bool surfaces_=steady && GetFileAttributesA(GW2VR_AUDIT_DIR "surface-trace")!=INVALID_FILE_ATTRIBUTES;
+    audit::SurfaceTrace surfaces;
+    audit::AvatarTrace torso;
+    mutable audit::PassTrace passes_;
+    bool passTrace_{};
+    bool closeups{};
 #endif
     const bool skyline=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "skyline")!=INVALID_FILE_ATTRIBUTES;
+    const bool shoreSweep=skyline && GetFileAttributesA(GW2VR_AUDIT_DIR "shore-sweep")!=INVALID_FILE_ATTRIBUTES;
+    bool surveyStop{},handTest{};
     const bool canopy=skyline && GetFileAttributesA(GW2VR_AUDIT_DIR "canopy")!=INVALID_FILE_ATTRIBUTES;
     // A separate bounded take compares every measured desktop depth
     // point with both reprojected eyes. Exclude the startup pose and
@@ -216,6 +227,14 @@ class EyeAudit {
         if(checking) {
             // A fixed number of poses independent of the source refresh rate.
             n=0;compact=true;stationary=arc=shoreline=false;
+#ifdef GW2VR_FRAME_AUDIT
+            surveyStop=landscape_ && GetFileAttributesA((directory+"vista").c_str())!=INVALID_FILE_ATTRIBUTES;
+            passTrace_=landscape_ && GetFileAttributesA((directory+"pass-trace").c_str())!=INVALID_FILE_ATTRIBUTES;
+            handTest=GetFileAttributesA((directory+"hand").c_str())!=INVALID_FILE_ATTRIBUTES;
+            closeups=handTest && GetFileAttributesA((directory+"torso").c_str())!=INVALID_FILE_ATTRIBUTES;
+            lightTest_=landscape_ && !surveyStop && !channels_ &&
+                       GetFileAttributesA((directory+"light-history").c_str())!=INVALID_FILE_ATTRIBUTES;
+#endif
             // A pose marker selects one detailed sample while replaying
             // exactly the original sweep. Resolve it once, before motion.
             unsigned probe=0;
@@ -281,13 +300,24 @@ class EyeAudit {
     mutable size_t pendingBytes_{};
     mutable bool imageError_{};
     const bool allStages_=GetFileAttributesA(GW2VR_AUDIT_DIR "stages")!=INVALID_FILE_ATTRIBUTES;
+    // A matched level/tilted pair for terrain and refraction. Save draw
+    // ownership and the two depth decisions before and after transmission
+    // at native resolution. The other ten poses keep the small motion trace.
+    const bool landscape_=allStages_ && skyline && !visibility && !linkCheck &&
+        GetFileAttributesA(GW2VR_AUDIT_DIR "landscape")!=INVALID_FILE_ATTRIBUTES;
     const bool inputs_=allStages_ && canopy && !linkCheck && !visibility &&
                        GetFileAttributesA(GW2VR_AUDIT_DIR "compare-input")!=INVALID_FILE_ATTRIBUTES;
     // Exchange two intermediate previews for the four-channel light
     // and normal observations without increasing the staging budget.
     const bool channels_=checking && skyline && !visibility && allStages_ &&
                          GetFileAttributesA(GW2VR_AUDIT_DIR "light-channels")!=INVALID_FILE_ATTRIBUTES;
+    bool lightTest_{};
+    audit::LightTape lightTape_[2];
     bool saveImages(ID3D11DeviceContext* ctx) noexcept {
+        for(auto& tape:lightTape_) {
+            try {if(!tape.save(ctx)) imageError_=true;} catch(...) {imageError_=true;}
+            tape={};
+        }
         for(auto& shot:pendingImages_) {
             try {if(!shot.save(ctx)) imageError_=true;} catch(...) {imageError_=true;}
             shot.staging.Reset();
@@ -299,6 +329,15 @@ class EyeAudit {
     void write(ID3D11DeviceContext* ctx,ID3D11View* view,unsigned index,const char* name) const noexcept {
         if(timingOnly || !view) return;
 #ifdef GW2VR_FRAME_AUDIT
+        if(closeups && n!=0 && n!=11) return;
+        if(surveyStop && (std::strcmp(name,"world") && std::strcmp(name,"depth") &&
+           std::strcmp(name,"native-depth") && std::strcmp(name,"final"))) return;
+        if(landscape_ && (!samplePasses() || (index && std::strcmp(name,"final")) ||
+           !std::strcmp(name,"coverage") || !std::strcmp(name,"accepted") ||
+           !std::strcmp(name,"fx") || !std::strcmp(name,"composed") || !std::strcmp(name,"graded") ||
+           (!lightTest_ && !std::strcmp(name,"clean")) || !std::strcmp(name,"after") || !std::strcmp(name,"before"))) return;
+        if(lightTest_ && (!std::strncmp(name,"mirror",6) || !std::strcmp(name,"effect-depth") ||
+                          !std::strcmp(name,"refracted"))) return;
         if(linkCheck && std::strncmp(name,"links-",6) && std::strcmp(name,"world") &&
            (std::strcmp(name,"final") || !samplePasses())) return;
         if(checking && !allStages_ && std::strcmp(name,"final") && std::strcmp(name,"world")) return;
@@ -396,6 +435,37 @@ public:
     void orbit(const float* position,float reach,float rise,float side,bool applied) noexcept {
         orbit_={{position[0],position[1],position[2]},{reach,rise,side},applied};
     }
+#ifdef GW2VR_FRAME_AUDIT
+    void observeLight(ID3D11DeviceContext* ctx,const LightArchive& archive,const FrameInfo& f,
+                      UINT w,UINT h) noexcept {
+        if(!lightTest_ || !record || timingOnly || !samplePasses()) return;
+        try {
+            const auto path=directory+(n<10?"0":"")+std::to_string(n)+"-0-lights.bin";
+            if(!lightTape_[n?1:0].capture(ctx,archive,f,w,h,path)) imageError_=true;
+        } catch(...) {imageError_=true;}
+    }
+    void inspectPasses(ID3D11DeviceContext* ctx,const Sample& frame,UINT seq) {
+        if(!passTrace_ || !running) return;
+        const auto i=unsigned(pairs.size());
+        passes_.begin(i,seq);
+        passes_.sample(ctx,frame.auditSource?frame.auditSource.Get():frame.world.Get(),i,
+                       audit::PassTrace::Desktop,directory);
+        passes_.sample(ctx,frame.world.Get(),i,audit::PassTrace::Separated,directory);
+    }
+    bool inspectPlayer() const {return running && closeups;}
+    void character(ID3D11DeviceContext* ctx,ID3D11View* target,const good_render::Camera& cam,
+                   const float* feet,const Eye* eye,audit::AvatarTrace::Stage layer,unsigned seq,
+                   Lens lens={}) noexcept {
+        if(running && closeups)
+            torso.sample(ctx,target,cam,feet,eye,lens,layer,unsigned(pairs.size()),seq,directory);
+    }
+    void surface(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* before,ID3D11ShaderResourceView* painted,
+                 float farZ,UINT w,UINT h,unsigned index,unsigned sequence,const Eye& view) noexcept {
+        float axis[4]{};
+        if(surfaces_ && running && LitStereo::depthAxis(view,w,h,axis))
+            surfaces.sample(ctx,before,painted,farZ,w,h,unsigned(pairs.size()),index,sequence,directory,axis);
+    }
+#endif
     void lens(unsigned index,const Eye& eye,float h,float v) noexcept {
         if(!checking || index>=2) return;
         frusta_.eye[index]=eye;
@@ -424,7 +494,7 @@ public:
     unsigned cameraMode(unsigned fallback) const {return originMode<=2 ? originMode : fallback;}
 #ifdef GW2VR_FRAME_AUDIT
     void history(unsigned sequence,const NativeStereo& scene,bool active) const {
-        if(!record || !checking || !revolution) return;
+        if(!record || !checking || !(revolution || landscape_)) return;
         FILE* fp=nullptr;
         if(append(&fp,"history.tsv") || !fp) return;
         const auto slot=[&](unsigned index,uint64_t time,bool shown,const good_render::Camera& c,size_t bytes,
@@ -448,6 +518,23 @@ public:
 #endif
     template<class Observer>
     void pointer(unsigned index,const FrameInfo* f,const Observer& o,const good_render::Camera& c) const {
+#ifdef GW2VR_FRAME_AUDIT
+        if(handTest && running && !index) {
+            FILE* cursor=nullptr;
+            if(!append(&cursor,"tip.tsv") && cursor) {
+                std::fprintf(cursor,"%u %llu %d",unsigned(pairs.size()),GetTickCount64(),int(f!=nullptr));
+                if(f) {
+                    auto& t=f->cursorContact;
+                    std::fprintf(cursor," %llu %.8g %.8g %.8g %.8g %.8g %.8g %.8g",f->capturedMs,
+                        f->cursorX,f->cursorY,t.x,t.y,t.z,f->lens.tanX,f->lens.tanY);
+                    for(int k=0;k<3;++k)
+                        std::fprintf(cursor," %.9g %.9g %.9g %.9g",f->camera.position[k],f->camera.front[k],
+                                     f->camera.up[k],o.pos[k]);
+                }
+                std::fputc('\n',cursor);std::fclose(cursor);
+            }
+        }
+#endif
         if(!record || index || (checking && !visibility)) return;
         FILE* out=nullptr;
         if(!append(&out,"origin.tsv") && out) {
@@ -505,7 +592,8 @@ public:
                 const auto at=unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now()-poseStart).count());
                 audit::motionCheck.ms=std::min(at,Check::duration);
-                auto head=fixedHead?fake::Head{}:canopy?Check::canopy(at):gentle?Check::gentle(at):revolution?Check::revolution(at):
+                auto head=fixedHead?fake::Head{}:handTest?Check::gentle(at*3/5):shoreSweep?Check::shoreSweep(at):
+                          canopy?Check::canopy(at):gentle?Check::gentle(at):revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);
                 if(reverseYaw) head.yaw=-head.yaw;
@@ -516,7 +604,7 @@ public:
                 const bool referencePair=skyline && !visibility && allStages_ && samplePasses();
                 // A stationary zoom test leaves time to switch focus and
                 // return within the same bounded process and camera.
-                const auto due=fixedHead?Check::times[n]*5/3:Check::times[n];
+                const auto due=(fixedHead || handTest)?Check::times[n]*5/3:Check::times[n];
                 record=at>=due && (!referencePair || fresh);
                 return;
             }
@@ -606,7 +694,14 @@ public:
 #endif
     void owners(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,NativeStereo& objects,
                 UINT w,UINT h,const Eye& eye,bool history,NeutralLight* neutral) const {
-        if(!record || (compact && (!checking || n!=11)) ||
+        if(!record) return;
+#ifdef GW2VR_FRAME_AUDIT
+        if(surveyStop) return;
+        if(landscape_) {
+            if(!samplePasses()) return;
+        } else
+#endif
+        if((compact && (!checking || n!=11)) ||
            GetFileAttributesA((directory+"owners").c_str())==INVALID_FILE_ATTRIBUTES) return;
         EyeOwners owner;
         if(!owner.open(ctx,directory,n)) return;
@@ -618,12 +713,68 @@ public:
     }
 #if defined(GW2VR_BOUNDED_STUDY) || defined(GW2VR_FRAME_AUDIT)
     bool samplePasses() const {
+#ifdef GW2VR_FRAME_AUDIT
+        // Six native stereo pairs plus the matching desktop colour and
+        // depth and the left pre-transmission depth fit the staging cap.
+        if(surveyStop) return n==0 || n==3 || n==4 || n==7 || n==9 || n==11;
+        if(landscape_) return n==0 || n==(stages_.trace==11 ? 4 : stages_.trace);
+#endif
         if(!skyline) return n==0 || n==5 || n==11;
         return stages_.has(n);
     }
 #endif
 #ifdef GW2VR_FRAME_AUDIT
     bool checkLinks() const {return linkCheck && !timingOnly && record && samplePasses();}
+    // In a disposable target probe where an early scene reader samples
+    // the reflected image, including any ripple or flipped axis. Response
+    // to a constant pair separates UV errors from a change in reflectivity.
+    // No replacement touches the scene, either submitted eye or the game.
+    bool probeReaders() const {
+        return landscape_ && !surveyStop && record && samplePasses() &&
+               GetFileAttributesA(GW2VR_AUDIT_DIR "mirror-test")!=INVALID_FILE_ATTRIBUTES;
+    }
+    // Isolate reflection response using the same private mesh and shader.
+    void mirrorProbe(ID3D11DeviceContext* ctx,NativeStereo& objects,const Eye& eye,
+                     const NativeStereo::Refraction& inputs,bool control=false) const {
+        if(!probeReaders() || !inputs.reflection || !inputs.depth) return;
+        ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+        D3D11_TEXTURE2D_DESC d{};
+        d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Width=d.Height=960;d.Format=DXGI_FORMAT_D32_FLOAT;
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> surface,target;
+        ComPtr<ID3D11DepthStencilView> depth;
+        ComPtr<ID3D11RenderTargetView> image;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&surface)) ||
+           FAILED(device->CreateDepthStencilView(surface.Get(),nullptr,&depth))) return;
+        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&target)) ||
+           FAILED(device->CreateRenderTargetView(target.Get(),nullptr,&image))) return;
+        const auto probe=[&](ID3D11ShaderResourceView* v,const char* key) {
+            const float dark[4]{};
+            ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,0,0);
+            ctx->ClearRenderTargetView(image.Get(),dark);
+            auto read=inputs;
+            read.reflection=v;
+            objects.draw(ctx,image.Get(),960,960,eye,false,true,false,false,nullptr,
+                         false,{},nullptr,&read,nullptr,depth.Get());
+            write(ctx,image.Get(),0,key);
+        };
+        probe(inputs.reflection,control?"raw-base":"read-base");
+        d.Width=d.Height=256;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        std::vector<uint32_t> data(256*256);
+        for(unsigned k=0;k<(control?2u:3u);++k) {
+            for(unsigned i=0;i<data.size();++i)
+                data[i]=k==0?0xff000000u:k==1?0xffffffffu:(0xff800000u|i);
+            const D3D11_SUBRESOURCE_DATA source{data.data(),256*4,0};
+            ComPtr<ID3D11Texture2D> sample;
+            ComPtr<ID3D11ShaderResourceView> view;
+            if(FAILED(device->CreateTexture2D(&d,&source,&sample)) ||
+               FAILED(device->CreateShaderResourceView(sample.Get(),nullptr,&view))) return;
+            probe(view.Get(),control?(k?"raw-bright":"raw-dark"):(k==0?"read-dark":k==1?"read-bright":"read-uv"));
+        }
+    }
     // Both passes share the same captured scene, eye pose and animation.
     // At the first hold, omit the restored input paths in the whole pipeline.
     // At each hold also save the opposite native Z from this exact frame.
@@ -665,6 +816,17 @@ public:
         // 23.5 MiB pre-recovery depth field after the paused turn.
         const bool edges=visibility && revolution;
 #ifdef GW2VR_FRAME_AUDIT
+        if(!index && passTrace_ && running) {
+            static constexpr const char* keys[]{"native","recovered","refracted","fx","composed","graded"};
+            for(UINT i=0;i<std::size(keys);++i) if(!std::strcmp(name,keys[i]))
+                passes_.sample(ctx,rt,unsigned(pairs.size()),audit::PassTrace::Stage(audit::PassTrace::Opaque+i),directory);
+        }
+        if(landscape_ && surfaces_ && record && !index && samplePasses() &&
+           (!std::strcmp(name,"mirror-source") || !std::strcmp(name,"mirror-depth") ||
+            !std::strcmp(name,"mirror"))) {
+            write(ctx,rt,index,name);
+            return;
+        }
         if(record && checking && !skyline && !visibility && samplePasses() &&
            GetFileAttributesA(GW2VR_AUDIT_DIR "motion-control")!=INVALID_FILE_ATTRIBUTES) {
             if(n && (!std::strcmp(name,"unmapped") || !std::strcmp(name,"recovered") ||
@@ -731,7 +893,7 @@ public:
 #endif
         write(ctx,rt,index,"final");
 #if defined(GW2VR_BOUNDED_STUDY) || defined(GW2VR_FRAME_AUDIT)
-        if(!index && !visibility && skyline && n==0)
+        if(!index && !visibility && skyline && n==0 && !samplePasses())
             write(ctx,frame.auditSource?frame.auditSource.Get():frame.world.Get(),0,"world");
         if(!index && checking && (visibility || samplePasses())) {
             if(visibility || skyline) {
@@ -839,6 +1001,9 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
                     if(checking && !saveImages(ctx)) receipt="incomplete-images";
                     if(steady && !trace_.finish(ctx)) receipt="incomplete-trace";
+                    if(surfaces_ && !surfaces.finish(ctx)) receipt="incomplete-surface";
+                    if(closeups && !torso.finish(ctx)) receipt="incomplete-character";
+                    if(passTrace_ && !passes_.finish(ctx)) receipt="incomplete-passes";
 #endif
                     if(!append(&done,receipt) && done) std::fclose(done);
                     return;

@@ -816,6 +816,39 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
         expect(last==9 && distinct==4 && versions.version(last)==last,"Background copy limit or last version lost");
         versions.reset();
         expect(!versions.version(last),"Version survived a surface reset");
+        // GW2 can use the same texture first for deferred illumination
+        // and then for a copy of the scene. Only the unchanged light
+        // rows on the original resource qualify for early compositing.
+        auto stageLight=[&]() {
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+            c->ClearRenderTargetView(target.Get(),light);
+            c->CopyResource(input.Get(),output.Get());
+            versions.illumination(c,sample.Get(),format);
+            c->ClearRenderTargetView(target.Get(),dark);
+            c->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        };
+        stageLight();
+        const auto illumination=versions.sample(c,sample.Get(),format);
+        c->CopyResource(input.Get(),output.Get());
+        const auto samePointer=versions.sample(c,sample.Get(),format);
+        c->ClearRenderTargetView(target.Get(),light);
+        c->CopyResource(input.Get(),output.Get());
+        const auto restored=versions.sample(c,sample.Get(),format);
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        game.wait();versions.resolve(c);
+        expect(illumination && versions.light(illumination) && !versions.light(samePointer) &&
+               versions.version(samePointer)==samePointer && versions.light(restored),
+               "Lost the role of a reused lighting texture");
+        versions.reset();
+        expect(!versions.light(illumination),"Lighting evidence survived reset");
+        stageLight();
+        c->ClearRenderTargetView(target.Get(),light);
+        const auto ambiguous=versions.sample(c,sample.Get(),format);
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        game.wait();versions.resolve(c);
+        expect(!versions.light(ambiguous) && versions.version(ambiguous)==ambiguous,
+               "Equal scene and light were classified by pointer alone");
+        versions.reset();
         std::puts("PASS: original scene ordering, identical view rewrites, frozen samples and independent stereo.");
     }
     auto reflectCode=compile(R"(

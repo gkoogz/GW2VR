@@ -41,6 +41,10 @@ struct EyeOwners {
         ctx->PSSetShader(paint.Get(),nullptr,0);
 #ifdef GW2VR_FRAME_AUDIT
         std::fprintf(file,"# source %u %u %u %u\n",pose,ordinal,draw.sample,draw.primaryOrdinal);
+        std::fprintf(file,"# policy %u %u %u %llu %llu %u %u %u %u %u %u\n",
+            pose,ordinal,unsigned(draw.retainable),draw.token,draw.stationary,
+            unsigned(draw.fixedCoverage),unsigned(draw.skinned),draw.screenInputs,draw.animationSlot,
+            unsigned(draw.vertexMap.texture!=nullptr),draw.streamedBytes);
 #endif
         auto p=draw.origin.get();
         if(!p) return;

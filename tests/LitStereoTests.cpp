@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "AvatarTrace.h"
 #include "NativeStereo.h"
 #include <DirectXMath.h>
 #include <cstdlib>
@@ -39,6 +40,26 @@ Eye pose(float x=0) {
     eye.position[0]=x;
     eye.up=.6f; eye.down=-.6f;
     return eye;
+}
+void playerCrop() {
+    using Trace=audit::AvatarTrace;
+    good_render::Camera c{};
+    c.up[1]=c.front[2]=1;
+    float feet[]={0,-Trace::pivot,8};
+    Trace::Center p{};
+    expect(Trace::center(c,feet,nullptr,{1,.6f},p) && p.u==.5f && p.v==.5f && p.z==8,
+           "Desktop character reference misplaced");
+    for(float x:{-.04f,.04f}) {
+        auto e=pose(x);e.left=-1.4f;e.right=.6f;
+        expect(Trace::center(c,feet,&e,{},p) && std::abs(p.u-(.7f-x/16))<1e-5f &&
+               p.v==.5f && p.z==8,"Player crop missed an asymmetric eye");
+    }
+    feet[1]+=1;
+    expect(Trace::center(c,feet,nullptr,{1,.5f},p) && p.v==.375f,"Incorrect vertical crop");
+    feet[2]=-1;
+    expect(!Trace::center(c,feet,nullptr,{1,1},p),"Recorded behind the desktop");
+    auto eye=pose();
+    expect(!Trace::center(c,feet,&eye,{},p),"Recorded behind the player");
 }
 struct Fixture {
     ComPtr<ID3D11Device> device;
@@ -938,6 +959,17 @@ void remoteSupport(Fixture& f) {
         expect(std::abs(int(p&255)-48)<=9,"A known real shadow vanished behind a moving blocker");
         expect(view(dx,5).at(450,283)==base,"Shadow crossed floors during a pan");
     }
+    // The earlier shadow reaches the right edge of its observing lens.
+    // Pan across that edge on a single unobstructed piece of floor. The
+    // lighting measurement can end there, but the floor has no such edge.
+    int maxStep=0;
+    for(float dx:{.368f,.432f}) {
+        auto im=view(dx,0);
+        for(int x=450;x<499;++x)
+            maxStep=std::max(maxStep,std::abs(int(im.at(x+1,283)&255)-int(im.at(x,283)&255)));
+    }
+    std::printf("Largest single-pixel step at an archived lens edge %d/255.\n",maxStep);
+    expect(maxStep<9,"Archived lens imprinted a hard line across the floor");
     ++info.generation;
     setup(128);
     expect(std::abs(int(view(0,0).at(450,283)&255)-128)<=5,"Shadow survived a generation change");
@@ -1159,6 +1191,28 @@ void widerSky(Fixture& f) {
     std::fill(f.depth.begin(),f.depth.end(),.05f);
     f.upload();
     expect(render().at(475,145)==cyan,"An indoor opening inherited expired exterior sky");
+    // A tiny fraction of visible sky at the very top can lie between
+    // every point of the coarse survey. A raised eye still sees the sky
+    // beyond this obstruction. A thin depth edge alone is insufficient.
+    view.up=1.35f;
+    std::fill(f.rgb.begin(),f.rgb.end(),red);
+    for(unsigned rows:{2u,7u}) {
+        ++v.sequence;v.capturedMs+=16000;
+        for(unsigned y=0;y<rows;++y) for(unsigned x=288;x<306;++x) {
+            f.depth[y*W+x]=1;
+            f.rgb[y*W+x]=dusk;
+        }
+        f.upload();
+        eye[20*W+27]=.04f;
+        const auto over=render();
+        expect(over.at(27,20)==cyan && over.at(27,288)==cyan,
+               "Sparse sky painted a foreground object or crossed the horizon");
+        const auto color=over.at(23,20);
+        if(rows==2) expect(color==cyan,"Contaminated edge opened the sky");
+        else for(auto s:{0,8,16})
+            expect(std::abs(int((color>>s)&255)-int((dusk>>s)&255))<=2,
+                   "Lost upper-hemisphere sky between survey points");
+    }
     f.frame=saved;
 }
 
@@ -3138,7 +3192,7 @@ std::pair<size_t,size_t> bankDepth(Fixture& f,const Eye& eye,UINT w,UINT h,
 void recheck(Fixture& f,const std::string& tag,const std::string& id,bool resplit,bool retain,
              bool opaqueOnly=false,bool arc=false,std::pair<size_t,size_t>* bank=nullptr,
              std::filesystem::path destination={},bool withReaders=false,bool pair=false,bool reflection=false,
-             bool responseOnly=false) {
+             bool responseOnly=false,bool withLight=false) {
     expect(!tag.empty() && tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos,
            "Use an alphanumeric replay tag");
     expect(!id.empty() && id.size()<=2 && id.find_first_not_of("0123456789")==std::string::npos,"Bad pose number");
@@ -3373,6 +3427,11 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         }
     }
     auto native=pixels("native",w,h);
+    if(withLight) {
+        expect(clean && std::filesystem::exists(prefix+"reference.ppm") &&
+               f.lit.replayLights.load(f.device.Get(),v,w,h,prefix+"lights.bin"),
+               "Missing or mismatched lighting history");
+    }
     if(std::filesystem::exists(prefix+"reference.ppm")) {
         unsigned rw{},rh{};
         auto raw=pixels("reference",rw,rh);
@@ -3426,7 +3485,8 @@ int main(int argc,char** argv) try {
     const bool pair=command=="--study-pair";
     const bool reflection=command=="--study-mirror";
     const bool response=command=="--study-response";
-    if(command=="--study" || command=="--study-split" || command=="--study-sequence" || pair || withReaders || reflection || response) {
+    const bool withLight=command=="--study-light";
+    if(command=="--study" || withLight || command=="--study-split" || command=="--study-sequence" || pair || withReaders || reflection || response) {
         expect(argc>=5,"Usage: --study|--study-split|--study-sequence|--study-response OUT TAG pose [pose ...]");
         DWORD_PTR process{},system{};
         expect(GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process &&
@@ -3439,7 +3499,7 @@ int main(int argc,char** argv) try {
         for(int i=4;i<argc;++i) {
             if(!sample || !sequence) sample=std::make_unique<Fixture>(false,true);
             recheck(*sample,argv[3],argv[i],command=="--study-split" || withReaders || response,sequence,false,false,
-                    nullptr,out,withReaders,pair,reflection,response);
+                    nullptr,out,withReaders,pair,reflection,response,withLight);
         }
         return 0;
     }
@@ -3570,7 +3630,7 @@ int main(int argc,char** argv) try {
     remoteSupport(f);
     stereoSilhouette(f);
     transparentGeometry(f);
-    pointerStereo();shoreline(f);waterOcclusion(f);receiverRegressions();
+    playerCrop();pointerStereo();shoreline(f);waterOcclusion(f);receiverRegressions();
     skySilhouette(f);
     lowerSky(f);
     paintedSky(f);

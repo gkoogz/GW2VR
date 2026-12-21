@@ -39,6 +39,7 @@ struct PoseCoverage {
         return run;
     }
     std::function<void()> beforeTransport{};
+    std::function<void()> directOnly{};
 #endif
 };
 

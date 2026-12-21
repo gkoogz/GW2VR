@@ -4,6 +4,9 @@
 #include "EyeTiming.h"
 #include "Observer.h"
 #include "LightArchive.h"
+#ifdef GW2VR_TEST_MIRROR_INPUTS
+#include "LightTape.h"
+#endif
 #include "LightField.h"
 #include "PoseCoverage.h"
 #include "EyeResolution.h"
@@ -118,6 +121,15 @@ private:
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
     ComPtr<ID3D11RenderTargetView> gainRT_,ambientRT_,receiverRT_;
     ComPtr<ID3D11RenderTargetView> materialRT_;
+    // The neutral reference can still be needed after both eye materials
+    // and the display transform have used the scratch target. Exchange
+    // targets only for a tagged scene. Never copy, map or rerender it.
+    struct {
+        ComPtr<ID3D11Texture2D> image;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11RenderTargetView> target;
+        bool unavailable{};
+    } neutralPair_;
     struct Reference {
         ComPtr<ID3D11ShaderResourceView> world,depth;
         FrameInfo info;
@@ -125,6 +137,7 @@ private:
         UINT bandFlags=~0u;
         ComPtr<ID3D11ShaderResourceView> taggedDepth;
         bool separated=true;
+        ComPtr<ID3D11ShaderResourceView> neutral;
         bool belongsTo(const Sample& scene) const noexcept {
             return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
@@ -165,6 +178,9 @@ private:
     struct MirrorGuide {
         ComPtr<ID3D11ShaderResourceView> view,source;
         ComPtr<ID3D11UnorderedAccessView> output;
+        ComPtr<ID3D11ShaderResourceView> border;
+        ComPtr<ID3D11UnorderedAccessView> borderOutput;
+        bool measuredBorder{};
         FrameInfo info{};
         ReflectionPlane plane{};
         bool matches(const FrameInfo& f,ID3D11ShaderResourceView* image) const noexcept {
@@ -192,7 +208,7 @@ private:
     ComPtr<ID3D11BlendState> edgeBlend_;
     ComPtr<ID3D11RenderTargetView> bandsRT_;
     ComPtr<ID3D11ShaderResourceView> bands_;
-    static constexpr UINT bandWidth=64,bandHeight=22; // four edges, sky tint, 16 water slices, sky by altitude
+    static constexpr UINT bandWidth=64,bandHeight=24+bandWidth;
     ComPtr<ID3D11Buffer> constants_;
     LightingHistory history_;
     LightArchive archive_;
@@ -1048,26 +1064,16 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // so a remembered cloud cannot spill across an unobserved direction.
     float enclosed=measuredAperture(float3(ray.xy,-ray.z));
     if(neighbourhood.a<.999 || area.a<.999 || local.a<.999) {
-        // Carry broad colour gradients (the sun and cloud banks)
-        // across an incomplete horizon without carrying silhouettes.
-        if(neighbourhood.a<.92 && d.y>0 && ray.z<-.001) {
-            float2 map=float2(.5,-.5)/lens;
-            float2 uv=.5+map*ray.xy/-ray.z;
-            float margin=.5-max(abs(uv.x-.5),abs(uv.y-.5));
-            float3 nearest=float3((saturate(uv)-.5)/map,-1);
-            float cosine=dot(normalize(ray),normalize(nearest));
-            if(cosine>.90631 && margin<.1) {
-                // A small opening has no broad sky to fall back on.
-                // Keep its local strip intact.
-                float4 edge=skyPerimeter(uv,cosine,tint.a>0?.28:.14);
-                // The band estimates a boundary colour, with no information
-                // about how far a bright cloud continues. Reduce its
-                // contrast with squared angular distance (half at 6.6 deg).
-                float locality=tint.a>0 ? rcp(1+150*max(0,1-cosine)) : 1;
-                float blend=locality*smoothstep(.55,.98,edge.a)*smoothstep(.90631,.966,cosine)
-                           *(1-smoothstep(.0,.10,margin))*smoothstep(0,.16,d.y);
-                result=lerp(result,float4(edge.rgb/max(edge.a,1e-6),1),blend);
-            }
+        // The source lens is rectangular. Resolve the low frequencies
+        // on an equal-area disk above the world horizon so clouds need
+        // not end at one of its four edges or at a foreground occluder.
+        if(d.y>0) {
+            float2 at=.5+.5*d.xz*rsqrt(1+d.y);
+            const float2 size=float2(BAND_WIDTH,BAND_WIDTH+24);
+            float4 sky=skyBands.SampleLevel(skyLinear,
+                float2(at.x,(max(.5,at.y*BAND_WIDTH)+24)/size.y),0);
+            float blend=sky.w/(sky.w+.056)*smoothstep(0,.16,d.y);
+            result=lerp(result,float4(sky.rgb/max(sky.w,1e-6),1),blend);
         }
         float4 wide=radiance.SampleLevel(skyLinear,d,5);
         float4 broad=radiance.SampleLevel(skyLinear,d,6);
@@ -1315,7 +1321,27 @@ float4 broadSky() {
             prior+=float3(v&255u,(v>>8)&255u,(v>>16)&255u)/255.;
             samples++;
         }
-        if(samples<6) return 0;
+        if(samples<6) {
+            if((flags&2048u)==0) return 0;
+            // The point survey can step over the first small patch of
+            // sky above a wall. Integrate all the upper-hemisphere cube
+            // cells at mip 6 (4x4 per face) exactly once. Their alpha is
+            // measured area, not luminance. Only the eroded, far-depth
+            // interior of an opening has weight. No silhouettes, edge
+            // colours or inferred samples are written back to the cube.
+            float4 field=0;
+            [loop] for(uint k=0;k<16;k++) {
+                float2 a=(float2(k%4,k/4)+.5)*.5-1;
+                field+=radiance.SampleLevel(skyLinear,float3(a.x,1,a.y),6);
+                if(a.y<=0) continue;
+                field+=radiance.SampleLevel(skyLinear,float3( 1,a.y,a.x),6);
+                field+=radiance.SampleLevel(skyLinear,float3(-1,a.y,a.x),6);
+                field+=radiance.SampleLevel(skyLinear,float3(a, 1),6);
+                field+=radiance.SampleLevel(skyLinear,float3(a,-1),6);
+            }
+            if(field.a*(faceSize/4)*(faceSize/4)<8) return 0;
+            return float4(field.rgb/field.a,-1);
+        }
         // Negative validity marks a last resort for unobserved rays.
         // It must never colour a known cloud or light the terrain.
         return float4(linearColor(prior/samples),-1);
@@ -1328,8 +1354,52 @@ float4 broadSky() {
 bool estimateWater() {
     return (flags&256u)!=0 && (flags&4096u)==0 && axisY.w>.15;
 }
+float4 airAt(float distanceM,bool bounds);
+// Angular field of exterior sky colour. Gather once per scene on a
+// small Lambert azimuthal equal-area disk, shared by both eyes. Only
+// use measured radiance in the current aperture. An old observation
+// still supplies detail inside its own footprint via angularSky.
+float4 skyField(float2 p) {
+    float2 disk=p*(2./BAND_WIDTH)-1;
+    float radius=dot(disk,disk);
+    if(radius>1.08) return 0;
+    float2 dir=disk*sqrt(2-radius);
+    float3 d=float3(dir.x,1-radius,dir.y);
+    // Use a fixed quadrature over the measured aperture, rather than
+    // dragging a grid of samples over the edges of the opening. Weight
+    // by solid angle so equivalent rays are independent of lens shape.
+    float3 local=float3(dot(d,axisX.xyz),dot(d,axisY.xyz),dot(d,axisZ.xyz));
+    if(any(abs(local.xy)-local.z*lens>.46*sqrt(1+lens*lens))) return 0;
+    const int nx=40,ny=24;
+    const float falloff=64;
+    float4 sum=0;
+    [loop] for(int i=0;i<nx*ny;++i) {
+        float2 uv=(float2(i%nx,i/nx)+.5)/float2(nx,ny);
+        float3 tap=float3((uv-.5)*float2(2,-2)*lens,1);
+        float inverse=rsqrt(dot(tap,tap));
+        float cosine=dot(local,tap)*inverse;
+        if(cosine<.89) continue;
+        int2 at=int2(uv*sourceSize);
+        if(!clearSky(at) || !clearSky(at-int2(2,0)) || !clearSky(at+int2(2,0)) ||
+           !clearSky(at+int2(0,2)) || !clearSky(at-int2(0,2))) continue;
+        float3 c=world.Load(int3(at,0)).rgb;
+        if(!all(isfinite(c))) continue;
+        float w=exp2(-2*falloff*(1-cosine));
+        float weight=(w+16*w*w*w*w)*inverse*inverse*inverse;
+        sum+=float4(linearColor(c),1)*weight;
+    }
+    return sum*(4*lens.x*lens.y*falloff*.69314718/(3.14159265*nx*ny));
+}
 float4 gatherSky(float4 p:SV_Position):SV_Target {
     int edge=int(p.y);
+    if(edge>=24) {
+        if((flags&2052u)!=2052u) return 0;
+        return skyField(p.xy-float2(0,24));
+    }
+    if(edge>=22) {
+        if((flags&8192u)==0) return 0;
+        return airAt((p.x-.5)*zFar/(BAND_WIDTH-1),edge==23);
+    }
     if(edge==20) {
         // Approximate the vertical colour gradient only from verified
         // source sky. A single tint from the top row can be nearly black
@@ -1664,6 +1734,7 @@ LightingFit measureGain(float4 p:SV_Position) {
     exposure/=count;
     fit.gain=float4(exposure,ref*zFar);
     fit.surface.w=dot(meanRaw,float3(.2126,.7152,.0722))/count;
+    fit.ambient.rgb=meanScene/count;
     // Unlit materials and lit surfaces need not have the same contrast.
     // Fit a regularized affine response to corresponding samples of the
     // neutral camera. With no variance retain the multiplicative model.
@@ -1680,7 +1751,7 @@ LightingFit measureGain(float4 p:SV_Position) {
         // texture. Require evidence of contrast loss in the actual scene.
         float ratio=targetVariance/max(1.e-7,variance*scale*scale);
         weight*=1-smoothstep(.1,.5,ratio);
-        fit.ambient=float4(meanScene*weight,weight);
+        fit.ambient.a=weight;
     }
     return fit;
 }
@@ -1810,7 +1881,8 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
                     float4 t=gainTiles.Load(int3(at,0));
                     float weight=lightWeight(r,angleTolerance,at,t,at-center,false);
                     sum+=float4(t.rgb,1)*weight;
-                    extra+=ambientTiles.Load(int3(at,0))*weight;
+                    float4 observation=ambientTiles.Load(int3(at,0));
+                    extra+=float4(observation.rgb,1)*(observation.a*weight);
                 }
             }
         } else {
@@ -2002,6 +2074,27 @@ float3 detailBand(int2 at,float d,float3 estimate,float3 measured) {
 }
 )hlsl"
 R"hlsl(
+// The game has a finite far clip. Our reverse projection is infinite.
+// Beyond the last illuminated receiver, prefer light at the same radial
+// range. The skyline colour is used only at the limit of observed depth.
+float4 distantLight(float3 hit,out float4 limits) {
+    float range=length(hit)/zFar;
+    float i=saturate(range)*(BAND_WIDTH-1);
+    int k=min(int(i),BAND_WIDTH-2);
+    float4 air=lerp(skyBands.Load(int3(k,22,0)),skyBands.Load(int3(k+1,22,0)),i-k);
+    limits=lerp(skyBands.Load(int3(k,23,0)),skyBands.Load(int3(k+1,23,0)),i-k);
+    [branch] if(range>.78 && air.a<.999) {
+        float4 horizon=skyBands.Load(int3(0,20,0));
+        float4 tint=skyBands.Load(int3(0,3,0));
+        if(tint.a>0 || horizon.a>0) {
+            float a=smoothstep(.78,1,range)*(1-air.a);
+            float3 rgb=lerp(tint.rgb,horizon.rgb,tint.a>0?horizon.a:1);
+            air.rgb=(air.rgb*air.a+rgb*a)/max(1.e-6,air.a+a);
+            air.a+=a;
+        }
+    }
+    return air;
+}
 float4 ps(float4 p:SV_Position):SV_Target {
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
@@ -2081,7 +2174,14 @@ float4 ps(float4 p:SV_Position):SV_Target {
                 }
             }
         }
-        if(!(z>.01 && z<zFar)) return unmatched(int2(p.xy),local,d);
+        if(!(z>.01 && z<zFar)) {
+            if((flags&8196u)==8196u && dot(surfacePos,surfacePos)>.0196*zFar*zFar) {
+                float4 unused;
+                float4 air=distantLight(surfacePos,unused);
+                if(air.a>0) return air;
+            }
+            return unmatched(int2(p.xy),local,d);
+        }
         uv=.5+map*surfacePos.xy/z;
     }
     // Keep the transition continuous where the narrower desktop lens
@@ -2188,6 +2288,24 @@ R"hlsl(
         [branch] if(!matched || detail>0 || margin<.035) {
             float supported;
             extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
+            [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
+                float4 limits;
+                float4 air=distantLight(r.hit,limits);
+                // Very distant tiles include additive scattering. A gain
+                // transferred between different diffuse materials can put
+                // an unobserved channel many deviations outside its range.
+                // Bound only the extrapolated light, never a measured pixel.
+                float3 mean=sqrt(max(0,air.rgb));
+                float3 delta=sqrt(max(0,extension))-mean;
+                float3 width=2*max(.015,limits.rgb);
+                float3 estimate=mean+delta*width*rsqrt(width*width+delta*delta);
+                // Inside the desktop lens a well-sampled plane may hide
+                // fine eye-only detail behind a lower-resolution reference.
+                // Preserve that detail. The range bound is for extrapolation
+                // past the last observed ray, with a continuous transition.
+                extension=lerp(extension,estimate*estimate,limits.a*smoothstep(0,.035,-margin));
+                extension=lerp(extension,air.rgb,air.a);
+            }
             detail*=supported;
         }
         if(!inside(uv)) return float4(extension,1);
@@ -2421,16 +2539,37 @@ public:
         ctx->ClearUnorderedAccessViewUint(planes_.sums.Get(),zero);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShader(planes_.reduce.Get(),nullptr,0);
-        ctx->CSSetShaderResources(11,1,gainSRV_.GetAddressOf());
+        ID3D11ShaderResourceView* inputs[]{gainSRV_.Get(),ambientSRV_.Get()};
+        ctx->CSSetShaderResources(11,2,inputs);
         ctx->CSSetShaderResources(21,1,receiverSRV_.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(6,1,planes_.sums.GetAddressOf(),nullptr);
         ctx->Dispatch((w+63)/64,(h+63)/64,1);
         ID3D11UnorderedAccessView* none=nullptr;
         ID3D11ShaderResourceView* empty=nullptr;
         ctx->CSSetUnorderedAccessViews(6,1,&none,nullptr);
-        ctx->CSSetShaderResources(11,1,&empty);
+        ID3D11ShaderResourceView* emptyPair[2]{};
+        ctx->CSSetShaderResources(11,2,emptyPair);
         ctx->CSSetShaderResources(21,1,&empty);
         ctx->CSSetShader(nullptr,nullptr,0);
+    }
+    void retainNeutral() noexcept {
+        if(neutralPair_.unavailable || !materialCopy_) return;
+        if(!neutralPair_.image) {
+            D3D11_TEXTURE2D_DESC d{};
+            materialCopy_->GetDesc(&d);
+            ComPtr<ID3D11Texture2D> other;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,&other)) ||
+               FAILED(device_->CreateShaderResourceView(other.Get(),nullptr,&neutralPair_.view)) ||
+               FAILED(device_->CreateRenderTargetView(other.Get(),nullptr,&neutralPair_.target))) {
+                neutralPair_={};neutralPair_.unavailable=true;
+                return;
+            }
+            neutralPair_.image=std::move(other);
+        }
+        neutralPair_.image.Swap(materialCopy_);
+        neutralPair_.view.Swap(materialSRV_);
+        neutralPair_.target.Swap(materialRT_);
+        reference_.neutral=neutralPair_.view;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
         if(!gainPS_) return false;
@@ -2460,7 +2599,7 @@ public:
            FAILED(device_->CreateShaderResourceView(receiver.Get(),nullptr,&receiverView)) ||
            FAILED(device_->CreateRenderTargetView(receiver.Get(),nullptr,&receiverTarget))) return false;
         materialCopy_=std::move(texture);materialSRV_=std::move(material);
-        materialRT_=std::move(materialTarget);reference_={};
+        materialRT_=std::move(materialTarget);reference_={};neutralPair_={};
         gainRT_=std::move(target);gainSRV_=std::move(view);
         ambientRT_=std::move(ambientTarget);ambientSRV_=std::move(ambientView);
         receiverRT_=std::move(receiverTarget);receiverSRV_=std::move(receiverView);
@@ -2593,6 +2732,21 @@ public:
                FAILED(device_->CreateUnorderedAccessView(tex.Get(),nullptr,&output))) return false;
             guide_.view=std::move(view);guide_.output=std::move(output);
         }
+        guide_.measuredBorder=false;
+        if(w>=96 && h>=4 && !guide_.border) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=96;d.Height=4;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> tex;
+            ComPtr<ID3D11ShaderResourceView> view;
+            ComPtr<ID3D11UnorderedAccessView> out;
+            if(SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&tex)) &&
+               SUCCEEDED(device_->CreateShaderResourceView(tex.Get(),nullptr,&view)) &&
+               SUCCEEDED(device_->CreateUnorderedAccessView(tex.Get(),nullptr,&out))) {
+                guide_.border=std::move(view);guide_.borderOutput=std::move(out);
+            }
+        }
         auto* depth=render(plane);
         if(format(depth,w,h)!=DXGI_FORMAT_R32_FLOAT) return false;
         // Preserve measured depth and look for missing interior coverage
@@ -2602,6 +2756,7 @@ public:
         std::copy_n(plane.up,3,data.worldUp);
         data.axisY[3]=plane.height;
         data.axisZ[3]=plane.scale;
+        if(guide_.borderOutput && w>=96 && h>=4) data.flags|=4u;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShader(closeMirrorCS_.Get(),nullptr,0);
@@ -2609,14 +2764,17 @@ public:
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->CSSetShaderResources(0,2,inputs);
         ctx->CSSetUnorderedAccessViews(0,1,guide_.output.GetAddressOf(),nullptr);
+        if(data.flags&4u) ctx->CSSetUnorderedAccessViews(7,1,guide_.borderOutput.GetAddressOf(),nullptr);
         ctx->Dispatch((w+15)/16,(h+15)/16,1);
         ID3D11ShaderResourceView* empty[2]{};
         ID3D11UnorderedAccessView* none=nullptr;
+        if(data.flags&4u) ctx->CSSetUnorderedAccessViews(7,1,&none,nullptr);
         ctx->CSSetUnorderedAccessViews(0,1,&none,nullptr);
         ctx->CSSetShaderResources(0,2,empty);
         ctx->CSSetShader(nullptr,nullptr,0);
         guide_.source=mirror;
         guide_.plane=plane;
+        guide_.measuredBorder=bool(data.flags&4u);
         guide_.info=f;
         return true;
     }
@@ -2633,6 +2791,7 @@ public:
         return guide_.matches(f,mirror);
     }
     unsigned bandDraws{};
+    audit::LightTape replayLights;
     ID3D11ShaderResourceView* reflectedOwners() const {return candidateView_.Get();}
 #endif
     ID3D11ShaderResourceView* reflectionDepth(const FrameInfo& f,ID3D11ShaderResourceView* mirror) const {
@@ -2688,6 +2847,7 @@ public:
         }
         if(finite) {
             data.flags|=2u;
+            if(guide_.measuredBorder && (data.flags&64u)) data.flags|=4u;
             std::copy_n(eye.position,3,data.origin);
             std::copy_n(guide_.plane.up,3,data.worldUp);
             data.axisY[3]=guide_.plane.height;
@@ -2714,6 +2874,7 @@ public:
             ctx->CSSetSamplers(0,1,dome_.linear.GetAddressOf());
         }
         ctx->CSSetShader(mirrorCS_.Get(),nullptr,0);
+        if(data.flags&4u) ctx->CSSetShaderResources(32,1,guide_.border.GetAddressOf());
         ctx->CSSetShaderResources(0,1,&mirror);
         if(data.flags&64u) ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(3,1,mirrorOutput_.GetAddressOf(),nullptr);
@@ -2723,6 +2884,7 @@ public:
         ctx->CSSetUnorderedAccessViews(3,1,&none,nullptr);
         ctx->CSSetShaderResources(0,1,&empty);
         ctx->CSSetShaderResources(6,1,&empty);
+        if(data.flags&4u) ctx->CSSetShaderResources(32,1,&empty);
         if(finite) {
             ctx->CSSetShaderResources(1,1,&empty);
             ctx->CSSetShaderResources(4,1,&empty);
@@ -2860,7 +3022,10 @@ public:
         } else archive_.invalidate();
         lab::passMark(4);
         reference_={frame.world,frame.depth,info,{}};
-        if(depthFormat==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) reference_.taggedDepth=z;
+        if(depthFormat==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) {
+            reference_.taggedDepth=z;
+            retainNeutral();
+        }
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
         if(worldFormat==DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -3532,6 +3697,9 @@ public:
         if(planes) {
             data.flags|=8192u;
             data.sceneOrigin[3]=float(archive_.views(f,data.archive,archive));
+#ifdef GW2VR_TEST_MIRROR_INPUTS
+            replayLights.restore(data.archive,archive,data.sceneOrigin[3]);
+#endif
         } else archive_.invalidate();
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
@@ -3539,6 +3707,8 @@ public:
             reference_.belongsTo(frame) && actors.moved.any() && format(actors.labels,w,h)==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
         ID3D11ShaderResourceView* poses[]{actors.depth,actors.labels};
         if(moved) {data.flags|=32768u;data.moved=actors.moved;poseRepair_=true;}
+        const bool neighbours=moved && carryLight && reference_.neutral;
+        if(neighbours) data.flags|=65536u;
         ID3D11ShaderResourceView* prior[4]{};
         if(carryLight) history_.prepare(frame,data.previous,prior);
         else history_={};
@@ -3611,6 +3781,11 @@ public:
         lab::eyeMark(6+7*eyeIndex);
         ctx->PSSetShaderResources(0,3,input);
         if(dome_.active) ctx->PSSetShaderResources(6,1,dome_.view.GetAddressOf());
+        if((data.flags&2048u)!=0) {
+            ctx->PSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
+            ctx->PSSetShaderResources(26,1,dome_.moments.GetAddressOf());
+            ctx->PSSetSamplers(0,1,dome_.linear.GetAddressOf());
+        }
         if(soften || atmosphere) {
             // gatherSky samples the captured colour, depth and dome in
             // the source camera. Only the later lookups use an eye ray.
@@ -3618,7 +3793,7 @@ public:
             // A different pass can overwrite the same scratch target, so
             // every write either replaces the key or invalidates it.
             const bool share=carryLight && measured(frame);
-            const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u);
+            const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u|8192u);
             if(!share || reference_.bandFlags!=bandFlags) {
                 const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandHeight),0,1};
                 ctx->RSSetViewports(1,&bands);
@@ -3637,11 +3812,6 @@ public:
         ctx->RSSetViewports(1,&viewport);
         ctx->OMSetRenderTargets(1,&rt,nullptr);
         ctx->PSSetShader(ps_.Get(),nullptr,0);
-        if((data.flags&2048u)!=0) {
-            ctx->PSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
-            ctx->PSSetShaderResources(26,1,dome_.moments.GetAddressOf());
-            ctx->PSSetSamplers(0,1,dome_.linear.GetAddressOf());
-        }
         lab::passMark(7,eyeIndex);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
@@ -3649,10 +3819,26 @@ public:
         ctx->Draw(3,0);
 #ifdef GW2VR_FRAME_AUDIT
         if(actors.beforeTransport) actors.beforeTransport();
+        if(actors.directOnly) {
+            // Write the old direct result first. Transport writes opaque
+            // pixels and reads only immutable inputs, so the following
+            // draw has exactly the same inputs, pose, UV and depth.
+            if(moved && carryLight && actors.streams && actors.streams->pairs() && prepareRecovery()) {
+                auto direct=data;
+                direct.flags&=~65536u;
+                ctx->UpdateSubresource(constants_.Get(),0,nullptr,&direct,0,0);
+                actors.streams->render(ctx,poseVS_.Get(),posePS_.Get(),surfaceRaster_.Get(),
+                                         [&](uint8_t tag){return actors.moved.has(tag);});
+                ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+            }
+            actors.directOnly();
+        }
 #endif
+        if(neighbours) ctx->PSSetShaderResources(33,1,reference_.neutral.GetAddressOf());
         if(moved && carryLight && actors.streams && actors.streams->pairs() && prepareRecovery())
             poseLight_=actors.streams->render(ctx,poseVS_.Get(),posePS_.Get(),surfaceRaster_.Get(),
                                               [&](uint8_t tag){return actors.moved.has(tag);});
+        if(neighbours) ctx->PSSetShaderResources(33,1,none);
         lab::eyeMark(7+7*eyeIndex);
         if((data.flags&2048u)!=0) {
             ID3D11SamplerState* blank=nullptr;

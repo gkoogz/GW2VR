@@ -379,6 +379,20 @@ void headsetFit() {
     auto target=fit.aim(orig,70*rad);
     auto wide=StereoFraming::from(-1.05f,.86f,-1.046f,.865f,-1.04f,1.032f);
     const auto room=wide.aim(2.63f,-2.94f,70*rad,16.f/9.f,15.24f);
+    const auto high=wide.aim(8.45f,1.27f,70*rad,16.f/9.f,15.24f);
+    const float raised=.68f;
+    for(float yaw : {-1.f,0.f,1.f}) {
+        const auto a=high.cover(yaw,raised,.12f);
+        const auto capture=raised+a.pitch;
+        require(capture>18*rad && capture<25*rad && raised-capture<=20.01f*rad,
+                "Upward head turn lost the river horizon or overhead target");
+        for(float v : {raised,.80f,.90f,1.f,1.2f}) {
+            const float now=v+high.offset(yaw,v).pitch;
+            const float next=v+.001f+high.offset(yaw,v+.001f).pitch;
+            require(now>=v-20.01f*rad && next>now && next-now<.0016f,
+                    "Elevated capture reversed or pinned the pitch");
+        }
+    }
     const auto down=room.offset(2.4f,-20*rad);
     require(std::abs(down.pitch)<1e-5f && room.offset(0,0).pitch< -9.f*rad,
             "lost distant skyline or level calibration");

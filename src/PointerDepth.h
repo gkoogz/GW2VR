@@ -118,7 +118,7 @@ struct PointerPick {
         // every frame would restart acquisition on every head turn.
         if(orbit && avatar && compensate) {
             const float step=std::hypot(avatar[0]-lastFeet[0],avatar[1]-lastFeet[1],avatar[2]-lastFeet[2]);
-            if(!orbitTime || now<orbitTime || now-orbitTime>150 || step>2.5f) {
+            if(!orbitTime || now<orbitTime || now-orbitTime>500 || step>2.5f) {
                 clear();
                 for(unsigned i=0;i<3;++i) orbitOrigin[i]=world.camera.position[i]-avatar[i];
             }

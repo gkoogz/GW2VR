@@ -40,6 +40,28 @@ RWTexture2D<float> guideZ:register(u0);
 float3 incident(int2 p) {
     return world.Load(int3(int2((p+.5)*targetSize/sourceSize),0)).rgb;
 }
+// The mirror ends at the game camera border, often in the middle of
+// the bank opposite the viewer. Estimate only the broad incident colour
+// in each direction. Both eyes use the same samples from this capture.
+// Do not stretch a foreground reflection into an unobserved direction.
+RWTexture2D<float4> rimOutput:register(u7);
+Texture2D<float4> rimInput:register(t32);
+void measureRim(int2 cell) {
+    float4 sum=0;
+    [loop] for(int y=-4;y<=4;y++) {
+        [loop] for(int x=0;x<5;x++) {
+            float along=(cell.x+.5+y*.52+x*.09)/96.;
+            float into=(x+.5)*.006;
+            float2 uv=float2((cell.y&1)?1-into:into,along);
+            if(cell.y>=2) uv=uv.yx;
+            int2 at=clamp(int2(uv*sourceSize),0,int2(sourceSize)-1);
+            float z=mirrorDistance(at);
+            float weight=z>0?smoothstep(10.,24.,z):1.;
+            sum+=float4(incident(at),1)*weight;
+        }
+    }
+    rimOutput[cell]=sum/45.;
+}
 bool mirrorAnchors(int2 p,int2 direction,float scale,float3 rgb,out float2 estimate) {
     estimate=0;
     int2 offsets=0;
@@ -71,6 +93,7 @@ bool mirrorAnchors(int2 p,int2 direction,float scale,float3 rgb,out float2 estim
 void closeMirror(uint3 id:SV_DispatchThreadID) {
     int2 p=int2(id.xy);
     if(any(id.xy>=sourceSize)) return;
+    [branch] if((flags&4u)!=0 && p.x<96 && p.y<4) measureRim(p);
     float raw=sourceDepth.Load(int3(p,0));
     if(raw>0) {guideZ[p]=raw;return;}
     guideZ[p]=0;
@@ -285,6 +308,23 @@ float4 reflectedSky(float3 ray) {
     float4 sky=(flags&2048u)!=0 ? angularSky(reflected,false,false) : paintedSky(reflected);
     return sky.a>0 ? float4(encodeRGB(sky.rgb),sky.a) : 0;
 }
+float4 rimSample(float along,int edge) {
+    float coord=clamp(along*96.-.5,0.,95.);
+    int x=int(coord);
+    return lerp(rimInput.Load(int3(x,edge,0)),rimInput.Load(int3(min(95,x+1),edge,0)),frac(coord));
+}
+float4 mirrorBoundary(float4 result,float2 uv,float z) {
+    float2 edge=abs(uv-.5)-.5;
+    float dist=max(edge.x,edge.y);
+    [branch] if(dist<=-.034 || dist>=.23 || (z>0 && z<=10)) return result;
+    float4 eastWest=rimSample(uv.y,uv.x>.5?1:0);
+    float4 northSouth=rimSample(uv.x,uv.y>.5?3:2);
+    float4 light=lerp(eastWest,northSouth,smoothstep(-.025,.025,edge.y-edge.x));
+    float s=smoothstep(-.034,0.,dist)*(1-smoothstep(.045,.23,dist));
+    if(z>0) s*=smoothstep(10.,24.,z);
+    result.rgb=lerp(result.rgb,light.rgb/max(.0001,light.a),s*smoothstep(.12,.55,light.a));
+    return result;
+}
 [numthreads(16,16,1)]
 void mirrorEye(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=targetSize)) return;
@@ -376,6 +416,8 @@ void mirrorEye(uint3 id:SV_DispatchThreadID) {
     if(visible) result=mirrorResolve(projected,surfaceZ,surfaceGradient,
                                     mirrorWidth(ray,slope,surfaceZ,surfaceGradient));
     else if((flags&64u)!=0) result=reflectedSky(ray);
+    if((flags&4u)!=0 && ray.z<-.00001 && dot(ray,float3(worldUp.xy,-worldUp.z))<0)
+        result=mirrorBoundary(result,projected,surfaceZ);
     effectResult[id.xy]=result;
 }
 )hlsl"

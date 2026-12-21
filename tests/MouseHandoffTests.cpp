@@ -323,6 +323,29 @@ int main(){
                 stream[3].message==UINT(dbl) && stream[4].message==UINT(up));
         clearField();
     }
+    // The mouse hasn't moved since the last visible hover, but a head
+    // turn changed the corresponding GW2 pixel. Refresh it before the
+    // original press without changing either physical button record.
+    {
+        const auto at=MAKELPARAM(640,370);
+        lastOrbitEnd=0;
+        physicalButtons=0;
+        manualDrag=false;
+        turnUntil=0;
+        submitField({-.0625f,0});
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,at));
+        const auto old=drain();
+        REQUIRE(old.size()==1 && old[0].lParam==MAKELPARAM(560,370));
+        submitField({.0625f,0});
+        REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,at));
+        REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,at));
+        const auto events=drain();
+        REQUIRE(events.size()==3 && events[0].message==WM_MOUSEMOVE &&
+                events[0].wParam==0 && events[0].lParam==MAKELPARAM(720,370));
+        REQUIRE(events[1].message==WM_LBUTTONDOWN && events[1].lParam==at &&
+                events[2].message==WM_LBUTTONUP && events[2].lParam==at && !pendingMouse.holding(w));
+        clearField();
+    }
     HoverOpportunity interval{};
     REQUIRE(interval.begin(5000,true));
     for(unsigned t=5001;t<6050;++t) REQUIRE(!interval.begin(t,true));

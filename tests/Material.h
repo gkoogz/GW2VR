@@ -39,6 +39,17 @@ struct TransientImage {
     // Coordinates in 4x4 blocks in a one-shot shared UINT texture.
     std::shared_ptr<BlockTicket> blocks;
     UINT blockX{},blockY{};
+    // Authored, successively smaller BC mips in the same one-shot page.
+    // The published SRV is contiguous, with no uninitialized levels.
+    struct MipOrigin {uint16_t x{},y{};};
+    std::array<MipOrigin,5> blockTail{};
+    UINT tailCount{};
+    size_t blockBytes() const noexcept {
+        const size_t base=size_t(pitch)*(h/4);
+        size_t bytes=base;
+        for(UINT i=0;i<tailCount && i<blockTail.size();++i) bytes+=base>>(2*(i+1));
+        return bytes;
+    }
     // One stacked readback. Face-major, with successively smaller mip
     // rectangles at a fixed row pitch. Zero identifies a regular 2D image.
     UINT cubeMips{};
@@ -51,6 +62,7 @@ struct Material {
     // Belongs to the binding. A byte-identical ordinary texture can share
     // the same private SRV, and a screen light can arrive via CPU staging.
     bool viewLight14{},viewLight13{};
+    bool surfaceLight{}; // proven opaque light input on a blended draw
     // Depth and scene colour are screen inputs. Recreate them on the
     // current eye's device. Scene colour can change within a pass.
     unsigned backgroundVersion{};

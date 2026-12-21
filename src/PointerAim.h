@@ -36,6 +36,19 @@ struct PointerSample {
 // game camera, especially at the ground stop of a high-pitch orbit.
 struct PointerView {
     good_render::Camera head{};
+    struct Bounds {
+        float left{},right{},up{},down{};
+        // Both eyes must be able to see the point. FOV angles can be
+        // quite asymmetric even on headsets with square swapchains.
+        template<class Fov> static Bounds common(const Fov& l,const Fov& r) noexcept {
+            const float a=-std::max(l.left,r.left),b=std::min(l.right,r.right);
+            const float c=std::min(l.up,r.up),d=-std::max(l.down,r.down);
+            for(float angle:{a,b,c,d})
+                if(!(angle>.20f && angle<1.52f)) return {};
+            // Reserve room for the body of the wedge at the lens rim.
+            return {std::tan(a-.025f),std::tan(b-.025f),std::tan(c-.025f),std::tan(d-.025f)};
+        }
+    } bounds;
     static PointerView direction(float heading,float pitch) noexcept {
         PointerView result;
         if(!std::isfinite(heading) || !std::isfinite(pitch)) return result;
@@ -45,8 +58,19 @@ struct PointerView {
         h.up[0]=s*u;h.up[1]=v;h.up[2]=-c*u;
         return result;
     }
+    // Roll rotates the four limits along with the physical headset.
+    // The view quaternion is relative to the recentered OpenXR heading.
+    void orient(float desk,const float (&q)[4],Bounds limits) noexcept {
+        if(!limits.left || !std::isfinite(desk)) return;
+        const float x=2*(q[0]*q[1]-q[2]*q[3]),z=2*(q[1]*q[2]+q[0]*q[3]);
+        const float s=std::sin(desk),c=std::cos(desk);
+        head.up[0]=c*x+s*z;
+        head.up[1]=1-2*(q[0]*q[0]+q[2]*q[2]);
+        head.up[2]=s*x-c*z;
+        bounds=limits;
+    }
     // Leave normal desk motion alone. As a held ray leaves the visible
-    // area, ease it into the outer ring of the visor. The original desk
+    // area, ease it into the outer margin of the visor. The original desk
     // direction is never modified. Return through exactly the same arc.
     bool guide(const good_render::Camera& camera,float* ray,float& inverse,
                Lens lens,float u,float v) const noexcept {
@@ -56,8 +80,11 @@ struct PointerView {
         if(!relativeCamera(view,camera,basis)) return false;
         const auto* r=basis.rotation;
         auto dot=[&](int i){return ray[0]*r[i]+ray[1]*r[i+1]+ray[2]*r[i+2];};
-        const float x=dot(0),y=dot(3),z=dot(6),side=std::hypot(x,y);
-        constexpr float inside=.90f,soft=.15f;
+        const float x=dot(0),y=dot(3),z=dot(6);
+        const bool calibrated=bounds.left>0;
+        const float horizontal=x<0?bounds.left:bounds.right,vertical=y<0?bounds.down:bounds.up;
+        const float side=calibrated ? std::max(std::abs(x)/horizontal,std::abs(y)/vertical) : std::hypot(x,y);
+        const float inside=calibrated?.935f:.90f,soft=calibrated?.065f:.15f;
         if(side<=inside*z) return false;
         const float miss=side-inside*z;
         const float radius=inside+soft*miss/(miss+soft*side);
@@ -67,7 +94,9 @@ struct PointerView {
         float f=std::clamp((.3f-z/std::max(.0001f,side))/1.6f,0.f,1.f);
         f=f*f*(3-2*f);
         const float gain=(1-f)*radius/std::max(.0001f,side);
-        const float a=x*gain+f*(2*u-1)*lens.tanX,b=y*gain+f*(1-2*v)*lens.tanY;
+        const float width=calibrated?std::min(lens.tanX,u<.5f?bounds.left:bounds.right):lens.tanX;
+        const float height=calibrated?std::min(lens.tanY,v<.5f?bounds.up:bounds.down):lens.tanY;
+        const float a=x*gain+f*(2*u-1)*width,b=y*gain+f*(1-2*v)*height;
         for(int k=0;k<3;++k) ray[k]=a*r[k]+b*r[k+3]+r[k+6];
         inverse*=gain;
         return true;
@@ -204,7 +233,7 @@ class PointerAim {
     good_render::Camera previous_{},origin_{};
     Lens lens_{};
     uint64_t time_{},quietSince_{},lastSample_{};
-    uint64_t lastRead_{};
+    uint64_t lastRead_{},hidden_{};
     uint64_t behind_{};
     struct Motion {uint64_t serial{},when{};float x{},y{};};
     static constexpr uint64_t trailSize=8;
@@ -223,6 +252,9 @@ class PointerAim {
     }
 public:
     void reset() noexcept {*this={};}
+    // Only the host knows whether a missing sample was a button
+    // capture. Silence alone must not prolong an old depth reading.
+    void hidden(uint64_t now) noexcept {hidden_=now;}
     PointerField field() const noexcept {return field_;}
     PointerContact contact() const noexcept {return contact_;}
     PointerField update(uint64_t now,const good_render::Camera& camera,Lens lens,
@@ -240,10 +272,12 @@ public:
         // pixel. Preserve the reference across a short stall only while
         // the lens, coordinate system, heading and camera arm agree.
         // This is independent of the short foreground input deadline.
+        const bool resuming=hidden_ && now>=hidden_ && now-hidden_<=100;
+        hidden_=0;
         const bool continuous=time_ && now>=time_ && now-time_<=500 && lens_.valid() &&
             std::abs(lens.tanX/lens_.tanX-1)<.02f && std::abs(lens.tanY/lens_.tanY-1)<.02f &&
             hadAvatar_==bool(avatar) && relativeCamera(previous_,current,step) && step.rotation[8]>.85f &&
-            (now-time_<=180 || std::hypot(step.translation[0],step.translation[1],step.translation[2])<1.f);
+            (resuming || now-time_<=180 || std::hypot(step.translation[0],step.translation[1],step.translation[2])<1.f);
         if(!continuous) {field_={};anchored_=false;}
         const bool sameMouse=u==lastU_ && v==lastV_;
         const bool compatible=observation && avatar && observation->avatar && inverseDepth>=0 &&
@@ -290,10 +324,14 @@ public:
         // A clipped hover is still the same desk gesture. Re-anchoring
         // with the first one-pixel motion would promote its edge texel
         // (often sky or foreground) to a completely different reference.
-        const bool movingPick=anchored_ && desk_ && compensate &&
-            now-lastSample_<=165 && smallMotion;
+        // A visible hand can cross a large fraction of the monitor in
+        // one game tick. Keep the desk ray through a fast sweep or a
+        // brief button capture. Only a close sample may adjust its range.
+        const bool hand=std::abs(u-lastU_)<.20f && std::abs(v-lastV_)<.24f;
+        if(anchored_ && desk_ && resuming && hand) lastSample_=now;
+        const bool movingPick=anchored_ && desk_ && compensate && hand && now-lastSample_<=165;
         if(!sameMouse && !movingPick) anchored_=false;
-        const bool tracked=movingPick && compatible &&
+        const bool tracked=movingPick && smallMotion && compatible &&
             std::abs(u-observation->mouseX)<.08f && std::abs(v-observation->mouseY)<.10f;
         if(movingPick) {
             a_=desk_.x(u);b_=desk_.y(v);
@@ -324,7 +362,8 @@ public:
            std::abs(inverseDepth-lastDepth_)>.025f*std::max(.001f,inverseDepth)) quietSince_=now;
         lastDepth_=inverseDepth;
         if(paired || tracked || movingStart) lastSample_=now;
-        const bool observing=movingStart || paired || (anchored_ && measured_ && now>=lastSample_ && now-lastSample_<=125);
+        const bool observing=movingStart || paired || movingPick ||
+                             (anchored_ && measured_ && now>=lastSample_ && now-lastSample_<=125);
         if(continuous && (compensate || (sameMouse && observing && step.rotation[8]>.99996f))) {
             if(anchored_ && !measured_ && now-quietSince_>=225) {
                 CameraDelta angle{};

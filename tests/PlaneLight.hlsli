@@ -8,6 +8,53 @@ R"hlsl(
 // and ten stops of reference luminance. One frame shared by both eyes.
 RWStructuredBuffer<int4> planeSums:register(u6);
 StructuredBuffer<int4> planeLight:register(t22);
+// The central direction has no normal. Reserve its first 26 entries
+// for two colour moments at each of 13 distances. Use radial distance
+// rather than camera Z so a head turn cannot change a mountain's bin.
+// Only material observations that passed the two-way depth test train
+// the profile. It is rebuilt with the neutral frame, shared by the eyes.
+static const uint atmosphereBase=13*1600;
+void addRange(uint index,int4 value) {
+    InterlockedAdd(planeSums[index].x,value.x);
+    InterlockedAdd(planeSums[index].y,value.y);
+    InterlockedAdd(planeSums[index].z,value.z);
+    InterlockedAdd(planeSums[index].w,value.w);
+}
+void measureAir(float distanceM,float3 observed) {
+    if(distanceM<max(20,.10*zFar) || !all(isfinite(observed))) return;
+    uint i=atmosphereBase+2*uint(round(12*saturate(distanceM/zFar)));
+    // sqrt radiance approximates display contrast. At most 1024^2
+    // observations, even if an entire 8K reference falls in one bin.
+    float3 value=saturate(observed);
+    addRange(i,int4(round(sqrt(value)*1792),1));
+    addRange(i+1,int4(round(value*1792),0));
+}
+float4 airAt(float distanceM,bool bounds) {
+    float cell=12*saturate(distanceM/zFar);
+    int center=int(round(cell));
+    float4 a=0;
+    float3 b=0;
+    [unroll] for(int j=-1;j<=1;++j) {
+        int at=center+j;
+        if(at<0 || at>12) continue;
+        float d=abs(cell-at);
+        float weight=d<=.5?.75-d*d:.5*(1.5-d)*(1.5-d);
+        uint offset=atmosphereBase+2*at;
+        a+=float4(planeLight[offset])*weight;
+        b+=float3(planeLight[offset+1].xyz)*weight;
+    }
+    float scale=(1./1792)/max(1,a.w);
+    float3 mean=a.rgb*scale;
+    float3 variance=max(0,b*scale-mean*mean);
+    float spread=max(variance.r,max(variance.g,variance.b));
+    // A busy hillside with distinct materials is poor evidence of
+    // airlight. Keep its native contrast until the observed surfaces
+    // at that distance converge on a common colour.
+    float support=smoothstep(4,28,a.w);
+    if(bounds) return float4(sqrt(variance+.0001),support*smoothstep(.09,.22,distanceM/zFar));
+    float confidence=support*(1-smoothstep(.001,.008,spread));
+    return float4(mean*mean,confidence*smoothstep(.14,.80,distanceM/zFar));
+}
 float3 lightToWorld(float3 d) {
     return d.x*axisX.xyz+d.y*axisY.xyz-d.z*axisZ.xyz;
 }
@@ -27,8 +74,10 @@ void reducePlanes(uint3 i:SV_DispatchThreadID) {
     float4 light=gainTiles.Load(int3(i.xy,0));
     if(light.w<=0) return;
     float4 surface=receiverTiles.Load(int3(i.xy,0));
+    float3 hit=light.w*fieldRay(i.xy);
+    measureAir(length(hit),ambientTiles.Load(int3(i.xy,0)).rgb);
     uint base;float alignment;
-    float2 cell=planeCoords(light.w*fieldRay(i.xy),surface.xyz,surface.w,base,alignment);
+    float2 cell=planeCoords(hit,surface.xyz,surface.w,base,alignment);
     if(alignment<.94 || cell.x<0 || cell.x>=159) return;
     uint index=base+uint(cell.x+.5)*10+uint(cell.y+.5);
     // For an 8192 square neutral view, the worst single bin gets
@@ -73,7 +122,17 @@ float4 archiveEstimate(float3 hit,float3 n,float3 raw) {
         float2 f=frac(cell);
         // This is a bilinear lookup at the original hit, with no coarse
         // grid extrapolation. Allow up to 8x anisotropy at full weight.
-        float quality=smoothstep(.08,.125,abs(dot(normalize(old),expected)));
+        // A tap on the edge of an earlier frustum can still have high
+        // bilinear support. Dropping that tap at the next pixel etches
+        // the old frustum onto a continuous floor. Fade its confidence
+        // in angle space, handing the remainder to overlapping views or
+        // the current surface fit. Use the distance to the *donor's*
+        // side planes so both eyes give a world point the same weight.
+        float3 direction=normalize(old);
+        float2 edge=min(uv,1-uv)*(-direction.z)*
+                    rsqrt(.25+view.projection.xy*view.projection.xy);
+        float quality=smoothstep(.08,.125,abs(dot(direction,expected)))*
+                      smoothstep(0,.075,min(edge.x,edge.y));
         if(quality==0) continue;
         float4 sum=0;
         [unroll] for(int i=0;i<4;i++) {

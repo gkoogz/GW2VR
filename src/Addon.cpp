@@ -48,6 +48,7 @@ struct Addon {
 #ifdef GW2VR_LAB
     lab::Control labControl;
     PointerPick pick;
+    PointerView::Bounds pointerBounds{};
     PresentBudget presentBudget;
 #ifdef GW2VR_FRAME_AUDIT
     audit::PointerAudit pointerAudit;
@@ -62,7 +63,10 @@ struct Addon {
     PointerView pointerView(uint64_t now) {
         const auto pose=headSample.read();
         if(!pose.valid || now<pose.stamp || now-pose.stamp>120) return {};
-        return PointerView::direction(xr.bridge.deskHeading()+pose.yaw,pose.pitch);
+        const float desk=xr.bridge.deskHeading();
+        auto view=PointerView::direction(desk+pose.yaw,pose.pitch);
+        view.orient(desk,pose.orientation,pointerBounds);
+        return view;
     }
     bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window) {
         const auto world=xr.bridge.pickSource();
@@ -73,9 +77,12 @@ struct Addon {
         const auto seat=lab::pointerSeat.load();
         const auto now=GetTickCount64();
         const auto view=pointerView(now);
+        // The input handoff briefly pauses the motor driving the game
+        // camera. It does not move the observer. Keep mapping against
+        // the actual pose right through a tap, even at zero motor speed.
         const auto field=pick.update(dev,world,now,aimAvatar.valid?aimAvatar.position:nullptr,
                                      pt.x,pt.y,rc.right,rc.bottom,
-                                     steering()==DeskDrag::FreeLook && !axis::manualRecent(),
+                                     true,
                                      seat.current(now),settings.cameraOrigin==2,&view);
         lastAimWindow=window;
         axis::submitField(field);
@@ -244,6 +251,10 @@ struct Addon {
 
 #ifdef GW2VR_EYE_AUDIT
     bool tested{},recorderStarted{};
+#ifdef GW2VR_FRAME_AUDIT
+    unsigned nextTake=2;
+    ULONGLONG nextRoutePoll{};
+#endif
     ULONGLONG loadedAt{},nextTheater{};
     bool theaterTested{};
 #endif
@@ -263,6 +274,23 @@ struct Addon {
             start=false;
             labControl.pendingStart=false;
         }
+#ifdef GW2VR_FRAME_AUDIT
+        // A new, time-limited request is required for every stop. Never
+        // start an observer from a physical input, a map change or a timer.
+        if(recorderStarted && !cleanup && !xr.active() && api->DataLink_Get &&
+           nextTake<=16 && GetTickCount64()>=nextRoutePoll) {
+            nextRoutePoll=GetTickCount64()+300;
+            auto* gameplay=static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK));
+            if(gameplay && gameplay->IsGameplay && audit::claimNext(GW2VR_AUDIT_DIR,nextTake,std::time(nullptr))) {
+                ++nextTake;
+                audit::motionCheck.ms=0;
+                audit::motionCheck.pan={};
+                labControl.selectGeometry();
+                start=true;
+                if(api->Log) api->Log(LOGL_INFO,title,"Starting another independently armed in-world test.");
+            }
+        }
+#endif
         if(tested && !theaterTested && GetTickCount64()>=nextTheater) {
             nextTheater=GetTickCount64()+250;
             if(GetFileAttributesA(GW2VR_AUDIT_DIR "theater/go")!=INVALID_FILE_ATTRIBUTES &&
@@ -448,6 +476,7 @@ struct Addon {
             if(SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) axisWindow=desc.OutputWindow;
         }
         const bool arming=axisWindow && !axis::gameWindow.load();
+        pointerBounds=PointerView::Bounds::common(display.headsetFov[0],display.headsetFov[1]);
         axis::worldPointer=axisWindow && projected && labControl.currentPair() &&
             head.autoAim() && settings.worldCursor && !visible &&
             !ImGui::GetIO().WantCaptureMouse;
@@ -649,7 +678,7 @@ struct Addon {
             const auto view=pointerView(GetTickCount64());
             if(GetClientRect(axisWindow,&client))
                 pointerAudit.sample(audit::motionCheck.ms.load(),current.Get(),xr.bridge.pickSource(),
-                                    aimAvatar.position,steering()==DeskDrag::FreeLook && !axis::manualRecent(),
+                                    aimAvatar.position,axis::worldPointer && !axis::turning(),
                                     client.right,client.bottom,seat.current(GetTickCount64()),settings.cameraOrigin==2,&view);
         }
 #endif
@@ -673,29 +702,38 @@ struct Addon {
 #ifdef GW2VR_LAB
                     if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow);
                     if(registered) contact=pick.contact;
+                    // A free pick belongs to one camera, one compensated
+                    // pixel and its depth. During a handoff an uncorrected
+                    // OS pixel can be on the opposite side of the scene.
+                    const bool waiting=worldPointer && axis::worldPointer && !registered;
+                    if(!waiting)
 #endif
-                    x = (float(pt.x)+.5f) / float(rc.right);
-                    y = (float(pt.y)+.5f) / float(rc.bottom);
+                    {
+                        x = (float(pt.x)+.5f) / float(rc.right);
+                        y = (float(pt.y)+.5f) / float(rc.bottom);
+                    }
                 }
             }
         }
         DeskDrag drag=DeskDrag::Disabled;
 #ifdef GW2VR_LAB
-        // A transient hidden cursor may span more than one game tick
-        // during a synthetic release. Keep its reference, never its
-        // visibility. Focus, menus and genuine drags reset immediately.
+        // A stationary button press hides the cursor for multiple
+        // presents. Preserve its desk direction independently of the
+        // short-lived message mapping. PointerAim rejects stale poses,
+        // teleports and camera cuts when the cursor becomes visible.
         if(!registered) {
             const bool briefGap=lastAimWindow && lastAimWindow==GetForegroundWindow() &&
-                labControl.walking() && !labControl.mapPaused && !lab::shown && settings.worldCursor &&
+                labControl.walking() && !labControl.mapPaused && settings.worldCursor &&
                 !visible && !ImGui::GetIO().WantCaptureMouse && !ImGui::GetIO().WantTextInput &&
-                !axis::held(VK_LBUTTON) && !axis::held(VK_RBUTTON) && !axis::turning();
+                axis::active(lastAimWindow) && !axis::turning() && (axis::worldPointer || !lab::shown);
             if(briefGap) {
-                // Release the input transformation immediately, but let
-                // PointerAim validate its old reference on reacquisition.
-                axis::clearField();
+                // Let a queued tap finish on its original pixel. Never
+                // extend or renew an invisible pointer's input deadline.
+                const auto now=GetTickCount64();
+                if(!axis::worldPointer || now>axis::fieldThrough) axis::clearField();
+                pick.aim.hidden(now);
                 pick.depth.clear();
-            } else if(!axis::worldPointer || !axis::active(axisWindow) || axis::turning() ||
-                      GetTickCount64()>axis::fieldThrough.load()+60) releasePointer();
+            } else releasePointer();
         }
         if(head.needsPatch()) {
             POINT offset{};
@@ -756,15 +794,16 @@ struct Addon {
                 }
             }
             static unsigned count=0;
-            if(count<110000 && (count%5==0 || !registered)) {
+            if(count<110000 && (count%5==0 || !registered || audit::motionCheck.ms)) {
                 FILE* picks=nullptr;
                 if(!fopen_s(&picks,GW2VR_AUDIT_DIR "aim.tsv","a") && picks) {
                     const auto field=axis::pointerField.load();
                     const auto hover=axis::lastHover.load();
-                    std::fprintf(picks,"%llu %.6f %.6f %.6f %.6f %u %ld %ld %u %u %u %u %u %u %u\n",
+                    std::fprintf(picks,"%llu %.6f %.6f %.6f %.6f %u %ld %ld %u %u %u %u %u %u %u %.8g %.8g %.8g %llu\n",
                         GetTickCount64(),x,y,field.x,field.y,axis::mappedMoves.load(),hover.x,hover.y,
                         axis::hoverPresses.load(),unsigned(registered),unsigned(axis::worldPointer.load()),
-                        unsigned(axis::hidden()),unsigned(lab::shown.load()),unsigned(axis::turning()),unsigned(steering()));
+                        unsigned(axis::hidden()),unsigned(lab::shown.load()),unsigned(axis::turning()),unsigned(steering()),
+                        contact.x,contact.y,contact.z,pick.depth.received);
                     std::fclose(picks);
                 }
             }
@@ -1141,8 +1180,57 @@ void options() {
     ImGui::TextWrapped("Open the panel to start or stop your headset and adjust the screen.");
     ImGui::TextDisabled("Default menu key: Ctrl+Alt+V");
 }
+#ifdef GW2VR_FRAME_AUDIT
+// Direct controls for a seated, mouse-only inspection of the live scene.
+// One click, one existing Nexus game bind. Never chain or repeat commands.
+// The shipping DLL has neither the controls nor the code that invokes them.
+void inspectionControls(Addon& a) {
+    static const bool show=GetFileAttributesA(GW2VR_AUDIT_DIR "inspection")!=INVALID_FILE_ATTRIBUTES;
+    auto* api=a.api;
+    if(!show || !api->DataLink_Get || !api->GameBinds_IsBound || !api->GameBinds_InvokeAsync ||
+       !api->SwapChain || ImGui::GetIO().WantTextInput || !a.recorderStarted) return;
+    const auto* link=static_cast<const NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK));
+    if(!link || !link->IsGameplay) return;
+    DXGI_SWAP_CHAIN_DESC d{};
+    if(FAILED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&d)) ||
+       !d.OutputWindow || d.OutputWindow!=GetForegroundWindow()) return;
+    static ULONGLONG busy{};
+    const auto now=GetTickCount64();
+    const bool testing=a.xr.active() || a.start || a.cleanup;
+    const bool steps=GetFileAttributesA(GW2VR_AUDIT_DIR "steps")!=INVALID_FILE_ATTRIBUTES;
+    if(testing && !steps) return;
+    // Give the real camera its normal input path during a manually
+    // requested step. A hovered ImGui control suspends head following.
+    // Background recording and a stopped run cannot initiate a step.
+    if(testing && steps && busy && now<busy+1800) return;
+    ImGui::SetNextWindowPos({ImGui::GetIO().DisplaySize.x*.5f,60.f},ImGuiCond_Always,{.5f,0.f});
+    if(ImGui::Begin("VR inspection",nullptr,ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoCollapse|
+            ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoFocusOnAppearing|
+            ImGuiWindowFlags_NoNav)) {
+        auto action=[&](const char* label,EGameBinds bind,int ms) {
+            if(!api->GameBinds_IsBound(bind)) ImGui::TextDisabled("%s unbound",label);
+            else if(ImGui::Button(label,{113,38}) && now>=busy) {
+                busy=now+ms+250;
+                api->GameBinds_InvokeAsync(bind,ms);
+                if(api->Log) api->Log(LOGL_INFO,title,label);
+            }
+        };
+        if(!testing && !steps) action("Map [M]",GB_MapToggle,95);
+        if(steps) {
+            action("Forward",GB_MoveForward,750);ImGui::SameLine();
+            action("Right",GB_MoveRight,950);ImGui::SameLine();
+            action("Back",GB_MoveBackward,1250);ImGui::SameLine();
+            action("Left",GB_MoveLeft,950);
+        }
+    }
+    ImGui::End();
+}
+#endif
 void draw() {
     auto& a = *addon;
+#ifdef GW2VR_FRAME_AUDIT
+    inspectionControls(a);
+#endif
     if ((commands.load() & toggle) && (commands.fetch_and(~toggle) & toggle)) a.visible = !a.visible;
     if (!a.visible) return;
     // Preserve TexRip's once-per-session window placement and user resizing.
@@ -1263,11 +1351,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 29}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 30}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 29}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 30}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

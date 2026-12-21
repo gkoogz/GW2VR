@@ -1,6 +1,40 @@
-# GW2VR 0.9.49.29 · Experimental rendering review
+# GW2VR 0.9.49.30 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Environment and motion in 0.9.49.30
+
+The field tests used a live game client with simulated head motion and captured both eyes before the headset compositor. They cover successive development builds. A physical headset check of the packaged build is still outstanding.
+
+### What changed
+
+* **Water and mountains.** The capture camera limits pitch according to the headset field of view to keep more of the horizon available. Reflective materials now compare the eye's depth along the source camera axis. The reflection border uses distant scene samples. The renderer retains a bounded chain of texture mip levels to filter textures on fine geometry and terrain as they recede.
+* **Lighting and sky.** Some materials read scene lighting through the same kind of input used for other background effects. The renderer now checks both the resource and sampled pixels before treating that input as lighting. Sky gaps use a smooth directional estimate from verified sky pixels. Visible cloud detail still comes from the game.
+* **Moving characters.** A staff or arm can hide fabric from the source camera. Where a moving triangle loses its exact lighting sample, the renderer checks nearby samples from the same draw for compatible depth and material. Unrelated geometry cannot supply color just because it crossed the old position.
+* **Pointer.** The mapping uses the shared field of view of both eyes and keeps the same head compensation during a click. Button-down refreshes the mapped hover position. The game still decides which object the pixel selects.
+
+### Field checks
+
+At Grawlenfjord, in Wayfarer Foothills, the initial sweep lost the river during steep head turns. In each eye, 177 of 777 frames had more than 1% very dark samples. Repeating the sweep after the pitch change gave 0 of 630 in each eye. The check skips the first 500 ms and counts sampled green values below 5 of 255. The two runs had different frame rates. The counts describe the visible gap at this location only.
+
+| Waypoint | Map | What to inspect on a repeat visit |
+| --- | --- | --- |
+| Hero’s Moot | Wayfarer Foothills | Lighting on grass |
+| Smokestead | Plains of Ashford | Building edges behind fire |
+| Arundon | Frostgorge Sound | Ice along the edge of the view |
+| Commodore’s Quarter | Lion’s Arch | Brightness changes on walls |
+| Shaemoor | Queensdale | Distant ridges and trees |
+| Camp Resolve | The Silverwastes | Overexposed ground |
+| Dry Top Entry | Dry Top | Sky at the start of a sweep |
+| Soren Draa | Metrica Province | Stationary reference and motion |
+| Astorea | Caledon Forest | Pond, canopy and sky |
+| Gate Hub Plaza | Lion’s Arch | Ground lighting and character motion |
+
+At Camp Resolve, the sampled ground region had a mean value of 145 in the eye image against 56 on the desktop. After separating lighting reads, the eye measured 65 against 56 at the same position. A short loss of water at Astorea occurred in one recording and did not repeat consistently. Distant scenery can still arrive late. A change in illumination or the appearance of a new object can also trigger the difference detector.
+
+At Gate Hub Plaza the Mesmer moved forward, sideways, back and sideways again over two recordings totaling 1,927 stereo pairs. A further walk at Astorea revealed a narrow lighting gap on the outfit. The regression test covers a 5 by 24 pixel patch hidden by a foreground attachment, in both eyes over three recovery paths. The final repair passed that test. Its effect on the actual moving outfit still needs a headset check.
+
+For offline investigation, [MeasureLandscape](../tools/MeasureLandscape.py) compares stationary views by direction. [MeasureSurfaces](../tools/MeasureSurfaces.py) uses depth to compare matching surfaces, and [AttributeChanges](../tools/AttributeChanges.py) locates brightness changes between rendering passes on new left-eye scenes. Each accepts a diagnostic series directory. The playable DLL excludes the simulator and these diagnostic captures.
 
 ## Character motion and pointing in 0.9.49.29
 

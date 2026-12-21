@@ -19,6 +19,48 @@ Correspondence poseVS(uint id:SV_VertexID) {
     p.screen=corner<run.z ? liveCorners.Load(run.y+corner) : float4(0,0,-1,1);
     return p;
 }
+// An attachment or a different limb can hide the original triangle in
+// the desktop image. Estimate illumination only in that gap. Require
+// the original draw, its verified depth and a matching neutral material
+// at each donor. Preserve the new eye's albedo, cutouts and silhouette.
+Texture2D<float4> neutralPose:register(t33);
+float4 poseGap(int2 pixel,uint owner,float2 st,float z) {
+    float3 raw=max(0,eyeMaterial.Load(int3(pixel,0)).rgb);
+    float3 albedo=sqrt(raw);
+    float2 scale=2*lens*z/sourceSize;
+    float3 sum=0;
+    float support=0;
+    float limit=max(.03,min(.16,.013*z));
+    [loop] for(int k=0;k<5;++k) {
+        int radius=k<3?(1<<k):(k==3?7:11);
+        [loop] for(int j=0;j<8;++j) {
+            int2 step=int2(j&1?1:-1,j&2?1:-1);
+            if(j<4) step=int2(j&1?0:step.y,j&1?step.y:0);
+            int2 at=int2(floor(st+.5))+radius*step;
+            if(any(at<0) || any(at>=int2(sourceSize))) continue;
+            float2 offset=(at-st)*scale;
+            float dist2=dot(offset,offset);
+            if(dist2>.026) continue;
+            int2 ref=int2((at+.5)*targetSize/sourceSize);
+            if(poseTags.Load(int3(ref,0)).y!=owner) continue;
+            float d=sourceDepth.Load(int3(at,0));
+            float dz=abs(d*zFar-z);
+            if(!(d>0 && d<.998 && dz<limit) || !poseDepthAgrees(ref,d*zFar) || coveredByEffect(at,d)) continue;
+            float3 neutral=max(0,neutralPose.Load(int3(ref,0)).rgb);
+            float3 delta=sqrt(neutral)-albedo;
+            float match=saturate(1-dot(delta,delta)*55);
+            if(match<=0) continue;
+            float3 lit=(flags&16384u)!=0 ? decodedWorld.Load(int3(at,0)).rgb :
+                       linearColor(world.Load(int3(at,0)).rgb);
+            float weight=match*match*(1-dz/limit)/(1+dot(at-st,at-st));
+            sum+=lit*clamp((raw+.015)/(neutral+.015),.66,1.5)*weight;
+            support+=weight;
+        }
+        if(support>.12) break;
+    }
+    if(support<.004) discard;
+    return float4(sum/support,1);
+}
 float4 posePS(Correspondence p):SV_Target {
     // A cutout, railing, another actor, or the back of the same mesh
     // must never be covered by a second, untested triangle.
@@ -50,7 +92,10 @@ float4 posePS(Correspondence p):SV_Target {
         color+=lit*w;
         total+=w;
     }
-    if(total<.025) discard;
+    [branch] if(total<.025) {
+        if((flags&65536u)==0) discard;
+        return poseGap(pixel,p.owner,st,z);
+    }
     return float4(color/total,1);
 }
 )hlsl"

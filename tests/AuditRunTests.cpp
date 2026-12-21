@@ -132,6 +132,28 @@ int main(int argc,char** argv) try {
     expect(!claim(dir,seconds),"Previously consumed request replayed");
     fs::remove(dir/"run.once");
     fs::remove(dir/"run-1800000000.claimed");
+    const auto first=dir/"series"/"01",second=dir/"series"/"02";
+    fs::create_directories(first);
+    fs::create_directories(second);
+    const auto touch=[](const fs::path& path){std::ofstream fp(path);};
+    touch(dir/"motion-check");touch(second/"ready");
+    std::ofstream(second/"run.once")<<seconds;
+    expect(!claimNext(dir,2,seconds),"Implicit rearm");
+    touch(dir/"route");
+    expect(!claimNext(dir,2,seconds),"Previous take incomplete");
+    touch(first/"complete");touch(dir/"stop");
+    expect(!claimNext(dir,2,seconds),"Stop file ignored");
+    fs::remove(dir/"stop");
+    touch(second/"started");
+    expect(!claimNext(dir,2,seconds),"Overwriting a recording");
+    fs::remove(second/"started");
+    expect(!claimNext(dir,1,seconds) && !claimNext(dir,17,seconds) && !claimNext(dir,2,seconds+181),
+           "Out of range or expired request");
+    expect(claimNext(dir,2,seconds) && !claimNext(dir,2,seconds),"Next request was not single use");
+    fs::remove(second/"run-1800000000.claimed");
+    fs::remove(second/"ready");fs::remove(first/"complete");
+    fs::remove(first);fs::remove(second);fs::remove(dir/"series");
+    fs::remove(dir/"motion-check");fs::remove(dir/"route");
     fs::remove(dir);
     Run run;
     const auto now=Run::Clock::now();

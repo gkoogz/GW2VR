@@ -373,6 +373,7 @@ class MaterialCapture {
         // Identify the actual t14 binding before a t13 alias, a second
         // distinct view or an unavailable shared surface forces CPU staging.
         if(index==14) viewLight14=LightPublisher::eligible(index,srv.Format,d);
+        if(!overlay && index==14 && viewLight14) versions_.illumination(c,tex.Get(),d);
         // The same screen-sized light can also arrive at t13. Record
         // provenance before the per-view cache resolves an alias. A real
         // material texture in that slot must keep its original sampling.
@@ -425,13 +426,17 @@ class MaterialCapture {
             const bool room=!pressured_ && !overlay &&
                 bytes_+immutable_.saved()+(512u*512u)<=112u*1024*1024;
             const UINT detail=room ? detailRequest : 0;
-            if(!intervalLimit_ && blocks_.stage(c,tex.Get(),level,*img,detail)) {
-                if(img->w!=d.Width) {
-                    const size_t actual=size_t(img->pitch)*(img->h/4);
-                    ++upgraded_;extraBytes_+=actual-size;
-                    size=actual;
-                    p.rows=img->h/4;
-                }
+            const UINT viewEnd=room && materialTile ? end : 0;
+            // Each level costs a transfer on both devices. Keep the
+            // longest chains for the base material, where pixel footprint
+            // changes most across a continuous surface like a hillside.
+            const UINT tail=diffuse ? 5u : index==0 ? 4u : detail ? 2u : 1u;
+            if(!intervalLimit_ && blocks_.stage(c,tex.Get(),level,*img,detail,viewEnd,tail)) {
+                if(img->w!=d.Width) ++upgraded_;
+                const size_t actual=img->blockBytes();
+                extraBytes_+=actual-size;
+                size=actual;
+                p.rows=img->h/4;
             } else {
                 if(surface && !atlas && size+overlayBytes_>stagingLimit) return {};
                 d.MipLevels=1; d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -501,6 +506,17 @@ public:
     void auditBudget(FILE* out,UINT sequence) {
 #ifdef GW2VR_FRAME_AUDIT
         FILE* trace=nullptr;
+        if(!fopen_s(&trace,GW2VR_AUDIT_DIR "mips.tsv","a") && trace) {
+            size_t sampled=0,levels=0,extra=0;
+            for(const auto& p:planes_) if(p.result && p.result->blocks && p.result->tailCount) {
+                ++sampled;
+                levels+=p.result->tailCount;
+                extra+=p.result->blockBytes()-size_t(p.result->pitch)*(p.result->h/4);
+            }
+            std::fprintf(trace,"%u %zu %zu %zu %zu %zu %zu\n",sequence,blocks_.count(),
+                         sampled,levels,extra,blocks_.fallback(),upgraded_);
+            std::fclose(trace);
+        }
         if(!misses_.empty() && !fopen_s(&trace,GW2VR_AUDIT_DIR "loss.tsv","a") && trace) {
             for(const auto& item:misses_) {
                 const auto& v=item.second;
@@ -981,6 +997,18 @@ public:
         for(auto& buffer:p.buffers) pool_.recycle(buffer);
         ++ready_;
         p.data->backgroundVersion=versions_.version(p.sceneTicket);
+        p.data->surfaceLight=p.data->screenInputs==Material::background && versions_.light(p.sceneTicket);
+#ifdef GW2VR_FRAME_AUDIT
+        static const bool roles=GetFileAttributesA(GW2VR_AUDIT_DIR "light-roles")!=INVALID_FILE_ATTRIBUTES;
+        if(roles && p.sceneTicket) {
+            FILE* log=nullptr;
+            if(!fopen_s(&log,GW2VR_AUDIT_DIR "light-readers.tsv","a") && log) {
+                std::fprintf(log,"%llu %u %u %u %u %u\n",GetTickCount64(),p.sceneTicket,p.data->program->serial,
+                    p.data->screenInputs,p.data->backgroundVersion,unsigned(p.data->surfaceLight));
+                std::fclose(log);
+            }
+        }
+#endif
         return std::move(p.data);
     }
     // Called once per resolved batch on the private worker before publishing

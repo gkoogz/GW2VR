@@ -152,6 +152,54 @@ void exercise(Device& game,Device& eyes) {
     std::puts("PASS: all 10 BC1-5 views, full mip-byte comparison, mutable sources, stale and busy rejection, reuse.");
 }
 
+void filtered(Device& game,Device& eyes) {
+    BlockPublisher publisher;
+    BlockReader reader;
+    for(auto f:{DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC3_UNORM}) {
+        const UINT stride=blockSize(f,f);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=1024;d.Height=512;d.Format=f;
+        d.ArraySize=d.SampleDesc.Count=1;d.MipLevels=8;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> src;
+        check(game.gpu->CreateTexture2D(&d,nullptr,&src),"BC chain");
+        std::vector<std::vector<BYTE>> expected(d.MipLevels);
+        for(UINT i=0;i<d.MipLevels;++i) {
+            const UINT pitch=(d.Width>>i)/4*stride;
+            auto& data=expected[i];data.resize(size_t(pitch)*((d.Height>>i)/4));
+            for(size_t k=0;k<data.size();++k) data[k]=BYTE(i*71+k*31+(k>>5));
+            game.ctx->UpdateSubresource(src.Get(),i,nullptr,data.data(),pitch,0);
+        }
+        for(auto end:{8u,3u,5u,8u}) {
+            publisher.next();
+            auto tile=std::make_shared<TransientImage>();
+            tile->format=f;tile->w=256;tile->h=128;tile->pitch=64*stride;
+            tile->level=1; // the view starts at mip one
+            expect(publisher.stage(game.ctx.Get(),src.Get(),2,*tile,0,end),"Mip atlas");
+            publisher.seal();
+            auto views=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),{tile});
+            expect(views.tiles.size()==1 && views.failures==0,"Missing mip chain");
+            const auto& out=views.tiles[0].texture;
+            D3D11_TEXTURE2D_DESC actual{};out->surface->GetDesc(&actual);
+            expect(actual.MipLevels==end-2 && tile->tailCount+1==actual.MipLevels,"Wrong BC view range");
+            size_t bytes=0;
+            for(UINT i=0;i<actual.MipLevels;++i) {
+                TransientImage slice{};
+                slice.format=f;slice.w=tile->w>>i;slice.h=tile->h>>i;slice.pitch=tile->pitch>>i;
+                auto stage=eyes.staging(slice);
+                eyes.ctx->CopySubresourceRegion(stage.Get(),0,0,0,0,out->surface.Get(),i,nullptr);
+                eyes.fence();
+                std::vector<BYTE> data(expected[i+2].size());
+                eyes.read(stage.Get(),slice,data.data());
+                expect(data==expected[i+2],"Authored BC mip changed in transit");
+                bytes+=data.size();
+            }
+            expect(bytes==publisher.bytes() && bytes==views.bytes && out->size==bytes,"BC mip budget");
+        }
+    }
+    std::puts("PASS: Authored BC levels, SRV-limited chains, pool reuse and byte accounting.");
+}
+
 // A real captured PS, one selected mip, both private eyes. The producer
 // context issues only uploads, state setup and copies, never a draw.
 void material(Device& game,Device& eyes) {
@@ -357,6 +405,7 @@ int main() try {
     vr::check(dx->GetAdapter(&adapter),"Game adapter");
     expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
     exercise(game,eyes);
+    filtered(game,eyes);
     material(game,eyes);
     benchmark(game,eyes);
     vr::check(game.gpu->GetDeviceRemovedReason(),"Game device removed");

@@ -44,6 +44,14 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
         // the leading edge over the background. A depth-only colour
         // transfer leaves the stripe behind even with perfect poses.
         if((x>=143 && x<177) || (x>=313 && x<347)) colors[y*w+x]=0xff00ff00u;
+        // A narrow foreground attachment covers part of the garment in
+        // the desktop view. It uncovers the fabric when the pose changes.
+        // The green stripe must be continuous at its new position, even
+        // where its exact source texel belongs to something closer.
+        if(x>=155 && x<160 && y>=133 && y<157) {
+            metres[y*w+x]=1.5f/f;
+            colors[y*w+x]=0xff00ffffu;
+        }
     }
     frame.depth=input(DXGI_FORMAT_R32_FLOAT,metres.data());
     frame.world=input(DXGI_FORMAT_R8G8B8A8_UNORM,colors.data());

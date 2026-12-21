@@ -227,6 +227,14 @@ void deskMotion() {
     require(!advance(113,.90f,arm),"Warp kept old aim");
     require(advance(129,.90f,arm)>0,"No aim after warp");
     require(!advance(427,.898f,arm),"Stale motion steered aim");
+    require(advance(443,.898f,arm)>0,"No recovery after stale motion");
+    const auto before=aim.contact();
+    aim.hidden(600);
+    aim.hidden(684);
+    require(advance(700,.897f,arm)>0 && std::abs(aim.contact().x-before.x)<.004f,
+            "Short stationary click broke the desk anchor");
+    aim.hidden(1300);
+    require(!advance(1316,.896f,arm),"Long absence preserved a stale cursor");
 }
 void movingStart() {
     constexpr vr::Lens lens{1.f,.5625f};
@@ -414,7 +422,31 @@ void visorEdge() {
         previous[0]=x;previous[1]=y;
     }
 }
+void cursorBounds() {
+    using View=vr::PointerView;
+    struct Fov {float left,right,up,down;};
+    const Fov l{-1.04f,.87f,.861f,-1.05f},r{-.88f,1.03f,.866f,-1.045f};
+    const auto limits=View::Bounds::common(l,r);
+    require(!View::Bounds::common(l,Fov{}).left && limits.left>1.1f && limits.left<1.2f &&
+            limits.right<limits.left && limits.down>1.5f && limits.up<1.15f,"Incorrect binocular field");
+    auto view=View::direction(0,0);
+    view.bounds=limits;
+    const auto game=view.head;
+    const vr::Lens lens{1.245f,.70f};
+    float d=.01f;
+    float lower[]{.78f,-1.10f,1};
+    require(!view.guide(game,lower,d,lens,.75f,.84f) && d==.01f,
+            "Visible desk pointer pulled into a circular guide");
+    float upper[]{.78f,1.34f,1};
+    require(view.guide(game,upper,d,lens,.75f,.12f) && upper[1]<limits.up*upper[2],
+            "Upper edge escaped the shared image");
+    const float roll[]{0,0,.70710678f,.70710678f};
+    view.orient(0,roll,limits);
+    float right[]{1.35f,0,1};
+    require(!view.guide(game,right,d,lens,.75f,.5f),"Head roll ignored the lower eye field");
+}
 void run() {
+    cursorBounds();
     visorEdge();
     delayedStart();
     edgeTracking();

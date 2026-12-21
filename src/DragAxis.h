@@ -213,13 +213,16 @@ inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMove
 inline std::atomic<bool> worldPointer{};
 inline std::atomic<PointerField> pointerField{};
 inline std::atomic<ULONGLONG> fieldThrough{};
+// Last game pick, in client pixels. A headset turn can move it even
+// though the physical mouse hasn't emitted a new WM_MOUSEMOVE.
+inline std::atomic<POINT> lastHover{POINT{-1,-1}};
 #ifdef GW2VR_EYE_AUDIT
 inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
-inline std::atomic<POINT> lastHover{};
 #endif
 inline void clearField() noexcept {
     fieldThrough=0;
     pointerField=PointerField{};
+    lastHover=POINT{-1,-1};
 }
 inline void submitField(PointerField field) noexcept {
     pointerField=field;
@@ -241,9 +244,9 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     p.x=PointerField::pixel(p.x,r.right,field.x);
     p.y=PointerField::pixel(p.y,r.bottom,field.y);
     msg.lParam=MAKELPARAM(p.x,p.y);
+    lastHover=p;
 #ifdef GW2VR_EYE_AUDIT
     ++mappedMoves;
-    lastHover=p;
 #endif
     return true;
 }
@@ -384,6 +387,23 @@ struct Handoff {
 #ifdef GW2VR_EYE_AUDIT
         watchPointer("resumeHover",short(LOWORD(point.lParam)),short(HIWORD(point.lParam)),unsigned(beforeButton));
 #endif
+    }
+    // A click outside the orbit handoff interval would otherwise pick
+    // from whichever ray last moved the OS mouse. Refresh only a changed
+    // hover. Reserve the physical down before substituting the move, with
+    // no timer or extra wait for a headset frame.
+    bool refresh(HWND w,MSG& click) noexcept {
+        if(click.message!=WM_LBUTTONDOWN || click.wParam!=MK_LBUTTON ||
+           first.hwnd || orbitWindow || !worldPointer || !gazeMessage ||
+           GetTickCount64()<lastOrbitEnd.load()+62 || turning()) return false;
+        const auto previous=lastHover.load();
+        MSG hover=click;
+        hover.message=WM_MOUSEMOVE;
+        hover.wParam=0;
+        if(!mapHover(w,hover) || hover.lParam==MAKELPARAM(previous.x,previous.y)) return false;
+        if(!reserve(w,click)) {lastHover=previous;return false;}
+        click=hover;
+        return true;
     }
 };
 inline thread_local Handoff pendingMouse{};
@@ -1089,6 +1109,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                     if(down && singleDrag(msg.wParam)) pendingMouse.hover(window,msg,true);
                     msg.message=WM_LBUTTONUP;msg.wParam=0;msg.lParam=orbitPoint.load();
                 } else SendMessageW(window,WM_LBUTTONUP,0,orbitPoint.load());
+                return CallNextHookEx(nullptr,code,remove,data);
+            } else if(down && !wasDragging && !tap.down.hwnd && pendingMouse.refresh(window,msg)) {
                 return CallNextHookEx(nullptr,code,remove,data);
             }
         }

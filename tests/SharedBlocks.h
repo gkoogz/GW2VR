@@ -72,7 +72,7 @@ class BlockPublisher {
         struct Shelf {UINT x{},y{};};
         std::array<Shelf,513> shelves{};
         BlockDetail detail;
-        UINT nextY{};
+        UINT nextY{},mipCopies{};
         bool held{},attempted{},disabled{};
         ~Page() { cancel(); }
         void cancel() noexcept {
@@ -134,7 +134,7 @@ class BlockPublisher {
             if(mutex->AcquireSync(key,0)!=S_OK) return false;
             ticket->handle=handle;
             active=std::move(ticket);
-            nextY=0;shelves={};
+            nextY=mipCopies=0;shelves={};
             held=true;
             return true;
         }
@@ -157,20 +157,33 @@ class BlockPublisher {
             --image.level;
             image.w=w;image.h=h;image.pitch=pitch;
         }
-        bool append(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image) {
-            const UINT w=image.w/4,h=image.h/4;
+        bool append(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT mip=0) {
+            const UINT w=(image.w>>mip)/4,h=(image.h>>mip)/4;
             auto& row=shelves[h];
             if(!row.x || row.x+w>handle->width) {
                 if(nextY+h>handle->height) return false;
+                // Never grow the page. Leave space for the predicted
+                // ordinary workload before accepting another shelf.
+                if(mip) {
+                    const UINT future=std::max(detail.rows,detail.forecast)-detail.rows;
+                    if(nextY+h+future+64>handle->height) return false;
+                    detail.upgradedRows+=h;
+                }
                 row={0,nextY};
                 nextY+=h;
             }
-            image.blocks=active;
-            image.blockX=row.x;
-            image.blockY=row.y;
+            if(!mip) {
+                image.blocks=active;
+                image.blockX=row.x;
+                image.blockY=row.y;
+                image.tailCount=0;
+            } else {
+                image.blockTail[image.tailCount++]={uint16_t(row.x),uint16_t(row.y)};
+                ++mipCopies;
+            }
             // Source is a whole, aligned BC mip. Destination coordinates
             // count UINT texels, one for each source block.
-            ctx->CopySubresourceRegion(atlas.Get(),0,row.x,row.y,0,source,level,nullptr);
+            ctx->CopySubresourceRegion(atlas.Get(),0,row.x,row.y,0,source,level+mip,nullptr);
             row.x+=w;
             return true;
         }
@@ -181,7 +194,8 @@ public:
     BlockPublisher()=default;
     BlockPublisher(const BlockPublisher&)=delete;
     BlockPublisher& operator=(const BlockPublisher&)=delete;
-    bool stage(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality=0) {
+    bool stage(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality=0,
+               UINT viewEnd=0,UINT maxTail=5) {
         if(!blockTransferEnabled.load(std::memory_order_relaxed) || !ctx || !source || image.blocks ||
            image.light || image.pendingCopy || !image.pixels.empty() ||
            !image.w || !image.h || (image.w|image.h)&3u || image.w>2048 || image.h>2048 ||
@@ -203,8 +217,16 @@ public:
         }
         page.sharpen(d,quality,level,image);
         if(!page.append(ctx,source,level,image)) {++fallback_;return false;}
+        // Keep the game's own prefiltered colours and masks. Mips below
+        // the SRV, or with a partial BC block, are never copied. Under
+        // pressure a shorter chain is valid and leaves the base intact.
+        for(UINT mip=1;mip<=maxTail && mip<=image.blockTail.size() && level+mip<std::min(viewEnd,d.MipLevels) &&
+                         page.mipCopies<384;++mip) {
+            const UINT w=image.w>>mip,h=image.h>>mip;
+            if(!w || !h || (w|h)&3u || !page.append(ctx,source,level,image,mip)) break;
+        }
         ++count_;
-        bytes_+=size_t(image.pitch)*(image.h/4);
+        bytes_+=image.blockBytes();
         return true;
     }
     void seal() { for(auto& page:pages_) page.seal(); }
@@ -293,7 +315,7 @@ class BlockReader {
         }
     }
     Tile allocate(const TransientImage& t,size_t& reuses) {
-        const auto key=uint64_t(t.format)<<32|uint64_t(t.w)<<16|t.h;
+        const auto key=uint64_t(t.tailCount)<<48|uint64_t(t.format)<<32|uint64_t(t.w)<<16|t.h;
         auto& free=available_[key];
         if(!free.empty()) {
             auto tile=pool_[free.back()];
@@ -305,12 +327,12 @@ class BlockReader {
         auto tile=std::make_shared<BlockTexture>();
         D3D11_TEXTURE2D_DESC d{};
         d.Width=t.w;d.Height=t.h;d.Format=t.format;
-        d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.ArraySize=d.SampleDesc.Count=1;d.MipLevels=1+t.tailCount;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device_->CreateTexture2D(&d,nullptr,&tile->surface)) ||
            FAILED(device_->CreateShaderResourceView(tile->surface.Get(),nullptr,&tile->view))) return {};
         tile->key=key;
-        tile->size=size_t(t.pitch)*(t.h/4);
+        tile->size=t.blockBytes();
         tile->last=serial_;
         if(tile->size+retained_<=160u*1024*1024 && pool_.size()<6144) {
             retained_+=tile->size;
@@ -341,6 +363,13 @@ public:
                t.w>2048 || t.h>2048 || t.pitch!=t.w/4*stride ||
                t.blockX>handle->width || t.w/4>handle->width-t.blockX ||
                t.blockY>handle->height || t.h/4>handle->height-t.blockY) {++views.failures;continue;}
+            bool valid=t.tailCount<=t.blockTail.size();
+            for(UINT mip=1;valid && mip<=t.tailCount;++mip) {
+                const auto b=t.blockTail[mip-1];
+                const UINT w=t.w>>mip,h=t.h>>mip;
+                valid=w && h && !((w|h)&3u) && b.x+w/4<=handle->width && b.y+h/4<=handle->height;
+            }
+            if(!valid) {++views.failures;continue;}
             auto& group=tickets[stride==8?0:1];
             if(!group) group=ticket;
             if(group!=ticket || ticket->state.load()!=BlockTicket::ready) {++views.failures;continue;}
@@ -362,6 +391,11 @@ public:
                     const auto& t=*record.image;
                     const D3D11_BOX box{t.blockX,t.blockY,0,t.blockX+t.w/4,t.blockY+t.h/4,1};
                     ctx->CopySubresourceRegion(record.texture->surface.Get(),0,0,0,0,page.atlas.Get(),0,&box);
+                    for(UINT mip=1;mip<=t.tailCount;++mip) {
+                        const auto b=t.blockTail[mip-1];
+                        const D3D11_BOX source{b.x,b.y,0,b.x+(t.w>>mip)/4,b.y+(t.h>>mip)/4,1};
+                        ctx->CopySubresourceRegion(record.texture->surface.Get(),mip,0,0,0,page.atlas.Get(),0,&source);
+                    }
                 }
                 ok=page.mutex->ReleaseSync(0)==S_OK;
             }
