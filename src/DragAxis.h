@@ -164,17 +164,26 @@ struct CameraPackets {
     static constexpr ULONG prefix=0x47560000;
     std::atomic<unsigned> serial{};
     std::atomic<uint64_t> slots[16]{};
+    std::atomic<unsigned> source[16]{};
+    std::atomic<ULONGLONG> expires[16]{};
     static bool tagged(ULONG_PTR value) noexcept {return (value&0xffff0000u)==prefix;}
-    ULONG put(int x,int y) noexcept {
+    ULONG put(int x,int y,unsigned leftId=0) noexcept {
         if(std::abs(x)>48 || std::abs(y)>48 || (!x && !y)) return 0;
         const ULONG id=prefix|(++serial&0xffff);
+        slots[id&15]=0;
+        source[id&15]=leftId;
+        expires[id&15]=GetTickCount64()+85;
         slots[id&15]=(uint64_t(id)<<32)|(uint32_t(uint16_t(y))<<16)|uint16_t(x);
         return id;
     }
-    bool take(ULONG id,LONG& x,LONG& y) noexcept {
+    bool take(ULONG id,LONG& x,LONG& y,unsigned* leftId=nullptr) noexcept {
         auto& entry=slots[id&15];
         auto value=entry.load();
-        if(!tagged(id) || ULONG(value>>32)!=id || !entry.compare_exchange_strong(value,0)) return false;
+        const auto issued=source[id&15].load();
+        const auto until=expires[id&15].load();
+        if(!tagged(id) || ULONG(value>>32)!=id || !entry.compare_exchange_strong(value,0) ||
+           GetTickCount64()>until) return false;
+        if(leftId) *leftId=issued;
         x=short(LOWORD(value));y=short(HIWORD(value));
         return true;
     }
@@ -614,6 +623,63 @@ struct RightGrip {
     }
 };
 inline RightGrip grip;
+// Observe X on a native left drag. GW2 owns both button edges and all
+// original movement. Only a current, hidden game capture may accept the
+// extra headset contribution and only for the matching physical press.
+struct LeftOrbit {
+    std::atomic<unsigned> id{},permitted{},mirrored{};
+    std::atomic<int> horizontal{};
+    std::atomic<uint64_t> through{},moved{};
+    std::atomic<HWND> window{};
+    void clear() noexcept {
+        window=nullptr;
+        permitted=mirrored=0;through=0;
+        horizontal=0;moved=0;
+    }
+    void begin(HWND w) noexcept {
+        clear();
+        ++id;
+        window=w;
+    }
+    bool alone(HWND w) const noexcept {
+        return w && w==window && active(w) && gameWindow.load()==w &&
+            (GetAsyncKeyState(VK_LBUTTON)&0x8000) && !held(VK_RBUTTON) &&
+            !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN) &&
+            !held(VK_ESCAPE) && !held(VK_MBUTTON) && !held(VK_XBUTTON1) && !held(VK_XBUTTON2);
+    }
+    void record(HWND w,LONG x) noexcept {
+        if(!x || !alone(w) || x>4096 || x< -4096) return;
+        const auto now=GetTickCount64();
+        if(now-moved.exchange(now)>88) horizontal=0;
+        horizontal.fetch_add(int(x));
+    }
+    bool acquired(HWND w) const noexcept {
+        return alone(w) && !orbitWindow && !releaseQueued && !grip.owns(w) &&
+               manualDrag && hidden() && !pickDue;
+    }
+    unsigned read(HWND w,int& x) noexcept {
+        const auto stamp=id.load();
+        if(!stamp || !acquired(w)) return 0;
+        const auto now=GetTickCount64();
+        const int count=horizontal.exchange(0);
+        x=now-moved.load()<=88 ? count:0;
+        return id==stamp?stamp:0;
+    }
+    void confirm(unsigned stamp,bool steering,bool fresh) noexcept {
+        if(!steering || stamp!=id) stamp=0;
+        mirrored=stamp;
+        if(!fresh) stamp=0;
+        if(!stamp && permitted.exchange(0)) packets.clear();
+        if(stamp) {
+            through=GetTickCount64()+85;
+            permitted=stamp;
+        }
+    }
+    bool current(HWND w,unsigned stamp) const noexcept {
+        return stamp && stamp==permitted && stamp==id && GetTickCount64()<=through && acquired(w);
+    }
+};
+inline LeftOrbit leftOrbit;
 inline bool idleMouse() noexcept {
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
     if(manualRecent() || aiming() || turning()) return false;
@@ -662,18 +728,22 @@ inline bool orbitReady(HWND w) noexcept {
     gazeUntil=GetTickCount64()+125;
     return true;
 }
+inline bool relative(HWND w,int dx,int dy,unsigned leftId=0) noexcept {
+    if(!target || releaseQueued || !active(w)) return false;
+    if(leftId) {
+        if(!leftOrbit.current(w,leftId)) return false;
+    } else if(orbitWindow.load()!=w || !hidden() || !idleMouse()) return false;
+    INPUT move{};move.type=INPUT_MOUSE;
+    move.mi.dwFlags=MOUSEEVENTF_MOVE;
+    move.mi.dwExtraInfo=packets.put(dx,dy,leftId);
+    if(!move.mi.dwExtraInfo || SendInput(1,&move,sizeof move)!=1) return false;
+    ++relativeMoves;
+    return true;
+}
 inline bool orbit(HWND w,int dx,int dy,bool initiate) noexcept {
     if(!orbitReady(w) || (!dx && !dy) || std::abs(dx)>48 || std::abs(dy)>48) return false;
     if(grip.owns(w) && !grip.holding(w)) return false;
-    if(!initiate) {
-        if(!target || orbitWindow.load()!=w || !hidden() || !idleMouse() || !active(w) || releaseQueued) return false;
-        INPUT move{};move.type=INPUT_MOUSE;
-        move.mi.dwFlags=MOUSEEVENTF_MOVE;
-        move.mi.dwExtraInfo=packets.put(dx,dy);
-        if(!move.mi.dwExtraInfo || SendInput(1,&move,sizeof move)!=1) return false;
-        ++relativeMoves;
-        return true;
-    }
+    if(!initiate) return relative(w,dx,dy);
     // A registered message is only a wake-up. Never trust window
     // message data for deltas or for permission to begin an orbit.
     const ULONG_PTR motion=ULONG_PTR(uint16_t(dx))|(ULONG_PTR(uint16_t(dy))<<16)|
@@ -691,8 +761,10 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     const auto code=msg.message;
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
     if(code==WM_CANCELMODE || code==WM_KILLFOCUS || (code==WM_KEYDOWN && msg.wParam==VK_ESCAPE)) {
+        leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(w);return false;
     }
+    if(press(code) || code==WM_LBUTTONUP) leftOrbit.clear();
     if(code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) {
         if(!grip.begin(w,msg)) {grip.native=true;return false;}
         ++rightPresses;
@@ -888,6 +960,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // delivery, direction and magnitude entirely under GW2 control.
             if(msg.message==WM_MOUSEWHEEL && HIWORD(msg.wParam) && active(window))
                 wheelAt=GetTickCount64();
+            const bool trackedRelease=msg.message==WM_LBUTTONUP && leftOrbit.mirrored.load()!=0;
             if(splitMessage(window,msg)) return CallNextHookEx(nullptr,code,remove,data);
             if(msg.message==WM_CANCELMODE || msg.message==WM_KILLFOCUS) {
                 clearField();pendingMouse.clear();tap.clear();physicalButtons=pressKeys=0;manualDrag=false;turnUntil=retainUntil=0;
@@ -926,6 +999,9 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 pressedAt=msg.pt;
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
                 pressKeys=physicalButtons;
+                if((msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK) &&
+                   physicalButtons==MK_LBUTTON && !(msg.wParam&MK_CONTROL) && active(window))
+                    leftOrbit.begin(window);
                 pressClient=msg.lParam;
                 // GW2 may process its restore only after reading this
                 // down. Keep the single-use veto for the previous origin
@@ -946,7 +1022,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                     // flight. Count that tail from the most recent actual
                     // motion, not from a later button release after rest.
                     const ULONGLONG now=GetTickCount64(),last=lastDragMotion.exchange(0);
-                    turnUntil=last && last<=now ? last+64 : now+64;
+                    turnUntil=trackedRelease ? 0 : last && last<=now ? last+64 : now+64;
                 }
             }
             if(msg.message==WM_MOUSEMOVE && !orbitWindow && !wasDragging && !manualDrag)
@@ -1086,10 +1162,11 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         }
         if(foreground && fromHead) {
             LONG move[2]{};
-            if(packets.take(m.ulExtraInformation,move[0],move[1])) {
-                if(releaseQueued || orbitWindow.load()!=window || !idleMouse() || !hidden() ||
+            unsigned leftId=0;
+            if(packets.take(m.ulExtraInformation,move[0],move[1],&leftId)) {
+                if(leftId ? !leftOrbit.current(window,leftId) : (releaseQueued || orbitWindow.load()!=window || !idleMouse() || !hidden() ||
                    (grip.owns(window) && !grip.holding(window)) ||
-                   GetTickCount64()>gazeUntil) {move[0]=move[1]=0;++staleMoves;}
+                   GetTickCount64()>gazeUntil)) {move[0]=move[1]=0;++staleMoves;}
                 else ++delivered;
                 std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data)+offsetof(RAWMOUSE,lLastX),move,sizeof(move));
             }
@@ -1125,6 +1202,8 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                 else if(!releaseQueued) {++pointerYields;endOrbit();}
             } else if(!pointingOnly && queuedMotion) invalidateOrbit();
         } else if(foreground && (right || left) && (m.lLastX || m.lLastY)) {
+            if(left && !right && !m.usButtonFlags && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
+                leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
             if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 manualDrag=true;
@@ -1142,6 +1221,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
 }
 inline void enableFor(HWND window) noexcept {
     if(window!=gameWindow.load()) {
+        leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(gameWindow.load());
         clearField();endOrbit(true);releaseLook();
         lastPickFrame=pickDue=0;

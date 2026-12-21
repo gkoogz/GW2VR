@@ -118,6 +118,9 @@ struct Fake {
     static bool game(bool window) {return window && w.focus;}
     static bool focused(bool window) {return window && w.focus;}
     static bool turning() {return w.held && !w.pointing;}
+    static void leftConfirm(unsigned,bool,bool) {}
+    static unsigned leftRead(bool,int&) {return 0;}
+    static bool leftMove(bool,unsigned,int,int) {return false;}
     static bool nativeFreeLook(bool) {return w.held && !w.right && w.hidden && !w.orbiting;}
     static bool shiftOnly(bool) {return w.shift && !w.right;}
     static bool hidden() {return w.hidden;}

@@ -9,6 +9,7 @@
 #endif
 #include "DragAxis.h"
 #include "CameraDrive.h"
+#include "LeftTurn.h"
 #include "HeadResponse.h"
 #include "HeadCalibration.h"
 #include "ConeOverlap.h"
@@ -64,6 +65,9 @@ struct HeadInputWindows {
         return swap && SUCCEEDED(swap->GetDesc(&d)) ? d.OutputWindow : nullptr;
     }
     static bool turning() {return axis::turning();}
+    static void leftConfirm(unsigned stamp,bool steering,bool fresh) {axis::leftOrbit.confirm(stamp,steering,fresh);}
+    static unsigned leftRead(HWND w,int& count) {return axis::leftOrbit.read(w,count);}
+    static bool leftMove(HWND w,unsigned id,int x,int y) {return axis::relative(w,x,y,id);}
     static bool nativeFreeLook(HWND w) {
         return axis::active(w) && axis::hidden() && axis::held(VK_LBUTTON) &&
             !axis::held(VK_RBUTTON) && !axis::orbitWindow && !axis::grip.owns(w) && axis::manualDrag;
@@ -278,7 +282,38 @@ class HeadInputFor {
             return true;
         }
     };
+    LeftTurn left;
+    bool sharingLeft{};
+    template<class Window>
+    bool shareLeft(const Reading& r,uint64_t now,unsigned age,SceneClock::Sample packet,Window window) {
+        if(!levelDrag || !armed || refused || map!=r.map ||
+           uint32_t(r.tick-lastTick)>=0x80000000u || !Platform::nativeFreeLook(window)) return false;
+        int raw=0;
+        const auto press=Platform::leftRead(window,raw);
+        if(!press) return false;
+        const auto h=headSample.read();
+        const bool current=h.valid && now>=h.stamp && now-h.stamp<=85 && now>=fresh && now-fresh<=125;
+        const auto offset=current ? sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch)
+                                  : StereoFraming::Offset{};
+        const float sy=settledGain.y>0?settledGain.y:scaleY;
+        const auto step=left.sample({press,raw,now,r.tick,Platform::seconds(),r.body,r.yaw,r.pitch,deskAxis,
+            settledGain.x*SplitTurn::rad,dragDegrees*SplitTurn::rad,(invert?sy:-sy)*SplitTurn::rad,age,current},
+            h,packet,offset);
+        if(step.coupled) {refused=true;return false;}
+        if(!step.steering) return false;
+        moveDesk(step.desk);
+        Platform::leftConfirm(press,true,current);
+        if((step.dx || step.dy) && !Platform::leftMove(window,press,step.dx,step.dy))
+            left.interrupted();
+        return true;
+    }
+    void endLeft() {
+        Platform::leftConfirm(0,false,false);
+        left={};
+        sharingLeft=false;
+    }
     void disengage(const char* why) {
+        endLeft();
         sweep={};
         stopSplit();
         if(armed) result=why;
@@ -347,6 +382,7 @@ public:
         nextPatch=Platform::now()+(clearPatch ? 0 : 55);
         return clearPatch;
     }
+    bool handlesLeft() const noexcept {return sharingLeft;}
     bool holdsHeading() const {
         // A settling free look can keep moving after head tracking stops.
         // Relative yaw is for native drags. Feeding this residual camera
@@ -441,19 +477,26 @@ public:
                 drive={};calibration={};
             }
             manualTurn=true;
-            settleUntil=Platform::turning()?0:now+125;
+            const bool shared=shareLeft(r,now,age,packet,window);
+            sharingLeft=shared;
+            if(!shared) {
+                Platform::leftConfirm(0,false,false);
+                left.interrupted();
+            }
+            settleUntil=(shared || !Platform::turning())?now+125:0;
             if(armed && map!=r.map) disengage("Map changed.");
             if(armed) {
                 // An enabled sample does not grant permission to move.
                 // A fresh tick and a new drive are required on release.
-                lastTick=r.tick;fresh=now;
+                if(!shared || lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
             }
             active=starting=responding=clearPatch=needPatch=false;
             quietSince=sentAt=requestedAt=earliest=nextPatch=0;
             misses=0;
-            status="Physical mouse in control.";
+            status=shared?"Shared left drag.":"Physical mouse in control.";
             return;
         }
+        if(sharingLeft) endLeft();
         if(refused) {stopSplit();status="Game steering also turned character.";return;}
         if(lastTurn.ticks) {
             if(lastTurn.map!=r.map || now-lastTurn.motion.last>125 ||

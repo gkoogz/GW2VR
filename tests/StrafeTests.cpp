@@ -37,7 +37,7 @@ struct State {
     bool right{},left{},focus{true},hidden{},look{},reject{},escape{},a{},d{};
     bool physicalArrow{};
     int key{},downs{},ups{},moves{},tries{},aChanges{},dChanges{},received{},attempted{};
-    int lastX{},lastY{};
+    int lastX{},lastY{},vert{};
     std::deque<MSG> queue;
     std::deque<ULONG> tags;
     std::array<std::byte,1300> link{};
@@ -136,7 +136,7 @@ struct Adapter : vr::lab::HeadInputWindows {
 static MSG dispatch(MSG m) {
     ax::cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&m));
     if(m.message==WM_LBUTTONDOWN) {
-        check(!g.look && !g.left,"duplicate camera capture");
+        check(!g.look && (!g.left || !ax::orbitWindow),"duplicate camera capture");
         ++g.tries;g.look=true;
     }
     if(m.message==WM_MOUSEMOVE && g.look && !g.reject) g.hidden=true;
@@ -321,7 +321,30 @@ struct Rig {
     uint64_t clock(int ms) const {
         return 1000+(c.coarseClock ? (ms*8/125)*125/8 : ms);
     }
-    template<typename Pose> void step(Pose pose,bool hold,int dx,int side,int leading=0) {
+    void dragLeft(bool down,int dx,int dy) {
+        if(g.left!=down) {
+            g.left=down;
+            const auto flag=down?RI_MOUSE_LEFT_BUTTON_DOWN:RI_MOUSE_LEFT_BUTTON_UP;
+            const auto m=raw(0,0,USHORT(flag));
+            check(m.usButtonFlags==flag,"physical left event swallowed");
+            event(down?WM_LBUTTONDOWN:WM_LBUTTONUP,down?MK_LBUTTON:0);
+            drain();
+        }
+        if(down && (dx || dy)) {
+            const bool grabbed=g.hidden;
+            const auto m=raw(dx,dy);
+            check(m.lLastX==dx,"native drag X was replaced");
+            if(grabbed) {
+                if(m.lLastY) ++g.vert;
+                g.lastX+=m.lLastX;g.lastY+=m.lLastY;
+            }
+            const int cx=500+(dx>0?8:-8);
+            dispatch({window,WM_MOUSEMOVE,WPARAM(MK_LBUTTON|(io.KeyShift?MK_SHIFT:0)),MAKELPARAM(cx,401),
+                      DWORD(g.time),{cx,401}});
+            drain();
+        }
+    }
+    template<typename Pose> void step(Pose pose,bool hold,int dx,int side,int leading=0,bool left=false) {
         const int time=next();nextTime=time;++frameIndex;
         const float dt=.001f*(time-previousTime);
         g.sourceSeconds=1.+.001*time;
@@ -339,9 +362,10 @@ struct Rig {
             }
             ++xrFrame;
         }
-        right(hold,leading);
+        if(left) dragLeft(hold,dx,dx*2);
+        else right(hold,leading);
         strafe(side);
-        while(hold && dx) {
+        while(!left && hold && dx) {
             const int packet=std::clamp(dx,-packetSize,packetSize);
             const auto m=raw(packet,packet/4);
             dx-=packet;
@@ -352,7 +376,7 @@ struct Rig {
         const auto sample=[&] {control.tick(&api,blocked,{.78f,.74f},unsigned(c.age),delivered);};
         sample();
         if(control.needsPatch() && control.patch(clear)) sample();
-        const auto mode=ax::grip.holding(window) ? vr::DeskDrag::FreeLook :
+        const auto mode=(ax::grip.holding(window) || control.handlesLeft()) ? vr::DeskDrag::FreeLook :
             ax::turning()?vr::DeskDrag::Relative :
             control.holdsHeading()?vr::DeskDrag::FreeLook:vr::DeskDrag::Relative;
         desk.steer(control.takeDeskMotion());
@@ -857,7 +881,12 @@ static void run() {
 #include "DisplayPanTests.inl"
 
 #include "DragRecoveryTests.inl"
+#include "LeftDragTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && (std::string(argv[1])=="--left" || std::string(argv[1])=="--left-trace")) {
+        replay::leftMatrix(std::string(argv[1])=="--left-trace");
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--pause") {
         replay::interruptions();
         replay::expiry();

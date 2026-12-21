@@ -1,6 +1,29 @@
-# GW2VR 0.9.49.10 · Experimental rendering review
+# GW2VR 0.9.49.11 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Left drag and headset movement in 0.9.49.11
+
+A physical left drag used to pause headset steering until the button came up. The game now keeps the original click and horizontal movement. Once GW2 hides the cursor and confirms a drag, the observer uses the measured mouse travel at a sensitivity held constant for this press. A separate camera calculation accounts for those counts and adds corrections for the headset. If the first gesture has no measured sensitivity and the headset is level and still, it starts as an ordinary GW2 drag.
+
+The camera can only receive this extra movement during the original physical press. Receipt checks include the press identifier, age, focus, tracked pose, capture and other buttons. Left dragging never requests a character turn. Both-button movement stays with the game. This feature uses **Keep left and right drags level**. It works with either value of **Strafe with independent head look**.
+
+### Display replay
+
+The in-memory LeftDrag test compares identical mouse and strafe input with a still headset and with a ±40° horizontal sweep and vertical movement. It follows the desk angle through the display tracker and measures the direction of the scene available at that instant. The input handlers and observer are the production code. This test simulates GW2's camera response and the headset. Each timing profile has 6,084 display samples with head motion.
+
+| 95th-percentile yaw error | 0.9.49.10 | 0.9.49.11 |
+| --- | ---: | ---: |
+| 60 Hz game, 80 Hz display | 43.49° | 6.17° |
+| Recorded game timing | 42.92° | 5.66° |
+| Uneven timing, exponential smoothing | 43.04° | 6.94° |
+| Uneven timing, longer scene preparation | 45.03° | 9.64° |
+
+Across all four profiles, switching from a still head to a moving head changed the mouse-controlled heading by less than 0.05°. The test also exercises 1,620 combinations of mouse gain, frame rates, capture delays, fast sweeps and tracking loss. An interruption test verifies that old corrections expire and cannot be applied to a later press. The measured direction alone cannot establish object visibility. A real player still needs to assess comfort, clicks and control feel.
+
+### Optional pointer depth recording
+
+Only the frame audit build recognizes `pointer-study` and `pointer-planes` together. It copies every other row and column of game depth at 1440p using three staging slots and skips busy slots. The resulting `pointer-planes.bin` is limited to 2.4 GB. Each little-endian record starts with five unsigned 32-bit words (0x31525047, source serial, width, height and step), then the far distance in metres as a float and a row-major array of normalized 32-bit float depths. Use integer division by step to get both stored dimensions. Match the serial to `id` in `mouse-rays.tsv`. This optional capture can affect timing and must stay off for performance comparisons.
 
 ## Drag recovery in 0.9.49.10
 

@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.10 · Turning at your desk
+# GW2 VR 0.9.49.11 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -44,7 +44,9 @@ Face your desk and press **Ctrl+Alt+C** to place the screen in front of your sea
 
 For a real game run with simulated headset and grip input, see [Gendarran Fields and the turn tests](StrafeMotion.md).
 
-**Standard controls** · If independent strafing is off, a real mouse press takes priority. The game camera can lag behind the headset during a native drag. Releasing the mouse lets the camera follow the headset again. With either setting, a normal left drag retains its regular behavior.
+**Left drag** · Hold left and move the mouse to orbit around your character. With **Keep left and right drags level** enabled, you can look to the side with the headset while dragging. GW2 handles your click and the horizontal stroke. A short click still selects a target. The character keeps its facing.
+
+**Standard right drag** · If independent strafing is off, the game handles the right button directly. The source camera can lag behind the headset until you release it.
 
 **Effects** · While looking at a moving effect, shift your head slightly from side to side, then look up and down. Check for a second copy on the ground or a wall. True VR Mode removes independently measured particles from the color used to recover solid surfaces. Effects without their own usable depth can still be missing or misplaced.
 

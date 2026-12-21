@@ -26,22 +26,22 @@ struct DrawShape {
         low=UINT32_MAX; high=0; out.clear();
         if(!valid(n) || (!direct && !ib) || limit<3) return false;
         out.reserve(size_t(elements(n,1)));
-        uint32_t a=0,b=0,run=0;
+        uint32_t a=0,b=0,stripLength=0;
         for(uint32_t i=0;i<n;++i) {
             uint32_t c=direct?i:ib[i];
-            if(strip && !direct && c==std::numeric_limits<T>::max()) {run=0;continue;}
+            if(strip && !direct && c==std::numeric_limits<T>::max()) {stripLength=0;continue;}
             if(c<shift || c-shift>=limit) {out.clear();return false;}
             c-=shift;
             low=std::min(low,c);high=std::max(high,c);
             if(!strip) out.push_back(c);
             else {
-                if(run>=2 && a!=b && b!=c && a!=c) {
+                if(stripLength>=2 && a!=b && b!=c && a!=c) {
                     out.push_back(a);
-                    out.push_back(run%2?c:b);
-                    out.push_back(run%2?b:c);
+                    out.push_back(stripLength%2?c:b);
+                    out.push_back(stripLength%2?b:c);
                 }
                 // Degenerate triangles still change winding for the next one.
-                a=b;b=c;++run;
+                a=b;b=c;++stripLength;
             }
         }
         return !out.empty() && low<high;

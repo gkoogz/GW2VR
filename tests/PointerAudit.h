@@ -1,6 +1,7 @@
 #pragma once
 #include "PointerAim.h"
 #include "PointerDepth.h"
+#include "PointerPlanes.h"
 #include <cstdio>
 
 namespace vr::audit {
@@ -11,6 +12,7 @@ namespace vr::audit {
 // delayed sample, or pair a previous depth with a newer transformation.
 class PointerAudit {
     PointerPick ray_[9];
+    PointerPlanes planes_;
     int enabled_=-1;
     unsigned serial_{};
 public:
@@ -24,6 +26,7 @@ public:
         const auto tick=GetTickCount64();
         if(!serial_) std::fprintf(fp,"id tick ms k steer x y tx ty fx fy input measured inv metres ax ay az cx cy cz dx dy dz ux uy uz pinned tipX tipY w h\n");
         ++serial_;
+        planes_.sample(device,scene,serial_);
         for(unsigned k=0;k<9;++k) {
             auto& r=ray_[k];
             const int px=int((.295f+.205f*float(k%3))*width);
