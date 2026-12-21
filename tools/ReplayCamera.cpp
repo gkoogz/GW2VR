@@ -28,6 +28,7 @@ int main() {
     std::cout<<std::setprecision(12);
     int64_t lastPrediction{};
     uint64_t seq{};
+    uint32_t previousTick{};
     std::vector<std::pair<double,double>> residual;
     while(std::getline(std::cin,line)) {
         uint64_t now,stamp;
@@ -39,7 +40,8 @@ int main() {
         std::istringstream in(line);
         if(!(in>>reset>>now>>tick>>stamp>>h.displayTimeNs>>h.yaw>>h.pitch>>h.yawRate>>h.pitchRate>>
              yaw>>pitch>>origin>>deskRate>>age>>seconds>>originalX>>originalY>>alpha>>gain) ||
-           !(alpha>0 && alpha<=1 && gain>=.0001 && gain<=.009) ||
+           !(alpha>=0 && alpha<=1 && gain>=.0001 && gain<=.009) ||
+           (!alpha && (reset || previousTick!=tick || originalX || originalY)) ||
            std::abs(originalX)>48 || std::abs(originalY)>48 || !std::isfinite(yaw+pitch+origin+deskRate+age+seconds)) return 2;
         vr::SceneClock::Sample packet{};
         std::size_t index{};
@@ -54,6 +56,7 @@ int main() {
         if(reset) {
             x={}; y={}; lastPrediction=0; seq=0;
         } else if(!seq) return 3;
+        previousTick=tick;
         x.tick(alpha);
         y.tick(alpha);
         h.stamp=stamp; h.epoch=1; h.valid=true; h.rateValid=true;

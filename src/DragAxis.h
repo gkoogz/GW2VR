@@ -148,7 +148,9 @@ inline std::atomic<unsigned> orbitStarts{},orbitSteps{},orbitHidden{},orbitEnds{
 inline std::atomic<unsigned> relativeMoves{};
 inline std::atomic<ULONGLONG> gazeUntil{};
 inline std::atomic<HWND> orbitWindow{};
-inline std::atomic<LPARAM> orbitPoint{};
+inline std::atomic<LPARAM> orbitPoint{},queuedRepeat{};
+inline std::atomic<ULONGLONG> repeatThrough{},acquiringThrough{};
+inline std::atomic<unsigned> orbitRepeats{};
 // A release and a hardware press can both be in flight between the
 // renderer and GW2's queue. Keep ownership until the window thread sees
 // the release. Never post a second copy of an actual button press.
@@ -251,14 +253,24 @@ inline std::atomic<bool> movedWhileHidden{};
 // the corresponding relative motion from an active headset drag in GW2.
 // A press, wheel, menu, pointer leaving the client, or change of focus
 // always ends sharing before another camera command can be delivered.
-inline bool canPoint(HWND window) noexcept {
+inline bool canPoint(HWND window,bool* acquiring=nullptr) noexcept {
     if(!worldPointer || !window || !active(window) || releaseQueued ||
        held(VK_LBUTTON) || held(VK_RBUTTON) || held(VK_MBUTTON) ||
        held(VK_XBUTTON1) || held(VK_XBUTTON2)) return false;
     CURSORINFO ci{sizeof(ci)};
     RECT r{};
-    return GetCursorInfo(&ci) && ci.flags==0 && GetClientRect(window,&r) &&
-        ScreenToClient(window,&ci.ptScreenPos) && PtInRect(&r,ci.ptScreenPos);
+    if(!GetCursorInfo(&ci)) return false;
+    if(!ci.flags) acquiringThrough=0;
+    else {
+        // GW2 can read dozens of physical mouse packets after our press
+        // but before hiding its cursor. Keep that pointer independent of
+        // the pending drag. A real button still takes the ordered handoff.
+        if(!acquiring || ci.flags!=CURSOR_SHOWING || orbitWindow.load()!=window ||
+           GetTickCount64()>=acquiringThrough || (GetCapture() && GetCapture()!=window)) return false;
+        *acquiring=true;
+    }
+    return GetClientRect(window,&r) && ScreenToClient(window,&ci.ptScreenPos) &&
+           PtInRect(&r,ci.ptScreenPos);
 }
 inline std::atomic<ULONGLONG> retainUntil{},turnUntil{};
 inline std::atomic<bool> manualDrag{};
@@ -692,6 +704,7 @@ inline void invalidateOrbit() noexcept {
     gazeUntil=0;
     ++gazeEpoch;
     packets.clear();
+    queuedRepeat=acquiringThrough=0;
     queuedMotion=0;
 }
 inline bool finishOrbit(HWND w) noexcept {
@@ -733,6 +746,7 @@ inline bool relative(HWND w,int dx,int dy,unsigned leftId=0) noexcept {
     if(leftId) {
         if(!leftOrbit.current(w,leftId)) return false;
     } else if(orbitWindow.load()!=w || !hidden() || !idleMouse()) return false;
+    else acquiringThrough=0;
     INPUT move{};move.type=INPUT_MOUSE;
     move.mi.dwFlags=MOUSEEVENTF_MOVE;
     move.mi.dwExtraInfo=packets.put(dx,dy,leftId);
@@ -857,6 +871,26 @@ inline void levelPhysical(MSG& msg,HWND window) noexcept {
     }
     SetLastError(error);
 }
+// A wake-up can repeat the initial motion of an existing orbit. It cannot
+// choose a point or create a press. Validate ownership on both threads.
+inline constexpr LPARAM freeLookRepeat=-1;
+inline bool mayRepeat(HWND w,LPARAM owner) noexcept {
+    if(!w || gameWindow.load()!=w || orbitWindow.load()!=w || releaseQueued ||
+       queuedMotion || !active(w) || GetTickCount64()>gazeUntil) return false;
+    if(owner!=freeLookRepeat) return owner && owner==LPARAM(grip.starts.load()) && grip.confirmed(w);
+    return !grip.owns(w) && !grip.arriving(w) && !pickDue && idleMouse();
+}
+inline bool repeatOrbitMove(HWND w,unsigned id,ULONGLONG through) noexcept {
+    const auto token=gazeEpoch.load();
+    const auto owner=id?LPARAM(id):freeLookRepeat;
+    if(!mayRepeat(w,owner) || GetTickCount64()>=through) return false;
+    LPARAM empty=0;
+    if(!queuedRepeat.compare_exchange_strong(empty,owner)) return false;
+    repeatThrough=through;
+    if(token==gazeEpoch && PostMessageW(w,gazeMessage,token,owner)) return true;
+    queuedRepeat=0;
+    return false;
+}
 inline void orbitMessage(MSG& msg,HWND window) noexcept {
     const auto token=msg.wParam;
     const auto key=msg.lParam;
@@ -886,14 +920,17 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
         // The game may miss the first move of a drag while drawing a long
         // frame. Re-present the same endpoint only to that unclaimed drag.
         // Never create another press or displace an already hidden cursor.
-        if(unsigned(key)!=grip.starts || !grip.confirmed(window) ||
-           orbitWindow.load()!=window || GetTickCount64()>gazeUntil || queuedMotion) return;
+        LPARAM expected=key;
+        if(!queuedRepeat.compare_exchange_strong(expected,0) || !mayRepeat(window,key) ||
+           GetTickCount64()>=repeatThrough || (key==freeLookRepeat && physicalButtons)) return;
         CURSORINFO ci{sizeof(ci)};
         if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING ||
            (GetCapture() && GetCapture()!=window)) return;
         const auto point=orbitPoint.load();
         POINT pt{short(LOWORD(point)),short(HIWORD(point))};
         if(!ClientToScreen(window,&pt)) return;
+        if(token!=gazeEpoch || releaseQueued) return;
+        ++orbitRepeats;
         msg.message=WM_MOUSEMOVE;msg.wParam=MK_LBUTTON;
         msg.lParam=point;msg.pt=pt;
         return;
@@ -930,6 +967,7 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
         if(!queuedMotion.compare_exchange_strong(empty,data&0xffffffffu)) return;
         if(!PostMessageW(window,gazeMessage,token,0)) {queuedMotion=0;return;}
         orbitPoint=MAKELPARAM(x+dx,y+dy);
+        acquiringThrough=GetTickCount64()+135;
         orbitWindow=window;
         if(token!=gazeEpoch || releaseQueued || !idleMouse()) {orbitWindow=nullptr;releaseQueued=false;return;}
         ++orbitStarts;
@@ -1077,6 +1115,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // particular, do not turn a move towards an NPC into a drag.
             if(!(msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2)) &&
                active(window) && hidden()) {
+                acquiringThrough=0;
                 const auto p=orbitCursor.load();
                 if(!CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
                    (msg.pt.x!=p.x || msg.pt.y!=p.y) && !releaseQueued) {
@@ -1088,6 +1127,14 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                     }
                 }
                 msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+            }
+            else if(!physicalButtons && !(msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))) {
+                bool acquiring=false;
+                if(canPoint(window,&acquiring) && acquiring) {
+                    const auto p=orbitCursor.load();
+                    if(msg.pt.x!=p.x || msg.pt.y!=p.y) movedWhileHidden=true;
+                    msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+                }
             }
         } else if(window && msg.hwnd==window && msg.message==WM_MOUSEMOVE && heldWindow.load()==window) {
             // Keep the game's own message stream consistent with its deferred
@@ -1176,9 +1223,11 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
             // motion, not WM_MOUSEMOVE, which can repeat every game frame
             // without any user input at all.
             const bool pointingOnly=worldPointer && !left && !right;
-            const bool shared=pointingOnly && orbitWindow.load()==window && canPoint(window);
+            bool acquiring=false;
+            const bool shared=pointingOnly && orbitWindow.load()==window &&
+                canPoint(window,physicalButtons?nullptr:&acquiring);
             const auto now=GetTickCount64();
-            const bool firstMove=pointingOnly && hoverOpportunity.begin(now,shared && now<=fieldThrough.load());
+            const bool firstMove=pointingOnly && hoverOpportunity.begin(now,shared && !acquiring && now<=fieldThrough.load());
             // Do not extend the post-release guard on every free cursor
             // move. A user can keep moving for seconds after a drag.
             if(!pointingOnly) aimUntil=GetTickCount64()+110;

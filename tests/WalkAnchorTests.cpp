@@ -594,6 +594,146 @@ void footTimeline() {
     t.record(4,292,c.position,0,0,0,a.position,292);
     require(!t.at(4,296).hasFeet && t.at(4,296).valid,"Invalid avatar contaminated camera");
 }
+// Delayed, quantized GW2 updates at different source and headset
+// rates. Measure translation relative to the pivot, including the old
+// exact-position control. Keep real vertical collision and shoulder shift.
+void orbitLimits() {
+    const WalkAvatar a{{29,5,6},true};
+    const auto c=camera(a,.2f,-.45f,12.f);
+    const auto arm=OrbitSample::read(c.position,c.front,a.position);
+    WalkAnchor anchor;
+    const auto native=anchor.measure(c,a,2.8f,1.9f,.1f,2);
+    Eye e{};
+    e.orientation[3]=1;
+    auto invalid=native;
+    auto shortArm=arm;
+    shortArm.reach=0;
+    require(!invalid.orbit(c,shortArm,e,e),"Invented an orbit for a first-person pose");
+    Eye broken=e;
+    broken.orientation[0]=std::numeric_limits<float>::quiet_NaN();
+    require(!invalid.orbit(c,arm,e,broken),"Used a malformed second eye");
+    same(vec(invalid.pos),vec(native.pos),"Failed orbit left a partial translation");
+
+    // A steep nod crosses a pole where the horizontal direction flips.
+    // The correction should have faded to zero before this can happen.
+    for(float sign:{-1.f,1.f}) {
+        auto previous=vec(native.pos);
+        for(int i=0;i<=3000;++i) {
+            XMFLOAT4 q;
+            const auto pitch=sign*(75.f+.01f*i)*XM_PI/180;
+            XMStoreFloat4(&q,XMQuaternionRotationRollPitchYaw(pitch,1.5f,0));
+            std::memcpy(e.orientation,&q,sizeof q);
+            auto pose=native;
+            const bool corrected=pose.orbit(c,arm,e,e);
+            if(i==0 || i==3000) require(corrected,"Steep but usable heading was dropped");
+            if(i==1500) same(vec(pose.pos),vec(native.pos),"Moved the pivot at a pole");
+            auto position=vec(pose.pos);
+            if(i) require(XMVectorGetX(XMVector3Length(XMVectorSubtract(position,previous)))<.05f,
+                          "Orbit jumped near vertical");
+            previous=position;
+        }
+    }
+}
+void orbitTiming() {
+    const WalkAvatar a{{29,5,6},true};
+    float worst=0,control=0,ipdError=0;
+    int samples=0;
+    for(int fps:{30,48,60,82}) for(int hz:{72,80,90}) for(float shoulder:{-.4f,0.f,.35f}) {
+        CameraTrack t;
+        WalkAnchor anchor;
+        for(int tick=0,pair=0;pair<3*hz;++pair) {
+            const double ms=pair*1000./hz;
+            const auto deskAt=[](double ms) {return float(3.03+1.3*std::sin(.0021*ms));};
+            const auto yawAt=[](double ms) {return float(.63*std::sin(.003*ms));};
+            const auto game=[&](double now) {
+                auto c=camera(a,.21f,-deskAt(now-75)-yawAt(now-75),15.24f);
+                const auto right=XMVector3Cross(vec(c.up),vec(c.front));
+                store(c.position,XMVectorAdd(vec(c.position),XMVectorScale(right,shoulder)));
+                return c;
+            };
+            while(tick*1000./fps<=ms) {
+                const double now=tick*1000./fps;
+                auto c=game(now);
+                const float heading=std::remainder(deskAt(now),XM_2PI);
+                t.record(17,now,c.position,heading,-1,-1,a.position,tick+1,c.front);
+                ++tick;
+            }
+            auto c=game(ms-85);
+            const auto tracked=t.at(17,ms);
+            require(tracked.valid && tracked.arm.valid,"Orbit sample failed");
+            auto eye=anchor.measure(c,a,2.8f,1.9f,tracked.desk,2,tracked.position);
+            const auto head=yawAt(ms);
+            const float nod=-.16f+.12f*std::sin(float(ms*.005));
+            auto ideal=camera(a,-nod,-tracked.desk-head,15.24f);
+            const auto r=XMVector3Cross(vec(ideal.up),vec(ideal.front));
+            auto target=XMVectorAdd(vec(ideal.position),XMVectorScale(r,shoulder));
+            const auto distance=[](FXMVECTOR x,FXMVECTOR y){return XMVectorGetX(XMVector3Length(XMVectorSubtract(x,y)));};
+            control=std::max(control,distance(vec(eye.pos),target));
+            Eye left,right;
+            auto pose=[&](Eye& e,float side) {
+                XMFLOAT4 q;
+                const auto headQ=XMQuaternionRotationRollPitchYaw(nod,head,.12f);
+                XMStoreFloat4(&q,XMQuaternionMultiply(XMQuaternionRotationRollPitchYaw(0,side*.045f,0),headQ));
+                std::memcpy(e.orientation,&q,sizeof q);
+                store(e.position,XMVector3Rotate(XMVectorSet(side*.032f,0,0,0),headQ));
+            };
+            pose(left,-1);pose(right,1);
+            require(eye.orbit(c,tracked.arm,left,right),"Orbit lost under rapid movement");
+            worst=std::max(worst,distance(vec(eye.pos),target));
+            require(eye.apply(c,left) && eye.apply(c,right),"Late orbit transform failed");
+            ipdError=std::max(ipdError,std::abs(distance(vec(left.position),vec(right.position))-.064f));
+            const auto midpoint=XMVectorScale(XMVectorAdd(vec(left.position),vec(right.position)),.5f);
+            same(XMVectorAdd(vec(c.position),world(c,midpoint)),target,"Asymmetric eye rotation displaced orbit");
+            ++samples;
+        }
+    }
+    require(control>2.f && worst<.0001f && ipdError<.00002f,"Pivot wandered while turning");
+    std::printf("Orbit timing: %d stereo pairs. Largest position mismatch %.3f -> %.6f m. IPD error %.6f m.\n",
+                samples,control,worst,ipdError);
+}
+// Keep the mouse interpolation independent of a long, quickly
+// rotating native camera arm. A jump of the avatar still cuts the track.
+void panContinuity() {
+    constexpr float deg=XM_PI/180;
+    const WalkAvatar a{{29,5,6},true};
+    CameraTrack t;
+    double ms=1000;
+    float last=3.1f;
+    for(int k=0;k<140;++k) {
+        const float delta=(k<2 ? .01f : k%7==6 ? 0.f : (k/23)%2 ? -.061f : .051f);
+        const auto c=camera(a,.17f,k*.53f,19);
+        const float requested=std::remainder(last+delta,XM_2PI);
+        const auto prior=t.at(8,ms);
+        t.record(8,ms,c.position,requested,.25f,.45f,a.position,k+1,c.front);
+        const auto begin=t.at(8,ms);
+        require(begin.valid && begin.arm.valid && begin.hasFeet,"Lost the boom on a fast pan");
+        if(prior.valid)
+            require(std::abs(std::remainder(begin.desk-prior.desk,XM_2PI))<1.e-5f,
+                    "A swinging native camera stepped the desk");
+        float previous=begin.desk;
+        float gap=std::remainder(requested-previous,XM_2PI);
+        for(int j=1;j<=90;++j) {
+            const auto sample=t.at(8,ms+j);
+            const float step=std::remainder(sample.desk-previous,XM_2PI);
+            const float left=std::remainder(requested-sample.desk,XM_2PI);
+            require(sample.valid && std::abs(left)<std::abs(gap)+1.e-6f &&
+                    gap*step>=-1.e-7f && left*gap>=-1.e-7f,
+                    "Visual pan overshot, reversed or kept moving after a stop");
+            previous=sample.desk;gap=left;
+        }
+        require(std::abs(gap)<.001f*deg,"Visual pan did not settle");
+        last=requested;
+        ms+=k%19==7?61:k%3==1?8:16;
+    }
+    WalkAvatar jump=a;
+    jump.position[0]+=12;
+    const auto next=camera(jump,.17f,.2f,19);
+    t.record(8,ms,next.position,last+.1f,0,0,jump.position,200,next.front);
+    const auto reentered=t.at(8,ms);
+    same(vec(reentered.feet),vec(jump.position),"Interpolated across an avatar jump");
+    require(std::abs(reentered.desk-last-.1f)<1.e-5f,"Teleport retained the previous pan");
+}
+
 void cameraTimeline() {
     CameraTrack t;
     WalkAvatar a{{29,5,6},true};
@@ -945,7 +1085,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

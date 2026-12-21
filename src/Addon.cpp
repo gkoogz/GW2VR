@@ -473,9 +473,9 @@ struct Addon {
                 if(head.on()) {
                     head.report(msg,sizeof msg);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Camera queue. Began %u, motion %u, hidden %u, released %u, relative moves %u, right presses %u, handoffs %u, stale motion discarded %u, alternate starts %u, shared pointer moves %u.",
+                    snprintf(msg,sizeof msg,"Camera queue. Began %u, motion %u, hidden %u, released %u, relative moves %u, right presses %u, handoffs %u, stale motion discarded %u, alternate starts %u, shared pointer moves %u, motion retries %u.",
                         axis::orbitStarts.load(),axis::orbitSteps.load(),axis::orbitHidden.load(),axis::orbitEnds.load(),
-                        axis::relativeMoves.load(),axis::rightPresses.load(),axis::handoffs.load(),axis::staleMoves.load(),axis::alternateStarts.load(),axis::sharedMoves.load());
+                        axis::relativeMoves.load(),axis::rightPresses.load(),axis::handoffs.load(),axis::staleMoves.load(),axis::alternateStarts.load(),axis::sharedMoves.load(),axis::orbitRepeats.load());
                     api->Log(LOGL_INFO,title,msg);
                 }
             }
@@ -623,7 +623,7 @@ struct Addon {
         }
         if(head.needsPatch()) {
             POINT offset{};
-            const bool clear=xr.bridge.clearOrbitStart(back.Get(),&offset);
+            const bool clear=xr.bridge.clearOrbitStart(back.Get(),&offset,&head.orbitSites());
 #ifdef GW2VR_EYE_AUDIT
             static ULONGLONG nextProbe{};
             if(api->Log && GetTickCount64()>=nextProbe) {
@@ -1198,11 +1198,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 20}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 21}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 20}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 21}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

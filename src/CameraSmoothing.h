@@ -4,6 +4,31 @@
 #include <iterator>
 
 namespace vr {
+// Mumble can repeat a sample and then jump two ticks. In recordings the
+// camera often advances by a fraction based on recent game intervals.
+// Predict one *observed* response over all of the unseen ticks. This is
+// only a hypothesis until it also fits the measured angular movement.
+struct CameraCadence {
+    double history[9]{},total{};
+    unsigned head{},size{};
+    double observe(double dt,unsigned ticks) noexcept {
+        if(!(dt>=.002 && dt<=.085) || !ticks || ticks>4 || dt<.001*ticks) {
+            *this={};
+            return -1.;
+        }
+        double remaining=1.;
+        for(unsigned i=0;i<ticks;++i) {
+            const auto value=dt/ticks;
+            total+=value-history[head];
+            history[head]=value;
+            head=(head+1)%9;
+            size=std::min(9u,size+1);
+            remaining*=std::clamp(1.-20.*total/size,0.,1.);
+        }
+        return size==9 ? remaining:-1.;
+    }
+};
+
 // Estimate how much of a pending camera turn survives a game update.
 // The two families describe a fraction per second (clamped at one) and
 // exponential damping. Constant frame times cannot distinguish these, so
@@ -24,7 +49,9 @@ struct CameraSmoothing {
     // previous tail and the last delivered packet. Accumulate a separate
     // least-squares sensitivity for each hypothesis.
     static constexpr unsigned damped=18,linearCount=19;
-    Sample trial[damped+linearCount]{};
+    Sample trial[damped+linearCount]{},rolling{};
+    double clockDecay=-1.;
+    bool averaged{};
     struct Candidate {
         unsigned index{};
         double tau{.009};
@@ -50,11 +77,15 @@ struct CameraSmoothing {
             // Require near exact agreement on both the earlier samples
             // and the current one before accepting a low-energy fit.
             const bool brief=s.xx<rad*rad || s.yy<2*rad*rad;
-            if(!s.usable(.12,.25) || s.residual()>(count<3?.00001:brief?.0003:.001)) continue;
+            // Before calibration, predicted input energy is in the
+            // initial gain's units. For a sensitive mouse, rely on actual
+            // angular energy plus near-exact earlier agreement instead.
+            const bool weak=count<3 || s.xx<.12*rad*rad;
+            if(!s.usable(.25/(2.4*2.4),.25) || s.residual()>(weak?.00001:brief?.0003:.001)) continue;
             const double scale=std::abs(gain*s.ratio());
             if(scale<.02*rad || scale>.50*rad) continue;
             const double predicted=(s.tail+sent)*s.ratio()*(1-remaining(dt,c.period(),c.linear()));
-            const auto tolerance=count<3 ? .015*rad+.004*std::abs(actual) :
+            const auto tolerance=weak ? .015*rad+.004*std::abs(actual) :
                 brief ? .05*rad+.035*std::abs(actual) : .10*rad+.05*std::abs(actual);
             if(std::abs(predicted-actual)<tolerance) return true;
         }
@@ -79,6 +110,9 @@ struct CameraSmoothing {
     // Rebase predictors after sensitivity calibration. Observed angles
     // stay in radians. Only the predicted input and its moments change.
     void scale(double factor) noexcept {
+        rolling.tail*=factor;
+        rolling.xx*=factor*factor;
+        rolling.xy*=factor;
         for(auto& s:trial) {
             s.tail*=factor;
             s.xx*=factor*factor;
@@ -98,6 +132,7 @@ struct CameraSmoothing {
         const bool varied=count>=6 && squared*weight>1.015*sum*sum;
         period=0;
         double best=.00065;
+        averaged=false;
         for(Candidate c;c.index<std::size(trial);c.next()) {
             auto& s=trial[c.index];
             const double total=s.tail+sent;
@@ -114,6 +149,24 @@ struct CameraSmoothing {
             gain=s.ratio();
             tail=s.tail*gain;
         }
+        if(clockDecay>=0. && clockDecay<1.) {
+            const double total=rolling.tail+sent;
+            rolling.tail=total*clockDecay;
+            if(moving) {
+                const double predicted=total-rolling.tail;
+                rolling.xx=keep*rolling.xx+predicted*predicted;
+                rolling.xy=keep*rolling.xy+predicted*actual;
+                rolling.yy=keep*rolling.yy+actual*actual;
+                if(varied && count>=14 && rolling.usable(6,6) &&
+                   rolling.residual()<(period ? .75*best:.003)) {
+                    residual=rolling.residual();
+                    period=.05;
+                    linear=averaged=true;
+                    gain=rolling.ratio();
+                    tail=rolling.tail*gain;
+                }
+            }
+        } else rolling={};
         return period>0;
     }
 };

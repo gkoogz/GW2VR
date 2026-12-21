@@ -1,7 +1,137 @@
 // Exercise the same message queue, raw input filters and delayed body
 // samples as gameplay. The OS and game boundaries live in StrafeTests.
 namespace replay {
+// Real queue, fake OS. Drop the original drag motion or both early
+// motions. No right button, re-press, body turn or steering restart.
+static void initialMoves() {
+    for(int dt:{8,12,17,23,34}) for(int rejected:{1,2}) {
+        Rig r({"missed free look"});
+        r.interval=dt;
+        while(r.next()<450) r.step(still,false,0,0);
+        g.reject=true;
+        const auto before=ax::orbitRepeats.load();
+        const auto turned=[](float)->Pose {return {22,0};};
+        while(r.next()<900 && !g.look) r.step(turned,false,0,0);
+        check(g.look && !g.hidden && g.tries==1,"missing visible initial move");
+        const auto since=g.time;
+        const auto point=ax::orbitPoint.load();
+        while(g.time-since<150 && !g.hidden) {
+            g.reject=int(ax::orbitRepeats.load()-before)<rejected-1;
+            r.step(turned,false,0,0);
+        }
+        check(g.hidden && g.time-since<135 && !g.downs && g.tries==1 &&
+              ax::orbitPoint.load()==point && ax::orbitRepeats.load()-before==unsigned(rejected),
+              "head-only look required a new drag or displaced the original point");
+        r.finish();
+    }
+    for(int fault=0;fault<11;++fault) {
+        Rig r({"withdrawn move"});
+        check(ax::orbit(window,5,0,true),"missing in-memory camera request");
+        g.reject=true;drain();
+        check(g.look && !g.hidden,"lost wake-up test setup");
+        const auto sent=ax::orbitRepeats.load();
+        check(ax::repeatOrbitMove(window,0,g.time+110) && !ax::repeatOrbitMove(window,0,g.time+110),
+              "a motion wake-up was lost or coalesced twice");
+        switch(fault) {
+        case 0:g.focus=false;break;
+        case 1:g.escape=true;break;
+        case 2:g.hidden=true;break;
+        case 3:io.KeyShift=true;break;
+        case 4:g.left=true;break;
+        case 5:g.right=true;break;
+        case 6:ax::endOrbit();break;
+        case 7:g.time+=110;break;
+        case 8:ax::pickDue=g.time+15;break;
+        case 9:ax::physicalButtons=MK_LBUTTON;break;
+        case 10:ax::aimUntil=g.time+20;break;
+        }
+        drain();
+        check(ax::orbitRepeats==sent && !g.downs && g.tries==1,"retry escaped its original orbit");
+        g.left=g.right=g.escape=io.KeyShift=false;g.focus=true;
+        ax::physicalButtons=0;ax::pickDue=ax::aimUntil=0;
+        r.finish();
+    }
+    std::puts("Missing first moves recovered without another press. All ownership withdrawals cancelled the retry.");
+}
+// A real pointer can move while GW2 processes the initial private press.
+// A free hover is neither a click nor permission to turn the avatar.
+static void pointerDuringCapture() {
+    for(int dt:{8,12,17,23,34}) for(bool steering:{false,true}) {
+        Rig r({"pointer in flight"});
+        r.interval=dt;
+        ax::hoverOpportunity={};
+        while(r.next()<450) r.step(still,false,0,0);
+        const auto turned=[](float)->Pose{return {22,0};};
+        g.reject=true;
+        while(r.next()<900 && !g.look) r.step(turned,false,0,0);
+        check(g.look && !g.hidden && g.tries==1,"missing camera start");
+        const auto since=g.time;
+        g.reject=false;
+        for(int j=0;g.time-since<132 && !g.hidden && j<25;++j) {
+            const auto pointer=raw(2,-1);
+            check(!pointer.lLastX && !pointer.lLastY,"visible pointer leaked into the camera");
+            const auto hover=event(WM_MOUSEMOVE);
+            check(hover.message==WM_NULL && !ax::releaseQueued && ax::orbitWindow.load()==window,
+                  "pointer movement cancelled a pending head turn");
+            r.step(turned,false,0,0);
+        }
+        check(g.hidden && g.tries==1 && !g.downs,"moving pointer required a second camera start");
+        for(int j=0;j<16;++j) r.step(turned,steering,steering?7:0,1);
+        check(g.tries==1 && bool(g.downs)==steering,"physical handoff or head movement lost the orbit");
+        r.finish();
+    }
+}
+// A real left orbit, then right steering with the head turning and A/D
+// still held. No "align behind the player" motion may leak into a pan.
+static void switchHands() {
+    float peak=0,finish=0,aim=0,spread=0;
+    int routes=0,active=0;
+    for(int sign:{-1,1}) for(int steer:{-1,1}) for(int phase:{0,10,20,30})
+    for(int delay:{0,1,2}) for(int counts:{5,10,16}) {
+        Rig r({"switch",60,80,0,delay,.335f,120,.2394f,60,40,phase,true});
+        const auto look=[](float t)->Pose {return {18.f*std::sin(.003f*t),4.f*std::sin(.005f*t)};};
+        const float begin=r.body;
+        while(r.next()<1460) {
+            const int t=r.next();
+            r.step(look,t>=700 && t<1420,sign*counts,1,0,true);
+        }
+        const float diff=delta(r.desk.yaw/rad,r.body);
+        check(r.body==begin && std::abs(diff)>30,"left orbit must move only the camera");
+        float offset=0;
+        int engaged=0;
+        while(r.next()<5700) {
+            const int t=r.next();
+            const bool pan=t<2770;
+            r.step(look,true,pan ? steer*(t%80<60?6:0):0,t%900<450?1:-1);
+            if(!engaged && ax::grip.holding(window)) {
+                engaged=t;
+                offset=delta(r.desk.yaw/rad,r.body);
+            }
+            if(engaged && pan) {
+                peak=std::max(peak,std::abs(delta(r.desk.yaw/rad-r.body,offset)));
+                if(t>1850) {
+                    aim=std::max(aim,std::abs(delta(r.seenDesk+r.head,r.source)));
+                    ++active;
+                }
+            }
+            if(t<2770) spread=std::max(spread,std::abs(delta(r.desk.yaw/rad,r.body)));
+            if(t>=2770 && t<2800) check(std::abs(r.body-begin)>30,"pan never steered the avatar");
+        }
+        check(engaged && engaged<=1600,"right grip failed after left orbit");
+        finish=std::max(finish,std::abs(delta(r.desk.yaw/rad,r.body)));
+        r.finish();
+        ++routes;
+    }
+    std::printf("orbit then pan %d holds, %.1f deg separation, %.3f unrequested, %.3f at rest, %.2f peak aim on %d samples\n",
+        routes,spread,peak,finish,aim,active);
+    expect(routes==144 && active>5000 && spread>120,"short orbit coverage");
+    expect(peak<.03f && finish<.05f,"right steering mixed in a second turn");
+    expect(aim<12,"stopped tracking the headset during a right pan");
+}
 static void interruptions() {
+    switchHands();
+    initialMoves();
+    pointerDuringCapture();
     enum Gap { duringTurn, loss, latePose, lateCapture, wheel, release, newPress, droppedMove };
     for(auto mode:{duringTurn,loss,latePose,lateCapture,wheel,release,newPress,droppedMove}) {
         int attempts=0,took=0,miss=0,drifted=0;

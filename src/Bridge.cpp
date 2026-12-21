@@ -149,7 +149,7 @@ void Bridge::onWorld(const good_render::Moment& m) {
 // before and after the game's UI, from the same frame. Do not arm over a
 // window, a missing scene, or a failed capture. No per-frame
 // readback is needed once the camera responds.
-bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset) const {
+bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* attempts) const {
     if(offset) *offset={};
     if(!back || !world_ || !(pending_>0)) return false;
     auto b=descriptor(back),a=descriptor(world_.Get());
@@ -226,7 +226,10 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset) const {
         }
     }
     c->Unmap(after.Get(),0);c->Unmap(before.Get(),0);
-    for(UINT i=0;i<count;++i) if(changed[i]<=4) {
+    unsigned clear=0;
+    for(UINT i=0;i<count;++i) if(changed[i]<=4) clear|=1u<<i;
+    const unsigned allowed=attempts?attempts->choose(clear):clear;
+    for(UINT i=0;i<count;++i) if(allowed&(1u<<i)) {
         if(offset) *offset=sites[i];
         return true;
     }
@@ -253,7 +256,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     {
         std::lock_guard lock(poseLock_);
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
-                      deskYaw,x,y,motion.feet,now);
+                      deskYaw,x,y,motion.feet,now,pendingCamera_.front);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);

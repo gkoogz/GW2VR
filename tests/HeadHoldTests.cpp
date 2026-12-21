@@ -127,8 +127,10 @@ struct Fake {
     static bool visible() {return !w.hidden;}
     static bool ready(bool window) {return game(window) && !w.held;}
     static bool owns(bool) {return w.orbiting;}
-    static void repeatMove(bool window,unsigned) {
-        require(ready(window) && w.right && !w.capture,"Drag retry outside gameplay");
+    static bool repeatMove(bool window,unsigned id,uint64_t through) {
+        require(ready(window) && w.right==bool(id) && !w.capture && owns(window) && visible() &&
+                now()<through,"Drag retry outside gameplay");
+        return true;
     }
     static void cancel() {if(w.orbiting) w.hidden=false;w.orbiting=false;}
     static bool orbit(bool window,int x,int y,bool begin) {

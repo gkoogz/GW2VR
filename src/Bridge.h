@@ -10,6 +10,7 @@
 #include "TravelScreen.h"
 #include "CameraTrack.h"
 #include "PointerBounds.h"
+#include "OrbitSites.h"
 #include "PointerField.h"
 #include "good_render.h"
 namespace good_render { struct Moment; }
@@ -98,7 +99,7 @@ public:
     TrackedView latest(FrameInfo& frame);
     float deskHeading() const noexcept {return desk_.yaw;}
     float sourceHeading() const noexcept {return desk_.previous;}
-    bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr) const;
+    bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr,OrbitSites* attempts=nullptr) const;
     void reset();
     std::atomic<uint64_t> copied{0}, skipped{0};
 private:

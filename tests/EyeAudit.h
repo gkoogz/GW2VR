@@ -69,6 +69,12 @@ class EyeAudit {
         float h{},v{};
         float position[3]{},avatar[3]{};
     } frusta_;
+    // Keep the old observer from the very same pair as a control.
+    // Only the test runtime records coordinates.
+    struct OrbitControl {
+        float native[3]{},arm[3]{};
+        bool applied{};
+    } orbit_;
     struct Pair {
         double now;
         ULONGLONG stamp;
@@ -79,6 +85,7 @@ class EyeAudit {
         float close,distant,angle,centre;
         bool early;
         Frusta frusta;
+        OrbitControl orbit;
     };
     std::vector<Pair> pairs;
     void writePairs() {
@@ -91,6 +98,17 @@ class EyeAudit {
                 p.now-pairs.front().now,p.stamp,p.sequence,p.headYaw,p.headPitch,p.desk,p.capturedYaw,p.capturedPitch,
                 p.sourceYaw,p.sourcePitch,p.x,p.y,p.z,p.right,p.up,p.forward,p.cursorX,p.cursorY,p.sceneAge,
                 p.sourceAge,p.close,p.distant);
+            std::fclose(fp);
+        }
+        if(checking && std::any_of(pairs.begin(),pairs.end(),[](const Pair& p){return p.orbit.applied;}) &&
+           !append(&fp,"orbit.tsv") && fp) {
+            std::fprintf(fp,"tick seq applied nativeX nativeY nativeZ reach rise side\n");
+            for(const auto& p:pairs) {
+                std::fprintf(fp,"%llu %u %d",p.stamp,p.sequence,int(p.orbit.applied));
+                for(float x:p.orbit.native) std::fprintf(fp," %.9g",x);
+                for(float x:p.orbit.arm) std::fprintf(fp," %.9g",x);
+                std::fprintf(fp,"\n");
+            }
             std::fclose(fp);
         }
         // Record the camera that generated the packet, not the newer
@@ -365,6 +383,9 @@ public:
             }
         }
     }
+    void orbit(const float* position,float reach,float rise,float side,bool applied) noexcept {
+        orbit_={{position[0],position[1],position[2]},{reach,rise,side},applied};
+    }
     void lens(unsigned index,const Eye& eye,float h,float v) noexcept {
         if(!checking || index>=2) return;
         frusta_.eye[index]=eye;
@@ -387,7 +408,8 @@ public:
         pairs.push_back({ms,t,seq,fake::currentYaw(),fake::currentPitch(),desk,yaw(c),pitch(c),yaw(s),pitch(s),
             p[0],p[1],p[2],p[0]-s.position[0],p[1]-s.position[1],p[2]-s.position[2],
             source?source->cursorX:-1.f,source?source->cursorY:-1.f,int(t-time),
-            source?int(t-source->capturedMs):-1,overlap.close,overlap.distant,overlap.angle,overlap.centre,early,frusta_});
+            source?int(t-source->capturedMs):-1,overlap.close,overlap.distant,overlap.angle,overlap.centre,early,frusta_,orbit_});
+        orbit_={};
     }
     unsigned cameraMode(unsigned fallback) const {return originMode<=2 ? originMode : fallback;}
 #ifdef GW2VR_FRAME_AUDIT

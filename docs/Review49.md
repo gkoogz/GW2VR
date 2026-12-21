@@ -1,6 +1,22 @@
-# GW2VR 0.9.49.20 · Experimental rendering review
+# GW2VR 0.9.49.21 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Steering in 0.9.49.21
+
+With [independent strafing](Desk.md#how-the-controls-work), a right pan starts from the angle you chose with left drag. It no longer gets a second turn from the automatic return behind the avatar. Pause the mouse while holding right to start that return. A lost start can retry the endpoint of the existing free look request twice within its original 135 ms deadline. The add-on checks the current frame before choosing another clear spot. Releasing the button or giving input to another window still takes priority.
+
+Orbit mode now measures GW2's arm, height and shoulder offset together, then computes one pivot from the two eye directions at display time. This separates the delayed game camera from the view the headset presents. A pan preserves its current speed between packets where possible and stops at the last measured angle. Head rotation itself still comes from OpenXR.
+
+### Steering measurements
+
+* Across 20 simulated game and display timing profiles, the average of each profile's 95th percentile change in pan speed dropped from 20.96 to 12.76°/s. On the uneven 60/80 Hz profile it dropped from 40.79 to 22.30°/s. The mean of the profiles' 95th percentile scene angle errors fell from 10.82 to 10.65°. Mouse angle error also fell on average, but got up to 0.39° worse on some profiles.
+* In 144 left-to-right handoffs there was no measurable extra turn during active steering. In 34,560 paired replays, changing only the headset motion did not change the avatar path or lose the grip. These tests exercise the controller in memory. They bypass Windows button capture.
+* Replaying 36 earlier simulated-headset recordings through the old and new controllers reduced the model's 95th percentile scene angle error from 14.55° to 11.52°. Of 24,336 matched frames, 612 and 374 respectively exceeded 20°. That estimate holds the capture schedule and game path fixed. The recordings themselves had 498 such frames.
+* In the Black Citadel a live GW2 test with a simulated headset measured 983 pairs and 300 different scenes. The early horizontal orbit correction reduced the 95th percentile offset from the intended pivot from 1.498 m to under 0.1 mm. Its 95th percentile step fell from 0.740 to 0.487 m. Scene yaw still lagged by 14.41° at the 95th percentile. A follow-up with pitch checked the pivot only because the game lost focus. A pivot check cannot establish visibility or comfort.
+* The Steam Frame playtest confirmed much smoother steering while looking around. It also exposed a separate problem with nearby characters and objects snapping sideways during movement in Fixed Mode.
+
+To repeat the offline checks, build `StrafeTests`, `WalkAnchorTests` and `ReplayCamera` in Release. Run `StrafeTests --sensitivity` for the long sweep and `StrafeTests --display-trace` for timing profiles. The diagnostic build records the old and adjusted origins together in Orbit mode. Use `python tools/MeasureOrbit.py path/to/eyes/series/01` to compare them. For recordings with a changing game tick, use `python tools/StudyCamera.py --cadence --out new-folder --controller candidate path/to/ReplayCamera.exe path/to/eyes`. Duplicate ticks consume no additional motion. The response model is fitted to observed clocks, and the tool rejects recordings outside its error limits.
 
 ## Map changes in 0.9.49.20
 

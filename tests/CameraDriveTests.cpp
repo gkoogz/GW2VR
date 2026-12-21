@@ -487,6 +487,60 @@ void timeBasedResponse() {
     }
 }
 
+// The rolling model must explain the measured response, including
+// repeated and skipped source ticks. Timing alone can never select it.
+void cadenceResponse() {
+    vr::CameraCadence cadence;
+    vr::CameraSmoothing fit;
+    double dtHistory[9]{};
+    double pending=0,ratio=0,tail=0;
+    int samples=0;
+    for(int i=0;i<132;++i) {
+        const int ticks=i%7==3?2:1;
+        const double dt=i%3==0?.013:i%3==1?.018:.022;
+        double decay=1;
+        for(int n=0;n<ticks;++n) {
+            dtHistory[(samples++)%9]=dt;
+            double total=0;
+            for(double x:dtHistory) total+=x;
+            decay*=1.-20.*total/std::min(9,samples);
+        }
+        fit.clockDecay=cadence.observe(ticks*dt,ticks);
+        if(samples<9) {
+            require(fit.clockDecay<0,"Cadence guessed before it had enough history");
+            continue;
+        }
+        require(std::abs(decay-fit.clockDecay)<1e-8,"Collapsed two ticks into one camera response");
+        const double sent=rad*(1.7+std::cos(.4*i))*(i%8<4?1:-1);
+        const double total=pending+sent*1.15;
+        pending=total*decay;
+        fit.measure(ticks*dt,sent,total-pending,ratio,tail);
+    }
+    require(fit.averaged && std::abs(ratio-1.15)<1.e-5 && std::abs(tail-pending)<1.e-6,
+            "No agreement on measured camera interval and gain");
+    require(cadence.observe(.18,2)<0 && cadence.observe(.016,1)<0 &&
+            cadence.observe(.012,0)<0 && cadence.observe(.060,5)<0,
+            "Camera timing survived a discontinuity");
+    // A weak initial gain can understate input energy. The four earlier
+    // receipts and their timing still have to predict the hitch precisely.
+    vr::CameraSmoothing initial;
+    pending=0;
+    const int moves[]={2,3,3,0};
+    const double ms[]={20,18,10,11};
+    for(int i=0;i<4;++i) {
+        const auto total=pending+moves[i]*.32*rad;
+        const auto observed=total*ms[i]/50;
+        pending=total-observed;
+        initial.measure(.001*ms[i],moves[i]*.15*rad,observed,ratio,tail);
+    }
+    const auto step=11*.15*rad,arrived=pending+11*.32*rad;
+    require(initial.explains(.054,step,arrived,.15*rad) &&
+           !initial.explains(.054,step,-arrived,.15*rad) &&
+           !initial.explains(.054,step,arrived*1.12,.15*rad) &&
+           !initial.explains(.016,step,arrived,.15*rad),
+            "Small initial turn accepted inconsistent feedback or lost the hitch");
+}
+
 void refineResponse() {
     for(double start:{0.,.045}) {
         CameraDrive::Axis axis;
@@ -512,6 +566,25 @@ void refineResponse() {
         require(std::abs(axis.timedTravel(.058)-afterHitch)<1e-5,
                 "Changed gain left predictors in old angle units");
     }
+    // A regular sequence of strokes can look like an extra two
+    // frames of delay. Once the timing varies, require an independent
+    // measurement before replacing that initial calibration.
+    CameraDrive::Axis axis;
+    axis.gain=.2673*rad;axis.calibrated=true;axis.delay=2;
+    double pending=0;
+    for(int i=0;i<64;++i) {
+        const double dt=i%4==0?.010:i%4==1?.021:.017;
+        const int sent=i%9<5?10:-10;
+        for(int j=3;j>0;--j) axis.recent[j]=axis.recent[j-1];
+        axis.recent[0]=sent*axis.gain;
+        pending+=sent*.105*rad;
+        const double movement=pending*dt/.050;
+        pending-=movement;
+        axis.observed(movement,13.9*rad,dt);
+        if(i<23) require(axis.delay==2,"Replaced delay on weak evidence");
+    }
+    require(axis.delay==0 && axis.elapsed.linear && std::abs(axis.period-.05)<1.e-6 &&
+            std::abs(axis.gain/rad-.105)<.0001,"Stuck in a false delayed response");
 }
 
 // A short series of movements can agree with a fixed response per
@@ -609,6 +682,7 @@ int main() {
     test("game tick order",ticks);
     test("feedback between poses",duplicateFeedback);
     test("frame-dependent camera response",timeBasedResponse);
+    test("rolling camera response",cadenceResponse);
     test("refining a variable game rate",refineResponse);
     test("early turn across a late frame",delayedReceipt);
     test("settling beyond the command queue",brakingAfterQueue);

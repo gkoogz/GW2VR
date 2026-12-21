@@ -326,6 +326,8 @@ struct Runtime {
         sampleHead(ticket,when,anchor,flags.viewStateFlags);
         Theater theater;
 #ifdef GW2VR_LAB
+        if(inspecting && materialEyes.orbiting())
+            materialEyes.locateOrbit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings));
         // Live Depth has its own stable frame independent of desk rotation.
         if(!inspecting && !settings.demo && frame.info.height)
             theater.fit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),

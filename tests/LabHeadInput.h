@@ -8,6 +8,7 @@
 #include "MotionAudit.h"
 #endif
 #include "DragAxis.h"
+#include "OrbitSites.h"
 #include "CameraDrive.h"
 #include "LeftTurn.h"
 #include "HeadResponse.h"
@@ -98,9 +99,8 @@ struct HeadInputWindows {
     static bool ready(HWND w) {return axis::orbitReady(w);}
     static bool owns(HWND w) {return axis::orbitWindow.load()==w;}
     static bool orbit(HWND w,int x,int y,bool begin) {return axis::orbit(w,x,y,begin);}
-    static void repeatMove(HWND w,unsigned id) {
-        if(id && axis::grip.confirmed(w) && owns(w) && !axis::releaseQueued && visible())
-            PostMessageW(w,axis::gazeMessage,axis::gazeEpoch.load(),LPARAM(id));
+    static bool repeatMove(HWND w,unsigned id,uint64_t through) {
+        return visible() && axis::repeatOrbitMove(w,id,through);
     }
     static void cancel() {axis::endOrbit();}
 };
@@ -138,11 +138,14 @@ class HeadInputFor {
     uint64_t recheckAfter{};
     uint64_t retryStroke{},retryAfter{};
     uint64_t earliest{},sentAt{},nextPatch{},requestedAt{},settleUntil{},quietSince{};
+    OrbitSites sites;
+    struct {unsigned timeouts{},lost{},repeated{},accepted{};} captures;
     struct CaptureRequest {
         uint32_t tick{};
         uint64_t epoch{},sequence{};
         int64_t displayTimeNs{};
         unsigned retries{};
+        bool repeated{};
         uint64_t elapsed(uint64_t asked,uint64_t now,uint32_t frame,const HeadPoseSample& pose) const noexcept {
             if(!asked || now<asked || frame==tick || pose.epoch!=epoch || pose.sequence<=sequence) return 0;
             // The game can hide the cursor on a second frame with the
@@ -314,6 +317,7 @@ class HeadInputFor {
     }
     void disengage(const char* why) {
         endLeft();
+        sites.reset();
         sweep={};
         stopSplit();
         if(armed) result=why;
@@ -372,6 +376,7 @@ public:
     }
     float turnOffset() const noexcept {return presented_.bias();}
     float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
+    OrbitSites& orbitSites() noexcept {return sites;}
     bool needsPatch() const {return automatic && needPatch;}
     // A clear-world decision is a single use result. The caller runs the
     // game/UI checks again immediately, in this same source presentation.
@@ -393,11 +398,12 @@ public:
     const char* message() const {return status;}
     const char* lastResult() const {return result;}
     void report(char* text,size_t length) const {
-        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X.",
+        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u.",
             active?"tracking":armed?"arming":"idle",status,calibration.yaw,facing.bodyDegrees,calibration.pitch,
             handsFree() && active ? drive.lastError/CameraDrive::rad : -1.,calibration.packets,samples,
             handsFree() && active ? std::abs(drive.x.gain)/CameraDrive::rad : scaleX,
-            handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi);
+            handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi,
+            captures.timeouts,captures.lost,captures.repeated,captures.accepted);
     }
     void levelMouse(bool on) {levelDrag=on;}
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
@@ -407,6 +413,7 @@ public:
     void automaticAim() {
         stop();
         settledGain={};
+        captures={};
         automatic=enabled=true;
         status="Automatic cone tracking ready.";
         evidence={};checkingSeparation=false;recheckAfter=0;
@@ -629,8 +636,12 @@ public:
         moveDesk(step.desk);
         // A late key-up tick can arrive with the next press. Apply it
         // before measuring any pre-existing body/desk misalignment.
-        if(newGrip) alignment.start(now,r.body,deskAxis);
-        if(gripping) moveDesk(alignment.advance(now,freeCamera,step));
+        if(newGrip) alignment.start(seconds,r.body,deskAxis);
+        if(gripping) {
+            const bool quiet=permitted && !horizontal && !step.following && !step.desk && !step.rate;
+            moveDesk(alignment.advance(seconds,quiet));
+            if(quiet) deskRate=alignment.rate;
+        }
         // The clear-world check can run follow twice on one game tick.
         if(gripping && (!trace.count || traceTick!=r.tick)) {
             traceTick=r.tick;
@@ -677,11 +688,23 @@ public:
         }
         if(!Platform::owns(window) || !Platform::hidden()) {
             if(!drive.ready && now-requestedAt<135) {
-                if(gripping && request.retries<2 && now-requestedAt>=55*(request.retries+1)) {
+                // A long source frame can consume the down and move together.
+                // Retry just the endpoint, even during hands-free head turns.
+                // Keep the original deadline and yield to real input.
+                if(request.retries<2 && now-requestedAt>=45+50*request.retries &&
+                   Platform::owns(window) && Platform::visible()) {
                     ++request.retries;
-                    Platform::repeatMove(window,id);
+                    if(Platform::repeatMove(window,id,requestedAt+135) && !request.repeated) {
+                        request.repeated=true;
+                        ++captures.repeated;
+                    }
                 }
                 return;
+            }
+            if(drive.ready) ++captures.lost;
+            else {
+                ++captures.timeouts;
+                if(Platform::owns(window) && Platform::visible()) sites.missed();
             }
             recoverCamera("Camera cursor not captured.",now,!responding);return;
         }
@@ -694,6 +717,8 @@ public:
                             (invert?sy:-sy)*CameraDrive::rad,now,h)) {
                 disengage("Waiting for tracked camera.");earliest=now+180;return;
             }
+            if(request.repeated) ++captures.accepted;
+            sites.reset();
             drive.filtered=true;
             drive.x.calibrated=settledGain.x>0;
             drive.y.calibrated=settledGain.y>0;

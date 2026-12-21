@@ -44,9 +44,11 @@ public:
         // keys. Expand only for a sustained drag, never on its first tick.
         const float sustained=std::clamp(float((ms-began_-120.)/100.),0.f,1.f);
         const float bound=(4.8f+3.6f*recent*sustained)*deg;
-        offset_=std::clamp((offset_+amount-confirmed)*float(std::exp(-dt/780.)),-bound,bound);
-        if(ms-moved_>36.) {
-            offset_*=float(std::exp(-dt/45.));
+        // A confirmed long pan should follow the mouse, without pulling
+        // toward every keyboard step. Still enforce the per-grip bounds.
+        offset_=std::clamp((offset_+amount-confirmed)*float(std::exp(-dt/3000.)),-bound,bound);
+        if(ms-moved_>42.) {
+            offset_*=float(std::exp(-dt/55.));
             if(std::abs(offset_)<.02f*deg || ms-moved_>230.) {offset_=0;active_=false;response_=0;}
         }
         if(dt>=2.0) {

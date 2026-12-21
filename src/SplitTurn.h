@@ -159,26 +159,40 @@ struct SplitTurn {
 // Only the view moves. Never turn the avatar to "correct" a strafe, copy
 // the user's head yaw, or chase later animation or movement changes.
 struct GripAlignment {
-    float left{};
-    uint64_t last{};
-    void start(uint64_t now,float body,float desk) noexcept {
-        last=now;
+    float left{},from{},rate{};
+    double last{},elapsed{};
+    void start(double seconds,float body,float desk) noexcept {
+        *this={};
+        last=seconds;
         left=std::isfinite(desk) ? std::remainder(body-desk,6.28318530718f) : 0.f;
         if(std::abs(left)<.35f*SplitTurn::rad) left=0;
+        elapsed=-.100;
     }
-    float advance(uint64_t now,bool captured,const SplitTurn::Step& turn) noexcept {
-        if(!last || now<=last || !left) return 0;
-        const float seconds=.001f*float(std::min<uint64_t>(40,now-last));
-        last=now;
-        if(!captured) return 0;
-        // Do not fight deliberate counter-steering. Bound the speed even
-        // when resuming on the far side of +/-180 degrees.
-        if(turn.direction*left<0 || turn.desk*left<0 || turn.rate*left<0) return 0;
-        const float limit=seconds*(turn.following?55.f:115.f)*SplitTurn::rad;
-        const float amount=std::min(limit,std::abs(left)<.4f*SplitTurn::rad ?
-            std::abs(left) : std::abs(left)*(1.f-std::exp(-seconds/.064f)));
-        const float delta=std::copysign(amount,left);
-        left-=delta;
+    // The mouse owns the entire pan. Even same-direction correction
+    // would change its sensitivity every time GW2 pulses a turn key.
+    // Return only on a quiet right hold, with a smooth velocity ramp at
+    // both ends. Use the frame clock so coarse input ticks cannot jerk it.
+    float advance(double seconds,bool quiet) noexcept {
+        rate=0;
+        if(!left || !std::isfinite(seconds)) return 0;
+        const double dt=seconds-last;
+        last=seconds;
+        if(!quiet || dt<0 || dt>.085) {elapsed=-.115;from=0;return 0;}
+        elapsed+=dt;
+        if(dt<=0 || elapsed<=0) return 0;
+        if(!from) from=left;
+        constexpr float speed=94.f*SplitTurn::rad,ramp=.135f;
+        const float length=std::abs(from);
+        const float rise=std::min(ramp,std::sqrt(length*ramp/speed));
+        const float top=rise*(speed/ramp);
+        const float end=rise+length/top;
+        const float t=std::min(float(elapsed),end);
+        const float remaining=t<rise ? length-.5f*top*t*t/rise :
+            (t<end-rise ? top*(end-t-.5f*rise) : .5f*top*(end-t)*(end-t)/rise);
+        const float next=std::copysign(std::clamp(remaining,0.f,std::abs(left)),left);
+        const float delta=left-next;
+        left=next;
+        rate=std::copysign(top*std::min({1.f,t/rise,(end-t)/rise}),from);
         return delta;
     }
 };

@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.20 · Turning at your desk
+# GW2 VR 0.9.49.21 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -16,7 +16,7 @@ When you steer with the right button, the view follows the horizontal mouse move
 Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode** and **True VR Mode**. Camera choices belong to **True VR Mode**. You can also set the camera before starting. The add-on leaves GW2’s camera options alone.
 
 * **Fixed Mode** keeps your seat behind the character as you turn your head. The seat follows mouse turns. Scroll over the game to move closer or farther away. Height adjusts automatically. The long end now moves farther back and higher. A nearby wall can still shorten the distance.
-* **Orbit mode** follows GW2’s current camera position and zoom. Each eye still gets its own pose and lens. GW2 moves the camera around your character as you turn your head. Try a short zoom first.
+* **Orbit mode** uses the zoom, height and shoulder offset measured in GW2. Both eyes move around the same pivot as you pan or turn your head. A nearby wall can shorten the orbit. When looking almost straight up or down, the view eases back toward the native position because the horizontal heading becomes ambiguous.
 
 In Fixed Mode, **Settings** shows the actual distance and height during play. The game receives your wheel input as usual. Looking up, turning your head and switching windows should keep the last position. A solid obstacle on the path between you and your character can temporarily bring you closer. At GW2’s first-person limit, the add-on keeps a short third-person view.
 
@@ -38,7 +38,7 @@ Face your desk and press **Ctrl+Alt+C** to place the screen in front of your sea
 2. Move the mouse horizontally during the hold to steer. The add-on translates horizontal mouse movement into game-window arrow input. The desk follows the measured character turn. GW2’s key turn speed limits fast swipes. A quick stationary right tap goes to the game on release. A hold takes effect after 120 ms or on movement. While strafing, the camera can prepare for the hold after 64 ms. Preparation alone cannot turn the character. Use the wheel to zoom without releasing right.
 3. Release right. The add-on releases any turn it started. Headset free look can continue. Map, chat, menu, stale tracking and loss of focus suspend input. The option does not apply to Depth Mode.
 
-**Right-drag sensitivity** starts at 100% and ranges from 25% to 200%. At 100%, the mouse requests about 0.22° of turn per horizontal count. Lower it if you tend to steer past a target. GW2 applies keyboard turns in steps, so the smallest visible turn can exceed the amount requested. A flick cannot bypass the game's turn speed. After a left orbit, the next right hold eases the view back behind the character. You can still look to either side with the headset.
+**Right-drag sensitivity** starts at 100% and ranges from 25% to 200%. At 100%, the mouse requests about 0.22° of turn per horizontal count. Lower it if you tend to steer past a target. GW2 applies keyboard turns in steps, so the smallest visible turn can exceed the amount requested. A flick cannot bypass the game's turn speed. After a left orbit, you can steer with the right button from the angle you chose. Pause the mouse and keep holding right to ease the view back behind your character. Moving the mouse interrupts that return. You can still look to either side with the headset.
 
 **Right hold alignment** in the Nexus log reports the worst and final angle between the desk and character. It also reports how far the most recently sampled scene faced away from either eye, including pitch. The central overlap estimates how much of a 40° square at 20 m fell inside GW2’s source view, using the weaker result of the two eyes. The capture age reported here is capped at 250 ms. These are samples from the game thread. Even 100% overlap can include an object the engine left out.
 

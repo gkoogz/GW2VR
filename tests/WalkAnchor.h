@@ -30,7 +30,7 @@ struct WalkAvatar {
 };
 
 // The full scene and its animation stream keep their original avatar
-// coordinates. Only the Fixed Mode observer follows the newer position
+// coordinates. The observer can follow the newer position
 // from a matching game frame. A missed packet cannot rewind the seat
 // to an older scene or carry the previous map into a new one.
 class WalkFollow {
@@ -88,6 +88,46 @@ struct WalkObserver {
         margin=std::max(0.f,std::min((t[2]*h-std::abs(t[0]))/std::hypot(1.f,h),
                                     (t[2]*v-std::abs(t[1]))/std::hypot(1.f,v)));
         return true;
+    }
+
+    // Rebuild the orbit at the same time as the eyes. Use the binocular
+    // forward direction so that opposite cants cancel. Moving the pivot
+    // once leaves both eyes' pose, roll, separation and lean unchanged.
+    bool orbit(const good_render::Camera& source,const OrbitSample& arm,
+               const Eye& left,const Eye& right) noexcept {
+        if(!valid || !arm.valid || !(arm.reach>.05f) ||
+           !(std::hypot(arm.reach,arm.rise,arm.side)<=42.f)) return false;
+        float sine=0,cosine=0,upward=0;
+        for(const auto* q:{left.orientation,right.orientation}) {
+            const float norm=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
+            if(!(std::abs(norm-1.f)<.002f)) return false;
+            sine+=2.f*(q[0]*q[2]+q[3]*q[1]);
+            cosine+=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
+            upward+=2.f*(q[3]*q[0]-q[1]*q[2]);
+        }
+        const float h=std::hypot(sine,cosine);
+        if(!(h>.10f)) return false;
+        const float x=(forward[0]*cosine-forward[2]*sine)/h;
+        const float z=(forward[2]*cosine+forward[0]*sine)/h;
+        // Use the same pitch envelope as the source controller. Do not
+        // anticipate a move below the character's feet. A measured GW2
+        // position below that plane is still possible on a ledge.
+        constexpr float rad=.01745329252f;
+        const float pitch=std::clamp(std::atan2(upward,h),-60*rad,55*rad);
+        const float bottom=std::min(0.f,pos[1]-avatar[1]);
+        const float drop=std::min(arm.reach*std::sin(pitch),arm.rise-bottom);
+        const float back=std::copysign(std::sqrt(std::max(0.f,arm.reach*arm.reach-drop*drop)),arm.reach);
+        float target[]={avatar[0]-x*back+z*arm.side,avatar[1]+arm.rise-drop,
+                        avatar[2]-z*back-x*arm.side};
+        // Heading becomes undefined straight up or down. Approach the
+        // native camera continuously there, instead of switching origins
+        // at a single pitch. Never fade or clamp the actual eye rotations.
+        if(h<.50f) {
+            const float t=(h-.10f)/.40f;
+            const float trust=t*t*(3-2*t);
+            for(int i=0;i<3;++i) target[i]=pos[i]+trust*(target[i]-pos[i]);
+        }
+        return place(source,target);
     }
 
     bool apply(const good_render::Camera& source,Eye& eye) const noexcept {

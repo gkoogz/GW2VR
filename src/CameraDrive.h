@@ -27,6 +27,7 @@ struct CameraDrive {
     };
     CameraAim aim;
     SceneClock sceneClock;
+    CameraCadence cadence;
     // The automatic orbit can receive several XR samples between game
     // frames, or the same pose on two adjacent ticks. Estimate velocity
     // over elapsed game time instead of differentiating each display frame.
@@ -64,20 +65,25 @@ struct CameraDrive {
             if(dt<.003 || dt>.085 || !std::isfinite(secant) || std::abs(secant)>10.) {
                 *this={};return 0;
             }
-            // On a skipped display update the XR predictor has samples
-            // between our game ticks. Trust that more recent velocity.
+            // Long predictions magnify noise in short game intervals.
+            // Only then lean more heavily on the intervening XR samples.
+            // Keep the latest direction for quick turns and braking.
             const auto blend=std::clamp((dt-.033)/.030,0.,1.);
-            const double rate=secant+(.10+.75*blend)*(filteredRate-secant);
+            const double pace=std::max(std::abs(secant),std::abs(filteredRate));
+            const double longLead=std::clamp((horizon-.15)/.055,0.,1.);
+            const double steady=longLead*(1.-std::clamp((pace-1.5)/1.5,0.,1.));
+            const double rate=secant+(.10+.75*std::max(blend,steady))*(filteredRate-secant);
+            const double window=.008+.032*steady;
             if(interval && previous*rate>0) {
                 const double slope=std::clamp(2*(rate-previous)/(dt+interval),-75.,75.);
-                acceleration=(.008*acceleration+dt*slope)/(.008+dt);
+                acceleration=(window*acceleration+dt*slope)/(window+dt);
             } else acceleration=0;
             previous=rate;interval=dt;
             // The rate is centred on the sampling interval. During
             // braking integrate only up to a stop, never past it. A new
             // opposing look requires a new measurement in that direction.
             if(std::abs(secant)<.02 || rate*secant<=0) return 0;
-            const auto velocity=std::clamp(rate+.5*dt*acceleration,-6.,6.);
+            const auto velocity=std::clamp(rate+(.5+.5*steady)*dt*acceleration,-6.,6.);
             if(velocity*rate<=0) return 0;
             if(acceleration*velocity>=0) {
                 // While a turn is accelerating the last interval's mean
@@ -204,6 +210,7 @@ struct CameraDrive {
             if(matching>=3) {decay=std::max(0.,candidate);matching=0;}
         }
         double damp(double dt) const {
+            if(elapsed.averaged && elapsed.clockDecay>=0.) return elapsed.clockDecay;
             return CameraSmoothing::remaining(dt,period,elapsed.linear);
         }
         double timedTravel(double dt) const {
@@ -219,7 +226,7 @@ struct CameraDrive {
         // a constant fraction per frame. A changing game cadence quickly
         // invalidates that fraction. All observations stay in radians.
         void refine(double dt,double measured) {
-            const auto previous=elapsed.linear;
+            const auto previous=elapsed.linear,averaged=elapsed.averaged;
             double ratio=0,tail=0;
             const auto fit=elapsed.measure(dt,recent[0],measured,ratio,tail);
             const bool strong=elapsed.count>=14 && elapsed.residual<.00005;
@@ -229,21 +236,25 @@ struct CameraDrive {
             // tighter limits on sensitivity changes.
             const bool consistent=!period && elapsed.count>=24 && elapsed.residual<.00060;
             const double drift=consistent ? 1.20 : strong ? (period?.25:.60) : .10;
-            if(fit &&
+            // Short, regularly spaced strokes can falsely resemble a
+            // delayed camera. A sustained independent timing fit can
+            // disprove that guess. Do not accept an early coincidence.
+            if(fit && (delay==0 || consistent) &&
                (!period || (elapsed.count>=14 && previous==elapsed.linear &&
                              std::abs(elapsed.period-period)<=.35*period)) &&
                std::abs(ratio-1.)<drift && std::abs(gain*ratio)>=.02*rad &&
                std::abs(gain*ratio)<=.50*rad &&
-               (elapsed.period!=period || std::abs(ratio-1.)>.015)) {
+               (elapsed.period!=period || averaged!=elapsed.averaged || std::abs(ratio-1.)>.015)) {
+                delay=0;
                 period=elapsed.period;
                 gain*=ratio;
                 for(auto& value:recent) value*=ratio;
                 lastResponse=tail+measured-recent[0];
                 elapsed.scale(ratio);
-            } else elapsed.linear=previous;
+            } else {elapsed.linear=previous;elapsed.averaged=averaged;}
         }
         bool observed(double measured,double budget,double dt) {
-            if(delay==0 && dt) refine(dt,measured);
+            if(delay>=0 && dt) refine(dt,measured);
             if(delay<0 && dt) {
                 double ratio=0,tail=0;
                 if(elapsed.measure(dt,recent[0],measured,ratio,tail) &&
@@ -263,21 +274,26 @@ struct CameraDrive {
                        std::abs(gain*ratio)<.02*rad || std::abs(gain*ratio)>.50*rad ||
                        (calibrated && std::abs(ratio-1.)>.10)) continue;
                     calibrated=true;delay=i;decay=pole;
-                    if(!i) elapsed.scale(ratio);
+                    elapsed.scale(ratio);
                     gain*=ratio;
                     for(auto& value:recent) value*=ratio;
                     break;
                 }
             }
-            if(delay<0 && !calibrated) {
+            // A known mouse sensitivity says nothing about delivery
+            // time. Keep fitting delay across a grip handoff, without
+            // replacing an established sensitivity with a rough fit.
+            if(delay<0 && !smoothedDelay) {
                 double ratio=0;
                 if(travel.fit(recent[0],measured,ratio) && std::abs(gain*ratio)>=.02*rad && std::abs(gain*ratio)<=.5*rad) {
-                    gain*=ratio;
-                    for(auto& value:recent) value*=ratio;
-                    smoothedDelay=1.-travel.tail;
-                    for(auto& fit:responses) fit={};
-                    elapsed.scale(ratio);
-                    calibrated=true;
+                    if(!calibrated || std::abs(ratio-1.)<.10) smoothedDelay=1.-travel.tail;
+                    if(!calibrated) {
+                        gain*=ratio;
+                        for(auto& value:recent) value*=ratio;
+                        for(auto& fit:responses) fit={};
+                        elapsed.scale(ratio);
+                        calibrated=true;
+                    }
                 }
             }
             const double old=previousMotion;
@@ -443,7 +459,11 @@ struct CameraDrive {
         // Track the game clock separately from the headset. When GW2
         // is faster than OpenXR, several camera updates can share a pose.
         if(filtered && sourceDt) interval=interval?interval+.12*(sourceDt-interval):sourceDt;
-        if(filtered) sceneClock.record(now,yaw,pitch);
+        if(filtered) {
+            sceneClock.record(now,yaw,pitch);
+            const auto steps=lastTick ? uint32_t(tick-uint32_t(lastTick)) : 1u;
+            x.elapsed.clockDecay=y.elapsed.clockDecay=cadence.observe(sourceDt,steps);
+        }
         if(seq==h.sequence) {
             // A fresh game tick can consume counts between two XR frames.
             // Advance the response model with a zero command. Never issue
@@ -479,7 +499,7 @@ struct CameraDrive {
         if(filtered) {
             // Bound and smooth the lead as well. A completed packet can
             // reset the measured image age by 50-100 ms in a single tick.
-            const double latency=std::min(.12,ageMs*.001);
+            const double latency=std::min(.16,ageMs*.001);
             captureDelay=samples?captureDelay+(latency-captureDelay)*dt/(.14+dt):latency;
             const double elapsed=std::min(.035,.001*double(now-h.stamp));
             poseAge=samples ? poseAge+(elapsed-poseAge)*dt/(.14+dt) : elapsed;
@@ -491,7 +511,8 @@ struct CameraDrive {
             if(!sourceDt) interval=interval?interval+.12*(dt-interval):dt;
             double panTime=.024+.72*captureDelay;
             if(h.rateValid && interval>0 && (x.delay>=0 || x.smoothedDelay>0)) {
-                const double travelSamples=x.period ? 1./(1.-x.damp(interval)) :
+                const double travelSamples=x.period && x.elapsed.averaged ? std::max(1.,x.period/interval) :
+                    x.period ? 1./(1.-x.damp(interval)) :
                     x.delay>=0 ? x.delay+1./(1.-x.decay) : x.smoothedDelay;
                 const double lag=interval*(.25+travelSamples);
                 // The input pose may have been acquired between game frames.
@@ -504,11 +525,14 @@ struct CameraDrive {
                 const auto preparation=sceneClock.offset(now,packet);
                 const auto budget=2*rad/std::max(1.,std::abs(secant));
                 const double extra=std::min(budget,.5*std::max(0.,interval+poseAge-.016))+preparation;
-                const double base=std::min(.18,lag+.90*captureDelay);
-                const double horizon=std::min(.20,base+extra);
+                const double base=std::min(.21,lag+.90*captureDelay);
+                const double horizon=std::min(.23,base+extra);
                 // The XR clock continues between game ticks. Its shorter
                 // rate filter identifies acceleration and braking sooner.
-                const double limit=std::min(33*rad,9*rad+(lag+extra)*std::min(5.,std::abs(secant)));
+                // Old packets can miss an entire side of a fast pan.
+                // Give only the source camera extra room for that delay.
+                const double late=std::max(0.,captureDelay-.070);
+                const double limit=std::min(38*rad,9*rad+(lag+extra+late)*std::min(5.,std::abs(secant)));
                 lead=std::clamp(panVelocity.advance(secant,poseDt,h.yawRate,horizon),-limit,limit);
                 lift=std::clamp(tiltVelocity.advance(rise,poseDt,h.pitchRate,horizon),-13*rad,13*rad);
                 panTime=std::max(0.,base-interval+preparation);

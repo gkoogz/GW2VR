@@ -184,6 +184,7 @@ class Eyes {
     SeatFit seatFit_;
     StereoFraming optics_{};
     WalkObserver observer_{};
+    OrbitSample pairOrbit_{};
     float pairDeskYaw_=DeskTurn::unset;
     ULONGLONG menuThrough_{};
     bool menuActive_{};
@@ -413,6 +414,18 @@ class Eyes {
         return true;
     }
 public:
+    bool orbiting() const noexcept {return pairOrbit_.valid && observer_.valid;}
+    void locateOrbit(const Eye& left,const Eye& right) noexcept {
+        if(!orbiting()) return;
+#ifdef GW2VR_EYE_AUDIT
+        const auto control=observer_;
+#endif
+        const bool applied=observer_.orbit(anchor_,pairOrbit_,left,right);
+        if(applied) avatarMargin=observer_.margin;
+#ifdef GW2VR_EYE_AUDIT
+        audit_.orbit(control.pos,pairOrbit_.reach,pairOrbit_.rise,pairOrbit_.side,applied);
+#endif
+    }
     bool align(Eye& eye) {
         aligned_=false;
         // WalkObserver already handles the locked level heading in draw().
@@ -452,7 +465,7 @@ public:
     }
     // With heading lock disabled the current stereo pair is still valid.
     // Acquire a new heading only at the next pair boundary.
-    void unlockHeading() {heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
+    void unlockHeading() {pairOrbit_={};heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
     void recenter() {continuity_.reset();releaseHeading();unlockHeading();}
     // A temporary Screen view can drop the source frame. Retain only the
     // neutral heading and wait for a new walking pair on the way back.
@@ -774,11 +787,20 @@ public:
 #endif
         const bool fixed=chase && !cameraOrigin;
         const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
-        const bool lateFeet=fixed && !stale && !delayed_ && lockHeading;
+        const bool orbit=chase && cameraOrigin==2 && std::isfinite(pairDeskYaw_);
+        const bool lateFeet=(fixed || orbit) && !stale && !delayed_ && lockHeading;
         if(!lateFeet) walkFollow_.reset();
         const auto seat=lateFeet ? walkFollow_.sample(player_,liveTime_,fresh.generation,tracked) : player_;
         observer_=chase && !stale ? walkAnchor_.measure(anchor_,seat,2.8f,1.9f,
             pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr) : WalkObserver{};
+        // Sample the arm from a single game frame. Never measure it
+        // between an old scene camera and newer avatar coordinates.
+        pairOrbit_={};
+        if(orbit && lateFeet && observer_.valid) {
+            if(aligned && tracked.hasFeet && tracked.arm.valid && tracked.sourceTick>=liveTime_)
+                pairOrbit_=tracked.arm;
+            else pairOrbit_=OrbitSample::read(anchor_.position,anchor_.front,player_.position);
+        }
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();
         else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_);
@@ -794,7 +816,7 @@ public:
                 menuActive_ || age>1000 || oldWorld)
             boom_.reset();
         PointerSeat pointer{};
-        if(lateFeet && observer_.valid) {
+        if(fixed && lateFeet && observer_.valid) {
             pointer.time=now;
             for(int k=0;k<3;++k) pointer.arm[k]=observer_.pos[k]-observer_.avatar[k];
         }

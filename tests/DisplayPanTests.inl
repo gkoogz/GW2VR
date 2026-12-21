@@ -69,16 +69,16 @@ struct DisplayRun {
         const float pauses=float(still)/float(speedChange.size());
         std::printf("  Panning. Requested vs presented p95 %.2f deg, speed change p95 %.2f deg/s, paused %.2f%%\n",
                     visible,change,100*pauses);
-        expect(change<65 && pauses<.09f && visible<10.f,"Jerky pan or visible mouse lag");
+        expect(change<28 && pauses<.09f && visible<10.f,"Jerky pan or visible mouse lag");
         if(profile.timing==Timing::Recorded)
-            expect(change<25 && visible<4.5f && pauses<.018f,"Panning on recorded frame times regressed");
+            expect(change<18 && visible<4.5f && pauses<.018f,"Panning on recorded frame times regressed");
         expect(presses==expected && !lost && turns>=expected && !retries,"camera grip interrupted");
         expect(!different && !drift,"head motion changed body path or left body behind");
         expect(axis<profile.axis95 && outside()<profile.maxUnder95,"display coverage regression");
         expect(quantile(gap,.95f)<11 && quantile(settle,.95f)<9,"requested turn fell behind");
     }
 };
-static FILE* details{};
+static FILE* details{},*packets{};
 static Pose alternate(int mode,float ms,int seed) {
     const float t=std::max(.0f,std::min(9.2f,(ms-490.f)*.001f));
     const float phase=seed*.71f;
@@ -181,6 +181,10 @@ static void displayTrial(unsigned kind,int seed,int motion,int delay,DisplayRun&
 
             target-=mouse*.22f;
             r.step(pose,held,mouse,side);
+            if(packets && look && motion==1) {
+                std::fprintf(packets,"%u,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f\n",kind,seed,delay,xr,time,
+                    int(g.right),mouse,target,r.body,r.desk.yaw/rad+r.control.turnOffset()/rad);
+            }
             turns.push_back(r.body);
             delivered.push_back({time,r.source,r.pitch,r.x,r.z});
             if(look && active) {
@@ -351,6 +355,8 @@ void sensitivitySuite(bool extensive) {
             std::fprintf(stderr,"%s, gain %.4f, seed %d, pose %d, delay %d, lost %d, retries %d, path %d, drift %d\n",
                 profiles[kind].name,gain,seed,motion,delay,d.lost,d.retries,d.different,d.drift);
     };
+    // A slow response with low sensitivity previously lost the grip at a reversal.
+    if(!extensive) trial(.105f,8u,37,1,2);
     for(unsigned k:{2u,8u,12u,18u}) for(int motion:{0,1,2,3}) for(int delay:{0,1,2}) {
         if(extensive) {
             for(float gain:{.105f,.145f,.162f,.185f,.2394f,.25f,.28f,.29f,.31f,.32f})
@@ -368,6 +374,8 @@ void displaySuite(bool traceFrames) {
     sensitivitySuite(false);
     if(traceFrames) {
         check(!fopen_s(&details,"display-pan.csv","w"),"could not open display-pan.csv");
+        check(!fopen_s(&packets,"game-pan.csv","w"),"could not open game-pan.csv");
+        std::fprintf(packets,"kind,seed,delay,xr,time,held,dx,target,body,requestedView\n");
         std::fprintf(details,"kind,seed,motion,delay,at,right,side,mouse,turn,target,body,desk,yaw,pitch,"
                              "source,sourcePitch,scene,scenePitch,stamp,error,axis,centre,age,previous\n");
     }
@@ -380,6 +388,7 @@ void displaySuite(bool traceFrames) {
         report.verify(profiles[kind],12*(seeds+seeds/2));
     }
     if(details) {std::fclose(details);details=nullptr;}
+    if(packets) {std::fclose(packets);packets=nullptr;}
     for(int hz:{30,45,60,80,120}) {
         micro(hz,false);
         micro(hz,true);

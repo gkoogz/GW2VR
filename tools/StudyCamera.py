@@ -61,7 +61,45 @@ def match_scene(d, p):
     return matched[back.reshape(-1)]
 
 
-def inputs(folder):
+def tick_response(ticks, seconds, reset, window=9):
+    """Effective travel of a 50 ms game filter with a rolling frame duration.
+
+    These are fitted response parameters, not GW2 constants. A repeated
+    game tick consumes no movement. When the game advances several times,
+    distribute the measured interval over the intervening ticks. Restart
+    the history on an input gap. Use only the current and previous times.
+    """
+    if window < 1 or not np.isfinite(seconds).all() or not np.isfinite(ticks).all():
+        raise ValueError("invalid game clock")
+    rates = np.ones(len(ticks))
+    history = []
+    since = 0
+    for i in range(len(ticks)):
+        if reset[i]:
+            history.clear()
+            since = i
+            continue
+        steps = ticks[i] - ticks[since]
+        if steps != int(steps) or not 0 <= steps <= 4 or seconds[i] < seconds[i-1]:
+            raise ValueError("unsupported game tick gap")
+        if not steps:
+            rates[i] = 0.
+            continue
+        dt = (seconds[i] - seconds[since]) / steps
+        if not .001 <= dt <= .125:
+            raise ValueError("unsupported update duration")
+        since = i
+        remaining = 1.
+        for _ in range(int(steps)):
+            history.append(dt)
+            if len(history) > window:
+                history.pop(0)
+            remaining *= max(0., 1. - 20. * sum(history) / len(history))
+        rates[i] = 1. - remaining
+    return rates
+
+
+def inputs(folder, cadence=False):
     d = rows(folder/"drive.tsv", 16)
     r = rows(folder/"response.tsv", 18)
     p = rows(folder/"series/01/pairs.tsv", 22, 1)
@@ -81,16 +119,25 @@ def inputs(folder):
     observed = np.unwrap(d[:, 4:6], axis=0)
     remaining = travel-offsets-(observed-observed[np.maximum.accumulate(np.arange(len(d))*restart)])
     good = ~restart[1:] & (age[1:] >= 250)
+    if cadence:
+        good &= np.diff(d[:, 1]) > 0
     upcoming = remaining[:-1][good]
     measured = np.diff(observed, axis=0)[good]
     usable = abs(upcoming) > np.radians(1.)
     if usable.sum() < 24:
         raise ValueError("insufficient independent camera changes")
-    ratio = measured[usable]/upcoming[usable]
-    alpha = np.median(ratio)
-    error = np.degrees(np.linalg.norm(measured - upcoming*alpha, axis=1))
-    if not .50 < alpha < .85 or np.quantile(error, .95) > .5:
-        raise ValueError("unsupported response, use a separate model")
+    if cadence:
+        alpha = tick_response(d[:, 1], r[:, 17], restart)
+        if np.any(d[alpha == 0, 6:8]):
+            raise ValueError("turn on a repeated tick")
+        error = np.degrees(np.linalg.norm(measured - upcoming*alpha[1:][good, None], axis=1))
+        if np.median(error) > .20 or np.quantile(error, .95) > 1.5:
+            raise ValueError("unsupported rolling response")
+    else:
+        alpha = np.median(measured[usable]/upcoming[usable])
+        error = np.degrees(np.linalg.norm(measured - upcoming*alpha, axis=1))
+        if not .50 < alpha < .85 or np.quantile(error, .95) > .5:
+            raise ValueError("unsupported response, use a separate model")
     match = match_scene(d, p)
     keep = (match >= 0) & (age[match] >= 500)
     if keep.sum() < .5*len(p):
@@ -110,7 +157,7 @@ def simulate(exe, d, r, restart, gain, alpha, p, ix):
     packets[~active] = 0
     data = np.column_stack((restart, d[:, :2], r[:, 2:4], d[:, 2:4], r[:, 13:15], d[:, 4:6],
                             r[:, 10], r[:, 12], d[:, 14], r[:, 17], d[:, 6:8],
-                            np.full(len(d), alpha), np.full(len(d), gain), packets))
+                            np.broadcast_to(np.minimum(alpha, 1.), (len(d),)), np.full(len(d), gain), packets))
     text = io.StringIO()
     np.savetxt(text, data, fmt="%.17g")
     result = subprocess.run([str(exe)], input=text.getvalue(), text=True, capture_output=True, timeout=20, check=True)
@@ -125,11 +172,11 @@ def metrics(data):
                 over10=int((data > 10).sum()), over20=int((data > 20).sum()))
 
 
-def study(paths, versions, out):
+def study(paths, versions, out, cadence=False):
     grouped = {}
     records = []
     for path in paths:
-        d, r, p, restart, gain, alpha, error, ix, keep, target = inputs(path)
+        d, r, p, restart, gain, alpha, error, ix, keep, target = inputs(path, cadence)
         for label, exe in versions.items():
             variants = [("observed", alpha)] if exe is None else [("fit", alpha), ("slow", alpha*.95), ("fast", alpha*1.05)]
             for model, rate in variants:
@@ -139,7 +186,7 @@ def study(paths, versions, out):
                 angles = separation(actual, target)
                 grouped.setdefault((label, model), []).append(angles)
                 records.append(dict(recording=path.parent.name+"/"+path.name, build=label, model=model,
-                                    total=len(p), resets=int(restart.sum()), gain=gain, response=rate,
+                                    total=len(p), resets=int(restart.sum()), gain=gain, response=np.median(np.minimum(rate, 1.)),
                                     residual_p95=np.quantile(error,.95), failures=int(v[:, 4].sum()),
                                     command_counts=int(abs(turns).sum()), **metrics(angles)))
     out.mkdir(exist_ok=False, parents=True)
@@ -163,6 +210,7 @@ if __name__ == "__main__":
     parser.add_argument("--controller", nargs=2, metavar=("NAME", "EXE"), required=True, action="append")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("folder", nargs="+", type=Path)
+    parser.add_argument("--cadence", action="store_true", help="validate and replay a variable tick response")
     opts = parser.parse_args()
     controllers = {"recorded": None}
     for name, path in opts.controller:
@@ -172,4 +220,4 @@ if __name__ == "__main__":
     files = [p.resolve(strict=True) for p in opts.folder]
     if len(set(files)) != len(files):
         parser.error("duplicate recording")
-    study(files, controllers, opts.out)
+    study(files, controllers, opts.out, opts.cadence)

@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.49.20** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.21** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
@@ -11,7 +11,9 @@
 | **Depth Mode** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
 | **True VR Mode** | A separate view of the world for each eye, with head tracking and two third-person camera choices. The world HUD is still in development. |
 
-Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** places the eyes at GW2’s camera and follows its orbit and zoom. In Fixed Mode, scroll over the game to set your distance. Height adjusts automatically.
+Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** uses GW2’s camera distance and shoulder offset, then updates the orbit for the current headset pose. In Fixed Mode, scroll over the game to set your distance. Height adjusts automatically.
+
+After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
 

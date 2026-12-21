@@ -191,6 +191,21 @@ int main() try {
         game.ctx->CopySubresourceRegion(blocked.Get(),0,278,170,0,menu.Get(),0,&label);
         expect(!test.clearOrbitStart(blocked.Get()) && test.clearOrbitStart(blocked.Get(),&selected) &&
             selected.x==0 && selected.y==-36,"A central label blocked every clear world drag site");
+        OrbitSites sites;
+        expect(test.clearOrbitStart(blocked.Get(),&selected,&sites) && selected.x==0 && selected.y==-36,
+               "A clear alternate was not selected");
+        sites.missed();
+        expect(test.clearOrbitStart(blocked.Get(),&selected,&sites) && selected.x==0 && selected.y==36,
+               "An unclaimed drag retried the same site");
+        expect(!test.clearOrbitStart(menu.Get(),&selected,&sites),"Prior clear patch authorized a menu drag");
+        sites.reset();
+        expect(test.clearOrbitStart(color.Get(),&selected,&sites) && selected.x==0 && selected.y==0,
+               "Confirmed drag held an offset");
+        for(unsigned i=0;i<10;++i) {
+            sites.missed();
+            expect(test.clearOrbitStart(blocked.Get(),&selected,&sites) && selected.y!=0,
+                   "Exhausted clear sites allowed a blocked press");
+        }
         test.discardWorld();
         expect(!test.clearOrbitStart(screen.Get()),"Expired world patch reused");
         game.ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
