@@ -32,6 +32,8 @@ class EyeAudit {
     const bool checking=GetFileAttributesA(GW2VR_AUDIT_DIR "motion-check")!=INVALID_FILE_ATTRIBUTES;
     const bool gentle=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "gentle")!=INVALID_FILE_ATTRIBUTES;
 #ifdef GW2VR_FRAME_AUDIT
+    const bool linkCheck=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "stages")!=INVALID_FILE_ATTRIBUTES &&
+                         GetFileAttributesA(GW2VR_AUDIT_DIR "compare-links")!=INVALID_FILE_ATTRIBUTES;
     const bool steady=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "steady-images")!=INVALID_FILE_ATTRIBUTES;
     audit::StabilityTrace trace_;
 #endif
@@ -269,6 +271,8 @@ class EyeAudit {
     void write(ID3D11DeviceContext* ctx,ID3D11View* view,unsigned index,const char* name) const noexcept {
         if(timingOnly || !view) return;
 #ifdef GW2VR_FRAME_AUDIT
+        if(linkCheck && std::strncmp(name,"links-",6) && std::strcmp(name,"world") &&
+           (std::strcmp(name,"final") || !samplePasses())) return;
         if(checking && !allStages_ && std::strcmp(name,"final") && std::strcmp(name,"world")) return;
 #endif
         try {
@@ -584,6 +588,21 @@ public:
     bool samplePasses() const {
         if(!skyline) return n==0 || n==5 || n==11;
         return stages_.has(n);
+    }
+#endif
+#ifdef GW2VR_FRAME_AUDIT
+    bool checkLinks() const {return linkCheck && !timingOnly && record && samplePasses();}
+    void compareLinks(ID3D11DeviceContext* ctx,ID3D11View* rt,unsigned index,
+                      const char* name,unsigned tested=0) const {
+        if(!checkLinks()) return;
+        write(ctx,rt,index,name);
+        if(tested) {
+            FILE* f=nullptr;
+            if(!fopen_s(&f,(directory+"links.tsv").c_str(),"a") && f) {
+                std::fprintf(f,"%u %u %s %u\n",n,index,name,tested);
+                std::fclose(f);
+            }
+        }
     }
 #endif
     void step(ID3D11DeviceContext* ctx,ID3D11View* rt,unsigned index,const char* name) const {

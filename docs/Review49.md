@@ -1,6 +1,16 @@
-# GW2VR 0.9.49.18 · Experimental rendering review
+# GW2VR 0.9.49.19 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Preparing effect shaders in 0.9.49.19
+
+Animated bodies and blended effects never enter the scenery cache. Their geometry shader can skip two checks used exclusively to reject old scenery near the player or behind fresh surfaces. It still reconstructs the same homogeneous coordinate, rejects flat sky triangles when requested and forwards every varying to the original material. Static draws keep the full shader. The cache distinguishes both versions even for an identical vertex signature and can fall back to the full version.
+
+On this PC, a small Direct3D 11 test with six new combinations per variant measured a median of 32.17 ms for the first draw and flush with the full shader, 21.38 ms for the shorter one. Repeat draws were below 0.1 ms. This measures a specific first-use cost, not average gameplay. One 12-second timing pass in Lion’s Arch still had nine flushes above 30 ms after the first second. The simulated 80 Hz run averaged 72.17 complete pairs/s at 2480 × 2480 per eye. Crowds and the driver cache vary between launches. New programs can still hitch.
+
+A separate live comparison rendered each sampled pose twice in both eyes. The control used the full shader for the same materials, lights, camera and instant of animation. Across two poses and 1,630 shader substitutions, the four pairs of main color buffers, depth buffers and post-effects color buffers matched byte for byte. These are comparisons with the preceding VR implementation. They do not establish a match with desktop GW2 or a wearer’s experience.
+
+For a local check, add `compare-links` to the frame audit with `motion-check`, `stages`, `skyline` and the per-take `probe-10` marker. Run `python tools/CompareLinks.py <take-directory>` on the completed take containing `links.tsv`. The tool rejects missing eyes or pass counts, partial files, blank controls and mismatches. Use a separate `timing-only` run without readbacks for performance.
 
 ## First mouse movement after a drag in 0.9.49.18
 

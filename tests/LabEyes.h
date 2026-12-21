@@ -897,8 +897,22 @@ public:
 #endif
         eyeMark(step+1);
         const ledger::EyeScope visible(index);
+#ifdef GW2VR_FRAME_AUDIT
+        if(audit_.checkLinks()) {
+            if(auto copy=LateTrace::copyTarget(ctx,rt)) {
+                const unsigned tested=live_->compareLinks([&] {
+                    live_->drawEye(ctx,copy.Get(),w,h,eye,overlays_ && !late,history_,
+                                   (mode_ || shadowPair_)?&stableLight_:nullptr);
+                });
+                audit_.compareLinks(ctx,copy.Get(),index,"links-main-full",tested);
+                audit_.compareLinks(ctx,live_->depthView(),index,"links-z-full");
+            }
+        }
+#endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
 #ifdef GW2VR_FRAME_AUDIT
+        audit_.compareLinks(ctx,rt,index,"links-main-live");
+        audit_.compareLinks(ctx,live_->depthView(),index,"links-z-live");
         {
             const auto& p=live_->submission();
             FILE* file=nullptr;
@@ -1039,10 +1053,22 @@ public:
 #endif
             auto* depth=(inputs&Material::softDepth)?
                 lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye):nullptr;
+#ifdef GW2VR_FRAME_AUDIT
+            if(audit_.checkLinks()) {
+                if(auto copy=LateTrace::copyTarget(ctx,rt)) {
+                    const unsigned tested=live_->compareLinks([&] {
+                        live_->draw(ctx,copy.Get(),w,h,eye,false,true,true,false,&stableLight_,true,
+                                    background,depth,nullptr,nullptr,nullptr,integrated);
+                    });
+                    audit_.compareLinks(ctx,copy.Get(),index,"links-effects-full",tested);
+                }
+            }
+#endif
             passMark(11,index);
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
 #ifdef GW2VR_FRAME_AUDIT
+            audit_.compareLinks(ctx,rt,index,"links-effects-live");
             if(live_->trace) trace.finish(ctx);
 #endif
         }

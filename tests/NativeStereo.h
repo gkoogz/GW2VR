@@ -114,6 +114,7 @@ private:
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
         unsigned sample{},primaryOrdinal{};
+        Ptr<ID3D11GeometryShader> historyGS;
 #endif
 #ifdef GW2VR_EYE_AUDIT
         std::shared_ptr<PixelProgram> origin;
@@ -402,7 +403,7 @@ private:
     struct Vertex {
         std::vector<uint8_t> bytes;
         Ptr<ID3D11VertexShader> vs;
-        Ptr<ID3D11GeometryShader> gs;
+        std::array<Ptr<ID3D11GeometryShader>,2> gs;
         std::vector<Layout> layouts;
         unsigned frame{};
         ProjectionRows rows;
@@ -633,20 +634,30 @@ private:
             pixels_.emplace(key,Pixel{code,ps,serial_});
         return ps;
     }
-    // Scan each distinct vertex program once per asynchronous build.
+    using LinkUse=MaterialLinkCache::Use;
+    // Current-only draws never enter rolling_. The avatar mask and the
+    // comparison against the primary depth are exclusive to that history.
+    // Both versions retain the far-plane test and the same clip math.
+    static LinkUse linkUse(OverlayBlend overlay,bool skinned) noexcept {
+        return skinned || overlay!=OverlayBlend::None ? LinkUse::CurrentOnly:LinkUse::History;
+    }
+    // Scan each distinct use of a vertex program once per asynchronous build.
     // Include the first effects packet together with its opaque partner.
     void prepareLinks(const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,
                       const std::vector<Snapshot>* surfaces,const std::vector<BetweenFrame>* gaps) noexcept {
         try {
-            std::unordered_set<const Program*> seen;
+            std::unordered_set<const Program*> seen[2];
             std::vector<MaterialLinkCache::Source> sources;
             auto include=[&](const Snapshot& s) {
-                if(!s.material || !s.vs || !seen.insert(s.vs.get()).second) return;
+                if(!s.material || !s.vs) return;
+                const auto use=linkUse(s.overlay,scenery::skinned(s));
+                if(!seen[size_t(use)].insert(s.vs.get()).second) return;
                 const auto& code=s.vs->code;
                 if(code.empty() || code.size()>256*1024) return;
                 const auto range=vertices_.equal_range(fingerprint(code.data(),code.size(),0));
-                for(auto it=range.first;it!=range.second;++it) if(it->second.bytes==code) return;
-                sources.push_back({code.data(),code.size()});
+                for(auto it=range.first;it!=range.second;++it)
+                    if(it->second.bytes==code && it->second.gs[size_t(use)]) return;
+                sources.push_back({code.data(),code.size(),use});
             };
             for(const auto& part:mesh.parts) if(part.draw<batch.size()) include(batch[part.draw]);
             if(surfaces && surfaces->size()<=SurfaceLimits::draws) {
@@ -662,10 +673,35 @@ private:
             if(sources.size()>1) links_->prepare(sources);
         } catch(...) {} // vertex() still validates every program on use
     }
+    Ptr<ID3D11GeometryShader> materialShader(const std::vector<uint8_t>& code,LinkUse use) {
+        auto make=[&](LinkUse kind) {
+            ShaderLink link;
+            Ptr<ID3D11GeometryShader> stage;
+            if(links_->get(code.data(),code.size(),link,kind))
+                check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
+                                                    link.bytecode->GetBufferSize(),nullptr,&stage));
+            return stage;
+        };
+        if(use==LinkUse::CurrentOnly) try {
+            if(auto shorter=make(use)) return shorter;
+        } catch(...) {} // A missing specialization must never drop a draw.
+        if(auto full=make(LinkUse::History)) return full;
+        throw std::runtime_error("Material linkage");
+    }
+#ifdef GW2VR_FRAME_AUDIT
+    void compareProgram(LinkUse use,Vertex* cached,const std::vector<uint8_t>& code,Call& d) {
+        static const bool compare=GetFileAttributesA(GW2VR_AUDIT_DIR "compare-links")!=INVALID_FILE_ATTRIBUTES;
+        if(!compare || use!=LinkUse::CurrentOnly) return;
+        auto& control=cached?cached->gs[size_t(LinkUse::History)]:d.historyGS;
+        if(!control) control=materialShader(code,LinkUse::History);
+        d.historyGS=control;
+    }
+#endif
     ProjectionRows vertex(const Snapshot& s,Call& d) {
         const auto& code=s.vs->code;
         const auto key=fingerprint(code.data(),code.size(),0);
         const auto range=vertices_.equal_range(key);
+        const auto use=linkUse(d.overlay,d.skinned);
         Vertex* cached=nullptr;
         for(auto it=range.first;it!=range.second;++it) {
             if(it->second.bytes!=code) continue;
@@ -673,7 +709,12 @@ private:
             cached=&it->second;
             cached->frame=serial_;
             d.vs=cached->vs;
-            d.gs=cached->gs;
+            auto& stage=cached->gs[size_t(use)];
+            if(!stage) stage=materialShader(code,use);
+            d.gs=stage;
+#ifdef GW2VR_FRAME_AUDIT
+            compareProgram(use,cached,code,d);
+#endif
             for(const auto& l:cached->layouts) if(l.matches(s.layout)) {
                 ++layoutHits_;
                 d.layout=l.gpu;
@@ -682,13 +723,16 @@ private:
             break;
         }
         if(!cached) {
-            ShaderLink link;
-            if(code.size()>256*1024 || !links_->get(code.data(),code.size(),link))
-                throw std::runtime_error("Material linkage");
+            if(code.size()>256*1024) throw std::runtime_error("Material linkage");
+            d.gs=materialShader(code,use);
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
-            check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),link.bytecode->GetBufferSize(),nullptr,&d.gs));
-            if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit))
-                cached=&vertices_.emplace(key,Vertex{code,d.vs,d.gs,{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
+            if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit)) {
+                cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
+                cached->gs[size_t(use)]=d.gs;
+            }
+#ifdef GW2VR_FRAME_AUDIT
+            compareProgram(use,cached,code,d);
+#endif
         }
         check(VertexInput::create(device_.Get(),s,&d.layout));
         if(cached && cached->layouts.size()<16) cached->layouts.push_back({s.layout,d.layout});
@@ -1695,15 +1739,37 @@ public:
     lab::EyeOwners* ownership{};
 #ifdef GW2VR_FRAME_AUDIT
     lab::LateTrace* trace{};
+    bool historyProgram{};
+    unsigned historyDraws{};
+    struct ControlPass {
+        const ledger::EyeScope excluded{2};
+        NativeStereo& view;
+        Submission saved;
+        lab::LateTrace* previous;
+        bool previousMode;
+        unsigned previousDraws;
+        explicit ControlPass(NativeStereo& source)
+            :view(source),saved(view.submission_),previous(view.trace),
+             previousMode(view.historyProgram),previousDraws(view.historyDraws) {}
+        ~ControlPass() {
+            view.submission_=saved;
+            view.trace=previous;
+            view.historyProgram=previousMode;
+            view.historyDraws=previousDraws;
+        }
+    };
+    template<class Render>
+    unsigned compareLinks(Render draw) {
+        ControlPass guard(*this);
+        trace=nullptr;
+        historyDraws=0;
+        historyProgram=true;
+        draw();
+        return historyDraws;
+    }
     template<class Render>
     void measureLate(lab::LateTrace& control,Render render) {
-        const ledger::EyeScope excluded(2);
-        struct Restore {
-            NativeStereo& view;
-            Submission saved;
-            lab::LateTrace* previous;
-            ~Restore(){view.submission_=saved;view.trace=previous;}
-        } guard{*this,submission_,trace};
+        ControlPass guard(*this);
         trace=&control;
         render();
     }
@@ -2002,7 +2068,14 @@ public:
                     else ctx->VSSetConstantBuffers(0,1,call.cb.GetAddressOf());
                 }
                 const bool changeGS=direct ? (!previous || switchProjection || !reuseState) : (c.gs || switchProjection);
-                if(changeGS) ctx->GSSetShader(direct?nullptr:call.gs.Get(),nullptr,0);
+                auto* gs=direct?nullptr:call.gs.Get();
+#ifdef GW2VR_FRAME_AUDIT
+                if(historyProgram && gs && call.historyGS && gs!=call.historyGS.Get()) {
+                    gs=call.historyGS.Get();
+                    ++historyDraws;
+                }
+#endif
+                if(changeGS) ctx->GSSetShader(gs,nullptr,0);
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
                 const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
                 if(bindTextures) {

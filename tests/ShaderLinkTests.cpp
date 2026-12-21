@@ -128,6 +128,23 @@ int main() try {
                    !std::memcmp(warm.bytecode->GetBufferPointer(),serial.bytecode->GetBufferPointer(),
                                serial.bytecode->GetBufferSize()),"Warmup changed verified bytecode");
         }
+        using Use=vr::MaterialLinkCache::Use;
+        auto current=sources;
+        for(auto& source:current) source.use=Use::CurrentOnly;
+        expect(fresh.prepare(current)==3 && fresh.prepare(sources)==0 && fresh.prepare(current)==0,
+               "Current and retained draws shared a material program");
+        for(auto vs:{plain,packed,alternate}) {
+            const auto s=input(vs);
+            vr::ShaderLink history,live,again;
+            vr::MaterialLinkCache serial;
+            expect(fresh.get(s.data,s.size,live,Use::CurrentOnly) && fresh.get(s.data,s.size,history) &&
+                   serial.get(s.data,s.size,again,Use::CurrentOnly) &&
+                   live.positionRegister==history.positionRegister &&
+                   live.bytecode->GetBufferSize()<history.bytecode->GetBufferSize() &&
+                   again.bytecode->GetBufferSize()==live.bytecode->GetBufferSize() &&
+                   !std::memcmp(live.bytecode->GetBufferPointer(),again.bytecode->GetBufferPointer(),
+                                live.bytecode->GetBufferSize()),"Bad live material program");
+        }
         expect(fresh.prepare({{}})==0 && fresh.prepare({})==0,"Bad layout entered warmup cache");
     }
     vr::PositionLinkCache positions;

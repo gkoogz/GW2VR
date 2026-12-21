@@ -43,11 +43,14 @@ bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::s
 class MaterialLinkCache {
     std::unordered_map<std::string,ShaderLink> links_;
 public:
-    struct Source {const void* data{};std::size_t size{};};
+    // Only draws that never enter the scenery history may omit its
+    // depth tests. Keep this decision separate from the output signature.
+    enum class Use { History, CurrentOnly };
+    struct Source {const void* data{};std::size_t size{};Use use=Use::History;};
     // Synchronous to the private builder only. No source bytes or D3D
     // device are held by the cache. get() is the fallback for any miss.
     std::size_t prepare(const std::vector<Source>& sources) noexcept;
-    bool get(const void* vs,std::size_t size,ShaderLink& out);
+    bool get(const void* vs,std::size_t size,ShaderLink& out,Use use=Use::History);
 };
 
 // Same layout check as buildShaderLink. Position and material programs

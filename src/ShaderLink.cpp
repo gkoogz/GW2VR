@@ -102,11 +102,11 @@ bool vertexLayout(const void* vs, std::size_t size, Layout& result, std::string*
     return layout(shader.Get(), d.OutputParameters, false, result, reason);
 }
 
-bool eyeBuffer(ID3D11ShaderReflection* shader,bool material=false) {
+bool eyeBuffer(ID3D11ShaderReflection* shader,bool material=false,bool history=true) {
     const UINT matrices=material ? 3u : 1u;
     const UINT size=material ? sizeof(MaterialTransform) : 64u;
     D3D11_SHADER_INPUT_BIND_DESC b{};
-    if(material && (FAILED(shader->GetResourceBindingDescByName("liveDepth",&b)) ||
+    if(material && history && (FAILED(shader->GetResourceBindingDescByName("liveDepth",&b)) ||
                     b.Type!=D3D_SIT_TEXTURE || b.Dimension!=D3D_SRV_DIMENSION_TEXTURE2D ||
                     b.BindPoint || b.BindCount!=1)) return false;
     if (FAILED(material ? shader->GetResourceBindingDescByName("Eye", &b) :
@@ -180,15 +180,17 @@ bool verifyShaderLink(const void* vs, std::size_t vsSize, const void* gs, std::s
 }
 
 static constexpr size_t maxLinks=256;
-static std::string layoutKey(const Layout& vertex) {
-    std::string key;
+using MaterialUse=MaterialLinkCache::Use;
+static std::string layoutKey(const Layout& vertex,MaterialUse use) {
+    std::string key=use==MaterialUse::CurrentOnly ? "live|" : "history|";
     for(const auto& f:vertex.fields)
         key+=f.semantic+":"+f.type+":"+std::to_string(f.slot)+":"+std::to_string(f.mask)+"|";
     return key;
 }
 
 static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason, bool material,
-                      std::unordered_map<std::string,ShaderLink>* cache=nullptr) {
+                      std::unordered_map<std::string,ShaderLink>* cache=nullptr,
+                      MaterialUse use=MaterialUse::History) {
     out = {};
     if (reason) reason->clear();
     Layout vertex;
@@ -198,7 +200,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     // signature before attempting a lookup and cache successful links only.
     std::string key;
     if(cache) {
-        key=layoutKey(vertex);
+        key=layoutKey(vertex,use);
         if(auto it=cache->find(key);it!=cache->end()) {
             out=it->second;
             return true;
@@ -232,6 +234,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 row_major float4x4 toPrimary;
                 float4 depthParams;
             };
+            #ifndef CURRENT_ONLY
             Texture2D<float> liveDepth : register(t0);
             // Historical positions are expressed in the current desktop
             // camera, with x and y already divided by the lens tangents.
@@ -273,6 +276,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
             bool smallEdge(float3 a,float3 b) {
                 return dot(a-b,a-b)<4.84;
             }
+            #endif
             [maxvertexcount(3)]
             void main(triangle Vertex src[3], inout TriangleStream<Vertex> stream) {
                 // A triangle pinned to the far clip plane is directional
@@ -284,6 +288,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                     float3 w=float3(src[0].pos.w,src[1].pos.w,src[2].pos.w);
                     if(all(w>0) && all(abs(z-w*depthParams.x)<=w*depthParams.y)) return;
                 }
+                #ifndef CURRENT_ONLY
                 [branch] if(toPrimary._44!=0) {
                     if(currentSurface(src[0].pos,src[1].pos,src[2].pos)) return;
                 }
@@ -297,6 +302,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                            smallEdge(b,c) && smallEdge(c,a)) return;
                     }
                 }
+                #endif
                 [unroll] for (int i = 0; i < 3; ++i) {
                     Vertex v=src[i];
                     // Reconstruct the homogeneous coordinate once, before
@@ -316,7 +322,9 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
         )";
     }
     ComPtr<ID3DBlob> code;
-    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "gs_5_0",
+    const bool history=use==MaterialUse::History;
+    const D3D_SHADER_MACRO live[]={{"CURRENT_ONLY","1"},{nullptr,nullptr}};
+    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, history ? nullptr:live, nullptr, "main", "gs_5_0",
                           D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr)))
         return fail(reason, "Could not compile a geometry shader for this layout");
     // HLSL can pack adjacent fields into different components. Verify actual
@@ -326,7 +334,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
         D3D11_SHADER_DESC desc{};
         Layout in, result;
         if(!reflect(code->GetBufferPointer(),code->GetBufferSize(),D3D11_SHVER_GEOMETRY_SHADER,gs,desc) ||
-            !eyeBuffer(gs.Get(),true) || !layout(gs.Get(),desc.InputParameters,true,in,reason) ||
+            desc.BoundResources!=(history?2u:1u) || !eyeBuffer(gs.Get(),true,history) || !layout(gs.Get(),desc.InputParameters,true,in,reason) ||
             !layout(gs.Get(),desc.OutputParameters,false,result,reason) ||
             in.fields!=vertex.fields || result.fields!=vertex.fields) return fail(reason,"Material signature changed");
     } else if (!verify(vertex, code->GetBufferPointer(), code->GetBufferSize(), reason)) return false;
@@ -358,7 +366,7 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
             if(initial+jobs.size()>=maxLinks) break;
             Layout v;
             if(!vertexLayout(vs.data,vs.size,v,nullptr)) continue;
-            auto key=layoutKey(v);
+            auto key=layoutKey(v,vs.use);
             if(links_.count(key) || !pending.insert(key).second) continue;
             jobs.push_back({vs,std::move(key),{}});
         }
@@ -371,7 +379,7 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
                 auto& job=jobs[n];
                 try {
                     ShaderLink link;
-                    if(buildMaterialLink(job.vs.data,job.vs.size,link))
+                    if(buildLink(job.vs.data,job.vs.size,link,nullptr,true,nullptr,job.vs.use))
                         job.result=std::move(link);
                 } catch(...) {} // regular prepare path can retry this job
             }
@@ -392,7 +400,7 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
     } catch(...) {} // prewarming is optional
     return links_.size()-initial;
 }
-bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
-    return buildLink(vs,size,out,nullptr,true,&links_);
+bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out,Use use) {
+    return buildLink(vs,size,out,nullptr,true,&links_,use);
 }
 } // namespace vr
