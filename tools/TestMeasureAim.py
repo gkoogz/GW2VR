@@ -33,6 +33,21 @@ class TestMeasureAim(unittest.TestCase):
         self.assertEqual(r["displayed"]["step_deg"][-1], 0)
         self.assertEqual(r["direct"]["jumps_above_half_degree"], 47)
 
+    def test_moving(self):
+        raw, pairs = self.example()
+        for k in ("x", "tipX", "tx"):
+            raw[k] += .005*np.arange(len(raw))
+        raw["cx"] = 0
+        with self.assertRaisesRegex(ValueError, "mouse position"):
+            measure(raw, pairs, 0)
+        m = measure(raw, pairs, 0, moving=True)
+        self.assertGreater(m["displayed"]["step_deg"][1], .5)
+        self.assertEqual(m["displayed"]["excess_above_half_degree"], 0)
+        for k in ("tipX", "tx"):
+            raw[k][12] += .04
+        m = measure(raw, pairs, 0, moving=True)
+        self.assertEqual(m["displayed"]["excess_above_half_degree"], 2)
+
     def test_dropped(self):
         raw, pairs = self.example()
         raw["measured"][10] = raw["measured"][9]

@@ -153,7 +153,83 @@ void stationaryContact() {
     require(!control.contact().z,"Stale depth stayed attached");
     std::printf("Stationary ray with occluders, max world error before rounding %.4f mm.\n",worst*1000);
 }
+void deskMotion() {
+    // A player walking through a 30 degree head sweep, changing aim
+    // while depth samples arrive one to three source frames late.
+    constexpr int w=2560,h=1440;
+    constexpr vr::Lens lens{1.22f,.68625f};
+    constexpr int startX=1320,startY=691;
+    constexpr float startU=(startX+.5f)/w,startV=(startY+.5f)/h;
+    const float arm[]={1,3,-8};
+    float worst=0;
+    int count=0;
+    for(int lag:{1,2,3}) {
+        vr::PointerAim aim;
+        vr::PointerSample readings[4]{};
+        float expectedX=((2*startU-1)*lens.tanX*33-1)/26;
+        float expectedY=((1-2*startV)*lens.tanY*33-3)/26;
+        for(int i=0;i<900;++i) {
+            const float turn=i<9 ? 0 : .26f*std::sin(i*.054f);
+            const float s=std::sin(turn),c=std::cos(turn);
+            const float avatar[]={i*.057f,.4f,i*.03f};
+            good_render::Camera camera{};
+            camera.front[0]=-s;camera.front[2]=c;camera.up[1]=1;
+            for(int j=0;j<3;++j) camera.position[j]=avatar[j]-15*camera.front[j];
+            const int dx=i<10?0:int(47*std::sin(.023f*i));
+            const int dy=i<10?0:int(29*std::sin(.062f*i));
+            const float u=(startX+dx+.5f)/w,v=(startY+dy+.5f)/h;
+            const int from=i-lag;
+            const float inv=from<0?-1:from<12?1.f/33:
+                            (from%21<7 ? 1.f/19:from%21<12 ? 0:1.f/81);
+            auto f=aim.update(1+i*16,camera,lens,avatar,u,v,inv,true,
+                              &readings[(from+4)%4],arm);
+            const int x=vr::PointerField::pixel(startX+dx,w,f.x);
+            const int y=vr::PointerField::pixel(startY+dy,h,f.y);
+            readings[i%4]=vr::PointerSample::capture(camera,lens,avatar,u,v,(x+.5f)/w,(y+.5f)/h);
+            if(from<0) continue;
+            const auto p=aim.contact();
+            const float z=p.at(x,y,w,h);
+            require(z!=0 && !p.at(x+1,y,w,h),"Desk tip left the pick pixel");
+            const float a=(2*p.x-1)*lens.tanX,b=(1-2*p.y)*lens.tanY,iz=z>0?1/z:0;
+            const float qx=(15*s-arm[0])*iz+c*a-s;
+            const float qy=b-arm[1]*iz;
+            const float qz=(-15*c-arm[2])*iz+s*a+c;
+            require(qz>0,"Desk cursor behind player");
+            const float mx=expectedX+2*(u-startU)*lens.tanX;
+            const float my=expectedY-2*(v-startV)*lens.tanY;
+            worst=std::max(worst,std::hypot(qx/qz-mx,qy/qz-my));
+            ++count;
+        }
+    }
+    std::printf("%d moving desk picks under occlusion, peak slope error %.7g.\n",count,worst);
+    require(worst<.00004f,"Depth or headset steered the moving pointer");
+
+    vr::PointerAim aim;
+    vr::PointerSample prev{};
+    float avatar[]{0,0,0};
+    good_render::Camera cam{};
+    cam.front[2]=1;cam.up[1]=1;cam.position[2]=-15;
+    auto advance=[&](int tick,float u,const float* seat) {
+        auto f=aim.update(tick,cam,lens,avatar,u,startV,tick<=1?-1.f:1.f/45,true,&prev,seat);
+        float mapped=vr::PointerField::apply(u,f.x);
+        prev=vr::PointerSample::capture(cam,lens,avatar,u,startV,mapped,
+                                       vr::PointerField::apply(startV,f.y));
+        return aim.contact().z;
+    };
+    advance(1,startU,arm);
+    require(advance(17,startU,arm)>0,"No measured desk pick");
+    require(advance(33,startU+.001f,arm)>0,"Dropped small physical motion");
+    require(!advance(49,startU+.0015f,nullptr),"Kept desk after camera change");
+    require(advance(65,startU+.0015f,arm)>0,"No desk reacquisition");
+    avatar[0]+=10;cam.position[0]+=10;
+    require(!advance(81,startU+.002f,arm),"Held moving cursor through teleport");
+    require(advance(97,startU+.002f,arm)>0,"Lost input after teleport");
+    require(!advance(113,.90f,arm),"Warp kept old aim");
+    require(advance(129,.90f,arm)>0,"No aim after warp");
+    require(!advance(427,.898f,arm),"Stale motion steered aim");
+}
 void run() {
+    deskMotion();
     stationaryContact();
     pointerField();
     vr::CameraAim controller;

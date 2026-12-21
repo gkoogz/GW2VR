@@ -92,11 +92,12 @@ struct PointerPick {
     int px{},py{};
     void clear() noexcept {aim.reset();depth.clear();contact={};}
     PointerField update(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,
-                        const float* avatar,int x,int y,int width,int height,bool compensate) {
+                        const float* avatar,int x,int y,int width,int height,bool compensate,
+                        const float* arm=nullptr) {
         const float u=(x+.5f)/width,v=(y+.5f)/height;
         const auto was=aim.field();
         inverse=depth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
-        const auto f=aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample);
+        const auto f=aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm);
         px=PointerField::pixel(x,width,f.x);py=PointerField::pixel(y,height,f.y);
         contact=aim.contact().at(px,py,width,height) ? aim.contact():PointerContact{};
         const auto sample=PointerSample::capture(world.camera,world.lens,avatar,u,v,

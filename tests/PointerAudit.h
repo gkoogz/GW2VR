@@ -11,15 +11,19 @@ namespace vr::audit {
 // source serial across the asynchronous one-texel read. Never wait for a
 // delayed sample, or pair a previous depth with a newer transformation.
 class PointerAudit {
-    PointerPick ray_[9];
+    PointerPick ray_[27];
     PointerPlanes planes_;
     int enabled_=-1;
+    bool moving_{};
     unsigned serial_{};
 public:
     void sample(unsigned ms,ID3D11Device* device,const Bridge::PendingRay& scene,
-                const float* avatar,bool compensate,int width,int height) {
+                const float* avatar,bool compensate,int width,int height,const float* arm) {
         if(!ms || !scene.depth || !avatar || !device || width<=0 || height<=0 || serial_>=4000) return;
-        if(enabled_<0) enabled_=GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-study")!=INVALID_FILE_ATTRIBUTES;
+        if(enabled_<0) {
+            enabled_=GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-study")!=INVALID_FILE_ATTRIBUTES;
+            moving_=GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-motion")!=INVALID_FILE_ATTRIBUTES;
+        }
         if(!enabled_) return;
         FILE* fp=nullptr;
         if(fopen_s(&fp,GW2VR_AUDIT_DIR "mouse-rays.tsv","a") || !fp) return;
@@ -27,12 +31,20 @@ public:
         if(!serial_) std::fprintf(fp,"id tick ms k steer x y tx ty fx fy input measured inv metres ax ay az cx cy cz dx dy dz ux uy uz pinned tipX tipY w h\n");
         ++serial_;
         planes_.sample(device,scene,serial_);
-        for(unsigned k=0;k<9;++k) {
+        // Optional second and third grids follow identical paths with
+        // and without seat-relative projection. Keep the original nine
+        // stationary probes for the head-only regression check.
+        const float t=ms>1000 ? (ms-1000)*.001f : 0;
+        const float wave=std::sin(std::min(t,10.f)*3.14159265f);
+        const float rise=std::sin(std::min(t*.8f,8.f)*3.14159265f);
+        const int dx=int(std::round(width/2560.f*(t<2 ? 2: t<6 ? 21:108)*wave));
+        const int dy=int(std::round(height/1440.f*12*rise));
+        for(unsigned k=0;k<(moving_?27u:9u);++k) {
             auto& r=ray_[k];
-            const int px=int((.295f+.205f*float(k%3))*width);
-            const int py=int((.295f+.22f*float(k/3))*height);
+            const int px=int((.295f+.205f*float(k%3))*width)+(k>=9?dx:0);
+            const int py=int((.295f+.22f*float(k%9/3))*height)+(k>=9?dy:0);
             const float u=(px+.5f)/width,v=(py+.5f)/height;
-            r.update(device,scene,tick,avatar,px,py,width,height,compensate);
+            r.update(device,scene,tick,avatar,px,py,width,height,compensate,k<18 ? arm:nullptr);
             const float x=(r.px+.5f)/width;
             const float y=(r.py+.5f)/height;
             const auto& c=scene.camera;

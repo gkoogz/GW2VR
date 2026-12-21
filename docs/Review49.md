@@ -1,6 +1,22 @@
-# GW2VR 0.9.49.11 · Experimental rendering review
+# GW2VR 0.9.49.12 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Moving pointer in 0.9.49.12
+
+Fixed Mode uses the seat's offset from the avatar as the origin of the pointer. A physical mouse move changes the direction in the original projection. A delayed depth sample refines the distance along that direction using the mouse and camera that produced the sample. This keeps a step from a roof to the sky from steering the tip sideways. The correction still requires a compatible camera and a recent depth sample. There is one asynchronous texel read per game frame. Orbit mode keeps the earlier projection.
+
+In a live Lion’s Arch session, an 80 Hz simulated headset swept through 36°. The frame audit measured the same nine moving probes with and without the seat adjustment on the same desktop scenes. The probes issue no game input. Only samples available for both methods count. A jump means the tip moved more than 0.5° beyond the maximum angular movement requested by the mouse on consecutive samples. The comparison includes horizontal strokes of up to 108 client pixels each way.
+
+| Paired observation | Previous projection | Seat projection |
+| --- | ---: | ---: |
+| Unexpected jumps over 3,261 steps | 95 | 0 |
+| Largest excess step | 6.79° | 0.04° |
+| Difference from live surface exceeding 0.5° over 4,020 picks | 63 | 229 |
+
+The second measurement matters when clicking through a crowd. The wedge and the hover coordinate used the same desktop pixel in every measured sample. Two different depths at that pixel can be degrees apart when viewed from the VR seat. The old method often snapped straight to the new surface. The new one can point behind an obstruction. Silver warns of depth uncertainty. Neither a matching pixel nor a matching depth establishes which target the game will select. This test covers the central part of GW2’s image, with the player stationary. A separate walking simulation checked 2,694 moving picks with depth delays of one to three frames.
+
+To reproduce, enable `pointer-study` and `pointer-motion` on a stationary Fixed Mode run of the frame audit with a gentle sweep. Run `python tools/MeasureAim.py <audit-directory>` with NumPy. The audit also retains the original nine stationary probes. The playable DLL has no such probes.
 
 ## Left drag and headset movement in 0.9.49.11
 

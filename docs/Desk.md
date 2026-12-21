@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.11 · Turning at your desk
+# GW2 VR 0.9.49.12 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -20,9 +20,11 @@ Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode
 
 In Fixed Mode, **Settings** shows the actual distance and height during play. The game receives your wheel input as usual. Looking up, turning your head and switching windows should keep the last position. A solid obstacle on the path between you and your character can temporarily bring you closer. At GW2’s first-person limit, the add-on keeps a short third-person view.
 
-The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the bright tip of the dark gold wedge. Only its body rocks. Gold means the tip agrees with the visible surface. Silver means the cursor points into the sky or another surface crosses that line of sight. A slight mouse movement picks up the current surface. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
+The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the bright tip of the dark gold wedge. Only its body rocks. Gold means the tip agrees with the visible surface. Silver means the cursor points into the sky or another surface crosses that line of sight. If you see silver, check the game's hover feedback before clicking. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
 
-While the mouse is still, the add-on holds the tip on the same point in space as you turn your head. It moves GW2's hover position to the pixel that contains that point. GW2 chooses what the click hits. Something passing in front can take the click, even while the tip stays steady. The Windows cursor can be elsewhere on the monitor. Close to an edge, the correction tapers to keep all four corners reachable. A normal mouse drag hides the wedge and gives you the camera. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
+In Fixed Mode, the pointer aims from your seat. Moving the mouse changes its direction. Depth updates adjust its distance. This reduces sideways jumps during head turns. The add-on sends GW2 the hover pixel under that tip. In Orbit mode, the pointer uses GW2's camera position.
+
+GW2 chooses what the click hits. Something passing in front can take the click, even while the tip stays steady. The Windows cursor can be elsewhere on the monitor. Close to an edge, the correction tapers to keep all four corners reachable. A normal mouse drag hides the wedge and gives you the camera. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 
 ## Depth Mode
 

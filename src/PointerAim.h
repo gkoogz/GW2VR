@@ -22,9 +22,66 @@ struct PointerSample {
     }
 };
 
+// In Fixed Mode the game camera orbits independently of the observer.
+// Express the first pick as a direction from the observer, in the
+// original camera's axes. Moving a mouse changes only that direction.
+// Subsequent samples can refine range without steering the pointer.
+class DeskRay {
+    Lens lens_{};
+    float u_{},v_{},a_{},b_{};
+public:
+    explicit operator bool() const noexcept {return lens_.valid();}
+    float x(float u) const noexcept {return a_+2*(u-u_)*lens_.tanX;}
+    float y(float v) const noexcept {return b_-2*(v-v_)*lens_.tanY;}
+
+    void begin(const float* arm,good_render::Camera& origin,const PointerSample& first,
+               float& a,float& b,float& inverse) noexcept {
+        if(!arm) return;
+        auto seat=origin;
+        for(int k=0;k<3;++k) seat.position[k]=arm[k];
+        CameraDelta offset{};
+        if(!relativeCamera(origin,seat,offset)) return;
+        const auto* t=offset.translation;
+        // Reject surfaces at or behind the virtual camera.
+        const float z=1+t[2]*inverse;
+        if(!(z>.2f)) return;
+        a_=a=(a+t[0]*inverse)/z;
+        b_=b=(b+t[1]*inverse)/z;
+        inverse/=z;
+        u_=first.mouseX;v_=first.mouseY;lens_=first.lens;
+        origin=seat;
+    }
+
+    void refine(const good_render::Camera& origin,const PointerSample& read,
+                float depthInverse,float& inverse) const noexcept {
+        // A depth texel belongs to the camera AND the raw mouse at
+        // submission. Solve for range on that ray, never today's ray.
+        CameraDelta d{};
+        if(!relativeCamera(origin,read.relative,d)) return;
+        const auto* t=d.translation;
+        const auto* r=d.rotation;
+        const float a=x(read.mouseX),b=y(read.mouseY);
+        const float direction=a*r[2]+b*r[5]+r[8];
+        const float denom=1-t[2]*depthInverse;
+        if(!(direction>.15f && denom>.15f && r[8]>.89f)) return;
+        // Ignore a clipped pick from a different part of the screen.
+        const float z=direction+t[2]*inverse;
+        if(!(z>.15f)) return;
+        const float u=.5f+.5f*(a*r[0]+b*r[3]+r[6]+t[0]*inverse)/(z*read.lens.tanX);
+        const float v=.5f-.5f*(a*r[1]+b*r[4]+r[7]+t[1]*inverse)/(z*read.lens.tanY);
+        if(std::abs(u-read.u)>.06f || std::abs(v-read.v)>.07f) return;
+        // At an occlusion boundary a full correction can alternate
+        // indefinitely between foreground and background. Relax depth
+        // alone. Mouse and headset orientation never pass through this.
+        const float wanted=direction*depthInverse/denom;
+        inverse+=.45f*(wanted-inverse);
+        if(inverse<.00001f) inverse=0;
+    }
+};
+
 // Counter the source orbit in GW2's pick coordinates. A stationary
-// mouse has one reference ray and one depth, even when the user looks
-// completely away. Recomputing from that reference prevents drift across
+// mouse has one reference direction, even when the user looks completely
+// away. Recomputing from that reference prevents drift across
 // a full rotation, a foreground occluder or a short cursor handoff.
 class PointerAim {
     good_render::Camera previous_{},origin_{};
@@ -36,7 +93,8 @@ class PointerAim {
     PointerField field_{};
     PointerContact contact_{};
     float baseAvatar_[3]{};
-    bool measured_{};
+    bool measured_{},outside_{};
+    DeskRay desk_{};
     static float smooth(float t) noexcept {
         t=std::clamp(t,0.f,1.f);
         return t*t*(3-2*t);
@@ -47,9 +105,10 @@ public:
     PointerContact contact() const noexcept {return contact_;}
     PointerField update(uint64_t now,const good_render::Camera& camera,Lens lens,
                         const float* avatar,float u,float v,float inverseDepth,bool compensate,
-                        const PointerSample* observation=nullptr) noexcept {
+                        const PointerSample* observation=nullptr,const float* arm=nullptr) noexcept {
         contact_={};
-        if(!(u>=0 && u<1 && v>=0 && v<1 && lens.valid())) {reset();return {};}
+        if(!(u>=0 && u<1 && v>=0 && v<1 && lens.valid() &&
+             std::isfinite(lens.tanX) && std::isfinite(lens.tanY))) {reset();return {};}
         auto current=camera;
         if(avatar) for(int i=0;i<3;++i) current.position[i]-=avatar[i];
         CameraDelta step{};
@@ -63,20 +122,37 @@ public:
             (now-time_<=180 || std::hypot(step.translation[0],step.translation[1],step.translation[2])<1.f);
         if(!continuous) {field_={};anchored_=false;}
         const bool sameMouse=u==lastU_ && v==lastV_;
-        if(!sameMouse) anchored_=false;
-        const bool paired=observation && avatar && observation->avatar && inverseDepth>=0 &&
-            observation->mouseX==u && observation->mouseY==v && observation->lens.valid() &&
+        const bool compatible=observation && avatar && observation->avatar && inverseDepth>=0 &&
+            observation->lens.valid() &&
             std::abs(lens.tanX/observation->lens.tanX-1)<.02f &&
             std::abs(lens.tanY/observation->lens.tanY-1)<.02f;
-        // A stationary player can turn or look away without giving up
-        // the original target. Walking, zooming or moving the mouse
-        // changes that target, so remeasure it on the current surface.
+        const bool paired=compatible && observation->mouseX==u && observation->mouseY==v;
         if(anchored_ && measured_ && avatar) {
             const auto distance=[](const float* p){return std::hypot(p[0],p[1],p[2]);};
-            if(std::hypot(avatar[0]-baseAvatar_[0],avatar[1]-baseAvatar_[1],
-                          avatar[2]-baseAvatar_[2])>.30f ||
-               std::abs(distance(current.position)-distance(origin_.position))>.8f)
+            const auto moved=[](const float* p,const float* q) {
+                return std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
+            };
+            if(desk_) {
+                // The arm is relative to the feet. Walking is continuous.
+                // A teleport, change of camera, or boom contact is not.
+                if(!arm || moved(avatar,baseAvatar_)>2.5f || moved(arm,origin_.position)>.35f)
+                    anchored_=false;
+                else for(int i=0;i<3;++i) baseAvatar_[i]=avatar[i];
+            } else if(moved(avatar,baseAvatar_)>.30f ||
+                      std::abs(distance(current.position)-distance(origin_.position))>.8f)
                 anchored_=false;
+        }
+        // Remember an off-screen target during a head-only look away.
+        // Moving the mouse there starts a pick in the new view instead.
+        const bool movingPick=anchored_ && desk_ && compensate && (sameMouse || !outside_) &&
+            now-lastSample_<=165 &&
+            std::abs(u-lastU_)<.08f && std::abs(v-lastV_)<.10f;
+        if(!sameMouse && !movingPick) anchored_=false;
+        const bool tracked=movingPick && compatible &&
+            std::abs(u-observation->mouseX)<.08f && std::abs(v-observation->mouseY)<.10f;
+        if(movingPick) {
+            if(tracked) desk_.refine(origin_,*observation,inverseDepth,inv_);
+            a_=desk_.x(u);b_=desk_.y(v);
         }
         // A loading camera or a moving avatar can leave us anchored to a
         // blade of grass that has long since passed. Renew parallax only
@@ -87,7 +163,7 @@ public:
            !(inverseDepth>=0 && lastDepth_>=0) ||
            std::abs(inverseDepth-lastDepth_)>.025f*std::max(.001f,inverseDepth)) quietSince_=now;
         lastDepth_=inverseDepth;
-        if(paired) lastSample_=now;
+        if(paired || tracked) lastSample_=now;
         const bool observing=paired || (anchored_ && measured_ && now>=lastSample_ && now-lastSample_<=125);
         if(continuous && (compensate || (sameMouse && observing && step.rotation[8]>.99996f))) {
             if(anchored_ && !measured_ && now-quietSince_>=225) {
@@ -101,6 +177,7 @@ public:
             if(!anchored_) {
                 const float x=PointerField::apply(u,field_.x),y=PointerField::apply(v,field_.y);
                 origin_=previous_;
+                desk_={};
                 a_=(2*x-1)*lens_.tanX;b_=(1-2*y)*lens_.tanY;
                 inv_=avatar && inverseDepth>0 && inverseDepth<12.5f ? inverseDepth:0;
                 measured_=sameMouse && paired;
@@ -110,8 +187,10 @@ public:
                     a_=(2*observation->u-1)*observation->lens.tanX;
                     b_=(1-2*observation->v)*observation->lens.tanY;
                     for(int i=0;i<3;++i) baseAvatar_[i]=avatar[i];
+                    desk_.begin(arm,origin_,*observation,a_,b_,inv_);
                 }
             }
+            outside_=true;
             CameraDelta d{};
             if(relativeCamera(origin_,current,d)) {
                 const auto* r=d.rotation;
@@ -124,10 +203,11 @@ public:
                 const float hold=smooth((r[8]-.29f)/.60f)*smooth((z-.15f)/.32f);
                 const float x=.5f+.5f*view(0)/(std::max(z,.15f)*lens.tanX);
                 const float y=.5f-.5f*view(1)/(std::max(z,.15f)*lens.tanY);
+                outside_=hold<.9999f || !(x>=0 && y>=0 && x<1 && y<1);
                 const float tx=hold*PointerField::shift(u,x,PointerField::maxShift);
                 const float ty=hold*PointerField::shift(v,y,PointerField::maxShift);
-                field_.x=std::clamp(tx,field_.x-.095f,field_.x+.095f);
-                field_.y=std::clamp(ty,field_.y-.105f,field_.y+.105f);
+                field_.x=movingPick ? tx : std::clamp(tx,field_.x-.095f,field_.x+.095f);
+                field_.y=movingPick ? ty : std::clamp(ty,field_.y-.105f,field_.y+.105f);
                 // The depth used for parallax and the depth used in both
                 // eyes must name the same point, even when an object
                 // crosses the pick ray. Never pin a clipped or stale ray.

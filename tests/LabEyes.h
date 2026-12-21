@@ -71,6 +71,16 @@ inline std::atomic<float> observerYaw{std::numeric_limits<float>::quiet_NaN()};
 inline std::atomic<unsigned> shadowLayers{};
 inline std::atomic<float> avatarMargin{};
 inline std::atomic<float> fittedBack{},fittedHeight{},sourceFov{};
+// Publish one coherent, avatar-relative seat for cursor parallax. Never
+// use a pose from another camera mode or an old display session.
+struct PointerSeat {
+    float arm[3]{};
+    ULONGLONG time{};
+    const float* current(ULONGLONG now) const noexcept {
+        return time && now>=time && now-time<=150 ? arm : nullptr;
+    }
+};
+inline std::atomic<PointerSeat> pointerSeat{};
 inline std::atomic<OrbitSample> wheelOrbit{}; // coherent absolute wheel sample for both eyes
 inline std::atomic<float> offCameraLight{.15f};
 inline std::atomic<float> orbitMetres{},closer{};
@@ -177,6 +187,7 @@ class Eyes {
     Heading heading_;
     static void releaseHeading() {
         avatarActive=false;
+        pointerSeat.store({});
         coneReading.store(ConeOverlap::Reading{});
         observerYaw=std::numeric_limits<float>::quiet_NaN();
     }
@@ -738,6 +749,12 @@ public:
         else if(!fixed || !live_ || !show || failed || !player_.valid ||
                 menuActive_ || age>1000 || oldWorld)
             boom_.reset();
+        PointerSeat pointer{};
+        if(lateFeet && observer_.valid) {
+            pointer.time=now;
+            for(int k=0;k<3;++k) pointer.arm[k]=observer_.pos[k]-observer_.avatar[k];
+        }
+        pointerSeat.store(pointer);
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;

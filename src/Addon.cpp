@@ -62,9 +62,12 @@ struct Addon {
            axis::gameWindow!=window || !settings.lockHeading || !settings.desk ||
            !labControl.currentPair() || !labControl.walking() || axis::turning())
             return false;
-        const auto field=pick.update(dev,world,GetTickCount64(),aimAvatar.valid?aimAvatar.position:nullptr,
+        const auto seat=lab::pointerSeat.load();
+        const auto now=GetTickCount64();
+        const auto field=pick.update(dev,world,now,aimAvatar.valid?aimAvatar.position:nullptr,
                                      pt.x,pt.y,rc.right,rc.bottom,
-                                     steering()==DeskDrag::FreeLook && !axis::manualRecent());
+                                     steering()==DeskDrag::FreeLook && !axis::manualRecent(),
+                                     seat.current(now));
         lastAimWindow=window;
         axis::submitField(field);
         pt={pick.px,pick.py};
@@ -566,10 +569,11 @@ struct Addon {
 #ifdef GW2VR_FRAME_AUDIT
         if(worldPointer && aimAvatar.valid && axisWindow && axis::active(axisWindow)) {
             RECT client{};
+            const auto seat=lab::pointerSeat.load();
             if(GetClientRect(axisWindow,&client))
                 pointerAudit.sample(audit::motionCheck.ms.load(),current.Get(),xr.bridge.pickSource(),
                                     aimAvatar.position,steering()==DeskDrag::FreeLook && !axis::manualRecent(),
-                                    client.right,client.bottom);
+                                    client.right,client.bottom,seat.current(GetTickCount64()));
         }
 #endif
         if (pointer) {
@@ -1192,11 +1196,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 11}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 12}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 11}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 12}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif
