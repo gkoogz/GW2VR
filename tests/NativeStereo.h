@@ -104,7 +104,8 @@ private:
         UINT firstIndex{},instanceOffset{};
         // Keep the source extent with each call across saved/rolling views.
         UINT lightW{},lightH{},auxLightW{},auxLightH{};
-        uint64_t groupKey{};
+        uint64_t groupKey{},membership{},oldestInstance{};
+        unsigned extraInstances{};
         scenery::Token token{};
         scenery::MotionPermits::Id stationary{};
         unsigned animationSlot{},animationBytes{};
@@ -160,11 +161,20 @@ private:
             *slot=&d;
             return true;
         }
+        // A partial return retires the entire old batch. Its surviving
+        // members are already in the main view. Only the separately
+        // validated rows may fill in the missing siblings.
+        bool superseded(const Call& d) noexcept {
+            if(!d.membership) return false;
+            const auto slot=locate(d);
+            return !slot || (*slot && (*slot)->membership!=d.membership);
+        }
         bool contains(const Call& d) noexcept {
             auto slot=locate(d);
             if(!slot || !*slot) return false;
             const auto& e=**slot;
-            return d.perInstance==e.perInstance && d.instanceStride==e.instanceStride &&
+            return d.perInstance==e.perInstance && d.instanceCount==e.instanceCount &&
+                   d.instanceStride==e.instanceStride &&
                    d.stride==e.stride && d.ib==e.ib && d.vs==e.vs && d.ps==e.ps &&
                    d.layout==e.layout && d.rasterIndex==e.rasterIndex &&
                    d.streamedBytes==e.streamedBytes && (d.streamedBytes || d.vb==e.vb);
@@ -297,6 +307,7 @@ private:
         bool packed{};
     } rolling_;
     scenery::Fringe fringe_;
+    uint64_t instanceTime_{};
     static bool rigidPose(const CameraDelta& delta) {
         float m[16]{};
         return eyeClipMatrix({{1,1},1,1,-.1f},Eye{},m,&delta);
@@ -759,7 +770,25 @@ private:
             throw std::runtime_error("Invalid surface stream");
         if(instanced && row) {
             d.perInstance=page->vertices;d.instanceOffset=row->instances;
-        } else if(instanced) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data());
+        } else if(instanced) {
+            // A short immutable tail can restore missing static placements
+            // with the current mesh, material, lighting and draw order.
+            // Source calibration, saved groups and camera clearance use
+            // the original prefix only. Failure keeps the ordinary stream.
+            const auto* extra=!interval && !s.surfaceOnly ? fringe_.instances.find(drawIndex) : nullptr;
+            if(extra && extra->stride==s.instanceStride && extra->oldest &&
+               !extra->bytes.empty() && extra->bytes.size()%s.instanceStride==0 &&
+               extra->bytes.size()/s.instanceStride<=scenery::InstancePlan::maxPlacements) try {
+                std::vector<uint8_t> rows;
+                rows.reserve(s.instances.size()+extra->bytes.size());
+                rows.insert(rows.end(),s.instances.begin(),s.instances.end());
+                rows.insert(rows.end(),extra->bytes.begin(),extra->bytes.end());
+                d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,rows.size(),rows.data());
+                d.extraInstances=unsigned(extra->bytes.size()/s.instanceStride);
+                d.oldestInstance=extra->oldest;
+            } catch(...) {}
+            if(!d.perInstance) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data());
+        }
         if(s.reuseMesh) {
             if(!s.meshRange || !s.meshRange->ready.load(std::memory_order_acquire) || s.streamedVB ||
                s.meshRange->bytes!=s.vbBytes || s.meshRange->offset!=s.vbOffset ||
@@ -786,15 +815,19 @@ private:
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
         else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,s.indices.size()*4,s.indices.data());
-        if(instanced && d.retainable) {
+        const bool matrixRows=instanced && !skeletal && s.overlay==OverlayBlend::None &&
+                              (s.instanceStride==48 || s.instanceStride==64);
+        if(instanced && (d.retainable || matrixRows)) {
             // A group can return after the buffer cache has expired. Its
             // signature may suppress stale copies, never authorize a draw.
             uint64_t key=fingerprint(reinterpret_cast<const uint8_t*>(s.indices.data()),s.indices.size()*4,s.stride);
             key=key*131+fingerprint(s.vs->code.data(),s.vs->code.size(),s.instanceStride);
             key=key*131+fingerprint(data.program->code.data(),data.program->code.size(),d.rasterIndex);
             key=key*131+(s.vertexRange()?s.vbBytes:s.vb.size());
+            const auto shape=key;
             for(uint8_t v:s.instances) key=(key^v)*1099511628211ull;
-            d.groupKey=key;
+            d.groupKey=matrixRows ? shape:key;
+            if(matrixRows) d.membership=key ? key:1;
         }
         if(cache.packed && (row ? row->complete : cache.ranges[drawIndex].count[0]!=0)) {
             d.ranges=row?row->cb:cache.ranges[drawIndex];
@@ -948,6 +981,7 @@ public:
         saved_={};
         rolling_={};
         fringe_=std::move(fringe);
+        instanceTime_=0;
         animation_.scene(canOffset_?std::move(animation):nullptr);
         referenceLens_={};
         overlayDraws_=0;
@@ -1135,6 +1169,7 @@ public:
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
     void beginPair(uint64_t now) noexcept {
         visibleIntervals_=visibleInputs_=0;
+        instanceTime_=!now || now<instanceTime_ ? UINT64_MAX:now;
         // A capture stall must not prolong object retention. Once an
         // observed prop has expired, a clock reset cannot bring it back.
         if(rolling_.located || rolling_.stationary) for(size_t i=0;i<rolling_.used;++i) {
@@ -1397,7 +1432,7 @@ public:
         }
         InstanceSet groups;
         for(const auto& call:draws_)
-            if(call.perInstance && call.retainable) groups.add(call);
+            if(call.perInstance && (call.retainable || call.membership)) groups.add(call);
         // Stable, located objects can survive a source cull that is too
         // small for a whole history angle. A new capture explicitly names
         // the allowed objects. Never keep a fresh-only or unconfirmed draw.
@@ -1426,6 +1461,12 @@ public:
             const bool broad=!frame.edgeOnly && ViewHistory::visible(pose);
             const size_t before=rolling_.draws;
             for(auto& call:frame.draws) {
+                if(call.membership && (!call.retainable || groups.superseded(call))) {
+                    call.retainable=false;
+                    call.hidden=true;
+                    ++rolling_.suppressed;
+                    continue;
+                }
                 if(call.token!=scenery::unlocated) {
                     // At most one old copy for both eyes, youngest first.
                     // The duration is bounded by capture time, independently
@@ -1967,7 +2008,13 @@ public:
 #ifdef GW2VR_EYE_AUDIT
                 if(ownership) ownership->bind(ctx,call,merged);
 #endif
-                if(call.perInstance) ctx->DrawIndexedInstanced(call.count,call.instanceCount,call.firstIndex,0,0);
+                if(call.perInstance) {
+                    const bool extend=call.extraInstances && includeMerged && !merged && !privateDepth &&
+                        instanceTime_>=call.oldestInstance &&
+                        instanceTime_-call.oldestInstance<=scenery::InstancePlan::lifetime;
+                    const auto n=call.instanceCount+(extend?call.extraInstances:0);
+                    ctx->DrawIndexedInstanced(call.count,n,call.firstIndex,0,0);
+                }
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
 #ifdef GW2VR_FRAME_AUDIT
                 if(trace && effectsOnly) trace->drawn(ctx,call);

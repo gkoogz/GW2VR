@@ -4,7 +4,19 @@ The headset can see past the edges of GW2’s desktop view. A previous capture s
 
 This is local visual history. The renderer has no authoritative entity IDs or notification when an object disappears. It cannot draw something the game has never submitted. It never asks the game to reveal entities, changes a target, or changes the game’s visibility rules. It stores no persistent object library.
 
-## Which geometry is eligible
+## Repeated scenery in 0.9.49.13
+
+GW2 often issues one draw for several placements of one mesh. A camera turn can remove one placement while keeping the rest. [InstanceHistory](../tests/InstanceHistory.h) compares the placement rows across successive world captures. It ignores their order. It will extend a **current** draw only when it can establish all of the following.
+
+- The shader has an independent placement stream with three rigid rows and an optional fourth attribute. Each row advances per instance. A shader reading `SV_InstanceID`, a screen input, a refractive pass, a blend, a skinned draw or a transient mesh is ineligible. An opaque cutout may qualify.
+- The recovered projection maps into a common world space. A missing member was seen inside the source view, byte-identical at a stable location on at least three captures spanning 150 ms and a change of camera direction. A stable sibling is still present. A change of membership that introduces an unknown pose invalidates missing rows. Ambiguous groups are skipped.
+- The pivot is now outside the source frustum. It is over 5 m from the avatar and over 3.25 m from known actor pivots. A new placement within 35 cm can veto a prior detail level. A sequence gap, invalid camera or long capture break resets the history.
+
+The eye pass appends a private buffer tail and keeps the mesh, material, light, depth test and order of the current draw. The original count still controls source depth, camera clearance and saved views. A returning matrix group with different membership retires its older whole group, even when a single member returns. There is no additional draw call for the tail. The budget is 384 placements, 480,000 additional indices per scene and 1.6 seconds since the last true observation. A frame held past expiry cannot extend the budget.
+
+These checks use draw evidence. They cannot determine gameplay identity or guarantee that an offscreen object still exists. They can leave gaps if the entire draw disappears, the camera turns too far, the missing member was never observed, or a nearby actor blocks reuse. The old whole-view history still has its own limits.
+
+## Which individual props are eligible
 
 1. The capture worker looks for a perspective matrix consistent with the measured lens and depth equation of each accepted draw. It uses the existing private constant buffer. An unplaced batch, a shape hash or a buffer address cannot establish a stationary object.
 2. A candidate must be a single opaque, rigid model with at least 12 indexed triangles and a shader with fixed coverage. Skeletal input, dynamic or CPU-writable geometry, cutouts, glass, effects and screen-dependent materials are excluded from this new path. The player and every located skeleton exclude nearby props within 3.25 m. The body check continues through the packet after the camera fit reaches its limit. A rigid accessory with an unrecognized owner or a distant pivot can still be misclassified.

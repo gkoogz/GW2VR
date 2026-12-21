@@ -80,7 +80,7 @@ def turn(a, b):
     return (b-a+np.pi) % (2*np.pi) - np.pi
 
 
-def measure(directory):
+def load_trace(directory):
     pairs, lens = [np.atleast_1d(np.genfromtxt(directory / name, names=True))
                    for name in ('pairs.tsv', 'frusta.tsv')]
     if (len(pairs) != len(lens) or len(pairs) < 2 or
@@ -91,10 +91,19 @@ def measure(directory):
                 for field in ('ms', 'seq', 'tick', 'yaw', 'pitch', 'desk', 'cy'))):
         raise ValueError("Mismatched or invalid pose and frustum logs")
     stream, skipped = images(directory/'steady.bin')
-    h, w = stream['image'].shape[1:]
     if (np.any(stream['eye'] > 1) or np.any(stream['pair'] >= len(pairs)) or
             not np.all(pairs['seq'][stream['pair']] == stream['seq'])):
         raise ValueError("Mismatched pair in image trace")
+    for eye in (0, 1):
+        index = stream['pair'][stream['eye'] == eye].astype(np.int64)
+        if np.any(np.diff(index) <= 0):
+            raise ValueError("Out-of-order images")
+    return pairs, lens, stream, skipped
+
+
+def measure(directory):
+    pairs, lens, stream, skipped = load_trace(directory)
+    h, w = stream['image'].shape[1:]
     records = []
     previous = [None, None]
     low_texture = 0
@@ -106,8 +115,6 @@ def measure(directory):
         if old is None:
             continue
         i = int(old['pair'])
-        if j <= i:
-            raise ValueError("Out-of-order images")
         if j != i+1 or pairs['ms'][i] < 500:
             continue
         src, dst = pairs[i], pairs[j]

@@ -1,6 +1,31 @@
-# GW2VR 0.9.49.12 · Experimental rendering review
+# GW2VR 0.9.49.13 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Repeated scenery in 0.9.49.13
+
+A tower near the Lion’s Arch plaza could lose its roof, then disappear against the sky during gentle turns. Its mesh was present in the desktop draw stream, with a different **number of placements**. The new [scenery logic](Scenery.md) follows stationary members individually. It adds missing rows to the current stereo draw and retires stale whole groups. It changes neither input nor camera distance.
+
+A stationary live game ran a programmed head sweep with two 2,480 × 2,480 targets and an 80 Hz simulated runtime. Each trial lasted about 13 seconds. For two parts of that tower, the audit matched the same physical placement by its unchanged transform within each trial. The IDs are local to each recording.
+
+| Observation | Previous behavior | Updated build |
+| --- | ---: | ---: |
+| Omitted source observations, first part | 15 | 13 |
+| Omitted source observations, second part | 8 | 11 |
+| Individual rows restored | 0 | 24 |
+| Restored rows that were already present | 0 | 0 |
+| Left-eye samples with a bright sky gap in the tracked roof region | 5 / 750 | 0 / 756 |
+| Stereo pairs per second after 1.2 s | 65.9 | 66.4 |
+| 95th percentile time between pairs | 24.3 ms | 23.8 ms |
+| Longest interval | 59.4 ms | 76.5 ms |
+
+The brightness check uses a 21 × 26 region at quarter resolution rotated back to a steady left-eye view. It counts mean luma above 137 when the entire region is in view after 1.2 s. A passing mount briefly obscured the tower in the second run. This check only detects bright holes at this location. The second run also measured shared image drift of 0.079 pixels at the 95th percentile and 0.197 pixels at peak over 1,632 adjacent eye transitions after 500 ms. Local motion, moving lighting, long frames, physical input, streaming and compositor behavior require separate checks. The two sessions had different crowds. The comparison cannot establish a speed gain or a fix for every building.
+
+To repeat the numeric placement audit with a local frame-audit build, add an empty `instance-study` marker alongside `motion-check`, `gentle`, `motion-survey` and `steady-images`. The extra files are capped and disabled in the playable build. `groups.bin` uses the [64-byte record](../tests/InstanceAudit.h) for source observations. In `placements.tsv`, five columns give scene, observed rows, additions, additional indices and expanded draws. Three columns identify scene, draw and added row ID. Match the row ID to the bytes ID in the same recording. `disable-groups` turns off individual restoration for a local comparison.
+
+[MeasureChanges.py](../tools/MeasureChanges.py) reads the same motion trial as [MeasureJitter.py](../tools/MeasureJitter.py). Install the optional NumPy and OpenCV Python packages. Use `python tools/MeasureChanges.py <take> --events changes.tsv` with the folder containing `steady.bin`. It aligns the end of one scene with the start of the next, using headset-only rotation and each eye's actual lens. It ranks changed neighborhoods on a common 620 × 620 grid for the standard 2,480 trial. The shared score allows four grid pixels of horizontal or vertical disparity. The individual results include areas visible in only one eye. The `--every` flag includes frames between scene updates.
+
+A local change is a review candidate. A moving creature, a real shadow, parallax or an animation can also cause one. In the repeat session, a passing mount and its moving shadow appeared in the list alongside the recurring ground brightness change. There was more visible change overall in this busier recording (1.48% of shared pixels compared with 0.46%). Use the recorded pair numbers, locations and source draws to check the cause before attributing a difference to an intervention.
 
 ## Moving pointer in 0.9.49.12
 

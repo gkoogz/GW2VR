@@ -113,11 +113,13 @@ struct Renderer {
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;
         expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&staging)),"Eye readback");
     }
-    std::array<uint32_t,width> scan(NativeStereo& scene,int side,bool rear=false,bool late=false) {
+    std::array<uint32_t,width> scan(NativeStereo& scene,int side,bool rear=false,bool late=false,
+                                    float tanX=1.f,bool history=true) {
         Eye eye;
         eye.up=.6f;eye.down=-.6f;eye.position[0]=side*.032f;
         if(rear) {eye.orientation[1]=1;eye.orientation[3]=0;}
-        scene.draw(ctx.Get(),target.Get(),width,height,eye);
+        eye.left=-tanX;eye.right=tanX;
+        scene.draw(ctx.Get(),target.Get(),width,height,eye,false,true,false,history);
         if(late) scene.draw(ctx.Get(),target.Get(),width,height,eye,false,true,true,false,nullptr,true);
         ctx->CopyResource(staging.Get(),color.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -140,6 +142,188 @@ struct Renderer {
         }
     }
 };
+// Three copies of one rigid part move in and out of GW2's source
+// camera. The third copy stays inside a wider headset frustum.
+struct Repeated {
+    Snapshot draw=fixture(false);
+    good_render::Camera camera{};
+    WalkAvatar player{{0,0,3},true};
+    SurfaceMesh mesh;
+    scenery::InstanceHistory history;
+    struct Row {
+        float x[4],y[4],z[4];
+        explicit Row(float dx):x{1,0,0,dx},y{0,1,0,0},z{0,0,1,20} {}
+    };
+    Repeated() {
+        draw.vs->code=compile(R"(
+            cbuffer Frame:register(b0) {row_major float4x4 clip;};
+            struct V {float4 position:SV_Position; float2 uv:TEXCOORD0;};
+            V main(float2 p:POSITION,float4 x:TEXCOORD1,float4 y:TEXCOORD2,float4 z:TEXCOORD3){
+                V v;
+                float4 q=float4(p,0,1);
+                v.position=mul(float4(dot(x,q),dot(y,q),dot(z,q),1),clip);
+                v.uv=.5;
+                return v;
+            })","vs_5_0");
+        draw.layout={{"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,0},
+            {"TEXCOORD",1,DXGI_FORMAT_R32G32B32A32_FLOAT,0,1,1},
+            {"TEXCOORD",2,DXGI_FORMAT_R32G32B32A32_FLOAT,16,1,1},
+            {"TEXCOORD",3,DXGI_FORMAT_R32G32B32A32_FLOAT,32,1,1}};
+        draw.indices={0,1,2,2,1,3,0,1,2,2,1,3};
+        mesh.parts.push_back({0,{{1,.6f},units,1,-.1f*units}});
+        draw.instanceStride=sizeof(Row);
+        camera.up[1]=1;
+        camera.fov=2*std::atan(.6f);camera.aspect=1/.6f;
+    }
+    scenery::InstancePlan capture(unsigned i,float yaw,std::initializer_list<float> offsets,
+                                  const std::vector<scenery::Point>& actors={}) {
+        camera.front[0]=std::sin(yaw);camera.front[2]=std::cos(yaw);
+        const float c=camera.front[2]*units,s=camera.front[0]*units;
+        const float clip[]{c,0,s,s,0,units/.6f,0,0,-s,0,c,c,0,0,-units*.1f,0};
+        draw.cb=copyBytes(clip,sizeof(clip));
+        draw.instances.clear();
+        draw.instanceCount=unsigned(offsets.size());
+        for(float left:offsets) {
+            const Row pose(left);
+            const auto data=reinterpret_cast<const uint8_t*>(&pose);
+            draw.instances.insert(draw.instances.end(),data,data+sizeof(pose));
+        }
+        return history.update(camera,player,{draw},mesh,i,100*i,actors);
+    }
+    void confirm() {
+        capture(1,0,{-8,12,0});capture(2,.08f,{0,-8,12});
+        capture(3,0,{12,0,-8});capture(4,.06f,{12,-8,0});
+    }
+};
+void retiredBatch(Renderer& r) {
+    Repeated group;
+    group.confirm();
+    auto live=group.draw;
+    const auto& mesh=group.mesh;
+    auto camera=group.camera;
+    auto start=camera;
+    start.position[2]=-1;
+    auto away=camera;
+    away.position[2]=5;
+    for(int kind=0;kind<3;++kind) {
+        NativeStereo first,latest,turn;
+        first.init(r.device.Get(),{live},mesh);
+        first.handOffCache(latest);
+        latest.init(r.device.Get(),{live},mesh);
+        expect(latest.rollAngles(first,start,1000,camera,1100),"Missing stable batch");
+        auto partial=live;
+        if(kind<2) {
+            partial.instanceCount=unsigned(kind+1);
+            partial.instances.resize(partial.instanceStride*partial.instanceCount);
+        } else {
+            const Repeated::Row moved(12.5f);
+            std::memcpy(partial.instances.data(),&moved,sizeof(moved));
+        }
+        latest.handOffCache(turn);
+        turn.init(r.device.Get(),{partial},mesh);
+        expect(turn.count()==1,"Partial return fixture failed");
+        turn.rollAngles(latest,camera,1100,away,1200);
+        r.scan(turn,1);
+        expect(!turn.rollingDraws() && !turn.submission().merged && turn.rollingSuppressed(),
+               "Retained a stale full batch over a partial or moving return");
+        NativeStereo gone;
+        auto unrelated=live;
+        unrelated.indices.insert(unrelated.indices.end(),{0,1,2});
+        turn.handOffCache(gone);
+        gone.init(r.device.Get(),{unrelated},mesh);
+        gone.rollAngles(turn,away,1200,away,1300);
+        expect(gone.count()==1 && !gone.rollingDraws(),"Revived a replaced group after a cull");
+    }
+    std::puts("PASS: partial and changed matrix streams supersede old groups through later turns.");
+}
+void individualPlacement(Renderer& r) {
+    using namespace scenery;
+    Repeated group;
+    group.confirm();
+    Fringe retained;
+    retained.instances=group.capture(5,-.4f,{0,-8});
+    const auto* recovered=retained.instances.find(0);
+    expect(retained.instances.placements==1 && recovered &&
+           recovered->bytes.size()==sizeof(Repeated::Row),"Lost a culled copy in a reordered group");
+    const Repeated::Row missing(12);
+    expect(!std::memcmp(recovered->bytes.data(),&missing,sizeof(missing)),"Wrong recovered instance");
+    expect(group.draw.instanceCount==2 && group.draw.instances.size()==2*sizeof(missing),
+           "Recovery edited the source draw");
+    r.native.init(r.device.Get(),{group.draw},group.mesh,{},true,nullptr,{},nullptr,nullptr,std::move(retained));
+    expect(!r.native.failed() && r.native.instances()==2,"Original instance count changed");
+    auto count=[&](int side,bool history) {
+        auto row=r.scan(r.native,side,false,false,1.8f,history);
+        return std::count(row.begin()+410,row.end(),green);
+    };
+    r.native.beginPair(512);
+    for(int side:{-1,1}) {
+        expect(count(side,true)>5,"Missing static placement in an eye");
+        expect(!count(side,false),"Recovery altered the source depth pass");
+    }
+    r.native.beginPair(2100);
+    expect(!count(1,true),"Stalled pair kept an expired placement");
+    r.native.beginPair(600);
+    expect(!count(-1,true),"Clock reset revived an expired placement");
+    expect(!group.capture(6,-.4f,{0,12,-8}).placements,"Doubled a returning copy");
+    expect(!group.capture(7,0,{0,-8}).placements,"Revived a part missing inside the source view");
+    expect(!group.capture(8,-.4f,{0,-8}).placements,"Revived an invalidated copy");
+    for(int kind=0;kind<9;++kind) {
+        group.history.reset();
+        group.draw.transientGeometry=kind==1;
+        group.draw.overlay=kind==2 ? OverlayBlend::Alpha:OverlayBlend::None;
+        group.draw.material->refractive=kind==3;
+        group.draw.material->screenInputs=kind==4 ? Material::background:0;
+        group.confirm();
+        std::vector<Point> actors;
+        if(kind==5) actors.push_back({12,0,20});
+        auto plan=kind==0 ? group.capture(5,-.4f,{0,-8,13}) :
+                  kind==8 ? group.capture(5,-.4f,{0,0,-8}):
+                  kind==7 ? group.capture(5,-.4f,{}) :
+                  group.capture(kind==6?7:5,-.4f,{0,-8},actors);
+        expect(!plan.placements,"Accepted movement, missing evidence or unsupported input");
+    }
+    {
+        Repeated indexed;
+        indexed.draw.vs->code=compile(R"(
+            float4 main(float2 p:POSITION,float4 x:TEXCOORD1,float4 y:TEXCOORD2,
+                        float4 z:TEXCOORD3,uint n:SV_InstanceID):SV_Position {
+                return x+y+z+float4(p,n,1);
+            })","vs_5_0");
+        indexed.confirm();
+        expect(!indexed.capture(5,-.4f,{0,-8}).placements,"Extended a shader indexed by instance ID");
+    }
+    for(int kind=0;kind<4;++kind) {
+        Repeated invalid;
+        if(kind==0) invalid.draw.layout[2].step=2;
+        if(kind==1) invalid.draw.layout[3].offset=16;
+        if(kind==2) invalid.draw.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        if(kind==3) {invalid.player.position[0]=10;invalid.player.position[2]=20;}
+        invalid.confirm();
+        expect(!invalid.capture(5,-.4f,{0,-8}).placements,"Extended a non-rigid stream or avatar neighbor");
+    }
+    {
+        Repeated crowded;
+        crowded.confirm();
+        crowded.capture(5,-.4f,{0,-8});
+        auto variant=crowded.draw;
+        // A new detail variant of the missing item appears at the
+        // same pivot under another draw. Both rows must never survive.
+        const Repeated::Row changed(12.2f);
+        variant.instanceCount=1;
+        variant.instances=copyBytes(&changed,sizeof(changed));
+        variant.indices.insert(variant.indices.end(),{0,1,2});
+        crowded.mesh.parts.push_back({1,crowded.mesh.parts[0].source});
+        auto next=crowded.history.update(crowded.camera,crowded.player,{crowded.draw,variant},
+                                         crowded.mesh,6,600);
+        expect(!next.placements,"Retained an old copy over a nearby replacement mesh");
+        expect(!crowded.capture(7,-.4f,{0,-8}).placements,"Revived a displaced detail level");
+    }
+    group.history.reset();group.confirm();
+    for(unsigned i=5;i<=21;++i)
+        expect(group.capture(i,-.4f,{0,-8}).placements==unsigned(i<=20),
+               "Retention lifetime advanced without a fresh observation");
+    std::puts("PASS: per-placement camera culling, reordering, expiry, return, actor and movement vetoes.");
+}
 void shaderTurn(Renderer& r) {
     // Capacity pressure must evict the least recently used program first.
     // A noncopyable record also checks that the eviction scan only borrows.
@@ -379,6 +563,8 @@ int main() try {
     replay(r,true);
     shaderTurn(r);
     walking(r);
+    individualPlacement(r);
+    retiredBatch(r);
     expect(r.device->GetDeviceRemovedReason()==S_OK,"Lost instance device");
     std::puts("PASS: instanced stream calibration, three UV selections, two draw orders, 8/4 px disparity and truncation.");
     return 0;

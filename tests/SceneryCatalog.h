@@ -1,5 +1,5 @@
 #pragma once
-#include "SceneryMotion.h"
+#include "InstanceHistory.h"
 #include <limits>
 
 namespace vr::scenery {
@@ -17,6 +17,7 @@ struct Fringe {
     unsigned sample{};
 #endif
     MotionPermits motion;
+    InstancePlan instances;
     std::vector<Token> tags;
     std::vector<Permit> missing;
     static constexpr unsigned maxAge=1600;

@@ -1,6 +1,7 @@
 #pragma once
 #ifdef GW2VR_FRAME_AUDIT
 #include "CapturedBatch.h"
+#include "InstanceAudit.h"
 #include <cstdio>
 #include <map>
 #include <tuple>
@@ -101,6 +102,7 @@ struct MotionSurvey {
 inline void auditScenery(const CapturedBatch& scene,const CameraFit& fit) noexcept {
     const auto id=scene.sequence;
     try {static MotionSurvey tmp;tmp.observe(scene);} catch(...) {}
+    try {static InstanceAudit groups;groups.sample(scene);} catch(...) {}
     if(!id || id>600 || (id>5 && id%12)) return;
     try {
         using Group=std::tuple<unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned>;
