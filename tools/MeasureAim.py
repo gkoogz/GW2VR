@@ -49,9 +49,14 @@ def measure(raw, pairs, warmup=700, moving=False, common=None):
     if max(np.ptp(pairs[k]) for k in "xyz") > .01 or np.ptp(np.unwrap(pairs["desk"])) > .001:
         raise ValueError("Hold the character and virtual seat still")
     ids = raw["id"]
+    first = raw["first"] if "first" in raw.dtype.names else np.ones_like(ids)
+    restart = np.diff(first) != 0
+    if (first[0] != 1 or np.any(first[1:][restart] != ids[1:][restart])
+            or np.any((raw["measured"] > 0) & (raw["measured"] < first))):
+        raise ValueError("Depth crossed a cursor restart")
     if (np.any(ids != np.arange(1, len(raw)+1)) or np.any(raw["measured"] % 1)
             or np.any(raw["measured"] < 0) or np.any(raw["measured"] >= ids)
-            or np.any(np.diff(raw["measured"]) < 0)
+            or np.any((np.diff(raw["measured"]) < 0) & ~restart)
             or np.any(np.diff(raw["tick"]) < 0) or np.any(raw["metres"] < 0)
             or (not moving and any(np.ptp(raw[k]) > .00001 for k in ("x", "y")))
             or any(np.min(raw[k]) < 0 or np.max(raw[k]) >= 1 for k in ("tx", "ty", "x", "y"))):
@@ -61,7 +66,10 @@ def measure(raw, pairs, warmup=700, moving=False, common=None):
     samples, index = np.unique(raw["measured"], return_index=True)
     present = samples > 0
     source = samples[present].astype(int)-1
-    valid = raw["ms"][source] >= warmup
+    # The game thread can finish a few ticks after the last eye pair.
+    # Interpolating beyond that frame would silently recycle the last pose.
+    within = (raw["tick"] >= pairs["tick"][0]) & (raw["tick"] <= pairs["tick"][-1])
+    valid = (raw["ms"][source] >= warmup) & within[source]
     if common is not None:
         valid &= np.isin(samples[present], common)
     rows = raw[source[valid]]
@@ -84,7 +92,7 @@ def measure(raw, pairs, warmup=700, moving=False, common=None):
             shown[field] = rows[tip_name]
     tip = directions(shown, np.where(anchor != 0, anchor, z), observer)
     # A skip cannot be reported as the nominal one-tick change.
-    adjacent = np.diff(rows["id"]) == 1
+    adjacent = (np.diff(rows["id"]) == 1) & (np.diff(first[source[valid]]) == 0)
     if adjacent.sum() < 5:
         raise ValueError("No consecutive samples")
 
@@ -107,7 +115,8 @@ def measure(raw, pairs, warmup=700, moving=False, common=None):
                     jumps_above_half_degree=int((step > .5).sum()))
 
     difference = angles(tip, live)
-    return dict(sampled=len(z), submitted=int((raw["ms"] >= warmup).sum()),
+    eligible = (raw["ms"] >= warmup) & within
+    return dict(restarts=int(np.sum(restart & eligible[1:])), sampled=len(z), submitted=int(eligible.sum()),
                 adjacent=int(adjacent.sum()), pinned=int((anchor != 0).sum()),
                 difference_deg=summaries(difference),
                 mismatch_above_half_degree=int((difference > .5).sum()),
@@ -127,6 +136,10 @@ def review(path):
         def path(k):
             return raw[raw["k"] == k]
         common = {}
+        if "first" in raw.dtype.names:
+            for k in range(9, 18):
+                if not np.array_equal(path(k)["first"], path(k+9)["first"]):
+                    raise ValueError("Unpaired cursor restarts")
         for k in range(9, 18):
             for name in ("x", "y", "id", "tick", "fx", "fy", "ms"):
                 if not np.array_equal(path(k)[name], path(k+9)[name]):

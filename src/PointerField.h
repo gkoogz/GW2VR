@@ -22,9 +22,9 @@ struct PointerField {
     // Limit the maximum gain at the expanding edge to less than 3.
     // A gentler taper on the compressed side keeps off-centre targets
     // reachable while retaining a positive slope at both endpoints.
-    static constexpr float expand=.065f,expandRate=.53f;
-    static constexpr float compress=.037f,compressRate=1.055f;
-    static constexpr float maxShift=.35f;
+    static constexpr float expand=.006f,expandRate=.60f;
+    static constexpr float compress=.004f,compressRate=1.01f;
+    static constexpr float maxShift=.50f;
     static float apply(float u,float bias) noexcept {
         if(!bias || !(u>0 && u<1)) return u;
         const float a=std::abs(bias);

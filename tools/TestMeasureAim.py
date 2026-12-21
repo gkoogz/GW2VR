@@ -12,7 +12,7 @@ class TestMeasureAim(unittest.TestCase):
         def blank(names):
             return np.zeros(50, dtype=[(key, "f8") for key in names.split()])
 
-        raw = blank("id tick ms x y tx ty fx fy measured metres cx cy cz dx dy dz ux uy uz pinned tipX tipY w h")
+        raw = blank("id tick ms x y tx ty fx fy measured metres cx cy cz dx dy dz ux uy uz pinned tipX tipY w h first")
         pairs = blank("tick desk x y z")
         raw["id"] = 1+np.arange(len(raw))
         raw["tick"] = raw["ms"] = pairs["tick"] = raw["id"]*20
@@ -22,6 +22,7 @@ class TestMeasureAim(unittest.TestCase):
         raw["cx"] = 2
         raw["pinned"] = 30
         raw["measured"] = np.maximum(0, raw["id"]-2)
+        raw["first"] = 1
         raw["metres"][1::2] = 30
         raw["metres"][2::2] = 8
         return raw, pairs
@@ -47,6 +48,20 @@ class TestMeasureAim(unittest.TestCase):
             raw[k][12] += .04
         m = measure(raw, pairs, 0, moving=True)
         self.assertEqual(m["displayed"]["excess_above_half_degree"], 2)
+
+    def test_stopped_headset(self):
+        raw, pairs = self.example()
+        r = measure(raw, pairs[2:-8], 0)
+        self.assertEqual((r["submitted"], r["sampled"], r["adjacent"]), (40, 40, 39))
+
+    def test_restarts(self):
+        raw, pairs = self.example()
+        raw["first"][25:] = 26
+        with self.assertRaisesRegex(ValueError, "restart"):
+            measure(raw, pairs, 0)
+        raw["measured"][25:27] = 0
+        r = measure(raw, pairs, 0)
+        self.assertEqual((r["restarts"], r["sampled"], r["adjacent"]), (1, 46, 44))
 
     def test_dropped(self):
         raw, pairs = self.example()

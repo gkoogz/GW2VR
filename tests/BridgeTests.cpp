@@ -1,5 +1,6 @@
 // Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
 #include "Session.h"
+#include "PointerDepth.h"
 #include "FakeXR.h"
 #include "good_render.h"
 #include <chrono>
@@ -59,6 +60,47 @@ struct Device {
     }
 };
 
+void cursorReadback(Device& game) {
+    constexpr int width=2560,height=162;
+    auto raw=game.texture(width,height,DXGI_FORMAT_R32_FLOAT,0);
+    std::vector<float> pattern(width*height);
+    for(int j=0;j<height;++j) for(int i=0;i<width;++i)
+        pattern[j*width+i]=.1f+float(j*width+i)*.000001f;
+    game.ctx->UpdateSubresource(raw.Get(),0,nullptr,pattern.data(),width*sizeof(float),0);
+    good_render::Camera camera{};
+    camera.front[2]=1;camera.up[1]=1;
+    const float feet[3]{},arm[]{0,2,-5};
+    PointerDepth depth;
+    uint64_t now=200;
+    auto probe=[&](int x,int y,bool desk) {
+        depth.clear();
+        const auto u=(x+.5f)/width,v=(y+.5f)/height;
+        expect(depth.collect(now,u,v)<0 && !depth.patch(),"Stale cursor data after reset");
+        const auto seq=depth.submitted;
+        auto s=PointerSample::capture(camera,{1,.6f},feet,u,v,u,v,seq,desk?arm:nullptr);
+        depth.submit(game.gpu.Get(),raw.Get(),now,s,100);
+        game.ctx->Flush(); // test only
+        waitFor([&]{return depth.collect(now+1,u,v)>=0;},"Missing asynchronous cursor depth");
+        const auto* p=depth.patch();
+        expect(depth.received==seq && p && depth.sample.serial==(desk?seq:0),"Crossed cursor reads");
+        auto checkPixel=[&](int a,int b) {
+            const float f=p->read((a+.5f)/width,(b+.5f)/height);
+            expect(std::abs(f-1.f/(100*pattern[b*width+a]))<1.e-6f,"Bad cursor depth from GPU");
+        };
+        checkPixel(x,y);
+        if(desk) {
+            checkPixel(std::max(x-64,0),std::min(height-1,y+64));
+            checkPixel(std::min(width-1,x+64),std::max(y-64,0));
+        } else expect(p->box.cols==1 && p->box.rows==1,"Orbit read unnecessary neighbours");
+        expect(depth.collect(now+91,u,v)<0,"Old cursor query remained usable");
+        now+=110;
+    };
+    probe(643,81,true);
+    probe(0,0,true);
+    probe(width-1,height-1,true);
+    probe(22,111,false);
+}
+
 void settingsTest() {
     auto path = std::filesystem::current_path() / ("test-" + std::to_string(GetCurrentProcessId()) + ".txt");
     Settings s;
@@ -106,6 +148,7 @@ int main() try {
         std::puts("No D3D11 GPU available. Skipping hardware test.");
         return 77;
     }
+    cursorReadback(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
     auto color = game.texture(640, 360, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF445566);

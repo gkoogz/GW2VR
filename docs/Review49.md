@@ -1,6 +1,17 @@
-# GW2VR 0.9.49.17 · Experimental rendering review
+# GW2VR 0.9.49.18 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## First mouse movement after a drag in 0.9.49.18
+
+The first moving pointer can now aim from the Fixed Mode seat without waiting for the mouse to stop. Start from the preceding depth read and apply the entire physical delta in that projection. Require consecutive submission numbers, a recent sample, matching mouse positions and a continuous camera. The old and new positions may share a clock tick. Reject warps, teleports, changes of seat and surfaces behind the observer. Orbit mode retains its own projection.
+
+The depth read covers at most 129 × 129 floats in Fixed Mode. Project the requested ray into the previous game camera and check candidate distances along its line in the image. Prefer agreement with the measured surface and nearby texels. A missed read never waits for the GPU. The older single-point estimate still works when the line misses the patch, the baseline is too small or there is no good candidate. The window and both eyes still agree on the game pixel. The desktop rectangle keeps all four endpoints and accepts larger offsets during a turn.
+
+- `Bridge` reads a known pattern through the hardware staging ring, including its clipped corners. `CameraAim` checks the first moving contact with parallax, incompatible samples and the expanded coordinate range.
+- The simulator's `pointer-study`, `pointer-motion` and `pointer-restart` markers run matched virtual probes on the actual depth feed. They do not issue mouse events. After every 40 samples the moving probes start over. `tools/MeasureAim.py` rejects readings from an earlier run, matches by submission number, limits the comparison to recorded stereo time and checks the exact game pixel.
+- In Lion’s Arch with 2480 × 2480 simulated eyes and a 36° horizontal sweep, nine moving probes had 117 restarts after warmup. A step exceeding the requested movement by over 0.5° occurred twice in 3,830 adjacent comparisons, versus 171 with the same mouse paths aiming from GW2’s camera. Both jumps were at the left edge. Stationary probes had zero steps above 0.5° in 3,989 comparisons. These controls use the same executable and scene.
+- The displayed tip still differed from the nearest surface by more than 0.5° on 136 of 4,262 moving samples. A silver tip warns of depth disagreement. A wider, faster head turn can also take the desired point beyond the game rectangle. These measurements test motion and projection. A wearer still needs to check actual target selection and comfort.
 
 ## Turning during uneven game updates in 0.9.49.17
 

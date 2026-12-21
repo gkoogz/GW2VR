@@ -10,7 +10,7 @@ constexpr double rad=3.14159265358979323846/180;
 void require(bool pass,const char* what) {if(!pass)throw std::runtime_error(what);}
 void pointerField() {
     using vr::PointerField;
-    for(int w:{320,1280,2560,3840}) for(int k=-35;k<=35;++k) {
+    for(int w:{320,1280,2560,3840}) for(int k=-50;k<=50;++k) {
         float bias=k*.01f;
         int previous=-1;
         for(int p=0;p<w;++p) {
@@ -228,7 +228,91 @@ void deskMotion() {
     require(advance(129,.90f,arm)>0,"No aim after warp");
     require(!advance(427,.898f,arm),"Stale motion steered aim");
 }
+void movingStart() {
+    constexpr vr::Lens lens{1.f,.5625f};
+    const float feet[]{100,100,100},arm[]{1,3,-8};
+    good_render::Camera base{};
+    base.front[2]=1;base.up[1]=1;
+    for(int i=0;i<3;++i) base.position[i]=feet[i]-15*base.front[i];
+    // Start immediately in motion. The last camera, arm and raw coordinate
+    // must all travel with the read, including when ticks are identical.
+    auto start=[&](int reject) {
+        constexpr int w=2560,h=1440;
+        constexpr float u=1200.5f/w,v=756.5f/h;
+        float mouse=reject==7 ? .1f:u+.0125f;
+        const float vertical=v-.009f;
+        vr::PointerAim aim;
+        aim.update(100,base,lens,feet,u,v,-1,true,nullptr,arm,10);
+        const auto read=vr::PointerSample::capture(base,lens,feet,u,v,u,v,reject==1 ? 9:10,
+                                                    reject==2 ? nullptr:arm);
+        auto cam=base;
+        const float s=std::sin(.035f),c=std::cos(.035f);
+        cam.front[0]=-s;cam.front[2]=c;
+        float here[]{feet[0]+(reject==3 ? 5.f:.07f),feet[1],feet[2]};
+        float nowArm[]{arm[0]+(reject==4 ? .5f:0),arm[1],arm[2]};
+        for(int i=0;i<3;++i) cam.position[i]=here[i]-15*cam.front[i];
+        const auto field=aim.update(reject==5 ? 192:100,cam,lens,here,mouse,vertical,
+                                    reject==6 ? .2f:1.f/33,reject!=8,&read,nowArm,11);
+        const auto mark=aim.contact();
+        if(reject) {
+            require(mark.z==0,"Attached an incompatible moving probe");
+            return;
+        }
+        const float ax=((2*u-1)*33-1)/26+2*(mouse-u);
+        const float ay=((1-2*v)*lens.tanY*33-3)/26+2*(v-vertical)*lens.tanY;
+        const float x=ax*26+1,y=(ay*26+3)/lens.tanY,z=18;
+        const float depth=15-s*x+c*z;
+        const float tx=.5f+.5f*(x*c+s*z)/depth,ty=.5f-.5f*y/depth;
+        require(mark.z>0 && std::abs(mark.z-depth)<.0002f &&
+                std::abs(mark.x-tx)<.00001f && std::abs(mark.y-ty)<.00001f &&
+                std::abs(vr::PointerField::apply(mouse,field.x)-tx)<.00001f &&
+                std::abs(vr::PointerField::apply(vertical,field.y)-ty)<.00001f,
+                "Lost physical delta on the first moving desk sample");
+    };
+    for(int i=0;i<=8;++i) start(i);
+}
+
+void depthPatch() {
+    using vr::PointerRect;
+    for(int width:{1,7,320,1919,2560,4096}) for(int height:{1,9,720,1200}) {
+        for(int x:{0,width/2,width-1}) for(int y:{0,height/2,height-1}) for(bool desk:{true,false}) {
+            auto b=PointerRect::around(width,height,x,y,desk);
+            require(b.cols<=PointerRect::side && b.rows<=PointerRect::side &&
+                    b.left>=0 && b.left<=x && b.left+b.cols>x && b.left+b.cols<=width &&
+                    b.top>=0 && b.top<=y && b.top+b.rows>y && b.top+b.rows<=height &&
+                    (desk || (b.rows==1 && b.cols==1)),"Unsafe cursor depth box");
+        }
+    }
+    const auto b=PointerRect::around(1000,800,550,400,true);
+    constexpr int pitch=64;
+    float data[pitch*51]{};
+    std::fill_n(data,pitch*51,.2f);
+    vr::PointerPatch p{b,data,pitch,100};
+    const int i=(400-b.top)*pitch+550-b.left;
+    require(p.read(.4f,.5f)<0 && p.read(.55f,.5f)==.05f,"Patch bounds or pitch");
+    data[i]=std::numeric_limits<float>::quiet_NaN();
+    require(p.read(.55f,.5f)<0,"Bad depth in patch");
+    data[i]=1;
+    require(!p.read(.55f,.5f),"No far-plane read");
+    data[i]=.2f;
+    vr::CameraDelta d{};
+    d.rotation[0]=d.rotation[4]=d.rotation[8]=1;
+    const auto solve=[&]{return p.resolve(d,{1,.8f},0,0,.04f,.03f);};
+    require(solve()==.03f,"Invented parallax without a baseline");
+    d.translation[0]=2;d.translation[2]=.5f;
+    require(std::abs(solve()-1.f/19.5f)<.0008f,"Patch did not find the surface");
+    d.translation[0]=-2;
+    require(solve()==.03f,"Matched a surface outside the patch");
+    d.translation[0]=0;d.translation[1]=-1.6f;
+    auto vertical=PointerRect::around(1000,800,500,440,true);
+    p.box=vertical;
+    require(std::abs(solve()-1.f/19.5f)<.0008f,"Vertical epipolar line");
+    d.rotation[8]=-1;
+    require(solve()==.03f,"Sampled behind the camera");
+}
 void run() {
+    movingStart();
+    depthPatch();
     deskMotion();
     stationaryContact();
     pointerField();

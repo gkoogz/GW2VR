@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.17 · Turning at your desk
+# GW2 VR 0.9.49.18 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -22,7 +22,7 @@ In Fixed Mode, **Settings** shows the actual distance and height during play. Th
 
 The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the bright tip of the dark gold wedge. Only its body rocks. Gold means the tip agrees with the visible surface. Silver means the cursor points into the sky or another surface crosses that line of sight. If you see silver, check the game's hover feedback before clicking. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
 
-In Fixed Mode, the pointer aims from your seat. Moving the mouse changes its direction. Depth updates adjust its distance. This reduces sideways jumps during head turns. The add-on sends GW2 the hover pixel under that tip. In Orbit mode, the pointer uses GW2's camera position.
+In Fixed Mode, the pointer aims from your seat. You can move the mouse immediately after releasing a camera drag. Moving the mouse changes the direction of the pointer. Depth updates adjust its distance. This reduces sideways jumps during head turns. The add-on sends GW2 the hover pixel under that tip. In Orbit mode, the pointer uses GW2's camera position.
 
 GW2 chooses what the click hits. Something passing in front can take the click, even while the tip stays steady. The Windows cursor can be elsewhere on the monitor. Close to an edge, the correction tapers to keep all four corners reachable. A normal mouse drag hides the wedge and gives you the camera. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 
