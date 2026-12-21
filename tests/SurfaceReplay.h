@@ -120,8 +120,7 @@ class SurfaceReplay {
         if(!s.surfaceOnly || !s.vs || s.indices.empty() || s.indices.size()%3 || !s.stride ||
            s.cb.empty() || s.cb.size()%16 || s.cb.size()>65536 ||
            s.cull<D3D11_CULL_NONE || s.cull>D3D11_CULL_BACK ||
-           !s.instanceCount || (s.instanceCount>1 && !s.instanceStride) ||
-           uint64_t(s.instanceCount)*s.instanceStride!=s.instances.size()) return false;
+           !s.validInputRows()) return false;
         if(s.streamedVB && (!stream || s.streamedVB.get()!=ticket ||
             uint64_t(s.vbOffset)+s.vbBytes>streamBytes)) return false;
         if(*std::max_element(s.indices.begin(),s.indices.end())>=(s.streamedVB?s.vbBytes:s.vb.size())/s.stride) return false;

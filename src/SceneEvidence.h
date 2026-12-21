@@ -22,12 +22,12 @@ struct PlayerEvidence {
 };
 struct TravelEvidence {
     unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{},continued{};
-    unsigned segment{},previous{},withheld{};
+    unsigned segment{},previous{},withheld{},recovered{};
     void add(const TravelEvidence& e) noexcept {
         moving+=e.moving;measured+=e.measured;aligned+=e.aligned;
         translated+=e.translated;rejected+=e.rejected;
         freshOnOlderScene+=e.freshOnOlderScene;continued+=e.continued;
-        segment+=e.segment;previous+=e.previous;withheld+=e.withheld;
+        segment+=e.segment;previous+=e.previous;withheld+=e.withheld;recovered+=e.recovered;
     }
 };
 struct Registration {
@@ -38,16 +38,21 @@ struct Registration {
 // Per-capture staging and per-presentation eye counts are separate.
 // A display may issue the same imported scene more than once.
 struct InputEvidence {
-    unsigned layouts{},ordinary{},unbound{},varying{},placed{};
+    unsigned layouts{},ordinary{},unbound{},varying{},placed{},split{};
     unsigned vertexReads{},vertexStaged{},vertexReady{},positionBudget{},kiB{};
-    struct Eye {unsigned placed{},mapped{};} eye[2]{};
+    unsigned vertexWait{},pixelWait{},depthWait{},pageWait{},textureWait{};
+    struct Eye {unsigned placed{},mapped{},split{};} eye[2]{};
     void add(const InputEvidence& e) noexcept {
         layouts+=e.layouts;ordinary+=e.ordinary;unbound+=e.unbound;varying+=e.varying;placed+=e.placed;
+        split+=e.split;
         vertexReads+=e.vertexReads;vertexStaged+=e.vertexStaged;vertexReady+=e.vertexReady;
         positionBudget+=e.positionBudget;kiB+=e.kiB;
+        vertexWait+=e.vertexWait;pixelWait+=e.pixelWait;
+        depthWait+=e.depthWait;pageWait+=e.pageWait;textureWait+=e.textureWait;
         for(unsigned i=0;i<2;++i) {
             eye[i].placed+=e.eye[i].placed;
             eye[i].mapped+=e.eye[i].mapped;
+            eye[i].split+=e.eye[i].split;
         }
     }
 };

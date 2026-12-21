@@ -81,7 +81,7 @@ struct VertexInput {
         for(size_t i=0;i<s.layout.size();++i) {
             const auto& a=s.layout[i];
             layout[i]={a.semantic.c_str(),a.index,a.format,a.slot,a.offset,
-                       a.slot?D3D11_INPUT_PER_INSTANCE_DATA:D3D11_INPUT_PER_VERTEX_DATA,a.step};
+                       a.step?D3D11_INPUT_PER_INSTANCE_DATA:D3D11_INPUT_PER_VERTEX_DATA,a.step};
         }
         return device->CreateInputLayout(layout,UINT(s.layout.size()),code.data(),code.size(),dst);
     }

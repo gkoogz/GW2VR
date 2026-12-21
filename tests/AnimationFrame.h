@@ -31,7 +31,7 @@ struct AnimationFrame {
     uint64_t time{};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
-    bool registered{},conflict{};
+    bool registered{},conflict{},retried{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
     // bindings shared by that pair of consecutive captures, including

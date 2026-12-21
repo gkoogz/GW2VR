@@ -174,22 +174,34 @@ public:
         return true;
     }
 
-    // No CPU payload copy at map time. Keep ownership of every page, even
-    // when a neighboring Map fails. A failed view is never handed to a draw.
-    void map(ID3D11DeviceContext* ctx) {
-        if(!views_.empty()) return;
+    // An individual page can contain hundreds of unrelated draws. A busy
+    // page in the primary scene must not look like a hundred objects vanished.
+    // Return every borrowed view before deferring, retaining the checkouts
+    // (including the original bytes) until the next producer callback.
+    template<class Context> bool mapReady(Context* ctx,bool deferBusy=true) {
+        if(!views_.empty()) return true;
         views_.resize(pages_.size());
         for(size_t i=0;i<pages_.size();++i) {
             auto& page=pages_[i];
             ++stats.maps;
             D3D11_MAPPED_SUBRESOURCE m{};
-            if(FAILED(ctx->Map(page.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
+            const auto hr=ctx->Map(page.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+            if(hr==DXGI_ERROR_WAS_STILL_DRAWING && deferBusy) {
+                for(size_t j=0;j<i;++j) if(views_[j].data)
+                    ctx->Unmap(pages_[j].buffer.Get(),0);
+                views_.clear();
+                return false;
+            }
+            if(FAILED(hr)) {
                 ++stats.failures;
                 continue;
             }
             views_[i]={static_cast<const uint8_t*>(m.pData),page.used};
         }
+        return true;
     }
+    // Optional independent captures have no continuation after this call.
+    void map(ID3D11DeviceContext* ctx) {mapReady(ctx,false);}
     // A short-lived view for checking the streamed part of the player
     // before the CPU worker takes over. Use only on the producer, while
     // mapped. No staging pointer belongs to an animation packet.
@@ -233,6 +245,8 @@ public:
                uint64_t(s.gpuOffset)+s.vertexBytes>ticket_->bytes)) continue;
             const auto src=view.data+s.at;
             const auto limit=s.vertexBytes/out.stride;
+            if(out.splitVertices && (!out.instanceStride || out.instanceCount!=1 ||
+               s.vertexBytes%out.stride || s.instanceBytes!=uint64_t(limit)*out.instanceStride)) continue;
             const auto count=s.shape.direct?limit:s.indexBytes/s.indexSize;
             UINT high{};
             stats.payload+=s.indexBytes;
@@ -263,7 +277,11 @@ public:
             } else out.vb.assign(vb+s.low*out.stride,vb+(high+1)*out.stride);
             if(s.instanceBytes) {
                 const auto instance=vb+cpuVertexBytes;
-                out.instances.assign(instance,instance+s.instanceBytes);
+                if(out.splitVertices) {
+                    // The same index selects both attributes. Do this on
+                    // the worker after validating every referenced row.
+                    out.instances.assign(instance+s.low*out.instanceStride,instance+(high+1)*out.instanceStride);
+                } else out.instances.assign(instance,instance+s.instanceBytes);
             }
             stats.payload+=UINT(out.vb.size())+s.instanceBytes;
             indices.accept(s,UINT(accepted));

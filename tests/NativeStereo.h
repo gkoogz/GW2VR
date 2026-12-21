@@ -68,7 +68,7 @@ public:
         PlayerSubmission player;
         PoseCoverage::Mask moved;
         unsigned groupMoved{},groupTagged{};
-        unsigned placed{},mapped{};
+        unsigned placed{},mapped{},split{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
         unsigned omitted{};
@@ -140,7 +140,7 @@ private:
         ClipSource source;
         Ptr<ID3D11VertexShader> vs;
         VertexBinding vertexMap;
-        bool singlePlacement{};
+        bool singlePlacement{},splitVertices{};
         Ptr<ID3D11GeometryShader> gs;
         Ptr<ID3D11PixelShader> ps;
         Ptr<ID3D11InputLayout> layout;
@@ -769,12 +769,7 @@ private:
            !s.stride || *std::max_element(s.indices.begin(),s.indices.end())>=(s.vertexRange()?s.vbBytes:s.vb.size())/s.stride)
             throw std::runtime_error("Incomplete original material draw");
         const bool instanced=!s.instances.empty();
-        if(!s.instanceCount || (!instanced && (s.instanceCount!=1 || s.instanceStride)) ||
-           (instanced && (!s.instanceStride || s.instanceStride>256 ||
-            uint64_t(s.instanceCount)*s.instanceStride!=s.instances.size())) ||
-           std::any_of(s.layout.begin(),s.layout.end(),[](const auto& a){return a.slot>1 || a.slot!=a.step;}) ||
-           std::any_of(s.layout.begin(),s.layout.end(),[](const auto& a){return a.slot==1;})!=instanced)
-            throw std::runtime_error("Incomplete instance stream");
+        if(!s.validInputRows()) throw std::runtime_error("Incomplete vertex or instance stream");
         Call d;
         d.witness.ticket=s.witness;
         if(s.cull<D3D11_CULL_NONE || s.cull>D3D11_CULL_BACK)
@@ -782,6 +777,7 @@ private:
         d.rasterIndex=2u*(unsigned(s.cull)-1u)+unsigned(s.frontCCW);
         d.overlay=s.overlay;
         d.singlePlacement=s.singlePlacement;
+        d.splitVertices=s.splitVertices;
         if(s.vs->vertex.active() && !d.vertexMap.prepare(device_.Get(),cache.vertexMaps,s.vs->vertex,
            s.vertexSample,[this](const D3D11_SAMPLER_DESC& desc){return sampler(desc);}))
             throw std::runtime_error("Missing position texture");
@@ -844,7 +840,7 @@ private:
             // with the current mesh, material, lighting and draw order.
             // Source calibration, saved groups and camera clearance use
             // the original prefix only. Failure keeps the ordinary stream.
-            const auto* extra=!interval && !s.surfaceOnly ? fringe_.instances.find(drawIndex) : nullptr;
+            const auto* extra=!interval && !s.surfaceOnly && !s.splitVertices ? fringe_.instances.find(drawIndex) : nullptr;
             if(extra && extra->stride==s.instanceStride && extra->oldest &&
                !extra->bytes.empty() && extra->bytes.size()%s.instanceStride==0 &&
                extra->bytes.size()/s.instanceStride<=scenery::InstancePlan::maxPlacements) try {
@@ -884,7 +880,7 @@ private:
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
         else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,s.indices.size()*4,s.indices.data());
-        const bool matrixRows=instanced && !skeletal && s.overlay==OverlayBlend::None &&
+        const bool matrixRows=instanced && !s.splitVertices && !skeletal && s.overlay==OverlayBlend::None &&
                               (s.instanceStride==48 || s.instanceStride==64);
         if(instanced && (d.retainable || matrixRows)) {
             // A group can return after the buffer cache has expired. Its
@@ -2029,7 +2025,7 @@ public:
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None) continue;
 #ifdef GW2VR_FRAME_AUDIT
-                if(omitRestored && (call.singlePlacement || call.vertexMap.texture)) {
+                if(omitRestored && (call.singlePlacement || call.splitVertices || call.vertexMap.texture)) {
                     ++submission_.omitted;
                     continue;
                 }
@@ -2223,6 +2219,7 @@ public:
                 }
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
                 submission_.placed+=call.singlePlacement;
+                submission_.split+=call.splitVertices;
                 submission_.mapped+=bool(call.vertexMap.texture);
 #ifdef GW2VR_FRAME_AUDIT
                 if(trace && effectsOnly) trace->drawn(ctx,call);

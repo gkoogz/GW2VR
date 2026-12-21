@@ -86,7 +86,7 @@ class InstanceHistory {
            s.surfaceOnly || s.overlay!=OverlayBlend::None || s.material->screenInputs ||
            s.material->refractive || s.transientGeometry || s.extendedShadow || skinned(s) ||
            s.indices.size()<12 || s.indices.size()>InstancePlan::maxIndices ||
-           !s.instanceCount || s.instanceCount>groupLimit ||
+           !s.instanceCount || s.instanceCount>groupLimit || s.splitVertices || s.singlePlacement ||
            (s.instanceStride!=48 && s.instanceStride!=64) ||
            s.instances.size()!=size_t(s.instanceStride)*s.instanceCount) return false;
         unsigned rows=0;

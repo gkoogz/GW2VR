@@ -37,18 +37,20 @@ def submissions(path, pose):
     entries = {}
     for line in path.read_text().splitlines():
         fields = list(map(int, line.split()))
-        if len(fields) != 8 or min(fields) < 0:
+        if len(fields) == 8:  # 0.9.49.27 has no second per-vertex stream
+            fields.append(0)
+        if len(fields) != 9 or min(fields) < 0:
             raise ValueError("Invalid input count")
-        n, side, alternate, omit, draws, placed, mapped, dropped = fields
+        n, side, alternate, omit, draws, placed, mapped, dropped, split = fields
         if n != pose:
             continue
         k = side, alternate
         if k in entries or k not in ((0, 0), (1, 0), (0, 1)):
             raise ValueError("Invalid or duplicate control")
-        if (omit not in (0, 1) or (omit and (placed or mapped)) or
-                (not omit and dropped) or max(placed, mapped) > draws):
+        if (omit not in (0, 1) or (omit and (placed or mapped or split)) or
+                (not omit and dropped) or max(placed + split, mapped) > draws):
             raise ValueError("Inconsistent omission mode")
-        entries[k] = (omit, draws, placed, mapped, dropped)
+        entries[k] = (omit, draws, placed, mapped, split, dropped)
     if len(entries) != 3 or entries[0, 0] != entries[1, 0]:
         raise ValueError("Missing control or unequal stereo submissions")
     a, b = entries[0, 0], entries[0, 1]
@@ -56,10 +58,10 @@ def submissions(path, pose):
         raise ValueError("Both passes use the same inputs")
     control, full = (a, b) if a[0] else (b, a)
     if (not control[-1] or control[-1] + control[1] != full[1] or
-            not max(full[2:4]) <= control[-1] <= sum(full[2:4])):
+            not max(full[2] + full[4], full[3]) <= control[-1] <= sum(full[2:5])):
         raise ValueError("The additional draws do not account for the control")
     return dict(native_is_control=bool(a[0]), control_draws=control[1], full_draws=full[1],
-                placements=full[2], vertex_textures=full[3], omitted=control[4])
+                placements=full[2], vertex_textures=full[3], split_vertices=full[4], omitted=control[-1])
 
 
 def compare(eye, source, restored, baseline=None):

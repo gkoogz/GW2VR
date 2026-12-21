@@ -53,7 +53,7 @@ class MaterialCapture {
     std::vector<DiffusePair> diffusePairs_;
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
-    void tryMap(ID3D11DeviceContext* c,Plane& p) noexcept {
+    template<class Context> void tryMap(Context* c,Plane& p) noexcept {
         auto& image=*p.result;
         D3D11_MAPPED_SUBRESOURCE m{};
         const HRESULT hr=c->Map(p.staging.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
@@ -872,7 +872,8 @@ public:
     // The producer owns the context and every COM reference in planes_.
     // A mapped staging resource remains untouched until the copy job ends.
     // The copy worker reads only addresses and ordinary host-side data.
-    void mapReadback(ID3D11DeviceContext* c) {
+    void mapReadback(ID3D11DeviceContext* c) {mapReadback(c,c);}
+    template<class Context> void mapReadback(ID3D11DeviceContext* c,Context* reader) {
         sealGpu(); // Also supports stand-alone callers without DrawBatch.
         versions_.resolve(c);
         normals_.resolve(c);
@@ -881,13 +882,13 @@ public:
 #endif
         for(auto& p:planes_) {
             const auto& image=*p.result;
-            if(!image.light && !image.blocks && !p.mapped.pData && !p.busy) tryMap(c,p);
+            if(!image.light && !image.blocks && !p.mapped.pData && !p.busy) tryMap(reader,p);
         }
     }
     // An event can finish slightly before a staging texture is mappable.
-    // The capture thread gets one more nonblocking attempt after other
-    // setup. Never touch a successful map, failed resource or keyed view.
-    bool retryBusy(ID3D11DeviceContext* c) noexcept {
+    // The primary scene can continue at a subsequent host callback.
+    // Never touch a successful map, failed resource or keyed view.
+    template<class Context> bool retryBusy(Context* c) noexcept {
         if(!busy_) return true;
         busy_=0;
         for(auto& p:planes_) if(p.busy) {
@@ -950,7 +951,8 @@ public:
         for(auto& t:p.data->textures) if(t && t->pixels.empty() && !t->pendingCopy && !t->light &&
             (!t->blocks || t->blocks->state.load()!=BlockTicket::ready)) return {};
         for(unsigned i=0;i<4;++i)
-            if(p.buffers[i] && !read(c,p.buffers[i].Get(),p.data->constants[i])) return {};
+            if(p.buffers[i] && p.data->constants[i].empty() &&
+               !read(c,p.buffers[i].Get(),p.data->constants[i])) return {};
         for(auto& buffer:p.buffers) pool_.recycle(buffer);
         ++ready_;
         p.data->backgroundVersion=versions_.version(p.sceneTicket);

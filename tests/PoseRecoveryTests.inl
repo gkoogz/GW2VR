@@ -95,14 +95,15 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
 // The blue wall behind them is real eye geometry. Test the exact same
 // poses with repair allowed to restore everything and with draw ownership.
 void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
-                const std::vector<Snapshot>& actors,AnimationFeed& feed,const WalkAvatar& feet,bool supersample) {
+                const std::vector<Snapshot>& actors,AnimationFeed& feed,const WalkAvatar& feet,UINT requested,bool circle) {
     auto* gpu=xr.gpu.Get();
     auto* ctx=xr.ctx.Get();
     const UINT width=fullSize?2560:640,height=fullSize?1440:360;
-    const UINT edge=supersample?6072:fullSize?1973:493;
+    const UINT edge=requested?requested:fullSize?1973:493;
+    const bool supersample=edge>3036;
     Sample frame;
     frame.info.width=width;frame.info.height=height;frame.info.lens={1.2451705f,.7004084f};
-    frame.info.zFar=100;frame.info.sequence=10;frame.info.capturedMs=1000;
+    frame.info.zFar=100;frame.info.sequence=feed.scene;frame.info.capturedMs=1000;
     frame.info.camera=camera;frame.separated=true;
     auto& grid=frame.info.lens;
     auto input=[&](DXGI_FORMAT format,const void* data) {
@@ -144,7 +145,7 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
     expect(lit.measureReference(ctx,output.Get(),edge,edge,frame,[&](auto* rt,const Eye& eye) {
         return xr.native.drawReference(ctx,rt,edge,edge,eye,nullptr);
     }),"Wide reference");
-    if(supersample) {
+    if(supersample && !circle) {
         // Exercise both limits previously applied to the eye by mistake.
         // Reuse a synthetic mirror, without loading a game or an XR runtime.
         auto info=frame.info;
@@ -180,18 +181,33 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
         {"W+turn",.04f,.23f,.14f,-.08f},{"S+turn",.04f,-.23f,-.14f,.08f},
         {"A+turn",-.23f,.04f,.18f,.12f},{"D+turn",.23f,.04f,-.18f,-.12f}};
     unsigned step=0,failed=0;
-    for(const auto& run:inputs) {
-        if(supersample && &run!=&inputs[0] && &run!=&inputs[7]) continue;
+    for(const auto& sample:inputs) {
+        if(supersample && &sample!=&inputs[0] && &sample!=&inputs[7]) continue;
         using namespace DirectX;
+        // Sample eight directions around a target. Steering moves the
+        // horizontal seat. The source camera follows a different pitch
+        // and the eye rays follow the full roll, yaw and pitch of the head.
+        const float phase=XM_2PI*float(&sample-inputs)/8.f;
+        auto run=sample;
+        if(circle) {
+            run.head=.16f*std::sin(phase);
+            if(!run.steer) run.steer=run.z+run.x>0?.13f:-.13f;
+        }
+        const float pitch=circle?.18f*std::cos(phase):0;
+        const float roll=circle?.06f*std::sin(phase+.34f):0;
+        const float tilt=circle?.24f*std::cos(phase-.26f):0;
         auto packet=std::make_shared<AnimationFrame>();
         packet->ordinal=2+step;packet->time=1040+9*step;
         ++step;
         packet->player=feet;packet->player.position[0]+=run.x;packet->player.position[2]+=run.z;
         auto& cam=packet->camera;
-        cam=camera;cam.front[0]=std::sin(run.steer);cam.front[2]=std::cos(run.steer);
-        cam.position[0]=run.x-2*cam.front[0];cam.position[2]=2+run.z-2*cam.front[2];
-        const auto projection=XMMatrixTranslation(-cam.position[0],0,-cam.position[2])*
-            XMMatrixRotationY(-run.steer)*XMMatrixPerspectiveFovLH(cam.fov,cam.aspect,n,f);
+        const float dx=std::sin(run.steer),dz=std::cos(run.steer);
+        cam=camera;
+        cam.front[0]=dx*std::cos(tilt);cam.front[1]=std::sin(tilt);cam.front[2]=dz*std::cos(tilt);
+        cam.up[0]=-dx*std::sin(tilt);cam.up[1]=std::cos(tilt);cam.up[2]=-dz*std::sin(tilt);
+        cam.position[0]=run.x-2*cam.front[0];cam.position[1]=-2*cam.front[1];cam.position[2]=2+run.z-2*cam.front[2];
+        const auto projection=XMMatrixTranslation(-cam.position[0],-cam.position[1],-cam.position[2])*
+            XMMatrixRotationY(-run.steer)*XMMatrixRotationX(tilt)*XMMatrixPerspectiveFovLH(cam.fov,cam.aspect,n,f);
         auto body=actors[0].cb,vb=actors[1].vb;
         XMFLOAT4X4 world;
         XMStoreFloat4x4(&world,XMMatrixTranslation(run.x-.8f,0,run.z)*projection);
@@ -211,9 +227,16 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
             eye.left=side<0?-1.704754f:-1.215805f;eye.right=side<0?1.186753f:1.667855f;
             eye.down=side<0?-1.742304f:-1.724026f;eye.up=side<0?1.163512f:1.175661f;
             const float yaw=run.head-run.steer;
-            eye.orientation[1]=std::sin(yaw/2);eye.orientation[3]=std::cos(yaw/2);
-            eye.position[0]=side*.032f*std::cos(yaw)+run.x-1.6f*cam.front[0];
-            eye.position[1]=.09f;eye.position[2]=-side*.032f*std::sin(yaw)-2-run.z+1.6f*cam.front[2];
+            const auto q=XMQuaternionRotationRollPitchYaw(pitch,yaw,roll);
+            XMFLOAT4 orientation;
+            XMStoreFloat4(&orientation,q);
+            std::memcpy(eye.orientation,&orientation,sizeof(orientation));
+            XMFLOAT3 ipd;
+            XMStoreFloat3(&ipd,XMVector3Rotate(XMVectorSet(side*.032f,0,0,0),q));
+            eye.position[0]=ipd.x+run.x-1.6f*dx;
+            eye.position[1]=ipd.y+.09f;eye.position[2]=ipd.z-2-run.z+1.6f*dz;
+            XMFLOAT4X4 rays;
+            XMStoreFloat4x4(&rays,XMMatrixRotationQuaternion(q));
             unsigned ghost[2]{},foreground[2]{},current[2]{},lost[2]{};
             for(int trial=0;trial<2;++trial) {
                 xr.native.drawEye(ctx,output.Get(),edge,edge,eye,false,true,nullptr);
@@ -235,7 +258,8 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
                         const auto k=j*edge+i;
                         if(p.r>200 && p.g>200 && p.b<40) {++foreground[trial];continue;}
                         const float u=eye.left+(i+.5f)*(eye.right-eye.left)/edge;
-                        const float slope=u*std::sin(yaw)+std::cos(yaw);
+                        const float v=eye.up-(j+.5f)*(eye.up-eye.down)/edge;
+                        const float slope=rays._33-u*rays._13-v*rays._23;
                         const bool mesh=before[k]>0 && .08f*slope<(2.75f+eye.position[2])*before[k];
                         if(mesh) {++current[trial];lost[trial]+=after[k]!=before[k];}
                         if(after[k]!=before[k] || (!mesh && p.r>200 && p.g<40 && p.b<40)) ++ghost[trial];
@@ -243,8 +267,9 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
                 }
                 ctx->Unmap(staging.Get(),0);
             }
-            std::printf("%s %ux%u to %u eye %d. Old %u -> %u, occluder %u -> %u, current %u -> %u, replaced %u -> %u.\n",
-                run.name,width,height,edge,side,ghost[0],ghost[1],foreground[0],foreground[1],current[0],current[1],lost[0],lost[1]);
+            std::printf("%s%s %ux%u to %u eye %d. Old %u -> %u, occluder %u -> %u, current %u -> %u, replaced %u -> %u.\n",
+                circle?"Ring ":"",run.name,width,height,edge,side,ghost[0],ghost[1],foreground[0],foreground[1],
+                current[0],current[1],lost[0],lost[1]);
             failed+=!(ghost[0]>200 && !ghost[1] && !lost[1] && foreground[0]>50 &&
                       foreground[0]==foreground[1] && current[0]>500 && current[0]==current[1]);
         }

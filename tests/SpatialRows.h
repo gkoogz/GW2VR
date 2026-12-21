@@ -9,7 +9,7 @@ namespace vr::ledger {
 // the local journal thread consumes them. No textures leave the GPU.
 enum class View : unsigned {
     Surface, Desktop, NativeLeft, NativeRight, FinalLeft, FinalRight, Composite,
-    FieldLeft, FieldRight, PriorLeft, PriorRight
+    FieldLeft, FieldRight, PriorLeft, PriorRight, HiddenLeft, HiddenRight
 };
 struct SpatialRow {
     uint64_t stamp{};

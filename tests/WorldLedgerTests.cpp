@@ -1,6 +1,7 @@
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #include "SurfaceReplay.h"
+#include "TestDevice.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -167,12 +168,18 @@ static void parity(ID3D11Device* device,ID3D11DeviceContext* ctx,SpatialRows& st
     D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
     ComPtr<ID3D11Query> done;
     require(SUCCEEDED(device->CreateQuery(&d,&done)),"fixture query");
-    ctx->End(done.Get());ctx->Flush();
-    const auto deadline=GetTickCount64()+3000;
-    while(ctx->GetData(done.Get(),nullptr,0,0)==S_FALSE) {
-        require(GetTickCount64()<deadline,"probe timeout");Sleep(1);
-    }
-    audit.collect(ctx,stream);
+    const auto collect=[&] {
+        ctx->End(done.Get());ctx->Flush();
+        const auto deadline=GetTickCount64()+3000;
+        for(;;) {
+            const auto result=ctx->GetData(done.Get(),nullptr,0,0);
+            if(result==S_OK) break;
+            require(result==S_FALSE && GetTickCount64()<deadline,"parity fixture timeout");
+            Sleep(1);
+        }
+        audit.collect(ctx,stream);
+    };
+    collect();
     constexpr auto grid=128u*72u;
     const auto& val=nearOwner.counts;
     require(!farOwner.counts[Tagged] && val[Tagged]==grid && val[Changed]==grid &&
@@ -222,12 +229,54 @@ static void parity(ID3D11Device* device,ID3D11DeviceContext* ctx,SpatialRows& st
         audit.submit(ctx,stream,now,View::FinalLeft,f,eye,w,h,source.Get(),a.Get(),depth.Get(),
                      gamma.Get(),nullptr,nullptr,&history);
     }
-    ctx->End(done.Get());ctx->Flush();
-    const auto limit=GetTickCount64()+3000;
-    while(ctx->GetData(done.Get(),nullptr,0,0)==S_FALSE) {
-        require(GetTickCount64()<limit,"side wall timeout");Sleep(1);
+    collect();
+    // A second fixture keeps the wall inside the desktop camera. A near
+    // shape hides part of the wall from GW2. Both eyes can see around it.
+    // Control for a legitimate occluder, a wrong surface, an uncertain
+    // boundary, no parallax and a map change.
+    history.invalidate();
+    f.sequence=26;f.capturedMs=4000;
+    // Tilt the whole fixture by 30 degrees. The actual relative pitch is
+    // zero, which must stay distinct from the source camera elevation.
+    f.camera.front[1]=.5f;f.camera.front[2]=.8660254f;
+    f.camera.up[1]=.8660254f;f.camera.up[2]=-.5f;
+    history.record(device,ctx,f,128,72,wall.Get(),norm.Get());
+    // Use independent timestamps. An exactly two metre translation in
+    // the tilted basis can round below the spatial keyframe threshold.
+    f.camera.position[1]=1;f.camera.position[2]=1.7320508f;f.sequence++;f.capturedMs+=700;
+    history.record(device,ctx,f,128,72,nearer.Get(),norm.Get());
+    f.camera.position[1]=f.camera.position[2]=0;
+    auto farther=z(.002f),mask=z(.2f),edge=z(.2f),distant=z(.1f);
+    std::vector<float> cut(w*h,.2f);
+    for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x)
+        if((x>90 && x<166 && y>45 && y<124) || (x>113 && x<143 && y>23 && y<=45))
+            cut[y*w+x]=.02f;
+    mask->GetResource(&texels);
+    ctx->UpdateSubresource(texels.Get(),0,nullptr,cut.data(),w*sizeof(float),0);
+    for(unsigned i=0;i<cut.size();++i) cut[i]=i%2?.2f:.02f;
+    edge->GetResource(&texels);
+    ctx->UpdateSubresource(texels.Get(),0,nullptr,cut.data(),w*sizeof(float),0);
+    for(unsigned i=0;i<9;++i) {
+        // The fixture emits both eyes without real-time frame boundaries.
+        // Drain before the twelve-slot asynchronous queue fills.
+        if(i==5) collect();
+        const auto now=9000+i*600;
+        if(i==8) ++f.generation;
+        f.sequence=30+i;f.capturedMs=5000+i*150;
+        vr::LightArchive::Transform views[4]{};
+        ID3D11ShaderResourceView* resources[2]{};
+        require(history.views(f,views,resources)==(i<8?2u:0u),"tilted wall history incomplete");
+        audit.select(ctx,stream,f,now);
+        auto flat=i==4?source:i==5?edge:i==7?distant:mask;
+        auto depth=i==1?blocked:i==2?hit:i==3?farther:absent;
+        for(int side:{-1,1}) {
+            eye={};
+            eye.position[0]=i==6?0:2.f+side*.031f;
+            audit.submit(ctx,stream,now,side<0?View::FinalLeft:View::FinalRight,f,eye,w,h,
+                         flat.Get(),a.Get(),depth.Get(),gamma.Get(),nullptr,nullptr,&history);
+        }
     }
-    audit.collect(ctx,stream);
+    collect();
 }
 static void checkSamples(const std::string& text) {
     std::istringstream rows(text);
@@ -246,7 +295,7 @@ static void checkSamples(const std::string& text) {
         if(stage==2) require(b[7]==grid && b[6]==grid,"missed empty view");
         if(stage==3) require(b[5]==grid && b[6]==0,"closer occluder counted missing");
         if(stage==4 && id==1) require(b[8]==grid && b[12]==0 && b[11]<grid,"sRGB error");
-        if(stage==4 && id>=20) require(b[3]>=grid*.98,"source outside eye incorrectly scored");
+        if(stage==4 && id>=20 && id<30) require(b[3]>=grid*.98,"source outside eye incorrectly scored");
         if(stage==7 && id==1) require(b[1]==grid && b[2]==grid && b[13]==grid,"frontal eye field");
         if(stage==7 && id==20) require(!b[1] && !b[2] && b[6]==grid && b[9]==grid/4,"empty off-axis field");
         if(stage==9 && id==20) require(b[4]>grid*.90 && b[4]==b[8] && b[8]==b[9] &&
@@ -255,12 +304,55 @@ static void checkSamples(const std::string& text) {
         if(stage==9 && id==22) require(b[7]>grid*.90 && !b[8],"real side wall flagged as hole");
         if(stage==9 && id==23) require(b[1]==grid && !b[4],"inconsistent historical depths treated as stable");
         if(stage==9 && id==24) require(!b[1],"earlier map used for side wall test");
-        if(stage==5) require(b[8]>grid*.9 && b[3]>0 && b[6]==0,"failed camera translation");
+        if(stage==5 && id==1) require(b[8]>grid*.9 && b[3]>0 && b[6]==0,"failed camera translation");
+        if(stage==11 || stage==12) {
+            require(b[5]==b[6]+b[7]+b[8] && b[9]<=b[8] && b[12]<=b[11] &&
+                    b[14]<=b[13],"invalid hidden coverage counts");
+            if(id>=30) require(b[15]==121,"lost upward camera elevation");
+            if(id==30 || id==37)
+                std::printf("Hidden %u eye %u confirmed %u missing %u empty %u close %u\n",
+                            id,stage-11,b[5],b[8],b[9],b[13]);
+            if(id==30) require(b[5]>grid/10 && b[5]<grid/4 && b[5]==b[9] && b[12]>0 &&
+                               b[14]==b[5],"missing surface behind foreground silhouette");
+            if(id==31) require(b[6]>grid/10 && !b[8],"real eye blocker counted as missing surface");
+            if(id==32) require(b[7]>grid/10 && !b[8],"existing eye surface counted as missing");
+            if(id==33) require(b[8]>grid/10 && !b[9] && b[14]==b[8],"farther surface counted as sky");
+            if(id>=34 && id<=36) require(!b[3],"clear, unstable or coincident foreground counted");
+            if(id==37) require(b[9]>grid*.8 && !b[13],"distant occluder counted as nearby");
+            if(id==38) require(!b[1],"witness leaked across map change");
+        }
         if(stage==6 && id==1) require(b[4]==grid && b[7]==grid,"missing bright transparency not detected");
         if(stage==6 && id==2) require(!b[1] && !b[2] && !b[6],"reference clear did not reproduce incident color");
         if(stage==6 && id==3) require(b[3]==grid && !b[6],"correct transparency classified as missing");
     }
-    require(total==28,"missing or duplicate parity samples");
+    require(total==35+9*2*4,"missing or duplicate parity samples");
+}
+// An idle flush can occur after any frame if this fixture is descheduled.
+// Never assume the writer split the 240 frames into exactly 60 and 180.
+static bool allGameFrames(const std::string& text) {
+    std::istringstream lines(text);
+    uint64_t session{},part{},frames{},armed{},calls{},rows{};
+    bool open=false;
+    for(std::string line;std::getline(lines,line);) {
+        std::istringstream fields(line);
+        char kind{};
+        if(!(fields>>kind)) continue;
+        if(kind=='W') {
+            uint64_t version{},id{},n{},first{},last{},count{},stereo{},captures{},gap{},desktop{},incomplete{},
+                     noMarker{},noEnd{},dropped{},overflow{},observed{},rejected{},draws{},pulsed{};
+            if(open || !(fields>>version>>id>>n>>first>>last>>count>>stereo>>captures>>gap>>desktop>>
+                        incomplete>>noMarker>>noEnd>>dropped>>overflow>>observed>>rejected>>draws>>pulsed) ||
+               version!=1 || (session && session!=id) || n!=part+1 || count!=stereo ||
+               desktop || incomplete || noMarker || noEnd || dropped || overflow || rejected ||
+               draws!=count*1000 || observed!=draws) return false;
+            session=id;part=n;frames+=count;armed+=captures;calls+=draws;open=true;rows=0;
+        } else if(kind=='E') {
+            uint64_t id{},n{},length{};
+            if(!open || !(fields>>id>>n>>length) || id!=session || n!=part || length!=rows) return false;
+            open=false;
+        } else if(open) ++rows;
+    }
+    return !open && frames==240 && armed==80 && calls==240000;
 }
 static void worker(const fs::path& dir) {
     using Microsoft::WRL::ComPtr;
@@ -350,20 +442,22 @@ static void worker(const fs::path& dir) {
     double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     require(nearOwner && farOwner && nearOwner!=farOwner,"fixture needs two draw families");
     const auto file=dir/"world-v1-0.tsv";
-    auto awaitRow=[&](const char* marker) {
+    auto awaitJournal=[&](auto ready) {
         const auto deadline=GetTickCount64()+4000;
         do {
             std::ifstream in(file);
             std::string contents((std::istreambuf_iterator<char>(in)),{});
-            if(contents.find(marker)!=std::string::npos) return true;
+            if(ready(contents)) return true;
             Sleep(10);
         } while(GetTickCount64()<deadline && !journal->stopped());
         return false;
     };
-    require(awaitRow("\t180\t180\t60\t"),"final game interval lost while idle");
+    require(awaitJournal(allGameFrames),"final game interval lost while idle");
     // Simulate results that become available only after leaving the map.
     parity(dev.Get(),ctx.Get(),journal->spatial,*nearOwner,*farOwner);
-    require(awaitRow("\t9216\t9216\t9216\t9216\t0\t2304\n"),"lost idle GPU attribution");
+    require(awaitJournal([](const std::string& s){
+        return s.find("\t9216\t9216\t9216\t9216\t0\t2304\n")!=std::string::npos;
+    }),"lost idle GPU attribution");
     // Restore the desktop pipeline after the isolated depth fixture.
     ctx->OMSetRenderTargets(1,rt.GetAddressOf(),dsv.Get());
     ctx->RSSetViewports(1,&vp);
@@ -405,6 +499,19 @@ static void worker(const fs::path& dir) {
 }
 int main(int argc,char** argv) try {
     counts();
+    if(argc==2 && !std::strcmp(argv[1],"--hardware")) {
+        Microsoft::WRL::ComPtr<ID3D11Device> gpu;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+        if(!vr::test::create(false,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&gpu,&ctx) ||
+           !vr::test::hardware(gpu.Get())) return 77;
+        SpatialRows stream;
+        Counters nearOwner{},farOwner{};
+        parity(gpu.Get(),ctx.Get(),stream,nearOwner,farOwner);
+        std::ostringstream out;
+        stream.write(out);
+        checkSamples(out.str());
+        return 0;
+    }
     auto dir=argc>1 ? fs::path(argv[1]) :
         fs::temp_directory_path()/("gw2vr-world-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
     require(fs::create_directory(dir),"test directory already exists");

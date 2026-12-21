@@ -10,11 +10,27 @@ Three additional checks exercise [player updates](Animation.md) on a hardware ad
 ./build/Release/WorldTransitionTests.exe --player-hardware
 ```
 
+The paired software test uses up to two logical processors from the existing process affinity mask so the simulated game and headset can both make progress during high-resolution resizes. Other single-device software checks retain their original limit. All world freshness, heartbeat and timeout checks still apply.
+
+For the recorded Steam Frame target, the following two optional Radeon checks draw at 3,036 and 6,072 pixels per eye. The latter uses only selected poses to keep memory traffic bounded. The headset can request different dimensions on other systems.
+
+```powershell
+./build/Release/MaterialTests.exe --frame-100
+./build/Release/MaterialTests.exe --frame-200
+```
+
 Two more hardware checks exercise the vertex inputs and the complete opaque eye pass. The first changes a texture mip between consecutive draws. The second looks up from behind a synthetic figure through a cutout surface. It compares a full render with an omission control over a circular head motion. The control must reproduce a hole where the figure blocks the desktop camera.
 
 ```powershell
 ./build/Release/InstanceTests.exe --position-hardware
 ./build/Release/InstanceTests.exe --canopy-hardware
+```
+
+Two more tests compare mixed CPU and GPU vertex streams against a complete reference and check the [hidden-surface measurements](Review49.md#hidden-surfaces-in-094928) at a 30-degree camera tilt. The latter uses a standalone in-memory journal.
+
+```powershell
+./build/Release/StreamReplayTests.exe
+./build/Release/WorldLedgerTests.exe --hardware
 ```
 
 The test programs write to standard output. Code 77 means unavailable, so a skipped hardware test needs separate investigation. Run one suite at a time. The transition test requires a new frame for a requested pose. The player test requires a continuous five-second timing window. An overloaded machine can miss either deadline. Keep a failed report and compare a repeat under normal load.
@@ -27,7 +43,7 @@ Build a self-contained test set with the static C++ runtime from a Visual Studio
 
 ```powershell
 cmake -S . -B build-sandbox -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-cmake --build build-sandbox --config Release --target WorldTransitionTests GpuStreamsTests SharedLightTests DrawBatchTests MaterialTests InstanceTests
+cmake --build build-sandbox --config Release --target WorldTransitionTests GpuStreamsTests SharedLightTests DrawBatchTests MaterialTests InstanceTests StreamReplayTests WorldLedgerTests
 ./tools/New-StereoSandbox.ps1 -Build build-sandbox -Destination C:\GW2VR-Probe
 ```
 

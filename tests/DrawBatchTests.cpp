@@ -12,6 +12,66 @@
 #include <cstdio>
 #include <stdexcept>
 
+namespace vr {
+// The query and all successful reads are real. A test can delay a particular
+// read even after the event, including the very last, moving vertex stream.
+struct PoseReadbackTest {
+    ID3D11DeviceContext* context;
+    UINT delay{},reads{},mapped{},unmapped{},queries{},busy{};
+    HRESULT event=S_FALSE,last=S_OK;
+    bool holdTextures{};
+    unsigned held{};
+    HRESULT GetData(ID3D11Query* q,void* dst,UINT bytes,UINT flags) {
+        ++queries;
+        return event=context->GetData(q,dst,bytes,flags);
+    }
+    HRESULT Map(ID3D11Resource* b,UINT index,D3D11_MAP type,UINT flags,D3D11_MAPPED_SUBRESOURCE* m) {
+        ++reads;
+        if(holdTextures) {
+            D3D11_RESOURCE_DIMENSION dimension{};
+            b->GetType(&dimension);
+            if(dimension==D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+                ++held;
+                return last=DXGI_ERROR_WAS_STILL_DRAWING;
+            }
+        }
+        if(mapped+1==delay) {
+            delay=0;
+            return last=DXGI_ERROR_WAS_STILL_DRAWING;
+        }
+        last=context->Map(b,index,type,flags,m);
+        if(last==DXGI_ERROR_WAS_STILL_DRAWING) ++busy;
+        if(SUCCEEDED(last)) ++mapped;
+        return last;
+    }
+    void Unmap(ID3D11Resource* b,UINT index) {
+        context->Unmap(b,index);
+        ++unmapped;
+    }
+    bool poll(AnimationCapture& c) {
+        c.collect(this);
+        for(const auto& p:c.ring_) if(p.waiting) return true;
+        return false;
+    }
+    // Simulate future host callbacks only for packets the real producer
+    // retained. A dropped packet has nothing to poll and fails immediately.
+    void advance(AnimationCapture& c,bool throughDelay=false) {
+        const auto start=GetTickCount64();
+        while(poll(c)) {
+            if(throughDelay && !delay) return;
+            if(GetTickCount64()-start>=AnimationFrame::lifetime)
+                throw std::runtime_error("Readback retained beyond its own expiry");
+            Sleep(1);
+        }
+        if(throughDelay) throw std::runtime_error("Injected busy read dropped or published the packet");
+    }
+    void trace() const {
+        std::printf("Pose query %08lX (%u polls), read %08lX (%u calls, %u busy), mapped %u, unmapped %u.\n",
+                    static_cast<unsigned long>(event),queries,static_cast<unsigned long>(last),reads,busy,mapped,unmapped);
+    }
+};
+}
+
 namespace {
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
@@ -103,11 +163,12 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
         c->VSSetConstantBuffers(0,1,uniforms.GetAddressOf());
         capture->observe(c,fixtureCount,3,1);
     };
+    vr::PoseReadbackTest check{c};
     auto end=[&]() {
         capture->feed()->ready.store(true);
         capture->end(f.moment,true,avatar);
         f.waitHost();
-        capture->poll(c);
+        check.advance(*capture);
         return std::atomic_load(&capture->feed()->latest);
     };
     auto has=[&](const std::shared_ptr<const vr::AnimationFrame>& packet,unsigned slot,float x) {
@@ -124,10 +185,22 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
     const auto issued=GetTickCount64();
     const auto control=end();
     if(!has(control,1,-101)) {
+        check.trace();
         std::printf("Actor first-packet submit %llu ms, fence and consume %llu ms, lifetime %llu ms.\n",
                     issued-started,GetTickCount64()-issued,vr::AnimationFrame::lifetime);
         throw std::runtime_error("Single pose control");
     }
+    start(false,false);
+    submit(-102);
+    capture->end(f.moment,true,avatar);
+    f.waitHost();
+    vr::PoseReadbackTest delayed{c,1};
+    delayed.advance(*capture,true);
+    expect(!delayed.delay && !std::atomic_load(&capture->feed()->latest),
+           "Busy player constants lost their readback");
+    check.advance(*capture);
+    const auto rescued=std::atomic_load(&capture->feed()->latest);
+    expect(has(rescued,1,-102) && rescued->retried,"Busy player did not advance next poll");
     // A real over-age readback must be rejected, but must not wedge
     // the ring or require a replacement world to resume updates.
     start(false,false);
@@ -269,7 +342,14 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
             write(vb.Get(),offset+stride,shape.data(),sizeof shape);
             capture->end(f.moment,true,feet);
             f.waitHost();
-            capture->poll(c);
+            if(!mode) {
+                // Fill 384 rows then delay the attachment's vertex read.
+                vr::PoseReadbackTest split{c,AnimationFrame::maxRows+1};
+                split.advance(*capture,true);
+                expect(!split.delay && split.mapped==split.unmapped &&
+                       !std::atomic_load(&feed.latest),"Busy attachment split a player from the rest of the frame");
+            }
+            check.advance(*capture);
             auto fresh=std::atomic_load(&feed.latest);
             expect(fresh && fresh->count==AnimationFrame::maxRows &&
                    fresh->rows[armor.animationSlot].bytes && fresh->rows[strand.animationSlot].vertexBytes==sizeof moved &&
@@ -286,6 +366,8 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
     c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
     c->OMSetRenderTargets(1,f.target.GetAddressOf(),nullptr);
     f.unchanged();
+    expect(check.mapped==check.unmapped,"Pose source remained mapped");
+    if(check.busy) check.trace();
     std::puts("PASS: pose pass identity, reordered visibility, late selection and ambiguous crowd rejection.");
 }
 
@@ -376,8 +458,13 @@ void packedGeometry(Fixture& f) {
         f.ctx->UpdateSubresource(ib32.Get(),0,nullptr,wide,0,0);
         while(valid.size()<18) add(false);
         f.waitHost();
+        if(pass) {
+            vr::PoseReadbackTest latePage{f.ctx.Get(),2};
+            expect(!pages.mapReady(&latePage) && latePage.mapped==1 && latePage.unmapped==1 &&
+                   !pool.retainedBytes(),"Late geometry page held a map or retired the other page");
+        }
         pages.map(f.ctx.Get());
-        expect(pages.stats.maps==2 && pages.stats.streams==54 && !pages.stats.failures,
+        expect(pages.stats.maps==(pass?4u:2u) && pages.stats.streams==54 && !pages.stats.failures,
                "one map per packed page");
         expect(indices.compact.empty() && valid[0].vb.empty() && !pool.retainedBytes(),
                "geometry copied or retired on map");
@@ -1267,6 +1354,86 @@ namespace vr {
 // this test. Use real state, the production staging and an event fence.
 struct IntervalTest {
 #include "PlacementCaptureTests.inl"
+    static void delayedInputs(ID3D11Device* gpu=nullptr,bool cancel=false) {
+        using namespace drawfixture;
+        vr::takeBatch();
+        vr::consumedBatch=vr::importedBatch=0;
+        Fixture f(gpu);
+        const auto ctx=f.ctx.Get();
+        auto batch=std::make_unique<DrawBatch>();
+        f.registerInputs(*batch);
+        PanelMaterial surface(f,*batch);
+        auto code=compile("Texture2D<float4> tex:register(t0); SamplerState samp:register(s0);"
+            "cbuffer Shade:register(b0){float4 color;}"
+            "float4 main(float4 p:SV_Position):SV_Target{return tex.Sample(samp,p.xy/64)*color;}","ps_5_0");
+        ComPtr<ID3D11PixelShader> ps;
+        expect(SUCCEEDED(f.device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),
+               "Readback shader");
+        batch->pixel(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+        ctx->PSSetShader(ps.Get(),nullptr,0);
+        const float shade[]{.12f,.4f,.6f,.9f};
+        auto constants=f.buffer(D3D11_BIND_CONSTANT_BUFFER,sizeof shade,shade);
+        ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        expect(batch->arm(f.device.Get(),true),"Readback arm");
+        for(unsigned i=0;i<3;++i) batch->sample(ctx,f.vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+        batch->opaque(f.moment);
+        batch->post(ctx);
+        const float later[]{0.f,0.f,0.f,0.f};
+        ctx->UpdateSubresource(constants.Get(),0,nullptr,later,0,0);
+        f.waitHost();
+        expect(batch->work_.size()==3 && batch->work_[0].material.data && batch->work_[0].material.buffers[0],
+               "Missing staged constant sources");
+        PoseReadbackTest delayed{ctx};
+        // 3 draws x 2 constants, then the calibration image and mesh page.
+        for(UINT at:{1u,4u,7u,8u}) {
+            delayed.delay=at;
+            const auto start=GetTickCount64();
+            do {
+                expect(!batch->stageInputs(&delayed) && delayed.mapped==delayed.unmapped &&
+                       !batch->delivered_ && !vr::takeBatch(),"Partial scene leaked during a busy read");
+                if(!delayed.delay) break;
+                expect(GetTickCount64()-start<500,"Stalled test fixture");
+                Sleep(1);
+            } while(true);
+            expect(delayed.mapped+1==at,"A staged row was read more than once");
+        }
+        delayed.holdTextures=true;
+        batch->launch(ctx,&delayed);
+        const auto held=delayed.held;
+        expect(held>=2 && batch->mappedContext_ && batch->readersDone_ && batch->waitingForGpu() &&
+               !batch->delivered_ && !vr::takeBatch(),"First texture delay published a partial scene");
+        batch->launch(ctx,&delayed);
+        expect(delayed.held>held && batch->waitingForGpu() && !batch->delivered_ && !vr::takeBatch(),
+               "Second texture delay discarded the scene");
+        if(cancel) {
+            batch->cancelCapture();
+            expect(!batch->mappedContext_ && batch->resetCapture() && !vr::takeBatch(),
+                   "Travel failed to release a deferred readback");
+            batch->finish();
+            return;
+        }
+        const auto start=GetTickCount64();
+        do {
+            batch->post(ctx);
+            if(!batch->waitingForGpu()) break;
+            expect(GetTickCount64()-start<500,"Stalled full scene");
+            Sleep(1);
+        } while(true);
+        batch->join();
+        auto first=vr::takeBatch();
+        expect(first && first->draws.size()==3 && first->mesh.parts.size()==3,"Busy read removed a mesh");
+        const auto& stats=first->evidence.inputs;
+        expect(stats.vertexWait && stats.pixelWait && stats.depthWait && stats.pageWait && stats.textureWait>=2,
+               "Busy input was not attributed to its staging group");
+        for(const auto& d:first->draws) {
+            expect(d.material && d.material->textures[0] && d.material->textures[0]->pixels.size()==4 &&
+                   d.material->constants[0].size()==sizeof shade &&
+                   !std::memcmp(d.material->constants[0].data(),shade,sizeof shade),
+                   "Material came from the wrong frame");
+        }
+        batch->finish();
+        std::puts("PASS: independent vertex, pixel, depth, mesh and texture delays preserved the original scene.");
+    }
     static void run() {
         using namespace drawfixture;
         using Microsoft::WRL::ComPtr;
@@ -1447,11 +1614,15 @@ int main(int argc,char** argv) try {
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
         posePasses(gpu.Get());
         vr::IntervalTest::placementCapture(gpu.Get());
+        vr::IntervalTest::delayedInputs(gpu.Get());
+        vr::IntervalTest::delayedInputs(gpu.Get(),true);
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
     posePasses();
     vr::IntervalTest::placementCapture();
+    vr::IntervalTest::delayedInputs();
+    vr::IntervalTest::delayedInputs(nullptr,true);
     vr::IntervalTest::run();
     Fixture f;
     restartCensus(f);

@@ -338,10 +338,16 @@ struct Addon {
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
-            if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed) {
-                std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u.",
+            if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
+                std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
-                    i.vertexReady,i.positionBudget,i.kiB,i.eye[0].placed,i.eye[0].mapped,i.eye[1].placed,i.eye[1].mapped);
+                    i.vertexReady,i.positionBudget,i.kiB,i.eye[0].placed,i.eye[0].mapped,i.eye[1].placed,i.eye[1].mapped,
+                    i.split,i.eye[0].split,i.eye[1].split);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto& i=e.inputs;i.vertexWait || i.pixelWait || i.depthWait || i.pageWait || i.textureWait || e.poses.recovered) {
+                std::snprintf(line,sizeof line,"GPU readback %u. Deferred vertex / pixel / depth / mesh / texture %u/%u/%u/%u/%u. Recovered poses shown %u.",
+                    windowStats.serial,i.vertexWait,i.pixelWait,i.depthWait,i.pageWait,i.textureWait,e.poses.recovered);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& p=e.actor;p.pairs) {
@@ -1211,11 +1217,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 27}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 28}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 27}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 28}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

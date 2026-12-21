@@ -1106,6 +1106,25 @@ int main(int argc,char** argv) try {
     NativeStereo renderer;
     for(UINT pass=0;pass<4;++pass) {
         auto batch=host;
+        if(pass%2) {
+            // The X of each green vertex comes from the companion stream.
+            // Its primary data alone would produce a zero-width panel.
+            auto& part=batch.draws[1];
+            part.vs=std::make_shared<Program>();
+            part.vs->code=compile(R"(
+                cbuffer Camera : register(b0) {float4 lens;};
+                struct V {float4 pos:SV_Position; float2 uv:TEXCOORD0;};
+                V main(float3 p:POSITION,float x:TEXCOORD0) {
+                    V o; o.pos=float4(x,p.y,p.z*lens.x+lens.y,p.z); o.uv=lens.zw; return o;
+                })","vs_5_0");
+            part.layout.push_back({"TEXCOORD",0,DXGI_FORMAT_R32_FLOAT,0,1,0});
+            part.splitVertices=part.transientGeometry=true;
+            part.instanceStride=4;
+            for(size_t at=0;at<part.vb.size();at+=part.stride) {
+                part.instances.insert(part.instances.end(),part.vb.begin()+at,part.vb.begin()+at+4);
+                std::memset(part.vb.data()+at,0,4);
+            }
+        }
         batch.upload(game,publisher);
         auto imports=NativeStereo::acquireLights(eyes.dev.Get(),eyes.ctx.Get(),batch.draws,nullptr,nullptr,&reader);
         expect(batch.draws[0].streamedVB->state==StreamTicket::done,"shared stream not imported");

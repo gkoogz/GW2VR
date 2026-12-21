@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
+#include <filesystem>
+#include <fstream>
 
 namespace {
 using namespace vr;
@@ -612,10 +614,10 @@ void replay(Renderer& r,bool nearLast) {
 }
 } // namespace
 int main(int argc,char** argv) try {
-    if(argc==2 && (!std::strcmp(argv[1],"--canopy-hardware") || !std::strcmp(argv[1],"--canopy"))) {
+    if((argc==2 || argc==3) && (!std::strcmp(argv[1],"--canopy-hardware") || !std::strcmp(argv[1],"--canopy"))) {
         Renderer r(!std::strcmp(argv[1],"--canopy")?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
         if(!r.device) return 77;
-        canopy(r);
+        canopy(r,argc==3?std::filesystem::path(argv[2]):std::filesystem::path{});
         expect(r.device->GetDeviceRemovedReason()==S_OK,"Lost canopy device");
         return 0;
     }

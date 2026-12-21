@@ -2,7 +2,7 @@
 // The fixed viewer is elevated and behind it. In the area revealed by
 // that displacement we know the exact material/silhouette independently
 // of both the desktop depth repair and the native stereo renderer.
-void canopy(Renderer& r) {
+void canopy(Renderer& r,const std::filesystem::path& directory) {
     using namespace DirectX;
     constexpr float up=.83f;
     struct Panel { float pad,x,y,z,w,h,u,v; };
@@ -19,18 +19,23 @@ void canopy(Renderer& r) {
         return nearest;
     };
     constexpr UINT columns=20,rows=12;
+    constexpr uint32_t foreground=0xff0f18e8u,sky=0xffa45121u;
     uint32_t leaves[rows][columns]{};
+    // Transparent texels also have green RGB. Drawing a zero-alpha texel
+    // as opaque black must never pass simply because it is not green.
     for(UINT y=0;y<rows;++y) for(UINT x=0;x<columns;++x)
-        leaves[y][x]=(x+2*y)%5 ? green : 0u;
+        leaves[y][x]=0x0017950bu+(((2*x+y)%5)*0xb00u) + ((x+2*y)%5 ? 0xff000000u:0u);
     auto body=fixture(false);
+    std::memcpy(body.material->textures[0]->pixels.data(),&foreground,sizeof foreground);
     body.instances=copyBytes(actor,sizeof(actor));
     auto& c=*body.camera;
     std::vector<uint32_t> colors(width*height);
     for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) {
         const float z=figure((float(x)-249.5f)*.008f,(149.5f-y)*.008f);
         const bool front=z<c.zFar;
-        const bool behind=leaves[y/25][x/25]!=0;
-        colors[y*width+x]=front?red:behind?green:blue;
+        const auto texel=leaves[y/25][x/25];
+        const bool behind=(texel>>24)!=0;
+        colors[y*width+x]=front?foreground:behind?texel:sky;
         c.depth[y*width+x]=front?z/c.zFar:behind?(x<width/2?.16f:.18f):1.f;
     }
     auto leaf=fixture(false);
@@ -86,7 +91,40 @@ void canopy(Renderer& r) {
     frame.world=input(DXGI_FORMAT_R8G8B8A8_UNORM,colors.data());
     auto* ctx=r.ctx.Get();
     auto* target=r.target.Get();
+    // Only the standalone synthetic test can export its own pixel data.
+    // Each raw file is 500x300 RGBA8, with alternating L/R eye frames.
+    if(!directory.empty()) {
+        expect(std::filesystem::create_directory(directory),"Use a new canopy output directory");
+        std::ofstream flat(directory/"source.rgba",std::ios::binary);
+        flat.write(reinterpret_cast<const char*>(colors.data()),colors.size()*sizeof(uint32_t));
+        expect(bool(flat.flush()),"Could not write synthetic source");
+        // Store optical centres in pixel-edge coordinates. The raw L/R
+        // rectangles are asymmetric, so centring both on pixel 250 would
+        // add about 84 pixels of false disparity to a flat comparison.
+        std::ofstream axes(directory/"axes.tsv");
+        for(const auto& lens:audit::frameLenses)
+            axes<<-double(width)*lens.left/(lens.right-lens.left)<<'\t'
+                <<height*double(lens.up)/(lens.up-lens.down)<<'\n';
+        expect(bool(axes.flush()),"Could not write synthetic optical centres");
+    }
     LitStereo lit;lit.init(r.device.Get());
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=width;desc.Height=height;desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_R32_FLOAT;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> depth;
+    expect(SUCCEEDED(r.device->CreateTexture2D(&desc,nullptr,&depth)),"Canopy depth staging");
+    auto depthRead=[&] {
+        std::vector<float> result(width*height);
+        ComPtr<ID3D11Resource> resource;
+        r.native.depthView()->GetResource(&resource);
+        ctx->CopyResource(depth.Get(),resource.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        expect(SUCCEEDED(ctx->Map(depth.Get(),0,D3D11_MAP_READ,0,&m)),"Inspect canopy depth");
+        for(UINT y=0;y<height;++y)
+            std::memcpy(&result[y*width],static_cast<const BYTE*>(m.pData)+y*m.RowPitch,width*sizeof(float));
+        ctx->Unmap(depth.Get(),0);
+        return result;
+    };
     auto read=[&]() {
         std::vector<uint32_t> out(width*height);
         ctx->CopyResource(r.staging.Get(),r.color.Get());
@@ -97,12 +135,27 @@ void canopy(Renderer& r) {
         ctx->Unmap(r.staging.Get(),0);
         return out;
     };
-    // Same optical axis and sources twice. The control permits only
-    // desktop reconstruction of the leaves. The figure stays native.
-    for(bool restored:{false,true}) {
+    // Identical optical axis and sources. The control permits only desktop
+    // reconstruction of the leaves. Then run both input organizations.
+    for(unsigned layout:{0u,1u,2u}) {
+        const bool restored=layout!=0;
+        std::ofstream output;
+        if(!directory.empty())
+            output.open(directory/(layout==2?"split.rgba":restored?"native.rgba":"control.rgba"),std::ios::binary);
         SurfaceMesh mesh;
         std::vector<Snapshot> batch{body};
         if(restored) batch.push_back(leaf);
+        if(layout==2) {
+            auto& draw=batch.back();
+            draw.splitVertices=draw.transientGeometry=true;
+            draw.instanceCount=1;
+            for(auto& a:draw.layout) a.step=0;
+            draw.vb.insert(draw.vb.end(),leaf.vb.begin(),leaf.vb.end());
+            for(auto i:leaf.indices) draw.indices.push_back(i+4);
+            Panel positions[8];
+            for(unsigned i=0;i<8;++i) positions[i]=sheet[i/4];
+            draw.instances=copyBytes(positions,sizeof positions);
+        }
         auto report=replaySnapshots(batch,&mesh);
         if(mesh.parts.size()!=batch.size()) std::puts(report.c_str());
         expect(mesh.parts.size()==batch.size(),"Canopy calibration");
@@ -113,6 +166,7 @@ void canopy(Renderer& r) {
             return r.native.drawReference(ctx,rt,width,height,original,nullptr);
         }),"Missing desktop reference");
         unsigned revealed=0,missing=0,gaps=0,filled=0,covered=0,painted=0,front=0,lost=0,moved=0;
+        unsigned depthErrors=0;
         for(int k=0;k<12;++k) for(unsigned side:{0u,1u}) {
             const float phase=XM_2PI*float(k)/12;
             const auto lens=audit::frameLenses[side];
@@ -127,9 +181,14 @@ void canopy(Renderer& r) {
             std::memcpy(eye.orientation,&orientation,sizeof(orientation));
             r.native.drawEye(ctx,target,width,height,eye,false,false,nullptr);
             auto raw=read();
+            const auto depthValues=depthRead();
             expect(lit.draw(ctx,target,width,height,eye,frame,r.native.depthView(),true,false,true,false,true,
                             r.native.walkingDepth(),true,side) && lit.denseActive(),"Canopy eye recovery");
             const auto final=read();
+            if(!directory.empty()) {
+                output.write(reinterpret_cast<const char*>(final.data()),final.size()*sizeof(uint32_t));
+                expect(bool(output.flush()),"Could not write synthetic eye");
+            }
             const auto visible=[](uint32_t p) {return ((p>>8)&255)>120 && ((p>>8)&255)>2*(p&255) &&
                                                       ((p>>8)&255)>2*((p>>16)&255);};
             for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) {
@@ -161,7 +220,10 @@ void canopy(Renderer& r) {
                 if(std::abs(a-std::round(a))<.12f || std::abs(b-std::round(b))<.12f) continue;
                 const bool behind=figure((u-.5f)*4,(.5f-v)*2.4f,-.04f)<16;
                 const bool clear=figure((u-.5f)*4,(.5f-v)*2.4f,.04f)>16;
-                if(!leaves[UINT(b)][UINT(a)]) {
+                const bool opaque=(leaves[UINT(b)][UINT(a)]>>24)!=0;
+                const float depthExpected=opaque && restored?.08f/farT:0.f;
+                depthErrors+=!(std::abs(depthValues[i]-depthExpected)<.00001f);
+                if(!opaque) {
                     ++gaps;filled+=visible(final[i]);
                 } else if(behind) {
                     ++revealed;missing+=!visible(final[i]);moved+=!visible(raw[i]);
@@ -171,9 +233,11 @@ void canopy(Renderer& r) {
             }
         }
         std::printf("Canopy %s. Hidden leaves missing %u/%u before repair, %u after. Clear leaves %u/%u, "
-                    "filled openings %u/%u, lost figure %u/%u.\n",restored?"native":"control",moved,revealed,
+                    "filled openings %u/%u, lost figure %u/%u.\n",layout==2?"split":restored?"native":"control",moved,revealed,
                     missing,painted,covered,filled,gaps,lost,front);
         expect(revealed>4000 && gaps>4000 && front>2000 && covered>10000,"No exposed silhouette control");
+        if(depthErrors) std::printf("Incorrect canopy depth %u\n",depthErrors);
+        expect(!depthErrors,"Wrong depth through the holes or on the foliage");
         expect(!lost && !filled,"Foliage occluded a real sky gap or a foreground figure");
         if(restored) expect(!missing && !moved && covered==painted,"Native leaves masked by desktop figure");
         else expect(missing>revealed*9/10 && painted>covered/2,"Control did not reproduce a silhouette");

@@ -27,13 +27,14 @@ CATALOG=KEYS+"frames calls peak runs brief spikes".split()
 TRAIT_FIELDS="program pixel bytes flags inputs outputs constants samplers resources cubes samples loads position_mask scales".split()
 TRAIT_FLAGS="disassembled reflected screen_position writes_depth discards vertex_id instance_id special_texture indirect side_effect control_flow unclassified_slot unavailable".split()
 VIEWS=("surface","desktop","native_left","native_right","final_left","final_right","composite",
-       "field_left","field_right","prior_left","prior_right")
+       "field_left","field_right","prior_left","prior_right","hidden_left","hidden_right")
 COLUMNS={
     "surface":"grid changed strong prepared positional unplaced strong_prepared strong_positional strong_unplaced against_sky refracted",
     "composite":"grid expected predicted overlap lost added severe under over union_error bright lost_bright",
     "shared":"grid sky edges outside projected occluded gap empty matched center center_gap color_error above_19 above_51 center_above_51 center_dark",
     "field":"grid inside_5m inside_100m center center_5m center_100m empty center_empty outside_empty center_outside_empty visible outside_visible center_outside_visible matched nearer farther",
     "prior":"grid available outside_source in_eye corroborated occluded center matched gap empty center_gap center_empty",
+    "hidden":"grid available inside_source source_hidden in_eye corroborated occluded matched gap empty center center_gap center_empty close_blocker close_gap",
 }
 def columns(label):
     return COLUMNS.get(label.split("_")[0],COLUMNS["shared"]).split()
@@ -44,6 +45,13 @@ def spatial(values):
     label=VIEWS[values[6]]
     r=dict(zip("elapsed_ms packet age_ms yaw_deg pitch_deg distance_cm".split(),values[:6]))
     r["stage"]=label
+    if label.startswith("hidden"):
+        elevation=values[-1]
+        if not 0<=elevation<=181:
+            raise ValueError("invalid camera elevation")
+        r["camera_elevation_deg"]=elevation-91 if elevation else None
+        if values[12]!=sum(values[13:16]) or values[16]>values[15] or values[21]>values[20]:
+            raise ValueError("inconsistent hidden counts")
     return {**r,**dict(zip(columns(label),values[7:]))}
 
 def summarize(samples):
@@ -73,6 +81,15 @@ def summarize(samples):
             if stage.startswith("final"):
                 extra.update(mean_error_0_255=frac(counts["color_error"],counts["matched"]),
                              error_above_51_fraction=frac(counts["above_51"],counts["matched"]))
+            if stage.startswith("hidden"):
+                extra.update(close_gap_fraction=frac(counts["close_gap"],counts["close_blocker"]))
+                for name,lo,hi in (("up",16,90),("level",-15,15),("down",-90,-16)):
+                    group=[s for s in frames if s["camera_elevation_deg"] is not None and
+                           lo<=s["camera_elevation_deg"]<=hi]
+                    gaps=sum(s["gap"] for s in group)
+                    measured=gaps+sum(s["matched"] for s in group)
+                    extra[name]=dict(samples=len(group),measured=measured,gaps=gaps,
+                                     empty=sum(s["empty"] for s in group),gap_fraction=frac(gaps,measured))
         result[stage]={**extra,**counts}
     return result
 def describe(s):

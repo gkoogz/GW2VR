@@ -69,7 +69,18 @@ void positionTextures(Renderer& dst) {
             expect(GetTickCount64()-start<5000,"Position input timeout");
             Sleep(1);
         }
-        capture->resolve(ctx);
+        // The event alone does not guarantee a mappable texture. Simulate
+        // later host polls with the original source already overwritten.
+        capture->mapReadback(ctx);
+        unsigned later=0;
+        while(!capture->retryBusy(ctx)) {
+            expect(GetTickCount64()-start<5000,"Position staging timeout");
+            ++later;
+            Sleep(1);
+        }
+        if(later) std::printf("Position transfer observed actual busy texture across %u later polls.\n",later);
+        capture->copyReadback();
+        capture->unmapReadback(ctx);
     };
     wait();
     expect(draw.vertexSample->map->valid() && draw.vertexSample->map->count==2 &&
@@ -105,8 +116,9 @@ void positionTextures(Renderer& dst) {
     ctx->UpdateSubresource(image.Get(),0,nullptr,b,8,0);
     auto next=capture->vertex(ctx,slots);
     wait();
-    expect(first && next && first->map->valid() && next->map->valid() && first->map!=next->map &&
-           first->map->mips[0]->pixels!=next->map->mips[0]->pixels,"Writable position map reused across changes");
+    expect(first && next && first->map->valid() && next->map->valid(),"Writable position input missing");
+    expect(first->map!=next->map && !std::memcmp(first->map->mips[0]->pixels.data(),c,sizeof c) &&
+           !std::memcmp(next->map->mips[0]->pixels.data(),b,sizeof c),"Writable position map reused across changes");
     // DEFAULT still permits UpdateSubresource even with a shader-only
     // bind mask, no CPU access flags and a complete authored mip chain.
     capture->nextFrame();
@@ -119,8 +131,9 @@ void positionTextures(Renderer& dst) {
     ctx->UpdateSubresource(image.Get(),2,nullptr,b,8,0);
     next=capture->vertex(ctx,slots);
     wait();
-    expect(first && next && first->map->valid() && next->map->valid() &&
-           first->map->mips[1]->pixels!=next->map->mips[1]->pixels &&
+    expect(first && next && first->map->valid() && next->map->valid(),"Writable mip-chain input missing");
+    expect(!std::memcmp(first->map->mips[1]->pixels.data(),c,sizeof c) &&
+           !std::memcmp(next->map->mips[1]->pixels.data(),b,sizeof c) &&
            first->map->mips[0]->pixels==next->map->mips[0]->pixels,"Stale position mip across updates");
     VertexMapCache cache;
     auto gpu=cache.upload(dst.device.Get(),first->map);

@@ -338,10 +338,21 @@ struct Host {
         ctx->Flush();
         if(frameEnd) {
             const auto began=GetTickCount64();
+            unsigned polls=0;
             for(;;) {
-                const auto status=ctx->GetData(frameEnd.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
-                if(status==S_OK) break;
-                expect(status==S_FALSE && GetTickCount64()-began<2000,"Stalled WARP source");
+                // The offscreen host has no Present to drive outstanding
+                // commands. Allow GetData to submit work while this test
+                // waits. The add-on itself never loops on the query.
+                BOOL complete=FALSE;
+                const auto status=ctx->GetData(frameEnd.Get(),&complete,sizeof complete,0);
+                ++polls;
+                if(status==S_OK && complete) break;
+                if(FAILED(status) || GetTickCount64()-began>=2000) {
+                    std::fflush(stdout);
+                    std::fprintf(stderr,"WARP source post %u map %u, %u polls over %llu ms, hr %08lX, done %d.\n",
+                        serial,map,polls,GetTickCount64()-began,static_cast<unsigned long>(status),int(complete));
+                    throw std::runtime_error("Stalled WARP source");
+                }
                 postInterval();
             }
         }
@@ -352,9 +363,17 @@ struct Host {
         do {
             post(frame);
             if(control.wantsGeometry()!=selected || GetTickCount64()-start>5500) {
+                const auto state=xr.status();
+                const auto last=lab::surfaceReport.load();
+                std::fflush(stdout);
                 std::fprintf(stderr,"post %u, selected %d, pending %d, paused %d, closed %d: %s / %s\n",
                     serial,control.wantsGeometry(),control.pendingStart,control.mapPaused,control.closed,
-                    control.reason?control.reason:"",xr.status().message.c_str());
+                    control.reason?control.reason:"",state.message.c_str());
+                std::fprintf(stderr,"Elapsed %llu ms, map %u, visit %u, capture %u, eye %ux%u, projected %d, "
+                    "pairs %llu, shown %u, through %u, avatar %d, age %u/%u ms, last surface %u (%llu ms ago)\n",
+                    GetTickCount64()-start,map,visits,control.captures,state.width,state.height,int(state.projected),
+                    state.projectionPairs,lab::shown.load(),lab::mapThrough.load(),int(lab::avatarActive.load()),
+                    lab::ageMs.load(),lab::staleAfterMs.load(),last.id,last.adoptedAt?GetTickCount64()-last.adoptedAt:0);
                 control.trace(&api,"timed out");
                 throw std::runtime_error(desc);
             }
@@ -753,6 +772,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     // Resize both actual projection swapchains while replaying the same world.
     const auto count=h.visits;
     for(const unsigned percent : {42u,65u,200u,105u,42u}) {
+        const auto changed=GetTickCount64(),pairs=h.xr.status().projectionPairs;
         h.settings.renderScale=float(percent)/100;
         h.xr.configure(h.settings);
         h.until(Frame::World,[&]{
@@ -761,6 +781,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
                    state.height==400*percent/100;
         },"The projection did not adopt the selected resolution");
         h.play(2);
+        std::printf("Stereo resize %u%% in %llu ms, %llu pairs, scene %u, age %u ms.\n",percent,
+                    GetTickCount64()-changed,h.xr.status().projectionPairs-pairs,lab::shown.load(),lab::ageMs.load());
         expect(h.visits==count && c.currentPair(),"Resolution change lost the live Geometry scene");
     }
     h.settings.eyePixels=387;
@@ -890,7 +912,7 @@ int main(int argc,char** argv) try {
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
     const bool actor=argc==2 && !std::strcmp(argv[1],"--player-hardware");
-    const bool warp=!actor && vr::test::software((soak || idle) ? 2 : argc,argv);
+    const bool warp=!actor && vr::test::software((soak || idle) ? 2 : argc,argv,true);
     const auto sample=[](const char* phase) {
         char line[320];
         SessionResources::read(nullptr).report(line,sizeof line);

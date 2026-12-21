@@ -48,6 +48,19 @@ struct PlacementInput {
         return true;
     }
     struct Range { UINT offset{},size{},stride{}; };
+    // A nonzero stride in a second per-vertex slot describes a parallel
+    // stream, even when the same shader also accepts per-instance input.
+    // Clip both prefixes to a common vertex count. Actual indices still
+    // have to fit when the worker first sees the index buffer.
+    bool vertices(UINT stride,UINT offset,UINT first,UINT length,UINT limit,bool direct,Range& out) const noexcept {
+        if(kind!=Kind::Vertex || !extent || stride<extent || stride>256) return false;
+        const auto start=uint64_t(offset)+uint64_t(stride)*first;
+        if(start>=length) return false;
+        const UINT rows=std::min({limit,(length-UINT(start))/stride,(2u<<20)/stride});
+        if(rows<3 || (direct && rows!=limit)) return false;
+        out={UINT(start),rows*stride,stride};
+        return true;
+    }
     bool read(UINT step,UINT offset,UINT first,UINT count,UINT capacity,Range& result) const noexcept {
         if(kind==Kind::None || !extent || !count || (kind==Kind::Vertex && step) ||
            (kind!=Kind::Instance && first) || (count>1 && (!step || kind!=Kind::Instance))) return false;

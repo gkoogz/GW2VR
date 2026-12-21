@@ -1471,7 +1471,7 @@ void sparseUpdates(const Snapshot& base) {
 // One character rendered with two update mechanisms. Compare the actual
 // eye buffers against complete, independently rebuilt scenes. Include a
 // third draw so a stale vertex binding can also fail the comparison.
-void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,bool supersample=false) {
+void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT requestedEdge=0) {
     good_render::Camera camera{};
     camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
     WalkAvatar feet{{0,0,2},true};
@@ -1644,14 +1644,16 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,bool supers
     }
     actors.push_back(wall);
     mesh.parts.push_back({3,source});
-    feed=std::make_shared<AnimationFeed>();
-    feed->scene=10;feed->reference=source;feed->streamed[3]=1;
-    feed->sourceImage[2]=feed->sourceImage[3]=1;
-    feed->prioritize(actors,camera,feet,inputs);
-    feed->select(actors,mesh,{});
-    xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
-    expect(!xr.native.poseCoverage().depth,"Reused a tagged surface across scenes");
-    poseScreen(xr,camera,device!=nullptr,actors,*feed,feet,supersample);
+    for(bool circle:{false,true}) {
+        feed=std::make_shared<AnimationFeed>();
+        feed->scene=circle?11:10;feed->reference=source;feed->streamed[3]=1;
+        feed->sourceImage[2]=feed->sourceImage[3]=1;
+        feed->prioritize(actors,camera,feet,inputs);
+        feed->select(actors,mesh,{});
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+        expect(!xr.native.poseCoverage().depth,"Reused a tagged surface across scenes");
+        poseScreen(xr,camera,device!=nullptr,actors,*feed,feet,requestedEdge,circle);
+    }
 }
 
 void betweenScenes(const Snapshot& base) {
@@ -1783,14 +1785,15 @@ void run() {
 } // namespace
 
 int main(int argc,char** argv) try {
-    const bool supersample=argc==2 && !std::strcmp(argv[1],"--frame-200");
-    if(supersample || (argc==2 && !std::strcmp(argv[1],"--player-hardware"))) {
+    const UINT requested=argc==2 && !std::strcmp(argv[1],"--frame-200")?6072:
+                         argc==2 && !std::strcmp(argv[1],"--frame-100")?3036:0;
+    if(requested || (argc==2 && !std::strcmp(argv[1],"--player-hardware"))) {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
-        streamedActor(fixture(),gpu.Get(),supersample);
+        streamedActor(fixture(),gpu.Get(),requested);
         return 0;
     }
-    if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-200 or --player-hardware");
+    if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");
     return 0;

@@ -66,10 +66,37 @@ float3 inverseVector(OldView v,float3 a) {
 float3 forwardVector(OldView v,float3 a) {
     return float3(dot(v.x.xyz,a),dot(v.y.xyz,a),dot(v.z.xyz,a));
 }
+// Previously observed surfaces can be inside the desktop frustum too.
+// Classify one only when a coherent foreground surface hides it, and the
+// displaced eye ray clears that foreground sample by at least two pixels.
+// This is a candidate for study. It is never a command to paint the eye.
+bool hiddenOnDesktop(float3 pointHere,out float frontZ) {
+    float depth=-pointHere.z;
+    float2 at=(.5+float2(.5,-.5)*pointHere.xy/(depth*lens))*desktop;
+    int2 base=int2(floor(at-.5));
+    frontZ=0;
+    if(any(base<0) || any(base+1>=int2(desktop))) return false;
+    float nearest=farZ;
+    [unroll] for(int k=0;k<4;++k) {
+        float d=sourceZ.Load(int3(base+int2(k&1,k>>1),0))*farZ;
+        if(!(d>.08 && d<depth-max(.12,.02*depth))) return false;
+        nearest=min(nearest,d);
+        frontZ=max(frontZ,d);
+    }
+    if(frontZ-nearest>max(.06,.012*frontZ)) return false;
+    // Intersection of the eye ray and the original blocker's depth plane.
+    // Ignore points beyond the eye or a nearly parallel ray.
+    if(depth+offset.z<=.08 || frontZ+offset.z<=0) return false;
+    float2 crossing=lerp(offset.xy,pointHere.xy,(frontZ+offset.z)/(depth+offset.z));
+    float2 separation=(crossing/frontZ-pointHere.xy/depth)*(.5*desktop/lens);
+    return dot(separation,separation)>=4;
+}
 void checkPreviouslySeen(uint2 cell,float2 uv) {
     count(32);
+    count(48);
     if(oldCount<2) return;
     count(33);
+    count(49);
     uint width,height,layers;
     historicalDepth.GetDimensions(width,height,layers);
     uint2 shape=uint2(width,height);
@@ -84,12 +111,17 @@ void checkPreviouslySeen(uint2 cell,float2 uv) {
     float3 pos=inverseVector(a,float3(xy,1)*d-float3(a.x.w,a.y.w,a.z.w));
     float3 normal=inverseVector(a,float3(n.xy,-n.z));
     float3 current=float3(pos.xy,-pos.z);
-    if(inLens(current)) return;
-    count(34);
+    bool hidden=inLens(current);
+    float frontZ=0;
+    if(hidden) {
+        count(50);
+        if(!hiddenOnDesktop(current,frontZ)) return;
+        count(51);
+    } else count(34);
     float2 at;
     float z;
     if(!toEye(current,at,z)) return;
-    count(35);
+    count(hidden?52:35);
     float3 direction=pos-float3(offset.xy,-offset.z);
     float facing=dot(normal,direction);
     if(facing*facing<.04*dot(direction,direction)) return;
@@ -115,7 +147,7 @@ void checkPreviouslySeen(uint2 cell,float2 uv) {
         break;
     }
     if(!verified) return;
-    count(36);
+    count(hidden?53:36);
     // Classify only at the earlier point's actual position in this eye.
     // A nearer opaque blocker is expected, not missing scenery.
     float error=1e12,nearest=1e12;
@@ -128,8 +160,21 @@ void checkPreviouslySeen(uint2 cell,float2 uv) {
         }
     }
     float tolerance=max(.08,.015*z);
-    if(error>tolerance && nearest<z-tolerance) {count(37);return;}
+    if(error>tolerance && nearest<z-tolerance) {count(hidden?54:37);return;}
     bool central=all(abs(at-.5)<.25);
+    if(hidden) {
+        if(central) count(58);
+        if(frontZ<=5) count(61);
+        if(error<=tolerance) {count(55);return;}
+        count(56);
+        if(central) count(59);
+        if(frontZ<=5) count(62);
+        if(nearest>1e10) {
+            count(57);
+            if(central) count(60);
+        }
+        return;
+    }
     if(central) count(38);
     if(error<=tolerance) {count(39);return;}
     count(40);

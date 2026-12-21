@@ -146,6 +146,7 @@ public:
         // frames (or a scene handoff) reuse its constants.
         if(!inherited) {
             travel_.add(candidate->travel);
+            travel_.recovered=candidate->retried;
             travel_.continued=kept_ ? kept_->count() : 0;
             travel_.freshOnOlderScene=now-start>AnimationFrame::lifetime;
         }

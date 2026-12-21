@@ -72,6 +72,14 @@ class TestCanopy(unittest.TestCase):
             self.assertEqual(result["omitted"], 6)
             # A draw can depend on both additional inputs.
             self.assertEqual(result["full_draws"], 55)
+            self.assertEqual(result["split_vertices"], 0)
+            path.write_text("\n".join(["5 0 1 0 57 4 3 0 3", "5 0 0 1 49 0 0 8 0", "5 1 0 1 49 0 0 8 0"]))
+            self.assertEqual(submissions(path, 5)["split_vertices"], 3)
+            # A texture can coincide with either stream. The two slot-1
+            # classifications, however, are always mutually exclusive.
+            path.write_text("\n".join(["5 0 1 0 55 4 3 0 3", *rows[1:]]))
+            with self.assertRaises(ValueError):
+                submissions(path, 5)
             for sample in [rows[:2], rows+rows[:1], rows[:2]+["5 1 0 1 51 0 0 6"],
                            ["5 0 1 0 56 4 3 0"]+rows[1:], ["5 0 1 1 49 0 0 6"]+rows[1:]]:
                 path.write_text("\n".join(sample))

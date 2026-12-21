@@ -1,6 +1,56 @@
-# GW2VR 0.9.49.27 · Experimental rendering review
+# GW2VR 0.9.49.28 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Hidden surfaces in 0.9.49.28
+
+Some D3D11 layouts use two buffers that both advance with the vertex index. A single placement record cannot represent them. The capture worker now checks the range common to both buffers and trims them using the same index range. The second stream can supply different offsets, texture coordinates or transparency at every corner. The primary stream can still stay on the GPU as it moves between the game and replay devices. A changing second stream cannot enter the static scenery catalog.
+
+The original and replayed D3D11 cutouts agreed pixel for pixel across eight supported input configurations on WARP and Radeon. Both devices rejected eight unsafe or unsupported combinations. In a separate two-device test, removing the second stream would collapse a panel to zero width. With that stream present, color and depth matched the reference in both eyes.
+
+### First live measurements
+
+At 3036 × 3036 per eye on the forest map, the first 23 journal windows contained 1,048,225 depth-tested world draws during capture. The layout check rejected zero. It had rejected 1,036,320 of 3,279,469 in an earlier session on this map. The route, duration and head movements differed. The new count includes 825,737 draws submitted to both eyes. The three vertex programs that previously accounted for most layout losses now reached both eyes. The placement path handled these inputs. The separate varying second stream under test below did not appear during this sample.
+
+The upward sample contained 13 observations with three possible gaps among 1,880 measured points on the left and four among 1,902 on the right. The check needs previous views and can miss a whole class of geometry. In particular, a vertex program reading a texture at t3 still had zero stereo submissions in 88,592 capture opportunities. These counters cannot identify the exact shape seen in the headset.
+
+The 10 portable checks passed. One of 91 tests failed in the last full run. The software renderer restarted a live scene under load when changing resolution from 200% to 105%. The worker was still processing a packet when the refresh deadline expired.
+
+### Controlled check
+
+The [synthetic foliage test](../tests/CanopyTests.inl) now checks native depth at the leaf surface and at the openings, including transparent texels with nonzero RGB. Both supported input organizations kept every one of the 41,035 exposed leaf samples across 24 eye images. The Radeon produced byte-identical final eye images for the two organizations. The control lost all 41,035 samples when the leaves were omitted from the eye's draw list. These results demonstrate one way a silhouette can occur. They cannot establish the cause at a particular in-game location.
+
+To generate the comparison locally, choose a new output directory and GIF name. The optional standalone test writes about 42 MiB of raw synthetic frames. The [comparison tool](../tools/ShowCanopyTest.ps1) uses FFmpeg. Its crops follow the two measured Steam Frame optical centers, which differ by about 84 pixels at this test size. It never uses the position of the figure to align the eyes.
+
+```powershell
+.\build\Release\InstanceTests.exe --canopy-hardware .\canopy-test
+.\tools\ShowCanopyTest.ps1 -Directory .\canopy-test -OutputGif .\canopy-test.gif
+```
+
+### Readback during movement
+
+On the RX 7900 XT a completed event sometimes preceded a successful nonblocking read of an actor buffer. In a series of 120 hardware fixture runs the single-poll assertion failed 11 times. Seven first-pose failures directly recorded `S_OK` on the event and `DXGI_ERROR_WAS_STILL_DRAWING` on the buffer. A separate series with subsequent producer callbacks passed all 120 runs. Thirteen observed a busy read before recovery. These measurements describe the fixture. The frequency during gameplay is still unknown.
+
+The producer keeps a busy pose together with its original capture time. It retries on a later callback within the original 120 ms lifetime. A newer update can overtake it. The test can also delay the very last streamed vertex read after mapping a full queue of 384 rows. Successful mappings are released before returning to the host.
+
+For primary scene transfers the producer resumes at the first incomplete draw. It preserves completed constants and the original calibration depth across callbacks. A busy mesh page releases its borrowed views and keeps the original staging buffers. The producer retains mapped textures until every busy image is ready or the packet is cancelled. The test changes a material on the source device after submission, delays each class of read in turn and verifies the original color constants and all three meshes. A second test cancels with a texture still busy. The game loop does no additional flushing, sleeping or synchronous GPU waits.
+
+An initial portable test occasionally lost a position texture. In a follow-up series of 210 hardware cases, three needed an additional host poll after the original retry. All 210 preserved the exact bytes of both versions of the changed mip. The main scene and the short optional effects samples have different lifetimes. Only the primary packet can retain these views across callbacks.
+
+The [player image test](../tests/PoseRecoveryTests.inl) now samples eight combinations of walking and steering while circling a target. The source camera pitches independently and the two eye rays include pitch, yaw and roll. At 3,036 pixels per eye the unprotected control counted 3,055,798 stale or overwritten samples across 16 images. With pose ownership enabled the count was zero. All 240,298 foreground pixels and 8,396,838 current mesh samples were retained. This exercises the rendered layers of a synthetic character. It cannot measure the player's experience in SteamVR.
+
+### Checking actual game sessions
+
+The [local journal](../tools/RenderLedger.py) now separates earlier scenery outside the desktop image from scenery *inside* the desktop image but hidden behind a foreground surface. Only counters leave the GPU for this check. The journal never inserts a historical surface into either eye.
+
+1. Two recent observations on this map must agree on position, normal and brightness. The checker rejects ambiguous desktop silhouettes and rays with less than two pixels of separation at the blocker.
+2. At the earlier surface's current eye position, a genuinely closer surface counts as an occluder. A match counts as present. A more distant surface or empty depth is a possible gap. This is a sample of previously visible points. Scenery that has never been seen cannot enter the sample, and even two observations can go stale.
+3. In `summary.json`, look for `spatial.hidden_left` and `spatial.hidden_right`. Compare `up`, `level` and `down` using the number of measured points as well as the gap fraction. Level means within 15 degrees of horizontal. A null fraction means there is no evidence in that range. The separate `close_blocker` count uses a foreground depth of at most five metres and can include objects other than the player.
+4. The signed `camera_elevation_deg` in `spatial.csv` describes GW2's camera. The original `pitch_deg` measures the magnitude of the difference between views. A zero difference can occur with both cameras pointing upward. Older recordings lack the hidden-surface rows.
+
+In the controlled 30-degree upward check, the desktop and eye directions agreed. Each eye detected 1,777 hidden samples when the wall was omitted. The test also covers a matching surface, a true blocker, a farther surface, an unstable edge, coincident views and a map change.
+
+Use `python tools/MeasurePlayer.py path/to/Nexus.log --windows` for paired actor and input counters. An `inputs` group appears only when the session supplied its counters. The readback group counts deferred reads by type and recovered poses that were actually adopted. Repeated delays can refer to the same frame. Split stream staging counts refer to captured scenes. Left and right submissions count all presentations, including reuse of an older scene.
 
 ## Foliage and walking in 0.9.49.27
 

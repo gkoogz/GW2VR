@@ -163,9 +163,15 @@ void packed(Device& game,Device& xr) {
         std::vector<Pages::Slice> slices(3);
         for(UINT i=0;i<3;++i) {
             draws[i].stride=4;
+            if(i==1) {
+                draws[i].splitVertices=true;
+                draws[i].instanceStride=4;
+                draws[i].layout={{"POSITION",0,DXGI_FORMAT_R32_FLOAT,0,0,0},
+                                 {"TEXCOORD",0,DXGI_FORMAT_R32_FLOAT,0,1,0}};
+            }
             const UINT start=i==1?8u:4u;
             expect(pages.stage(game.ctx.Get(),pool,192*1024*1024,{index.Get(),i==2?14u:2u,12},2,
-                               {vb.Get(),start,UINT(sizeof(verts))-start},{vb.Get(),4,8},slices[i]),
+                               {vb.Get(),start,UINT(sizeof(verts))-start},{vb.Get(),4,i==1?24u:8u},slices[i]),
                    "stage packed vertex streams");
         }
         pages.sealGpu(game.ctx.Get());
@@ -177,13 +183,15 @@ void packed(Device& game,Device& xr) {
         expect(draws.size()==2 && draws[0].indices==std::vector<UINT>({0,1,2,2,0,3}) &&
                draws[1].indices==draws[0].indices && draws[0].instances.size()==8 &&
                std::memcmp(draws[0].instances.data(),verts+1,8)==0,"rebase or instances changed");
+        expect(draws[1].validInputRows() && draws[1].instances.size()==16 &&
+               !std::memcmp(draws[1].instances.data(),verts+3,16),"companion and primary vertices misaligned");
         if(!k) {
             expect(!draws[0].streamedVB && draws[0].vb.size()==16 &&
                    std::memcmp(draws[0].vb.data(),verts+3,16)==0,"lost CPU calibration");
         } else {
             expect(draws[0].streamedVB && draws[1].streamedVB==draws[0].streamedVB &&
                    draws[0].vb.empty() && draws[1].vb.empty() && pages.stats.gpuDraws==2 &&
-                   pages.stats.gpuBytes==32 && pages.stats.payload==52,"vertex bytes read by CPU");
+                   pages.stats.gpuBytes==32 && pages.stats.payload==68,"primary vertex bytes read by CPU");
             auto local=reader.copy(xr.dev.Get(),xr.ctx.Get(),draws[0].streamedVB);
             expect(local && draws[0].vbBytes==16 && draws[1].vbBytes==16,"packed stream failed import");
             xr.verify(local.Get(),{33,44,55,66},draws[0].vbOffset);

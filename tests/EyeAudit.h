@@ -634,8 +634,8 @@ public:
         const auto& s=scene.submission();
         FILE* f=nullptr;
         if(!append(&f,"input-coverage.tsv") && f) {
-            std::fprintf(f,"%u %u %u %u %u %u %u %u\n",n,index,unsigned(opposite),
-                         unsigned(scene.omitRestored),s.draws,s.placed,s.mapped,s.omitted);
+            std::fprintf(f,"%u %u %u %u %u %u %u %u %u\n",n,index,unsigned(opposite),
+                         unsigned(scene.omitRestored),s.draws,s.placed,s.mapped,s.omitted,s.split);
             std::fclose(f);
         }
     }

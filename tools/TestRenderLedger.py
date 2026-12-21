@@ -123,6 +123,23 @@ class Ledger(unittest.TestCase):
         self.assertEqual({r["priority"] for r in g},
             {"brief miss","source depth only","material","streams","screen or untested","no color"})
 
+    def test_hidden(self):
+        frames=[ledger.spatial([101,9,5,12,51,400,eye,9216,9216,6000,700,570,400,100,235,65,
+                                14,110,20,1,100,5,121]) for eye in (11,12)]
+        counts=ledger.summarize(frames)
+        for eye in ("hidden_left","hidden_right"):
+            self.assertEqual(counts[eye]["gap_fraction"],round(65/300,6))
+            self.assertEqual(counts[eye]["center_gap_fraction"],round(20/110,6))
+            self.assertEqual(counts[eye]["close_gap_fraction"],.05)
+            self.assertEqual(counts[eye]["up"]["measured"],300)
+            self.assertEqual(counts[eye]["level"]["samples"],0)
+            self.assertIsNone(counts[eye]["down"]["gap_fraction"])
+        self.assertEqual(frames[0]["camera_elevation_deg"],30)
+        self.assertEqual(frames[0]["pitch_deg"],51)
+        for tail in ([0]*14+[182], [0]*4+[5]+[0]*10):
+            with self.assertRaises(ValueError):
+                ledger.spatial([0]*6+[12,9216]+tail)
+
     def test_bad_grid(self):
         with self.assertRaises(ValueError):
             ledger.spatial([0]*23)

@@ -72,9 +72,9 @@ class AnimationCapture {
         uint64_t time{};
         good_render::Camera camera{};
         WalkAvatar player{};
-        bool waiting{};
+        bool waiting{},retried{};
         void clear() noexcept {
-            waiting=false;copies.clear();feed.reset();
+            waiting=retried=false;copies.clear();feed.reset();
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
             seen.fill(0);hits.fill(0);protectedSlot.fill(0);
             vertexBytes=reservedRows=reservedBytes=0;
@@ -124,13 +124,14 @@ class AnimationCapture {
     bool armed_{},filtered_{};
     // A publication cannot overwrite a newer frame, even if a driver
     // answers queries on a different poll or the consumer skips a frame.
-    static void publish(ID3D11DeviceContext* ctx,Pending& p) {
-        if(!p.feed || !p.player.valid) return;
+    template<class Context>
+    static HRESULT publish(Context* ctx,Pending& p) {
+        if(!p.feed || !p.player.valid) return S_FALSE;
         const auto prior=std::atomic_load(&p.feed->latest);
-        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return;
+        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return S_FALSE;
         auto fresh=std::make_shared<AnimationFrame>();
         fresh->camera=p.camera;fresh->player=p.player;
-        fresh->time=p.time;fresh->ordinal=p.ordinal;
+        fresh->time=p.time;fresh->ordinal=p.ordinal;fresh->retried=p.retried;
         fresh->data.reserve(p.bytes);
         fresh->vertices.reserve(p.vertexBytes);
         const bool filtered=p.feed->ready.load(std::memory_order_acquire);
@@ -140,23 +141,28 @@ class AnimationCapture {
             // update whenever two actors trade submission order.
             if(p.seen[row.slot]==1 && (!filtered || row.grouped || p.feed->selected[row.slot])) {
                 D3D11_MAPPED_SUBRESOURCE m{};
-                if(SUCCEEDED(ctx->Map(row.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
-                    // All storage has been reserved before mapping.
-                    if(!row.geometry) fresh->place(row.slot,m.pData,row.bytes);
-                    else if(const auto* part=p.feed->piece(row.slot)) {
-                        D3D11_MAPPED_SUBRESOURCE stream{};
-                        if(part->vertexBytes==row.vertexBytes && SUCCEEDED(ctx->Map(row.geometry.Get(),0,
-                                D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream))) {
-                            const auto* vb=static_cast<const uint8_t*>(stream.pData);
-                            if(part->matches(static_cast<const uint8_t*>(m.pData),row.bytes,vb+row.vertexBytes,
-                                             row.indexBytes,vb,row.vertexBytes,p.feed->reference,p.camera,p.player))
-                                fresh->place(row.slot,m.pData,row.bytes,vb,row.vertexBytes);
-                            ctx->Unmap(row.geometry.Get(),0);
-                        }
+                auto result=ctx->Map(row.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+                if(result!=S_OK) return result;
+                // All storage has been reserved before mapping. Even on a
+                // late stream, unmap the constants before leaving the poll.
+                if(!row.geometry) fresh->place(row.slot,m.pData,row.bytes);
+                else if(const auto* part=p.feed->piece(row.slot);part && part->vertexBytes==row.vertexBytes) {
+                    D3D11_MAPPED_SUBRESOURCE stream{};
+                    result=ctx->Map(row.geometry.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream);
+                    if(result==S_OK) {
+                        const auto* vb=static_cast<const uint8_t*>(stream.pData);
+                        if(part->matches(static_cast<const uint8_t*>(m.pData),row.bytes,vb+row.vertexBytes,
+                                         row.indexBytes,vb,row.vertexBytes,p.feed->reference,p.camera,p.player))
+                            fresh->place(row.slot,m.pData,row.bytes,vb,row.vertexBytes);
+                        ctx->Unmap(row.geometry.Get(),0);
                     }
-                    ctx->Unmap(row.buffer.Get(),0);
                 }
+                ctx->Unmap(row.buffer.Get(),0);
+                if(result!=S_OK) return result;
             }
+        }
+        // No checkout may be reused until the complete packet was read.
+        for(auto& row:p.copies) {
             p.pool.recycle(row.buffer);
             if(row.geometry) p.pool.recycle(row.geometry);
         }
@@ -172,6 +178,7 @@ class AnimationCapture {
         }
 #endif
         p.feed->publish(std::move(fresh));
+        return S_OK;
     }
     // The two extra copies come from this exact draw, before the game
     // can discard either dynamic range. Pack both into one staging map.
@@ -364,7 +371,10 @@ public:
             }
         } catch(...) {s.animationSlot=0;}
     }
-    void poll(ID3D11DeviceContext* ctx) noexcept {
+private:
+    friend struct PoseReadbackTest;
+    template<class Context>
+    void collect(Context* ctx) noexcept {
         if(!ctx) return;
         for(auto& p:ring_) if(p.waiting) {
             auto hr=ctx->GetData(p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
@@ -375,11 +385,18 @@ public:
                 // has read that scene's anchors. Never wait for the GPU.
                 if(p.feed && p.feed==source_ && !p.feed->origin &&
                    (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) continue;
-                try {publish(ctx,p);} catch(...) {}
+                // A nonblocking read can be busy even after the event.
+                // Keep this packet intact for the next normal poll, with
+                // its original expiry and sequence. Newer frames can win.
+                try {
+                    if(publish(ctx,p)==DXGI_ERROR_WAS_STILL_DRAWING) {p.retried=true;continue;}
+                } catch(...) {}
             }
             p.clear();
         }
     }
+public:
+    void poll(ID3D11DeviceContext* ctx) noexcept {collect(ctx);}
     bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
     bool active() const noexcept {return writing_!=nullptr;}
     void start(ID3D11DeviceContext* c) noexcept {

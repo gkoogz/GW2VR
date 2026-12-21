@@ -224,6 +224,8 @@ class DrawBatch {
     unsigned fxStart_{};
     double startMs_{},stageMs_{};
     double sealedAt_{};
+    size_t stagedRows_{};
+    double inputMs_{},imageMs_{};
     Ptr<ID3D11Query> fence_;
     std::shared_ptr<Calibration> camera_;
     UINT bytes_{}, totalIndices_{}, registered_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
@@ -249,15 +251,60 @@ class DrawBatch {
         readersFinished_.notify_all();
     }
 
-    static bool read(ID3D11DeviceContext* ctx,ID3D11Buffer* src,std::vector<uint8_t>& data) {
+    template<class Context>
+    static HRESULT readBuffer(Context* ctx,ID3D11Buffer* src,std::vector<uint8_t>& data) {
         D3D11_BUFFER_DESC d{};
         src->GetDesc(&d);
         data.reserve(d.ByteWidth);
         D3D11_MAPPED_SUBRESOURCE m{};
-        if(FAILED(ctx->Map(src,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return false;
+        const auto hr=ctx->Map(src,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+        if(hr!=S_OK) return hr;
         const auto start=static_cast<const uint8_t*>(m.pData);
         data.assign(start,start+d.ByteWidth);
         ctx->Unmap(src,0);
+        return S_OK;
+    }
+    static bool read(ID3D11DeviceContext* ctx,ID3D11Buffer* src,std::vector<uint8_t>& data) {
+        return readBuffer(ctx,src,data)==S_OK;
+    }
+    // A completed EVENT is insufficient on some drivers. A single busy
+    // draw, page or calibration image should not change world visibility.
+    // Resume on a later normal callback under the existing capture deadline.
+    // All temporary constant and depth mappings are released here.
+    template<class Context> bool stageInputs(Context* ctx) {
+        for(;stagedRows_<work_.size();++stagedRows_) {
+            auto& p=work_[stagedRows_];
+            if(p.draw.cb.empty()) {
+                const auto hr=readBuffer(ctx,p.b.Get(),p.draw.cb);
+                if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.vertexWait;return false;}
+                if(hr!=S_OK) continue;
+            }
+            auto& mat=p.material;
+            if(!mat.data) continue;
+            for(size_t i=0;i<mat.buffers.size();++i) {
+                auto& data=mat.data->constants[i];
+                if(!mat.buffers[i] || !data.empty()) continue;
+                const auto hr=readBuffer(ctx,mat.buffers[i].Get(),data);
+                if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.pixelWait;return false;}
+                if(hr!=S_OK) {mat.data.reset();break;}
+            }
+        }
+        if(depth_ && camera_ && camera_->depth.empty()) {
+            auto& info=*camera_;
+            info.depth.resize(size_t(info.width)*info.height);
+            D3D11_MAPPED_SUBRESOURCE m{};
+            const auto hr=ctx->Map(depth_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+            if(hr==S_OK) {
+                for(UINT y=0;y<info.height;++y)
+                    std::memcpy(info.depth.data()+size_t(y)*info.width,static_cast<const BYTE*>(m.pData)+size_t(y)*m.RowPitch,info.width*4);
+                ctx->Unmap(depth_.Get(),0);
+            } else {
+                info.depth.clear();
+                if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.depthWait;return false;}
+                depth_.Reset();
+            }
+        }
+        if(!pages_.mapReady(ctx)) {++inputEvidence_.pageWait;return false;}
         return true;
     }
     // Optional sparse depth fits. This path owns no texture bindings or
@@ -455,12 +502,30 @@ class DrawBatch {
             });
         }
     } probe_;
-    void launch(ID3D11DeviceContext* ctx) {
+    template<class Context> void launch(ID3D11DeviceContext* ctx,Context* reader) {
         pickup_=Pickup::None;
-        ownerThread_=GetCurrentThreadId();
-        mappedContext_=ctx;
-        readersDone_=false;
-        try { startCopy(ctx); }
+        if(mappedContext_ && (ownerThread_!=GetCurrentThreadId() || mappedContext_.Get()!=ctx)) return;
+        try {
+            const auto before=monotonicMs();
+            // All mapped textures and geometry pages stay private to this
+            // sealed batch. A later poll reads only incomplete resources.
+            // Cancellation can drain immediately until a CPU reader starts.
+            if(!mappedContext_) {
+                ownerThread_=GetCurrentThreadId();
+                mappedContext_=ctx;
+                materials_.mapReadback(ctx,reader);
+            }
+            const auto inputs=monotonicMs();
+            const bool ready=stageInputs(reader);
+            const auto retry=monotonicMs();
+            const bool images=materials_.retryBusy(reader);
+            inputMs_+=retry-inputs;
+            imageMs_+=(inputs-before)+(monotonicMs()-retry);
+            if(!images) ++inputEvidence_.textureWait;
+            if(!ready || !images) {fenceStatus_=S_FALSE;return;}
+            readersDone_=false;
+            startCopy(ctx);
+        }
         catch(...) {
             // Includes CPU allocation and std::thread creation failures.
             releaseViews();
@@ -511,7 +576,9 @@ class DrawBatch {
         auto frame=std::make_shared<CapturedBatch>();
         const auto readStarted=monotonicMs();
         frame->began=startMs_;
-        frame->sealedAt=sealedAt_; frame->readAt=readStarted;
+        // A deferred poll counts toward fence latency. Only the CPU time
+        // actually spent collecting the rows belongs in the read cost.
+        frame->sealedAt=sealedAt_; frame->readAt=readStarted-inputMs_-imageMs_;
         frame->stagingMs=stageMs_;
         frame->matched=matched_;
         frame->fx=fx_;
@@ -548,7 +615,6 @@ class DrawBatch {
 #endif
         }
 #endif
-        materials_.mapReadback(ctx);
         if(sealedGap_) {
             mappedGap_=std::move(sealedGap_);
             try {mappedGap_->map(ctx);}
@@ -556,28 +622,15 @@ class DrawBatch {
         }
         if(probe_.copied && camera_) try {probe_.map(ctx,pool_,*camera_);}
         catch(...) {probe_.draws.clear();}
-        const auto textureMapMs=monotonicMs()-readStarted;
-        if(depth_ && camera_) {
-            auto& info=*camera_;
-            info.depth.resize(size_t(info.width)*info.height);
-            D3D11_MAPPED_SUBRESOURCE m{};
-            if(SUCCEEDED(ctx->Map(depth_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
-                for(UINT y=0;y<info.height;++y)
-                    std::memcpy(info.depth.data()+size_t(y)*info.width,static_cast<const BYTE*>(m.pData)+size_t(y)*m.RowPitch,info.width*4);
-                ctx->Unmap(depth_.Get(),0);
-            } else info.depth.clear();
-        }
+        const auto textureMapMs=imageMs_+monotonicMs()-readStarted;
         batch.reserve(work_.size());
         std::vector<GeometryPages::Slice> slices;
         slices.reserve(work_.size());
-        const auto beforeGeometry=monotonicMs();
-        pages_.map(ctx);
-        materials_.retryBusy(ctx);
-        const auto geometryMapMs=monotonicMs()-beforeGeometry;
+        const auto geometryMapMs=inputMs_;
         for(auto& p:work_) {
             auto& data=p.draw;
             data.camera=camera_;
-            if(!read(ctx,p.b.Get(),data.cb)) {++rejected_;continue;}
+            if(data.cb.empty()) {++rejected_;continue;}
             pool_.recycle(p.b);
             slices.push_back(p.slice);
             data.material=materials_.take(ctx,p.material,read);
@@ -596,7 +649,7 @@ class DrawBatch {
             frame->animation->prioritize(batch,frame->camera,frame->avatar,inputs);
             frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs);
         } catch(...) {} // A missed pose may never invalidate the complete scene.
-        frame->readMs=monotonicMs()-readStarted;
+        frame->readMs=monotonicMs()-frame->readAt;
         delivered_=true;
         // The simulator can move just this copy job onto the producer to
         // measure the same work under nearly identical live conditions.
@@ -621,7 +674,7 @@ class DrawBatch {
         synchronous=controlOnProducer;
         if(synchronous) {
             copy(*frame,textureCopyMs,geometryCopyMs);
-            frame->readMs=monotonicMs()-readStarted;
+            frame->readMs=monotonicMs()-frame->readAt;
         }
 #endif
         renderer_=std::thread([this,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
@@ -939,6 +992,7 @@ public:
     }
     bool arm(ID3D11Device* dev,bool requireCalibration=false) {
         eligible_=0;
+        stagedRows_=0;inputMs_=imageMs_=0;
         inputEvidence_={};
         pickup_=Pickup::None;
         fenceStatus_=S_OK;
@@ -1577,7 +1631,8 @@ public:
            (length && uint64_t(length)*16<b.ByteWidth)) return;
         const UINT indexSize=shape.direct?0:(fmt==DXGI_FORMAT_R16_UINT?2:4);
         if(indexSize==2 && shape.shift>=UINT16_MAX) return;
-        const uint64_t startV=vo+uint64_t(shape.direct?first:UINT(std::max(0,base)))*stride;
+        const UINT firstVertex=shape.direct?first:UINT(std::max(0,base));
+        const uint64_t startV=vo+uint64_t(firstVertex)*stride;
         const uint64_t startI=io+uint64_t(first)*indexSize;
         const auto ibSize=n*indexSize;
         if(startV>=v.ByteWidth || startI+ibSize>i.ByteWidth) return;
@@ -1597,20 +1652,29 @@ public:
                 if(!surfaceOnly) ++inputEvidence_.unbound;
                 return;
             }
-            if(placement.kind==PlacementInput::Kind::Vertex && step && !surfaceOnly) ++inputEvidence_.varying;
             D3D11_BUFFER_DESC desc{};
             perInstance->GetDesc(&desc);
             PlacementInput::Range range{};
-            if(desc.MiscFlags || !placement.read(step,offset,start,copies,desc.ByteWidth,range) ||
-               inputUsed+vbSize+ibSize+b.ByteWidth+range.size>192*1024*1024) return;
+            if(desc.MiscFlags) return;
+            if(placement.kind==PlacementInput::Kind::Vertex && step) {
+                if(!surfaceOnly) ++inputEvidence_.varying;
+                if(start || copies!=1 || !placement.vertices(step,offset,firstVertex,desc.ByteWidth,
+                                                             vbSize/stride,shape.direct,range)) return;
+                vbSize=(range.size/range.stride)*stride;
+                p.draw.splitVertices=true;
+                for(auto& a:p.draw.layout) a.step=0;
+            } else {
+                if(!placement.read(step,offset,start,copies,desc.ByteWidth,range)) return;
+                p.draw.singlePlacement=!explicitInstances || placement.kind!=PlacementInput::Kind::Instance || !step;
+            }
+            if(inputUsed+vbSize+ibSize+b.ByteWidth+range.size>192*1024*1024) return;
             instanceBytes=range.size;
             instanceStart=range.offset;
-            p.draw.singlePlacement=!explicitInstances || placement.kind!=PlacementInput::Kind::Instance || !step;
             p.draw.instanceStride=range.stride;
             p.draw.instanceCount=copies;
         }
         p.draw.stride=stride;
-        p.draw.transientGeometry=v.Usage>=D3D11_USAGE_DYNAMIC || i.Usage>=D3D11_USAGE_DYNAMIC ||
+        p.draw.transientGeometry=p.draw.splitVertices || v.Usage>=D3D11_USAGE_DYNAMIC || i.Usage>=D3D11_USAGE_DYNAMIC ||
                                  ((v.CPUAccessFlags|i.CPUAccessFlags)&D3D11_CPU_ACCESS_WRITE)!=0;
         if(p.draw.vs->vertex.active()) {
             // A position map can bend the same stream differently on
@@ -1628,7 +1692,7 @@ public:
         } catch(...) {probe_.collect=false;}
         if(unfamiliar) {ledger::mark(ledger::Learning);return;}
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
-        if(!surfaceOnly && shadowFrame_ && overlay==OverlayBlend::None && !shape.strip && !shape.direct && !shape.shift)
+        if(!surfaceOnly && shadowFrame_ && !p.draw.splitVertices && overlay==OverlayBlend::None && !shape.strip && !shape.direct && !shape.shift)
             p.draw.shadowId=shadows_.match(vb.Get(),ib.Get(),UINT(startV),UINT(startI),stride,n,indexSize);
 #endif
         ledger::mark(ledger::Ceiling);
@@ -1719,6 +1783,7 @@ public:
         }
         if(!surfaceOnly) {
             inputEvidence_.placed+=p.draw.singlePlacement;
+            inputEvidence_.split+=p.draw.splitVertices;
             inputEvidence_.vertexStaged+=bool(p.draw.vertexSample);
         }
         if(copies && explicitInstances && !interval){++instancedCaptured_;expanded_+=UINT(expanded);}
@@ -1814,7 +1879,7 @@ public:
         return true;
     }
     void post(ID3D11DeviceContext* ctx,bool live=false) {
-        if(mappedContext_ && readersDone_) drainReadback();
+        if(delivered_ && mappedContext_ && readersDone_) drainReadback();
         if(!enabled_ || delivered_) return;
         if(!sealed_) {
             if(work_.empty()) {
@@ -1842,7 +1907,7 @@ public:
             // could permanently ignore a fence once the GPU catches up.
             ++polls_;
             fenceStatus_=ctx->GetData(fence_.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
-            if(fenceStatus_==S_OK) launch(ctx);
+            if(fenceStatus_==S_OK) launch(ctx,ctx);
         }
     }
     std::string finish() {

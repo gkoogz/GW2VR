@@ -7,6 +7,7 @@
 #include <map>
 #include "CapturedBatch.h"
 #include "CalibrationCache.h"
+#include "VertexInput.h"
 #include "Observer.h"
 #include "ShaderLink.h"
 #include <algorithm>
@@ -136,12 +137,8 @@ struct Device {
         currentVertex=std::move(next);
         ComPtr<ID3D11VertexShader> shader;
         check(gpu->CreateVertexShader(vs.data(), vs.size(), nullptr, &shader));
-        std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
-        for (const auto& a : s.layout)
-            elements.push_back({a.semantic.c_str(), a.index, a.format, a.slot, a.offset,
-                a.slot ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA, a.step});
         ComPtr<ID3D11InputLayout> layout;
-        check(gpu->CreateInputLayout(elements.data(), UINT(elements.size()), vs.data(), vs.size(), &layout));
+        check(VertexInput::create(gpu.Get(),s,&layout));
         indexCount = UINT(s.indices.size());
         instanceCount = s.instanceCount;
         instanced = !s.instances.empty();

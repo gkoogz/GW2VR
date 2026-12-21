@@ -19,6 +19,20 @@ ACTOR = re.compile(
 KEYS = ("serial", "pairs", "near", "fresh", "joined", "parts", "streamed", "animated",
         "retained", "changes", "backward", "mixed", "eye_mismatch", "oldest_ms")
 REPAIR = ("left_tagged", "left_updates", "right_tagged", "right_updates")
+INPUTS = re.compile(
+    r"Geometry inputs (\d+)\. Missing layouts (\d+)\. Ordinary placement / missing stream / "
+    r"varying stream / placed (\d+)/(\d+)/(\d+)/(\d+)\. Position textures requested / staged / ready "
+    r"/ over budget (\d+)/(\d+)/(\d+)/(\d+), (\d+) KiB\. Placement / position draws "
+    r"L (\d+)/(\d+) R (\d+)/(\d+)\.(?: Split vertex draws staged (\d+) L (\d+) R (\d+)\.)?")
+INPUT_KEYS = ("missing_layouts", "ordinary", "unbound", "varying", "placed",
+              "position_requests", "position_staged", "position_ready", "position_over_budget",
+              "position_kib", "left_placed", "left_position", "right_placed", "right_position",
+              "split_staged", "left_split", "right_split")
+READBACK = re.compile(
+    r"GPU readback (\d+)\. Deferred vertex / pixel / depth / mesh / texture (\d+)/(\d+)/(\d+)/(\d+)/(\d+)\. "
+    r"Recovered poses shown (\d+)\.")
+BUSY_KEYS = ("deferred_vertex", "deferred_pixel", "deferred_depth", "deferred_mesh",
+             "deferred_texture", "recovered_poses")
 
 
 def windows(lines):
@@ -29,13 +43,28 @@ def windows(lines):
         text = raw.split("[INFO]", 1)[1].strip()
         if text.startswith("Stereo window "):
             pending = None
+            evidence = {}
             m = WINDOW.match(text)
             if m:
                 i, pairs, complete, ms = m.groups()
                 pending = int(i), int(pairs), int(complete), float(ms)
             continue
+        if pending is None:
+            continue
+        if text.startswith(("Geometry inputs ", "GPU readback ")):
+            # The game emits these only in windows with relevant events.
+            # Older builds have no such counters. Never infer a zero from
+            # a missing line or join records from two different windows.
+            m = INPUTS.fullmatch(text)
+            keys = INPUT_KEYS
+            if not m:
+                m = READBACK.fullmatch(text)
+                keys = BUSY_KEYS
+            if m and int(m[1]) == pending[0] and keys[0] not in evidence:
+                evidence.update((k, int(v)) for k, v in zip(keys, m.groups()[1:]) if v is not None)
+            continue
         m = ACTOR.fullmatch(text)
-        if not m or pending is None:
+        if not m:
             continue
         serial, intervals, scenes, ms = pending
         pending = None
@@ -55,7 +84,7 @@ def windows(lines):
             d.update(zip(REPAIR, map(int, values[len(KEYS):])))
             if d["left_tagged"] > d["left_updates"] or d["right_tagged"] > d["right_updates"]:
                 raise ValueError(f"Inconsistent GW2 VR repair counters at line {number}")
-        yield dict(d, intervals=intervals, scenes=scenes, elapsed_ms=ms)
+        yield dict(d, intervals=intervals, scenes=scenes, elapsed_ms=ms, **evidence)
 
 
 def summarize(rows):
@@ -71,15 +100,22 @@ def summarize(rows):
     for eye in ("left", "right"):
         count = repair[eye + "_updates"]
         repair[eye + "_fraction"] = repair[eye + "_tagged"] / count if count else None
+    inputs = {}
+    for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS)):
+        observed = [r for r in rows if keys[0] in r]
+        if observed:
+            inputs[group] = dict(reporting_windows=len(observed),
+                                 **{key: sum(r[key] for r in observed) for key in keys})
     return dict(windows=len(rows), elapsed_ms=round(ms, 2), totals=totals,
                 stereo_pairs_per_s=rates["intervals"], full_scenes_per_s=rates["scenes"],
                 joined_coverage=round(joined / totals["pairs"], 4),
                 observed_pose_changes_per_s=rates["changes"] if joined else None,
                 oldest_ms=max(r["oldest_ms"] for r in rows) if joined else None,
-                repair=repair,
+                repair=repair, inputs=inputs,
                 suspect_windows=[i for i, r in enumerate(rows, 1)
                                  if r["mixed"] or r["eye_mismatch"] or r["backward"] or
-                                 any(r.get(eye+"_tagged") != r.get(eye+"_updates") for eye in ("left", "right"))])
+                                 any(r.get(eye+"_tagged") != r.get(eye+"_updates") for eye in ("left", "right")) or
+                                 any(r.get("left_" + k) != r.get("right_" + k) for k in ("placed", "position", "split"))])
 
 
 if __name__ == "__main__":

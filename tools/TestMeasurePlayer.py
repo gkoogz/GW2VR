@@ -12,6 +12,25 @@ PLAYER = TAG + ("Actor 1. Pairs 400. Near draws / fresh 4000/3000. Joined pairs 
 
 
 class MeasurePlayer(unittest.TestCase):
+    def test_geometry_readback(self):
+        inputs = TAG + ("Geometry inputs 1. Missing layouts 2. Ordinary placement / missing stream / "
+                        "varying stream / placed 9/3/4/2. Position textures requested / staged / ready "
+                        "/ over budget 4/3/2/1, 256 KiB. Placement / position draws L 4/2 R 4/2.")
+        split = inputs + " Split vertex draws staged 4 L 8 R 7."
+        busy = TAG + "GPU readback 1. Deferred vertex / pixel / depth / mesh / texture 2/1/3/5/9. Recovered poses shown 7."
+        good = PLAYER.replace("255/1/2/3", "255/0/0/0")
+        data = summarize(list(windows([WORLD, inputs, good, WORLD, split, busy, busy, good,
+                                       WORLD, busy.replace("readback 1", "readback 2"), good, WORLD, inputs])))
+        self.assertEqual(data["inputs"]["geometry"]["reporting_windows"], 2)
+        self.assertEqual(data["inputs"]["geometry"]["position_requests"], 8)
+        self.assertEqual(data["inputs"]["split"]["reporting_windows"], 1)
+        self.assertEqual(data["inputs"]["split"]["left_split"], 8)
+        self.assertEqual(data["inputs"]["readback"]["deferred_mesh"], 5)
+        self.assertEqual(data["inputs"]["readback"]["deferred_texture"], 9)
+        self.assertEqual(data["inputs"]["readback"]["recovered_poses"], 7)
+        self.assertEqual(data["suspect_windows"], [2])
+        self.assertEqual(summarize(list(windows([WORLD, good])))["inputs"], {})
+
     def test_separate_clocks(self):
         data = summarize(list(windows([WORLD, TAG + "Travel 1.", PLAYER] * 2)))
         self.assertEqual(data["windows"], 2)

@@ -50,7 +50,8 @@ struct Snapshot {
     std::shared_ptr<Program> vs;
     std::shared_ptr<const VertexSample> vertexSample;
     bool singlePlacement{}; // a placement row normalized at capture
-    std::vector<Attribute> layout; // per-vertex slot 0, optional per-instance slot 1
+    bool splitVertices{}; // the second stream advances per vertex, never per instance
+    std::vector<Attribute> layout; // normalized step is zero per vertex, one per instance
     std::vector<uint8_t> vb, cb; // trimmed vertices with base vertex already applied
     std::shared_ptr<StreamTicket> streamedVB;
     std::shared_ptr<MeshRange> meshRange;
@@ -59,7 +60,7 @@ struct Snapshot {
     UINT vbOffset{},vbBytes{};
     UINT stride{};
     UINT instanceStride{}, instanceCount{1};
-    std::vector<uint8_t> instances; // rebased to StartInstanceLocation
+    std::vector<uint8_t> instances; // slot 1, rebased to first instance or the same low vertex as slot 0
     std::vector<uint32_t> indices; // triangle list, start=0 base=0
     std::shared_ptr<Calibration> camera;
     std::shared_ptr<Material> material;
@@ -79,5 +80,24 @@ struct Snapshot {
     UINT cascade{};      // zero for a camera draw, one-based atlas viewport otherwise
     bool extendedShadow{}; // lower priority, may never establish the camera fit
     ledger::Ticket witness{};
+    // The desktop depth fit, the eye draw and the secondary depth pass
+    // must agree about the length and addressing of both vertex streams.
+    bool validInputRows() const noexcept {
+        bool first=false,second=false;
+        for(const auto& a:layout) {
+            if(a.slot>1 || a.step!=(splitVertices?0u:a.slot)) return false;
+            const auto length=a.slot?instanceStride:stride;
+            if(a.offset!=D3D11_APPEND_ALIGNED_ELEMENT && a.offset>=length) return false;
+            if(a.slot) second=true;
+            else first=true;
+        }
+        if(!first || !instanceCount) return false;
+        if(!second) return !splitVertices && instances.empty() && !instanceStride && instanceCount==1;
+        if(!instanceStride || instanceStride>256 || instances.size()>(8u<<20)) return false;
+        if(!splitVertices) return instances.size()==uint64_t(instanceCount)*instanceStride;
+        const auto bytes=vertexRange()?vbBytes:vb.size();
+        return !singlePlacement && instanceCount==1 && !reuseMesh && stride && bytes && bytes%stride==0 &&
+               instances.size()%instanceStride==0 && instances.size()/instanceStride==bytes/stride;
+    }
 };
 } // namespace vr

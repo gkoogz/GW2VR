@@ -992,7 +992,8 @@ public:
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
         playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
-        lastImport_.evidence.inputs.eye[index]={live_->submission().placed,live_->submission().mapped};
+        lastImport_.evidence.inputs.eye[index]={live_->submission().placed,live_->submission().mapped,
+                                                live_->submission().split};
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
         auto& repair=lastImport_.evidence.actor.repair[index];

@@ -61,18 +61,7 @@ public:
         if(d.vs && d.vs->vertex.active() &&
            (!d.vs->vertex.valid() || !d.vertexSample || !d.vertexSample->map || !d.vertexSample->map->valid()))
             return false;
-        bool vertex=false,instance=false;
-        for(const auto& a:d.layout) {
-            if(a.slot>1 || a.step!=a.slot) return false;
-            const auto stride=a.slot ? d.instanceStride : d.stride;
-            if(a.offset!=D3D11_APPEND_ALIGNED_ELEMENT && a.offset>=stride) return false;
-            if(a.slot) instance=true;
-            else vertex=true;
-        }
-        if(!vertex || !d.instanceCount) return false;
-        if(!instance) return d.instances.empty() && !d.instanceStride && d.instanceCount==1;
-        return d.instanceStride && d.instanceStride<=256 && d.instances.size()<=8*1024*1024 &&
-               d.instances.size()==size_t(d.instanceCount)*d.instanceStride;
+        return d.validInputRows();
     }
 
     bool knows(const std::shared_ptr<Program>& vs) const {

@@ -17,8 +17,9 @@
 namespace vr::ledger {
 // A common set of rays sampled at the original desktop camera. The same
 // subsample visits each available stage of a packet. No color comparison
-// is made until both views agree about geometry. All angular quantities
-// are relative magnitudes. There is no player identity or map position.
+// is made until both views agree about geometry. The usual angular fields
+// are relative magnitudes. Hidden rows also record signed camera elevation
+// to distinguish a low, upward-facing camera. No identity or map position.
 class WorldParity {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Parameters {
@@ -33,6 +34,7 @@ class WorldParity {
     struct Transfer {
         Ptr<ID3D11Texture2D> read;
         SpatialRow row;
+        UINT elevation{};
         bool pending{};
     };
     Ptr<ID3D11Device> owner_;
@@ -67,7 +69,7 @@ class WorldParity {
         b.ByteWidth=sizeof(Parameters);
         check(owner_->CreateBuffer(&b,nullptr,&constants_));
         D3D11_TEXTURE2D_DESC d{};
-        d.Width=48;d.Height=d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Width=64;d.Height=d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
         d.Format=DXGI_FORMAT_R32_UINT;
         d.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
         check(owner_->CreateTexture2D(&d,nullptr,&output_));
@@ -156,7 +158,7 @@ float4 seedPS(float4 xy:SV_Position,out float depth:SV_Depth):SV_Target {
     return float4(source.Load(int3(pixel,0)).rgb,1);
 }
 RWTexture2D<uint> counts:register(u0);
-groupshared uint bins[48];
+groupshared uint bins[64];
 void count(uint i) {InterlockedAdd(bins[i],1);}
 )hlsl"
 #include "FieldCheck.hlsli"
@@ -297,11 +299,11 @@ void sampleRay(uint2 cell) {
 }
 [numthreads(8,8,1)]
 void parity(uint3 id:SV_DispatchThreadID,uint k:SV_GroupIndex) {
-    if(k<48) bins[k]=0;
+    bins[k]=0;
     GroupMemoryBarrierWithGroupSync();
     sampleRay(id.xy);
     GroupMemoryBarrierWithGroupSync();
-    if(k<48) InterlockedAdd(counts[uint2(k,0)],bins[k]);
+    InterlockedAdd(counts[uint2(k,0)],bins[k]);
 }
 )hlsl";
         Ptr<ID3DBlob> code,error;
@@ -325,10 +327,11 @@ void parity(uint3 id:SV_DispatchThreadID,uint k:SV_GroupIndex) {
                 const auto words=static_cast<const UINT*>(mapped.pData);
                 auto row=s.row;
                 const bool eye=row.stage==unsigned(View::FinalLeft) || row.stage==unsigned(View::FinalRight);
-                for(unsigned group=0;group<(eye?3u:1u);++group) {
+                for(unsigned group=0;group<(eye?4u:1u);++group) {
                     row.stage=group ? unsigned(View::FieldLeft)+2*(group-1)+
                         (s.row.stage-unsigned(View::FinalLeft)) : s.row.stage;
                     std::memcpy(row.bins.data(),words+16*group,sizeof(row.bins));
+                    if(group==3) row.bins[15]=s.elevation;
                     rows.publish(row);
                 }
                 ctx->Unmap(s.read.Get(),0);
@@ -460,6 +463,15 @@ void parity(uint3 id:SV_DispatchThreadID,uint k:SV_GroupIndex) {
             r.yaw=UINT(std::round(std::abs(std::atan2(dirX,dirZ))*57.29578f));
             r.pitch=UINT(std::round(std::abs(std::asin(std::clamp(dirY,-1.f,1.f)))*57.29578f));
             r.distance=UINT(std::round(100*std::min(1000.f,std::hypot(p.position[0],p.position[1],p.position[2]))));
+            slot.elevation=0;
+            if(stage==View::FinalLeft || stage==View::FinalRight) {
+                const auto& forward=f.camera.front;
+                const float horizontal=std::hypot(forward[0],forward[2]);
+                const float length=std::hypot(horizontal,forward[1]);
+                // 0 is unavailable. 1..181 encode -90..+90 degrees.
+                if(length>.95f && length<1.05f)
+                    slot.elevation=UINT(91+std::lround(std::atan2(forward[1],horizontal)*57.29578f));
+            }
             ID3D11ShaderResourceView* inputs[]{sourceDepth,sourceColor,measured,color,accepted,
                 stage==View::Composite?refColor_.Get():nullptr,readers};
             ID3D11ShaderResourceView* history[2]{};
