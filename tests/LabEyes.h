@@ -885,6 +885,7 @@ public:
             },shine);
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
         }
+        passMark(5);
         if(!index && solid && hasLighting &&
            (live_->refractiveInputs()&Material::reflection) && live_->mirror()) {
             lit_.measureReflection(ctx,w,h,lighting_.info,live_->mirror(),[&](const ReflectionPlane& plane){
@@ -980,9 +981,11 @@ public:
             if(keep && refraction) {
                 auto* background=lit_.background(ctx,rt,w,h);
                 auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar);
+                passMark(8,index);
                 auto* mirror=refraction&Material::reflection ?
                     lit_.reflection(ctx,w,h,eye,lighting_.info,live_->mirror()):nullptr;
                 const NativeStereo::Refraction inputs{background,depth,mirror};
+                passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
 #ifdef GW2VR_EYE_AUDIT
                 audit_.step(ctx,mirror,index,"mirror");
@@ -995,6 +998,7 @@ public:
 #endif
                 if(record_.active() && !index) record_.copy(ctx,rt,"refracted");
             }
+            passMark(10,index);
             const bool fx=keep && overlays_ && lighting_.effectColor &&
                 lit_.effects(ctx,rt,w,h,eye,lighting_,live_->depthView(),index);
 #ifdef GW2VR_EYE_AUDIT
@@ -1035,12 +1039,14 @@ public:
 #endif
             auto* depth=(inputs&Material::softDepth)?
                 lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye):nullptr;
+            passMark(11,index);
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
 #ifdef GW2VR_FRAME_AUDIT
             if(live_->trace) trace.finish(ctx);
 #endif
         }
+        passMark(12,index);
         if(finish) {
 #ifdef GW2VR_EYE_AUDIT
             audit_.step(ctx,rt,index,"composed");
@@ -1053,6 +1059,7 @@ public:
                     nullptr,nullptr,&lit_.lightObservations());
             }
         }
+        passMark(13,index);
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");

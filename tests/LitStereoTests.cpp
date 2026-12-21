@@ -628,6 +628,7 @@ void stationaryReference(Fixture& f) {
             return z.Get();
         });
     };
+    const auto bands=f.lit.bandDraws;
     int worst=0;
     for(float yaw:{-.35f,.15f,0.f,.35f,-.15f}) for(float dx:{-.032f,.032f}) {
         expect(prepare() && calls==1,"Lighting was measured again during a stereo turn");
@@ -648,10 +649,21 @@ void stationaryReference(Fixture& f) {
     }
     std::printf("Neutral reference, 30 hidden samples, max channel error %d/255.\n",worst);
     expect(worst<=3,"Head rotation changed the light on a hidden receiver");
+    expect(f.lit.bandDraws==bands+1,"Repeated the sky and water survey during a head turn");
+    const auto survey=[&](LitStereo::Layer layer,unsigned n) {
+        f.render(pose(0),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                 false,true,false,true,1,false,raw.data(),{},layer);
+        expect(f.lit.bandDraws==bands+n,"Sky survey ignored a change of surface or refraction layer");
+    };
+    survey(LitStereo::Layer::OpaqueBeforeRefraction,2);
+    survey(LitStereo::Layer::OpaqueBeforeRefraction,2);
+    survey(LitStereo::Layer::Combined,3);
     f.frame.depth=f.input(DXGI_FORMAT_R32_FLOAT,f.depth.data());
     expect(!f.lit.hasReference(f.frame) && prepare() && calls==2,"Reused lighting for another depth surface");
+    survey(LitStereo::Layer::Combined,4);
     ++info.generation;
     expect(!f.lit.hasReference(f.frame) && prepare() && calls==3,"Reference survived a new session");
+    survey(LitStereo::Layer::Combined,5);
     // Hold the receiver fixed. One half of a narrow strip under it
     // projects to a closer blade. The other half projects through a gap
     // to a farther hillside. Their colours and depth order are unrelated

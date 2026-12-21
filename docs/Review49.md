@@ -1,6 +1,24 @@
-# GW2VR 0.9.49.14 · Experimental rendering review
+# GW2VR 0.9.49.15 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Stereo timing in 0.9.49.15
+
+True VR Mode now looks up the nearest 16 light samples one row at a time. The four reads can proceed together. Surface checks, sample order and the fallback to a wider area stay in place. The sky and water survey runs once per measured scene. Each eye still looks up its own rays, refraction and reflections. A new depth or colour surface, camera, lens, session or change to the refraction pass invalidates the shared result.
+
+A hardware replay of six 2480 × 2480 views from three recordings in Gendarran Fields and Lion's Arch produced identical output bytes with the grouped light samples. A narrower filter ran faster but lost visible detail and was discarded. The software renderer also checks that a ten-view head turn shares one survey and that surface, layer and session changes repeat it.
+
+The table covers a stationary character in the live Steam game at the Mystic Forge in Lion's Arch. An 80 Hz simulated headset drove a gentle turn at 2480 × 2480 per eye. The first 1.2 seconds are excluded. The GPU columns show median milliseconds to draw both eyes. Updated pairs receive new scene data. Reused pairs still render from new head poses.
+
+| Version | Pairs/s | 95th percentile gap | Longest gap | GPU reused | GPU updated |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.9.49.14 | 66.79 | 24.46 ms | 63.79 ms | 9.27 | 13.26 |
+| Grouped light samples | 71.86 | 20.78 ms | 186.81 ms | 8.19 | 11.68 |
+| Plus shared survey | 73.33 | 20.47 ms | 53.30 ms | 7.60 | 11.51 |
+
+These are separate short runs with different players and effects. The first run also saved images. The last two focused on timing. The median survey cost on a reused pair fell from 0.612 ms to below 0.001 ms. The middle run spent 182 ms inside a Direct3D flush. In the last run one flush still took 48.5 ms. First use of a new graphics pipeline remains a source of stalls. Sustained 80 Hz and physical headset comfort remain unverified.
+
+For a simulator capture containing `passes.tsv` and `series/01/pairs.tsv`, run `python tools/MeasurePasses.py <capture-folder>`. The report includes every submission gap, scene age, incomplete samples and sampled GPU timings by pass. GPU timestamps can include time waiting on other work. Normal headset builds omit these probes.
 
 ## Directional highlights in 0.9.49.14
 

@@ -120,6 +120,7 @@ private:
         ComPtr<ID3D11ShaderResourceView> world,depth;
         FrameInfo info;
         ComPtr<ID3D11ShaderResourceView> decoded;
+        UINT bandFlags=~0u;
         bool matches(const Sample& scene) const noexcept {
             return scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
@@ -1689,6 +1690,32 @@ Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     r.detail=1-smoothstep(.5,1,minor);
     return r;
 }
+// Local and coarse taps share the same two-plane visibility test.
+// Empty fits and reads outside a fine grid return zero in all channels.
+// Mask their weight at the end to keep the four adjacent loads together.
+float lightWeight(Receiver r,float angleTolerance,int2 at,float4 t,float2 delta,bool small) {
+    // Test the measured surface at its actual location. Keep
+    // the original kernel coordinate so a tap enters and leaves
+    // with zero weight when the camera crosses a cell boundary.
+    float3 offset=t.w*fieldRay(at)-r.hit;
+    float span=length(offset);
+    float tolerance=.025+.005*t.w+angleTolerance*span;
+    float coplanar=1-smoothstep(.25*tolerance,tolerance,abs(dot(r.normal,offset)));
+    float3 donor=receiverTiles.Load(int3(at,0)).xyz;
+    // Adjacent texels on a curved surface can have different
+    // normals. Beyond that footprint, only join surfaces with
+    // compatible orientation and separation in BOTH planes.
+    float separation=abs(dot(donor,offset));
+    float reciprocal=(1-smoothstep(tolerance,3*tolerance,separation))*
+                      smoothstep(.52,.92,dot(donor,r.normal));
+    float gate=smoothstep(.03+.01*t.w,.1+.06*t.w,span);
+    if(dot(donor,donor)>.5) coplanar*=lerp(1,reciprocal,gate);
+    float2 w=saturate(1-.25*delta*delta);
+    // Match confidence on a uniform plane to the integral of the
+    // wider one-dimensional biweight kernel.
+    float2 pair=small ? (32./15.)*saturate(1-abs(delta)) : w*w;
+    return t.w>0?coplanar*pair.x*pair.y:0;
+}
 // Interpolate illumination on the receiver's tangent plane. Fixed
 // source-space grids let both eyes share the same interpolation knots.
 // Broader grids contribute only when closer measurements are missing.
@@ -1732,52 +1759,47 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             if(level<historyLevel && reserved>.001 && sceneOrigin.w>0) continue;
             break;
         }
-        int stride=1<<level;
-        // Inside the lens two overlapping fine searches already tested
-        // the surrounding surface. At coarser scales use only the four
-        // enclosing knots. Preserve the broad reflected kernel beyond
-        // the lens, where there is no local evidence to start with.
-        bool small=level>=2 && outside==0;
-        int2 originCell=int2(floor(center/stride))-(small?0:1);
-        // At a lens boundary, up to three quarters of a coarse filter
-        // can land outside the captured image. A foreground object can
-        // then cover every remaining tap on a single regular grid.
-        // Reflect missing taps onto the intermediate half-stride nodes.
-        // 'upper' is twice the last in-bounds half-stride node plus
-        // half a stride, even when the texture ends between two nodes.
-        int2 upper=((2*int2(fieldSize()-1)) & ~(stride-1))+stride/2;
         float4 sum=0;
         float4 extra=0;
-        [loop] for(int j=0;j<(small?4:16);++j) {
-            int2 select=small?int2(j%2,j/2):int2(j%4,j/4);
-            int2 knot=(originCell+select)*stride;
-            int2 at=level>0?min(upper-knot,max(knot,-knot-stride/2)):knot;
-            float4 t=gainTiles.Load(int3(at,0));
-            if(!(t.w>0)) continue;
-            // Test the measured surface at its actual location. Keep
-            // the original kernel coordinate so a tap enters and leaves
-            // with zero weight when the camera crosses a cell boundary.
-            float3 offset=t.w*fieldRay(at)-r.hit;
-            float span=length(offset);
-            float tolerance=.025+.005*t.w+angleTolerance*span;
-            float coplanar=1-smoothstep(.25*tolerance,tolerance,abs(dot(r.normal,offset)));
-            float3 donor=receiverTiles.Load(int3(at,0)).xyz;
-            // Adjacent texels on a curved surface can have different
-            // normals. Beyond that footprint, only join surfaces with
-            // compatible orientation and separation in BOTH planes.
-            float separation=abs(dot(donor,offset));
-            float reciprocal=(1-smoothstep(tolerance,3*tolerance,separation))*
-                              smoothstep(.52,.92,dot(donor,r.normal));
-            float gate=smoothstep(.03+.01*t.w,.1+.06*t.w,span);
-            if(dot(donor,donor)>.5) coplanar*=lerp(1,reciprocal,gate);
-            float2 delta=(knot-center)/stride;
-            float2 w=saturate(1-.25*delta*delta);
-            // Integral of the wide 1-D biweight kernel is 32/15.
-            // Match its expected confidence for a uniformly lit plane.
-            float2 pair=small ? (32./15.)*saturate(1-abs(delta)) : w*w;
-            float weight=coplanar*pair.x*pair.y;
-            sum+=float4(t.rgb,1)*weight;
-            if(level==0) extra+=ambientTiles.Load(int3(at,0))*weight;
+        [branch] if(level==0) {
+            // Every well-observed pixel starts here. Group a row's
+            // loads without carrying the sparse-grid addressing or
+            // branching for each missing knot. Keep the summation order.
+            int2 corner=int2(floor(center))-1;
+            [loop] for(int y=0;y<4;++y) {
+                [unroll] for(int x=0;x<4;++x) {
+                    int2 at=corner+int2(x,y);
+                    float4 t=gainTiles.Load(int3(at,0));
+                    float weight=lightWeight(r,angleTolerance,at,t,at-center,false);
+                    sum+=float4(t.rgb,1)*weight;
+                    extra+=ambientTiles.Load(int3(at,0))*weight;
+                }
+            }
+        } else {
+            int stride=1<<level;
+            // Inside the lens two overlapping fine searches already tested
+            // the surrounding surface. At coarser scales use only the four
+            // enclosing knots. Preserve the broad reflected kernel beyond
+            // the lens, where there is no local evidence to start with.
+            bool small=level>=2 && outside==0;
+            int2 originCell=int2(floor(center/stride))-(small?0:1);
+            // At a lens boundary, up to three quarters of a coarse filter
+            // can land outside the captured image. A foreground object can
+            // then cover every remaining tap on a single regular grid.
+            // Reflect missing taps onto the intermediate half-stride nodes.
+            // 'upper' is twice the last in-bounds half-stride node plus
+            // half a stride, even when the texture ends between two nodes.
+            int2 upper=((2*int2(fieldSize()-1)) & ~(stride-1))+stride/2;
+            [loop] for(int j=0;j<(small?4:16);++j) {
+                int2 select=small?int2(j%2,j/2):int2(j%4,j/4);
+                int2 knot=(originCell+select)*stride;
+                int2 at=min(upper-knot,max(knot,-knot-stride/2));
+                float4 t=gainTiles.Load(int3(at,0));
+                // Test the reflected tap at its actual location but
+                // measure kernel distance to the original grid point.
+                float weight=lightWeight(r,angleTolerance,at,t,(knot-center)/stride,small);
+                sum+=float4(t.rgb,1)*weight;
+            }
         }
         float confidence=smoothstep(0,.62,sum.w)*saturate(level+1-lod);
         float normalizer=remaining*confidence/max(sum.w,1.e-6);
@@ -2566,6 +2588,7 @@ public:
         guide_.view=depth;
         return guide_.matches(f,mirror);
     }
+    unsigned bandDraws{};
     ID3D11ShaderResourceView* reflectedOwners() const {return candidateView_.Get();}
 #endif
     ID3D11ShaderResourceView* reflectionDepth(const FrameInfo& f,ID3D11ShaderResourceView* mirror) const {
@@ -2743,6 +2766,7 @@ public:
         Eye eye{};
         eye.left=-f.lens.tanX;eye.right=f.lens.tanX;eye.down=-f.lens.tanY;eye.up=f.lens.tanY;
         auto* z=render(materialRT_.Get(),eye);
+        lab::passMark(0);
         if(format(z,w,h)!=DXGI_FORMAT_R32_FLOAT) return false;
         Constants data{{0,0,0,1},{},f.zFar,{eye.left,eye.right,eye.down,eye.up},
             {f.lens.tanX,f.lens.tanY},{float(w),float(h)},f.width,f.height,0,1,{},0};
@@ -2760,17 +2784,21 @@ public:
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
         adaptLight(ctx,frame,z,sample);
+        lab::passMark(1);
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         measure(ctx);
+        lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
         ctx->PSSetShaderResources(10,1,none);
         if(planes_.valid) {
             reducePlanes(ctx,w,h);
+            lab::passMark(3);
             archive_.record(device_.Get(),ctx,f,(w+7)/8,(h+7)/8,gainSRV_.Get(),receiverSRV_.Get());
         } else archive_.invalidate();
+        lab::passMark(4);
         reference_={frame.world,frame.depth,f,{}};
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
@@ -3425,6 +3453,7 @@ public:
         }
         dome_.active=false;
         if(holesOnly && soften) updateDome(ctx,frame,data);
+        lab::passMark(6,eyeIndex);
         const bool carryLight=holesOnly && frame.separated && !fp && mode==1 &&
                               prepareGain(w,h,target.Format);
         if(carryLight) data.flags|=512u;
@@ -3508,12 +3537,25 @@ public:
         ctx->PSSetShaderResources(0,3,input);
         if(dome_.active) ctx->PSSetShaderResources(6,1,dome_.view.GetAddressOf());
         if(soften || atmosphere) {
-            const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandHeight),0,1};
-            ctx->RSSetViewports(1,&bands);
-            ctx->OMSetRenderTargets(1,bandsRT_.GetAddressOf(),nullptr);
-            ctx->PSSetShader(skyPS_.Get(),nullptr,0);
-            ctx->Draw(3,0);
-            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            // gatherSky samples the captured colour, depth and dome in
+            // the source camera. Only the later lookups use an eye ray.
+            // Share that reduction for the lifetime of a measured scene.
+            // A different pass can overwrite the same scratch target, so
+            // every write either replaces the key or invalidates it.
+            const bool share=carryLight && measured(frame);
+            const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u);
+            if(!share || reference_.bandFlags!=bandFlags) {
+                const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandHeight),0,1};
+                ctx->RSSetViewports(1,&bands);
+                ctx->OMSetRenderTargets(1,bandsRT_.GetAddressOf(),nullptr);
+                ctx->PSSetShader(skyPS_.Get(),nullptr,0);
+                ctx->Draw(3,0);
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                reference_.bandFlags=share?bandFlags:~0u;
+#ifdef GW2VR_TEST_MIRROR_INPUTS
+                ++bandDraws;
+#endif
+            }
             ctx->PSSetShaderResources(3,1,bands_.GetAddressOf());
             ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
         }
@@ -3525,6 +3567,7 @@ public:
             ctx->PSSetShaderResources(26,1,dome_.moments.GetAddressOf());
             ctx->PSSetSamplers(0,1,dome_.linear.GetAddressOf());
         }
+        lab::passMark(7,eyeIndex);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());

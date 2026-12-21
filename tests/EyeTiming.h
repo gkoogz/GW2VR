@@ -10,7 +10,14 @@
 #include <share.h>
 namespace vr::lab {
 struct EyeTiming {
-    static constexpr unsigned count=19;
+    static constexpr unsigned stagesRecorded=19;
+    // Preserve the public timing.tsv columns. The more detailed GPU
+    // marks are only collected on the simulated display.
+#ifdef GW2VR_FRAME_AUDIT
+    static constexpr unsigned count=stagesRecorded+22;
+#else
+    static constexpr unsigned count=stagesRecorded;
+#endif
     using Query=Microsoft::WRL::ComPtr<ID3D11Query>;
     struct Batch {
         Query frequency,stamp[count];
@@ -26,6 +33,7 @@ struct EyeTiming {
     FILE* file{};
     FILE* details{};
     FILE* handoff{};
+    FILE* passes{};
     static inline thread_local EyeTiming* timeline{};
     double stages[18]{};
     double renderEnd_{},flushed_{};
@@ -34,6 +42,7 @@ struct EyeTiming {
         if(file) std::fclose(file);
         if(details) std::fclose(details);
         if(handoff) std::fclose(handoff);
+        if(passes) std::fclose(passes);
         if(timeline==this) timeline=nullptr;
     }
     static double now() {
@@ -86,13 +95,23 @@ struct EyeTiming {
         if(!file) file=_fsopen(GW2VR_AUDIT_DIR "timing.tsv","a",_SH_DENYWR);
         if(!file) return;
         std::fprintf(file,"%llu %u %u",b.tick,b.scene,b.changes);
-        for(unsigned i=1;i<count;++i) {
+        for(unsigned i=1;i<stagesRecorded;++i) {
             if(!b.seen[i]) {std::fprintf(file," -1 -1");continue;}
             const double ms=double(gpu[i]-gpu[0])*1000./double(clock.Frequency);
             std::fprintf(file," %.4f %.4f",b.cpu[i]-b.cpu[0],ms);
         }
         std::fprintf(file,"\n");
         if(!(cursor%32)) std::fflush(file);
+#ifdef GW2VR_FRAME_AUDIT
+        if(!passes) passes=_fsopen(GW2VR_AUDIT_DIR "passes.tsv","a",_SH_DENYWR);
+        if(passes) {
+            std::fprintf(passes,"%llu %u %u",b.tick,b.scene,b.changes);
+            for(unsigned i=0;i<count;++i)
+                std::fprintf(passes," %.5f",b.seen[i]?double(gpu[i]-gpu[0])*1000./double(clock.Frequency):-1.);
+            std::fprintf(passes,"\n");
+            if(!(cursor%32)) std::fflush(passes);
+        }
+#endif
     }
     void begin(ID3D11DeviceContext* ctx) {
         if(++frame%5) return;
@@ -119,7 +138,7 @@ struct EyeTiming {
     }
     void end() noexcept {
         if(!recording) return;
-        mark(count-1);
+        mark(stagesRecorded-1);
         context->End(recording->frequency.Get());
         recording->queued=true;
         recording=nullptr;
@@ -133,6 +152,11 @@ struct EyeTiming {
 };
 inline void stage(unsigned i) {if(auto t=EyeTiming::timeline) t->stages[i]=EyeTiming::now();}
 inline void eyeMark(unsigned i) {if(EyeTiming::active) EyeTiming::active->mark(i);}
+inline void passMark(unsigned phase,unsigned eye=0) {
+#ifdef GW2VR_FRAME_AUDIT
+    if(eye<2) eyeMark(EyeTiming::stagesRecorded+phase+8*eye);
+#endif
+}
 inline void eyeState(unsigned scene,unsigned change) {
     if(auto t=EyeTiming::active) {
         t->recording->scene=scene;
@@ -145,5 +169,6 @@ namespace vr::lab {
 inline void stage(unsigned) {}
 inline void eyeMark(unsigned) {}
 inline void eyeState(unsigned,unsigned) {}
+inline void passMark(unsigned,unsigned=0) {}
 }
 #endif
