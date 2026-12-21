@@ -94,6 +94,10 @@ struct HeadInputWindows {
     static bool ready(HWND w) {return axis::orbitReady(w);}
     static bool owns(HWND w) {return axis::orbitWindow.load()==w;}
     static bool orbit(HWND w,int x,int y,bool begin) {return axis::orbit(w,x,y,begin);}
+    static void repeatMove(HWND w,unsigned id) {
+        if(id && axis::grip.confirmed(w) && owns(w) && !axis::releaseQueued && visible())
+            PostMessageW(w,axis::gazeMessage,axis::gazeEpoch.load(),LPARAM(id));
+    }
     static void cancel() {axis::endOrbit();}
 };
 #endif
@@ -134,6 +138,7 @@ class HeadInputFor {
         uint32_t tick{};
         uint64_t epoch{},sequence{};
         int64_t displayTimeNs{};
+        unsigned retries{};
         uint64_t elapsed(uint64_t asked,uint64_t now,uint32_t frame,const HeadPoseSample& pose) const noexcept {
             if(!asked || now<asked || frame==tick || pose.epoch!=epoch || pose.sequence<=sequence) return 0;
             // The game can hide the cursor on a second frame with the
@@ -186,10 +191,17 @@ class HeadInputFor {
     }
     float deskMotion{};
     PresentedTurn presented_{};
-    // A key can complete one turn tick just as a tracking interruption
-    // releases it. Only credit matching travel on the next fresh sample
-    // of this same world. It never re-arms or replays the command.
-    struct LastTurn { int direction{};float body{};uint64_t stamp{};uint32_t map{}; } lastTurn;
+    // A key-up may precede the last measured turn by two game samples.
+    // Allow the view to settle through a pose gap without holding a key,
+    // replaying any queued mouse motion or moving the game camera.
+    struct LastTurn { SplitTurn::Travel motion{};uint32_t map{},tick{};unsigned ticks{}; } lastTurn;
+    void finishHeldTurn(uint64_t now,float body,uint32_t tick) {
+        const auto then=split.travel.last;
+        if(!then || now<then || now-then>SplitTurn::Travel::limit) return;
+        moveDesk(split.travel.sample(now,body,split.down));
+        split.travel.release(now,split.down);
+        lastTurn={split.travel,map,tick,2};
+    }
     void moveDesk(float delta) {
         if(delta && std::isfinite(deskAxis)) {
             deskMotion+=delta;
@@ -198,7 +210,6 @@ class HeadInputFor {
         }
     }
     void stopSplit() {
-        if(split.down) lastTurn={split.down,split.previous,split.last,map};
         Platform::permit(false);
         Platform::turn(0);
         split={};alignment={};presented_={};bodyTurning=wasGripping=false;
@@ -337,7 +348,11 @@ public:
         return clearPatch;
     }
     bool holdsHeading() const {
-        return active || (automatic && (starting || bodyTurning || Platform::now()<settleUntil));
+        // A settling free look can keep moving after head tracking stops.
+        // Relative yaw is for native drags. Feeding this residual camera
+        // motion back to the desk makes a stationary observer drift.
+        return active || (automatic && (starting || bodyTurning ||
+            (splitEnabled && !manualTurn) || Platform::now()<settleUntil));
     }
     const char* message() const {return status;}
     const char* lastResult() const {return result;}
@@ -394,6 +409,7 @@ public:
         } else activity_=mouse ? Activity::Manual : Activity::Resuming;
         sampleMap=r.map;
         sampleUi=r.ui&127u;
+        if(pause || mouse || refused) lastTurn={};
         if(pause || !refused || !mouse || !Platform::nativeFreeLook(window)) evidence={};
         else if(evidence.seen(now,r.map,r.tick,r.yaw,r.body)) {
             refused=false;
@@ -439,14 +455,16 @@ public:
             return;
         }
         if(refused) {stopSplit();status="Game steering also turned character.";return;}
-        if(lastTurn.direction) {
-            const float coast=std::remainder(r.body-lastTurn.body,6.28318530718f);
-            if(lastTurn.map==r.map && now>=lastTurn.stamp && now-lastTurn.stamp<=250 &&
-               coast*lastTurn.direction>0 && std::abs(coast)<=12.f*SplitTurn::rad)
-                moveDesk(coast);
-            lastTurn={};
+        if(lastTurn.ticks) {
+            if(lastTurn.map!=r.map || now-lastTurn.motion.last>125 ||
+               uint32_t(r.tick-lastTurn.tick)>=0x80000000u) lastTurn={};
+            else if(r.tick!=lastTurn.tick) {
+                moveDesk(lastTurn.motion.sample(now,r.body,0));
+                lastTurn.tick=r.tick;
+                --lastTurn.ticks;
+            }
         }
-        // Even a long retry delay must not make the pose or game tick stale.
+
         if(now<earliest && !armed) return;
         if(!armed) {
             if(waitingTick && r.map==map && r.tick==lastTick) return;
@@ -458,18 +476,33 @@ public:
             return;
         }
         const auto h=headSample.read();
-        if(map!=r.map || now<fresh || now-fresh>125 || uint32_t(r.tick-lastTick)>=0x80000000u) {
+        const bool skipped=map==r.map && now>=fresh && now-fresh>125 &&
+            now-fresh<=SplitTurn::Travel::limit && r.tick!=lastTick && uint32_t(r.tick-lastTick)<0x80000000u &&
+            h.valid && now>=h.stamp && now-h.stamp<=85;
+        if(skipped && drive.ready) {
+            // Fresh pose and game tick, stale velocity and camera feedback.
+            // Start a new estimate inside the same hidden orbit.
+            drive={};
+            drive.origin=std::isfinite(deskAxis)?deskAxis:r.yaw;
+            calibration={};
+            request={r.tick,h.epoch,h.sequence,h.displayTimeNs};
+            requestedAt=now;
+            quietSince=sentAt=0;
+        }
+        if(map!=r.map || now<fresh || (now-fresh>125 && !skipped) || uint32_t(r.tick-lastTick)>=0x80000000u) {
             finishTrace(host);
             // A stalled game heartbeat invalidates all outstanding input.
             // Require a new tick and a new XR sample rather than blocking
             // a recovered, still-held drag for another 200 ms.
             waitingTick=map==r.map && now>=fresh && uint32_t(r.tick-lastTick)<0x80000000u;
+            if(waitingTick) finishHeldTurn(now,r.body,r.tick);
             disengage("Waiting for fresh game camera.");earliest=waitingTick?now:now+200;return;
         }
         if(lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
         if(!h.valid || now<h.stamp || now-h.stamp>85) {
             activity_=Activity::Pose;
             const bool interruptedGrip=wasGripping;
+            finishHeldTurn(now,r.body,r.tick);
             finishTrace(host);
             stopSplit();
             if(starting || active) {
@@ -598,7 +631,13 @@ public:
             return;
         }
         if(!Platform::owns(window) || !Platform::hidden()) {
-            if(!drive.ready && now-requestedAt<135) return;
+            if(!drive.ready && now-requestedAt<135) {
+                if(gripping && request.retries<2 && now-requestedAt>=55*(request.retries+1)) {
+                    ++request.retries;
+                    Platform::repeatMove(window,id);
+                }
+                return;
+            }
             recoverCamera("Camera cursor not captured.",now,!responding);return;
         }
         if(!drive.ready) {

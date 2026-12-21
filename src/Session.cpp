@@ -409,7 +409,13 @@ struct Runtime {
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
 #endif
+#ifdef GW2VR_EYE_AUDIT
+        timing.beforeFlush();
+#endif
         ctx->Flush();
+#ifdef GW2VR_EYE_AUDIT
+        timing.afterFlush();
+#endif
         return Views::Projected;
     }
 };

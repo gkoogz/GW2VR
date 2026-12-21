@@ -11,10 +11,40 @@ namespace vr {
 struct SplitTurn {
     static constexpr float rad=.017453292519943295f;
     struct Step { int direction{}; float desk{}; bool following{}; float rate{}; float stroke{}; };
-    float previous{},remaining{};
+    // Movement can arrive after key-up, or across a long render frame.
+    // Keep measured travel separate from the state that can request a key.
+    // The two directions may both have a response pending after a reversal.
+    struct Travel {
+        static constexpr uint64_t limit=265;
+        float previous{};
+        uint64_t last{},released[2]{};
+        unsigned frames[2]{};
+        void release(uint64_t now,int key) noexcept {
+            if(key) {released[key>0]=now;frames[key>0]=0;}
+        }
+        float sample(uint64_t now,float body,int held) noexcept {
+            const auto gap=now-last;
+            const float change=std::remainder(body-previous,6.28318530718f);
+            const bool fresh=last && now>=last && gap<=limit;
+            if(!fresh) *this={};
+            previous=body;
+            last=now;
+            if(!fresh) return 0;
+            const int side=change>0;
+            const auto age=now-released[side];
+            const bool due=released[side] && (age<=85 ||
+                (frames[side]<2 && age<=125+gap));
+            for(auto& n:frames) if(n<2) ++n;
+            // Allow more than two movement ticks only when a long frame
+            // could actually contain them. Reject unrelated facing changes.
+            const float bound=std::clamp(.15f*float(gap)+5.f,12.f,36.f);
+            if(change*held>0 && std::abs(change)<std::max(22.f,bound)*rad) return change;
+            return due && std::abs(change)<=bound*rad ? change:0.f;
+        }
+    } travel;
+    float remaining{};
     double stamp{},pressed{};
-    uint64_t last{},motionAt{},responseAt{},released[2]{};
-    unsigned framesSinceUp[2]{};
+    uint64_t motionAt{},responseAt{};
     int down{},intent{},clippedTail{};
     float quantum{};
     float reportedTail{},sincePress{};
@@ -32,30 +62,18 @@ struct SplitTurn {
         if(!std::isfinite(body) || !std::isfinite(degreesPerCount) || !(degreesPerCount>0)) {
             *this={};return {};
         }
-        if(!last || now<last || now-last>125) {
-            *this={};previous=body;
+        const auto then=travel.last;
+        const float desk=travel.sample(now,body,down);
+        if(!then || now<then || now-then>125) {
+            auto measured=travel;
+            if(then && now>=then && now-then<=Travel::limit) measured.release(now,down);
+            *this={};
+            travel=measured;
         }
-        const float measured=std::remainder(body-previous,6.28318530718f);
         if(!(seconds>0)) seconds=.001*now;
         const float dt=stamp && seconds>stamp && seconds-stamp<.125 ? float(seconds-stamp) : 0;
         stamp=seconds;
-        previous=body;
-        last=now;
-        // A release and a direction change can both precede the final
-        // movement tick. Never credit an unrelated turn by the game.
-        // Reversals may queue the final tick of *either* direction.
-        // Keep separate receipts for two slow frames plus clock rounding.
-        // A receipt credits measured motion only, never additional input.
-        const auto release=released[measured>0];
-        // A single slow presentation can span two 40 ms movement ticks.
-        // The game may report both together on the next sampled frame.
-        // Only count that tail against a recent key-up in the same direction.
-        const bool recent=release && (now-release<=85 ||
-            (framesSinceUp[measured>0]<2 && now-release<=125));
-        const bool coast=recent && std::abs(measured)<=12*rad;
-        for(auto& frames:framesSinceUp) if(frames<2) ++frames;
-        const bool attributed=std::abs(measured)<22*rad && (measured*down>0 || coast);
-        const float desk=attributed ? measured : 0.f;
+        const bool attributed=desk!=0;
         if(attributed && desk*waitingFor>.05f*rad) waitingFor=0;
         if(attributed && desk*down>.05f*rad) responseAt=now;
         if(attributed && std::abs(desk)>.15f*rad) {
@@ -121,7 +139,7 @@ struct SplitTurn {
         const float reserved=seconds-pressed<.040-1e-6?due:std::max(due,inFlight);
         const int requested=grip && !failed && (down || x) && remaining*intent>threshold+reserved ? intent : 0;
         if(requested!=down) {
-            if(down) {released[down>0]=now;framesSinceUp[down>0]=0;}
+            travel.release(now,down);
             down=requested;
             if(down) {pressed=seconds;sincePress=0;}
             if(down && down!=waitingFor) {waitingFor=down;responseAt=now;}
@@ -131,7 +149,7 @@ struct SplitTurn {
             strokeRate=std::clamp((strokeRate*lag+amount)/(lag+dt),-3.2f,3.2f);
         }
         const bool live=grip && !failed && acknowledged && now-acknowledged<70 && now-motionAt<48;
-        const auto releasedAt=std::max(released[0],released[1]);
+        const auto releasedAt=std::max(travel.released[0],travel.released[1]);
         return {down,desk,down!=0 || (releasedAt && now-releasedAt<=65),live?strokeRate:0.f,grip && !failed ? amount:0.f};
     }
 };

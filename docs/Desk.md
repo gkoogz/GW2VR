@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.9 · Turning at your desk
+# GW2 VR 0.9.49.10 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -9,7 +9,7 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 3. Face your keyboard and select **True VR Mode**. The panel closes when the first third-person pair is ready. Look to the side. The game camera should follow your head.
 4. Right-drag to turn the world. An active right-drag over the game closes the VR settings panel. With independent strafing enabled, you can keep looking around throughout the turn. Use **Ctrl+Alt+C** to recenter.
 
-When you steer with the right button, the view follows the horizontal mouse movement between character turn updates. GW2 still controls your facing and your path. Fixed Mode also follows new character positions between scenery updates. These changes are automatic. Rapid mouse travel can still outrun the game's turn speed.
+When you steer with the right button, the view follows the horizontal mouse movement between character turn updates. GW2 still controls your facing and your path. Fixed Mode also follows new character positions between scenery updates. If tracking briefly pauses during a drag, the view can still finish the part of the turn GW2 already made. Tracking must return before another turn can start. These changes are automatic. Rapid mouse travel can still outrun the game's turn speed.
 
 ## Camera position and pointer
 

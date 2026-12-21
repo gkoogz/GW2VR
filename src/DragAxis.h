@@ -490,7 +490,7 @@ struct RightGrip {
             leading={w,device,GetTickCount64(),revoked.load()};
         if(!leading.owner) return;
         if(leading.owner!=w || leading.device!=device || leading.permit!=revoked.load() ||
-           GetTickCount64()-leading.when>50 || !allowed(w) || native ||
+           GetTickCount64()-leading.when>50 || !receiving(w) || native ||
            (m.usFlags&MOUSE_MOVE_ABSOLUTE) || (m.usButtonFlags&~RI_MOUSE_RIGHT_BUTTON_DOWN) ||
            m.lLastX>4096 || m.lLastX< -4096 || m.lLastY>4096 || m.lLastY< -4096) {
             leading={};return;
@@ -506,6 +506,15 @@ struct RightGrip {
             !held(VK_XBUTTON1) && !held(VK_XBUTTON2);
     }
     bool allowed(HWND w) const noexcept {return through.load()>=GetTickCount64() && isolated(w);}
+    // Preserve ownership of a physical press over a single long game
+    // frame. This grants no ability to turn, move the camera or send keys.
+    // Those still require a fresh permit. An explicit revocation wins.
+    bool recent() const noexcept {
+        const auto until=through.load();
+        const auto now=GetTickCount64();
+        return until && (now<=until || now-until<=150);
+    }
+    bool receiving(HWND w) const noexcept {return recent() && isolated(w);}
     bool owns(HWND w) const noexcept {return w && window.load()==w;}
     bool cameraCursor(HWND w) const noexcept {
         // GW2 can restore its cursor one input tick after it has seen
@@ -518,7 +527,7 @@ struct RightGrip {
     // in flight. Only the real delivered button can authorize a turn.
     bool arriving(HWND w) const noexcept {
         return !native && !owns(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000) &&
-            allowed(w) && cameraCursor(w);
+            receiving(w) && cameraCursor(w);
     }
     // Keep the distinction between a captured grip and a new permission
     // to inject a camera packet. After a missed XR sample the first one
@@ -564,7 +573,7 @@ struct RightGrip {
     bool begin(HWND w,const MSG& msg) noexcept {
         const auto initial=leading;
         leading={};
-        if(through.load()<GetTickCount64()) {++refused;return false;}
+        if(!recent()) {++refused;return false;}
         if(!isolated(w) || (msg.wParam&(MK_LBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2|MK_CONTROL))) {
             ++other;return false;
         }
@@ -694,7 +703,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     if(!grip.owns(w)) return false;
     if(code==WM_RBUTTONUP) {
         const bool click=!grip.drag && GetTickCount64()-grip.since.load()<120 &&
-            grip.allowed(w) && !pendingMouse.first.hwnd;
+            grip.receiving(w) && !pendingMouse.first.hwnd;
         grip.clear(w);
         if(!click) return eat();
         // If the free-look button is down, send its up first.
@@ -801,6 +810,22 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
         return;
     }
     if(token!=gazeEpoch || releaseQueued || pendingMouse.first.hwnd) return;
+    if(key) {
+        // The game may miss the first move of a drag while drawing a long
+        // frame. Re-present the same endpoint only to that unclaimed drag.
+        // Never create another press or displace an already hidden cursor.
+        if(unsigned(key)!=grip.starts || !grip.confirmed(window) ||
+           orbitWindow.load()!=window || GetTickCount64()>gazeUntil || queuedMotion) return;
+        CURSORINFO ci{sizeof(ci)};
+        if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING ||
+           (GetCapture() && GetCapture()!=window)) return;
+        const auto point=orbitPoint.load();
+        POINT pt{short(LOWORD(point)),short(HIWORD(point))};
+        if(!ClientToScreen(window,&pt)) return;
+        msg.message=WM_MOUSEMOVE;msg.wParam=MK_LBUTTON;
+        msg.lParam=point;msg.pt=pt;
+        return;
+    }
     const auto data=queuedMotion.exchange(0);
     if(!data || !active(window) || !idleMouse() || GetTickCount64()>gazeUntil) return;
     RECT rc{};
@@ -954,7 +979,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             }
         }
         if(window && msg.hwnd==window && orbitWindow.load()==window &&
-           (!active(window) || GetTickCount64()>gazeUntil || !idleMouse() ||
+           (!active(window) || (GetTickCount64()>gazeUntil &&
+                 !(grip.claimed(window) && grip.recent())) || !idleMouse() ||
             msg.message==WM_LBUTTONDOWN || msg.message==WM_RBUTTONDOWN || msg.message==WM_MBUTTONDOWN ||
             msg.message==WM_KILLFOCUS || msg.message==WM_CANCELMODE ||
             (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE))) endOrbit();
@@ -1040,10 +1066,10 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         // the free-look chord. The corresponding window event still
         // decides tap vs hold. Never mix physical X with tagged XR counts.
         if(foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
-           ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.allowed(window) &&
+           ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
             !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)))) {
             if(!grip.owns(window)) grip.precede(window,header.hDevice,m);
-            else if(grip.holding(window) && !(m.usFlags&MOUSE_MOVE_ABSOLUTE) &&
+            else if(grip.claimed(window) && grip.recent() && !(m.usFlags&MOUSE_MOVE_ABSOLUTE) &&
                !(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_UP)) grip.move(m.lLastX,m.lLastY);
             m.usButtonFlags&=~USHORT(RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_UP);
             if(!(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {m.lLastX=0;m.lLastY=0;}

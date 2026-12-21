@@ -25,12 +25,15 @@ struct EyeTiming {
     unsigned frame{},cursor{};
     FILE* file{};
     FILE* details{};
+    FILE* handoff{};
     static inline thread_local EyeTiming* timeline{};
     double stages[18]{};
+    double renderEnd_{},flushed_{};
     unsigned current{};
     ~EyeTiming(){
         if(file) std::fclose(file);
         if(details) std::fclose(details);
+        if(handoff) std::fclose(handoff);
         if(timeline==this) timeline=nullptr;
     }
     static double now() {
@@ -40,7 +43,10 @@ struct EyeTiming {
         for(auto& value:stages) value=0;
         timeline=this;
         stages[0]=now();
+        renderEnd_=flushed_=0;
     }
+    void beforeFlush() noexcept {renderEnd_=now();}
+    void afterFlush() noexcept {flushed_=now();}
     void submitFrame() {
         timeline=nullptr;
         if(!details) details=_fsopen(GW2VR_AUDIT_DIR "worker.tsv","a",_SH_DENYWR);
@@ -50,6 +56,15 @@ struct EyeTiming {
         for(auto value:stages) std::fprintf(details," %.4f",value?value-stages[0]:-1.);
         std::fprintf(details,"\n");
         if(!(current%128)) std::fflush(details);
+        if(!renderEnd_ || !flushed_ || !stages[15]) return;
+        if(!handoff) handoff=_fsopen(GW2VR_AUDIT_DIR "handoff.tsv","a",_SH_DENYWR);
+        if(handoff) {
+            // Join on worker frame. All times below are durations in ms.
+            std::fprintf(handoff,"%llu %u %.5f %.5f %.5f %.5f %.5f\n",GetTickCount64(),current,
+                         renderEnd_-stages[15],flushed_-renderEnd_,stages[16]-flushed_,
+                         stages[17]-stages[16],stages[17]-stages[0]);
+            if(!(current%128)) std::fflush(handoff);
+        }
     }
     void mark(unsigned i) noexcept {
         if(!recording || i>=count || recording->seen[i]) return;

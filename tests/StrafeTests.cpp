@@ -856,7 +856,13 @@ static void run() {
 }
 #include "DisplayPanTests.inl"
 
+#include "DragRecoveryTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--pause") {
+        replay::interruptions();
+        replay::expiry();
+        return replay::failures?1:0;
+    }
     if(argc==2 && (std::string(argv[1])=="--display" || std::string(argv[1])=="--display-trace")) {
         replay::displaySuite(std::string(argv[1])=="--display-trace");
         return replay::failures?1:0;

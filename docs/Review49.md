@@ -1,6 +1,31 @@
-# GW2VR 0.9.49.9 · Experimental rendering review
+# GW2VR 0.9.49.10 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Drag recovery in 0.9.49.10
+
+A hitch could leave the view facing the wrong way even after tracking resumed. The controller now accounts for a turn the game reports late. During a tracking break it stops the key immediately and accepts only measured travel consistent with a recent turn in that direction, for up to two further game samples. Focus loss, menus, a new map and native mouse control discard the pending response.
+
+A right press arriving just after a long frame can remain eligible for split steering for up to 260 ms from the last permission check. Command permission still expires after 110 ms. An explicit loss of permission ends both paths immediately. A fresh pose, a verified hidden game cursor and a current hold are required before steering. If the first drag move failed to hide the cursor, the add-on can repeat its endpoint twice within the same press.
+
+The offline DragRecovery test replays 4,608 combinations of irregular frame timing, tracking loss, release timing, wheel use, delayed movement and camera capture. It alternates A and D through the real handlers with mocked window and game input. The comparison counts the VR steering route only. A missed split press can still go to GW2's native handling.
+
+| Measurement | 0.9.49.9 | 0.9.49.10 |
+| --- | ---: | ---: |
+| Press after 96–242 ms frame, split path accepted | 144 / 576 | 576 / 576 |
+| Released while tracking paused, final error above 0.1° | 220 / 576 | 0 / 576 |
+| Largest final error in that release test | 19.2° | < 0.001° |
+| Frame gap during a turn, final error above 0.1° | 40 / 576 | 0 / 576 |
+| First turn after a simulated 96–242 ms refusal, p95 | 476 ms | 340 ms |
+| Normal turn after a wheel scroll, p95 | 47 ms | 47 ms |
+
+The 215,192-sample display replay retained its previous p95 change in pan speed of 27.93°/s. None of these input tests sends controls to a real client. Headset comfort still needs human confirmation.
+
+### Slow frame investigation
+
+The diagnostic renderer now times the end of drawing, the Direct3D flush and the return to the simulated runtime separately. In one Lion's Arch pan, five long submissions coincided with 45–56 ms spent in the flush call. In six recordings, all 24 measured mid-run submission gaps above 22 ms occurred on the first presentation of an updated scene. A separate instrumented trial isolated long stalls on the first use of particular shader and input combinations. These observations leave other sources of latency open.
+
+An experimental shader variant for dynamic meshes increased slow frames. It was removed. Production builds do not contain the diagnostic file writer or that experiment.
 
 ## Turning and walking in 0.9.49.9
 

@@ -89,6 +89,15 @@ int main(int argc,char** argv) try {
         count==int(MotionCheck::snapshots) && MotionCheck::head(MotionCheck::duration,true).yaw==0 &&
         MotionCheck::deadline*1000>MotionCheck::duration,"Unbounded or inactive observer motion");
     std::puts("PASS: combined head, pan and lateral camera motion, 12 samples and one bounded end.");
+    for(unsigned hold:{1450u,2610u,5530u,7620u,9760u}) for(unsigned gap:{96u,140u,186u,242u}) {
+        MotionCheck::Pan delayed{};
+        float shown=0;
+        for(unsigned t=10;t<=MotionCheck::duration;t+=10) {
+            if(t>hold && t<hold+gap) continue;
+            shown+=delayed.advance(t).desk;
+            expect(std::abs(shown-delayed.body)<.0001f,"Pan lost confirmed character motion across a display gap");
+        }
+    }
     unsigned full=0;
     for(unsigned i=0;i<Shoreline::count;++i) {
         const auto head=Shoreline::pose(i);
