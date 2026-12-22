@@ -1912,7 +1912,7 @@ void pointerScale(Fixture& f) {
                     return false;
                 };
                 const float cx=-eye.left*250,cy=eye.up*250;
-                expect(ink(cx+250*(.15f-side)/.76f,cy+250*.15f/.76f),"Missing emitter apex");
+                expect(ink(cx-250*side/.76f,cy+250*.34f/.76f),"Missing emitter apex");
                 const auto panel=skill.point(u,skill.pivot);
                 const float x=depth ? 2*u-1+(.08f-side)/depth :
                     (panel.x-side)/std::hypot(panel.y,panel.z);
@@ -2020,11 +2020,10 @@ void pointerStereo(bool hardware=false) {
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     auto sky=f.render(pose(.032f),eyeDepth);
     expect(tipAt(sky,250) && sky.at(255)==blue,"Sky tip should stay on the ray at infinity");
-    // Project the actual wedge point and check continuity all the
-    // way to the far contact. The same metal body must swivel to
-    // follow the beam while its apex stays fixed in head space.
+    // Keep the gold heel behind the fixed apex. The beam must emerge
+    // there and become invisible before the contact ring.
     auto beam=[&](const Image& view,float x,float aimX,float aimY){
-        const float baseX=W*.5f+250*(.15f-x)/.76f,baseY=H*.5f+250*.15f/.76f;
+        const float baseX=W*.5f-250*x/.76f,baseY=H*.5f+250*.34f/.76f;
         const float dx=aimX-baseX,dy=aimY-baseY,d=std::hypot(dx,dy);
         auto ink=[&](float u,float v){
             if(u<1 || u>=W-1 || v<1 || v>=H-1)return false;
@@ -2039,16 +2038,19 @@ void pointerStereo(bool hardware=false) {
             glint+=(view.at(unsigned(u),unsigned(v))&255)>150;
             along-=i*dx+j*dy;side+=i*dy-j*dx;
         }
-        int continuous=0;
-        for(int i=0;i<int(d)-5;++i){
+        unsigned core=0,gap=0;
+        const int length=int(d);
+        for(int i=0;i<length-7;++i){
             const float u=baseX+i*dx/d,v=baseY+i*dy/d;
-            continuous+=ink(u,v) || ink(u+.8f,v) || ink(u-.8f,v) || ink(u,v+.8f) || ink(u,v-.8f);
+            const bool visible=ink(u,v) || ink(u+.8f,v) || ink(u-.8f,v) || ink(u,v+.8f) || ink(u,v-.8f);
+            if(i<length/3)core+=visible;
+            if(i>length*.71f)gap+=visible;
         }
-        std::printf("Near wedge %u px, glints %u, aim error %.1f deg, beam %d/%d.\n",
-                    pixels,glint,57.2958*std::atan2(side,along),continuous,int(d)-5);
-        expect(pixels>30 && glint && glint<pixels && along>0 && std::abs(side)<.4*along,
+        std::printf("Rear gold wedge %u px, glints %u, aim deviation %.1f deg, core %u/%d, gap ink %u.\n",
+                    pixels,glint,57.2958*std::atan2(side,along),core,length/3,gap);
+        expect(pixels>30 && glint && glint<pixels && along>0 && std::abs(side)<.45*along,
                "Lost the gold wedge or its aim");
-        expect(continuous==int(d)-5,"Laser detached from near wedge or target");
+        expect(core==unsigned(length/3) && !gap,"Detached or overly long beam");
     };
     beam(sky,.032f,250.5f,150.5f);
     depths[150*W+250]=0;
@@ -2076,24 +2078,24 @@ void pointerStereo(bool hardware=false) {
             return .2126*(c&255)+.7152*((c>>8)&255)+.0722*((c>>16)&255);
         };
         for(UINT i=0;i<W*H;++i) {
-            const int dx=int(i%W)-int(x),dy=int(i/W)-199;
+            const int dx=int(i%W)-int(x),dy=int(i/W)-262;
             if(gold.rgb[i]!=blue && dx*dx+dy*dy<=18*18) ++ink;
             if(gold.rgb[i]==unsure.rgb[i]) continue;
             ++tinted;
             lumaChange+=std::abs(luma(gold.rgb[i])-luma(unsure.rgb[i]));
-            expect(dy>0,"Confidence changed the reticle or beam");
+            expect(dx*dx+dy*dy<=18*18,"Confidence changed the reticle or beam");
         }
         std::printf("Stereo heel: %u of %u cursor pixels changed, mean brightness change %.3f / 255.\n",
                     tinted,ink,lumaChange/std::max(ink,1u));
         expect(tinted && 2*tinted<ink && lumaChange<3*ink,"Cursor confidence flashed or disappeared");
     };
-    checkFinish(targetRight,behind,289);
+    checkFinish(targetRight,behind,239);
     beam(targetRight,.032f,256.5f,150.5f);
     f.baseline=-.032f;
     const auto targetLeft=f.render(pose(-.032f),eyeDepth);
     depths[150*W+250]=.009f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
-    checkFinish(targetLeft,f.render(pose(-.032f),eyeDepth),310);
+    checkFinish(targetLeft,f.render(pose(-.032f),eyeDepth),261);
     beam(targetLeft,-.032f,264.5f,150.5f);
     depths[150*W+250]=.02f;
     // The previous estimate was 2 m, but the visible ground is
@@ -3890,12 +3892,15 @@ int main(int argc,char** argv) try {
         f.pointer=&f.frame;
         for(unsigned i=0;i<64;i++) {
             auto view=pose();
-            const float focus=420.f;
+            // An asymmetric close view keeps the low physical emitter
+            // and its moving target inside this small diagnostic image.
+            const float focus=460.f;
             const float t=6.2831853f*i/64;
-            m.cursorX=(250.5f-139*std::cos(t))/W;m.cursorY=(107.5f+56*std::sin(t))/H;
             view.left=-(view.right=W/(2.f*focus));
-            view.down=-(view.up=H/(2.f*focus));
-            m.lens={view.right,view.up};
+            view.up=.096f;view.down=view.up-H/focus;
+            m.lens={view.right,.5f};
+            m.cursorX=(250.5f-153*std::cos(t))/W;
+            m.cursorY=.5f+(95.5f+62*std::sin(t))/focus-view.up;
             m.pointerPhase=6.2831853f*(i%32)/32;
             for(UINT y=0;y<H;y++) for(UINT x=0;x<W;x++) {
                 unsigned value=34u+unsigned(std::clamp((int(x)+int(y)-400)*1.57f,0.f,176.f));

@@ -79,7 +79,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     float4 clip=mul(tip,clickToEye);
     // View axes are right, down and forward. The same physical
     // midpoint is used for both eyes, even with scaled game units.
-    const float3 emitter=float3(.15,.15,.76);
+    const float3 emitter=float3(0,.34,.76);
     float3 binocular=emitter/emitter.z;
     v.contactRay=binocular-float3(eyeOffset/emitter.z,0,0);
     float2 from=optical+focal*v.contactRay.xy;
@@ -91,8 +91,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         float len=length(d);
         float2 along=d/max(len,.1);
         float halfWidth=max(1.6,.43*r);
-        // Stop at the inside edge of the reticle. Screen-space
-        // thickness avoids subpixel shimmer on distant contacts.
+        // Fade well before the contact. A short hint leaves the
+        // destination clear, including on the inventory.
         v.offset=float2(corner.x,2*corner.y-1);
         pixel=from+along*(corner.x*max(0,len-r*.8))+
               float2(-along.y,along.x)*halfWidth*v.offset.y;
@@ -103,22 +103,24 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         v.unit=r;
         v.border=-2;
     } else {
-        v.facing=-normalize(binocular);
-        v.lateral=normalize(cross(float3(0,-1,0),v.facing));
-        v.downward=cross(v.lateral,v.facing);
-        // Turn the existing solid about its fixed point. Use the
-        // binocular direction so the heel has one pose in both eyes.
-        // At desk centre the original up-left diagonal is retained.
+        // Invert this eye's perspective, then subtract the same physical
+        // apex in both eyes. The long axis now aims in three dimensions.
+        // At infinity it follows the angular ray, with no artificial IPD.
         float3 ray=float3((to-optical)/focal,1);
         float3 target=surface ? float3(eyeOffset,0,0)+ray*(clip.w*unitsToMetres)-emitter : ray;
-        float2 d=float2(dot(target,v.lateral),dot(target,v.downward));
-        float l=length(d);
-        if(l>.0001){
-            float2 cs=.70710678*float2(-d.x-d.y,d.x-d.y)/l;
-            float3 x=v.lateral,y=v.downward;
-            v.lateral=cs.x*x+cs.y*y;
-            v.downward=cs.x*y-cs.y*x;
-        }
+        float3 heel=-normalize(dot(target,target)>1e-8?target:binocular);
+        // Shortest rotation from the neutral rear direction to heel.
+        // Avoid a roll discontinuity when the shot is nearly vertical.
+        float3 edge=heel.z<.9999 ?
+            float3(float2(1,0)-heel.xy*heel.x/max(1-heel.z,1.e-5),heel.x) :
+            cross(float3(0,-1,0),heel);
+        edge=normalize(edge);
+        float2 sc;
+        sincos(.105*sin(pointerPhase+.63),sc.x,sc.y);
+        edge=edge*sc.y+cross(heel,edge)*sc.x;
+        v.facing=cross(heel,edge);
+        v.lateral=.70710678*(heel+edge);
+        v.downward=.70710678*(heel-edge);
         v.unit=radius*length(binocular)/focal.y;
         float2 span=1.24*v.unit*focal*(1+abs(v.contactRay.xy))/max(.4,1-1.24*v.unit)+2;
         v.offset=lerp(-span,span,corner);
@@ -134,7 +136,7 @@ float4 pointerPS(PointerVertex v):SV_Target {
         float d=abs(v.offset.y);
         float core=1-smoothstep(.08,.52,d);
         float rim=1-smoothstep(.44,.98,d);
-        float alpha=(.21*rim+.57*core)*(1-.33*v.offset.x);
+        float alpha=(.16*rim+.49*core)*(1-smoothstep(.06,.66,v.offset.x));
         return float4(lerp(float3(.035,.011,.001),float3(1,.57,.093),core),1)*alpha;
     }
     [branch] if(v.border==-2){
@@ -153,11 +155,25 @@ float4 pointerPS(PointerVertex v):SV_Target {
     float3 vy=mul(basis,float3(0,1/(focal.y*v.unit),0));
     float3 p=v.offset.x*vx+v.offset.y*vy;
     float3 ray=-mul(basis,v.contactRay+float3(v.offset/focal,0));
-    // Advance to the centre plane before intersecting the solid.
-    p-=ray*(p.z/max(ray.z,.0001));
-    vx-=ray*(vx.z/max(ray.z,.0001));
-    vy-=ray*(vy.z/max(ray.z,.0001));
-    [branch] if(any(abs(p.xy)>1.3)) return 0;
-    return wedge(p,ray,vx,vy,pointerPhase,v.uncertain);
+    // p is already on the plane of the apex in the eye's basis.
+    // Projecting onto a model plane would divide by zero at grazing
+    // incidence and lose the heel on a straight-ahead shot.
+    float3 perpendicular=p-ray*dot(p,ray)/dot(ray,ray);
+    [branch] if(dot(perpendicular,perpendicular)>1.69)return 0;
+    // Same original chisel and cuts as the depth-mode cursor. Align
+    // the diagonal to the spine and light the back bevel from above.
+    const float2 neutral=float2(0,1);
+    float2 rotation;
+    sincos(goldAxis-goldHeel,rotation.x,rotation.y);
+    float3 light=normalize(float3(.21,.84,.51));
+    float3 shine=normalize(float3(-.39,.91,.15));
+    float4 ink=0;
+    [loop] for(int i=0;i<4;i++){
+        float3 delta=((i&1)?.25:-.25)*vx+((i&2)?.25:-.25)*vy;
+        float3 sampleOrigin=goldLocal(p+delta,neutral,neutral,rotation);
+        float3 look=goldLocal(ray-delta*v.unit,neutral,neutral,rotation);
+        ink+=.25*intersectGold(sampleOrigin,look,light,shine,.28*v.uncertain);
+    }
+    return ink;
 }
 )hlsl"

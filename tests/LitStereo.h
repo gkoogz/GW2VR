@@ -3488,7 +3488,7 @@ public:
         CameraDelta delta;
         const float fx=w/(eye.right-eye.left),fy=h/(eye.up-eye.down);
         if(!(fx>0 && fy>0 && std::isfinite(fx) && std::isfinite(fy))) return false;
-        const float size=std::clamp(.042f*fy,14.f,78.f);
+        const float size=std::clamp(.053f*fy,16.f,86.f);
         PointerParams data{{},{f.cursorX,f.cursorY},{float(w),float(h)},dw,dh,
                            control?1.f:f.zFar,size,std::isfinite(eyeOffset)?eyeOffset*scale:0.f,
                            f.pointerPhase,{fx,fy},{-eye.left*fx,eye.up*fy},
