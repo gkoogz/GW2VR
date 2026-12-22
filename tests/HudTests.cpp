@@ -331,6 +331,145 @@ void turning(){
     expect(other.labels.empty(),"Vanished artwork left a ghost");
 }
 
+// Use a visibility depth calculated at the feet, but a projected point
+// at the head. Include flat calibration targets and a moving target.
+void verticalOffset(){
+    constexpr float distance=22.f;
+    for(float height:{0.f,1.4f,3.7f,6.f}){
+        HudFrame prev{};
+        double raw=0,tracked=0;
+        unsigned samples=0;
+        float worst=0;
+        for(unsigned i=0;i<400;++i){
+            HudFrame f;
+            f.width=2560;f.height=1440;f.generation=61;f.time=1000+i*17;
+            f.lens={1.24f,.6975f};
+            auto& c=f.camera;
+            const float t=i*.067f,angle=-.20f+.19f*std::sin(t);
+            const float sy=std::sin(angle),cy=std::cos(angle);
+            c.front[1]=sy;c.front[2]=cy;c.up[1]=cy;c.up[2]=-sy;
+            c.position[0]=4*std::sin(t*.61f);c.position[1]=4;
+            const float y=height-4;
+            const float actual=distance*cy+y*sy,body=actual-sy*height;
+            const float u=(1-c.position[0]/actual/f.lens.tanX)*1280;
+            const float v=(1-(y*cy-distance*sy)/actual/f.lens.tanY)*720;
+            const unsigned l=unsigned(std::round(u)),b=unsigned(std::round(v));
+            f.labels={{l-48,b-24,l+48,b-8,body},{l-52,b-9,l+52,b,body}};
+            f.nativeLabels=2;
+            f.labels[0].region=1+i/50;
+            f.labels[1].kind=WorldCaption::Kind::Fill;
+            HudTrack::stabilize(f,i?&prev:nullptr);
+            const auto& a=f.labels[0];
+            expect(f.labels[1].metres==a.metres && f.labels[1].contact.x==a.contact.x,
+                   "Elevation adjustment broke bar alignment");
+            if(i>=150){
+                raw+=(body-actual)*(body-actual);
+                tracked+=(a.metres-actual)*(a.metres-actual);
+                worst=std::max(worst,std::abs(a.metres-actual));
+                ++samples;
+            }
+            prev=std::move(f);
+        }
+        std::printf("Body offset %.1f m: depth RMS %.4f -> %.4f m, peak %.4f m.\n",
+                    height,std::sqrt(raw/samples),std::sqrt(tracked/samples),worst);
+        expect(height ? tracked<raw*.055 && worst<.24f : worst<.003f,
+               "Elevation calibration diverged or moved a flat reference");
+        auto lost=prev;
+        ++lost.generation;lost.time+=17;
+        HudTrack::stabilize(lost,&prev);
+        expect(!lost.labels[0].sight.goal,"Reused elevation on a new map");
+        auto moved=prev;
+        moved.time+=17;
+        for(auto& q:moved.labels)q.contact.x+=100;
+        HudTrack::stabilize(moved,&prev);
+        expect(!moved.labels.front().sight.goal && !moved.labels.front().contact.dx,
+               "New actor inherited a distant label");
+    }
+}
+
+using Part=WorldCaption::Kind;
+// Match the native unit-square sprite layout instead of substituting a
+// resized text quad. The animation origin is independent of the quad.
+HudQuadData sprite(Part part,int x,int y,int w,int h,int originX,int originY,float z){
+    auto q=rangeQuad(originX,originY-1,originX+1,originY,z,.9f);
+    for(unsigned i=0;i<4;++i){
+        q.vertex[i][0]=float(i&1); q.vertex[i][1]=float(i>>1);
+        q.vertex[i][6]=float(i&1); q.vertex[i][7]=1-float(i>>1);
+    }
+    q.vs[16]=.9f*w;q.vs[19]=.9f*(x-originX);
+    q.vs[21]=.9f*h;q.vs[23]=.9f*(originY-y-h);q.vs[31]=1;
+    q.vs[32]=1;q.vs[37]=1;
+    if(part==Part::Fill){
+        q.ps[22]=q.ps[21];q.ps[21]=q.ps[20];q.ps[20]=.625f;
+    } else if(part==Part::Digit){
+        q.vs[32]=.140625f;q.vs[35]=.0546875f;q.vs[37]=.25f;q.vs[39]=.5f;
+    }
+    return q;
+}
+
+struct PlateDraws {
+    ID3D11Device* d;
+    ID3D11DeviceContext* c;
+    void send(Part part,const HudQuadData& q){
+        const unsigned stride=part==Part::Text?32:part==Part::Fill?80:56;
+        const bool combat=part==Part::Digit || part==Part::Accent;
+        auto buffer=[&](UINT n,UINT bind,const void* data){
+            ComPtr<ID3D11Buffer> result;
+            D3D11_BUFFER_DESC desc{};desc.ByteWidth=n;desc.BindFlags=bind;
+            D3D11_SUBRESOURCE_DATA initial{data,0,0};
+            check(d->CreateBuffer(&desc,&initial,&result),"Plate buffer");
+            return result;
+        };
+        auto image=[&](DXGI_FORMAT format){
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=desc.Height=256;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Format=format;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> texture;
+            ComPtr<ID3D11ShaderResourceView> view;
+            check(d->CreateTexture2D(&desc,nullptr,&texture),"Plate page");
+            check(d->CreateShaderResourceView(texture.Get(),nullptr,&view),"Plate page view");
+            return view;
+        };
+        float vertex[80]{},transform[52]{};
+        for(unsigned i=0;i<4;++i)std::copy_n(q.vertex[i],8,vertex+stride/4*i);
+        std::copy_n(q.vs,44,transform);
+        auto vb=buffer(4*stride,D3D11_BIND_VERTEX_BUFFER,vertex);
+        auto vs=buffer(stride==80?208:176,D3D11_BIND_CONSTANT_BUFFER,transform);
+        auto ps=buffer(combat?48:96,D3D11_BIND_CONSTANT_BUFFER,q.ps);
+        auto ink=image(part==Part::Text?DXGI_FORMAT_B4G4R4A4_UNORM:
+                       part==Part::Digit?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_BC3_UNORM);
+        auto mask=image(DXGI_FORMAT_BC1_UNORM);
+        ID3D11ShaderResourceView* pages[]{ink.Get(),stride==80?mask.Get():nullptr};
+        c->PSSetShaderResources(0,2,pages);
+        const UINT offset=0;
+        c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->VSSetConstantBuffers(0,1,vs.GetAddressOf());
+        c->PSSetConstantBuffers(0,1,ps.GetAddressOf());
+        HudQuads::observe(c,0,0);
+        ComPtr<ID3D11ShaderResourceView> checkPage;
+        ComPtr<ID3D11Buffer> checkVS;
+        c->PSGetShaderResources(0,1,&checkPage);
+        c->VSGetConstantBuffers(0,1,&checkVS);
+        expect(checkPage.Get()==ink.Get() && checkVS.Get()==vs.Get(),"Lost a game binding");
+    }
+};
+void spriteChecks(){
+    auto fill=sprite(Part::Fill,429,204,104,12,435,214,14);
+    WorldCaption q{};
+    expect(fill.decode(960,540,1000,q,Part::Fill) && q.left==429 && q.right==533 &&
+        q.top==204 && q.bottom==216 && std::abs(q.metres-14)<.001f,"Bar range or padded geometry");
+    fill.ps[20]=1.1f;
+    expect(!fill.decode(960,540,1000,q,Part::Fill),"Impossible health fraction accepted");
+    auto hit=sprite(Part::Digit,482,202,14,25,420,240,0);
+    expect(hit.decode(960,540,1000,q,Part::Digit) && q.left==482 && q.right==496 &&
+           q.contact.x==420 && q.contact.y==240 && !q.metres,"Lost combat origin");
+    hit.vs[35]=.5f;
+    expect(!hit.decode(960,540,1000,q,Part::Digit),"Arbitrary HUD icon treated as damage");
+    hit.vs[35]=.0546875f;hit.vs[20]=.03f;
+    expect(!hit.decode(960,540,1000,q,Part::Digit),"Skewed widget treated as damage");
+}
+
 struct RangeDraws {
     ID3D11DeviceContext* c;
     ComPtr<ID3D11Buffer> vb,vs,ps;
@@ -440,6 +579,31 @@ struct Fixture {
         c->Unmap(read.Get(),0);
         return r;
     }
+    void minification(){
+        // At half scale a one-pixel stripe should contribute the same
+        // coverage on either phase, well below a pixel of head motion.
+        std::vector<UINT> art(960*540);
+        for(unsigned j=246;j<294;++j)for(unsigned i=400;i<560;i+=2)art[j*960+i]=0xffffffff;
+        ComPtr<ID3D11Resource> image;
+        sample.hudColor->GetResource(&image);
+        c->UpdateSubresource(image.Get(),0,nullptr,art.data(),4*960,0);
+        auto hud=std::make_shared<HudFrame>(*f);
+        hud->labels={{400,246,560,294,4.f}};
+        hud->labels[0].contact={480,270};
+        sample.hud=hud;sample.info.cameraOnly=true;
+        Settings s;s.gameHud=false;s.worldLabels=true;
+        const auto pair=draw.prepare(c.Get(),sample,s,hud->time+10);
+        unsigned lo=1024,hi=0;
+        for(unsigned n=0;n<16;++n){
+            auto e=pose(n*.0009f);
+            e.right=e.up=W/480.f;e.left=e.down=-e.right;
+            const unsigned value=eye(e,e,hud->camera,pair).center;
+            lo=std::min(lo,value);hi=std::max(hi,value);
+        }
+        std::printf("Half-resolution label stripe, centre over 16 poses %u..%u.\n",lo,hi);
+        // Linear half-coverage white over black encodes to ~188 per sRGB channel.
+        expect(lo>=555 && hi<=573 && hi-lo<9,"Label strokes shimmer with subpixel motion");
+    }
     void run() {
         auto prep=[&](uint64_t now=1202){return draw.prepare(c.Get(),sample,settings,now);};
         auto pair=prep();
@@ -527,7 +691,8 @@ struct Scene {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=w;desc.Height=h;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
         desc.Format=format;
-        desc.BindFlags=target?D3D11_BIND_RENDER_TARGET:D3D11_BIND_SHADER_RESOURCE;
+        desc.BindFlags=(target?UINT(D3D11_BIND_RENDER_TARGET):0u)|
+                       (view?UINT(D3D11_BIND_SHADER_RESOURCE):0u);
         D3D11_SUBRESOURCE_DATA start{data,4*w,0};
         Image tex;
         check(d->CreateTexture2D(&desc,&start,&tex),"Scene test texture");
@@ -549,6 +714,110 @@ struct Scene {
             z[j*w+i]=distance/1000;
             if(tagged)mask[j*w+i]=5u<<24;
         }
+    }
+    void combat(bool readable) {
+        Target start,ui;
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        std::fill(art.begin(),art.end(),0xff000000);
+        auto bg=create(art.data(),format,&start);
+        ComPtr<ID3D11ShaderResourceView> source,linear;
+        auto output=create(art.data(),format,&ui,readable?std::addressof(source):nullptr);
+        auto depth=create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;
+        m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        PlateDraws draws{d,c};
+        HudSource latest;
+        auto paint=[&](unsigned x,unsigned y,unsigned width,unsigned height,UINT rgba){
+            D3D11_BOX box{x,y,0,x+width,y+height,1};
+            std::vector<UINT> data(width*height,rgba);
+            c->UpdateSubresource(output.Get(),0,&box,data.data(),4*width,0);
+        };
+        for(unsigned i=0;i<50 && !latest.color;++i){
+            const auto now=2000+i;
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;
+            bridge.onWorld(m);extract.observe(m,bridge,now);
+            c->CopyResource(output.Get(),bg.Get());
+            c->OMSetRenderTargets(1,ui.GetAddressOf(),nullptr);
+            draws.send(Part::Art,sprite(Part::Art,428,208,104,12,434,218,14));
+            paint(434,212,92,6,0xffff0000);
+            draws.send(Part::Fill,sprite(Part::Fill,428,208,104,12,434,218,14));
+            paint(434,213,58,5,0xff00ff00);
+            draws.send(Part::Text,rangeQuad(443,194,517,210,14,.9f));
+            paint(443,194,74,16,0xff0000ff);
+            // The next draw was depth-rejected and should contribute
+            // no pixels, even though a different name lies under it.
+            draws.send(Part::Text,rangeQuad(443,194,517,210,38,.9f));
+            draws.send(Part::Text,rangeQuad(505,194,579,210,9,.9f));
+            paint(505,194,74,16,0xffffff00);
+            draws.send(Part::Accent,sprite(Part::Accent,448,182,64,60,442,236,0));
+            paint(452,220,12,9,0xff0000ff);
+            for(int digit=2;digit>=0;--digit){
+                const int x=459+14*digit;
+                draws.send(Part::Digit,sprite(Part::Digit,x,196,14,25,442,236,0));
+                paint(x+3,196,8,25,0xffffffff);
+            }
+            // A later HUD icon without a glyph must stay on the desk.
+            draws.send(Part::Accent,sprite(Part::Accent,630,225,64,60,630,285,0));
+            paint(630,225,64,60,0xff00ffff);
+            HudQuads::boundary(c);
+            ComPtr<ID3D11RenderTargetView> checkRT;
+            c->OMGetRenderTargets(1,&checkRT,nullptr);
+            expect(checkRT.Get()==ui.Get(),"Lost the game's output target");
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;
+            extract.observe(m,bridge,now);
+            paint(512,180,80,35,0xff00ffff);
+            m.moment=good_render::MOMENT_UI_FINISHED;
+            extract.observe(m,bridge,now);
+            c->Flush();
+            latest=extract.current(now,bridge.generation());
+            if(!latest.color)Sleep(1);
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        ID3D11ShaderResourceView* empty[2]{};
+        c->PSSetShaderResources(0,2,empty);
+        expect(latest.layout && latest.layout->namePass && latest.color,"Missing native pass");
+        auto& f=*latest.layout;
+        const auto counts=extract.counts();
+        expect(counts.bars==counts.ready && counts.attached==counts.ready &&
+               counts.placedDigits==counts.ready*3 && counts.numbers==counts.ready,
+               "Incorrect bar or hit counts");
+        expect(f.labels.size()==f.nativeLabels+1 && f.nativeLabels==(readable?4u:5u) &&
+               f.labels.back().kind==Part::Number && f.labels.back().glyphs==3,
+               "Duplicate, missing or clipped number");
+        const auto& hit=f.labels.back();
+        expect(hit.left==448 && hit.top==182 && hit.right==512 && hit.bottom==242 &&
+               hit.metres==f.labels[0].metres && f.labels[1].contact.y==f.labels[2].contact.y,
+               "Hit missed its supporting target");
+        expect(f.over(.68f,.46f)==HudPlane::Panel && f.over(.50f,.37f)==HudPlane::None,
+               "Wrong ownership of combat text or a control");
+        if(!readable){
+            expect(!hit.parts && !counts.sheets && !counts.pieces,"Missing fallback");
+            return;
+        }
+        expect(counts.sheets==counts.ready && f.combatParts.size()==4 && hit.parts==4 &&
+               counts.pieces==8*counts.ready,"Expected one tile per visible draw");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.BindFlags=0;
+        Image copy;
+        check(d->CreateTexture2D(&desc,nullptr,&copy),"Combat art readback");
+        c->CopyResource(copy.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&data),"Combat art");
+        auto pixel=[&](const WorldCaption& a,unsigned x,unsigned y){
+            expect(a.tile.valid && x>=a.left && x<a.right && y>=a.top && y<a.bottom,"Tile bounds");
+            return *(static_cast<const UINT*>(data.pData)+a.tile.x+(x-a.left)+
+                     size_t(f.height+f.extraRows+a.tile.y+y-a.top)*(data.RowPitch/4));
+        };
+        expect(pixel(f.labels[2],513,199)==0xff0000ff &&
+               pixel(f.labels[3],513,199)==0xffffff00,"Two overlapping names stole each other's pixels");
+        expect(pixel(f.labels[1],480,215)==0xff00ff00 &&
+               pixel(f.combatParts[2],480,215)==0xffffffff,"Health fill clipped a damage glyph");
+        expect(pixel(f.combatParts[0],453,225)==0xff0000ff,"Lost hit marker");
+        c->Unmap(copy.Get(),0);
     }
     void namePass(){
         // The name and an early selection strip have already been
@@ -767,12 +1036,13 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    placement();movement();crowd();rangeChecks();turning();
+    placement();movement();crowd();rangeChecks();turning();verticalOffset();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
-    f.run();
+    f.run();f.minification();
     Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
+    for(bool readable:{false,true})Scene{f.d.Get(),f.c.Get()}.combat(readable);
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"HUD test failed: %s\n",e.what());

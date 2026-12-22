@@ -15,7 +15,7 @@ class HudDraw {
     struct Params {
         float desk[16],world[16];
         struct Patch {float flat[4],arc[4];} panel,skills;
-        float shape[4],grid[4],atlas[4];
+        float shape[4],grid[4],atlas[4],name[4];
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_;
@@ -40,6 +40,7 @@ public:
         HudPlacement panel{},skills{};
         float scale{};
         bool hud{},names{};
+        float nameScale=1;
         // Match mapHover. The grid always holds the original physical
         // hand sample, even after locating a newer 3D world ray.
         const HudPlacement* control(const FrameInfo& f) const noexcept {

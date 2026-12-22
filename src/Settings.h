@@ -35,6 +35,7 @@ struct Settings {
     // Independent of Depth Mode's full game image.
     bool gameHud = true, worldLabels = true;
     float hudSize = 100.f, skillDrop = 58.5f, hudCurve = 100.f;
+    float nameSize = 100.f;
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
     static Settings read(const std::filesystem::path&);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.2 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.3 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -27,9 +27,10 @@ set(hud_dir "${CMAKE_CURRENT_BINARY_DIR}/hud/$<CONFIG>")
 add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
     COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${hud_dir}/HudPrograms.tmp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/HudStamp.hlsl"
+        "${hud_dir}/HudPrograms.tmp"
     COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudPrograms.tmp" "${hud_dir}/HudPrograms.h"
-    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl VERBATIM)
+    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl src/HudStamp.hlsl VERBATIM)
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp

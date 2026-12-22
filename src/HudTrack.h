@@ -15,6 +15,7 @@ class HudTrack {
         unsigned lead{};
         Label::Contact contact{};
         float depth{};
+        Label::Sight sight{};
     };
     // Adjacent rows alone are not evidence. Separate native components
     // must also share essentially the exact range supplied by the game.
@@ -25,14 +26,78 @@ class HudTrack {
         const float x=std::abs(a.contact.x-b.contact.x);
         if(gap>h*.75f)return false;
         if(x<=std::max(3.f,h*.5f))return true;
-        // A small level number or insignia beside a much wider row.
+        // Separate pieces of a line (a guild tag, suffix or badge)
+        // can have very different widths despite a common baseline.
         const unsigned narrow=std::min(a.right-a.left,b.right-b.left);
         const unsigned large=std::max(a.right-a.left,b.right-b.left);
         const float lateral=std::max(float(a.left)-b.right,float(b.left)-a.right);
-        return gap<=-h*.33f && narrow<=1.8f*h && large>=2*narrow &&
+        const bool inlineText=std::abs(a.metres-b.metres)<.0002f &&
+            std::abs(float(a.bottom)-b.bottom)<=2 && std::abs(float(a.top)-b.top)<=2;
+        return (inlineText || (gap<=-h*.33f && narrow<=1.8f*h && large>=2*narrow)) &&
                lateral>=-h*.25f && lateral<=.65f*h;
     }
-    struct Prediction {float x,y,z;uint64_t key;bool used;};
+    // If the visibility test is anchored lower than the printed
+    // name, its error is proportional to the vertical component of
+    // the camera forward vector. For this ray the world point is
+    // P(h) = point + h*slope. Estimate h from two different views,
+    // without a model, a rig, an actor ID or a prescribed height.
+    using Sight=Label::Sight;
+    static Sight sight(const HudFrame& f,const Label::Contact& p,float z) noexcept {
+        Sight s{};
+        const auto& c=f.camera;
+        const float x=(2*p.x/f.width-1)*f.lens.tanX;
+        const float y=(1-2*p.y/f.height)*f.lens.tanY;
+        for(int i=0;i<3;i++){
+            const int j=(i+1)%3,k=(i+2)%3;
+            const float right=c.up[j]*c.front[k]-c.up[k]*c.front[j];
+            const float ray=c.front[i]+right*x+c.up[i]*y;
+            s.point[i]=c.position[i]+ray*z;
+            s.slope[i]=ray*c.front[1];
+        }
+        s.time=f.time;
+        return s;
+    }
+    static float estimate(const Sight& now,const Sight& ref,float z,float pixel) noexcept {
+        if(!ref.time || ref.time>=now.time || now.time-ref.time>850)return 0;
+        float r2=0,b2=0,rb=0;
+        for(int i=0;i<3;i++){
+            const float r=now.point[i]-ref.point[i],b=now.slope[i]-ref.slope[i];
+            r2+=r*r;b2+=b*b;rb+=r*b;
+        }
+        // Nearly identical views do not constrain the height. Independent
+        // motion usually has a large residual perpendicular to the lever.
+        if(!(b2>.0004f && r2>std::max(.0009f,4*pixel*pixel) && rb<0))return 0;
+        const float h=-rb/b2;
+        const float residual=std::max(0.f,r2+h*rb);
+        const float tolerance=std::clamp(4*pixel,.025f,.16f);
+        if(!(h>.3f && h<std::min(12.f,z*1.5f) && residual<tolerance*tolerance &&
+             residual<.19f*r2))return 0;
+        return h;
+    }
+    static void update(Sight& now,const Sight& prior,float fit,float z,float pitch,float previousPitch,float seconds) noexcept {
+        const auto time=now.time;
+        if(prior.time && time>prior.time && time-prior.time<580){
+            float moved=0;
+            for(int i=0;i<3;i++){
+                const float r=(now.point[i]-prior.point[i])+prior.goal*(now.slope[i]-prior.slope[i]);
+                moved+=r*r;
+            }
+            // Keep a baseline long enough to distinguish perspective
+            // from raster rounding. Moving actors get a fresh baseline.
+            if(fit || moved<.0144f)now=prior;
+        }
+        now.goal=prior.goal;
+        if(fit)now.goal=prior.goal ? prior.goal+.25f*(fit-prior.goal):fit;
+        // Match the old range at acquisition. Converge on the estimate
+        // without an instantaneous jump in disparity. The correction
+        // follows orientation immediately, never low-pass the camera.
+        const float remaining=prior.offset-previousPitch*(now.goal-prior.goal);
+        now.offset=remaining*std::exp(-std::min(seconds,.04f)/.64f);
+        const float change=pitch*now.goal+now.offset;
+        if(z+change<=.25f || std::abs(change)>z*.5f)
+            now.goal=now.offset=0;
+    }
+    struct Prediction {float x,y,z;const Label* previous;bool used;};
     static unsigned predict(const HudFrame& f,const HudFrame* prev,
                             std::array<Prediction,limit>& out) noexcept {
         if(!prev || !f.generation || f.generation!=prev->generation ||
@@ -48,17 +113,18 @@ class HudTrack {
             const auto& a=prev->labels[i];
             const auto& p=a.contact;
             if(!a.region || !p.present())continue;
-            const float x=(2*(p.x+p.dx)/f.width-1)*prev->lens.tanX*a.metres;
-            const float y=(1-2*(p.y+p.dy)/f.height)*prev->lens.tanY*a.metres;
+            const float range=a.metres-a.sight.offset;
+            const float x=(2*(p.x+p.dx)/f.width-1)*prev->lens.tanX*range;
+            const float y=(1-2*(p.y+p.dy)/f.height)*prev->lens.tanY*range;
             auto coord=[&](unsigned j) {
-                return d.translation[j]+x*d.rotation[j]+y*d.rotation[j+3]+a.metres*d.rotation[j+6];
+                return d.translation[j]+x*d.rotation[j]+y*d.rotation[j+3]+range*d.rotation[j+6];
             };
             const float z=coord(2);
             if(!(z>.25f && z<10000.f))continue;
             const float u=(1+coord(0)/(f.lens.tanX*z))*.5f*f.width;
             const float v=(1-coord(1)/(f.lens.tanY*z))*.5f*f.height;
             if(!std::isfinite(u) || !std::isfinite(v))continue;
-            out[n++]={u,v,z,a.region,false};
+            out[n++]={u,v,z,&a,false};
         }
         return n;
     }
@@ -78,7 +144,11 @@ public:
             if(k==count)groups[count++].lead=i;
             auto& g=groups[k];
             const auto& lead=f.labels[g.lead];
-            if(a.right-a.left>lead.right-lead.left)g.lead=i;
+            // A fill can be wider than a short name or shrink as health
+            // drops. Use the same text key and centre throughout the hit.
+            const bool letter=a.kind==Label::Kind::Text;
+            const bool wasLetter=lead.kind==Label::Kind::Text;
+            if(letter!=wasLetter ? letter:a.right-a.left>lead.right-lead.left)g.lead=i;
             g.contact.y=std::max(g.contact.y,a.contact.y);
             part[i]=k;
         }
@@ -90,20 +160,39 @@ public:
             const auto& lead=f.labels[g.lead];
             p.x=lead.contact.x;
             g.depth=lead.metres;
+            g.sight=sight(f,p,g.depth);
             if(!lead.region || !n)continue;
-            // Atlas regions can be reused. Require a unique spatial
-            // match too. Never interpolate between unrelated labels.
+            // Regions can be reused. Require a unique spatial match.
+            // A repacked, same-sized row may retain a learned vertical
+            // offset, but never the previous pixel correction.
             const float dz=std::clamp(.004f*g.depth,.035f,.16f);
+            const float pitch=f.camera.front[1];
+            const float pixel=2*g.depth*f.lens.tanY/f.height;
+            float fit=0;
             Prediction* chosen=nullptr;
             for(unsigned i=0;i<n;i++){
                 auto& b=candidates[i];
-                if(b.used || b.key!=lead.region || std::abs(b.z-g.depth)>dz ||
-                   std::abs(b.x-p.x)>3 || std::abs(b.y-p.y)>3)continue;
+                if(b.used)continue;
+                const auto& old=*b.previous;
+                const bool sameKey=old.region==lead.region;
+                if(!sameKey && (!old.sight.goal || old.kind!=lead.kind ||
+                   old.right-old.left!=lead.right-lead.left || old.bottom-old.top!=lead.bottom-lead.top))continue;
+                const auto& prior=b.previous->sight;
+                const float diff=std::abs(b.z-(g.depth+prior.goal*pitch));
+                const float off=std::max(std::abs(b.x-p.x),std::abs(b.y-p.y));
+                if(off>16 || diff>1.8f)continue;
+                const float height=estimate(g.sight,prior,g.depth,pixel);
+                const bool same=prior.goal && diff<2*dz && (off<8 || (sameKey && off<14));
+                if(!sameKey && !same)continue;
+                if((diff>dz || off>3) && !height && !same)continue;
                 if(chosen){chosen=nullptr;break;}
-                chosen=&b;
+                chosen=&b;fit=height;
             }
             if(!chosen)continue;
             chosen->used=true;
+            update(g.sight,chosen->previous->sight,fit,g.depth,pitch,prev->camera.front[1],float(f.time-prev->time)*.001f);
+            g.depth+=g.sight.goal*pitch+g.sight.offset;
+            if(chosen->previous->region!=lead.region)continue;
             // Native UI is snapped to the pixel grid. Filter only the
             // residual AFTER projecting the previous point through the
             // new camera. Reduce the correction to zero on real movement.
@@ -114,13 +203,14 @@ public:
             p.dx=dx*weight;p.dy=dy*weight;
             // Fresh axial depth is precise. Only smooth very small
             // residuals, with no pull toward a moving subject in depth.
-            const float diff=chosen->z-g.depth;
+            const float diff=chosen->z+g.sight.offset-g.depth;
             g.depth+=diff*weight*std::max(0.f,1-std::abs(diff)/.018f);
         }
         for(unsigned i=0;i<f.nativeLabels;++i){
             const auto& g=groups[part[i]];
             f.labels[i].contact=g.contact;
             f.labels[i].metres=g.depth;
+            f.labels[i].sight=g.sight;
         }
     }
 };

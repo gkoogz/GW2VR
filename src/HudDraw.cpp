@@ -40,17 +40,32 @@ bool HudDraw::init(ID3D11Device* d) {
 // rectangle list costs one small vertex upload, no second HUD bitmap.
 bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame) {
     if(frame_==frame)return true;
-    if(frame->labels.size()>192)return false;
+    if(frame->labels.size()>192 || frame->combatParts.size()>192)return false;
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
     const auto bar=frame->skills;
     bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
     std::vector<unsigned> rows{0,h};
     if(separate){rows.push_back(bar.top);rows.push_back(bar.line);}
+    std::vector<WorldCaption> artwork;
+    artwork.reserve(frame->labels.size()+frame->combatParts.size());
+    for(const auto& q:frame->labels){
+        if(!q.parts){artwork.push_back(q);continue;}
+        if(q.kind!=WorldCaption::Kind::Number || q.firstPart>frame->combatParts.size() ||
+           q.parts>frame->combatParts.size()-q.firstPart || artwork.size()+q.parts>384)return false;
+        for(unsigned i=0;i<q.parts;++i){
+            auto& a=artwork.emplace_back(frame->combatParts[q.firstPart+i]);
+            if(!a.tile.valid)return false;
+            a.kind=q.kind;a.metres=q.metres;a.contact=q.contact;
+        }
+    }
     std::vector<const WorldCaption*> labels;
-    for(const auto& c:frame->labels) {
+    for(const auto& c:artwork) {
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
             c.right<=w && c.bottom<=h)) continue;
+        if(c.tile.valid && ((!c.isolated && c.kind!=WorldCaption::Kind::Number) ||
+           c.tile.x>w-(c.right-c.left) ||
+           c.tile.y>h-(c.bottom-c.top)))return false;
         labels.push_back(&c);
         if(!c.isolated){rows.push_back(c.top);rows.push_back(c.bottom);}
     }
@@ -65,7 +80,18 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         if(l>=r || t>=b)return;
         Rect strip{float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth,float(t)/h,float(b)/h};
         if(depth>0){
-            if(label && label->isolated)strip.ink=1;
+            // Desk bands need the outer vertical clip bounds. Use those
+            // same two fields for a label's independent artwork offset.
+            strip.clipTop=strip.clipBottom=0;
+            if(label && (label->isolated || label->tile.valid)){
+                strip.ink=1;
+                if(label->tile.valid){
+                    strip.clipTop=(float(label->tile.x)-label->left)/w;
+                    strip.clipBottom=(float(label->tile.y)-label->top)/h;
+                }
+            }
+            if(label && label->kind==WorldCaption::Kind::Number)
+                strip.ink=label->tile.valid ? 2.f:-1.f;
             if(label && label->contact.present()){
                 const auto& p=label->contact;
                 strip.contactX=p.x/w;strip.contactY=p.y/h;
@@ -109,9 +135,8 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     }
     quads.reserve(panels+labels.size());
     for(const auto& group:groups)quads.insert(quads.end(),group.begin(),group.end());
-    // Nearby labels can overlap. Only the final composite exists, so
-    // assigning those same source pixels to both ranges creates a
-    // stereo double. In draw order, the later rectangle owns the overlap.
+    // Independent tiles can overlap freely. Where only the composite
+    // exists, each pixel still belongs to exactly one range.
     std::sort(labels.begin(),labels.end());
     std::vector<WorldCaption> pieces;
     for(size_t i=0;i<labels.size();++i){
@@ -119,7 +144,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         pieces.push_back(*labels[i]);
         for(size_t j=i+1;j<labels.size() && !pieces.empty();++j){
             const auto& cover=*labels[j];
-            if(cover.isolated!=labels[i]->isolated)continue;
+            if(cover.isolated!=labels[i]->isolated || labels[i]->tile.valid || cover.tile.valid)continue;
             for(size_t k=pieces.size();k;--k){
                 const auto a=pieces[k-1];
                 const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
@@ -134,7 +159,13 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         }
         for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,p.metres,labels[i]);
     }
-    std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){return a.z>b.z;});
+    // Keep the original game stacking order. Floating hits are painted
+    // over names, including when a more distant actor took the hit.
+    std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){
+        const bool aHit=a.ink<0 || a.ink>1,bHit=b.ink<0 || b.ink>1;
+        if(aHit!=bHit)return bHit;
+        return a.z>b.z;
+    });
     if(quads.empty()) return false;
     if(capacity_<quads.size()) {
         unsigned capacity=std::max(256u,unsigned(quads.size()*3/2));
@@ -165,7 +196,8 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     const float aspect=float(hud->width)/hud->height;
     return {&sample,HudPlacement::frame(aspect,s.hudSize,s.hudCurve),
             HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
-            s.worldScale,s.gameHud,s.worldLabels && now-hud->time<=120};
+            s.worldScale,s.gameHud,s.worldLabels && now-hud->time<=120,
+            std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f};
 }
 
 bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
@@ -192,6 +224,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     if(labels){
         p.grid[2]=4*frame_->lens.tanX/(world.right-world.left);
         p.grid[3]=-4*frame_->lens.tanY/(world.up-world.down);
+        p.name[0]=pair.nameScale;
     }
     if(!panel && !labels)return false;
     D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
@@ -205,7 +238,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->IASetVertexBuffers(0,1,rectangles_.GetAddressOf(),&stride,&offset);
     c->GSSetShader(nullptr,nullptr,0);
     c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,params_.GetAddressOf());
-    c->PSSetShader(ps_.Get(),nullptr,0);
+    c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
     c->PSSetShaderResources(0,1,pair.image->hudColor.GetAddressOf());
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);

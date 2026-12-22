@@ -19,6 +19,7 @@ void Settings::clamp() {
     hudSize=safe(hudSize,HudPlacement::minSize,HudPlacement::maxSize,defaults.hudSize);
     skillDrop=safe(skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,defaults.skillDrop);
     hudCurve=safe(hudCurve,0.f,100.f,defaults.hudCurve);
+    nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
@@ -76,7 +77,11 @@ Settings Settings::read(const std::filesystem::path& path) {
                                     s.gameHud=panel;s.worldLabels=labels;
                                     s.hudSize=size;s.skillDrop=drop;
                                     float curvature;
-                                    if(in >> curvature)s.hudCurve=curvature;
+                                    if(in >> curvature){
+                                        s.hudCurve=curvature;
+                                        float names;
+                                        if(in >> names)s.nameSize=names;
+                                    }
                                 }
                             }
                         }
@@ -102,7 +107,7 @@ bool Settings::write(const std::filesystem::path& path) const {
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
         << ' ' << wheelZoom << ' ' << eyePixels << '\n'
-        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << '\n';
+        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << '\n';
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }

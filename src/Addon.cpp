@@ -570,6 +570,9 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u.",
                         c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight);
                     api->Log(LOGL_INFO,title,msg);
+                    snprintf(msg,sizeof msg,"Label detail. Individual sheets %u, pieces %u. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed.",
+                        c.sheets,c.pieces,c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
                 snprintf(msg,sizeof msg,"Geometry %u. Eligible %u, unfamiliar %u, staged %u, inputs %u, calibrated %u, replay %u, prepare failures %u. Paired %u, full scan %u, recovered eye area per thousand L %d R %d (-1 unavailable). Effects tested %u, staged %u, submitted %u. Head steering %u, overlap %.2f/%.2f.",
@@ -1030,6 +1033,10 @@ struct Addon {
             }
         }
         changed|=ImGui::Checkbox("Names and combat text in 3D",&settings.worldLabels);
+        if(settings.worldLabels) {
+            changed|=ImGui::SliderFloat("Nameplate size",&settings.nameSize,75.f,200.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Resize supported names and their attached details together. 100%% matches the desktop camera's angular scale.");
+        }
         ImGui::Separator();
         changed|=ImGui::Checkbox("3D mouse pointer",&settings.worldCursor);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Aim with the gold tip. A silver back edge means the surface is uncertain. Menus or target hit boxes can intercept clicks.");
@@ -1440,11 +1447,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 2}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 3}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 2}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 3}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

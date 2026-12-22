@@ -29,6 +29,7 @@ struct Grid {
     int w,h;
     const uint8_t* ownership;
     bool detached(int x,int y) const {return (ownership[size_t(y)*w+x]&0x80)!=0;}
+    bool reserved(int x,int y) const {return (ownership[size_t(y)*w+x]&0xa0)!=0;}
     Cell operator()(int x,int y) const {return cells[size_t(y)*pitch+x];}
 };
 struct Box {
@@ -167,7 +168,7 @@ std::vector<Box> words(const Grid& g){
         for(int x=0;x<g.w;){
             auto core=[&](int i){
                 Cell a=g(i,y);
-                return pigment(a)>0 && !(a&window) && !g.detached(i,y);
+                return pigment(a)>0 && !(a&window) && !g.reserved(i,y);
             };
             while(x<g.w && !core(x))++x;
             if(x==g.w)break;
@@ -208,7 +209,7 @@ bool strokes(const Box& b,const Grid& g,Mark& result) {
     std::array<int,8> votes{};
     for(int y=bound.t;y<bound.b;++y)for(int x=bound.l;x<bound.r;++x) {
         Cell a=g(x,y);
-        if((a&window) || g.detached(x,y))return false;
+        if((a&window) || g.reserved(x,y))return false;
         if(a&outline)++edge;
         paint+=coverage(a);
         votes[hue(a)]+=pigment(a);
@@ -429,11 +430,147 @@ float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uin
         return .5f*(match->z+observed);
     return observed;
 }
+// Reconstruct a combat event before running the general stroke detector.
+// GW2 animates several quads from a single origin. The position belongs
+// to this frame only and is never treated as a persistent target ID.
+struct CombatMark {
+    WorldCaption art{};
+    Box digits{};
+    float z{};
+    uint64_t measured{};
+    unsigned group{};
+    size_t start{},finish{};
+    bool blocked{},tiled{};
+};
+Box cellsFor(const WorldCaption& q) {
+    return {int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
+}
+bool sameOrigin(const WorldCaption& a,const WorldCaption& b) {
+    return std::abs(a.contact.x-b.contact.x)<.05f && std::abs(a.contact.y-b.contact.y)<.05f;
+}
+void enclose(WorldCaption& a,const WorldCaption& b){
+    a.left=std::min(a.left,b.left);a.right=std::max(a.right,b.right);
+    a.top=std::min(a.top,b.top);a.bottom=std::max(a.bottom,b.bottom);
+}
+// Numbers have no depth constant. Prefer a nearby character surface,
+// with its plate's precise range when both measurements agree. A nearby
+// bar can also support a number with no mask behind it.
+float combatRange(const Mark& m,const HudFrame& f,const Grid& g) {
+    const float surface=anchor(m,g);
+    float nearest=1,z=0;
+    const float x=2.f*(m.l+m.r),y=2.f*(m.t+m.b);
+    const float rx=std::max(m.height()*3.2f,f.height*.026f);
+    const float ry=std::max(m.height()*4.f,f.height*.055f);
+    for(unsigned i=0;i<f.nativeLabels;++i){
+        const auto& p=f.labels[i];
+        if(!p.isolated || !p.contact.present())continue;
+        if(surface && std::abs(p.metres-surface)>std::max(1.f,.08f*surface))continue;
+        const float u=(x-p.contact.x)/rx,v=(y-p.contact.y)/ry;
+        // A genuine fill is stronger evidence than text alone in a
+        // crowd. Keep a closer character or a conflicting mask decisive.
+        const float score=u*u+v*v-(p.kind==WorldCaption::Kind::Fill?.24f:0.f);
+        if(score<nearest){nearest=score;z=p.metres;}
+    }
+    return z ? z:surface;
+}
+
+void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads,
+                std::vector<Prediction>& tracks) {
+    using Kind=WorldCaption::Kind;
+    std::vector<CombatMark> numbers;
+    const WorldCaption* accent=nullptr;
+    for(size_t i=0;i<quads.size();++i){
+        const auto& q=quads[i];
+        if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
+           !q.contact.present() || q.isolated)continue;
+        if(q.kind==Kind::Accent){accent=&q;continue;}
+        if(q.kind!=Kind::Digit)continue;
+        const Box b=cellsFor(q);
+        if(!numbers.empty() && numbers.back().finish==i && sameOrigin(numbers.back().art,q)){
+            auto& a=numbers.back();
+            a.digits.extend(b);enclose(a.art,q);++a.art.glyphs;
+            a.tiled&=q.tile.valid;
+            a.finish=i+1;
+        } else {
+            CombatMark a{q,b};
+            a.art.kind=Kind::Number;a.art.glyphs=1;
+            a.group=unsigned(numbers.size());
+            a.art.tile={};
+            a.tiled=q.tile.valid;
+            a.start=i;a.finish=i+1;
+            if(accent && i && accent==&quads[i-1] && sameOrigin(*accent,q)){
+                enclose(a.art,*accent);
+                a.tiled&=accent->tile.valid;
+                --a.start;
+            }
+            numbers.push_back(a);
+        }
+        accent=nullptr;
+    }
+    // If only the composite is available, share a projection where two
+    // events intersect. A second depth would slice the original digits
+    // in two. Independent tiles never need to borrow a neighbour's range.
+    for(size_t i=0;i<numbers.size();++i){
+        auto& a=numbers[i];
+        const auto area=cellsFor(a.art);
+        int ink=0,core=0;
+        a.blocked=fixed(a.digits,g) || area.width()>g.w/3 ||
+            f.skills.covers(4*a.digits.cx(),4*(a.digits.b-1));
+        for(int y=area.t;y<area.b;++y)for(int x=area.l;x<area.r;++x){
+            const Cell cell=g(x,y);
+            if((cell&window) || g.detached(x,y))a.blocked=true;
+            if(x>=a.digits.l && x<a.digits.r && y>=a.digits.t && y<a.digits.b){
+                ink+=coverage(cell);core+=pigment(cell);
+            }
+            // Even an unsupported number must stay whole on the HUD.
+            f.coverage[size_t(y)*g.w+x]|=0x20;
+        }
+        if(ink<4 || !core)a.blocked=true;
+        if(!a.blocked){
+            const Mark m{a.digits,7,core};
+            a.measured=f.time;
+            a.z=associate(m,tracks,combatRange(m,f,g),a.measured);
+        }
+        for(size_t j=0;j<i;++j){
+            const auto& b=numbers[j];
+            if(a.group==b.group || (a.tiled && b.tiled) ||
+               !area.hits(cellsFor(b.art)))continue;
+            const unsigned prior=a.group;
+            for(size_t k=0;k<=i;++k)if(numbers[k].group==prior)numbers[k].group=b.group;
+        }
+    }
+    for(size_t i=0;i<numbers.size();++i){
+        if(numbers[i].group!=i)continue;
+        const CombatMark* lead=nullptr;
+        unsigned count=0;
+        bool blocked=false;
+        for(const auto& a:numbers)if(a.group==i){
+            ++count;blocked|=a.blocked;
+            if(a.z && (!lead || a.digits.area()>lead->digits.area()))lead=&a;
+        }
+        if(!lead || blocked || count+f.labels.size()>192)continue;
+        auto contact=lead->art.contact;
+        contact.x=2.f*(lead->digits.l+lead->digits.r);
+        contact.y=2.f*(lead->digits.t+lead->digits.b);
+        for(const auto& a:numbers)if(a.group==i){
+            auto& q=f.labels.emplace_back(a.art);
+            q.contact=contact;q.metres=lead->z;q.measured=lead->measured;q.tone=7;
+            if(a.tiled){
+                q.firstPart=unsigned(f.combatParts.size());
+                q.parts=unsigned(a.finish-a.start);
+                f.combatParts.insert(f.combatParts.end(),quads.begin()+a.start,quads.begin()+a.finish);
+            }
+            const auto box=cellsFor(q);
+            for(int y=box.t;y<box.b;++y)
+                std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
+        }
+    }
+}
 } // namespace
 
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
-    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
+    f.labels.clear();f.combatParts.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
@@ -457,7 +594,8 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !(q.metres>.25f && q.metres<10000))continue;
         const Box box{int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
-        if(q.isolated ? !printed(q,nameMask,pitch):!visible(box,g))continue;
+        if(q.tile.valid ? !q.isolated || q.tile.ink<4 :
+           (q.isolated ? !printed(q,nameMask,pitch):!visible(box,g)))continue;
         f.labels.push_back(q);
         // A separate sheet never steals a real control beneath the name.
         if(!q.isolated)detach(box);
@@ -465,6 +603,9 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     }
     HudTrack::stabilize(f,previous);
     if(f.nativeLabels==192)return true;
+    auto tracks=history(previous,f);
+    combatText(f,g,quads,tracks);
+    if(f.labels.size()>=192)return true;
     std::vector<Mark> marks;
     for(const auto& b:words(g)){
         Mark m{};
@@ -485,7 +626,6 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     std::vector<Mark> pieces;
     pieces.reserve(marks.size());
     for(const auto& m:marks)if(m.ink)splitRow(m,g,pieces);
-    auto tracks=history(previous,f);
     for(const auto& m:pieces){
         if(m.width()>g.w/3 || m.height()>std::max(14,g.h/12) || fixed(m,g))continue;
         if(f.skills.covers(4*m.cx(),4*(m.b-1)))continue;

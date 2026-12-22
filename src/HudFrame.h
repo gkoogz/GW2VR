@@ -23,6 +23,21 @@ struct WorldCaption {
     } contact{};
     uint64_t region{}; // Quantized UVs, not a name or an entity ID.
     bool isolated{}; // Owns ink from the name pass, not the controls.
+    // Digit and Accent are transient inputs. Only a complete Number
+    // with a matching group of glyphs can reach the stereo renderer.
+    enum class Kind { Text, Art, Fill, Digit, Accent, Number } kind{};
+    unsigned glyphs{};
+    unsigned firstPart{},parts{};
+    // An optional tile of this draw's own visible pixels. Its bounds
+    // are independent of any name that overlapped it on the monitor.
+    struct Tile {unsigned x{},y{},ink{};bool valid{};} tile{};
+    // A short-lived geometric measurement only. The range comparison
+    // and label contact can be at different heights on the same body.
+    struct Sight {
+        float point[3]{},slope[3]{};
+        float offset{},goal{};
+        uint64_t time{};
+    } sight{};
 };
 struct SkillArea {
     unsigned left{},top{},right{},line{}; // full-width XP strip starts at line
@@ -41,6 +56,9 @@ struct HudFrame {
     good_render::Camera camera{};
     Lens lens{};
     std::vector<WorldCaption> labels;
+    // Each complete number has one motion/placement record. Its
+    // overlapping digits and hit marker can have separate artwork.
+    std::vector<WorldCaption> combatParts;
     unsigned nativeLabels{}; // First entries have a validated per-draw range.
     SkillArea skills{};
     // Optional extra rows hold window pixels that overlap the lower HUD.

@@ -21,9 +21,9 @@ void persistence() {
     {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1\n";}
     auto s=Settings::read(path);
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
-    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==58.5f && s.hudCurve==100.f,
+    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==58.5f && s.hudCurve==100.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
-    s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;
+    s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
         expect(s.write(path),"save scale");
@@ -33,7 +33,7 @@ void persistence() {
         expect(!s.eyePixels && !pair.limited && pair.eye[0]==EyeExtent{side,side} &&
             pair.eye[0]==pair.eye[1],"slider scale did not round trip");
     }
-    expect(!s.gameHud && s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,
+    expect(!s.gameHud && s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f && s.nameSize==170.f,
            "HUD settings changed during resolution adjustment");
     s.gameHud=true;s.worldLabels=false;
     s.eyePixels=2161;
@@ -42,6 +42,7 @@ void persistence() {
     std::filesystem::remove(path);
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
+    expect(s.nameSize==170.f,"Nameplate size did not persist");
     auto limits=frameLimits();
     expect(limits.resolve(.65f).eye[0]==EyeExtent{1973,1973},"existing Frame size");
     expect(limits.resolve(2.f).eye[0]==EyeExtent{6072,6072},"200% size");
