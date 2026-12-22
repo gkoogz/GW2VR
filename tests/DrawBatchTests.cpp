@@ -182,6 +182,9 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
     const auto started=GetTickCount64();
     start(false,false);
     submit(-101);
+    auto early=f.moment;
+    early.moment=good_render::MOMENT_AFTER_OPAQUE;capture->boundary(early);
+    early.moment=good_render::MOMENT_AFTER_DECALS;capture->boundary(early);
     const auto issued=GetTickCount64();
     const auto control=end();
     if(!has(control,1,-101)) {
@@ -190,6 +193,7 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                     issued-started,GetTickCount64()-issued,vr::AnimationFrame::lifetime);
         throw std::runtime_error("Single pose control");
     }
+    expect(control->earlyFence && control->opaque.valid,"Opaque boundary was lost");
     start(false,false);
     submit(-102);
     capture->end(f.moment,true,avatar);
@@ -326,6 +330,7 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
             if(!mode) for(unsigned i=0;i<AnimationFrame::maxRows;++i) capture->observe(c,6,i*6,0);
             c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
             capture->observe(c,fixtureCount,3,1);
+            if(!mode)capture->boundary(early);
             auto moved=shape;
             for(auto& p:moved) p.x+=.08f;
             const auto expected=moved;
@@ -348,6 +353,12 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                 split.advance(*capture,true);
                 expect(!split.delay && split.mapped==split.unmapped &&
                        !std::atomic_load(&feed.latest),"Busy attachment split a player from the rest of the frame");
+                const auto prior=split.mapped;
+                split.advance(*capture);
+                expect(split.mapped==prior+2 && split.mapped==split.unmapped,
+                       "Retried the entire frame for one late vertex range");
+                expect(feed.latest && !feed.latest->earlyFence,
+                       "Late geometry was paired with an invalidated query");
             }
             check.advance(*capture);
             auto fresh=std::atomic_load(&feed.latest);

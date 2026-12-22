@@ -36,6 +36,7 @@ struct Settings {
     bool gameHud = true, worldLabels = true;
     float hudSize = 100.f, skillDrop = 58.5f, hudCurve = 100.f;
     float nameSize = 100.f;
+    bool adaptiveWorld = true; // Preserve full-resolution controls at every setting.
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
     static Settings read(const std::filesystem::path&);

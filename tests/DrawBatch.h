@@ -1245,6 +1245,7 @@ public:
     void betweenMoment(const good_render::Moment& m,bool running,const DrawCamera::Ticket& view={}) noexcept {
 #ifdef GW2VR_LAB
         if(!running || m.map) travel_.reset();
+        else if(enabled_)animation_.boundary(m);
         if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
             const auto player=running && !m.map ?
                 travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};

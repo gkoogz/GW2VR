@@ -456,6 +456,17 @@ struct Addon {
                     p.repair[1].tagged,p.repair[1].moved);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(display.worldSize.eye[0].valid()) {
+                std::snprintf(line,sizeof line,"Stereo targets %u. World %u x %u, display %u x %u, adaptive %u.",
+                    windowStats.serial,display.worldSize.eye[0].width,display.worldSize.eye[0].height,
+                    display.width,display.height,unsigned(settings.adaptiveWorld));
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(e.poses.earlyFence || e.poses.rescued || e.poses.opaque) {
+                std::snprintf(line,sizeof line,"Pose delivery %u. Early copies %u, preserved player updates %u, opaque camera matches %u.",
+                    windowStats.serial,e.poses.earlyFence,e.poses.rescued,e.poses.opaque);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued ||
                f.travel.previous || e.poses.previous || e.poses.withheld) {
                 const auto& scenes=f.travel;
@@ -1048,6 +1059,13 @@ struct Addon {
         ImGui::Spacing();
         if(!ImGui::CollapsingHeader("Settings")) return;
         changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
+        changed|=ImGui::Checkbox("Adapt world resolution to GPU load",&settings.adaptiveWorld);
+        if(ImGui::IsItemHovered())
+            ImGui::SetTooltip("When rendering falls behind, lower the world resolution in both eyes.\nMenus, names and the pointer keep the selected resolution.");
+        if(settings.adaptiveWorld && active && state.projected && state.worldSize.eye[0].valid()) {
+            const auto& world=state.worldSize.eye[0];
+            ImGui::TextDisabled("World   %u x %u     Interface   %u x %u",world.width,world.height,state.width,state.height);
+        }
         if(active && state.projected && cameraChoices && !settings.cameraOrigin && lab::fittedBack.load()>0)
             ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
         ImGui::Spacing();

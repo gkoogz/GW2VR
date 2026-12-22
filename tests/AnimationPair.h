@@ -72,14 +72,26 @@ public:
         travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
+        const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
+            return f && (!frame_ || f->newerThan(*frame_)) &&
+                (f->scene==feed_->scene || f->scene==feed_->scene+1) &&
+                (!carried_ || f->newerThan(*carried_)) &&
+                f->relative(base,player,start,now,transform);
+        };
+        const bool usable=admissible(candidate,delta);
         bool inherited=false;
-        if(!candidate || (frame_ && !candidate->newerThan(*frame_)) ||
-           (candidate->scene!=feed_->scene && candidate->scene!=feed_->scene+1) ||
-           (carried_ && !candidate->newerThan(*carried_)) ||
-           !candidate->relative(base,player,start,now,delta)) {
-            candidate=carried_;
-            inherited=true;
-            if(!candidate || !candidate->relative(base,player,start,now,delta,true)) return;
+        if(!usable || (!feed_->pieces.empty() && candidate->registered)) {
+            auto complete=std::atomic_load(&feed_->completePlayer);
+            CameraDelta alternate{};
+            if(complete && complete!=candidate && admissible(complete,alternate)) {
+                candidate=std::move(complete);
+                delta=alternate;
+                travel_.rescued=1;
+            } else if(!usable) {
+                candidate=carried_;
+                inherited=true;
+                if(!candidate || !candidate->relative(base,player,start,now,delta,true)) return;
+            }
         }
         std::shared_ptr<const PoseContinuity> kept;
         try {
@@ -147,6 +159,7 @@ public:
         if(!inherited) {
             travel_.add(candidate->travel);
             travel_.recovered=candidate->retried;
+            travel_.earlyFence=candidate->earlyFence;
             travel_.continued=kept_ ? kept_->count() : 0;
             travel_.freshOnOlderScene=now-start>AnimationFrame::lifetime;
         }

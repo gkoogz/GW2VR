@@ -1,6 +1,7 @@
 // Exercise the actual widgets in an isolated ImGui context. No OS window,
 // real mouse or keyboard, game, headset or user preference file is involved.
 #include "EyeResolutionControl.h"
+#include "WorldBudget.h"
 #include "imgui_internal.h"
 #include <windows.h>
 #include <fstream>
@@ -16,6 +17,53 @@ EyeLimits frameLimits() {
     return {{{3036,3036},{3036,3036}},{{8192,8192},{8192,8192}}};
 }
 
+void pressure() {
+    auto limits=frameLimits();
+    const auto output=limits.resolve(1.f);
+    WorldBudget b;
+    b.configure(output,limits,true,11,0);
+    const auto tag=b.revision();
+    expect(b.world().sameSize(output),"startup changed the display size");
+    b.sample(100,12.5f,64.f,tag);
+    b.sample(400,62.5f,0.f,tag);
+    b.sample(500,62.5f,NAN,tag);
+    expect(b.percent()==100,"one slow pair reduced detail");
+    b.sample(550,62.5f,64.f,tag);
+    expect(b.percent()==55 && b.period()==12.5f && b.world().eye[0]==EyeExtent{1670,1670} &&
+           b.world().eye[1]==b.world().eye[0],"missed frame incorrectly increased the budget");
+    for(unsigned i=10;i<25;++i)b.sample(i*100,37.5f,45.f,tag);
+    expect(b.percent()==55,"delayed results changed a different size");
+    for(unsigned i=25;i<40;++i)b.sample(i*100,37.5f,16.f,b.revision());
+    expect(b.percent()==40 && b.world().eye[0].width==1214,"GPU overload floor");
+    for(unsigned i=40;i<60;++i)b.sample(i*100,12.5f,5.f,b.revision());
+    b.sample(6100,12.5f,9.f,b.revision());
+    for(unsigned i=62;i<80;++i)b.sample(i*100,12.5f,5.f,b.revision());
+    expect(b.percent()==40,"oscillation during marginal headroom");
+    for(unsigned i=80;i<100;++i)b.sample(i*100,12.5f,5.f,b.revision());
+    expect(b.percent()==45,"failed to recover after sustained headroom");
+    const auto before=b.revision();
+    b.configure(output,limits,true,12,10001);
+    expect(b.revision()!=before && b.percent()==45,"map load lost safe budget");
+    b.configure(output,limits,false,12,10002);
+    expect(b.world().sameSize(output),"fixed mode failed to restore full world size");
+    b.configure(output,limits,true,13,10010);
+    for(unsigned i=101;i<401;++i) {
+        const float scale=b.percent()*.01f;
+        const auto cost=20.f*scale*scale+2.f;
+        b.sample(i*100,12.5f,cost,b.revision());
+    }
+    expect(b.percent()>=50 && b.percent()<=65,"no steady state under steady load");
+    const auto small=limits.resolve(1,900);
+    b.configure(small,limits,true,13,40100);
+    for(unsigned i=402;i<500;++i)b.sample(i*100,12.5f,64.f,b.revision());
+    expect(b.world().sameSize(small),"downscaled a small custom size");
+    limits.recommended[1]={2400,1800};
+    const auto unequal=limits.resolve(1);
+    b.configure(unequal,limits,true,14,50100);
+    for(unsigned i=502;i<520;++i)b.sample(i*100,12.5f,64.f,b.revision());
+    expect(b.percent()==60 && b.world().eye[1]==EyeExtent{1440,1080} &&
+           b.world().eye[0]==EyeExtent{1822,1822},"asymmetric FOV lost");
+}
 void persistence() {
     const auto path=std::filesystem::current_path()/("eye-test-"+std::to_string(GetCurrentProcessId())+".txt");
     {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1\n";}
@@ -23,6 +71,8 @@ void persistence() {
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==58.5f && s.hudCurve==100.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
+    expect(s.adaptiveWorld,"adaptive default missing for v3 profiles");
+    s.adaptiveWorld=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
@@ -43,6 +93,7 @@ void persistence() {
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
+    expect(!s.adaptiveWorld,"adaptive opt-out lost");
     auto limits=frameLimits();
     expect(limits.resolve(.65f).eye[0]==EyeExtent{1973,1973},"existing Frame size");
     expect(limits.resolve(2.f).eye[0]==EyeExtent{6072,6072},"200% size");
@@ -148,6 +199,7 @@ struct Menu {
 
 int main() try {
     persistence();
+    pressure();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

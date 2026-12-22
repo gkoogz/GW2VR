@@ -1691,6 +1691,33 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
            "Head rotation changed player pose continuity");
     std::puts("PASS: ten walking stereo pairs with yaw reversals and two missing attachment samples.");
     poseRecovery(xr,camera,target);
+    // An intervening update can arrive between the last complete body
+    // and the headset poll. A late frame's bystanders cannot consume
+    // the only presentation slot for a verified local pose.
+    feed->origin=1000;
+    const float rescuedDx=.176f;
+    auto joined=std::make_shared<AnimationFrame>();
+    joined->time=1115;joined->ordinal=12;joined->scene=feed->scene;
+    joined->player=feet;joined->camera=camera;joined->registered=true;
+    auto moving=panel(2,-.8f+rescuedDx,0),cloth=panel(3,.56f+rescuedDx,0);
+    expect(joined->place(2,moving.cb.data(),UINT(moving.cb.size())) &&
+           joined->place(3,cloth.cb.data(),UINT(cloth.cb.size()),cloth.vb.data(),UINT(cloth.vb.size())),
+           "Complete player packet");
+    feed->accept(joined);
+    auto crowd=std::make_shared<AnimationFrame>();
+    crowd->time=1119;crowd->ordinal=13;crowd->scene=feed->scene;
+    crowd->player=feet;crowd->camera=camera;crowd->registered=true;
+    expect(crowd->place(25,base.cb.data(),UINT(base.cb.size())),"Bystander update");
+    feed->accept(crowd);
+    now=1180;
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+    expect(xr.native.poseTravel().rescued==1,"Complete body evicted before display");
+    compare(rescuedDx,true,.06f);
+    now=1190;
+    xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+    expect(!xr.native.poseTravel().rescued,"Replayed an old player update twice");
+    compare(rescuedDx,true,-.06f);
+    std::puts("PASS: complete pose survived a newer bystander sample without rewind.");
     // The desktop and headset now have different aspect ratios. Put
     // solid geometry behind the original actor instead of clear depth.
     auto wall=panel(0,0,0);

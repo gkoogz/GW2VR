@@ -15,6 +15,7 @@
 #include "PointerPress.h"
 #include "PointerRig.h"
 #include "HudDraw.h"
+#include "WorldSurface.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -877,11 +878,15 @@ public:
         } else releaseHeading();
         return true;
     }
+    bool canResolveWorld() const noexcept {return lit_.canResolve();}
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
-              float worldScale=1) {
+              float worldScale=1,WorldSurface::Target scene={}) {
         if(index>=2) return;
+        auto* display=rt;
+        const UINT outputW=w,outputH=h;
+        if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
         eyeState(sequence_,0);
@@ -1229,7 +1234,17 @@ public:
 #endif
         }
         passMark(12,index);
-        if(finish) {
+        if(scene.view) {
+            auto* curve=finish ? lighting_.displayCurve.Get() : nullptr;
+            if(curve && ledger::observer) {
+                auto* log=ledger::observer;
+                parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
+                    lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),scene.view,
+                    nullptr,nullptr,&lit_.lightObservations());
+            }
+            lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
+            rt=display;w=outputW;h=outputH;
+        } else if(finish) {
 #ifdef GW2VR_EYE_AUDIT
             audit_.step(ctx,rt,index,"composed");
 #endif

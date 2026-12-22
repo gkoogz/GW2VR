@@ -80,7 +80,11 @@ Settings Settings::read(const std::filesystem::path& path) {
                                     if(in >> curvature){
                                         s.hudCurve=curvature;
                                         float names;
-                                        if(in >> names)s.nameSize=names;
+                                        if(in >> names) {
+                                            s.nameSize=names;
+                                            bool adaptive;
+                                            if(in >> adaptive)s.adaptiveWorld=adaptive;
+                                        }
                                     }
                                 }
                             }
@@ -107,7 +111,7 @@ bool Settings::write(const std::filesystem::path& path) const {
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
         << ' ' << wheelZoom << ' ' << eyePixels << '\n'
-        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << '\n';
+        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << '\n';
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }

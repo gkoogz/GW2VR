@@ -476,7 +476,19 @@ void conflictedSamples() {
            Rigid::from(shared).agrees(Rigid::from(wall),.00004f,.002f),"Registration was overwritten");
     expect(feed->latest==matched && front->latest==matched && matched->registered && matched->travel.previous &&
            Rigid::from(matched->camera).agrees(Rigid::from(wall),.00004f,.002f),"Valid pose did not resume");
-    auto sparse=packet(wall,6,140);
+    auto opaque=packet(wall,6,140);
+    opaque->opaque=measured.previous;
+    feed->publish(opaque);
+    expect(opaque->registered && !opaque->conflict && opaque->travel.opaque &&
+           !opaque->travel.rejected && !opaque->travel.previous &&
+           Rigid::from(opaque->camera).agrees(Rigid::from(wall),.00004f,.002f),
+           "Same-interval opaque view failed independent validation");
+    auto unrelated=packet(wall,7,140);
+    unrelated->opaque=measured.previous;
+    unrelated->opaque.p[1]+=.02f;
+    feed->publish(unrelated);
+    expect(unrelated->conflict && feed->latest==opaque,"Foreign projection replaced the last complete pose");
+    auto sparse=packet(wall,8,140);
     for(auto& vote:feed->witness) vote.binding=1;
     const auto sparseView=DrawCamera::begin();
     feed->publish(sparse,sparseView);

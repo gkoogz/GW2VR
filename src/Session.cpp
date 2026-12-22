@@ -17,6 +17,7 @@
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
 #include "StereoGpuTime.h"
+#include "WorldBudget.h"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -168,6 +169,9 @@ struct Runtime {
 #elif defined(GW2VR_LAB)
     lab::Eyes materialEyes;
     HudDraw hud;
+    WorldBudget budget;
+    WorldSurface sceneBuffer;
+    EyeSizePair worldSize{};
     double locateAt{};
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
@@ -428,8 +432,19 @@ struct Runtime {
         if (useHistory) surround.remember(ctx.Get(),frame,now);
         else surround.reset();
         if(!settings.lockHeading || settings.demo || seated) heading.reset();
-#if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
-        if(inspecting && geometrySelected) gpuTime.start(ctx.Get(),frame.info.generation);
+#ifdef GW2VR_LAB
+        // Select a *pair* before acquiring the first eye. Don't change
+        // swapchains or the projected FOV to relieve fragment pressure.
+        const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
+            materialEyes.canResolveWorld() && !(ledger::observer && ledger::observer->recording);
+        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64());
+        bool scaled=adaptive && budget.percent()<100 &&
+            sceneBuffer.prepare(device.Get(),format,budget.world());
+        if(!adaptive || budget.percent()==100)sceneBuffer={};
+        worldSize=scaled ? budget.world() : submitted;
+#ifndef GW2VR_EYE_AUDIT
+        if(inspecting && geometrySelected) gpuTime.start(ctx.Get(),frame.info.generation,budget.revision());
+#endif
 #endif
         for (unsigned i = 0; i < 2; ++i) {
             auto& target = projected[i];
@@ -459,7 +474,8 @@ struct Runtime {
                     const auto& b=poses[1].pose.position;
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
-                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale);
+                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
+                                      scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     return;
                 }
 #endif
@@ -805,6 +821,8 @@ void Session::run(LUID adapter) {
             }
 #ifndef GW2VR_EYE_AUDIT
             work.gpu=r.gpuTime.take();
+            if(projected && geometrySelected && r.worldSize.sameSize(r.budget.world()))
+                r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
@@ -860,6 +878,9 @@ void Session::run(LUID adapter) {
                 ++state_.presented;
                 if (projected) {
                     state_.submitted=r.submitted;
+#ifdef GW2VR_LAB
+                    state_.worldSize=geometrySelected ? r.worldSize : EyeSizePair{};
+#endif
                     state_.resizeFailed=r.rejected.eye[0].valid();
                     ++state_.projectionPairs;
                     for (unsigned i=0;i<2;++i) {

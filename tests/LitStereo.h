@@ -730,8 +730,18 @@ void separateSurface(uint3 id:SV_DispatchThreadID) {
 R"hlsl(
 // Only this eye's own composited colour can enter the display function.
 // There is no desktop UV, camera, source depth or screen-space mask here.
+SamplerState skyLinear:register(s0);
 float4 finishEye(float4 pixel:SV_Position):SV_Target {
-    float3 color=eyeMaterial.Load(int3(int2(pixel.xy),0)).rgb;
+    float3 color;
+    [branch] if((flags&1u)!=0) {
+        // Interpolate in linear light and preserve exact texel centres.
+        // A mild cubic weight keeps thin edges crisp without overshoot.
+        float2 pos=pixel.xy*sourceSize/targetSize-.5;
+        float2 a=frac(pos);
+        float2 uv=(floor(pos)+.5+lerp(a,a*a*(3.-2.*a),.38))/sourceSize;
+        color=eyeMaterial.SampleLevel(skyLinear,uv,0).rgb;
+    } else color=eyeMaterial.Load(int3(int2(pixel.xy),0)).rgb;
+    if((flags&2u)!=0)return float4(color,1);
     float3 c=encodeRGB(saturate(color));
     float3 mapped=saturate(c+displayDelta(c));
     return float4(linearColor(mapped)+max(0,color-1),1);
@@ -813,7 +823,6 @@ RWTexture2DArray<float4> skyBase:register(u0);
 TextureCube<float4> radiance:register(t19);
 RWTexture2DArray<float2> timeBase:register(u6);
 TextureCube<float2> skyTime:register(t26);
-SamplerState skyLinear:register(s0);
 float measuredAperture(float3 local) {
     float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens);
     return smoothstep(0,.07,min(margin.x,margin.y)*rsqrt(dot(local,local)));
@@ -3423,8 +3432,18 @@ public:
         if(output.Get()==materialCopy_.Get()) return false;
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->CopySubresourceRegion(materialCopy_.Get(),0,0,0,0,output.Get(),0,nullptr);
+        resolveWorld(ctx,rt,w,h,materialSRV_.Get(),w,h,frame.displayCurve.Get());
+        return true;
+    }
+    bool canResolve() const noexcept {return responsePS_ && linear_ && constants_ && vs_;}
+    // Both routes end here. With separate scene and display surfaces we
+    // can grade and reconstruct in one draw, with no full-eye copy.
+    void resolveWorld(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,
+                      ID3D11ShaderResourceView* image,UINT sw,UINT sh,ID3D11ShaderResourceView* curve) {
         Constants data{};
         data.mode=1;
+        data.size[0]=float(w);data.size[1]=float(h);data.sourceW=sw;data.sourceH=sh;
+        data.flags=((sw!=w || sh!=h)?1u:0u) | (curve?0u:2u);
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetState(nullptr);ctx->RSSetViewports(1,&vp);
@@ -3435,16 +3454,18 @@ public:
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetShader(vs_.Get(),nullptr,0);ctx->GSSetShader(nullptr,nullptr,0);
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
-        ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
-        ctx->PSSetShaderResources(18,1,frame.displayCurve.GetAddressOf());
+        ctx->PSSetShaderResources(10,1,&image);
+        ctx->PSSetShaderResources(18,1,&curve);
+        ctx->PSSetSamplers(0,1,linear_.GetAddressOf());
         ctx->PSSetShader(responsePS_.Get(),nullptr,0);
         ctx->Draw(3,0);
         ID3D11ShaderResourceView* empty=nullptr;
         ctx->PSSetShaderResources(10,1,&empty);
         ctx->PSSetShaderResources(18,1,&empty);
+        ID3D11SamplerState* blank=nullptr;
+        ctx->PSSetSamplers(0,1,&blank);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
-        return true;
     }
     bool pointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,

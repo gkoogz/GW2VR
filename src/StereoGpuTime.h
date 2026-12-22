@@ -10,7 +10,7 @@ namespace vr {
 // Skip a sample if the previous result isn't ready. Never wait or flush.
 class StereoGpuTime {
     Microsoft::WRL::ComPtr<ID3D11Query> clock_,start_,end_;
-    uint64_t generation_{};
+    uint64_t generation_{},tag_{},measuredTag_{};
     unsigned count_{};
     bool unavailable_{},pending_{},active_{};
     float measured_{};
@@ -33,15 +33,17 @@ class StereoGpuTime {
         if(generation!=generation_ || freq.Disjoint || !freq.Frequency ||
            ctx->GetData(start_.Get(),&first,sizeof first,flags)!=S_OK ||
            ctx->GetData(end_.Get(),&last,sizeof last,flags)!=S_OK || last<=first) return;
+        measuredTag_=tag_;
         measured_=float(1000.*double(last-first)/double(freq.Frequency));
     }
 public:
-    void start(ID3D11DeviceContext* ctx,uint64_t generation) noexcept {
-        if(!ctx || !generation || active_ || unavailable_ || ++count_%7) return;
+    void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0) noexcept {
+        if(!ctx || !generation || active_ || unavailable_) return;
         if(pending_) collect(ctx,generation);
+        if(++count_%4)return;
         if(pending_ || unavailable_) return;
         if(!clock_ && !init(ctx)) {unavailable_=true;return;}
-        generation_=generation;
+        generation_=generation;tag_=tag;
         active_=true;
         ctx->Begin(clock_.Get());
         ctx->End(start_.Get());
@@ -53,6 +55,7 @@ public:
         pending_=true;
         active_=false;
     }
+    uint64_t tag() const noexcept {return measuredTag_;}
     float take() noexcept {return std::exchange(measured_,0.f);}
 };
 } // namespace vr

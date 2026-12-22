@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "WorldSurface.h"
 #include "AvatarTrace.h"
 #include "NativeStereo.h"
 #include <DirectXMath.h>
@@ -1923,6 +1924,55 @@ void pointerScale(Fixture& f) {
         }
     }
     std::printf("PASS: %u per-eye world and panel emitter comparisons across 0.5x, 1x and 2x.\n",cases);
+}
+
+void worldResolve(Fixture& f) {
+    WorldSurface scratch;
+    const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const EyeSizePair sizes{{{1214,1214},{1214,1214}}};
+    const UINT n=1821;
+    auto output=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+    auto staging=f.texture(n,n,format,0);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(output.Get(),nullptr,&target),"Stereo output");
+    expect(f.lit.canResolve() && scratch.prepare(f.device.Get(),format,sizes),"World target unavailable");
+    expect(scratch.get(0).color==scratch.get(1).color,"Wasted a second scratch surface");
+    auto old=scratch.get(0);
+    expect(scratch.prepare(f.device.Get(),format,sizes) && old.color==scratch.get(0).color,"Reallocated per pair");
+    float neutral[28]{};
+    auto curve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,neutral,7,1);
+    for(unsigned i=0;i<2;i++){
+        auto scene=scratch.get(i);
+        const unsigned w=scene.size.width,h=scene.size.height;
+        const uint32_t ink=i ? 0xffc08060 : 0xff406090;
+        std::vector<uint32_t> pixels(size_t(w)*h,ink);
+        for(unsigned j=0;j<h;++j)
+            std::fill_n(pixels.data()+w*j,w/2,blue);
+        ComPtr<ID3D11Resource> image;
+        scene.color->GetResource(&image);
+        f.ctx->UpdateSubresource(image.Get(),0,nullptr,pixels.data(),4*w,0);
+        f.lit.resolveWorld(f.ctx.Get(),target.Get(),n,n,scene.view,w,h,i ? curve.Get():nullptr);
+        f.ctx->CopyResource(staging.Get(),output.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"Resolve readback");
+        for(UINT row:{0u,n/2,n-1}) {
+            auto* p=reinterpret_cast<const uint32_t*>(static_cast<const char*>(m.pData)+row*m.RowPitch);
+            for(unsigned shift:{0u,8u,16u}){
+                auto diff=[&](unsigned k,unsigned c){return std::abs(int((p[k]>>shift)&255)-int((c>>shift)&255));};
+                expect(diff(0,blue)<=1 && diff(n/2-1,blue)<=1,"World edge or center shifted");
+                expect(diff(n/2+1,ink)<=1 && diff(n-1,ink)<=1,"Cross-eye leak or incorrect gamma");
+            }
+            expect((p[n/2]&255)>20 && (p[n/2]&255)<(ink&255),"Asymmetric reconstruction");
+        }
+        f.ctx->Unmap(staging.Get(),0);
+        ComPtr<ID3D11ShaderResourceView> a,b;
+        f.ctx->PSGetShaderResources(10,1,&a);f.ctx->PSGetShaderResources(18,1,&b);
+        expect(!a && !b,"Resolve retained its input");
+    }
+    expect(scratch.prepare(f.device.Get(),format,{{{64,36},{72,40}}}) &&
+           scratch.get(0).color!=scratch.get(1).color,"Aliased asymmetric eyes");
+    expect(!scratch.prepare(f.device.Get(),format,{{{64,40},{0,0}}}) &&
+           !scratch.get(0).color && !scratch.get(1).color,"Accepted a single eye");
 }
 
 void pointerStereo(bool hardware=false) {
@@ -3884,6 +3934,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
+    worldResolve(f);
     stereo(f);
     screenInputs(f);
     reflectedPattern(f);

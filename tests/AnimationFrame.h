@@ -32,7 +32,8 @@ struct AnimationFrame {
     uint64_t time{};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
-    bool registered{},conflict{},retried{};
+    bool registered{},conflict{},retried{},earlyFence{};
+    WalkAvatar::View opaque{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
     // bindings shared by that pair of consecutive captures, including
@@ -119,6 +120,9 @@ struct AnimationFeed {
     std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
     std::weak_ptr<AnimationFeed> prior;
     std::shared_ptr<const AnimationFrame> latest;
+    // A newer update containing only bystanders must not evict the
+    // newest complete actor before either eye has seen it.
+    std::shared_ptr<const AnimationFrame> completePlayer;
     std::atomic<unsigned> withheld{};
     // The producer builds a new list for every full scene. This is
     // scheduling information, never an independent source of geometry.
@@ -272,9 +276,27 @@ struct AnimationFeed {
     }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
         if(!frame || frame->conflict) return;
-        auto old=std::atomic_load(&latest);
-        while(!old || frame->newerThan(*old))
-            if(std::atomic_compare_exchange_weak(&latest,&old,frame)) return;
+        auto offer=[&](std::shared_ptr<const AnimationFrame>& inbox) {
+            auto old=std::atomic_load(&inbox);
+            while(!old || frame->newerThan(*old))
+                if(std::atomic_compare_exchange_weak(&inbox,&old,frame))break;
+        };
+        // cohere() already removed *all* rows of any incomplete group,
+        // including links omitted from a cross-scene handoff. Keep the
+        // entire immutable packet, never combine parts from two clocks.
+        if(frame->registered && ready.load(std::memory_order_acquire) &&
+           frame->time>=origin && frame->time-origin<=AnimationFrame::lifetime &&
+           (frame->scene==scene || frame->scene==scene+1)) {
+            for(const auto& piece:pieces) {
+                unsigned id=piece.slot;
+                if(!id || id>AnimationFrame::maxSlots || !selected[id] || !cohort[id]) continue;
+                if(frame->scene!=scene)id=frame->fromPrevious[id];
+                if(id && id<=AnimationFrame::maxSlots && frame->rows[id].vertexBytes) {
+                    offer(completePlayer);break;
+                }
+            }
+        }
+        offer(latest);
     }
     // Producer only. Both an early handoff and a pose-only tick can
     // arrive before full-scene registration. Use the projection in
@@ -315,6 +337,16 @@ struct AnimationFeed {
             metric.adjust(pose,reported,orbit,reference.unitsPerMeter,step.norm2()>0);
             const bool calibrated=metric.known(reference.unitsPerMeter);
             Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
+            // End-of-world camera reports can have moved during effects.
+            // Accept an earlier report only when this very packet's
+            // measured projection corroborates its position AND both axes.
+            if(!stats.corrected && f.opaque.valid && calibrated && stats.inliers>=12 &&
+               !pose.agrees(reported,.00004f,.004f)) {
+                if(Match::apply(reported,pose,orbit,true,true,stats,f.camera,{},&f.opaque)) {
+                    stats.travel.rejected=stats.travel.previous=0;
+                    stats.travel.opaque=1;
+                }
+            }
             f.registered=calibrated && stats.inliers>=12 &&
                 (stats.corrected || pose.agrees(reported,.00004f,.004f));
             // A freshly timestamped pose can still be in the wrong camera.

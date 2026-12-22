@@ -65,7 +65,12 @@ class AnimationCapture {
         std::shared_ptr<AnimationFeed> feed;
         std::vector<Copy> copies;
         std::array<uint8_t,AnimationFrame::maxSlots+1> seen{},hits{};
-        Ptr<ID3D11Query> ready;
+        Ptr<ID3D11Query> ready,opaqueReady;
+        size_t nextCopy{},fencedCopies{};
+        std::shared_ptr<AnimationFrame> partial;
+        WalkAvatar::View opaque{};
+        float opaqueFov{},opaqueAspect{};
+        bool filtered{};
         unsigned vertexBytes{},reservedRows{},reservedBytes{};
         std::array<uint8_t,AnimationFrame::maxSlots+1> protectedSlot{};
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
@@ -76,11 +81,13 @@ class AnimationCapture {
         bool waiting{},retried{};
         void clear() noexcept {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
+            nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
             seen.fill(0);hits.fill(0);protectedSlot.fill(0);
             vertexBytes=reservedRows=reservedBytes=0;
         }
-        void release() noexcept {clear();ready.Reset();pool.clear();}
+        void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();}
+        bool early() const noexcept {return fencedCopies && fencedCopies==copies.size();}
     };
     std::unordered_map<Mesh,Binding,Hash> entries_,previous_;
     std::shared_ptr<AnimationFeed> previousFeed_;
@@ -130,13 +137,25 @@ class AnimationCapture {
         if(!p.feed || !p.player.valid) return S_FALSE;
         const auto prior=std::atomic_load(&p.feed->latest);
         if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return S_FALSE;
-        auto fresh=std::make_shared<AnimationFrame>();
-        fresh->camera=p.camera;fresh->player=p.player;
-        fresh->time=p.time;fresh->ordinal=p.ordinal;fresh->retried=p.retried;
-        fresh->data.reserve(p.bytes);
-        fresh->vertices.reserve(p.vertexBytes);
-        const bool filtered=p.feed->ready.load(std::memory_order_acquire);
-        for(auto& row:p.copies) {
+        // Retain completed *copies*, never mapped resources. If a late
+        // vertex range is busy, retry that row on the next nonblocking
+        // poll without re-reading hundreds of preceding constant buffers.
+        if(!p.partial) {
+            p.partial=std::make_shared<AnimationFrame>();
+            p.partial->camera=p.camera;p.partial->player=p.player;
+            p.partial->time=p.time;p.partial->ordinal=p.ordinal;
+            if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
+               std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
+            p.partial->data.reserve(p.bytes);
+            p.partial->vertices.reserve(p.vertexBytes);
+            p.filtered=p.feed->ready.load(std::memory_order_acquire);
+        }
+        auto& fresh=p.partial;
+        fresh->retried=p.retried;
+        fresh->earlyFence=p.early();
+        const bool filtered=p.filtered;
+        for(;p.nextCopy<p.copies.size();++p.nextCopy) {
+            auto& row=p.copies[p.nextCopy];
             // For shared meshes this slot names a staging position.
             // Filtering it as a character before matching loses the
             // update whenever two actors trade submission order.
@@ -378,7 +397,7 @@ private:
     void collect(Context* ctx) noexcept {
         if(!ctx) return;
         for(auto& p:ring_) if(p.waiting) {
-            auto hr=ctx->GetData(p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            auto hr=ctx->GetData(p.early()?p.opaqueReady.Get():p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if(hr==S_FALSE) continue;
             if(hr==S_OK && GetTickCount64()-p.time<=AnimationFrame::lifetime) {
                 // The query can complete earlier than the full scene's
@@ -440,6 +459,27 @@ public:
         try {copy(c,count,first,base);}
         catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
     }
+    void boundary(const good_render::Moment& m) noexcept {
+        auto* p=writing_;
+        if(!p || !m.context || m.map)return;
+        if(m.moment==good_render::MOMENT_AFTER_OPAQUE && m.camera) {
+            // This callback can be inside a game query. Scalars only.
+            const auto& c=*m.camera;
+            std::memcpy(p->opaque.p,c.position,sizeof p->opaque.p);
+            std::memcpy(p->opaque.forward,c.front,sizeof p->opaque.forward);
+            std::memcpy(p->opaque.up,c.up,sizeof p->opaque.up);
+            p->opaque.valid=true;
+            p->opaqueFov=c.fov;p->opaqueAspect=c.aspect;
+        }
+        // The animation consumer needs only depth-writing draws. On a
+        // normal frame their transfers can finish before water, particles
+        // and post effects. A later copy invalidates this early marker.
+        if(m.moment!=good_render::MOMENT_AFTER_DECALS || p->copies.empty() || p->fencedCopies)return;
+        const D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+        if(!p->opaqueReady && FAILED(device_->CreateQuery(&q,&p->opaqueReady)))return;
+        m.context->End(p->opaqueReady.Get());
+        p->fencedCopies=p->copies.size();
+    }
     void end(const good_render::Moment& m,bool walking,const WalkAvatar& player,
              const DrawCamera::Ticket& view={}) noexcept {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
@@ -452,7 +492,7 @@ public:
         if(!p) return;
         if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
         p->camera=*m.camera;p->player=player;p->view=view;
-        m.context->End(p->ready.Get());
+        if(!p->early()) m.context->End(p->ready.Get());
         p->waiting=true;
     }
 };
