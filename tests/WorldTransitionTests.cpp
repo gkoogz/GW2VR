@@ -297,6 +297,7 @@ struct Host {
                 // The game continues drawing while a scene is being read or prepared.
                 // Only a newly opened depth pass owns the complete-scene capture.
                 const bool between=drawsurvey::phase==drawsurvey::Phase::Off;
+                if(!between) drawsurvey::batch.animation().poll(ctx);
                 if(between && control.waiting) ++actor->overlap;
                 actor->draw(scene,!between,.18f*std::sin(.054f*serial));
                 control.observe(m);

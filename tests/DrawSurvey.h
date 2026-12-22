@@ -250,6 +250,9 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             retry=nullptr;
             try {
                 if(attempt(retryOwner)) {
+#ifdef GW2VR_LAB
+                    batch.animation().poll(c);
+#endif
                     probe.poll(c);
                     phase=Phase::Color;
                     ++markers; ++intervals; ++lateStarts;
@@ -270,6 +273,12 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             }
 #endif
             if(!copies && n==4 && linearDepth(c)) {
+#ifdef GW2VR_LAB
+                // Off passes collect during AnimationCapture::start. On a
+                // full capture, collect the preceding pose at that same
+                // boundary so it need not wait through an entire new scene.
+                batch.animation().poll(c);
+#endif
                 phase=Phase::Color;
                 ++markers;
             }
