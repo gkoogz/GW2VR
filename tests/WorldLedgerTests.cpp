@@ -2,6 +2,7 @@
 #include "WorldParity.h"
 #include "SurfaceReplay.h"
 #include "TestDevice.h"
+#include "ReadbackMarker.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -165,18 +166,9 @@ static void parity(ID3D11Device* device,ID3D11DeviceContext* ctx,SpatialRows& st
                 }
             });
     }
-    D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
-    ComPtr<ID3D11Query> done;
-    require(SUCCEEDED(device->CreateQuery(&d,&done)),"fixture query");
+    vr::test::ReadbackMarker done(device);
     const auto collect=[&] {
-        ctx->End(done.Get());ctx->Flush();
-        const auto deadline=GetTickCount64()+3000;
-        for(;;) {
-            const auto result=ctx->GetData(done.Get(),nullptr,0,0);
-            if(result==S_OK) break;
-            require(result==S_FALSE && GetTickCount64()<deadline,"parity fixture timeout");
-            Sleep(1);
-        }
+        done.wait(ctx);
         audit.collect(ctx,stream);
     };
     collect();

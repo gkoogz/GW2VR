@@ -1,6 +1,7 @@
 // Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
 #include "Session.h"
 #include "PointerDepth.h"
+#include "ReadbackMarker.h"
 #include "PointerPress.h"
 #include "PointerRig.h"
 #include "PresentBudget.h"
@@ -238,9 +239,7 @@ void capturedPointer(Device& game) {
     auto raw=game.texture(width,height,DXGI_FORMAT_R32_FLOAT,0);
     std::vector<float> image(width*height);
     const float feet[3]{},arm[]{0,1,-8};
-    const D3D11_QUERY_DESC end{D3D11_QUERY_EVENT,0};
-    ComPtr<ID3D11Query> fence;
-    check(game.gpu->CreateQuery(&end,&fence),"Pointer test query");
+    test::ReadbackMarker fence(game.gpu.Get());
     for(bool early:{false,true}) for(bool orbit:{false,true}) for(int direction:{-1,1}) {
         PointerPick visible,hidden;
         const int mouseX=direction>0 ? 1000:1560;
@@ -264,9 +263,7 @@ void capturedPointer(Device& game) {
                     pick->prepare(world,now,feet,seat,view,mouseX+(frame>=15?2:0),mouseY);
                 // Force early availability in this test only. The add-on
                 // never flushes or waits for speculative depth.
-                game.ctx->End(fence.Get());
-                game.ctx->Flush();
-                waitFor([&]{return game.ctx->GetData(fence.Get(),nullptr,0,0)==S_OK;},"Early patch fence");
+                fence.wait(game.ctx.Get());
             }
             const auto observe=[&](PointerPick& pick) {
                 pick.update(game.gpu.Get(),world,now,feet,mouseX+(frame>=15?2:0),mouseY,
@@ -292,9 +289,7 @@ void capturedPointer(Device& game) {
                     std::abs(hidden.contact.x-visible.contact.x)<.00001f &&
                     std::abs(hidden.contact.y-visible.contact.y)<.00001f,"Returning pointer chose a different surface");
             }
-            game.ctx->End(fence.Get());
-            game.ctx->Flush();
-            waitFor([&]{return game.ctx->GetData(fence.Get(),nullptr,0,0)==S_OK;},"Pointer test fence");
+            fence.wait(game.ctx.Get());
         }
         const auto copies=hidden.depth.submitted;
         if(early) expect(hidden.depth.early==16 && visible.depth.early==16 &&
