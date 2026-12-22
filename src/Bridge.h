@@ -85,6 +85,8 @@ public:
         bool update(Bridge&, ID3D11Device*, ID3D11DeviceContext*, bool staticSource=false, bool keepFlat=false);
         Sample frame;
     private:
+        bool transfer(const std::shared_ptr<SharedFrames>&,const std::shared_ptr<SharedFrames>&,
+                      ID3D11Device*,ID3D11DeviceContext*);
         std::shared_ptr<struct ReadState> source_;
     };
 
@@ -117,6 +119,7 @@ public:
     bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr,OrbitSites* attempts=nullptr);
     void reset();
     std::atomic<uint64_t> copied{0}, skipped{0};
+    std::atomic<unsigned> hudQueued{0},hudAdvanced{0},hudFallback{0};
 private:
     ComPtr<ID3D11Texture2D> world_, depth_;
     ComPtr<ID3D11Texture2D> orbitBefore_,orbitAfter_;
@@ -134,6 +137,7 @@ private:
     PointerFlash handEdge_{};
     unsigned flatFrames_ = 0;
     std::mutex lock_;
-    std::shared_ptr<SharedFrames> slot_;
+    std::shared_ptr<SharedFrames> slot_,standby_;
+    uint64_t retryStandby_=0;
 };
 }

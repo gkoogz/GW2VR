@@ -1,5 +1,7 @@
 // Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
 #include "Session.h"
+#include "TestDevice.h"
+#include "HudHandoff.h"
 #include "PointerDepth.h"
 #include "ReadbackMarker.h"
 #include "PointerPress.h"
@@ -31,9 +33,8 @@ template<class Predicate> void waitFor(Predicate done, const char* message) {
 struct Device {
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID3D11DeviceContext> ctx;
-    bool create() {
-        return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, &ctx));
+    bool create(bool warp) {
+        return vr::test::create(warp,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&gpu,&ctx);
     }
     ComPtr<ID3D11Texture2D> texture(UINT w, UINT h, DXGI_FORMAT fmt, unsigned pixel) {
         ComPtr<ID3D11Texture2D> tex;
@@ -325,7 +326,27 @@ void settingsTest() {
 }
 } // namespace
 
-int main() try {
+int main(int argc,char** argv) try {
+    const bool warp=vr::test::software(argc,argv,true);
+    {
+        struct Packet {bool ready=true,available=true;};
+        Packet a{},b{};
+        using P=vr::detail::Pickup;
+        int reads=0;
+        const auto probe=[&] {return vr::detail::pickup(&a,&b,[&](const auto p,const auto) {
+            ++reads;return p->available;
+        });};
+        a.available=b.available=false;
+        expect(probe()==P::Busy && reads==2 && a.ready && b.ready,"Lost both busy packets");
+        b.available=true;
+        expect(probe()==P::Fallback && reads==4 && a.ready && !b.ready,"Stalled behind newest HUD packet");
+        expect(probe()==P::Busy && reads==5 && a.ready && !b.ready,"Read old labels twice");
+        a.available=true;
+        expect(probe()==P::Single && reads==6 && !a.ready && !b.ready,"Discarded the pending newer HUD");
+        a.ready=b.ready=true;
+        expect(probe()==P::Advanced && reads==7 && !a.ready && !b.ready,"Overshot the latest complete HUD");
+    }
+
     {
         PointerBounds field;
         field.sample(12,3,.5f,.5f,2560,1440);
@@ -347,11 +368,11 @@ int main() try {
     }
     settingsTest();
     Device game, other;
-    if (!game.create() || !other.create()) {
+    if (!game.create(warp) || !other.create(warp)) {
         std::puts("No D3D11 GPU available. Skipping hardware test.");
         return 77;
     }
-    {
+    if(!warp) {
         ComPtr<IDXGIDevice1> q;
         expect(SUCCEEDED(game.gpu.As(&q)),"DXGI device missing");
         auto value=[&] {
@@ -536,6 +557,51 @@ int main() try {
         expect(xr.frame.hud==hud && xr.frame.hudColor && xr.frame.depth &&
                other.read(xr.frame.depth.Get(),64,22)==witness && xr.frame.hud->labels.front().metres==7.5f,
                "Mixed pointer tile and HUD packet");
+        // Simulate the game completing two different layouts before the XR
+        // worker is scheduled. The HUD, pointer depth and press pixel must be
+        // from the same packet, even when alternating shared input handles.
+        {
+            const auto second=game.texture(640,480,DXGI_FORMAT_R8G8B8A8_UNORM,0xAA3311CC);
+            const auto firstView=xr.frame.hudColor;
+            D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT};
+            ComPtr<ID3D11Query> done;
+            check(game.gpu->CreateQuery(&qd,&done),"HUD transfer event");
+            auto send=[&](unsigned sequence,bool latest) {
+                auto h=std::make_shared<HudFrame>(*hud);
+                h->time=GetTickCount64();h->sequence=sequence;
+                h->labels[0].metres=latest?18.f:8.f;
+                ViewMotion motion=ui;
+                motion.hud={latest?second.Get():ink.Get(),h};
+                cameraFeed.onWorld(m);
+                return cameraFeed.publish(color.Get(),latest?x:-1.f,latest?y:-1.f,DeskDrag::Follow,
+                                          latest,{x,y,4.f},motion);
+            };
+            for(unsigned i=0;i<8;++i) {
+                const unsigned a=3*i+1;
+                expect(send(a,false) && !send(a,true),"Duplicate layout replaced waiting HUD");
+                expect(send(a+1,true) && !send(a+2,false),"HUD handoff was not bounded to two packets");
+                game.ctx->End(done.Get());game.ctx->Flush();
+                waitFor([&] {return game.ctx->GetData(done.Get(),nullptr,0,0)==S_OK;},"Finish queued HUD writes");
+                take();
+                expect(xr.frame.hud && xr.frame.hud->sequence==a+1 && xr.frame.hud->labels[0].metres==18.f &&
+                       xr.frame.hudColor==firstView && other.read(firstView.Get(),222,100)==0xAA3311CC &&
+                       xr.frame.depth && other.read(xr.frame.depth.Get(),64,22)==witness &&
+                       !xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,true),
+                       "Replayed old layout, duplicated local surfaces or mixed pointer and ink");
+                expect(send(a+2,false),"Could not reuse latest HUD slot");
+                take();
+                expect(xr.frame.hud && xr.frame.hud->sequence==a+2 && !xr.frame.depth &&
+                       other.read(firstView.Get(),222,100)==0xAA115577,"Old ink after HUD handle swap");
+            }
+            expect(cameraFeed.hudQueued==8 && cameraFeed.hudAdvanced==8 && !cameraFeed.hudFallback,
+                   "Failed to advance to newest complete HUD");
+            expect(send(25,false) && send(26,true),"Could not queue both layouts before mode switch");
+            expect(!xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,false) &&
+                   !xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,true) && !xr.frame.hud,
+                   "Discarded HUD packets survived a mode switch");
+            std::puts("Eight slow-reader HUD advances, shared XR target, paired label, ink and pointer. Busy fallback passed.");
+        }
+
         // Each GPU owns its own last complete layout. An older region must
     // not bleed into a moved name, or leave a newly opened window blank.
     for(unsigned i=0;i<3;++i){
@@ -640,6 +706,7 @@ int main() try {
     try { bridge.publish(hdr.Get(), 0, 0); } catch (const std::runtime_error&) { rejected = true; }
     expect(rejected, "unexpected HDR acceptance");
 
+    if(warp)return 0; // The remaining tests require a physical OpenXR adapter.
     Session session;
     Settings settings;
     settings.stereo = true;

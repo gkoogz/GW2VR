@@ -1,4 +1,5 @@
 #include "Bridge.h"
+#include "HudHandoff.h"
 #include "good_render.h"
 #include <array>
 #include <cmath>
@@ -141,9 +142,9 @@ struct SharedFrames {
     bool ready = false;
 };
 struct ReadState {
-    std::weak_ptr<SharedFrames> generation;
+    std::weak_ptr<SharedFrames> generation,other;
     std::weak_ptr<const HudFrame> copiedHud;
-    Surfaces input;
+    Surfaces input,alternate;
     std::array<Texture, 3> local;
     std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
 };
@@ -296,7 +297,15 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);
-    if (!guard || (slot_ && slot_->ready)) { ++skipped; return false; }
+    if(!guard) { ++skipped; return false; }
+    const bool pending=slot_ && slot_->ready;
+    // Under load an entire newly decoded label frame can expire behind an
+    // older one. Bound supersession to one newer True VR layout. Never
+    // displace a click-only packet, flat screen or previous generation.
+    if(pending && (!motion.nativePair || !hadWorld_ || panel!=GamePanel::Ordinary ||
+        !slot_->info.cameraOnly || slot_->info.generation!=generation_.load() ||
+        !slot_->hud || !motion.hud.layout || motion.hud.layout->sequence<=slot_->hud->sequence ||
+        (standby_ && standby_->ready) || now<retryStandby_)) { ++skipped; return false; }
     auto d = descriptor(game);
     d.Format = sdr(d.Format);
     if (!simple(d) || d.Format == DXGI_FORMAT_UNKNOWN)
@@ -337,51 +346,67 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
             ui.Height==overlay.layout->rows() &&
             ui.Format==DXGI_FORMAT_R8G8B8A8_UNORM && matches(overlay.color,device.Get(),ui);
     }
+    // Only identical surfaces can share the XR reader's private texture.
+    // Limit the optional plane to 64 MiB, including name and window rows.
+    if(pending && (!hud || uint64_t(ui.Width)*ui.Height>16u*1024*1024 ||
+        !matches(slot_->planes[0].tex.Get(),device.Get(),transfer) ||
+        !matches(slot_->planes[1].tex.Get(),device.Get(),ui))) { ++skipped; return false; }
+    auto& out=pending?standby_:slot_;
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
-    if (!slot_ || (trim && slot_->planes[1].tex) || !matches(slot_->planes[0].tex.Get(), device.Get(), transfer) ||
-        (hud && !matches(slot_->planes[1].tex.Get(),device.Get(),ui)) ||
-        (stereo && !camera && (!matches(slot_->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
-                    !matches(slot_->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
-        auto next = std::make_shared<SharedFrames>();
-        next->planes[0].create(device.Get(), transfer);
-        if(hud) next->planes[1].create(device.Get(),ui);
-        if (stereo && !camera) {
-            next->planes[1].create(device.Get(), descriptor(world_.Get()));
-            next->planes[2].create(device.Get(), descriptor(depth_.Get()));
+    if (!out || (trim && out->planes[1].tex) || !matches(out->planes[0].tex.Get(), device.Get(), transfer) ||
+        (hud && !matches(out->planes[1].tex.Get(),device.Get(),ui)) ||
+        (stereo && !camera && (!matches(out->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
+                    !matches(out->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
+        if(!pending)standby_.reset();
+        try {
+            auto next = std::make_shared<SharedFrames>();
+            next->planes[0].create(device.Get(), transfer);
+            if(hud) next->planes[1].create(device.Get(),ui);
+            if (stereo && !camera) {
+                next->planes[1].create(device.Get(), descriptor(world_.Get()));
+                next->planes[2].create(device.Get(), descriptor(depth_.Get()));
+            }
+            out = std::move(next);
+        } catch(const std::exception&) {
+            if(!pending)throw;
+            // The optional slot must never prevent the primary from rendering.
+            retryStandby_=now+30000;
+            ++skipped;
+            return false;
         }
-        slot_ = std::move(next);
     }
     ComPtr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);
-    Locks locks{slot_->planes};
+    Locks locks{out->planes};
     const size_t count=camera ? (hud ? 2 : size_t(pointing)) : stereo ? 3 : 1;
     if (!locks.take(count)) { ++skipped; return false; }
     if(pointing) {
         const D3D11_BOX region{UINT(tile.left),UINT(tile.top),0,
                                UINT(tile.left+tile.cols),UINT(tile.top+tile.rows),1};
-        ctx->CopySubresourceRegion(slot_->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
-    } else if(!camera) ctx->CopyResource(slot_->planes[0].tex.Get(), game);
+        ctx->CopySubresourceRegion(out->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
+    } else if(!camera) ctx->CopyResource(out->planes[0].tex.Get(), game);
     if (stereo && !camera) {
-        ctx->CopyResource(slot_->planes[1].tex.Get(), world_.Get());
-        ctx->CopyResource(slot_->planes[2].tex.Get(), depth_.Get());
+        ctx->CopyResource(out->planes[1].tex.Get(), world_.Get());
+        ctx->CopyResource(out->planes[2].tex.Get(), depth_.Get());
     }
-    if(hud && slot_->hud!=overlay.layout)
-        copyHud(ctx.Get(),slot_->planes[1].tex.Get(),overlay.color,*overlay.layout);
-    slot_->hud=hud ? overlay.layout:nullptr;
+    if(hud && out->hud!=overlay.layout)
+        copyHud(ctx.Get(),out->planes[1].tex.Get(),overlay.color,*overlay.layout);
+    out->hud=hud ? overlay.layout:nullptr;
     if(count) ctx->Flush();
-    slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
+    out->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
-    if(stereo) slot_->info.grid=hand;
+    if(stereo) out->info.grid=hand;
     if(!hand) pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
-    slot_->info.edge=pointer_.at(now);
-    slot_->info.mapped=mapped;
-    slot_->info.panel=stereo?GamePanel::Ordinary:panel;
-    slot_->info.cameraOnly=camera;
-    if(pointing) slot_->info.pointerTile=tile;
-    slot_->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
-    slot_->ready = true;
+    out->info.edge=pointer_.at(now);
+    out->info.mapped=mapped;
+    out->info.panel=stereo?GamePanel::Ordinary:panel;
+    out->info.cameraOnly=camera;
+    if(pointing) out->info.pointerTile=tile;
+    out->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
+    out->ready = true;
+    if(pending) {slot_.swap(standby_);++hudQueued;}
     return true;
 }
 
@@ -401,27 +426,58 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
        (frame.info.cameraOnly && (!keepFlat || stale(frame.info)))) frame={};
     auto& packet = bridge.slot_;
     if (!packet || !packet->ready) return false;
-    if(stale(packet->info)) { packet->ready=false; return false; }
+    auto& older=bridge.standby_;
+    if(stale(packet->info) || (packet->info.cameraOnly && !keepFlat)) {
+        packet->ready=false;
+        if(older)older->ready=false;
+        return false;
+    }
+    if(older && older->ready && (stale(older->info) || !older->hud || !older->hud->current(now,generation)))
+        older->ready=false;
+    const auto result=detail::pickup(packet,older,[&](const auto& pick,const auto& other) {
+        return transfer(pick,other,device,ctx);
+    });
+    if(result==detail::Pickup::Advanced)++bridge.hudAdvanced;
+    if(result==detail::Pickup::Fallback)++bridge.hudFallback;
+    return result!=detail::Pickup::Busy;
+}
+
+bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
+                              const std::shared_ptr<SharedFrames>& other,
+                              ID3D11Device* device,ID3D11DeviceContext* ctx) {
     const bool camera=packet->info.cameraOnly;
-    if(camera && !keepFlat) {packet->ready=false;return false;}
     const bool hud=camera && bool(packet->hud);
     if(camera && !hud && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
                    packet->info.cursorY>=0 && packet->info.cursorY<1)) {
         frame={};
         frame.info=packet->info;
-        packet->ready=false;
         return true;
     }
-    if (!source_ || source_->generation.lock() != packet) {
-        auto next = std::make_shared<ReadState>();
-        next->generation = packet;
-        for (size_t i = 0; i < 3 && packet->planes[i].handle; ++i) {
-            next->input[i].open(device, packet->planes[i].handle);
-            next->local[i] = make(device, descriptor(next->input[i].tex.Get()), false);
-            check(device->CreateShaderResourceView(next->local[i].Get(), nullptr, &next->views[i]),
-                  "Create VR source view");
+    // Shared input handles can alternate. Keep the private shader views and
+    // the identity of their actual contents together on the single XR device.
+    if(source_ && other && source_->other.lock()==packet) {
+        source_->generation.swap(source_->other);
+        source_->input.swap(source_->alternate);
+    }
+    if(!source_ || source_->generation.lock()!=packet) {
+        const bool reuse=source_ && other && source_->generation.lock()==other;
+        Surfaces input{};
+        for(size_t i=0;i<input.size() && packet->planes[i].handle;++i)
+            input[i].open(device,packet->planes[i].handle);
+        if(reuse) {
+            source_->other=other;
+            source_->alternate=std::move(source_->input);
+        } else {
+            auto next=std::make_shared<ReadState>();
+            for(size_t i=0;i<input.size() && input[i].tex;++i) {
+                next->local[i]=make(device,descriptor(input[i].tex.Get()),false);
+                check(device->CreateShaderResourceView(next->local[i].Get(),nullptr,&next->views[i]),
+                      "Create VR source view");
+            }
+            source_=std::move(next);
         }
-        source_ = std::move(next);
+        source_->input=std::move(input);
+        source_->generation=packet;
     }
     const bool stereo = !camera && packet->info.zFar > 0;
     const size_t count = stereo ? 3 : hud ? 2 : 1;
@@ -447,7 +503,6 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
     frame.depth = pointer ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
     frame.hud=hud?packet->hud:nullptr;
     frame.hudColor=hud?source_->views[1].Get():nullptr;
-    packet->ready = false;
     return true;
 }
 
@@ -475,7 +530,7 @@ void Bridge::reset() {
     pointer_={};
     {std::lock_guard pose(poseLock_);track_={};hand_={};handEdge_={};}
     std::lock_guard guard(lock_);
-    slot_.reset();
+    slot_.reset();standby_.reset();retryStandby_=0;
     world_.Reset();
     depth_.Reset();
     orbitBefore_.Reset();orbitAfter_.Reset();
@@ -487,5 +542,6 @@ void Bridge::reset() {
     previousMs_=0;
     flatFrames_=0;
     copied = skipped = 0;
+    hudQueued=hudAdvanced=hudFallback=0;
 }
 } // namespace vr
