@@ -299,7 +299,9 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     if(hud) {
         ui=descriptor(overlay.color);
         hud=simple(ui) && ui.Width==d.Width && overlay.layout->extraRows<=d.Height &&
-            ui.Height==d.Height+overlay.layout->extraRows &&
+            (overlay.layout->nameRows==0 || overlay.layout->nameRows==d.Height) &&
+            (!overlay.layout->namePass || overlay.layout->nameRows==d.Height) &&
+            ui.Height==overlay.layout->rows() &&
             ui.Format==DXGI_FORMAT_R8G8B8A8_UNORM && matches(overlay.color,device.Get(),ui);
     }
     const bool trim=flatFrames_==90 && !stereo;

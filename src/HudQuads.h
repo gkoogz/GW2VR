@@ -15,7 +15,7 @@ static_assert(sizeof(HudQuadData)==400);
 struct HudQuadBatch {
     static constexpr unsigned limit=192;
     Microsoft::WRL::ComPtr<ID3D11Buffer> read;
-    unsigned count{};
+    unsigned count{},isolated{};
     float farMetres{};
     std::vector<WorldCaption> decode(ID3D11DeviceContext*,unsigned w,unsigned h) const;
 };
@@ -26,20 +26,38 @@ class HudQuads {
     inline static thread_local HudQuads* active_{};
     ID3D11DeviceContext* context_{};
     HudQuadBatch batch_{};
-    void capture(INT base) noexcept;
+    using Edge=bool(*)(void*,ID3D11DeviceContext*,bool) noexcept;
+    Edge edge_{};
+    void* owner_{};
+    bool inside_{};
+    bool capture(INT base) noexcept;
+    void close() noexcept {
+        if(inside_ && edge_ && edge_(owner_,context_,false))batch_.isolated=batch_.count;
+        inside_=false;edge_=nullptr;
+    }
 public:
     ~HudQuads(){stop();}
-    void begin(ID3D11DeviceContext* c) noexcept {
+    void begin(ID3D11DeviceContext* c,void* owner=nullptr,Edge edge=nullptr) noexcept {
         clear();
-        if(c){context_=c;active_=this;}
+        if(c){context_=c;active_=this;owner_=owner;edge_=edge;}
     }
     void stop() noexcept {if(active_==this)active_=nullptr;}
-    void clear() noexcept {stop();context_=nullptr;batch_.count=0;}
+    void clear() noexcept {
+        stop();context_=nullptr;owner_=nullptr;edge_=nullptr;inside_=false;
+        batch_.count=batch_.isolated=0;
+    }
+    // The first different draw is the last safe point to copy the
+    // finished name pass. Never read a context from clear()/destruction.
+    static void boundary(ID3D11DeviceContext* c) noexcept {
+        auto* current=active_;
+        if(current && current->inside_ && current->context_==c)current->close();
+    }
     void transfer(ID3D11DeviceContext*,float farMetres,HudQuadBatch&) noexcept;
     static void observe(ID3D11DeviceContext* c,UINT first,INT base) noexcept {
         auto* current=active_;
-        if(current && current->context_==c && !first && base>=0 && current->batch_.count<HudQuadBatch::limit)
-            current->capture(base);
+        if(!current || current->context_!=c)return;
+        if(!first && base>=0 && current->batch_.count<HudQuadBatch::limit && current->capture(base))return;
+        if(current->inside_)current->close();
     }
 };
 } // namespace vr

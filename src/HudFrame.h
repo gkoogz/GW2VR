@@ -15,6 +15,14 @@ struct WorldCaption {
     float metres{}; // axial distance along the source camera's forward axis
     int tone{};
     uint64_t measured{}; // Last direct depth evidence, never extended on prediction.
+    // Texture coordinates always come from the current draw. Only the
+    // contact with the world can move by a fraction of a source pixel.
+    struct Contact {
+        float x{},y{},dx{},dy{};
+        bool present() const noexcept {return y>0;}
+    } contact{};
+    uint64_t region{}; // Quantized UVs, not a name or an entity ID.
+    bool isolated{}; // Owns ink from the name pass, not the controls.
 };
 struct SkillArea {
     unsigned left{},top{},right{},line{}; // full-width XP strip starts at line
@@ -37,8 +45,9 @@ struct HudFrame {
     SkillArea skills{};
     // Optional extra rows hold window pixels that overlap the lower HUD.
     // Both layers share one keyed transfer and one source camera.
-    unsigned extraRows{};
-    bool lowerWindow{};
+    unsigned extraRows{},nameRows{};
+    bool lowerWindow{},namePass{};
+    unsigned rows() const noexcept {return height+extraRows+nameRows;}
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
     HudPlane over(float u,float v) const noexcept {

@@ -567,6 +567,9 @@ struct Addon {
                     snprintf(msg,sizeof msg,"True VR interface. HUD %u, UI %u, submitted %u, masks %u, ready %u, rejected %u, frames with labels %u, maximum simultaneous labels %u. Native range quads %u, placed %u.",
                         c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels);
                     api->Log(LOGL_INFO,title,msg);
+                    snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u.",
+                        c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
                 snprintf(msg,sizeof msg,"Geometry %u. Eligible %u, unfamiliar %u, staged %u, inputs %u, calibrated %u, replay %u, prepare failures %u. Paired %u, full scan %u, recovered eye area per thousand L %d R %d (-1 unavailable). Effects tested %u, staged %u, submitted %u. Head steering %u, overlap %.2f/%.2f.",
@@ -1437,11 +1440,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 1}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 2}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 1}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 2}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

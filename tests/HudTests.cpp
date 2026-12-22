@@ -3,6 +3,7 @@
 #include "HudDraw.h"
 #include "HudExtract.h"
 #include "HudLabels.h"
+#include "HudTrack.h"
 #include "TestDevice.h"
 #include <algorithm>
 #include <array>
@@ -256,6 +257,80 @@ void rangeChecks(){
            !f.nativeLabels && f.over(.86f,.31f)==HudPlane::Panel,"Stole a window pixel");
 }
 
+void turning(){
+    // Keep one world point fixed while GW2 yaws, pitches, dollies,
+    // zooms and rounds every label to whole desktop pixels. Measure
+    // residual translation against the continuous analytic projection.
+    const float z0=23.6f;
+    auto make=[&](int i,float move,const HudFrame* prev,float& u,float& v){
+        const float a=i*.094f;
+        const float yaw=.58f*std::sin(a),pitch=.32f*std::cos(1.3f*a);
+        const float cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+        HudFrame f;
+        f.width=2560;f.height=1440;f.generation=2;f.time=1000+16*i;
+        f.lens=Lens::perspective(1.22f+.1f*std::cos(.29f*a),16/9.f);
+        auto& c=f.camera;
+        c.front[0]=sy*cp;c.front[1]=sp;c.front[2]=cy*cp;
+        c.up[0]=-sy*sp;c.up[1]=cp;c.up[2]=-cy*sp;
+        c.position[0]=1.65f*std::sin(1.4f*a);c.position[1]=.12f*std::sin(.9f*a);
+        c.position[2]=1.8f*std::cos(.75f*a);
+        const float x=1.f+move-c.position[0],y=.35f-c.position[1],z=z0-c.position[2];
+        const float forward=sy*x+cy*z;
+        const float depth=cp*forward+sp*y;
+        u=(1+(cy*x-sy*z)/(depth*f.lens.tanX))*f.width*.5f;
+        v=(1-(cp*y-sp*forward)/(depth*f.lens.tanY))*f.height*.5f;
+        unsigned l=unsigned(std::round(u)),t=unsigned(std::round(v));
+        // The title, health and level are independent draws, even
+        // when the game changes the width of the foreground fill.
+        f.labels={{l-66,t-42,l+66,t-26,depth},{l-48,t-25,l+48,t-9,depth},
+                  {l-44,t-7,l+44,t,depth},{l+68,t-42,l+86,t-26,depth},
+                  {l-22,t+1,l+22,t+18,depth+1.2f}};
+        for(auto& q:f.labels)q.region=100+f.nativeLabels++;
+        HudTrack::stabilize(f,prev);
+        return f;
+    };
+    float u,v;
+    double raw=0,tracked=0,worst=0;
+    HudFrame old;
+    for(int i=0;i<240;i++){
+        auto f=make(i,0,i?&old:nullptr,u,v);
+        const auto& p=f.labels[0].contact;
+        for(unsigned n=1;n<4;n++){
+            const auto& a=f.labels[n].contact;
+            expect(a.x==p.x && a.y==p.y && a.dx==p.dx && a.dy==p.dy &&
+                   f.labels[n].metres==f.labels[0].metres,"Native title, level or health split");
+        }
+        expect(f.labels[4].contact.y!=p.y,"Adjacent actor joined unrelated plate");
+        if(i>15){
+            raw+=std::pow(p.x-u,2)+std::pow(p.y-v,2);
+            const double err=std::hypot(p.x+p.dx-u,p.y+p.dy-v);
+            tracked+=err*err;worst=std::max(err,worst);
+        }
+        old=std::move(f);
+    }
+    std::printf("Yaw/pitch/translation/zoom, 224 samples. Raw %.4f px RMS, stabilized %.4f px, peak %.4f px.\n",
+        std::sqrt(raw/224),std::sqrt(tracked/224),worst);
+    expect(tracked<.25*raw && worst<.6,"Camera quantization leaked into the world");
+    auto jump=make(240,.5f,&old,u,v);
+    auto unchanged=[](const HudFrame& f){
+        const auto& a=f.labels[0].contact;
+        return a.dx==0 && a.dy==0;
+    };
+    expect(unchanged(jump),"Moving target dragged a previous contact");
+    auto other=old;
+    ++other.generation;
+    expect(unchanged(make(240,0,&other,u,v)),"Tracking crossed maps");
+    other=old;other.time-=150;
+    expect(unchanged(make(240,0,&other,u,v)),"Tracking used an expired position");
+    other=old;other.labels[0].region=2024;
+    expect(unchanged(make(240,0,&other,u,v)),"Replacement plate inherited old contact");
+    other=old;other.labels.push_back(other.labels.front());++other.nativeLabels;
+    expect(unchanged(make(240,0,&other,u,v)),"Ambiguous contact reused");
+    other=old;other.labels.clear();other.nativeLabels=0;
+    HudTrack::stabilize(other,&old);
+    expect(other.labels.empty(),"Vanished artwork left a ghost");
+}
+
 struct RangeDraws {
     ID3D11DeviceContext* c;
     ComPtr<ID3D11Buffer> vb,vs,ps;
@@ -273,14 +348,16 @@ struct RangeDraws {
         c->PSSetConstantBuffers(0,1,ps.GetAddressOf());
         c->VSSetConstantBuffers(0,1,vs.GetAddressOf());
     }
-    void send(const HudQuadData& q){
+    void send(const HudQuadData& q,bool contiguous=false){
         D3D11_BOX box{64,0,0,192,1,1};
         c->UpdateSubresource(vb.Get(),0,&box,q.vertex,0,0);
         c->UpdateSubresource(vs.Get(),0,nullptr,q.vs,0,0);
         c->UpdateSubresource(ps.Get(),0,nullptr,q.ps,0,0);
-        HudQuads::observe(c,0,-1);
-        HudQuads::observe(c,3,1);
-        HudQuads::observe(c,0,2);
+        if(!contiguous){
+            HudQuads::observe(c,0,-1);
+            HudQuads::observe(c,3,1);
+            HudQuads::observe(c,0,2);
+        }
         HudQuads::observe(c,0,1);
     }
 };
@@ -473,6 +550,90 @@ struct Scene {
             if(tagged)mask[j*w+i]=5u<<24;
         }
     }
+    void namePass(){
+        // The name and an early selection strip have already been
+        // painted when an opaque HUD block covers half the name and
+        // the entire strip. The level and title use the same range.
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        Target start,hud;
+        auto bg=create(art.data(),format,&start);
+        auto output=create(art.data(),format,&hud);
+        ComPtr<ID3D11ShaderResourceView> linear,stamp;
+        auto depths=create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        auto blank=create(art.data(),DXGI_FORMAT_B4G4R4A4_UNORM,nullptr,&stamp);
+        text(480,192,0xff00ff00);
+        text(480,211,0xffffffff);
+        for(unsigned y=221;y<227;y++)for(unsigned x=444;x<516;x++)
+            art[y*w+x]=x<492?0xff0000ff:0xff111111;
+        for(unsigned y=187;y<197;y++)for(unsigned x=516;x<526;x++)art[y*w+x]=0xff00ffff;
+        auto paint=art;
+        for(unsigned y=170;y<242;y++)for(unsigned x=(y<220?480u:424u);x<554;x++)
+            art[y*w+x]=0xffff0000;
+        good_render::Camera camera{};camera.front[2]=1;camera.up[1]=1;camera.fov=1.1f;camera.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&camera;
+        m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        RangeDraws draws(d,c);
+        HudSource latest;
+        for(unsigned i=0;i<40 && !latest.color;++i){
+            const auto now=2000+i;
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;
+            bridge.onWorld(m);extract.observe(m,bridge,now);
+            c->CopyResource(output.Get(),bg.Get());
+            c->OMSetRenderTargets(1,hud.GetAddressOf(),nullptr);
+            c->PSSetShaderResources(0,1,stamp.GetAddressOf());
+            draws.send(rangeQuad(447,183,513,201,12.f),true);
+            draws.send(rangeQuad(447,202,513,220,12.f),true);
+            draws.send(rangeQuad(444,221,516,227,12.f),true);
+            draws.send(rangeQuad(516,187,526,197,12.f),true);
+            draws.send(rangeQuad(447,228,513,240,20.f),true); // hidden by game
+            c->UpdateSubresource(output.Get(),0,nullptr,paint.data(),4*w,0);
+            HudQuads::boundary(c);
+            c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;
+            extract.observe(m,bridge,now);
+            m.moment=good_render::MOMENT_UI_FINISHED;
+            extract.observe(m,bridge,now);
+            c->Flush();
+            latest=extract.current(now,bridge.generation());
+            if(!latest.color)Sleep(1);
+        }
+        ID3D11ShaderResourceView* off=nullptr;
+        c->PSSetShaderResources(0,1,&off);
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        expect(latest.color && latest.layout && latest.layout->namePass,"Missing separate name artwork");
+        const auto& f=*latest.layout;
+        expect(f.nativeLabels==4 && f.labels.size()==4 && f.nameRows==h,"Lost covered label or revived an invisible one");
+        for(const auto& a:f.labels)expect(a.isolated && a.contact.x==480 && a.contact.y==227,
+            "Lost grouping across name, bar, title and badge");
+        expect(f.over(501.f/w,191.f/h)==HudPlane::Panel && f.over(451.f/w,192.f/h)==HudPlane::None,
+               "A native label stole a control or turned into a button");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image stage;
+        check(d->CreateTexture2D(&desc,nullptr,&stage),"Name staging");
+        c->CopyResource(stage.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(stage.Get(),0,D3D11_MAP_READ,0,&data),"Read isolated ink");
+        const auto pixel=[&](unsigned x,unsigned y) {
+            return reinterpret_cast<const unsigned*>(static_cast<const char*>(data.pData)+y*data.RowPitch)[x];
+        };
+        const unsigned base=h+f.extraRows;
+        unsigned exact=0;
+        for(unsigned y=180;y<=228;y++)for(unsigned x=444;x<526;x++){
+            if(paint[y*w+x]==0xff494949)continue;
+            exact+=pixel(x,y+base)==paint[y*w+x];
+        }
+        std::printf("Separated %u exact solid name, title, badge and health pixels.\n",exact);
+        expect(exact>850 && pixel(496,192+base)==0xff00ff00 &&
+               pixel(478,223+base)==0xff0000ff && pixel(519,192+base)==0xff00ffff &&
+               pixel(496,211+base)==0xffffffff && !pixel(465,231+base) &&
+               !pixel(467,191) && pixel(493,191)>>24>245,"Colour or visibility crossed name layer");
+        c->Unmap(stage.Get(),0);
+        extract.reset();
+    }
     void run(bool direct){
         const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
         Target start,hud,full;
@@ -595,7 +756,7 @@ struct Scene {
                "Opaque widget or translucent panel lost coverage");
         expect((pixel(61,241)>>24)<9 && (pixel(62,241)>>24)<9,
                "Small scene quantization became an opaque overlay");
-        expect(desc.Height==h+latest.layout->extraRows && pixel(462,500)!=pixel(462,500+latest.layout->extraRows)
+        expect(desc.Height==latest.layout->rows() && pixel(462,500)!=pixel(462,500+latest.layout->extraRows)
             && (pixel(462,500+latest.layout->extraRows)>>24)>200 &&
             !pixel(440,500+latest.layout->extraRows),"Window straddled the skill plane");
         c->Unmap(staging.Get(),0);
@@ -606,10 +767,11 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    placement();movement();crowd();rangeChecks();
+    placement();movement();crowd();rangeChecks();turning();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     f.run();
+    Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     return 0;
 } catch(const std::exception& e) {

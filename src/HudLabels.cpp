@@ -1,4 +1,5 @@
 #include "HudLabels.h"
+#include "HudTrack.h"
 #include "Observer.h"
 #include <algorithm>
 #include <array>
@@ -85,6 +86,27 @@ SkillArea skillArea(const HudFrame& f,const Grid& g) {
         bar.right=std::min(unsigned(4*(center+extent)),f.width);
     }
     return bar;
+}
+// Per-pixel marks from the game before panels cover the labels. Use
+// exact half-open extent, including tiny bars and badges. A touching
+// letter from the next row cannot resurrect a depth-rejected name.
+bool printed(const WorldCaption& q,const Cell* mask,unsigned pitch) {
+    if(!mask)return false;
+    unsigned found=0;
+    for(unsigned y=q.top;y<q.bottom;y++){
+        const auto* row=mask+size_t(y/4)*pitch;
+        const unsigned shift=4*(y%4);
+        for(unsigned x=q.left;x<q.right;){
+            const unsigned stop=std::min(q.right,(x&~3u)+4);
+            auto bits=(row[x/4]>>(shift+x%4))&((1u<<(stop-x))-1);
+            while(bits){
+                if(++found>=4)return true;
+                bits&=bits-1;
+            }
+            x=stop;
+        }
+    }
+    return false;
 }
 // A matching draw can be completely hidden by the game's own depth
 // test. Detach only visible text, and leave controls that cover a name
@@ -410,7 +432,7 @@ float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uin
 } // namespace
 
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
-                         const std::vector<WorldCaption>& quads) {
+                         const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
     f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
@@ -425,7 +447,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         f.coverage[size_t(y)*g.w+x]=uint8_t(coverage(cell)|((cell&window)?0x40:0));
     }
     if(changed>uint64_t(f.width)*f.height*57/100)return false;
-    if(!changed)return true;
+    if(!changed && !nameMask)return true;
     f.skills=skillArea(f,g);
     auto detach=[&](const Box& box) {
         for(int y=box.t;y<box.b;y++)
@@ -435,11 +457,14 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !(q.metres>.25f && q.metres<10000))continue;
         const Box box{int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
-        if(!visible(box,g))continue;
+        if(q.isolated ? !printed(q,nameMask,pitch):!visible(box,g))continue;
         f.labels.push_back(q);
-        detach(box);
-        if(++f.nativeLabels==192)return true;
+        // A separate sheet never steals a real control beneath the name.
+        if(!q.isolated)detach(box);
+        if(++f.nativeLabels==192)break;
     }
+    HudTrack::stabilize(f,previous);
+    if(f.nativeLabels==192)return true;
     std::vector<Mark> marks;
     for(const auto& b:words(g)){
         Mark m{};

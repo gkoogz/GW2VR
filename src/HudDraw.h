@@ -10,6 +10,7 @@ namespace vr {
 class HudDraw {
     struct Rect {
         float u0,v0,u1,v1,z,clipTop,clipBottom;
+        float contactX{},contactY{},dx{},dy{},ink{};
     };
     struct Params {
         float desk[16],world[16];

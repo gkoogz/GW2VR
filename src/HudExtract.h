@@ -13,7 +13,8 @@ public:
     // Local, aggregate diagnostics. No strings, cursor samples or images.
     struct Counts {
         unsigned hud{},ui{},submitted{},masks{},ready{},rejected{},withLabels{},mostLabels{};
-        unsigned quads{},nativeLabels{};
+        unsigned quads{},nativeLabels{},namePasses{},isolated{},tracked{},groups{};
+        unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
     };
 private:
     Counts counts_{};
@@ -39,7 +40,13 @@ private:
     ComPtr<ID3D11ComputeShader> extract_;
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
-    Image world_,final_,depth_,panels_;
+    Image world_,final_,depth_,panels_,startInk_,endInk_;
+    // Compare the same target on both sides of the name pass. Its
+    // address is a transient equality token, never a borrowed reference.
+    uintptr_t target_{};
+    bool namePass_{};
+    static bool nameEdge(void*,ID3D11DeviceContext*,bool beginning) noexcept;
+    unsigned nameRows_{};
     Texture grid_;
     ComPtr<ID3D11UnorderedAccessView> gridOut_;
     std::array<Slot,3> slots_{};
@@ -57,7 +64,7 @@ public:
     Counts counts() const noexcept {return counts_;}
     // The post-render callback also closes a partial interval if GW2
     // omitted a HUD or UI moment during a map or focus transition.
-    void finish() noexcept {native_.clear();beforeWindows_=false;}
+    void finish() noexcept {native_.clear();beforeWindows_=namePass_=false;target_=0;}
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}
     HudSource current(uint64_t now,uint64_t generation) const noexcept {
         if(!latest_.layout || !latest_.layout->current(now,generation))return {};

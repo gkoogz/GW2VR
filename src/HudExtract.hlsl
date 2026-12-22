@@ -3,6 +3,8 @@ Texture2D<float4> after:register(t1);
 Texture2D<float> geometry:register(t2);
 Texture2D<float4> surface:register(t3);
 Texture2D<float4> fixedHud:register(t4);
+Texture2D<float4> beforeNames:register(t5);
+Texture2D<float4> afterNames:register(t6);
 SamplerState scaled:register(s0);
 cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
 RWTexture2D<unorm float4> ink:register(u0);
@@ -17,6 +19,17 @@ float coverageFloor(float3 a,float3 b){
 float4 separate(float3 a,float3 b,float change){
     float alpha=max(coverageFloor(a,b),smoothstep(.16,.46,change));
     return float4(clamp(a-b*(1-alpha),0,alpha),alpha);
+}
+// At each changed name pixel use the real result of GW2's depth test
+// and antialiasing. The minimum source-over alpha recovers dark outlines
+// without promoting colour from the terrain between thin strokes.
+float4 letter(float3 printed,float3 under){
+    float a=coverageFloor(printed,under);
+    return float4(clamp(printed-(1-a)*under,0,a),a);
+}
+float3 background(uint2 p){
+    return (flags&1)!=0 ? before.Load(int3(p,0)).rgb :
+                          before.SampleLevel(scaled,(p+.5)/size,0).rgb;
 }
 uint pigment(float3 c){
     float hi=peak(c),lo=min(c.x,min(c.y,c.z));
@@ -37,7 +50,7 @@ void cs(uint3 tid:SV_DispatchThreadID){
     float strong=0;
     float3 bs=0,asum=0,moments=0;
     float strongest=0;
-    uint covered=0,distinct=0;
+    uint covered=0,distinct=0,nameMask=0;
     uint2 depthSize;geometry.GetDimensions(depthSize.x,depthSize.y);
     float depth=1;
     // Sample a compact range neighbourhood even where there is no text.
@@ -57,12 +70,23 @@ void cs(uint3 tid:SV_DispatchThreadID){
         uint2 p=start+uint2(x,y);
         if(any(p>=size))continue;
         float3 a=after.Load(int3(p,0)).rgb;
-        float3 b=(flags&1)!=0 ? before.Load(int3(p,0)).rgb :
-                    before.SampleLevel(scaled,(p+.5)/size,0).rgb;
+        float3 b=background(p);
         // The bottom of a tall dialog may cross the skill area. Give
         // windows an independent strip so a tooltip never drags half
         // of its pixels down to the player's feet.
         uint extra=(size.y+2)/3;
+        [branch] if((flags&8)!=0){
+            float3 under=beforeNames.Load(int3(p,0)).rgb;
+            float3 printed=afterNames.Load(int3(p,0)).rgb;
+            bool changed=peak(abs(under-printed))>.5/255.;
+            ink[p+uint2(0,size.y+extra)]=changed?letter(printed,under):0;
+            if(changed){
+                nameMask|=1u<<(4*y+x);
+                // Controls must stay on their own plane, even where a
+                // minimap or a window covers a complete nameplate.
+                b=printed;
+            }
+        }
         float3 fixedColor=(flags&4)!=0 ? fixedHud.Load(int3(p,0)).rgb:a;
         float delta=peak(abs(fixedColor-a));
         bool window=delta>2./255.;
@@ -119,13 +143,14 @@ void cs(uint3 tid:SV_DispatchThreadID){
                 uint2 p=start+uint2(i,j);
                 float3 a=((flags&4)!=0 && p.y+(size.y+2)/3>=size.y) ?
                     fixedHud.Load(int3(p,0)).rgb:after.Load(int3(p,0)).rgb;
-                float3 b=(flags&1)!=0 ? before.Load(int3(p,0)).rgb :
-                    before.SampleLevel(scaled,(p+.5)/size,0).rgb;
+                float3 b=(nameMask&(1u<<(4*j+i)))!=0 ?
+                    afterNames.Load(int3(p,0)).rgb:background(p);
                 float opacity=max(matte,coverageFloor(a,b));
                 ink[p]=float4(clamp(a-b*(1-opacity),0,opacity),opacity);
             }
         }
     }
     uint range=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
+    if((flags&8)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=nameMask;
     cells[tid.xy]=range|(count<<16)|(votes<<21)|(hue<<26)|(tags<<29);
 }

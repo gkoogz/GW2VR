@@ -14,7 +14,9 @@ bool HudDraw::init(ID3D11Device* d) {
     D3D11_INPUT_ELEMENT_DESC attrs[]{
         {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",1,DXGI_FORMAT_R32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
-        {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,20,D3D11_INPUT_PER_INSTANCE_DATA,1}};
+        {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,20,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",3,DXGI_FORMAT_R32G32B32A32_FLOAT,0,28,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",4,DXGI_FORMAT_R32_FLOAT,0,44,D3D11_INPUT_PER_INSTANCE_DATA,1}};
     D3D11_BLEND_DESC bd{};auto& b=bd.RenderTarget[0];
     b.BlendEnable=TRUE;b.SrcBlend=b.SrcBlendAlpha=D3D11_BLEND_ONE;
     b.DestBlend=b.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
@@ -28,7 +30,7 @@ bool HudDraw::init(ID3D11Device* d) {
     rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
     ready_=SUCCEEDED(d->CreateVertexShader(hudProgram::vs,sizeof(hudProgram::vs),nullptr,&vs_)) &&
         SUCCEEDED(d->CreatePixelShader(hudProgram::ps,sizeof(hudProgram::ps),nullptr,&ps_)) &&
-        SUCCEEDED(d->CreateInputLayout(attrs,3,hudProgram::vs,sizeof(hudProgram::vs),&layout_)) &&
+        SUCCEEDED(d->CreateInputLayout(attrs,5,hudProgram::vs,sizeof(hudProgram::vs),&layout_)) &&
         SUCCEEDED(d->CreateBlendState(&bd,&blend_)) && SUCCEEDED(d->CreateSamplerState(&sd,&sampler_)) &&
         SUCCEEDED(d->CreateBuffer(&cb,nullptr,&params_)) && SUCCEEDED(d->CreateRasterizerState(&rd,&raster_));
     return ready_;
@@ -50,7 +52,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
             c.right<=w && c.bottom<=h)) continue;
         labels.push_back(&c);
-        rows.push_back(c.top);rows.push_back(c.bottom);
+        if(!c.isolated){rows.push_back(c.top);rows.push_back(c.bottom);}
     }
     std::sort(rows.begin(),rows.end());
     rows.erase(std::unique(rows.begin(),rows.end()),rows.end());
@@ -59,10 +61,19 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     // bands before projection, retaining the original sampling bounds
     // so filtering across an internal grid line stays continuous.
     std::array<std::vector<Rect>,columns.size()> groups;
-    auto rect=[&](unsigned l,unsigned t,unsigned r,unsigned b,float depth) {
+    auto rect=[&](unsigned l,unsigned t,unsigned r,unsigned b,float depth,const WorldCaption* label=nullptr) {
         if(l>=r || t>=b)return;
         Rect strip{float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth,float(t)/h,float(b)/h};
-        if(depth>0){quads.push_back(strip);return;}
+        if(depth>0){
+            if(label && label->isolated)strip.ink=1;
+            if(label && label->contact.present()){
+                const auto& p=label->contact;
+                strip.contactX=p.x/w;strip.contactY=p.y/h;
+                strip.dx=p.dx/w;strip.dy=p.dy/h;
+            }
+            quads.push_back(strip);
+            return;
+        }
         const unsigned span=(columns.back()*r+w-1)/w-(columns.back()*l)/w;
         auto& dst=groups[std::lower_bound(columns.begin(),columns.end(),span)-columns.begin()];
         const unsigned n=((b-t)*64+h-1)/h;
@@ -82,7 +93,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     for(size_t k=1;k<rows.size();k++){
         const unsigned t=rows[k-1],b=rows[k];
         unsigned cursor=0;
-        for(const auto* c:labels) if(t>=c->top && t<c->bottom){
+        for(const auto* c:labels) if(!c->isolated && t>=c->top && t<c->bottom){
             surface(cursor,t,c->left,b);
             cursor=std::max(cursor,c->right);
         }
@@ -108,6 +119,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         pieces.push_back(*labels[i]);
         for(size_t j=i+1;j<labels.size() && !pieces.empty();++j){
             const auto& cover=*labels[j];
+            if(cover.isolated!=labels[i]->isolated)continue;
             for(size_t k=pieces.size();k;--k){
                 const auto a=pieces[k-1];
                 const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
@@ -120,7 +132,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
                 if(r<a.right)pieces.push_back({r,t,a.right,b,a.metres});
             }
         }
-        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,p.metres);
+        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,p.metres,labels[i]);
     }
     std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){return a.z>b.z;});
     if(quads.empty()) return false;
@@ -144,7 +156,8 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     const auto& hud=sample.hud;
     if(!c || (!s.gameHud && !s.worldLabels) || !hud || !sample.hudColor || !sample.info.cameraOnly ||
        !hud->current(now,sample.info.generation) || hud->extraRows>hud->height || hud->width!=sample.info.width ||
-       hud->height!=sample.info.height || !(s.worldScale>0.f))return {};
+       hud->height!=sample.info.height || !(s.worldScale>0.f) ||
+       (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows))return {};
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
         if(!init(d.Get()) || !partition(c,hud)) return {};
@@ -159,7 +172,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
                    const Eye& desk,const Eye& world,const good_render::Camera& anchor,const Pair& pair) const noexcept {
     if(!pair.image || !ready_ || !frame_ || pair.image->hud!=frame_ || !w || !h || !rt || !c)return false;
     Params p{};
-    const float rows=float(frame_->height+frame_->extraRows);
+    const float rows=float(frame_->rows());
     p.atlas[0]=frame_->height/rows;
     p.atlas[1]=frame_->extraRows/rows;
     p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
@@ -176,6 +189,10 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     bool labels=pair.names && words_ && relativeCamera(frame_->camera,anchor,delta) &&
         std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])<80 &&
         eyePointMatrix({frame_->lens,1,0,.08f},world,p.world,&delta);
+    if(labels){
+        p.grid[2]=4*frame_->lens.tanX/(world.right-world.left);
+        p.grid[3]=-4*frame_->lens.tanY/(world.up-world.down);
+    }
     if(!panel && !labels)return false;
     D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
     c->RSSetViewports(1,&vp);c->RSSetState(raster_.Get());

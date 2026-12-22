@@ -40,37 +40,56 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
          l<w && t<h && r>0 && b>0))return false;
     auto pixel=[](float p,unsigned n){return unsigned(std::clamp(p,0.f,float(n))+.5f);};
     out={pixel(l,w),pixel(t,h),pixel(r,w),pixel(b,h),metres};
+    // Keep the unclipped contact. Losing the first letters at a screen
+    // edge must not move the anchor toward the centre of the screen.
+    out.contact={.5f*(l+r),b};
+    const auto uv=[](float a){return uint64_t(a*65535.f+.5f);};
+    out.region=uv(vertex[0][6])|(uv(vertex[0][7])<<16)|
+               (uv(vertex[3][6])<<32)|(uv(vertex[3][7])<<48);
     return out.right>out.left+2 && out.bottom>out.top+2;
 }
 
-void HudQuads::capture(INT base) noexcept {
+bool HudQuads::capture(INT base) noexcept {
     auto* c=context_;
     ComPtr<ID3D11Buffer> vb,vs,ps;
     UINT stride=0,offset=0;
     c->IAGetVertexBuffers(0,1,&vb,&stride,&offset);
-    if(!vb || stride!=sizeof(HudQuadData::vertex[0]))return;
+    if(!vb || stride!=sizeof(HudQuadData::vertex[0]))return false;
     c->PSGetConstantBuffers(0,1,&ps);
-    if(!ps)return;
+    if(!ps)return false;
     D3D11_BUFFER_DESC desc{};
     ps->GetDesc(&desc);
-    if(desc.ByteWidth!=sizeof(HudQuadData::ps))return;
+    if(desc.ByteWidth!=sizeof(HudQuadData::ps))return false;
     c->VSGetConstantBuffers(0,1,&vs);
-    if(!vs)return;
+    if(!vs)return false;
     vs->GetDesc(&desc);
-    if(desc.ByteWidth!=sizeof(HudQuadData::vs))return;
+    if(desc.ByteWidth!=sizeof(HudQuadData::vs))return false;
     D3D11_PRIMITIVE_TOPOLOGY topology{};
     c->IAGetPrimitiveTopology(&topology);
-    if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)return;
+    if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)return false;
     vb->GetDesc(&desc);
     const auto start=uint64_t(offset)+uint64_t(base)*stride;
-    if(start+sizeof(HudQuadData::vertex)>desc.ByteWidth)return;
+    if(start+sizeof(HudQuadData::vertex)>desc.ByteWidth)return false;
+    // This game-generated text pass uses a 16-bit surface. Retain
+    // neither the resource nor its contents. A different batch can
+    // still use the regular image-and-range path.
+    if(edge_){
+        ComPtr<ID3D11ShaderResourceView> ink;
+        c->PSGetShaderResources(0,1,&ink);
+        D3D11_SHADER_RESOURCE_VIEW_DESC texture{};
+        if(ink)ink->GetDesc(&texture);
+        const bool sheet=texture.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D &&
+                         texture.Format==DXGI_FORMAT_B4G4R4A4_UNORM;
+        if(inside_ && !sheet)close();
+        if(!batch_.count && sheet)inside_=edge_(owner_,c,true);
+    }
     if(!batch_.read){
         ComPtr<ID3D11Device> d;
         c->GetDevice(&d);
         D3D11_BUFFER_DESC read{};
         read.ByteWidth=HudQuadBatch::limit*sizeof(HudQuadData);
         read.Usage=D3D11_USAGE_STAGING;read.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-        if(!d || FAILED(d->CreateBuffer(&read,nullptr,&batch_.read)))return;
+        if(!d || FAILED(d->CreateBuffer(&read,nullptr,&batch_.read)))return false;
     }
     // Buffer contents may be changed by the very next draw. Copy only
     // these 400 bytes now, then map the entire batch once the summary of
@@ -81,12 +100,14 @@ void HudQuads::capture(INT base) noexcept {
     c->CopySubresourceRegion(dst,0,at,0,0,vb.Get(),0,&box);
     c->CopySubresourceRegion(dst,0,at+offsetof(HudQuadData,vs),0,0,vs.Get(),0,nullptr);
     c->CopySubresourceRegion(dst,0,at+offsetof(HudQuadData,ps),0,0,ps.Get(),0,nullptr);
+    return true;
 }
 void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexcept {
-    dest.count=0;
+    dest.count=dest.isolated=0;
     if(c && context_==c && batch_.count){
         batch_.read.Swap(dest.read);
         dest.count=batch_.count;
+        dest.isolated=batch_.isolated;
         dest.farMetres=z;
     }
     clear();
@@ -101,7 +122,10 @@ std::vector<WorldCaption> HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w
         HudQuadData q;
         std::memcpy(&q,static_cast<const char*>(m.pData)+i*sizeof(q),sizeof(q));
         WorldCaption label{};
-        if(q.decode(w,h,farMetres,label))out.push_back(label);
+        if(q.decode(w,h,farMetres,label)){
+            label.isolated=i<isolated;
+            out.push_back(label);
+        }
     }
     c->Unmap(read.Get(),0);
     return out;

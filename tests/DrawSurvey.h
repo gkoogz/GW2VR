@@ -342,6 +342,9 @@ inline bool surfaceCopy(ID3D11DeviceContext* c,uint64_t count,Submit submit,
     return false;
 }
 inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
+#ifdef GW2VR_LAB
+    if(!inDraw)vr::HudQuads::boundary(c);
+#endif
     Command measure(c,n,false,false);
     if(n && !inspect(c,n,start,0,0,0,true))
         surfaceCopy(c,n,[&](auto* dst){
@@ -352,6 +355,9 @@ inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
     originalPlain(c,n,start);
 }
 inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UINT start,UINT base) {
+#ifdef GW2VR_LAB
+    if(!inDraw)vr::HudQuads::boundary(c);
+#endif
     Command measure(c,copies?n:0,false,true);
     if(n && copies && !inspect(c,n,start,0,copies,base,true))
         surfaceCopy(c,uint64_t(n)*copies,[&](auto* dst){
@@ -362,6 +368,9 @@ inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UIN
     originalMany(c,n,copies,start,base);
 }
 inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copies,UINT first,INT base,UINT start) {
+#ifdef GW2VR_LAB
+    if(!inDraw)vr::HudQuads::boundary(c);
+#endif
 #ifdef GW2VR_SIM
     passcensus::indexedInstanced(c,n,copies,base,first);
 #endif
@@ -376,7 +385,10 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
 }
 inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
 #ifdef GW2VR_LAB
-    if(n==6 && !inDraw)vr::HudQuads::observe(c,first,base);
+    if(!inDraw){
+        if(n==6)vr::HudQuads::observe(c,first,base);
+        else vr::HudQuads::boundary(c);
+    }
 #endif
 #ifdef GW2VR_SIM
     passcensus::indexed(c,n,first,base);

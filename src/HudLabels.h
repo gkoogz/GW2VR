@@ -6,6 +6,6 @@ namespace vr {
 // need to leave the GPU. Row pitch is in uint32_t, including padding.
 struct HudLabels {
     static bool separate(HudFrame&,const uint32_t* cells,unsigned pitch,const HudFrame* previous=nullptr,
-                         const std::vector<WorldCaption>& quads={});
+                         const std::vector<WorldCaption>& quads={},const uint32_t* nameMask=nullptr);
 };
 }

@@ -4,7 +4,7 @@ cbuffer Placement:register(b0) {
     float4 panelFlat,panelArc; // half extents, sine and cosine of the tilt
     float4 skillFlat,skillArc;
     float4 shape; // two vertical pivots, radius, curvature fraction
-    float4 grid;  // columns, reciprocal
+    float4 grid;  // columns, reciprocal, per-eye label scale
     float4 atlas; // native height ratio, tail offset, half texel UV
 };
 Texture2D<float4> artwork:register(t0);
@@ -33,7 +33,8 @@ float3 deskPoint(float2 uv,bool skill) {
     float3 shell=float3(2*e*meridian.x,e*e-1,2*e*meridian.y)/(e*e+1);
     return lerp(flatPoint,tilt(shell,arc.zw),shape.w)*shape.z;
 }
-Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2) {
+Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
+          float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4) {
     Vertex o;
     if(z<=0 && shape.w>0) {
         float first=floor(rect.x*grid.x+.00001);
@@ -43,13 +44,17 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         o.uv=lerp(rect.xy,rect.zw,float2(id&1,(id>>1)&1));
     }
     if(z>0) {
-        // Range-tagged artwork keeps its own world projection.
-        o.p=mul(float4((o.uv-.5)*float2(2,-2)*z,1,z),projection);
+        // The contact is in world space. Build the plate facing the
+        // current eyes, independent of the desktop camera's yaw/pitch.
+        // Use the same anchor for every part and every clipped fragment.
+        float2 at=contact.y>0 ? contact.xy:o.uv;
+        o.p=mul(float4((at+contact.zw-.5)*float2(2,-2)*z,1,z),projection);
+        o.p.xy+=(o.uv-at)*grid.zw*o.p.w;
     } else {
         float3 p=deskPoint(o.uv,z==-1);
         o.p=mul(float4(p.xy,1,p.z),desk);
     }
-    float offset=z==-2 ? atlas.y:0;
+    float offset=nameLayer>0 ? atlas.x+atlas.y:(z==-2 ? atlas.y:0);
     o.uv.y=o.uv.y*atlas.x+offset;
     o.box=rect;
     o.box.yw=clipY*atlas.x+offset;
