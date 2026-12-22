@@ -229,6 +229,20 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
         capture->start(c);
         expect(capture->active(),"Pose observer did not start");
     };
+    // Unlike an accepted draw, these have no matching argument tuple
+    // in the actor capture. The input layout is still bound throughout.
+    if(!sourceDevice) {
+        start(false,false);
+        const auto startedAt=std::chrono::steady_clock::now();
+        for(unsigned round=0;round<8;++round)
+            for(unsigned n=0;n<5000;++n)
+                capture->observe(c,n%2?fixtureCount:3*(n+2),n+30,INT(n%23)-10);
+        const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-startedAt).count();
+        std::printf("Actor filter, 5000 irrelevant calls, %.1f us.\n",elapsed/8);
+        capture->end(f.moment,true,avatar);
+        vr::PoseReadbackTest idle{c};
+        expect(!idle.poll(*capture) && !idle.queries,"Irrelevant draws scheduled a pose readback");
+    }
     auto submit=[&](float x) {
         auto s=body(x);
         c->UpdateSubresource(uniforms.Get(),0,nullptr,s.cb.data(),0,0);

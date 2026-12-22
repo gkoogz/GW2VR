@@ -32,6 +32,27 @@ class AnimationCapture {
                    first==b.first && base==b.base && format==b.format;
         }
     };
+    // A negative answer means no captured draw can have these arguments.
+    // Hash collisions only cost a normal Direct3D state check. A transient
+    // stream can legally move in both buffers, so it is keyed by count alone.
+    struct Arguments {
+        std::array<uint64_t,256> fixed{};
+        std::array<uint64_t,64> stream{};
+        static UINT key(UINT count,UINT first,INT base) noexcept {
+            return ((count*0x9e3779b9u)^(first*0x85ebca6bu)^(UINT(base)*0xc2b2ae35u))>>18;
+        }
+        void add(const Mesh& m) noexcept {
+            if(!m.vb) stream[(m.count>>6)&63]|=uint64_t(1)<<(m.count&63);
+            else {
+                const UINT k=key(m.count,m.first,m.base);
+                fixed[k>>6]|=uint64_t(1)<<(k&63);
+            }
+        }
+        bool possible(UINT count,UINT first,INT base) const noexcept {
+            const UINT k=key(count,first,base);
+            return ((fixed[k>>6]>>(k&63))&1) || ((stream[(count>>6)&63]>>(count&63))&1);
+        }
+    } arguments_;
     struct Hash {
         size_t operator()(const Mesh& m) const noexcept {
             return (size_t(m.vb)>>4) ^ (size_t(m.ib)<<3) ^ size_t(m.count)*293 ^
@@ -225,7 +246,7 @@ class AnimationCapture {
         return true;
     }
     void copy(ID3D11DeviceContext* c,UINT count,UINT first,INT base) {
-        if(!writing_ || count<6) return;
+        if(!writing_ || count<6 || !arguments_.possible(count,first,base)) return;
         auto& p=*writing_;
         Ptr<ID3D11VertexShader> vs;
         Ptr<ID3D11Buffer> vb,ib;
@@ -426,11 +447,13 @@ public:
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.constants.reset();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
             filtered_=source_->ready.load(std::memory_order_acquire);
+            arguments_={};
             // Hold space until each player binding arrives. A repeated
             // mesh needs all candidates for the identity check.
             for(const auto& pair:entries_) {
                 const auto& item=pair.second;
                 if(item.ambiguous || (filtered_ && !item.wanted(*source_))) continue;
+                arguments_.add(pair.first);
                 const auto& m=item.members;
                 bool protect=false;
                 for(unsigned j=0;j<m.count && !protect;++j) {
