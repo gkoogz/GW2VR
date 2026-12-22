@@ -40,6 +40,9 @@ struct PointerView {
     float deskYaw{};
     bool recentered{},orbit{};
     uint64_t epoch{};
+    // The arm controls framing. Physical lean and the difference
+    // between smoothed and source feet affect only the ray origin.
+    float offset[3]{};
     static PointerView direction(float heading,float pitch) noexcept {
         PointerView result;
         if(!std::isfinite(heading) || !std::isfinite(pitch)) return result;
@@ -60,14 +63,6 @@ struct PointerView {
         head.up[2]=s*x-c*z;
         bounds=limits;
         deskYaw=desk;recentered=true;
-    }
-    bool guide(const good_render::Camera& camera,float* ray,float& inverse,
-               Lens lens,float u,float v) const noexcept {
-        CameraDelta basis;
-        auto view=head;
-        std::copy_n(camera.position,3,view.position);
-        if(!relativeCamera(view,camera,basis)) return false;
-        return bounds.guide(basis.rotation,ray,inverse,lens,u,v,.065f);
     }
 };
 
@@ -90,8 +85,7 @@ struct DeskPointer {
             std::clamp(std::atan2(-arm[1],back)+std::atan(.8f*lens.tanY),-.34f,0.f);
         auto desk=PointerView::direction(heading,pitch).head;
         auto head=view.head;
-        std::copy_n(arm,3,desk.position);
-        std::copy_n(arm,3,head.position);
+        for(int k=0;k<3;++k) desk.position[k]=head.position[k]=arm[k]+view.offset[k];
         if(!continuous || !map || epoch!=view.epoch || orbit!=view.orbit) {
             // Use the same initial convergence distance as StereoFraming.
             map.inverseMetres=1.f/20.f;
@@ -102,7 +96,9 @@ struct DeskPointer {
         map.game=lens;
         const float half=std::min(view.bounds.left,view.bounds.right);
         map.desk={std::min(lens.tanX,.88f*half),lens.tanY};
-        return relativeCamera(desk,camera,map.seat) && relativeCamera(head,camera,map.head);
+        if(!relativeCamera(desk,camera,map.seat) || !relativeCamera(head,camera,map.head)) return false;
+        map.alignDesk();
+        return true;
     }
 
     // Intersect the CURRENT desk ray with a patch from the camera that
@@ -114,7 +110,7 @@ struct DeskPointer {
            !(inverse>=0 && inverse<12.5f)) return;
         read=sample.serial;
         auto eye=view.head;
-        for(int i=0;i<3;++i) eye.position[i]=arm[i]+(feet[i]-sample.feet[i]);
+        for(int i=0;i<3;++i) eye.position[i]=arm[i]+view.offset[i]+(feet[i]-sample.feet[i]);
         CameraDelta old{};
         if(!relativeCamera(eye,sample.relative,old)) return;
         const auto ray=map.direction(u,v);

@@ -2,6 +2,7 @@
 #include "Session.h"
 #include "PointerDepth.h"
 #include "PointerPress.h"
+#include "PointerRig.h"
 #include "PresentBudget.h"
 #include "FakeXR.h"
 #include "good_render.h"
@@ -44,7 +45,7 @@ struct Device {
         check(gpu->CreateTexture2D(&d, &initial, &tex), "Make test texture");
         return tex;
     }
-    unsigned read(ID3D11ShaderResourceView* v) {
+    unsigned read(ID3D11ShaderResourceView* v,UINT x=0,UINT y=0) {
         ComPtr<ID3D11Resource> res;
         ComPtr<ID3D11Texture2D> src, staging;
         v->GetResource(&res);
@@ -56,7 +57,8 @@ struct Device {
         ctx->CopyResource(staging.Get(), src.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
         check(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Read test image");
-        unsigned pixel = *static_cast<const unsigned*>(mapped.pData);
+        expect(x<d.Width && y<d.Height,"Test sample past end of texture");
+        unsigned pixel = static_cast<const unsigned*>(mapped.pData)[y*(mapped.RowPitch/4)+x];
         ctx->Unmap(staging.Get(), 0);
         return pixel;
     }
@@ -158,6 +160,75 @@ void pressPairs() {
     expect(!pair(150,5) && !pair(400,6) && !pair(415,8),"Compared across a missing pair or world");
     expect(!probe.eye(0,{},f.camera,&f,430,report) && !probe.eye(1,{},f.camera,nullptr,430,report) &&
            !pair(440,9),"Compared a one-eyed marker");
+}
+
+void latePress() {
+    constexpr int w=1921,h=1081;
+    constexpr float localHeight=4;
+    constexpr Lens lens{1.25f,.7f};
+    const float feet[]{221,15,-126};
+    const float before[]{221,19,-134};
+    const float after[]{221.7f,19,-134};
+    auto camera=PointerView::direction(0,0).head;
+    std::copy_n(before,3,camera.position);
+    camera.position[2]-=1;
+    HeadPoseSample pose{true,760,9};
+    Eye l{},r{};
+    l.position[0]=-.032f;r.position[0]=.032f;
+    l.left=-1.35f;r.right=1.35f;
+    for(bool orbit:{false,true}) {
+        l.position[0]=-.032f;r.position[0]=.032f;
+        const auto first=PointerRig::locate(pose,l,r,0,before,feet,orbit,18);
+        expect(first.bounds.valid() && first.arm[1]==localHeight,"No coherent pointer pose");
+        const auto projection=first.projection(camera,lens,.25f);
+        const auto input=PointerInput::bind({{},projection},camera,first);
+        FrameInfo old{};
+        old.mapped=true;old.generation=18;old.camera=camera;old.lens=lens;
+        old.cursorContact=projection.contact(.5f,.5f);
+        old.cursorX=old.cursorContact.x;old.cursorY=old.cursorContact.y;
+        old.grid=projection.grid(old.cursorContact,.5f,.5f,w,h);
+        old.grid.epoch=9;old.grid.inverseMetres=.25f;old.grid.orbit=orbit;
+        // The observer advances between the pick and the stereo pair.
+        // Include a real lean, distinct from that movement and from IPD.
+        l.position[0]+=.10f;r.position[0]+=.10f;
+        float lateFeet[]{after[0],feet[1],feet[2]};
+        const auto current=PointerRig::locate(pose,l,r,0,after,lateFeet,orbit,18);
+        auto paired=old;
+        ++paired.grid.presses;
+        expect(locatePointer(paired,current,800) && paired.grid.presses==1,
+               "Did not locate the cursor for the submitted pair");
+        const auto aimed=input.updated(current,800).pixel(w/2,h/2,w,h);
+        expect(aimed.x==int(paired.cursorX*w) && aimed.y==int(paired.cursorY*h) &&
+               paired.cursorContact.at(aimed.x,aimed.y,w,h) && aimed.x>w/2+90,
+               "Press used the previous seat instead of the rendered point");
+        PointerPress meter;
+        PointerPress::Report rep;
+        const auto present=[&](const FrameInfo& f,float movement,int tick) {
+            Eye eye{};
+            eye.position[0]=movement-.032f;eye.position[2]=-1;
+            meter.eye(0,eye,camera,&f,tick,rep);
+            eye.position[0]+=.064f;
+            return meter.eye(1,eye,camera,&f,tick,rep);
+        };
+        expect(!present(old,0,760) && present(paired,.8f,800) &&
+               rep.still==1 && rep.peak<.001f,"A late observer pulled the press sideways");
+        for(int i=0;i<12;++i) {
+            expect(locatePointer(paired,i&1?current:first,801+i),"Repeated packet invalidated");
+            expect(paired.cursorContact.at(i&1?aimed.x:w/2,aimed.y,w,h),"Pair accumulated a correction");
+        }
+        for(unsigned bad=0;bad<5;++bad) {
+            auto stale=current;
+            if(!bad) ++stale.generation;
+            if(bad==1) ++stale.epoch;
+            if(bad==2) stale.orbit=!orbit;
+            if(bad==3) stale.time=650;
+            if(bad==4) stale.time=850;
+            expect(!locatePointer(paired,stale,800) && !input.updated(stale,800).projection,
+                   "Reused a target through a transition");
+        }
+        paired.cursorX=-1;
+        expect(!locatePointer(paired,current,800),"A new pose brought back a hidden pointer");
+    }
 }
 
 void capturedPointer(Device& game) {
@@ -314,6 +385,7 @@ int main() try {
     }
     cursorReadback(game);
     pressPairs();
+    latePress();
     capturedPointer(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
@@ -397,12 +469,42 @@ int main() try {
         take();
         expect(xr.frame.info.cameraOnly && !xr.frame.color && !xr.frame.world && xr.frame.depth &&
                xr.frame.info.width==640 && xr.frame.info.height==360 && xr.frame.info.cursorContact.z==4 &&
-               other.read(xr.frame.depth.Get())==witness,"Native pointer depth or camera lost");
+               other.read(xr.frame.depth.Get(),64,22)==witness,"Native pointer depth or camera lost");
+        const auto tile=xr.frame.info.pointerTile;
+        float u=x,v=y;
+        expect(tile.cols==128 && tile.rows==128 && tile.width==320 && tile.height==180 &&
+               tile.left==129 && !tile.top && tile.local(u,v) && u==64.5f/128 && v==22.5f/128,
+               "Pointer crop changed the source pixel");
+        u=128.5f/320;v=y;
+        expect(!tile.local(u,v),"Picked an unrelated depth outside the shared tile");
         expect(xr.frame.info.grid && xr.frame.info.edge.x==0 && xr.frame.info.edge.y==.62f &&
                xr.frame.info.edge.light>0,"Native pick pixel replaced the physical mouse boundary");
+        // Leave an old GPU packet in the queue. A press and full-width
+        // motion on a later frame should update the hand immediately
+        // without claiming ownership of the old depth or camera.
+        grid.epoch=17;grid.inverseMetres=.08f;
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},{nullptr,0,true,grid}),
+               "No initial pick to leave in flight");
+        grid.x=1-.5f/grid.width;grid.y=.4f;grid.presses=1;
+        cameraFeed.onWorld(m);
+        expect(!cameraFeed.publish(color.Get(),.3f,.4f,DeskDrag::Follow,true,{.3f,.4f,8.f},{nullptr,0,true,grid}),
+               "Replaced a busy packet");
+        take();
+        expect(xr.frame.info.grid.presses==0 && xr.frame.info.grid.x<.01f,"Test did not hold the first pick");
+        auto waiting=xr.frame.info;
+        expect(cameraFeed.latest(waiting).valid && waiting.grid.x==grid.x && waiting.grid.presses==1 &&
+               waiting.edge.x==1 && waiting.cursorX==x && waiting.cursorContact.z==4.f,
+               "Busy camera delayed the hand, changed its click count or borrowed a newer pixel");
+        auto crossed=xr.frame.info;
+        ++crossed.grid.epoch;
+        cameraFeed.latest(crossed);
+        expect(crossed.cursorX<0,"Transferred a press through a recenter");
         cameraFeed.onWorld(m);
         expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},{nullptr,0,true}),
                "Native metadata publication");
+        cameraFeed.latest(waiting);
+        expect(waiting.cursorX<0 && waiting.cursorY<0,"A pending hand survived a camera drag");
         take();
         expect(xr.frame.info.cameraOnly && !xr.frame.info.grid && !xr.frame.info.edge.light &&
                xr.frame.info.zFar==m.z_far && !xr.frame.depth &&

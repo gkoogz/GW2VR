@@ -1927,6 +1927,31 @@ void pointerStereo(bool hardware=false) {
     const auto obstruction=f.render(pose(.032f),eyeDepth);
     expect(tipAt(obstruction,256) && obstruction.rgb==behind.rgb,"New foreground moved aim");
     expect(tipAt(f.render(pose(-.032f),eyeDepth),264),"Obstruction split the tip between eyes");
+    // The frame arrived with a crop around an earlier click. Only the
+    // texel for the NEW direction should restore the gold finish.
+    depths[150*W+250]=.02f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
+    const auto targetRight=f.render(pose(.032f),eyeDepth);
+    f.baseline=-.032f;
+    const auto targetLeft=f.render(pose(-.032f),eyeDepth);
+    m.cameraOnly=true;
+    m.pointerTile=PointerRect::tile(W,H,216,177);
+    std::vector<float> tile(128*128,1);
+    tile[(150-m.pointerTile.top)*128+250-m.pointerTile.left]=.02f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,tile.data(),128,128);
+    const auto tileLeft=f.render(pose(-.032f),eyeDepth);
+    f.baseline=.032f;
+    expect(f.render(pose(.032f),eyeDepth).rgb==targetRight.rgb &&
+           tileLeft.rgb==targetLeft.rgb && targetRight.rgb!=behind.rgb,
+           "A late pick sampled the old location or the wrong patch");
+    m.pointerTile=PointerRect::tile(W,H,0,0);
+    std::fill(tile.begin(),tile.end(),.02f);
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,tile.data(),128,128);
+    expect(f.render(pose(.032f),eyeDepth).rgb==behind.rgb,
+           "A late pick borrowed depth from the edge of an unrelated crop");
+    m.pointerTile={};m.cameraOnly=false;
+    depths[150*W+250]=.009f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     m.cursorContact={m.cursorX,m.cursorY,-1};
     expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"An occluder pulled a sky ray forward");
     m.cursorContact={m.cursorX,m.cursorY,0};

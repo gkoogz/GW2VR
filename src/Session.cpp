@@ -383,18 +383,34 @@ struct Runtime {
         }
 #endif
         sampleHead(ticket,when,anchor,flags.viewStateFlags);
+        // Stamp the pair before copying metadata for the late cursor.
+        // Both eyes must animate the wedge at the same instant, even
+        // when they use the same game packet as the previous pair.
+        frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         Theater theater;
 #ifdef GW2VR_LAB
-        if(inspecting && materialEyes.orbiting())
-            materialEyes.locateOrbit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings));
+        // Locate both eyes first. Carry only metadata and a depth view
+        // into the pair. Repeated packets retain the original hand and
+        // range, never a correction calculated for the preceding pair.
+        Sample pointer;
+        if(inspecting) {
+            const auto left=anchor.relative(poses[0],settings);
+            const auto right=anchor.relative(poses[1],settings);
+            if(materialEyes.orbiting()) materialEyes.locateOrbit(left,right);
+            const auto rig=materialEyes.locateHand(left,right,frame.info.generation);
+            pointerRig.store(rig);
+            if(settings.worldCursor) {
+                pointer.info=frame.info;
+                if(locatePointer(pointer.info,rig,GetTickCount64()))
+                    pointer.depth=frame.depth;
+                else pointer.info.mapped=false;
+            }
+        } else pointerRig.store({});
         // Live Depth has its own stable frame independent of desk rotation.
         if(!inspecting && !settings.demo && frame.info.height)
             theater.fit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),
                         settings.worldScale,float(frame.info.width)/frame.info.height);
 #endif
-        // One animation phase for the stereo pair including repeated
-        // source frames. Reduce time before conversion to float.
-        frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         const bool seated=theater.aperture.valid();
         const bool useHistory=!seated && settings.surround && !settings.demo && surroundReady
 #ifdef GW2VR_SIM
@@ -437,7 +453,7 @@ struct Runtime {
                     const auto& a=poses[0].pose.position;
                     const auto& b=poses[1].pose.position;
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
-                    materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &frame : nullptr,
+                    materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd);
                     return;
                 }

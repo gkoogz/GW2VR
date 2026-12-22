@@ -48,7 +48,6 @@ struct Addon {
 #ifdef GW2VR_LAB
     lab::Control labControl;
     PointerPick pick;
-    PointerView::Bounds pointerBounds{};
     PresentBudget presentBudget;
 #ifdef GW2VR_FRAME_AUDIT
     audit::PointerAudit pointerAudit;
@@ -60,15 +59,12 @@ struct Addon {
         pick.clear();
         axis::clearField();
     }
-    PointerView pointerView(uint64_t now) {
+    PointerRig currentRig(uint64_t now) {
         const auto pose=headSample.read();
-        if(!pose.valid || now<pose.stamp || now-pose.stamp>120) return {};
-        const float desk=xr.bridge.deskHeading();
-        auto view=PointerView::direction(desk+pose.yaw,pose.pitch);
-        view.orient(desk,pose.orientation,pointerBounds);
-        view.epoch=pose.epoch;
-        view.orbit=settings.cameraOrigin==2;
-        return view;
+        const auto rig=pointerRig.load();
+        if(!pose.valid || !rig.current(now,settings.cameraOrigin==2,xr.bridge.generation(),pose.epoch))
+            return {};
+        return rig;
     }
     void preparePointer() {
         pick.depth.newWorld();
@@ -80,9 +76,9 @@ struct Addon {
         CURSORINFO cursor{sizeof(CURSORINFO)};
         POINT point{};
         if(!GetCursorInfo(&cursor) || !axis::pointing(window,cursor,point) || !ScreenToClient(window,&point)) return;
-        const auto seat=lab::pointerSeat.load();
-        const auto view=pointerView(now);
-        pick.prepare(xr.bridge.pickSource(),now,aimAvatar.position,seat.current(now,view.orbit),view,point.x,point.y);
+        const auto rig=currentRig(now);
+        if(rig.time) pick.prepare(xr.bridge.pickSource(),now,aimAvatar.position,rig.arm,
+                                  rig.view(aimAvatar.position),point.x,point.y);
     }
     bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window) {
         const auto world=xr.bridge.pickSource();
@@ -90,20 +86,19 @@ struct Addon {
            axis::gameWindow!=window || !settings.lockHeading || !settings.desk ||
            !labControl.currentPair() || !labControl.walking() || axis::turning())
             return false;
-        const auto seat=lab::pointerSeat.load();
         const auto now=GetTickCount64();
-        const auto view=pointerView(now);
-        const auto* arm=seat.current(now,view.orbit);
-        if(!aimAvatar.valid || !arm || !view.bounds.valid()) return false;
+        const auto rig=currentRig(now);
+        if(!aimAvatar.valid || !rig.time) return false;
+        const auto view=rig.view(aimAvatar.position);
         // The input handoff briefly pauses the motor driving the game
         // camera. It does not move the observer. Keep mapping against
         // the actual pose right through a tap, even at zero motor speed.
-        const auto field=pick.update(dev,world,now,aimAvatar.position,pt.x,pt.y,
-                                     rc.right,rc.bottom,true,arm,view.orbit,&view);
+        pick.update(dev,world,now,aimAvatar.position,pt.x,pt.y,
+                    rc.right,rc.bottom,true,rig.arm,view.orbit,&view);
         const auto map=pick.aim.mapping();
         if(!map.projection || !pick.contact.z) return false;
         lastAimWindow=window;
-        axis::submitField(field,map.projection);
+        axis::submitPointer(PointerInput::bind(map,world.camera,rig));
         pt={pick.px,pick.py};
         return true;
     }
@@ -495,7 +490,6 @@ struct Addon {
             if(SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) axisWindow=desc.OutputWindow;
         }
         const bool arming=axisWindow && !axis::gameWindow.load();
-        pointerBounds=PointerView::Bounds::common(display.headsetFov[0],display.headsetFov[1]);
         axis::worldPointer=axisWindow && projected && labControl.currentPair() &&
             head.autoAim() && settings.worldCursor && !visible &&
             !ImGui::GetIO().WantCaptureMouse;
@@ -707,12 +701,12 @@ struct Addon {
 #ifdef GW2VR_FRAME_AUDIT
         if(worldPointer && aimAvatar.valid && axisWindow && axis::active(axisWindow)) {
             RECT client{};
-            const auto seat=lab::pointerSeat.load();
-            const auto view=pointerView(GetTickCount64());
+            const auto rig=currentRig(GetTickCount64());
+            const auto view=rig.view(aimAvatar.position);
             if(GetClientRect(axisWindow,&client))
                 pointerAudit.sample(audit::motionCheck.ms.load(),current.Get(),xr.bridge.pickSource(),
                                     aimAvatar.position,axis::worldPointer && !axis::turning(),
-                                    client.right,client.bottom,seat.current(GetTickCount64(),view.orbit),view.orbit,&view);
+                                    client.right,client.bottom,rig.time?rig.arm:nullptr,view.orbit,&view);
         }
 #endif
         if (pointer) {
@@ -741,6 +735,8 @@ struct Addon {
                                                        rc.right,rc.bottom);
                         motion.grid.presses=axis::worldClicks.load();
                         motion.grid.epoch=pick.aim.epoch();
+                        motion.grid.inverseMetres=map.projection.inverseMetres;
+                        motion.grid.orbit=settings.cameraOrigin==2;
                     }
                     // A free pick belongs to one camera, one compensated
                     // pixel and its depth. During a handoff an uncorrected
@@ -770,9 +766,9 @@ struct Addon {
                 // extend or renew an invisible pointer's input deadline.
                 const auto now=GetTickCount64();
                 if(!axis::worldPointer || axis::turning() || now>axis::fieldThrough) axis::clearField();
-                const auto seat=lab::pointerSeat.load();
+                const auto rig=currentRig(now);
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
-                            seat.current(now,settings.cameraOrigin==2),settings.cameraOrigin==2,pointerView(now));
+                            rig.time?rig.arm:nullptr,settings.cameraOrigin==2,rig.view(aimAvatar.position));
             } else releasePointer();
         }
         if(head.needsPatch()) {
@@ -837,7 +833,7 @@ struct Addon {
             if(count<110000 && (count%5==0 || !registered || audit::motionCheck.ms)) {
                 FILE* picks=nullptr;
                 if(!fopen_s(&picks,GW2VR_AUDIT_DIR "aim.tsv","a") && picks) {
-                    const auto field=axis::pointerField.load().field;
+                    const auto field=axis::pointerField.load().original.field;
                     const auto hover=axis::lastHover.load();
                     std::fprintf(picks,"%llu %.6f %.6f %.6f %.6f %u %ld %ld %u %u %u %u %u %u %u %.8g %.8g %.8g %llu\n",
                         GetTickCount64(),x,y,field.x,field.y,axis::mappedMoves.load(),hover.x,hover.y,
@@ -1396,11 +1392,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 34}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 35}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 34}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 35}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

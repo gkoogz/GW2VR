@@ -253,8 +253,13 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     if(drag==DeskDrag::FreeLook && std::isfinite(deskYaw) && std::isfinite(motion.turn) && motion.turn)
         deskYaw=std::remainder(deskYaw+motion.turn,6.28318530718f);
     if(!hadWorld_ && drag==DeskDrag::Disabled) desk_.reset();
+    const auto hand=hadWorld_ && mapped && contact.z && x>=0 && x<1 && y>=0 && y<1
+                    ? motion.grid:PointerGrid{};
+    if(hand) pointer_.sample(now,generation_.load(),hand.x,hand.y,hand.width,hand.height);
     {
         std::lock_guard lock(poseLock_);
+        hand_=hand;
+        handEdge_=hand?pointer_.at(now):PointerFlash{};
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
                       deskYaw,x,y,motion.feet,now,pendingCamera_.front);
     }
@@ -276,8 +281,14 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     const bool camera=motion.nativePair && stereo && panel==GamePanel::Ordinary;
     const bool pointing=camera && x>=0 && x<1 && y>=0 && y<1;
     auto transfer=d;
+    PointerRect tile{};
     if(camera) {
-        transfer.Width=transfer.Height=1;
+        const auto grid=descriptor(depth_.Get());
+        const auto u=pointing ? std::min(UINT(x*grid.Width),grid.Width-1):0;
+        const auto v=pointing ? std::min(UINT(y*grid.Height),grid.Height-1):0;
+        tile=PointerRect::tile(int(grid.Width),int(grid.Height),int(u),int(v));
+        transfer.Width=UINT(tile.cols);
+        transfer.Height=UINT(tile.rows);
         transfer.Format=DXGI_FORMAT_R32_FLOAT;
     }
     const bool trim=flatFrames_==90 && !stereo;
@@ -299,10 +310,8 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     const size_t count=camera ? size_t(pointing) : stereo ? 3 : 1;
     if (!locks.take(count)) { ++skipped; return false; }
     if(pointing) {
-        const auto grid=descriptor(depth_.Get());
-        const UINT u=std::min(UINT(x*grid.Width),grid.Width-1);
-        const UINT v=std::min(UINT(y*grid.Height),grid.Height-1);
-        const D3D11_BOX region{u,v,0,u+1,v+1,1};
+        const D3D11_BOX region{UINT(tile.left),UINT(tile.top),0,
+                               UINT(tile.left+tile.cols),UINT(tile.top+tile.rows),1};
         ctx->CopySubresourceRegion(slot_->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
     } else if(!camera) ctx->CopyResource(slot_->planes[0].tex.Get(), game);
     if (stereo && !camera) {
@@ -313,14 +322,13 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
-    const auto grid=stereo && mapped && contact.z ? motion.grid:PointerGrid{};
-    slot_->info.grid=grid;
-    if(grid) pointer_.sample(now,generation_.load(),grid.x,grid.y,grid.width,grid.height);
-    else pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
+    if(stereo) slot_->info.grid=hand;
+    if(!hand) pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     slot_->info.edge=pointer_.at(now);
     slot_->info.mapped=mapped;
     slot_->info.panel=stereo?GamePanel::Ordinary:panel;
     slot_->info.cameraOnly=camera;
+    if(pointing) slot_->info.pointerTile=tile;
     slot_->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
     slot_->ready = true;
     return true;
@@ -381,17 +389,26 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
 TrackedView Bridge::latest(FrameInfo& frame) {
     std::lock_guard lock(poseLock_);
     auto view=track_.at(frame.generation,CameraTrack::now());
-    // A compensated pixel belongs to the exact pose/depth used for
-    // that pick. A newer pixel on an older camera doubles its motion.
-    // Hiding, however, always takes priority over pending packets.
+    // A busy transfer may hold an older camera. Advance the physical
+    // hand through it, including its button count. The stereo worker
+    // projects it after locating both eyes. A compensated pixel from
+    // the newer camera would apply the same motion twice.
     if(!view.valid || view.x<0 || view.y<0) frame.cursorX=frame.cursorY=-1.f;
+    else if(frame.mapped && frame.grid) {
+        const auto& g=frame.grid;
+        if(hand_ && g.width==hand_.width && g.height==hand_.height &&
+           g.epoch==hand_.epoch && g.orbit==hand_.orbit) {
+            frame.grid=hand_;
+            frame.edge=handEdge_;
+        } else frame.cursorX=frame.cursorY=-1.f;
+    }
     else if(!frame.mapped && !frame.cameraOnly) {frame.cursorX=view.x;frame.cursorY=view.y;}
     return view;
 }
 void Bridge::reset() {
     desk_.reset();
     pointer_={};
-    {std::lock_guard pose(poseLock_);track_={};}
+    {std::lock_guard pose(poseLock_);track_={};hand_={};handEdge_={};}
     std::lock_guard guard(lock_);
     slot_.reset();
     world_.Reset();

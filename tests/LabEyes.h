@@ -13,6 +13,7 @@
 #include "CasterLayer.h"
 #include "ConeOverlap.h"
 #include "PointerPress.h"
+#include "PointerRig.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -72,17 +73,6 @@ inline std::atomic<float> observerYaw{std::numeric_limits<float>::quiet_NaN()};
 inline std::atomic<unsigned> shadowLayers{};
 inline std::atomic<float> avatarMargin{};
 inline std::atomic<float> fittedBack{},fittedHeight{},sourceFov{};
-// Publish one coherent, avatar-relative seat for cursor parallax. Never
-// use a pose from another camera mode or an old display session.
-struct PointerSeat {
-    float arm[3]{};
-    ULONGLONG time{};
-    bool orbit{};
-    const float* current(ULONGLONG now,bool expectedOrbit=false) const noexcept {
-        return orbit==expectedOrbit && time && now>=time && now-time<=150 ? arm : nullptr;
-    }
-};
-inline std::atomic<PointerSeat> pointerSeat{};
 inline std::atomic<PointerPress::Report> pointerPresses{};
 inline std::atomic<OrbitSample> wheelOrbit{}; // coherent absolute wheel sample for both eyes
 inline std::atomic<float> offCameraLight{.15f};
@@ -207,7 +197,7 @@ class Eyes {
     }
     ULONGLONG liveTime_{},nextTime_{};
     SceneContinuity continuity_;
-    bool delayed_{};
+    bool delayed_{},pointerReady_{};
     unsigned sequence_{}, building_{};
 #ifdef GW2VR_EYE_AUDIT
     EyeAudit audit_;
@@ -221,7 +211,7 @@ class Eyes {
     Heading heading_;
     static void releaseHeading() {
         avatarActive=false;
-        pointerSeat.store({});
+        pointerRig.store({});
         coneReading.store(ConeOverlap::Reading{});
         observerYaw=std::numeric_limits<float>::quiet_NaN();
     }
@@ -427,16 +417,14 @@ public:
 #endif
         const bool applied=observer_.orbit(anchor_,pairOrbit_,left,right);
         if(applied) avatarMargin=observer_.margin;
-        PointerSeat seat{};
-        if(observer_.valid) {
-            seat.time=GetTickCount64();
-            seat.orbit=true;
-            for(int k=0;k<3;++k) seat.arm[k]=observer_.pos[k]-observer_.avatar[k];
-        }
-        pointerSeat.store(seat);
 #ifdef GW2VR_EYE_AUDIT
         audit_.orbit(control.pos,pairOrbit_.reach,pairOrbit_.rise,pairOrbit_.side,applied);
 #endif
+    }
+    PointerRig locateHand(const Eye& left,const Eye& right,uint64_t generation) const {
+        if(!pointerReady_ || !observer_.valid || delayed_) return {};
+        return PointerRig::locate(headSample.read(),left,right,pairDeskYaw_,observer_.pos,
+                                  observer_.avatar,orbiting(),generation);
     }
     bool align(Eye& eye) {
         aligned_=false;
@@ -827,13 +815,7 @@ public:
         else if(!fixed || !live_ || !show || failed || !player_.valid ||
                 menuActive_ || age>1000 || oldWorld)
             boom_.reset();
-        PointerSeat pointer{};
-        if(fixed && lateFeet && observer_.valid) {
-            pointer.time=now;
-            for(int k=0;k<3;++k) pointer.arm[k]=observer_.pos[k]-observer_.avatar[k];
-        }
-        // Orbit's position is finalized after locating both eyes.
-        if(!orbiting()) pointerSeat.store(pointer);
+        pointerReady_=lateFeet && observer_.valid && (fixed || orbiting());
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;

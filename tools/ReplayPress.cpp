@@ -1,7 +1,10 @@
 // Re-run brief holds on previously saved pointer-study + pointer-planes
 // data. No window, device or input APIs. Motion between samples and the
-// physical hand are simulated. Use one Fixed Mode series per recording.
+// physical hand are simulated. Use one Fixed Mode series per recording
+// for depth tests. --motion takes individual Fixed or Orbit series.
 #include "PointerAim.h"
+#include "PointerRig.h"
+#include "Bridge.h"
 #include "ReferenceAim.h"
 #include <type_traits>
 #include <algorithm>
@@ -34,29 +37,45 @@ struct Pose {
     float heading{},pitch{},desk{};
     Vec seat{};
     PointerView::Bounds bounds{};
+    double ms{},age{};
+    PointerRig rig{};
+    good_render::Camera game{};
+    Lens lens{};
 };
-std::vector<Pose> poses(const Path& root) {
-    const auto series=root/"series"/"01";
+std::vector<Pose> poses(const Path& root,bool direct=false) {
+    const auto series=direct ? root:root/"series"/"01";
+    const bool orbit=std::filesystem::is_regular_file(series/"orbit.tsv");
     auto samples=table(series/"pairs.tsv","ms tick seq yaw pitch desk ");
     auto frusta=table(series/"frusta.tsv","tick seq h v ");
-    struct Eye {float left,right,up,down;};
     std::vector<Pose> out;
     std::string row,lens;
     while(std::getline(samples,row)) {
         require(out.size()<100000 && bool(std::getline(frusta,lens)),"Incomplete pose series");
-        double p[13]{},q[32]{};
+        double p[20]{},q[32]{};
         std::istringstream a(row),b(lens);
         for(auto& n:p) require(bool(a>>n) && std::isfinite(n),"Invalid pose");
         for(auto& n:q) require(bool(b>>n) && std::isfinite(n),"Invalid frustum");
         require(p[1]==q[0] && p[2]==q[1] && p[1]>0 && p[1]<1.e15 &&
                 (out.empty() || p[1]>=out.back().tick),"Mismatched pose clocks");
         const auto eye=[&](int i) {
-            return Eye{float(std::atan(q[i])),float(std::atan(q[i+1])),
-                       float(std::atan(q[i+3])),float(std::atan(q[i+2]))};
+            Eye e;
+            e.left=float(q[i]);e.right=float(q[i+1]);e.down=float(q[i+2]);e.up=float(q[i+3]);
+            return e;
         };
-        const auto bounds=PointerView::Bounds::common(eye(17),eye(28));
-        require(bounds.left>0,"No common field of view");
-        out.push_back({uint64_t(p[1]),float(p[3]+p[5]),float(p[4]),float(p[5]),{p[10],p[11],p[12]},bounds});
+        HeadPoseSample head{true,uint64_t(p[1]),1};
+        head.yaw=float(p[3]);head.pitch=float(p[4]);
+        const float u=std::sin(head.yaw*.5f),v=std::cos(head.yaw*.5f);
+        const float s=std::sin(head.pitch*.5f),c=std::cos(head.pitch*.5f);
+        head.orientation[0]=v*s;head.orientation[1]=u*c;
+        head.orientation[2]=-u*s;head.orientation[3]=v*c;
+        const float seat[]{float(p[10]),float(p[11]),float(p[12])};
+        const float feet[]{float(q[7]),float(q[8]),float(q[9])};
+        auto rig=PointerRig::locate(head,eye(17),eye(28),float(p[5]),seat,feet,orbit,1);
+        require(rig.time && (out.empty() || p[0]>=out.back().ms),"No common field or unordered pairs");
+        auto game=PointerView::direction(float(p[8]),float(p[9])).head;
+        for(int k=0;k<3;++k) game.position[k]=float(p[10+k]-p[13+k]);
+        out.push_back({head.stamp,float(p[3]+p[5]),head.pitch,rig.desk,{p[10],p[11],p[12]},
+                       rig.bounds,p[0],p[19],rig,game,{float(q[2]),float(q[3])}});
     }
     require(!out.empty(),"No paired eyes");
     return out;
@@ -328,9 +347,97 @@ template<class Aim> void study(const Path& root,Result (&results)[Count],SweepRe
     require(count>=47 && count<=int(lastPlane)+5,"Missing depth or too few samples");
     for(int k=0;k<18;++k) require(probes[k].last==(k<9 || probes[9].last?count:0),"Incomplete grid");
 }
+// Reconstruct feedback timing with the last recorded eye pose at or
+// before game capture. Windows tick resolution and unrecorded intra-frame
+// motion limit this comparison. The distances and hand are synthetic.
+struct MotionScore {
+    uint64_t steps{},two{},five{},outsideTile{};
+    double worst{};
+    void record(Vec a,Vec b,bool sampled) {
+        const auto change=degrees(a,b);
+        worst=std::max(worst,change);++steps;
+        two+=change>2;five+=change>5;outsideTile+=!sampled;
+    }
+    void print(const char* path) const {
+        std::printf("%s\t%llu\t%llu\t%llu\t%.4f\t%llu\n",path,
+                    steps,two,five,worst,outsideTile);
+    }
+};
+
+void motion(const Path& path,MotionScore& old,MotionScore& fresh) {
+    const auto views=poses(path,true);
+    constexpr int width=2560,height=1440;
+    constexpr float ranges[]{.5f,.25f,.1f,.05f,0.f};
+    constexpr float columns[]{.06f,.28f,.5f,.72f,.94f},rows[]{.12f,.5f,.88f};
+    struct Pair {Vec before,after;};
+    std::array<Pair,75> last{};
+    bool continuous=false;
+    for(size_t i=1;i<views.size();++i) {
+        const auto& v=views[i];
+        const auto& prev=views[i-1];
+        size_t j=i;
+        while(j && views[j].ms>v.ms-v.age) --j;
+        const auto& earlier=views[j];
+        const auto close=[](float a,float b) {return std::abs(std::remainder(a-b,6.283185307f))<.15f;};
+        if(!(v.ms>600 && v.age>=0 && v.age<=100 && v.ms-prev.ms<60 &&
+             v.ms-earlier.ms<=120 && close(v.desk,earlier.desk) && close(v.desk,prev.desk) &&
+             close(v.rig.yaw,prev.rig.yaw) && close(v.pitch,prev.pitch))) {
+            continuous=false;continue;
+        }
+        Sample eye;
+        eye.camera=v.game;eye.lens=v.lens;
+        std::copy_n(v.rig.origin,3,eye.arm);
+        // Express each tip in desk axes. A real mouse turn should move
+        // the world under the cursor, not count as pointer instability.
+        auto local=[&](PointerContact p) {
+            const auto ray=eye.direction(p);
+            const double s=std::sin(double(v.desk)),c=std::cos(double(v.desk));
+            return Vec{c*ray[0]+s*ray[2],ray[1],-s*ray[0]+c*ray[2]};
+        };
+        size_t slot=0;
+        for(float inverse:ranges) {
+            const auto map=earlier.rig.projection(v.game,v.lens,inverse);
+            const auto hover=PointerInput::bind({{},map},v.game,earlier.rig).updated(v.rig,v.tick);
+            for(float h:columns) for(float k:rows) {
+                const int x=int(width*h),y=int(height*k);
+                const float u=(x+.5f)/width,t=(y+.5f)/height;
+                FrameInfo f{};
+                f.camera=v.game;f.lens=v.lens;f.mapped=true;f.generation=1;
+                f.cursorContact=map.contact(u,t);
+                f.grid=map.grid(f.cursorContact,u,t,width,height);
+                f.grid.inverseMetres=inverse;f.grid.orbit=v.rig.orbit;f.grid.epoch=1;
+                f.cursorX=f.cursorContact.x;f.cursorY=f.cursorContact.y;
+                const auto tile=PointerRect::tile(width,height,int(f.cursorX*width),int(f.cursorY*height));
+                const auto before=local(f.cursorContact);
+                require(locatePointer(f,v.rig,v.tick),"Failed to register a test ray");
+                const auto after=local(f.cursorContact);
+                const auto q=hover.pixel(x,y,width,height);
+                require(hover.projection && f.cursorContact.at(q.x,q.y,width,height),
+                        "The queue and the stereo tip addressed different pixels");
+                auto& prior=last[slot++];
+                if(continuous) {
+                    old.record(before,prior.before,true);
+                    fresh.record(after,prior.after,tile.local(f.cursorX,f.cursorY));
+                }
+                prior={before,after};
+            }
+        }
+        continuous=true;
+    }
+}
 } // namespace
 
 int main(int argc,char** argv) try {
+    if(argc>1 && std::string(argv[1])=="--motion") {
+        require(argc>2,"Usage: ReplayPress --motion <series-directory> [<series-directory> ...]");
+        MotionScore old{},current{};
+        for(int i=2;i<argc;++i) motion(argv[i],old,current);
+        require(old.steps && current.steps==old.steps,"No continuous pairs");
+        std::puts("Stationary hand, modeled delay and range, recorded camera path");
+        std::puts("pose\tsteps\tover 2\tover 5\tpeak degrees\toutside test crop");
+        old.print("earlier");current.print("paired");
+        return 0;
+    }
     bool sweep=false,reference=false,early=false;
     int first=1;
     for(;first<argc;++first) {

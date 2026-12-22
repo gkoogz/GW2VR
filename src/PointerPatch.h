@@ -8,7 +8,21 @@ namespace vr {
 // here is a texel boundary. The cursor can be at any texel in the patch.
 struct PointerRect {
     static constexpr int side=129;
+    static constexpr int tileSide=128;
     int width{},height{},left{},top{},cols{},rows{};
+    // The shared GPU tile keeps a constant extent even at the edges.
+    // Slide the crop, never reallocate a texture as the hand moves.
+    static PointerRect tile(int w,int h,int x,int y) noexcept {
+        if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h) return {};
+        const int a=std::min(tileSide,w),b=std::min(tileSide,h);
+        return {w,h,std::clamp(x-a/2,0,w-a),std::clamp(y-b/2,0,h-b),a,b};
+    }
+    bool local(float& u,float& v) const noexcept {
+        if(!(width>0 && height>0 && u>=0 && v>=0 && u<1 && v<1)) return false;
+        const int x=int(u*width)-left,y=int(v*height)-top;
+        if(x<0 || y<0 || x>=cols || y>=rows) return false;
+        u=(x+.5f)/cols;v=(y+.5f)/rows;return true;
+    }
     static PointerRect around(int w,int h,int x,int y,bool desk) noexcept {
         if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h) return {};
         const int r=desk ? std::min(side/2,w/40) : 0;

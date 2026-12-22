@@ -348,6 +348,40 @@ int main(){
                 events[2].message==WM_LBUTTONUP && events[2].lParam==pos);
         clearField();
     }
+    // An XR pair can move the seat between the last free motion and
+    // button down. Use its exact projection with the game camera that
+    // owns the window. Never update the actual press coordinates.
+    {
+        using namespace vr;
+        const auto pos=MAKELPARAM(640,371);
+        const float feet[]{0,0,0},old[]{0,2,-6},now[]{1,2,-6};
+        auto camera=PointerView::direction(0,0).head;
+        std::copy_n(old,3,camera.position);
+        const HeadPoseSample pose{true,GetTickCount64(),5};
+        const auto initialRig=PointerRig::locate(pose,{}, {},0,old,feet,false,29);
+        const auto moved=PointerRig::locate(pose,{}, {},0,now,feet,false,29);
+        const auto origin=initialRig.projection(camera,{1,.75f},.25f);
+        const auto request=PointerInput::bind({{},origin},camera,initialRig);
+        pointerRig.store(initialRig);
+        submitPointer(request);
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,pos));
+        const auto previous=drain();
+        REQUIRE(previous.size()==1 && previous[0].lParam==pos);
+        pointerRig.store(moved);
+        REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+        REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+        const auto events=drain();
+        const auto p=moved.projection(camera,{1,.75f},.25f);
+        const auto tip=p.contact(640.5f/1280,.5f);
+        REQUIRE(tip.x>.62f && events.size()==3 && events[0].message==WM_MOUSEMOVE &&
+                events[0].lParam==MAKELPARAM(int(tip.x*1280),int(tip.y*743)));
+        REQUIRE(events[1].message==WM_LBUTTONDOWN && events[1].lParam==pos &&
+                events[2].message==WM_LBUTTONUP && events[2].lParam==pos);
+        pointerRig.store({});
+        MSG expiredMove{w,WM_MOUSEMOVE,0,pos};
+        REQUIRE(!mapHover(w,expiredMove) && expiredMove.lParam==pos);
+        clearField();
+    }
     // The mouse hasn't moved since the last visible hover, but a head
     // turn changed the corresponding GW2 pixel. Refresh it before the
     // original press without changing either physical button record.

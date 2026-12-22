@@ -12,6 +12,7 @@
 #include "PointerBounds.h"
 #include "OrbitSites.h"
 #include "PointerField.h"
+#include "PointerPatch.h"
 #include "good_render.h"
 namespace good_render { struct Moment; }
 
@@ -45,9 +46,10 @@ struct FrameInfo {
     PointerContact cursorContact{};
     GamePanel panel=GamePanel::Ordinary;
     // True VR has its own paired material packet. Its fast camera path
-    // carries at most one actual depth texel for the 3D pointer.
+    // carries at most one small GPU depth tile for the 3D pointer.
     bool cameraOnly{};
     PointerGrid grid{};
+    PointerRect pointerTile{};
 };
 
 struct SharedFrames;
@@ -103,6 +105,7 @@ public:
     // Called on the stereo thread once per eye pair. The producer never
     // waits for graphics commands, shared resources or GPU fences here.
     TrackedView latest(FrameInfo& frame);
+    uint64_t generation() const noexcept {return generation_.load();}
     float deskHeading() const noexcept {return desk_.yaw;}
     float sourceHeading() const noexcept {return desk_.previous;}
     bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr,OrbitSites* attempts=nullptr) const;
@@ -120,6 +123,8 @@ private:
     PointerBounds pointer_;
     std::mutex poseLock_;
     CameraTrack track_;
+    PointerGrid hand_{};
+    PointerFlash handEdge_{};
     unsigned flatFrames_ = 0;
     std::mutex lock_;
     std::shared_ptr<SharedFrames> slot_;

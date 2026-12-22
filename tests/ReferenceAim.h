@@ -5,6 +5,87 @@
 // Keep this out of the playable DLL. Its first-surface calibration is the
 // regression baseline, including the former displacement and edge limits.
 namespace vr {
+struct ReferenceBounds : PointerFrustum {
+    // Leave normal desk motion alone. As a held ray leaves the visible
+    // area, ease it into the outer margin of the visor. The original desk
+    // direction is never modified. Return through exactly the same arc.
+    bool guide(const float* r,float* ray,float& inverse,Lens lens,float u,float v,
+               float margin=.16f) const noexcept {
+        auto dot=[&](int i){return ray[0]*r[i]+ray[1]*r[i+1]+ray[2]*r[i+2];};
+        const float x=dot(0),y=dot(3),z=dot(6);
+        const bool calibrated=left>0;
+        const float horizontal=x<0?left:right,vertical=y<0?down:up;
+        const float side=calibrated ? std::max(std::abs(x)/horizontal,std::abs(y)/vertical) : std::hypot(x,y);
+        // Share the correction over the outer part of the image. A
+        // narrow band pins the whole edge to every small head movement.
+        const float inside=calibrated?1.f-margin:.90f,soft=calibrated?margin:.15f;
+        if(side<=inside*z) return false;
+        const float miss=side-inside*z;
+        const float radius=inside+soft*miss/(miss+soft*side);
+        // Behind the player azimuth is singular. Blend back onto the
+        // physical mouse before crossing the antipode, with zero endpoint
+        // velocity. Never wrap the pointer through the opposite edge.
+        float f=std::clamp((.3f-z/std::max(.0001f,side))/1.6f,0.f,1.f);
+        f=f*f*(3-2*f);
+        const float gain=(1-f)*radius/std::max(.0001f,side);
+        const float width=calibrated?std::min(lens.tanX,u<.5f?left:right):lens.tanX;
+        const float height=calibrated?std::min(lens.tanY,v<.5f?up:down):lens.tanY;
+        const float a=x*gain+f*(2*u-1)*width,b=y*gain+f*(1-2*v)*height;
+        for(int k=0;k<3;++k) ray[k]=a*r[k]+b*r[k+3]+r[k+6];
+        inverse*=gain;
+        return true;
+    }
+};
+inline bool referenceGuide(const PointerView& source,const good_render::Camera& camera,
+                           float* ray,float& inverse,Lens lens,float u,float v) noexcept {
+    CameraDelta basis;
+    auto view=source.head;
+    std::copy_n(camera.position,3,view.position);
+    if(!relativeCamera(view,camera,basis)) return false;
+    return ReferenceBounds{source.bounds}.guide(basis.rotation,ray,inverse,lens,u,v,.065f);
+}
+
+// Intersect the whole ray from the seat with the reachable portion
+// of GW2's frustum. In inverse seat depth, every plane test is
+// linear. When a turn leaves no exact intersection, choose the
+// least squared miss across all planes instead of changing anchors.
+struct PointerWindow {
+    float left,right,top,bottom;
+    static PointerWindow around(const PointerField& field,float u,float v,float step) noexcept {
+        const float x=PointerField::apply(u,field.x),y=PointerField::apply(v,field.y);
+        const float s=PointerField::maxShift;
+        return {std::max(x-step,PointerField::apply(u,-s)),std::min(x+step,PointerField::apply(u,s)),
+                std::max(y-step,PointerField::apply(v,-s)),std::min(y+step,PointerField::apply(v,s))};
+    }
+
+    float reachable(const float* t,Lens lens,const float* ray,float wanted) const noexcept {
+        const float x0=(2*left-1)*lens.tanX,x1=(2*right-1)*lens.tanX;
+        const float y0=(1-2*bottom)*lens.tanY,y1=(1-2*top)*lens.tanY;
+        struct Plane {float c,g;};
+        const Plane planes[]={
+            {ray[0]-x0*ray[2],t[0]-x0*t[2]},{x1*ray[2]-ray[0],x1*t[2]-t[0]},
+            {ray[1]-y0*ray[2],t[1]-y0*t[2]},{y1*ray[2]-ray[1],y1*t[2]-t[1]},
+            {ray[2]-.08f,t[2]},{ray[2],t[2]-.30f}};
+        const float maxQ=std::max(.6f,wanted);
+        float lo=0,hi=maxQ;
+        for(auto p:planes) {
+            if(p.g>0) lo=std::max(lo,-p.c/p.g);
+            else if(p.g<0) hi=std::min(hi,-p.c/p.g);
+            else if(p.c<0) {hi=-1;break;}
+        }
+        if(lo<=hi) return std::clamp(wanted,lo,hi);
+        lo=0;hi=maxQ;
+        for(unsigned i=0;i<20;++i) {
+            const float q=.5f*(lo+hi);
+            float slope=.01f*(q-wanted);
+            for(auto p:planes) slope+=p.g*std::min(0.f,p.c+p.g*q);
+            if(slope>0) hi=q;
+            else lo=q;
+        }
+        return lo;
+    }
+};
+
 // In Fixed Mode the game camera orbits independently of the observer.
 // Express the first pick as a direction from the observer, in the
 // original camera's axes. Moving a mouse changes only that direction.
@@ -298,7 +379,7 @@ private:
                 const auto window=PointerWindow::around(field_,u,v,travel);
                 float ray[3]{},q=inv_;
                 for(int k=0;k<3;++k) ray[k]=a_*r[k]+b_*r[3+k]+r[6+k];
-                const bool guided=seat && headset && headset->guide(current,ray,q,lens,u,v);
+                const bool guided=seat && headset && referenceGuide(*headset,current,ray,q,lens,u,v);
                 if(guided && ray[2]>.15f) {
                     // Express the constrained ray in current camera axes
                     // and solve for a real client coordinate as usual.

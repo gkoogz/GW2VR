@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include "PointerProjection.h"
+#include "PointerRig.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -211,7 +211,7 @@ inline thread_local HoverOpportunity hoverOpportunity{};
 inline std::atomic<POINT> orbitCursor{}; // unmodified visible screen pixel at entry
 inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMoves{};
 inline std::atomic<bool> worldPointer{};
-inline std::atomic<PointerMap> pointerField{};
+inline std::atomic<PointerInput> pointerField{};
 inline std::atomic<ULONGLONG> fieldThrough{};
 // Last free hover actually forwarded by this hook, in client pixels.
 // A queued, cancelled or superseded correction does not count.
@@ -243,12 +243,15 @@ inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
 inline void clearField() noexcept {
     clickAnchor=ClickAnchor{};
     fieldThrough=0;
-    pointerField=PointerMap{};
+    pointerField=PointerInput{};
     lastHover=POINT{-1,-1};
 }
-inline void submitField(PointerField field,PointerProjection projection={}) noexcept {
-    pointerField=PointerMap{field,projection};
+inline void submitPointer(PointerInput input) noexcept {
+    pointerField=input;
     fieldThrough=GetTickCount64()+90;
+}
+inline void submitField(PointerField field,PointerProjection projection={}) noexcept {
+    submitPointer(PointerInput{{field,projection}});
 }
 // GW2 picks from the last free pointer move. Button events are used
 // separately for travel/capture. Rewriting either button (even when both
@@ -262,7 +265,10 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     RECT r{};
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
-    const auto pixel=pointerField.load().pixel(p.x,p.y,r.right,r.bottom);
+    const auto input=pointerField.load();
+    const auto map=input.updated(pointerRig.load(),GetTickCount64());
+    if(input.generation && !map.projection) return false;
+    const auto pixel=map.pixel(p.x,p.y,r.right,r.bottom);
     msg.lParam=MAKELPARAM(pixel.x,pixel.y);
 #ifdef GW2VR_EYE_AUDIT
     ++mappedMoves;

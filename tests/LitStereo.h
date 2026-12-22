@@ -777,8 +777,10 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     // The click and its bounds share one measured contact plane. Reading
     // depth at the old impact would anchor the border to a different
     // object (or the sky) as soon as the mouse moved away from the edge.
-    uint2 at=min(uint2(mouseUV*desktopSize),desktopSize-1);
-    float z=sourceDepth.Load(int3(at,0));
+    // Outside the copied region the original pixel tells us nothing
+    // about the new target. Keep the contact and mark it uncertain.
+    uint2 at=min(uint2(saturate(mouseUV)*desktopSize),desktopSize-1);
+    float z=mouseUV.x<0 ? 1:sourceDepth.Load(int3(at,0));
     bool measured=z>0 && z<.998 && z*farPlane>.08;
     bool surface=heldDepth==0 ? measured : heldDepth>0;
     float w=surface ? (heldDepth>0 ? heldDepth:z*farPlane) : 1;
@@ -3592,6 +3594,11 @@ public:
                            {f.cursorContact.z?f.cursorContact.x:f.cursorX,f.cursorContact.z?f.cursorContact.y:f.cursorY},
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
                            {},0,{},0};
+        if(f.cameraOnly) {
+            const auto& tile=f.pointerTile;
+            if(tile.cols!=int(dw) || tile.rows!=int(dh) || !tile.local(data.uv[0],data.uv[1]))
+                data.uv[0]=-1;
+        }
         data.handX=f.grid?f.grid.x:data.tipUV[0];
         data.handY=f.grid?f.grid.y:data.tipUV[1];
         std::copy_n(f.grid.across,3,data.across);

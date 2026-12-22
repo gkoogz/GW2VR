@@ -528,7 +528,7 @@ void visorEdge() {
                 vr::relativeCamera(camera,view.head,local),"Cursor fixture basis");
         float held[]{base.rotation[6],base.rotation[7],base.rotation[8]};
         float inverse=.03f;
-        const bool guided=view.guide(camera,held,inverse,lens,.5f,.5f);
+        const bool guided=vr::referenceGuide(view,camera,held,inverse,lens,.5f,.5f);
         auto component=[&](int i) {
             return held[0]*local.rotation[i]+held[1]*local.rotation[i+3]+held[2]*local.rotation[i+6];
         };
@@ -553,15 +553,15 @@ void cursorBounds() {
     const vr::Lens lens{1.245f,.70f};
     float d=.01f;
     float lower[]{.78f,-1.10f,1};
-    require(!view.guide(game,lower,d,lens,.75f,.84f) && d==.01f,
+    require(!vr::referenceGuide(view,game,lower,d,lens,.75f,.84f) && d==.01f,
             "Visible desk pointer pulled into a circular guide");
     float upper[]{.78f,1.34f,1};
-    require(view.guide(game,upper,d,lens,.75f,.12f) && upper[1]<limits.up*upper[2],
+    require(vr::referenceGuide(view,game,upper,d,lens,.75f,.12f) && upper[1]<limits.up*upper[2],
             "Upper edge escaped the shared image");
     const float roll[]{0,0,.70710678f,.70710678f};
     view.orient(0,roll,limits);
     float right[]{1.35f,0,1};
-    require(!view.guide(game,right,d,lens,.75f,.5f),"Head roll ignored the lower eye field");
+    require(!vr::referenceGuide(view,game,right,d,lens,.75f,.5f),"Head roll ignored the lower eye field");
 }
 // Measure a registered contact independently, in the observer's axes.
 // The contact may move on the desktop when its depth changes. Its
@@ -642,7 +642,45 @@ void absoluteDesk() {
         }
     }
 }
+// With one registration per ray, a turn could move the RIGHT of the
+// mouse field around behind its own centre. Test the actual axes in
+// the visor, independent of clipping by a narrower game camera.
+void handOrder() {
+    using namespace vr;
+    constexpr PointerFrustum bounds{1.16f,1.13f,1.11f,1.63f};
+    constexpr Lens lens{1.245f,.70f};
+    const float arm[]{0,8,-8};
+    unsigned steps=0;
+    for(bool orbit:{false,true}) for(float pitch:{-.6f,0.f,.6f}) for(int deg=-180;deg<=180;deg+=2) {
+        const float yaw=deg*float(rad);
+        const float u=std::sin(.5f*yaw),v=std::cos(.5f*yaw);
+        const float a=std::sin(.5f*pitch),b=std::cos(.5f*pitch);
+        const float q[]{a*v,b*u,-a*u,b*v};
+        auto head=PointerView::direction(yaw,pitch);
+        head.orient(0,q,bounds);head.orbit=orbit;
+        auto camera=head.head;
+        std::copy_n(arm,3,camera.position);
+        DeskPointer p;
+        require(p.place(head,camera,lens,arm,false),"Missing order-test camera");
+        float lastY[33]{};
+        for(int j=0;j<=32;++j) {
+            float lastX=0;
+            for(int i=0;i<=32;++i) {
+                const auto r=p.map.direction((i+.5f)/33,(j+.5f)/33);
+                const float x=r.v[0]/r.v[2],y=r.v[1]/r.v[2];
+                require(r.v[2]>0 && x>=-bounds.left && x<=bounds.right &&
+                        y>=-bounds.down && y<=bounds.up,"A ray escaped the shared eye bounds");
+                if(i) require(x>lastX,"Rightward mouse travel reversed during a turn");
+                if(j) require(y<lastY[i],"Downward mouse travel reversed during a turn");
+                steps+=unsigned(i>0)+unsigned(j>0);
+                lastX=x;lastY[i]=y;
+            }
+        }
+    }
+    std::printf("Ordered %u horizontal and vertical mouse steps across both camera modes.\n",steps);
+}
 void run() {
+    handOrder();
     absoluteDesk();
     cursorBounds();
     visorEdge();

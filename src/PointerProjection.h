@@ -5,6 +5,13 @@
 namespace vr {
 struct PointerFrustum {
     float left{},right{},up{},down{};
+    static PointerFrustum tangents(const Eye& l,const Eye& r) noexcept {
+        struct Fov {float left,right,up,down;};
+        const auto angles=[](const Eye& eye) {
+            return Fov{std::atan(eye.left),std::atan(eye.right),std::atan(eye.up),std::atan(eye.down)};
+        };
+        return common(angles(l),angles(r));
+    }
     // Both eyes must be able to see the point. FOV angles can be
     // quite asymmetric even on headsets with square swapchains.
     template<class Fov> static PointerFrustum common(const Fov& l,const Fov& r) noexcept {
@@ -21,76 +28,6 @@ struct PointerFrustum {
             if(!(v>0 && std::isfinite(v))) return false;
         return true;
     }
-    // Leave normal desk motion alone. As a held ray leaves the visible
-    // area, ease it into the outer margin of the visor. The original desk
-    // direction is never modified. Return through exactly the same arc.
-    bool guide(const float* r,float* ray,float& inverse,Lens lens,float u,float v,
-               float margin=.16f) const noexcept {
-        auto dot=[&](int i){return ray[0]*r[i]+ray[1]*r[i+1]+ray[2]*r[i+2];};
-        const float x=dot(0),y=dot(3),z=dot(6);
-        const bool calibrated=left>0;
-        const float horizontal=x<0?left:right,vertical=y<0?down:up;
-        const float side=calibrated ? std::max(std::abs(x)/horizontal,std::abs(y)/vertical) : std::hypot(x,y);
-        // Share the correction over the outer part of the image. A
-        // narrow band pins the whole edge to every small head movement.
-        const float inside=calibrated?1.f-margin:.90f,soft=calibrated?margin:.15f;
-        if(side<=inside*z) return false;
-        const float miss=side-inside*z;
-        const float radius=inside+soft*miss/(miss+soft*side);
-        // Behind the player azimuth is singular. Blend back onto the
-        // physical mouse before crossing the antipode, with zero endpoint
-        // velocity. Never wrap the pointer through the opposite edge.
-        float f=std::clamp((.3f-z/std::max(.0001f,side))/1.6f,0.f,1.f);
-        f=f*f*(3-2*f);
-        const float gain=(1-f)*radius/std::max(.0001f,side);
-        const float width=calibrated?std::min(lens.tanX,u<.5f?left:right):lens.tanX;
-        const float height=calibrated?std::min(lens.tanY,v<.5f?up:down):lens.tanY;
-        const float a=x*gain+f*(2*u-1)*width,b=y*gain+f*(1-2*v)*height;
-        for(int k=0;k<3;++k) ray[k]=a*r[k]+b*r[k+3]+r[k+6];
-        inverse*=gain;
-        return true;
-    }
-};
-
-// Intersect the whole ray from the seat with the reachable portion
-// of GW2's frustum. In inverse seat depth, every plane test is
-// linear. When a turn leaves no exact intersection, choose the
-// least squared miss across all planes instead of changing anchors.
-struct PointerWindow {
-    float left,right,top,bottom;
-    static PointerWindow around(const PointerField& field,float u,float v,float step) noexcept {
-        const float x=PointerField::apply(u,field.x),y=PointerField::apply(v,field.y);
-        const float s=PointerField::maxShift;
-        return {std::max(x-step,PointerField::apply(u,-s)),std::min(x+step,PointerField::apply(u,s)),
-                std::max(y-step,PointerField::apply(v,-s)),std::min(y+step,PointerField::apply(v,s))};
-    }
-
-    float reachable(const float* t,Lens lens,const float* ray,float wanted) const noexcept {
-        const float x0=(2*left-1)*lens.tanX,x1=(2*right-1)*lens.tanX;
-        const float y0=(1-2*bottom)*lens.tanY,y1=(1-2*top)*lens.tanY;
-        struct Plane {float c,g;};
-        const Plane planes[]={
-            {ray[0]-x0*ray[2],t[0]-x0*t[2]},{x1*ray[2]-ray[0],x1*t[2]-t[0]},
-            {ray[1]-y0*ray[2],t[1]-y0*t[2]},{y1*ray[2]-ray[1],y1*t[2]-t[1]},
-            {ray[2]-.08f,t[2]},{ray[2],t[2]-.30f}};
-        const float maxQ=std::max(.6f,wanted);
-        float lo=0,hi=maxQ;
-        for(auto p:planes) {
-            if(p.g>0) lo=std::max(lo,-p.c/p.g);
-            else if(p.g<0) hi=std::min(hi,-p.c/p.g);
-            else if(p.c<0) {hi=-1;break;}
-        }
-        if(lo<=hi) return std::clamp(wanted,lo,hi);
-        lo=0;hi=maxQ;
-        for(unsigned i=0;i<20;++i) {
-            const float q=.5f*(lo+hi);
-            float slope=.01f*(q-wanted);
-            for(auto p:planes) slope+=p.g*std::min(0.f,p.c+p.g*q);
-            if(slope>0) hi=q;
-            else lo=q;
-        }
-        return lo;
-    }
 };
 
 // One immutable transform for a game frame. The game thread may receive
@@ -104,36 +41,111 @@ struct PointerProjection {
     float inverseMetres{};
     explicit operator bool() const noexcept {return game.valid() && desk.valid() && bounds.valid();}
 
+    // Limit the orientation of the whole pointing plane. A per-ray
+    // blend back toward the headset can reverse the order of neighbours,
+    // e.g. when only the right-hand side passes behind the observer.
+    // The centre stays on the desk through ordinary head movements.
+    void alignDesk() noexcept {
+        auto* d=seat.rotation;
+        const auto* h=head.rotation;
+        float trace=0;
+        for(int i=0;i<9;++i) trace+=d[i]*h[i];
+        const float angle=std::acos(std::clamp(.5f*(trace-1.f),-1.f,1.f));
+        constexpr float pi=3.141592654f;
+        const float limit=std::min(pi/4,.85f*std::atan(std::min(bounds.left,bounds.right)));
+        const float start=.9f*limit,peak=1.1f*limit;
+        if(angle<=start) return;
+        // Match the slope at both joins. At the antipode both the
+        // correction and its derivative vanish, independent of turn side.
+        const float f=std::clamp((angle-peak)/(pi-peak),0.f,1.f);
+        const float excess=angle-start;
+        const float a=angle<peak ? angle-.5f*excess*excess/(peak-start)
+                                 : limit*(1-f*f*(3-2*f));
+        if(a<.00001f) {std::copy_n(h,9,d);return;}
+        // Shortest rotation from the visor to the desk, in game axes.
+        float axis[3]{};
+        for(int i=0;i<3;++i) {
+            const int j=(i+1)%3,k=(i+2)%3;
+            for(int n=0;n<9;n+=3) axis[i]+=h[n+j]*d[n+k]-h[n+k]*d[n+j];
+        }
+        const float norm=std::hypot(axis[0],axis[1],axis[2]);
+        if(!(norm>.000001f)) {std::copy_n(h,9,d);return;}
+        for(auto& v:axis) v/=norm;
+        const float c=std::cos(a),s=std::sin(a);
+        for(int n=0;n<9;n+=3) {
+            const float t=axis[0]*h[n]+axis[1]*h[n+1]+axis[2]*h[n+2];
+            for(int i=0;i<3;++i) {
+                const int j=(i+1)%3,k=(i+2)%3;
+                d[n+i]=c*h[n+i]+s*(axis[j]*h[n+k]-axis[k]*h[n+j])+(1-c)*axis[i]*t;
+            }
+        }
+    }
+
     struct Ray {float v[3]{}; float length{};};
     Ray direction(float u,float v) const noexcept {
         const auto* r=seat.rotation;
-        const float x=(2*u-1)*desk.tanX,y=(1-2*v)*desk.tanY;
+        const float dx=(2*u-1)*desk.tanX,dy=(1-2*v)*desk.tanY;
         Ray ray;
-        for(int i=0;i<3;++i) ray.v[i]=x*r[i]+y*r[i+3]+r[i+6];
-        float unused=0;
-        bounds.guide(head.rotation,ray.v,unused,game,u,v);
+        for(int i=0;i<3;++i) ray.v[i]=dx*r[i]+dy*r[i+3]+r[i+6];
+        // A continuous angular taper at the four visor limits. This
+        // radial map is increasing even as an outer corner passes 90°.
+        const auto* h=head.rotation;
+        auto dot=[&](int k){return ray.v[0]*h[k]+ray.v[1]*h[k+1]+ray.v[2]*h[k+2];};
+        const float x=dot(0),y=dot(3),z=dot(6);
+        const float side=std::max(std::abs(x)/(x<0?bounds.left:bounds.right),
+                                  std::abs(y)/(y<0?bounds.down:bounds.up));
+        constexpr float inside=.75f,margin=1-inside;
+        if(side>inside*z && side>.000001f) {
+            const float arc=(std::atan2(side,z)-std::atan(inside))*(1+inside*inside);
+            const float gain=(inside+margin*arc/(margin+arc))/side;
+            for(int k=0;k<3;++k) ray.v[k]=(x*h[k]+y*h[k+3])*gain+h[k+6];
+        }
         ray.length=std::hypot(ray.v[0],ray.v[1],ray.v[2]);
         return ray;
     }
 
+    // Find the nearest observable point when a ray leaves the desktop
+    // image. Minimize squared distance to the game frustum in homogeneous
+    // coordinates, with a small cost for changing the measured range.
+    // A single convex objective avoids a jump as an intersection turns
+    // into a near miss at the top or side of a frame.
     PointerContact contact(float u,float v) const noexcept {
         if(!*this || !(u>=0 && u<1 && v>=0 && v<1)) return {};
         const auto ray=direction(u,v);
         const auto* t=seat.translation;
-        // The mouse spans the binocular view. A desktop corner can be
-        // behind the observer. Do not force the first or last mouse pixel
-        // onto a desktop edge the player cannot see.
+        const float a=game.tanX,b=game.tanY,wanted=ray.length*inverseMetres;
+        PointerContact hit{};
+        auto evaluate=[&](float q) {
+            const float x=ray.v[0]+t[0]*q,y=ray.v[1]+t[1]*q,z=ray.v[2]+t[2]*q;
+            const float nearZ=std::max(.08f,.30f*q),ax=std::abs(x),ay=std::abs(y);
+            // At fixed q the closest Z is the largest of the free
+            // solution and the stationary points on the active planes.
+            const float depth=std::max({nearZ,z,(z+a*ax)/(1+a*a),(z+b*ay)/(1+b*b),
+                                        (z+a*ax+b*ay)/(1+a*a+b*b)});
+            const float px=std::clamp(x,-depth*a,depth*a),py=std::clamp(y,-depth*b,depth*b);
+            hit={.5f+.5f*px/(depth*a),.5f-.5f*py/(depth*b),q>0 ? depth/q:-1.f};
+            float slope=(x-px)*t[0]+(y-py)*t[1]+(z-depth)*t[2];
+            if(nearZ>.08f && depth==nearZ)
+                slope-=.30f*(z-depth+a*(ax-std::abs(px))+b*(ay-std::abs(py)));
+            constexpr float regularizer=.032f;
+            return slope+regularizer*regularizer*(q-wanted);
+        };
+        // In the common case the first test accepts the exact contact.
+        const float slope=evaluate(wanted);
+        if(slope!=0) {
+            float lo=slope<0 ? wanted:0.f;
+            float hi=slope>0 ? wanted:std::max(wanted,.6f*ray.length);
+            if(lo>0 || evaluate(0)<0) {
+                for(int i=0;i<20;++i) {
+                    const float q=.5f*(lo+hi);
+                    if(evaluate(q)>0) hi=q;
+                    else lo=q;
+                }
+            }
+        }
+        if(!std::isfinite(hit.x) || !std::isfinite(hit.y) || !std::isfinite(hit.z)) return {};
         constexpr float end=1.f-0x1p-24f;
-        // The old displacement cap was relative to an unrelated client
-        // pixel. Every part of the game image is a legal intersection.
-        constexpr PointerWindow window{0,end,0,end};
-        const float q=window.reachable(t,game,ray.v,ray.length*inverseMetres);
-        const float z=std::max({ray.v[2]+t[2]*q,.08f,.30f*q});
-        const float x=.5f+.5f*(ray.v[0]+t[0]*q)/(z*game.tanX);
-        const float y=.5f-.5f*(ray.v[1]+t[1]*q)/(z*game.tanY);
-        if(!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(q)) return {};
-        return {std::clamp(x,window.left,window.right),std::clamp(y,window.top,window.bottom),
-                q>0 ? z/q:-1.f};
+        return {std::clamp(hit.x,0.f,end),std::clamp(hit.y,0.f,end),hit.z};
     }
 
     // A different depth can move the pick a long way across the

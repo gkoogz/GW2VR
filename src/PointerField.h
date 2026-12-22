@@ -24,6 +24,8 @@ struct PointerGrid {
     int width{},height{};
     unsigned presses{};
     uint64_t epoch{};
+    float inverseMetres{};
+    bool orbit{};
     explicit operator bool() const noexcept {
         return x>=0 && x<1 && y>=0 && y<1 && width>0 && height>0;
     }

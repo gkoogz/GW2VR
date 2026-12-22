@@ -1,0 +1,112 @@
+#pragma once
+#include "PointerAim.h"
+#include "HeadSample.h"
+
+namespace vr {
+// Keep one physical frame of reference for the game queue and both
+// eyes. All positions are in metres. The last completed XR locate owns
+// the pose. The most recent game camera still owns the clickable image.
+struct PointerRig {
+    float arm[3]{},origin[3]{};
+    float desk{},yaw{},pitch{},q[4]{};
+    PointerFrustum bounds{};
+    uint64_t time{},epoch{},generation{};
+    bool orbit{};
+
+    static PointerRig locate(const HeadPoseSample& pose,const Eye& left,const Eye& right,
+                             float heading,const float* seat,const float* avatar,
+                             bool orbit,uint64_t generation) noexcept {
+        if(!pose.valid || !pose.stamp || !pose.epoch || !generation ||
+           !std::isfinite(heading) || !seat || !avatar) return {};
+        PointerRig r;
+        r.bounds=PointerFrustum::tangents(left,right);
+        if(!r.bounds.valid()) return {};
+        r.time=pose.stamp;r.epoch=pose.epoch;r.generation=generation;r.orbit=orbit;
+        r.desk=heading;r.yaw=pose.yaw;r.pitch=pose.pitch;
+        std::copy_n(pose.orientation,4,r.q);
+        // The eye pair is in recentered XR coordinates before alignment.
+        // Convert the centre to GW2 coordinates. Neither eye by itself is
+        // the origin of the pointer, even with asymmetric eye positions.
+        const float s=std::sin(heading),c=std::cos(heading);
+        const auto mid=[&](int i) {return .5f*(left.position[i]+right.position[i]);};
+        const float x=mid(0),y=mid(1),z=-mid(2);
+        const float shift[]{x*c-z*s,y,x*s+z*c};
+        for(int i=0;i<3;++i) {
+            r.arm[i]=seat[i]-avatar[i];
+            r.origin[i]=seat[i]+shift[i];
+            if(!std::isfinite(r.arm[i]) || !std::isfinite(r.origin[i])) return {};
+        }
+        return r;
+    }
+    const float* current(uint64_t now,bool mode,uint64_t world,uint64_t tracking) const noexcept {
+        return time && now>=time && now-time<=120 && generation==world &&
+               epoch==tracking && orbit==mode ? arm:nullptr;
+    }
+    PointerView view(const float* feet) const noexcept {
+        auto v=PointerView::direction(desk+yaw,pitch);
+        v.orient(desk,q,bounds);
+        v.orbit=orbit;v.epoch=epoch;
+        for(int k=0;k<3;++k) v.offset[k]=(origin[k]-feet[k])-arm[k];
+        return v;
+    }
+    PointerProjection projection(const good_render::Camera& source,Lens lens,float inverse) const noexcept {
+        if(!time || !lens.valid() || !(inverse>=0 && inverse<=12.5f)) return {};
+        // Subtract the camera position first, so the matrix calculation
+        // stays in local coordinates even on a large map.
+        auto camera=source;
+        std::fill_n(camera.position,3,0.f);
+        DeskPointer d;
+        if(!d.place(view(source.position),camera,lens,arm,false)) return {};
+        d.map.inverseMetres=inverse;
+        return d.map;
+    }
+};
+inline std::atomic<PointerRig> pointerRig{};
+
+// Compact camera record for the message queue. No D3D pointer, lock on
+// the renderer, or button event ever crosses the XR/game boundary.
+struct PointerInput {
+    PointerMap original{};
+    float position[3]{},front[3]{},up[3]{};
+    uint64_t generation{},epoch{};
+    bool orbit{};
+    static PointerInput bind(PointerMap map,const good_render::Camera& camera,const PointerRig& rig) noexcept {
+        PointerInput input{map};
+        std::copy_n(camera.position,3,input.position);
+        std::copy_n(camera.front,3,input.front);
+        std::copy_n(camera.up,3,input.up);
+        input.generation=rig.generation;input.epoch=rig.epoch;input.orbit=rig.orbit;
+        return input;
+    }
+    PointerMap updated(const PointerRig& rig,uint64_t now) const noexcept {
+        if(!generation) return original;
+        if(!rig.current(now,orbit,generation,epoch)) return {};
+        good_render::Camera camera{};
+        std::copy_n(position,3,camera.position);
+        std::copy_n(front,3,camera.front);
+        std::copy_n(up,3,camera.up);
+        const auto p=rig.projection(camera,original.projection.game,original.projection.inverseMetres);
+        return p ? PointerMap{original.field,p}:PointerMap{};
+    }
+};
+
+// Re-evaluate one measured range from the actual observer for this
+// pair. Repeating a source frame must never integrate a previous update.
+template<class Frame>
+bool locatePointer(Frame& f,const PointerRig& rig,uint64_t now) noexcept {
+    const auto& g=f.grid;
+    if(!f.mapped || !g || !f.cursorContact.z || !(f.cursorX>=0 && f.cursorY>=0) ||
+       !rig.current(now,g.orbit,f.generation,g.epoch)) return false;
+    const auto p=rig.projection(f.camera,f.lens,g.inverseMetres);
+    const auto contact=p.contact(g.x,g.y);
+    if(!contact.z) return false;
+    auto next=p.grid(contact,g.x,g.y,g.width,g.height);
+    if(!next) return false;
+    next.presses=g.presses;next.epoch=g.epoch;
+    next.inverseMetres=g.inverseMetres;next.orbit=g.orbit;
+    f.grid=next;f.cursorContact=contact;
+    f.cursorX=(int(contact.x*g.width)+.5f)/g.width;
+    f.cursorY=(int(contact.y*g.height)+.5f)/g.height;
+    return true;
+}
+} // namespace vr

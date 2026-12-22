@@ -1,6 +1,36 @@
-# GW2VR 0.9.49.34 · Experimental rendering review
+# GW2VR 0.9.49.35 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Cursor motion in 0.9.49.35
+
+**Why the wedge could move.** The game image and the two eyes can describe different moments. A pointer placed from the earlier camera can be particularly far off when the player is walking or orbiting. A newer press could also wait behind an older image transfer. There was a separate problem at large head angles, where correcting each ray independently could reverse the order of two mouse positions.
+
+**How the position reaches the eyes.** The add-on projects the mouse from the same seat, orbit and physical lean used to render the pair. The game’s hover handler uses the latest published pose between frames. New hand positions and presses can pass a pending image transfer within the same world, tracking epoch, camera mode and client size. A drag or tracking reset invalidates the old contact. The pointing area turns as a unit at large head angles. Button coordinates, steering and Depth Mode keep their existing controls.
+
+**Recorded motion.** The following comparison uses the same 0.9.49.35 mapping on both sides. The earlier column uses a pose from the past based on the recorded age of the source frame. The paired column uses the pose for the current stereo pair. We held 15 simulated mouse positions at five assumed ranges from 2 m to infinity. Each comparison measures the change in tip direction relative to the desk between consecutive valid pairs. The replay also checks that the hover handler and the eyes agree on the requested game pixel at a common pose.
+
+| Recorded paths | Comparisons | Earlier steps over 5° | Paired steps over 5° | Earlier peak | Paired peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four walks in Fixed Mode | 281,775 | 1,697 | 0 | 22.09° | 3.91° |
+| Two Orbit mode paths | 141,075 | 12,420 | 0 | 42.41° | 3.95° |
+| All 153 paths, including the six above | 8,900,625 | 39,283 | 115 | 42.41° | 6.86° |
+
+Most of the other recordings are stationary. The input comes from local game captures with simulated head motion. These counts include intentional corrections at the limits of the headset view. The test skips startup, long gaps, stale poses and discontinuous turns. It cannot estimate the probability of missing a click on a real headset.
+
+The 115 remaining large steps came from seven pairs of consecutive poses across five recordings. The simulated headset turned 5.29° to 7.02° between poses. Each tip moved less than the headset. None used the center mouse column. This check identifies when the motion occurred. It cannot establish how comfortable those edge corrections feel.
+
+**Limits.** When the two cameras see different objects, GW2 still owns selection. If a point lies outside the game’s field, the nearest reachable pick can hit the edge. A small step toward that limit can yield very little motion. The test of the intended rays checks horizontal and vertical order across full turns. It does not prove that every ray reaches a distinct object. A 128 × 128 depth tile allows the later pose to look up the correct texel. In the 2560 × 1440 replay 76,504 paired samples left that tile, including 24,765 in Orbit mode. The wedge uses silver for an unconfirmed surface instead of borrowing the previous pixel’s depth.
+
+**Button and depth tests.** In the separate three-scene depth sweep described below, 92 of 224,175 steps exceeded 5° and none exceeded 8°. There were 2,744 surface differences above 5°, essentially unchanged from 2,743 in 0.9.49.34. All four press conditions stayed below 0.001° difference for 6,048 matched returns each. A transfer test held a GPU image in the queue while the hand crossed the window and pressed. It checked that the fresh press reached the renderer and the next drag cleared the pick.
+
+The `MouseHandoff` test passed 120 consecutive runs using a hidden window and simulated input. Each run checked 24 ways a button press can arrive, with zero displaced tips, stale hovers or unexpected buttons. `CameraAim` checked 2,293,632 horizontal and vertical steps at three head pitches in both camera modes. The intended rays kept their order. `PointerStereoHardware` compared the wedge in both eyes with a full depth image and an off-center tile. A physical Steam Frame playtest of this version is still outstanding.
+
+To repeat the motion comparison, build `ReplayPress`. Give it individual series folders containing `pairs.tsv` and `frusta.tsv`. An `orbit.tsv` in a folder identifies an Orbit recording. The test has no game or desktop input.
+
+```powershell
+.\ReplayPress.exe --motion $fixedSeries $orbitSeries
+```
 
 ## Pointing in 0.9.49.34
 
