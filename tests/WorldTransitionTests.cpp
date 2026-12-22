@@ -44,7 +44,12 @@ void postInterval() {
 // The attachment rewrites two dynamic buffers in the game context.
 // No input, file capture or real game process is needed.
 struct TestActor {
+    unsigned updates{},active{},calibrated{},overlap{};
     ComPtr<ID3D11InputLayout> skin;
+    ComPtr<ID3D11VertexShader> second;
+    // Rigid world transforms in sixteen distinct draw bindings give
+    // the production camera verifier an independent world-space basis.
+    std::array<ComPtr<ID3D11Buffer>,16> witnesses;
     ComPtr<ID3D11Buffer> torso,faces,bodyCB,partCB,part,triangles;
     static constexpr UINT count=6,vertices=666,step=56;
     const std::array<uint16_t,count> indices{{0,1,2,2,1,vertices-1}};
@@ -66,6 +71,12 @@ struct TestActor {
         };
         const float body[4][4]={{-.18f,0,2.8f,0},{.18f,0,2.8f,0},{-.18f,-.52f,2.8f,0},{.18f,-.52f,2.8f,0}};
         const uint16_t ids[]{0,1,2,2,1,3};
+        auto code=drawfixture::compile("cbuffer Camera : register(b0) { row_major float4x4 view; };"
+            "float4 main(float3 p : POSITION) : SV_Position { return mul(float4(p,1),view); }","vs_5_0");
+        expect(SUCCEEDED(f.device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&second)),
+            "Second actor shader");
+        drawsurvey::batch.program(second.Get(),code->GetBufferPointer(),code->GetBufferSize());
+        for(auto& vb:witnesses) vb=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         torso=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         faces=make(D3D11_BIND_INDEX_BUFFER,sizeof ids,D3D11_USAGE_IMMUTABLE,ids);
         bodyCB=make(D3D11_BIND_CONSTANT_BUFFER,16656,D3D11_USAGE_DEFAULT);
@@ -78,11 +89,18 @@ struct TestActor {
         auto* c=f.ctx.Get();
         auto& batch=drawsurvey::batch;
         auto& pose=batch.animation();
-        if(!full && pose.available()) pose.start(c);
-        auto upload=[&](ID3D11Buffer* cb,float dx) {
+        if(!full) {
+            ++updates;
+            if(pose.available()) pose.start(c);
+            if(pose.active()) {
+                ++active;
+                if(pose.feed()->ready.load(std::memory_order_acquire)) ++calibrated;
+            }
+        }
+        auto upload=[&](ID3D11Buffer* cb,float dx,float dy=0.f) {
             std::array<uint8_t,16656> raw{};
             XMFLOAT4X4 projection;
-            XMStoreFloat4x4(&projection,XMMatrixTranslation(dx,0,0)*
+            XMStoreFloat4x4(&projection,XMMatrixTranslation(dx,dy,0)*
                 XMMatrixPerspectiveFovLH(XM_PIDIV2,drawfixture::aspect,.1f,drawfixture::farZ));
             std::memcpy(raw.data(),&projection,sizeof projection);
             const float transform[]={1,0,0,0,0,1,0,0,0,0,1,2.8f};
@@ -90,15 +108,24 @@ struct TestActor {
             c->UpdateSubresource(cb,0,nullptr,raw.data(),0,0);
             c->VSSetConstantBuffers(0,1,&cb);
         };
+        auto* shader=f.vs.Get();
         auto draw=[&](ID3D11InputLayout* layout,ID3D11Buffer* vb,UINT stride,ID3D11Buffer* ib) {
             const UINT zero=0;
             c->IASetInputLayout(layout);
             c->IASetVertexBuffers(0,1,&vb,&stride,&zero);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,0);
-            if(full) batch.sample(c,f.vs.Get(),count,0,0);
+            if(full) batch.sample(c,shader,count,0,0);
             else if(pose.active()) pose.observe(c,count,0,0);
             c->DrawIndexed(count,0,0);
         };
+        upload(bodyCB.Get(),-f.camera.position[0],-f.camera.position[1]);
+        for(unsigned i=0;i<witnesses.size();++i) {
+            shader=i%2?second.Get():f.vs.Get();
+            c->VSSetShader(shader,nullptr,0);
+            draw(skin.Get(),witnesses[i].Get(),16,faces.Get());
+        }
+        shader=f.vs.Get();
+        c->VSSetShader(shader,nullptr,0);
         upload(bodyCB.Get(),x);
         draw(skin.Get(),torso.Get(),16,faces.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
@@ -207,7 +234,9 @@ struct Host {
         c->PSSetSamplers(0,1,sampler.GetAddressOf());
         c->PSSetShaderResources(0,1,tex.GetAddressOf());
         scene.camera.position[1]=1.9f;
-        const float avatar[]{0,0,2.8f};
+        // Global projections are ambiguous near the map origin.
+        if(withActor) scene.camera.position[0]=18.f;
+        const float avatar[]{scene.camera.position[0],0,2.8f};
         std::memcpy(data+8,avatar,sizeof avatar);
         put(1104,48);
         api.SwapChain=static_cast<IDXGISwapChain*>(chain.Get());
@@ -223,7 +252,7 @@ struct Host {
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
         settings.stereo=true;
-        settings.renderScale=.5f;
+        settings.renderScale=withActor?.60f:.50f;
         settings.hud=settings.cursor=false;
         const auto id=adapterId(gpu);
         fake::reset(id);
@@ -264,7 +293,16 @@ struct Host {
             if(frame==Frame::NoCamera) m.camera=nullptr;
             if(frame==Frame::NoDepth) m.linear_depth=nullptr;
             m.mumble_link=reinterpret_cast<const Mumble::Data*>(data);
-            if(sceneVisible && control.waiting && drawsurvey::arming.load()==ctx) {
+            if(actor && sceneVisible) {
+                // The game continues drawing while a scene is being read or prepared.
+                // Only a newly opened depth pass owns the complete-scene capture.
+                const bool between=drawsurvey::phase==drawsurvey::Phase::Off;
+                if(between && control.waiting) ++actor->overlap;
+                actor->draw(scene,!between,.18f*std::sin(.054f*serial));
+                control.observe(m);
+                m.moment=good_render::MOMENT_AFTER_DECALS;
+                control.observe(m);
+            } else if(sceneVisible && control.waiting && drawsurvey::arming.load()==ctx) {
                 drawsurvey::Drawing withinQuery;
                 expect(control.acceptsWorld(m),"Nested opaque calibration callback was dropped");
                 control.observe(m);
@@ -288,6 +326,11 @@ struct Host {
                             drawsurvey::surfaceCopy(ctx,fixtureCount,[](auto*){},fixtureCount,first,1);
                     } else if(control.waiting) {
                         drawsurvey::batch.sample(ctx,scene.vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+                    if(actor) {
+                        ctx->VSSetShader(actor->second.Get(),nullptr,0);
+                        drawsurvey::batch.sample(ctx,actor->second.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+                        ctx->VSSetShader(scene.vs.Get(),nullptr,0);
+                    }
                         ++drawsurvey::eligible;
                     }
                     measurement.finish();
@@ -297,7 +340,6 @@ struct Host {
                     control.observe(m);
                 }
             }
-            if(actor && sceneVisible) actor->draw(scene,control.waiting,.18f*std::sin(.054f*serial));
             m.moment=good_render::MOMENT_WORLD_FINISHED;
             control.observe(m);
             xr.bridge.onWorld(m);
@@ -854,13 +896,15 @@ void exerciseActorPipeline(ID3D11Device* gpu) {
     auto host=std::make_unique<Host>(gpu,true);
     host->play();
     const auto started=GetTickCount64();
-    unsigned armed{},recognized{},both{},animated{};
+    unsigned armed{},recognized{},both{},animated{},registered{},warmup{},postBase{};
     for(;;) {
         auto& h=*host;
         const float phase=.054f*h.serial;
-        fake::setHead({.13f*std::sin(phase),0,0});
+        fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
+        // A post can publish its last pose and switch to a new scene.
+        // Follow the producer that issued the draw across that handoff.
+        const auto live=drawsurvey::batch.animation().feed();
         h.post(Frame::World);
-        const auto& live=drawsurvey::batch.animation().feed();
         if(live && live->ready.load(std::memory_order_acquire)) {
             ++armed;
             if(live->pieces.size()==1 && live->vertexBudget==TestActor::vertices*TestActor::step) {
@@ -869,20 +913,37 @@ void exerciseActorPipeline(ID3D11Device* gpu) {
                 for(unsigned i=1;i<live->cohort.size();++i) if(live->cohort[i] && live->selected[i]) ++used;
                 both+=used==2;
                 const auto frame=std::atomic_load(&live->latest);
-                if(frame && frame->count && frame->vertices.size()==TestActor::vertices*TestActor::step)
+                if(frame && frame->count && frame->vertices.size()==TestActor::vertices*TestActor::step) {
                     ++animated;
+                    registered+=frame->registered;
+                }
             }
         }
         const auto report=h.xr.status().pacing;
-        if(report.serial || GetTickCount64()-started>8000) {
+        if(report.serial!=warmup || GetTickCount64()-started>16000) {
             const auto& a=report.evidence.actor;
             std::printf("Actor pipeline posts %u ready %u recognized %u both %u updated %u. "
                 "Pairs %u joined %u, parts %u streamed %u animated %u, changes %u, mixed %u unequal %u, "
                 "backward %u, full scenes %u, duration %.1f ms.\n",
-                h.serial,armed,recognized,both,animated,a.pairs,a.joined,a.parts,a.streamed,
+                h.serial-postBase,armed,recognized,both,animated,a.pairs,a.joined,a.parts,a.streamed,
                 a.animated,a.changed,a.mixed,a.unequal,a.reversed,report.fresh,report.elapsedMs);
+            std::printf("Animation opportunities %u overlapping %u active %u calibrated %u.\n",h.actor->updates,
+                h.actor->overlap,h.actor->active,h.actor->calibrated);
+            std::printf("Registered %u.\n",registered);
             std::printf("Repair tags / updates L %u/%u R %u/%u.\n",a.repair[0].tagged,a.repair[0].moved,
                         a.repair[1].tagged,a.repair[1].moved);
+            std::printf("Continuous %u changes %u longest %.2f ms. Holds reaching 100/200 ms %u/%u. Early copies %u.\n",
+                        report.poseIntervals,report.poseChanges,report.maxHold,report.held100,report.held200,
+                        report.evidence.poses.earlyFence);
+            expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
+            if(!warmup && report.serial) {
+                warmup=report.serial;
+                postBase=h.serial;
+                armed=recognized=both=animated=registered=0;
+                h.actor->updates=h.actor->overlap=h.actor->active=h.actor->calibrated=0;
+                continue;
+            }
+            expect(warmup && report.serial!=warmup && registered,"Missing camera-verified steady actor samples");
             for(auto& eye:a.repair) expect(eye.moved && eye.moved==a.animated && eye.moved==eye.tagged,
                                            "An animated part bypassed pose-aware repair");
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
@@ -911,8 +972,10 @@ int main(int argc,char** argv) try {
     }
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
-    const bool actor=argc==2 && !std::strcmp(argv[1],"--player-hardware");
-    const bool warp=!actor && vr::test::software((soak || idle) ? 2 : argc,argv,true);
+    const bool player=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player");
+    const bool native=argc==2 && !std::strcmp(argv[1],"--player-hardware");
+    const bool actor=player || native;
+    const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
     const auto sample=[](const char* phase) {
         char line[320];
         SessionResources::read(nullptr).report(line,sizeof line);
