@@ -7,8 +7,26 @@ Texture2D<float4> beforeNames:register(t5);
 Texture2D<float4> afterNames:register(t6);
 Texture2D<float4> beforeMoreNames:register(t7);
 Texture2D<float4> afterMoreNames:register(t8);
+Texture2D<float4> lettering:register(t9);
 SamplerState scaled:register(s0);
 cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
+cbuffer Compass:register(b1) {float4 mapTransform[15];}
+// The minimap is an opaque, already-composited control. A subtraction
+// against the world can lose its dark roads and borders. Keep the
+// original colour of its interior, including any covering window.
+bool compassTile(uint2 at) {
+    if((flags&32)==0 || at.x<size.x/2) return false;
+    float4 x=mapTransform[0],y=mapTransform[1],w=mapTransform[4],h=mapTransform[5];
+    float2 unit=.5*size*float2(x.x,y.y);
+    float2 origin=(.5+float2(.5,-.5)*float2(x.w,y.w))*size+unit*float2(w.w,-h.w);
+    float4 r=float4(origin.x,origin.y-unit.y*h.y,origin.x+unit.x*w.x,origin.y);
+    float2 extent=r.zw-r.xy;
+    bool valid=all(unit>.35) && all(unit<4) && abs(unit.x-unit.y)<.002 &&
+        abs(x.y)+abs(y.x)+abs(w.y)+abs(h.x)<.0001 && abs(mapTransform[3].w-1)<.0001 &&
+        abs(r.z-size.x)<max(6,size.x*.012) && (abs(r.y)<size.y*.075 || abs(r.w-size.y)<size.y*.075) &&
+        all(extent>64) && all(extent<size*float2(.48,.7)) && r.x>=0 && r.y>=-4.0 && r.w<=size.y+4.0;
+    return valid && all(float2(at)>=r.xy+2) && all(float2(at)+4<=min(float2(size),r.zw-2));
+}
 RWTexture2D<unorm float4> ink:register(u0);
 RWTexture2D<uint> cells:register(u1);
 float peak(float3 c){return max(c.x,max(c.y,c.z));}
@@ -44,16 +62,49 @@ uint pigment(float3 c){
     if(c.b>c.r*1.25||c.b>c.g*1.16)return 6;
     return 0;
 }
+// A window can cover a bright spell or a label with a nearly black
+// background. Per-pixel opacity bounds alone turn that background into
+// transparent speckles. Fit one transmitted fraction over each interior
+// tile. When the foreground varies more than the signal in the backdrop
+// (icons or lettering), favour the measured coverage instead.
+void fitWindow(uint2 start,uint extra) {
+    float3 back=0,front=0,sums=0;
+    float minimum=0;
+    [loop] for(uint i=0;i<16;i++){
+        uint2 p=start+uint2(i&3,i>>2);
+        float3 a=after.Load(int3(p,0)).rgb;
+        float3 b=fixedHud.Load(int3(p,0)).rgb;
+        back+=b;front+=a;
+        sums+=float3(dot(b,b),dot(a,a),dot(a,b));
+        minimum=max(minimum,coverageFloor(a,b));
+    }
+    float bg=max(0,sums.x-dot(back,back)/16);
+    float fg=max(0,sums.y-dot(front,front)/16);
+    float cov=sums.z-dot(front,back)/16;
+    float through=saturate(cov/max(bg,1.e-6));
+    float residual=max(0,fg+through*(through*bg-2*cov));
+    float confidence=bg/(bg+residual+.0004);
+    float matte=lerp(minimum,1-through,confidence);
+    [loop] for(uint j=0;j<16;j++){
+        uint2 p=start+uint2(j&3,j>>2);
+        float3 a=after.Load(int3(p,0)).rgb;
+        float3 b=fixedHud.Load(int3(p,0)).rgb;
+        float alpha=max(matte,coverageFloor(a,b));
+        ink[p+uint2(0,extra)]=float4(clamp(a-b*(1-alpha),0,alpha),alpha);
+    }
+}
 [numthreads(8,8,1)]
 void cs(uint3 tid:SV_DispatchThreadID){
     uint2 start=tid.xy*4;
     if(any(start>=size))return;
+    uint extra=(flags&64)!=0?size.y:(size.y+2)/3;
     uint count=0,hue=0,votes=0,tags=0;
     float strong=0;
     float3 bs=0,asum=0,moments=0;
     float strongest=0;
-    uint covered=0,distinct=0,nameMask=0,laterMask=0;
+    uint covered=0,distinct=0,nameMask=0,laterMask=0,windowCount=0;
     bool layered=false;
+    bool compass=compassTile(start);
     uint2 depthSize;geometry.GetDimensions(depthSize.x,depthSize.y);
     float depth=1;
     // Sample a compact range neighbourhood even where there is no text.
@@ -77,7 +128,12 @@ void cs(uint3 tid:SV_DispatchThreadID){
         // The bottom of a tall dialog may cross the skill area. Give
         // windows an independent strip so a tooltip never drags half
         // of its pixels down to the player's feet.
-        uint extra=(size.y+2)/3;
+        // Private aligned glyphs share the existing dispatch. Only the
+        // original name-pass mask authorizes a stereo sample.
+        [branch] if(p.y<256 && p.x<(flags>>8)){
+            float4 letterColor=lettering.Load(int3(p,0));
+            ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);
+        }
         float4 between=0;
         [branch] if((flags&8)!=0){
             float3 under=beforeNames.Load(int3(p,0)).rgb;
@@ -114,10 +170,17 @@ void cs(uint3 tid:SV_DispatchThreadID){
         float3 fixedColor=(flags&4)!=0 ? fixedHud.Load(int3(p,0)).rgb:a;
         float delta=peak(abs(fixedColor-a));
         bool window=delta>2./255.;
-        if(window)tags|=2;
+        if(window){tags|=2;windowCount++;}
         if(p.y+extra>=size.y){
             ink[p+uint2(0,extra)]=window?separate(a,fixedColor,delta):0;
             a=fixedColor;
+        }
+        if(compass){
+            float3 panel=after.Load(int3(p,0)).rgb;
+            ink[p]=float4(panel,1);
+            if(p.y+extra>=size.y)ink[p+uint2(0,extra)]=0;
+            strongest=max(strongest,peak(panel));
+            continue;
         }
         float change=peak(abs(a-b));
         float threshold=(flags&1)!=0?1.5/255.:4.5/255.;
@@ -169,7 +232,7 @@ void cs(uint3 tid:SV_DispatchThreadID){
         [branch] if(matte>.03) {
             [loop] for(uint j=0;j<4;j++) [loop] for(uint i=0;i<4;i++) {
                 uint2 p=start+uint2(i,j);
-                float3 a=((flags&4)!=0 && p.y+(size.y+2)/3>=size.y) ?
+                float3 a=((flags&4)!=0 && p.y+extra>=size.y) ?
                     fixedHud.Load(int3(p,0)).rgb:after.Load(int3(p,0)).rgb;
                 uint bit=1u<<(4*j+i);
                 float3 b=(nameMask&bit)!=0 ?
@@ -180,6 +243,11 @@ void cs(uint3 tid:SV_DispatchThreadID){
             }
         }
     }
+    [branch] if(!compass && windowCount>=15 && start.y+extra>=size.y && all(start+3<size))
+        fitWindow(start,extra);
+    // The high half has room for exact control coverage in addition
+    // to 0..16 ordinary changed texels. Count dark blocks separately.
+    if(compass)count=strongest>.04?17:18;
     uint range=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
     if((flags&8)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=nameMask;
     cells[tid.xy]=range|(count<<16)|(votes<<21)|(hue<<26)|(tags<<29);

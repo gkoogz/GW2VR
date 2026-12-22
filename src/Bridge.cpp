@@ -37,6 +37,35 @@ D3D11_TEXTURE2D_DESC descriptor(ID3D11Texture2D* tex) {
     return d;
 }
 
+// Panel pixels cover the whole client. Only open windows can use
+// the lower copy, and world labels are clamped to their own boxes in
+// HudDraw. Send a single bounding box around the active name rectangles
+// in each direction. Give linear filtering a one-pixel guard.
+void copyHud(ID3D11DeviceContext* c,ID3D11Texture2D* dst,ID3D11Texture2D* src,
+             const HudFrame& f) noexcept {
+    auto copy=[&](UINT l,UINT t,UINT r,UINT b) {
+        const D3D11_BOX box{l,t,0,r,b,1};
+        c->CopySubresourceRegion(dst,0,l,t,0,src,0,&box);
+    };
+    const UINT base=f.height+f.extraRows;
+    copy(0,0,f.width,f.height);
+    if(f.lowerWindow && f.extraRows){
+        const auto a=f.windowArea();
+        copy(a.l,a.t+f.extraRows,a.r,a.b+f.extraRows);
+    }
+    if(f.letterWidth && f.namePass)
+        copy(0,base+f.nameRows,f.letterWidth,base+f.nameRows+f.letterRows);
+    if(!f.namePass)return;
+    UINT l=f.width,t=f.height,r=0,b=0;
+    for(const auto& label:f.labels){
+        if(!label.isolated || label.left>=label.right || label.top>=label.bottom ||
+           label.right>f.width || label.bottom>f.height)continue;
+        l=std::min(l,label.left);t=std::min(t,label.top);
+        r=std::max(r,label.right);b=std::max(b,label.bottom);
+    }
+    if(l<r && t<b)copy(l?l-1:0,base+(t?t-1:0),std::min(r+1,f.width),base+std::min(b+1,f.height));
+}
+
 DXGI_FORMAT sdr(DXGI_FORMAT f) {
     switch (f) {
     case DXGI_FORMAT_R8G8B8A8_TYPELESS:
@@ -113,6 +142,7 @@ struct SharedFrames {
 };
 struct ReadState {
     std::weak_ptr<SharedFrames> generation;
+    std::weak_ptr<const HudFrame> copiedHud;
     Surfaces input;
     std::array<Texture, 3> local;
     std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
@@ -150,7 +180,7 @@ void Bridge::onWorld(const good_render::Moment& m) {
 // before and after the game's UI, from the same frame. Do not arm over a
 // window, a missing scene, or a failed capture. No per-frame
 // readback is needed once the camera responds.
-bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* attempts) const {
+bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* attempts) {
     if(offset) *offset={};
     if(!back || !world_ || !(pending_>0)) return false;
     auto b=descriptor(back),a=descriptor(world_.Get());
@@ -167,9 +197,8 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* att
     // Names, target bars and events often cover the exact center. Compare
     // the whole proposed press and its first motion at each alternate site.
     // Pack the samples before mapping so we wait for the GPU only once.
-    const LONG step=std::min<LONG>(64,b.Height/10);
-    const POINT sites[]={{0,0},{0,-step},{0,step},{-step,0},{step,0},
-                         {-step,-step},{step,-step},{-step,step},{step,step}};
+    const auto sites=OrbitSites::pattern(b.Width,b.Height);
+    static_assert(OrbitSites::count<=32);
     const UINT count=offset?UINT(std::size(sites)):1u;
     // A maximized window may present a 1400-row scene on a 1440-row
     // desktop. Compare the same normalized rays in both grids. Include
@@ -178,13 +207,13 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* att
     const UINT sh=scaled?(16*a.Height+b.Height-1)/b.Height+2:16;
     const float rx=float(a.Width)/b.Width,ry=float(a.Height)/b.Height;
     struct Tile {float u,v;};
-    Tile tiles[std::size(sites)]{};
+    Tile tiles[OrbitSites::count]{};
     auto stage=[&](ID3D11Texture2D* source,D3D11_TEXTURE2D_DESC desc,Texture& out,bool scene) {
         const UINT w=scene?sw:48,h=scene?sh:16;
         desc.Width=w;desc.Height=h*count;desc.Format=sdr(desc.Format);
         desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         desc.BindFlags=desc.MiscFlags=0;
-        if(FAILED(dev->CreateTexture2D(&desc,nullptr,&out))) return false;
+        if(!matches(out.Get(),dev.Get(),desc) && FAILED(dev->CreateTexture2D(&desc,nullptr,out.ReleaseAndGetAddressOf()))) return false;
         for(UINT i=0;i<count;++i) {
             UINT left=UINT(LONG(x)+sites[i].x)-24,top=UINT(LONG(y)+sites[i].y)-8;
             if(scene && scaled) {
@@ -198,12 +227,13 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* att
         }
         return true;
     };
-    Texture before,after;
+    auto& before=orbitBefore_;
+    auto& after=orbitAfter_;
     if(!stage(world_.Get(),a,before,true) || !stage(back,b,after,false)) return false;
     D3D11_MAPPED_SUBRESOURCE first{},last{};
     if(FAILED(c->Map(before.Get(),0,D3D11_MAP_READ,0,&first))) return false;
     if(FAILED(c->Map(after.Get(),0,D3D11_MAP_READ,0,&last))) {c->Unmap(before.Get(),0);return false;}
-    unsigned changed[9]{};
+    unsigned changed[OrbitSites::count]{};
     const bool swap=sdr(a.Format)!=sdr(b.Format);
     for(unsigned row=0;row<16*count;++row) {
         const auto tile=row/16;
@@ -231,7 +261,7 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* att
     for(UINT i=0;i<count;++i) if(changed[i]<=4) clear|=1u<<i;
     const unsigned allowed=attempts?attempts->choose(clear):clear;
     for(UINT i=0;i<count;++i) if(allowed&(1u<<i)) {
-        if(offset) *offset=sites[i];
+        if(offset) *offset={sites[i].x,sites[i].y};
         return true;
     }
     return false;
@@ -262,7 +292,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         hand_=hand;
         handEdge_=hand?pointer_.at(now):PointerFlash{};
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
-                      deskYaw,x,y,motion.feet,now,pendingCamera_.front);
+                      deskYaw,x,y,motion.feet,now,pendingCamera_.front,motion.rightPan);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);
@@ -301,6 +331,9 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         hud=simple(ui) && ui.Width==d.Width && overlay.layout->extraRows<=d.Height &&
             (overlay.layout->nameRows==0 || overlay.layout->nameRows==d.Height) &&
             (!overlay.layout->namePass || overlay.layout->nameRows==d.Height) &&
+            (overlay.layout->letterRows==0 || overlay.layout->letterRows==HudFrame::pageSide) &&
+            overlay.layout->letterWidth<=d.Width &&
+            (!overlay.layout->letterWidth || (overlay.layout->namePass && overlay.layout->letterRows)) &&
             ui.Height==overlay.layout->rows() &&
             ui.Format==DXGI_FORMAT_R8G8B8A8_UNORM && matches(overlay.color,device.Get(),ui);
     }
@@ -333,7 +366,8 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         ctx->CopyResource(slot_->planes[1].tex.Get(), world_.Get());
         ctx->CopyResource(slot_->planes[2].tex.Get(), depth_.Get());
     }
-    if(hud) ctx->CopyResource(slot_->planes[1].tex.Get(),overlay.color);
+    if(hud && slot_->hud!=overlay.layout)
+        copyHud(ctx.Get(),slot_->planes[1].tex.Get(),overlay.color,*overlay.layout);
     slot_->hud=hud ? overlay.layout:nullptr;
     if(count) ctx->Flush();
     slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
@@ -395,9 +429,18 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
     if (!locks.take(count)) return false;
     // A hidden mouse must not disable HUD updates or touch old pointer data.
     const bool pointer=camera && packet->info.pointerTile.cols>0;
-    for (size_t i = (camera && !pointer) ? 1 : 0; i < count; ++i)
-        ctx->CopyResource(source_->local[i].Get(), source_->input[i].tex.Get());
-    ctx->Flush();
+    bool transferred=false;
+    for (size_t i = (camera && !pointer) ? 1 : 0; i < count; ++i) {
+        auto* dst=source_->local[i].Get();
+        auto* src=source_->input[i].tex.Get();
+        if(hud && i==1){
+            if(source_->copiedHud.lock()==packet->hud)continue;
+            copyHud(ctx,dst,src,*packet->hud);
+            source_->copiedHud=packet->hud;
+        } else ctx->CopyResource(dst,src);
+        transferred=true;
+    }
+    if(transferred)ctx->Flush();
     frame.info = packet->info;
     frame.color = camera ? nullptr : source_->views[0].Get();
     frame.world = stereo ? source_->views[1].Get() : nullptr;
@@ -435,6 +478,7 @@ void Bridge::reset() {
     slot_.reset();
     world_.Reset();
     depth_.Reset();
+    orbitBefore_.Reset();orbitAfter_.Reset();
     pending_ = 0;
     pendingLens_ = {};
     pendingCamera_ = {};

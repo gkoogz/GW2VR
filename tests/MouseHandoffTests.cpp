@@ -394,6 +394,49 @@ int main(){
         REQUIRE(clicked.size()==3 && clicked[0].message==WM_MOUSEMOVE && clicked[0].lParam==pos);
         REQUIRE(clicked[1].message==WM_LBUTTONDOWN && clicked[1].lParam==pos &&
                 clicked[2].message==WM_LBUTTONUP && clicked[2].lParam==pos);
+        // A jump from the skill bar to the ground has a depth
+        // measurement in flight. Update the hover before the original
+        // press reaches the game. Never follow an unrelated pixel,
+        // a new panel, a map change or a recentered pose.
+        for(unsigned variant=0;variant<7;variant++){
+            lastOrbitEnd=GetTickCount64();
+            pickFrame(w,GetTickCount64());
+            auto fresh=request;
+            pointerRig.store(initialRig);
+            submitPointer(request,variant==4?ui:nullptr);
+            REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+            if(variant!=6)REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+            const auto held=drain();
+            REQUIRE(tap.live(w,GetTickCount64()) && held.size()==(variant==6?1u:2u) && tap.pick==pos);
+            pointerRig.store(moved);
+            fresh.original.field={0,0,variant==1?.62f:640.5f/1280,.5f};
+            if(variant==3)++fresh.epoch;
+            submitPointer(fresh,variant==2?ui:nullptr);
+            if(variant<5) followTip(w);
+            auto updated=drain();
+            if(!variant) {
+                REQUIRE(updated.size()==1 && updated[0].message==WM_MOUSEMOVE &&
+                        updated[0].lParam==events[0].lParam && updated[0].lParam==tap.pick);
+            }else REQUIRE(updated.empty() && tap.pick==pos);
+            lastOrbitEnd=GetTickCount64()-64;
+            tap.due=GetTickCount64()-1;pickDue=tap.due;
+            pickFrame(w,GetTickCount64());
+            const auto sent=drain();
+            const size_t buttonAt=variant>=5 ? 1 : 0;
+            REQUIRE(sent.size()==buttonAt+(variant==6?1:2));
+            if(buttonAt)REQUIRE(sent[0].message==WM_MOUSEMOVE && sent[0].lParam==events[0].lParam);
+            REQUIRE(sent[buttonAt].message==WM_LBUTTONDOWN && sent[buttonAt].lParam==pos);
+            if(variant!=6){
+                REQUIRE(sent[buttonAt+1].message==WM_LBUTTONUP && sent[buttonAt+1].lParam==pos);
+            } else {
+                REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+                const auto released=drain();
+                REQUIRE(released.size()==1 && released[0].message==WM_LBUTTONUP && released[0].lParam==pos);
+            }
+            REQUIRE(!pendingMouse.first.hwnd && !pendingMouse.second.hwnd && !pickDue);
+        }
+        lastOrbitEnd=0;
+        submitPointer(request,ui);
         const auto skill=MAKELPARAM(640,695);
         MSG onBar{w,WM_MOUSEMOVE,0,skill};
         REQUIRE(mapHover(w,onBar) && onBar.lParam==skill);
@@ -405,8 +448,83 @@ int main(){
         submitPointer(request,oldUI);
         REQUIRE(mapHover(w,onBar) && onBar.lParam!=skill);
         pointerRig.store({});
+        // No current pose. Raw inventory slots must still win while
+        // projection of world coordinates is unavailable.
+        auto slots=std::make_shared<HudFrame>(*ui);
+        for(int i=-5;i<=5;++i)for(int j=-5;j<=5;++j)
+            slots->coverage[(45+j)*160+80+i]=(std::max(std::abs(i),std::abs(j))>2)?0x50:0;
+        submitPointer(request,slots);
+        MSG onSlot{w,WM_MOUSEMOVE,0,pos};
+        REQUIRE(mapHover(w,onSlot) && onSlot.lParam==pos);
+        submitPointer(request,oldUI);
         MSG expiredMove{w,WM_MOUSEMOVE,0,pos};
         REQUIRE(!mapHover(w,expiredMove) && expiredMove.lParam==pos);
+        clearField();
+    }
+    {
+        // Keep a keyboard ground skill aligned when the headset moves
+        // between physical mouse events. Exercise the real message hook.
+        const POINT saved=cursorPos;
+        const auto inputsBefore=inputs;
+        cursorPos={640,370};
+        REQUIRE(ClientToScreen(w,&cursorPos));
+        lastOrbitEnd=0;
+        physicalButtons=0;
+        manualDrag=false;
+        turnUntil=0;
+        hide=physicalLeft=physicalRight=false;
+        auto poll=[&](){followTip(w);return drain();};
+        auto hover=[&](int x,int y){
+            auto got=poll();
+            REQUIRE(got.size()==1 && got[0].message==WM_MOUSEMOVE);
+            REQUIRE(got[0].lParam==MAKELPARAM(x,y) && got[0].pt.x==cursorPos.x &&
+                    got[0].pt.y==cursorPos.y && !got[0].wParam);
+        };
+        clearField();
+        REQUIRE(poll().empty());
+        submitField({-.0625f,0});hover(560,370);
+        REQUIRE(poll().empty());
+        submitField({-.04f,0});followTip(w);
+        submitField({.0625f,0});followTip(w);
+        hover(720,370);
+        REQUIRE(poll().empty());
+        submitField({0,0});
+        followTip(w);physicalLeft=true;
+        REQUIRE(drain().empty());physicalLeft=false;
+        followTip(w);physicalRight=true;
+        REQUIRE(drain().empty());physicalRight=false;
+        followTip(w);hide=true;REQUIRE(drain().empty());hide=false;
+        followTip(w);focus=nullptr;REQUIRE(drain().empty());focus=w;
+        followTip(w);physicalButtons=MK_LBUTTON;
+        REQUIRE(drain().empty());physicalButtons=0;
+        followTip(w);pickDue=GetTickCount64()+50;
+        REQUIRE(drain().empty());pickDue=0;
+        followTip(w);clearField();
+        REQUIRE(drain().empty());
+        submitField({0,0});
+        hover(640,370);
+        REQUIRE(!hoverPending && inputsBefore==inputs);
+        // Keep GW2's absolute hover current through our own hidden
+        // orbit. The head packet survives and no extra drag is sent.
+        begin();
+        const auto motion=ULONG(tag);
+        const auto steering=inputs;
+        submitField({-.0625f,0});
+        hover(560,370);
+        REQUIRE(orbitWindow==w && !releaseQueued && poll().empty());
+        const auto delta=deliver(motion,0,0);
+        REQUIRE(delta.lLastX==3 && delta.lLastY==2);
+        submitField({.0625f,0});
+        hide=false;
+        REQUIRE(poll().empty());
+        hide=true;
+        followTip(w);physicalRight=true;
+        REQUIRE(drain().empty());physicalRight=false;
+        hover(720,370);
+        REQUIRE(!hoverPending && inputs==steering);
+        clearField();
+        endOrbit();drain();hide=false;
+        cursorPos=saved;
         clearField();
     }
     // The mouse hasn't moved since the last visible hover, but a head

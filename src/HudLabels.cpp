@@ -85,6 +85,44 @@ SkillArea skillArea(const HudFrame& f,const Grid& g) {
         bar.top=4*std::max(g.h*72/100,line-std::max(g.h/7,extent/2));
         bar.left=4*std::max(0,center-extent);
         bar.right=std::min(unsigned(4*(center+extent)),f.width);
+        // The XP tips extend well above the continuous strip. Find
+        // the lower edge of a docked compass without including the
+        // adjacent ornament. Prefer the actual draw footprint. A
+        // dense rectangle is also useful on other UI shader layouts.
+        const int end=std::max(0,line-1);
+        int right=g.w,foot=0,streak=0;
+        for(int y=end;y>=g.h*76/100 && streak<12;--y){
+            int l=g.w,hit=0,miss=0;
+            const int skip=std::max(2,g.w/64);
+            for(int x=g.w-skip;x>=g.w/2;--x){
+                const auto cell=g(x,y);
+                if(coverage(cell)>=13 && (!(cell&window) || coverage(cell)>16)){
+                    ++hit;miss=0;l=x;
+                } else if(++miss>2)break;
+            }
+            if(hit<std::max(9,g.w/23) || hit*5<(g.w-skip-l)*4){
+                foot=0;right=g.w;streak=0;continue;
+            }
+            if(!foot)foot=y+1;
+            ++streak;right=std::min(right,l);
+        }
+        const bool docked=streak>=std::min(12,std::max(4,g.h/16));
+        if(docked){
+            // Include the border omitted by the inset in the shader.
+            const int stop=std::min(line,foot+(f.compassTiles?1:0));
+            if(stop>=g.h*94/100)bar.line=std::min(bar.line,unsigned(4*stop));
+        } else if(line<g.h){
+            const int margin=std::min(g.h/24,(g.h-line)*5/2);
+            bar.line=std::min(bar.line,unsigned(4*(g.h-margin)));
+        }
+        const unsigned spread=unsigned(4*extent);
+        bar.paintTop=std::max(bar.top,f.height-std::min(f.height/7,spread/3));
+        // Keep the detached brush strokes that stop before the map.
+        // The opposite edge reserves chat even on ultrawide displays.
+        const unsigned space=std::min(spread*5/3,f.width/2);
+        bar.paintLeft=std::min(bar.left,std::max(f.width/2-space,f.width*24/100));
+        const unsigned edge=docked ? unsigned(4*right)-std::min(12u,unsigned(4*right)):f.width;
+        bar.paintRight=std::min(f.width,std::max(bar.right,std::min(f.width/2+space,edge)));
     }
     return bar;
 }
@@ -122,7 +160,7 @@ bool visible(const Box& b,const Grid& g){
             outside+=coverage(a);
             continue;
         }
-        if(a&window)return false;
+        if((a&window) || coverage(a)>16)return false;
         ink+=coverage(a);
         core+=pigment(a);
         edge+=(a&outline)!=0;
@@ -505,15 +543,18 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
             f.skills.covers(4*a.digits.cx(),4*(a.digits.b-1));
         for(int y=area.t;y<area.b;++y)for(int x=area.l;x<area.r;++x){
             const Cell cell=g(x,y);
-            if((cell&window) || g.detached(x,y))a.blocked=true;
+            if(((cell&window) && !f.separateWindows) || coverage(cell)>16 || g.detached(x,y))a.blocked=true;
             if(x>=a.digits.l && x<a.digits.r && y>=a.digits.t && y<a.digits.b){
                 ink+=coverage(cell);core+=pigment(cell);
             }
             // Even an unsupported number must stay whole on the HUD.
             f.coverage[size_t(y)*g.w+x]|=0x20;
         }
-        if(ink<4 || !core)a.blocked=true;
-        if(!a.blocked){
+        // A verified sprite can lose its bright core as it fades.
+        // Keep the remaining ink together with its group. A fully
+        // transparent member must not veto a different visible hit.
+        if(!ink)continue;
+        if(!a.blocked && (core || ink>=4)){
             const Mark m{a.digits,7,core};
             a.measured=f.time;
             a.z=associate(m,tracks,combatRange(m,f,g),a.measured);
@@ -542,8 +583,10 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
             auto& q=f.labels.emplace_back(a.art);
             q.contact=contact;q.metres=lead->z;q.measured=lead->measured;q.tone=7;
             const auto box=cellsFor(q);
-            for(int y=box.t;y<box.b;++y)
-                std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
+            for(int y=box.t;y<box.b;++y)for(int x=box.l;x<box.r;++x){
+                auto& own=f.coverage[size_t(y)*g.w+x];
+                own=uint8_t(0x80|(own&0x40));
+            }
         }
     }
 }
@@ -556,13 +599,24 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
     unsigned changed=0;
+    f.compassTiles=f.darkTiles=0;
+    f.window={f.width,f.height,0,0};
     f.coverage.resize(size_t(w)*h);
     const Grid g{cells,pitch,w,h,f.coverage.data()};
     for(int y=0;y<g.h;y++)for(int x=0;x<g.w;x++){
         auto cell=g(x,y);
-        changed+=coverage(cell);
-        if((cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows)f.lowerWindow=true;
-        f.coverage[size_t(y)*g.w+x]=uint8_t(coverage(cell)|((cell&window)?0x40:0));
+        const auto n=coverage(cell);
+        const bool map=n>16;
+        f.compassTiles+=map;f.darkTiles+=n==18;
+        changed+=std::min(n,16);
+        if(!map && (cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows){
+            f.lowerWindow=true;
+            f.window.l=std::min(f.window.l,unsigned(x*4));
+            f.window.r=std::max(f.window.r,std::min(f.width,unsigned(x*4+4)));
+            f.window.t=std::min(f.window.t,std::max(f.height-f.extraRows,unsigned(y*4)));
+            f.window.b=std::max(f.window.b,std::min(f.height,unsigned(y*4+4)));
+        }
+        f.coverage[size_t(y)*g.w+x]=uint8_t(std::min(n,16)|((map || (cell&window))?0x40:0));
     }
     if(changed>uint64_t(f.width)*f.height*57/100)return false;
     if(!changed && !nameMask)return true;

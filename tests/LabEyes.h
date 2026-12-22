@@ -154,7 +154,7 @@ class Eyes {
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
     MatchedFrame::Imports imports_,fxImports_;
-    LightReader lightReader_,reflectionReader_,atlasReader_,normalReader_;
+    LightReader lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
         std::shared_ptr<StreamTicket> ticket;
@@ -274,7 +274,7 @@ class Eyes {
         try {
             stage(10);
             auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_,&blocks_,&streams_,
-                                                     &batch->surfaces,&reflectionReader_,&atlasReader_,&normalReader_);
+                                                     &batch->surfaces,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_);
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -323,10 +323,11 @@ class Eyes {
             stage(12);
             lastImport_.upload=float(monotonicMs()-received);
             Microsoft::WRL::ComPtr<ID3D11Device> dev=device;
-            if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) ||
-               (lights.ticket && !lights.vb))) {
+            const bool incomplete=(lights.ticket && !lights.vb) ||
+                                  (lights.comparison && !lights.comparisonView);
+            if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) || incomplete)) {
                 rejectFront();
-            } else if(live_ && lights.ticket && !lights.vb) {
+            } else if(live_ && incomplete) {
                 // Retain both prior eyes. The rejected ticket forces
                 // the producer back to ordinary staging next time.
                 nextLight_={};
@@ -500,7 +501,7 @@ public:
         record_.abort();
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};blocks_={};streams_={};
         pendingSurfaces_={};
-        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();normalReader_.reset();stableLight_={};
+        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();normalReader_.reset();comparisonReader_.reset();stableLight_={};
         surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
         fittedBack=fittedHeight=sourceFov=0.f;
         recenter();
@@ -517,7 +518,7 @@ public:
     StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
     bool boomContact() const noexcept {return boomContact_;}
     unsigned lightReuses() const noexcept {
-        return unsigned(lightReader_.reuses()+atlasReader_.reuses()+reflectionReader_.reuses());
+        return unsigned(lightReader_.reuses()+atlasReader_.reuses()+reflectionReader_.reuses()+comparisonReader_.reuses());
     }
     // A game frame can finish while we are rendering the eyes. If the
     // builder is idle, let it run during the normal wait for the next
@@ -878,7 +879,8 @@ public:
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
-              const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr) {
+              const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
+              float worldScale=1) {
         if(index>=2) return;
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
@@ -1260,7 +1262,7 @@ public:
         const bool pointed=observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
             pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
             lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
-                         control?overlay->scale:1.f);
+                         control?overlay->scale:worldScale);
         auto counts=pointerPresses.load();
         if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts))
             pointerPresses.store(counts);

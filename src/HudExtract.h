@@ -17,7 +17,8 @@ public:
         unsigned quads{},nativeLabels{},namePasses{},isolated{},tracked{},groups{};
         unsigned bars{},attached{},digits{},numbers{},placedDigits{},resumed{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
-        unsigned matchedViews{},correctedViews{};
+        unsigned matchedViews{},correctedViews{},compasses{},darkCompasses{};
+        unsigned lettering{},textRuns{};
     };
 private:
     Counts counts_{};
@@ -40,7 +41,6 @@ private:
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> ctx_;
-    ComPtr<ID3DDeviceContextState> state_;
     ComPtr<ID3D11ComputeShader> extract_;
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
@@ -54,7 +54,7 @@ private:
     DrawCamera::Ticket worldView_;
     bool namePass_{},resumed_{};
     static bool nameEdge(void*,ID3D11DeviceContext*,bool beginning,bool resumed) noexcept;
-    unsigned nameRows_{};
+    unsigned nameRows_{},extraRows_{},letterRows_{};
     Texture grid_;
     ComPtr<ID3D11UnorderedAccessView> gridOut_;
     std::array<Slot,3> slots_{};

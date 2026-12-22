@@ -403,8 +403,10 @@ struct Runtime {
             pointerRig.store(rig);
             if(settings.worldCursor) {
                 pointer.info=frame.info;
-                if(locatePointer(pointer.info,rig,GetTickCount64())) {
-                    overlay.onControl(pointer.info);
+                // The original hand owns GUI pixels. A panel can be
+                // clickable even when the projected terrain is behind
+                // the eye or no longer has a valid depth sample.
+                if(overlay.onControl(pointer.info) || locatePointer(pointer.info,rig,GetTickCount64())) {
                     pointer.depth=frame.depth;
                 } else pointer.info.mapped=false;
             }
@@ -457,7 +459,7 @@ struct Runtime {
                     const auto& b=poses[1].pose.position;
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
-                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye);
+                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale);
                     return;
                 }
 #endif

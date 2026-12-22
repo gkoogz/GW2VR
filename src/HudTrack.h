@@ -76,7 +76,7 @@ class HudTrack {
     // between successive observations. A long steady run can have high
     // scatter but very small steps. Blending that would drag the label.
     static void measure(Sight& s,const Sight& prior,float dt) noexcept {
-        s.weight=1+std::exp(-dt/.245f)*prior.weight;
+        s.weight=1+std::exp(-dt/.32f)*prior.weight;
         const float a=1/s.weight;
         for(unsigned i=0;i<3;i++){
             const float x=s.last.point[i]-prior.mean.point[i];
@@ -120,7 +120,10 @@ class HudTrack {
         const float spread=std::sqrt(s.total.residual(s.goal))/pixel;
         const float rmsStep=std::sqrt(s.step.residual(s.goal))/pixel;
         const float budget=std::clamp(1.5f*std::sqrt(s.total.bb)/pixel,.6f,4.6f);
-        const float noise=std::min(budget,std::max(.6f,rmsStep));
+        // In a fitted label the rounded glyph cell and the independent
+        // range sample can each move a pixel under perspective. A hard
+        // 0.6 px limit switched even a steady target to the raw position.
+        const float noise=std::min(budget,std::max(s.goal?1.6f:.6f,rmsStep));
         const float amount=std::clamp((1.5f*noise-spread)/(.5f*noise),0.f,1.f);
         const float retain=std::exp(-std::min(dt,.04f)/.57f);
         const auto& c=f.camera;
@@ -143,7 +146,9 @@ class HudTrack {
     static unsigned predict(const HudFrame& f,const HudFrame* prev,
                             std::array<Prediction,limit>& out) noexcept {
         if(!prev || !f.generation || f.generation!=prev->generation ||
-           !prev->time || f.time<=prev->time || f.time-prev->time>105 ||
+           !prev->time || f.time<prev->time || f.time-prev->time>105 ||
+           (f.time==prev->time && !(prev->sequence && f.sequence>prev->sequence)) ||
+           (f.time>prev->time && prev->sequence && f.sequence && f.sequence<=prev->sequence) ||
            prev->width!=f.width || prev->height!=f.height ||
            !f.lens.valid() || !prev->lens.valid() ||
            prev->nativeLabels>limit || prev->nativeLabels>prev->labels.size())return 0;
@@ -194,7 +199,11 @@ public:
         }
         std::array<Prediction,limit> candidates{};
         const unsigned n=predict(f,prev,candidates);
-        const float dt=n?float(f.time-prev->time)*.001f:0;
+        // GetTickCount64 can repeat even below 80 fps. Use the
+        // monotonic source interval for motion, not GPU readback time.
+        float dt=n?float(f.time-prev->time)*.001f:0;
+        if(n && prev->capturedSeconds>0 && f.capturedSeconds>prev->capturedSeconds)
+            dt=std::min(.105f,float(f.capturedSeconds-prev->capturedSeconds));
         // Bound a moving text match by both elapsed time and distance.
         // Generic icon shapes alone never establish a moving identity.
         const float travel=std::min(.75f,dt*9);
@@ -205,6 +214,7 @@ public:
             p.x=lead.contact.x;
             g.depth=lead.metres;
             g.sight=sight(f,p,g.depth);
+            g.sight.below=p.y-lead.contact.y;
             if(!lead.region || !n)continue;
             // Regions can be reused. Require a unique spatial match.
             // A repacked row of the same size must agree in both range
@@ -214,6 +224,7 @@ public:
             const float pixel=2*g.depth*f.lens.tanY/f.height;
 
             Prediction* chosen=nullptr;
+            float chosenY=p.y;
             for(unsigned i=0;i<n;i++){
                 auto& b=candidates[i];
                 if(b.used)continue;
@@ -223,7 +234,17 @@ public:
                    old.right-old.left!=lead.right-lead.left || old.bottom-old.top!=lead.bottom-lead.top))continue;
                 const auto& prior=b.previous->sight;
                 const float diff=std::abs(b.z-(g.depth+prior.goal*pitch));
-                const float off=std::max(std::abs(b.x-p.x),std::abs(b.y-p.y));
+                // A bar appearing on hover adds a row below an unmoved
+                // name. Preserve the tracked pivot relative to that name.
+                // A title swap or a new text size needs fresh geometry.
+                float py=p.y;
+                if(sameKey && lead.kind==Label::Kind::Text && old.kind==lead.kind &&
+                   old.bottom-old.top==lead.bottom-lead.top && old.right-old.left==lead.right-lead.left){
+                    const float carried=lead.contact.y+old.sight.below;
+                    if(std::abs(carried-p.y)<=.85f*(lead.bottom-lead.top))
+                        py=carried;
+                }
+                const float off=std::max(std::abs(b.x-p.x),std::abs(b.y-py));
                 const bool mobile=sameKey && lead.kind==Label::Kind::Text && diff<travel+.08f &&
                     off<std::min(52.f,3+travel/pixel);
                 if((off>16 && !mobile) || diff>1.8f)continue;
@@ -236,10 +257,16 @@ public:
                    !compatible(g.sight,prior,g.depth,pixel))continue;
                 if(chosen){chosen=nullptr;break;}
                 chosen=&b;
+                chosenY=py;
             }
             if(!chosen)continue;
             chosen->used=true;
+            if(chosenY!=p.y){
+                p.y=chosenY;
+                g.sight=sight(f,p,g.depth);
+            }
             update(g.sight,chosen->previous->sight,g.depth,p,f,dt,pixel);
+            g.sight.below=p.y-lead.contact.y;
         }
         for(unsigned i=0;i<f.nativeLabels;++i){
             const auto& g=groups[part[i]];

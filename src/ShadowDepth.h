@@ -1,0 +1,22 @@
+#pragma once
+#include <d3d11_1.h>
+#include <wrl/client.h>
+
+namespace vr {
+// Single producer. Freeze the first light-space depth image at its
+// material draw. Only the completed world may dispatch the conversion.
+class ShadowDepth {
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    Ptr<ID3D11Texture2D> input_,output_;
+    Ptr<ID3D11ShaderResourceView> samples_;
+    Ptr<ID3D11UnorderedAccessView> write_;
+    Ptr<ID3D11ComputeShader> shader_;
+    UINT side_{};
+    bool configure(ID3D11Device*,UINT) noexcept;
+public:
+    static bool supported(ID3D11Device*) noexcept;
+    bool snapshot(ID3D11DeviceContext*,ID3D11Texture2D*) noexcept;
+    ID3D11Texture2D* original() const noexcept {return input_.Get();}
+    ID3D11Texture2D* convert(ID3D11DeviceContext*) const noexcept;
+};
+} // namespace vr

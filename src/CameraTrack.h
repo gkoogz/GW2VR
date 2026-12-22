@@ -39,8 +39,19 @@ class CameraTrack {
     // then brake to the known target if a new packet never comes.
     struct Pan {
         float start{},distance{},initial{},peak{},rise{},brake{};
+        float velocity{},lead{};
         struct Sample {float angle,speed;};
         Sample at(float t) const noexcept {
+            auto value=segment(t);
+            const float hold=std::min(45.f,2.1f*rise);
+            if(lead && t>hold) {
+                const float u=std::min((t-hold)/50.f,1.f);
+                value.angle-=lead*u*u*(3.f-2.f*u);
+                value.speed-=lead*6.f*u*(1.f-u)/50.f;
+            }
+            return value;
+        }
+        Sample segment(float t) const noexcept {
             if(t>=rise+brake) return {start+distance,0};
             if(t<rise) {
                 const auto speed=initial+(peak-initial)*t/rise;
@@ -50,27 +61,41 @@ class CameraTrack {
             const float speed=peak*left/brake;
             return {start+distance-.5f*left*speed,speed};
         }
-        void begin(float from,float to,double dt,double period,bool warm) noexcept {
+        void begin(float from,float to,double dt,double period,bool warm,float delta,bool steering) noexcept {
             float speed=warm?at(float(dt)).speed:0;
             start=from;
             distance=std::remainder(to-from,6.28318530718f);
             rise=float(period);
+            lead=0;
+            if(!steering || !warm) velocity=0;
             if(!warm) {
                 // No earlier velocity exists on the first segment.
                 initial=peak=distance/rise;
                 brake=0;
                 return;
             }
-            // Monotone even on reversal. Stop at the measured angle,
-            // including after a dropped update. No extrapolated travel.
+            // Only a recently moving, captured right drag may compensate
+            // for the presentation delay. Estimate from consecutive desk
+            // samples, never headset yaw, and turn off lead on reversal.
+            // A missing game packet unwinds it during the braking segment.
+            if(steering) {
+                constexpr float degree=.01745329252f;
+                const auto rate=delta/float(dt);
+                velocity+=float(dt/(dt+45.))*(rate-velocity);
+                velocity=std::clamp(velocity,-.16f*degree,.16f*degree);
+                if(rate*velocity>0 && warm)
+                    lead=std::clamp(velocity*std::min(30.f,rise*1.15f),-2.6f*degree,2.6f*degree);
+                distance+=lead;
+                rise*=1.17f;
+            }
             if(speed*distance<=0) speed=0;
             rise=std::max(10.f,rise);
-            brake=rise*.75f;
+            brake=rise*(steering?1.5f:.75f);
             // Give the first packet and counter-steers immediate weight.
             // With constant speed this is just uniform travel. The two
             // trapezoid areas must sum to exactly the observed turn.
             const float rate=distance/(rise+.5f*brake);
-            const float blend=.4f*speed+.6f*rate;
+            const float blend=steering?.7f*speed+.3f*rate:.4f*speed+.6f*rate;
             initial=std::copysign(std::min(std::abs(blend),2*std::abs(distance)/rise),distance);
             peak=(2*distance-initial*rise)/(rise+brake);
         }
@@ -113,7 +138,7 @@ public:
         return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     void record(uint64_t generation,double ms,const float* p,float desk,float x,float y,
-                const float* feet=nullptr,uint64_t tick=0,const float* front=nullptr) noexcept {
+                const float* feet=nullptr,uint64_t tick=0,const float* front=nullptr,bool rightPan=false) noexcept {
         if(!generation || !p || !std::isfinite(ms) || !std::isfinite(p[0]) ||
            !std::isfinite(p[1]) || !std::isfinite(p[2])) { *this={};return; }
         const auto& old=current_.view;
@@ -135,7 +160,8 @@ public:
         const bool warm=previous_.view.valid;
         previous_=adjacent ? Key{current_.time,at(generation,ms)} : Key{};
         interval_=adjacent ? (interval_?interval_+.12*(dt-interval_):dt) : 0;
-        if(adjacent) pan_.begin(previous_.view.desk,desk,dt,std::min(interval_,34.),warm);
+        if(adjacent) pan_.begin(previous_.view.desk,desk,dt,std::min(interval_,34.),warm,
+                                std::remainder(desk-old.desk,6.28318530718f),rightPan);
         else pan_={};
         footsteps(ms,p,feet,adjacent);
         current_={ms,{{p[0],p[1],p[2]},desk,x,y,true}};

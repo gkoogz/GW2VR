@@ -2,6 +2,7 @@
 #include "Material.h"
 #include "SceneColorVersions.h"
 #include "SharedLight.h"
+#include "ShadowDepth.h"
 #include "LightField.h"
 #include "SharedBlocks.h"
 #include "SceneEvidence.h"
@@ -111,6 +112,10 @@ class MaterialCapture {
     std::shared_ptr<LightTicket> mirrorCopy_;
     Ptr<ID3D11ShaderResourceView> atlasView_;
     std::shared_ptr<TransientImage> atlasImage_;
+    ShadowDepth comparisonDepth_;
+    LightPublisher comparisonPublisher_;
+    Ptr<ID3D11Texture2D> comparisonFallback_;
+    bool shareComparison_{},comparisonUnavailable_{};
     Ptr<ID3D11ShaderResourceView> comparisonView_;
     std::shared_ptr<TransientImage> comparisonImage_;
     // Freeze authored material tiles within one pass. A full-detail
@@ -314,7 +319,14 @@ class MaterialCapture {
         });
         img->format=srv.Format;img->w=d.Width;img->h=d.Height;img->pitch=4*d.Width;
         p.source=view;p.result=img;p.rows=d.Height;
-        c->CopyResource(p.staging.Get(),source);
+        // Preserve this exact version even when GW2 reuses the texture
+        // for another light before the end of the frame. No dispatch in
+        // the draw hook. Keep an ordinary staging allocation for fallback.
+        if(shareComparison_ && !comparisonUnavailable_ && comparisonPublisher_.available()) {
+            if(comparisonDepth_.snapshot(c,source))comparisonFallback_=p.staging;
+            else comparisonUnavailable_=true;
+        }
+        if(!comparisonFallback_)c->CopyResource(p.staging.Get(),source);
         planes_.push_back(std::move(p));
         comparisonView_=view;comparisonImage_=img;
         bytes_+=bytes;
@@ -908,8 +920,26 @@ public:
         pending.data=std::move(data);
     }
     void observeLight(ID3D11DeviceContext* c,UINT w,UINT h) {normals_.observe(c,w,h);}
+    void shareComparison(bool enable) noexcept { shareComparison_=enable; }
+    // Called at the world boundary, before issuing the scene event.
+    // Do not run compute on a partially captured or cancelled frame.
+    void finishComparison(ID3D11DeviceContext* c,bool complete) noexcept {
+        if(!comparisonFallback_ || !comparisonImage_)return;
+        auto fallback=std::move(comparisonFallback_);
+        auto& image=*comparisonImage_;
+        if(complete && !comparisonUnavailable_) {
+            try {
+                auto* scalar=comparisonDepth_.convert(c);
+                if(scalar)image.light=comparisonPublisher_.publish(c,scalar,DXGI_FORMAT_R32_FLOAT);
+                else comparisonUnavailable_=true;
+            } catch(...) {} // An allocation failure can still use the private R24 copy.
+            // A busy keyed mutex only falls back for this capture. The
+            // publisher remembers incompatible devices and failed imports.
+        }
+        if(!image.light)c->CopyResource(fallback.Get(),comparisonDepth_.original());
+    }
     void sealGpu() { blocks_.seal(); }
-    void cancelGpu() noexcept { blocks_.cancel(); normals_.reset(); }
+    void cancelGpu() noexcept { comparisonFallback_.Reset();blocks_.cancel();normals_.reset(); }
     void detailEvidence(scenery::Evidence& e) const noexcept {
         e.inputs.kiB=unsigned((positionBytes_+blocks_.fieldBytes()+1023)/1024);
         e.inputs.position.shared=unsigned(blocks_.fieldCount());
@@ -926,6 +956,8 @@ public:
         clearTiles();
         atlasImage_.reset();atlasView_.Reset();
         comparisonView_.Reset();comparisonImage_.reset();
+        comparisonFallback_.Reset();comparisonPublisher_={};comparisonDepth_={};
+        comparisonUnavailable_=shareComparison_=false;
         lighting_={};atlasPublisher_={};normals_={};
         mirrorInput_.Reset();mirrorCopy_.reset();reflections_={};
         blocks_.clear();
@@ -935,6 +967,7 @@ public:
     // The copy worker reads only addresses and ordinary host-side data.
     void mapReadback(ID3D11DeviceContext* c) {mapReadback(c,c);}
     template<class Context> void mapReadback(ID3D11DeviceContext* c,Context* reader) {
+        finishComparison(c,false);
         sealGpu(); // Also supports stand-alone callers without DrawBatch.
         versions_.resolve(c);
         normals_.resolve(c);
@@ -988,7 +1021,11 @@ public:
     }
     void unmapReadback(ID3D11DeviceContext* c) noexcept {
         clearTiles();
-        for(auto& p:planes_) if(p.mapped.pData) {
+        for(auto& p:planes_) {
+            if(!p.mapped.pData) {
+                if(p.staging && p.result->light)try {pool_.recycle(p.staging);}catch(...) {}
+                continue;
+            }
             c->Unmap(p.staging.Get(),0);
             p.mapped={};
             if(!p.result->pendingCopy) try {
@@ -1101,7 +1138,8 @@ public:
         mirrorInput_.Reset();mirrorCopy_.reset();
         atlasImage_.reset();atlasView_.Reset();
         if(visited_) pressured_=bytes_-extraBytes_+immutable_.saved()>112u*1024*1024;
-        comparisonView_.Reset();comparisonImage_.reset();
+        comparisonView_.Reset();comparisonImage_.reset();comparisonFallback_.Reset();
+        shareComparison_=false;
         upgraded_=extraBytes_=0;
         planes_.clear();
         pool_.nextFrame();

@@ -10,6 +10,9 @@ namespace vr {
 // that measured body motion that belongs to a requested turn.
 struct SplitTurn {
     static constexpr float rad=.017453292519943295f;
+    static float strokeAngle(int x,float degreesPerCount) noexcept {
+        return -float(x)*std::clamp(degreesPerCount,.02f,.50f)*rad;
+    }
     struct Step { int direction{}; float desk{}; bool following{}; float rate{}; float stroke{}; };
     // Movement can arrive after key-up, or across a long render frame.
     // Keep measured travel separate from the state that can request a key.
@@ -99,7 +102,7 @@ struct SplitTurn {
         // A blocked character must stop turning. Retry only on a fresh
         // physical stroke after a pause or a clear reversal, never on a timer or
         // from accumulated movement during a failed turn.
-        const float amount=-float(x)*std::clamp(degreesPerCount,.02f,.50f)*rad;
+        const float amount=strokeAngle(x,degreesPerCount);
         if(failed && grip && x) {
             reversal=amount*denied<0 ? reversal+std::abs(amount) : 0.f;
             if(!down && ((motionAt && now-motionAt>=160) ||

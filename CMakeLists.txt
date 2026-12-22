@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.5 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.6 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -27,12 +27,13 @@ set(hud_dir "${CMAKE_CURRENT_BINARY_DIR}/hud/$<CONFIG>")
 add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
     COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${hud_dir}/HudPrograms.tmp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/ShadowDepth.hlsl"
+        "${hud_dir}/HudPrograms.tmp"
     COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudPrograms.tmp" "${hud_dir}/HudPrograms.h"
-    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl VERBATIM)
+    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl src/ShadowDepth.hlsl VERBATIM)
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
-    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp
+    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
     src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32)
@@ -265,7 +266,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/LitStereo.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli
+        DEPENDS BakeStereo tests/LitStereo.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)

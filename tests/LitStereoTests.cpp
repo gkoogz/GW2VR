@@ -1876,12 +1876,10 @@ void pointerStereo(bool hardware=false) {
     depths[150*W+250]=.02f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     const std::vector<float> eyeDepth(W*H,.01f);
-    // Test actual geometry at the click ray. A white overlay could
-    // satisfy the old test even if the whole body missed the target.
     auto tipAt=[](const Image& i,UINT x) {
         const auto c=i.at(x);
-        return i.at(x+1,H/2+1)!=blue && i.at(x-1,H/2-1)==blue &&
-               (c&255)<230 && ((c>>8)&255)<230;
+        return (c&255)>248 && ((c>>8)&255)>226 && ((c>>16)&255)>143 &&
+               i.at(x+1)!=c && i.at(x-1)!=c;
     };
     const auto left=f.render(pose(-.032f),eyeDepth),right=f.render(pose(.032f),eyeDepth);
     std::printf("Stereo cursor samples %08x %08x\n",left.at(264),right.at(256));
@@ -1892,7 +1890,7 @@ void pointerStereo(bool hardware=false) {
     const auto low=f.render(pose(-.032f),eyeDepth);
     expect(tipAt(high,264) && tipAt(low,264) && high.rgb!=low.rgb,"Missing raised ridge or displaced tip");
     unsigned differing=0;
-    const auto parked=high;
+    const auto parked=low;
     m.pointerPhase=1.57f;
     const auto rocking=f.render(pose(-.032f),eyeDepth);
     for(size_t k=0;k<parked.rgb.size();++k)
@@ -1908,15 +1906,37 @@ void pointerStereo(bool hardware=false) {
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     auto sky=f.render(pose(.032f),eyeDepth);
     expect(tipAt(sky,250) && sky.at(255)==blue,"Sky tip should stay on the ray at infinity");
-    expect(sky.at(254,154)!=blue && sky.at(257,155)!=sky.at(254,154),"Missing wedge facets");
-    double xsum=0,ysum=0;
-    unsigned pixels=0;
-    for(unsigned y=120;y<=180;++y) for(unsigned x=220;x<=280;++x) if(sky.at(x,y)!=blue) {
-        xsum+=int(x)-250;ysum+=int(y)-150;++pixels;
-    }
-    const double direction=std::atan2(ysum,xsum)*180/3.141592653589793;
-    std::printf("Wedge footprint %u px, tip %.2f degrees up from left.\n",pixels,direction);
-    expect(pixels>30 && std::abs(direction-45)<6,"Wedge size or direction changed");
+    // Project the actual wedge point and check continuity all the
+    // way to the far contact. The same metal body must swivel to
+    // follow the beam while its apex stays fixed in head space.
+    auto beam=[&](const Image& view,float x,float aimX,float aimY){
+        const float baseX=W*.5f+250*(.15f-x)/.76f,baseY=H*.5f+250*.15f/.76f;
+        const float dx=aimX-baseX,dy=aimY-baseY,d=std::hypot(dx,dy);
+        auto ink=[&](float u,float v){
+            if(u<1 || u>=W-1 || v<1 || v>=H-1)return false;
+            return view.at(unsigned(u),unsigned(v))!=blue;
+        };
+        unsigned pixels=0,glint=0;
+        double along=0,side=0;
+        for(int i=-20;i<=20;++i)for(int j=-20;j<=20;++j){
+            const float u=baseX+i,v=baseY+j;
+            if(i*dx+j*dy>0 || !ink(u,v))continue;
+            ++pixels;
+            glint+=(view.at(unsigned(u),unsigned(v))&255)>150;
+            along-=i*dx+j*dy;side+=i*dy-j*dx;
+        }
+        int continuous=0;
+        for(int i=0;i<int(d)-5;++i){
+            const float u=baseX+i*dx/d,v=baseY+i*dy/d;
+            continuous+=ink(u,v) || ink(u+.8f,v) || ink(u-.8f,v) || ink(u,v+.8f) || ink(u,v-.8f);
+        }
+        std::printf("Near wedge %u px, glints %u, aim error %.1f deg, beam %d/%d.\n",
+                    pixels,glint,57.2958*std::atan2(side,along),continuous,int(d)-5);
+        expect(pixels>30 && glint && glint<pixels && along>0 && std::abs(side)<.4*along,
+               "Lost the gold wedge or its aim");
+        expect(continuous==int(d)-5,"Laser detached from near wedge or target");
+    };
+    beam(sky,.032f,250.5f,150.5f);
     depths[150*W+250]=0;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     expect(f.render(pose(.032f),eyeDepth).rgb==sky.rgb,"Cleared sky depth made the marker blink");
@@ -1942,24 +1962,34 @@ void pointerStereo(bool hardware=false) {
             return .2126*(c&255)+.7152*((c>>8)&255)+.0722*((c>>16)&255);
         };
         for(UINT i=0;i<W*H;++i) {
-            const int dx=int(i%W)-int(x),dy=int(i/W)-int(H/2);
+            const int dx=int(i%W)-int(x),dy=int(i/W)-199;
             if(gold.rgb[i]!=blue && dx*dx+dy*dy<=18*18) ++ink;
             if(gold.rgb[i]==unsure.rgb[i]) continue;
             ++tinted;
             lumaChange+=std::abs(luma(gold.rgb[i])-luma(unsure.rgb[i]));
-            expect(dx*dx+dy*dy>25,"Confidence changed the front of the cursor");
+            expect(dy>0,"Confidence changed the reticle or beam");
         }
         std::printf("Stereo heel: %u of %u cursor pixels changed, mean brightness change %.3f / 255.\n",
                     tinted,ink,lumaChange/std::max(ink,1u));
         expect(tinted && 2*tinted<ink && lumaChange<3*ink,"Cursor confidence flashed or disappeared");
     };
-    checkFinish(targetRight,behind,256);
+    checkFinish(targetRight,behind,289);
+    beam(targetRight,.032f,256.5f,150.5f);
     f.baseline=-.032f;
     const auto targetLeft=f.render(pose(-.032f),eyeDepth);
     depths[150*W+250]=.009f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
-    checkFinish(targetLeft,f.render(pose(-.032f),eyeDepth),264);
+    checkFinish(targetLeft,f.render(pose(-.032f),eyeDepth),310);
+    beam(targetLeft,-.032f,264.5f,150.5f);
     depths[150*W+250]=.02f;
+    // The previous estimate was 2 m, but the visible ground is
+    // now 1 m away. The same client pixel must move by the correct
+    // parallax in both eyes, without waiting for a CPU depth read.
+    for(unsigned y=149;y<=151;++y)for(unsigned x=249;x<=251;++x)
+        depths[y*W+x]=.01f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
+    expect(tipAt(f.render(pose(-.032f),eyeDepth),278) && tipAt(f.render(pose(.032f),eyeDepth),262),
+           "Ray did not meet the new ground under the pick");
     m.cameraOnly=true;
     m.pointerTile=PointerRect::tile(W,H,216,177);
     std::vector<float> tile(128*128,1);
@@ -2007,19 +2037,13 @@ void pointerStereo(bool hardware=false) {
     for(float offset:{-.032f,.032f}) {
         const auto clipped=f.render(pose(offset),eyeDepth);
         unsigned tip=offset<0 ? 456u:448u;
-        expect(clipped.at(tip-1,150)!=blue && clipped.at(tip,150)!=blue,
-               "edge turn shifted the true contact");
-        expect((clipped.at(tip+2,150)&255)>50 && (clipped.at(W-1,150)&255)==0,
-               "cursor and border projected at different depths");
+        expect(tipAt(clipped,tip),"Edge contact shifted the true marker");
         m.edge={};
         const auto plain=f.render(pose(offset),eyeDepth);
-        unsigned inside=0,outside=0;
-        for(unsigned y=130;y<=170;++y) for(unsigned x=tip-22;x<tip+22;++x)
-            if(plain.at(x,y)!=blue) {
-                if(x>tip+2) ++outside;
-                else if(x<tip-2) ++inside;
-            }
-        expect(!outside && inside>10,"heel left the projected clicking area");
+        expect(tipAt(plain,tip) && (clipped.at(tip+2,140)&255)>50 &&
+               (clipped.at(W-1,150)&255)==0 && clipped.at(tip+2,140)!=plain.at(tip+2,140),
+               "Ray and border projected at different depths");
+        expect(plain.at(tip+7,150)==blue,"Ring extended beyond the physical stop");
         m.edge={1,.5f,1};
     }
     // A right-hand stop maps into the interior of the GW2 client.
@@ -2029,7 +2053,8 @@ void pointerStereo(bool hardware=false) {
     m.cursorContact={m.cursorX,m.cursorY,2};
     m.grid={499.5f/W,150.5f/H,{1.2f,0,0},{0,-1.6f,0},W,H};
     for(float offset:{-.032f,.032f}) {
-        const unsigned tip=offset<0 ? 404u:396u;
+        // A supported 8 m terrain hit supersedes the 2 m estimate.
+        const unsigned tip=offset<0 ? 401u:399u;
         const auto grid=f.render(pose(offset),eyeDepth);
         m.edge={};
         const auto plain=f.render(pose(offset),eyeDepth);
@@ -2038,7 +2063,7 @@ void pointerStereo(bool hardware=false) {
         expect((grid.at(tip,141)&255)>55 && grid.at(tip,141)!=plain.at(tip,141) &&
                grid.at(W-1,150)==plain.at(W-1,150) && grid.at(tip+4,150)==plain.at(tip+4,150),
                "Projected mouse boundary missed the stereo contact");
-        expect(plain.at(tip-1,150)!=blue && plain.at(tip+4,150)==blue,"Heel crossed physical stop");
+        expect(tipAt(plain,tip) && plain.at(tip+7,150)==blue,"Misplaced ring at physical stop");
         m.edge={1,.5f,1};
     }
     m.grid={};m.cursorContact={};
@@ -2065,7 +2090,9 @@ void pointerStereo(bool hardware=false) {
         bool found=false;
         for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)
             found|=empty.at(px+i,H/2+j)!=button.at(px+i,H/2+j);
-        expect(found,"3D wedge missed the button in a downward glance");
+        expect(found,"3D ray missed the button in a downward glance");
+        mouse.depth.Reset();
+        expect(button.rgb==f.render(eye,eyeDepth).rgb,"Missing world depth hid an active button");
         m.camera.position[0]+=5.f;
         m.cursorContact={.18f,.6f,1.f};
         std::fill(depths.begin(),depths.end(),x<0?1.f:.01f);
@@ -3747,10 +3774,11 @@ int main(int argc,char** argv) try {
         f.upload();
         auto& m=f.frame.info;
         f.pointer=&f.frame;
-        m.cursorX=250.5f/W;m.cursorY=150.5f/H;
         for(unsigned i=0;i<64;i++) {
             auto view=pose();
-            const float focus=i<32?1740.f:684.f;
+            const float focus=420.f;
+            const float t=6.2831853f*i/64;
+            m.cursorX=(250.5f-139*std::cos(t))/W;m.cursorY=(107.5f+56*std::sin(t))/H;
             view.left=-(view.right=W/(2.f*focus));
             view.down=-(view.up=H/(2.f*focus));
             m.lens={view.right,view.up};
@@ -3765,8 +3793,8 @@ int main(int argc,char** argv) try {
             std::string name="wedge-"+std::to_string(100+i)+".ppm";
             expect(!std::filesystem::exists(name),"Wedge output already exists");
             std::ofstream out(name,std::ios::binary);
-            out<<"P6\n72 72\n255\n";
-            for(UINT y=87;y<159;y++) for(UINT x=242;x<314;x++) {
+            out<<"P6\n"<<W<<" "<<H<<"\n255\n";
+            for(UINT y=0;y<H;y++) for(UINT x=0;x<W;x++) {
                 auto c=result.at(x,y);
                 out.write(reinterpret_cast<char*>(&c),3);
             }
@@ -3842,4 +3870,3 @@ int main(int argc,char** argv) try {
     std::fprintf(stderr,"Lit stereo failed. %s\n",e.what());
     return 1;
 }
-

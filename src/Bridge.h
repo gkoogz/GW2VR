@@ -31,6 +31,7 @@ struct ViewMotion {
     bool nativePair{};
     PointerGrid grid{};
     HudSource hud{};
+    bool rightPan{};
 };
 
 struct FrameInfo {
@@ -113,11 +114,12 @@ public:
     uint64_t generation() const noexcept {return generation_.load();}
     float deskHeading() const noexcept {return desk_.yaw;}
     float sourceHeading() const noexcept {return desk_.previous;}
-    bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr,OrbitSites* attempts=nullptr) const;
+    bool clearOrbitStart(ID3D11Texture2D* back,POINT* offset=nullptr,OrbitSites* attempts=nullptr);
     void reset();
     std::atomic<uint64_t> copied{0}, skipped{0};
 private:
     ComPtr<ID3D11Texture2D> world_, depth_;
+    ComPtr<ID3D11Texture2D> orbitBefore_,orbitAfter_;
     float pending_ = 0;
     Lens pendingLens_;
     good_render::Camera pendingCamera_{};

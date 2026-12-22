@@ -105,6 +105,7 @@ struct Fake {
     static bool preparingGrip(bool) {return false;}
     static unsigned gripId() {return 1;}
     static uint64_t stroke() {return 0;}
+    static int pendingMotion(bool window,unsigned) {return grip(window)?w.rawX:0;}
     static int motion() {int x=w.rawX;w.rawX=0;return x;}
     static bool canTurn(bool window,unsigned) {return window && w.right && w.allowSplit && w.hidden && w.orbiting;}
     static void turn(int step,unsigned=0) {

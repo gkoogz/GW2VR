@@ -16,6 +16,7 @@ struct Vertex {
     float2 uv:TEXCOORD0;
     nointerpolation float4 box:TEXCOORD1;
     nointerpolation float label:TEXCOORD2;
+    nointerpolation float3 sheet:TEXCOORD3;
 };
 
 float3 tilt(float3 p,float2 sc) {
@@ -41,9 +42,10 @@ float3 deskPoint(float2 uv,bool skill) {
     return lerp(flatPoint,tilt(shell,arc.zw),shape.w)*shape.z;
 }
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
-          float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4) {
+          float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5) {
     Vertex o;
-    o.label=z>0?1:0;
+    o.label=z>0?1:(z==-2?-1:0);
+    o.sheet=sheet;
     if(z<=0 && shape.w>0) {
         float first=floor(rect.x*grid.x+.00001);
         o.uv.x=clamp((first+(id>>1))*grid.y,rect.x,rect.z);
@@ -79,8 +81,17 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     o.box+=float4(atlas.zw,-atlas.zw);
     return o;
 }
-float4 readInk(float2 uv,float4 box) {
-    return artwork.SampleLevel(linearClamp,clamp(uv,box.xy,box.zw),0);
+float4 readInk(float2 uv,Vertex v) {
+    uv=clamp(uv,v.box.xy,v.box.zw);
+    float4 printed=artwork.SampleLevel(linearClamp,uv,0);
+    // A closer name can share a rectangle with a more distant one.
+    // Give each its own lettering at its own disparity. Retain the
+    // game's per-pixel visibility test, including a partially hidden row.
+    [branch] if(v.sheet.z>0){
+        float4 glyph=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0);
+        return printed.a>0 ? glyph*v.sheet.z:0;
+    }
+    return printed;
 }
 float4 filteredInk(Vertex v) {
     // One desktop stroke can be narrower than one eye pixel, especially
@@ -92,17 +103,28 @@ float4 filteredInk(Vertex v) {
     [branch] if(v.label>0 && any(span>1.05)){
         float2 offset=atlas.zw*min(max(span-1,0),.5*span);
         float2 a=offset,b=float2(offset.x,-offset.y);
-        result=.25*(readInk(v.uv+a,v.box)+readInk(v.uv-a,v.box)+
-                    readInk(v.uv+b,v.box)+readInk(v.uv-b,v.box));
-    } else result=readInk(v.uv,v.box);
+        result=.25*(readInk(v.uv+a,v)+readInk(v.uv-a,v)+
+                    readInk(v.uv+b,v)+readInk(v.uv-b,v));
+    } else result=readInk(v.uv,v);
     return result;
+}
+float3 decode(float3 c) {
+    return lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c));
 }
 float4 ps(Vertex v):SV_Target {
     // Pixels hold premultiplied display RGB. Undo premultiplication
     // before decoding for the headset's sRGB render target.
     float4 ink=filteredInk(v);
     if(ink.a<.002) discard;
-    float3 c=saturate(ink.rgb/max(ink.a,.002));
-    c=lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c));
+    [branch] if(v.label<0) {
+        // GW2 blends its windows in display RGB. The eye blends in
+        // linear light. Fit the same operation over black and white
+        // instead of transmitting too much light through dark panels.
+        float3 black=decode(ink.rgb);
+        float3 white=decode(saturate(ink.rgb+(1-ink.a)));
+        float passThrough=dot(white-black,float3(.2126,.7152,.0722));
+        return float4(black,saturate(1-passThrough));
+    }
+    float3 c=decode(saturate(ink.rgb/max(ink.a,.002)));
     return float4(c*ink.a,ink.a);
 }

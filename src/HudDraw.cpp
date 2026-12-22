@@ -16,7 +16,9 @@ bool HudDraw::init(ID3D11Device* d) {
         {"TEXCOORD",1,DXGI_FORMAT_R32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,20,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",3,DXGI_FORMAT_R32G32B32A32_FLOAT,0,28,D3D11_INPUT_PER_INSTANCE_DATA,1},
-        {"TEXCOORD",4,DXGI_FORMAT_R32_FLOAT,0,44,D3D11_INPUT_PER_INSTANCE_DATA,1}};
+        {"TEXCOORD",4,DXGI_FORMAT_R32_FLOAT,0,44,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",5,DXGI_FORMAT_R32G32B32_FLOAT,0,48,D3D11_INPUT_PER_INSTANCE_DATA,1}};
+    static_assert(sizeof(Rect)==60);
     D3D11_BLEND_DESC bd{};auto& b=bd.RenderTarget[0];
     b.BlendEnable=TRUE;b.SrcBlend=b.SrcBlendAlpha=D3D11_BLEND_ONE;
     b.DestBlend=b.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
@@ -30,7 +32,7 @@ bool HudDraw::init(ID3D11Device* d) {
     rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
     ready_=SUCCEEDED(d->CreateVertexShader(hudProgram::vs,sizeof(hudProgram::vs),nullptr,&vs_)) &&
         SUCCEEDED(d->CreatePixelShader(hudProgram::ps,sizeof(hudProgram::ps),nullptr,&ps_)) &&
-        SUCCEEDED(d->CreateInputLayout(attrs,5,hudProgram::vs,sizeof(hudProgram::vs),&layout_)) &&
+        SUCCEEDED(d->CreateInputLayout(attrs,UINT(std::size(attrs)),hudProgram::vs,sizeof(hudProgram::vs),&layout_)) &&
         SUCCEEDED(d->CreateBlendState(&bd,&blend_)) && SUCCEEDED(d->CreateSamplerState(&sd,&sampler_)) &&
         SUCCEEDED(d->CreateBuffer(&cb,nullptr,&params_)) && SUCCEEDED(d->CreateRasterizerState(&rd,&raster_));
     return ready_;
@@ -46,7 +48,10 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     const auto bar=frame->skills;
     bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
     std::vector<unsigned> rows{0,h};
-    if(separate){rows.push_back(bar.top);rows.push_back(bar.line);}
+    if(separate){
+        rows.push_back(bar.top);rows.push_back(bar.line);
+        if(bar.paintRight && bar.paintTop>bar.top && bar.paintTop<bar.line)rows.push_back(bar.paintTop);
+    }
     std::vector<const WorldCaption*> labels;
     for(const auto& c:frame->labels) {
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
@@ -66,6 +71,11 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         Rect strip{float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth,float(t)/h,float(b)/h};
         if(depth>0){
             if(label && label->isolated)strip.ink=1;
+            if(label && frame->individual(*label)){
+                strip.sheetX=(float(label->ink.x)-label->left)/w;
+                strip.sheetY=(float(label->ink.y)+frame->nameRows-label->top)/frame->rows();
+                strip.opacity=label->ink.opacity;
+            }
             if(label && label->kind==WorldCaption::Kind::Number)strip.ink=-1;
             if(label && label->contact.present()){
                 const auto& p=label->contact;
@@ -76,7 +86,8 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
             return;
         }
         const unsigned span=(columns.back()*r+w-1)/w-(columns.back()*l)/w;
-        auto& dst=groups[std::lower_bound(columns.begin(),columns.end(),span)-columns.begin()];
+        auto& dst=depth==-2 ? groups.back() :
+            groups[std::lower_bound(columns.begin(),columns.end(),span)-columns.begin()];
         const unsigned n=((b-t)*64+h-1)/h;
         for(unsigned i=1;i<=n;i++){
             strip.v1=float(t+(b-t)*i/n)/h;
@@ -87,9 +98,10 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     auto surface=[&](unsigned l,unsigned t,unsigned r,unsigned b){
         if(!separate || t<bar.top || r<=l)return rect(l,t,r,b,0);
         if(t>=bar.line)return rect(l,t,r,b,-1);
-        rect(l,t,std::min(r,bar.left),b,0);
-        rect(std::max(l,bar.left),t,std::min(r,bar.right),b,-1);
-        rect(std::max(l,bar.right),t,r,b,0);
+        const unsigned left=bar.start(t),right=bar.end(t);
+        rect(l,t,std::min(r,left),b,0);
+        rect(std::max(l,left),t,std::min(r,right),b,-1);
+        rect(std::max(l,right),t,r,b,0);
     };
     for(size_t k=1;k<rows.size();k++){
         const unsigned t=rows[k-1],b=rows[k];
@@ -100,8 +112,10 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         }
         surface(cursor,t,w,b);
     }
-    if(frame->lowerWindow && frame->extraRows && frame->extraRows<=h)
-        rect(0,h-frame->extraRows,w,h,-2);
+    if(frame->lowerWindow && frame->extraRows && frame->extraRows<=h){
+        const auto a=frame->windowArea();
+        rect(a.l,a.t,a.r,a.b,-2);
+    }
     std::array<unsigned,columns.size()> sizes{};
     unsigned panels=0;
     for(size_t i=0;i<groups.size();++i){
@@ -114,26 +128,32 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     // assigning those same source pixels to both ranges creates a
     // stereo double. In draw order, the later rectangle owns the overlap.
     std::sort(labels.begin(),labels.end());
-    std::vector<WorldCaption> pieces;
+    struct Piece {unsigned left,top,right,bottom;};
+    std::vector<Piece> pieces;
     for(size_t i=0;i<labels.size();++i){
         pieces.clear();
-        pieces.push_back(*labels[i]);
-        for(size_t j=i+1;j<labels.size() && !pieces.empty();++j){
+        const auto& run=*labels[i];
+        if(frame->individual(run)){
+            rect(run.left,run.top,run.right,run.bottom,run.metres,&run);
+            continue;
+        }
+        pieces.push_back({run.left,run.top,run.right,run.bottom});
+        for(size_t j=0;j<labels.size() && !pieces.empty();++j){
             const auto& cover=*labels[j];
-            if(cover.isolated!=labels[i]->isolated)continue;
+            if(cover.isolated!=run.isolated || (j<=i && !frame->individual(cover)))continue;
             for(size_t k=pieces.size();k;--k){
                 const auto a=pieces[k-1];
                 const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
                 const unsigned t=std::max(a.top,cover.top),b=std::min(a.bottom,cover.bottom);
                 if(l>=r || t>=b)continue;
                 pieces[k-1]=pieces.back();pieces.pop_back();
-                if(a.top<t)pieces.push_back({a.left,a.top,a.right,t,a.metres});
-                if(b<a.bottom)pieces.push_back({a.left,b,a.right,a.bottom,a.metres});
-                if(a.left<l)pieces.push_back({a.left,t,l,b,a.metres});
-                if(r<a.right)pieces.push_back({r,t,a.right,b,a.metres});
+                if(a.top<t)pieces.push_back({a.left,a.top,a.right,t});
+                if(b<a.bottom)pieces.push_back({a.left,b,a.right,a.bottom});
+                if(a.left<l)pieces.push_back({a.left,t,l,b});
+                if(r<a.right)pieces.push_back({r,t,a.right,b});
             }
         }
-        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,p.metres,labels[i]);
+        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,run.metres,&run);
     }
     // Keep the original game stacking order. Floating hits are painted
     // over names, including when a more distant actor took the hit.
@@ -164,7 +184,8 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     if(!c || (!s.gameHud && !s.worldLabels) || !hud || !sample.hudColor || !sample.info.cameraOnly ||
        !hud->current(now,sample.info.generation) || hud->extraRows>hud->height || hud->width!=sample.info.width ||
        hud->height!=sample.info.height || !(s.worldScale>0.f) ||
-       (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows))return {};
+       (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows) ||
+       hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide))return {};
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
         if(!init(d.Get()) || !partition(c,hud)) return {};

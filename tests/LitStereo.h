@@ -171,8 +171,8 @@ private:
         UINT width,height;
         float farPlane,radius;
         float eyeOffset,phase,focal[2];
-        float up[3],contact;
-        float optical[2],tipUV[2],pulse[4];
+        float optical[2],tipUV[2];
+        float contact,unitsToMetres,spare[2],pulse[4];
         float across[3],handX,down[3],handY;
     };
     static_assert(sizeof(PointerParams)==192);
@@ -746,129 +746,7 @@ Texture2D<float> opaqueDepth:register(t5);
 )hlsl"
 #include "Specular.hlsli"
 #include "Wedge.hlsli"
-R"hlsl(
-// The unrounded world anchor and GW2 hover must share a desktop pixel.
-// Keep both eyes on the same contact during head steering. Compare to
-// the current surface so the player can tell when it is obstructed.
-cbuffer PointerParams:register(b1) {
-    row_major float4x4 clickToEye;
-    float2 mouseUV, renderSize;
-    uint2 desktopSize;
-    float farPlane, radius;
-    float eyeOffset, pointerPhase; float2 focal;
-    float3 vertical; float heldDepth;
-    float2 optical; float2 tipUV;
-    float4 pointerPulse;
-    float3 across; float handX;
-    float3 down; float handY;
-};
-struct PointerVertex {
-    float4 position:SV_Position;
-    float2 offset:TEXCOORD0;
-    nointerpolation float3 contactRay:TEXCOORD1;
-    nointerpolation float3 lateral:TEXCOORD2;
-    nointerpolation float3 downward:TEXCOORD3;
-    nointerpolation float3 facing:TEXCOORD4;
-    nointerpolation float unit:TEXCOORD5;
-    nointerpolation float border:TEXCOORD6;
-    nointerpolation float uncertain:TEXCOORD7;
-};
-PointerVertex pointerVS(uint id:SV_VertexID) {
-    PointerVertex v=(PointerVertex)0;
-    // The click and its bounds share one measured contact plane. Reading
-    // depth at the old impact would anchor the border to a different
-    // object (or the sky) as soon as the mouse moved away from the edge.
-    // Outside the copied region the original pixel tells us nothing
-    // about the new target. Keep the contact and mark it uncertain.
-    uint2 at=min(uint2(saturate(mouseUV)*desktopSize),desktopSize-1);
-    // Desk controls have a known surface. Their stereo contact is on
-    // the interface itself, independent of the terrain behind the button.
-    float z=mouseUV.x==-2 ? 1/farPlane : (mouseUV.x<0 ? 1:sourceDepth.Load(int3(at,0)));
-    bool measured=z>0 && z<.998 && z*farPlane>.08;
-    bool surface=heldDepth==0 ? measured : heldDepth>0;
-    float w=surface ? (heldDepth>0 ? heldDepth:z*farPlane) : 1;
-    // A new object on the same ray can be metres away in either
-    // direction. Mark ambiguity on the heel without moving the contact.
-    v.uncertain=measured ? (surface ? smoothstep(.018,.065,abs(z*farPlane-w)/w) : 1):1;
-    float2 hand=float2(handX,handY);
-    float4 tip=float4((tipUV-.5)*float2(2,-2)*w,surface?1:0,w);
-    if(pointerPulse.z>0 && id<24) {
-        uint side=id/6, tri=id%6;
-        uint j=tri%3;
-        float2 st=float2(j&1,j>>1);
-        if(tri>=3) st=1-st;
-        if(side>=2) st.x=1-st.x;
-        float2 uv=side<2?float2(st.x,st.y*.07):
-                          float2(st.y*.07/pointerPulse.w,.07+st.x*.86);
-        if(side&1) uv=1-uv;
-        v.offset=uv;
-        float4 edge=tip;
-        edge.xyw+=w*((uv.x-hand.x)*across+(uv.y-hand.y)*down);
-        v.position=mul(edge,clickToEye);
-        v.position.z=0;
-        v.border=1;
-        return v;
-    }
-    // An infinite ray has no positional offset, including IPD.
-    float4 clip=mul(tip,clickToEye);
-    // Express one gravity-aligned 3D model in this eye. Reconstruct
-    // its cyclopean facing direction with the IPD, including asymmetric
-    // lens centres. The per-eye rays themselves are never averaged.
-    float2 hot=clip.xy/max(clip.w,.08)*float2(.5,-.5)+.5;
-    v.contactRay=float3((hot*renderSize-optical)/focal,1);
-    float3 binocular=v.contactRay;
-    if(surface) binocular.x+=eyeOffset/max(.08,clip.w);
-    v.facing=-normalize(binocular);
-    float3 tangent=cross(vertical,v.facing);
-    if(dot(tangent,tangent)<1e-6) tangent=cross(float3(0,0,1),v.facing);
-    v.lateral=normalize(tangent);
-    v.downward=cross(v.lateral,v.facing);
-    // Roll the heel toward the interior before the model crosses an
-    // edge. Only the local basis rotates. Both eyes retain the exact tip.
-    float2 gap=min(hand,1-hand);
-    float nearEdge=1-smoothstep(.018,.085,min(gap.x*pointerPulse.w,gap.y));
-    [branch] if(nearEdge>0) {
-        float3 toCentre=((.5-hand.x)*across+(.5-hand.y)*down)*w;
-        float4 towards=mul(float4(toCentre.xy,0,toCentre.z),clickToEye);
-        float3 d=float3(towards.xy*float2(.5,-.5)*renderSize/focal+
-                         (.5*renderSize-optical)/focal*towards.w,towards.w);
-        float2 target=float2(dot(d,v.lateral),dot(d,v.downward));
-        float angle=atan2(target.y,target.x)-goldHeel;
-        if(angle>3.14159265) angle-=6.28318531;
-        if(angle< -3.14159265) angle+=6.28318531;
-        float s,c;
-        sincos(angle*nearEdge,s,c);
-        float3 old=v.lateral;
-        v.lateral=c*old+s*v.downward;
-        v.downward=c*v.downward-s*old;
-    }
-    v.unit=radius*length(binocular)/focal.y;
-    uint pointIndex=id%6;
-    float2 corner=float2((pointIndex%3)&1,(pointIndex%3)>>1);
-    if(pointIndex>=3) corner=1-corner;
-    // Conservative raster bounds. Tiny close hits and highly oblique
-    // angles can foreshorten the body or place it across the ray.
-    float2 span=1.24*v.unit*focal*(1+abs(v.contactRay.xy))/max(.4,1-1.24*v.unit)+2;
-    v.offset=lerp(-span,span,corner);
-    v.position=clip.w>.08 && z>=0 && z<=1.01 ?
-        float4(clip.xy+v.offset*(float2(2,-2)/renderSize)*clip.w,0,clip.w) : float4(2,2,0,1);
-    return v;
-}
-float4 pointerPS(PointerVertex v):SV_Target {
-    [branch] if(v.border>0) return pointerEdge(v.offset,pointerPulse);
-    float3x3 basis=float3x3(v.lateral,v.downward,v.facing);
-    float3 vx=mul(basis,float3(1/(focal.x*v.unit),0,0));
-    float3 vy=mul(basis,float3(0,1/(focal.y*v.unit),0));
-    float3 p=v.offset.x*vx+v.offset.y*vy;
-    float3 ray=-mul(basis,v.contactRay+float3(v.offset/focal,0));
-    // Advance to the centre plane before intersecting the solid.
-    p-=ray*(p.z/max(ray.z,.0001));
-    vx-=ray*(vx.z/max(ray.z,.0001));
-    vy-=ray*(vy.z/max(ray.z,.0001));
-    [branch] if(any(abs(p.xy)>1.3)) return 0;
-    return wedge(p,ray,vx,vy,pointerPhase,v.uncertain);
-}
-)hlsl"
+#include "GoldRay.hlsli"
 R"hlsl(
 // RGB and a 100 ms time bucket for each direction in a 3 x 2 cube atlas.
 // The game gives us a painted sky in its finished image, not a cube SRV.
@@ -3577,20 +3455,23 @@ public:
         UINT dw{},dh{};
         if(!pointerVS_ || !pointerPS_ || !owns(ctx) || !w || !h || !texture(rt,w,h) ||
            !(f.cursorX>=0 && f.cursorX<1 && f.cursorY>=0 && f.cursorY<1) ||
-           !(f.zFar>.08f && std::isfinite(f.zFar)) || !f.width || !f.height ||
-           !textureSize(live.depth.Get(),dw,dh)) return false;
-        D3D11_SHADER_RESOURCE_VIEW_DESC z{};
-        live.depth->GetDesc(&z);
-        if(z.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || z.Texture2D.MostDetailedMip ||
-           z.Format!=DXGI_FORMAT_R32_FLOAT) return false;
+           !f.width || !f.height || !(scale>0 && std::isfinite(scale)))return false;
+        if(control)dw=dh=1;
+        else {
+            D3D11_SHADER_RESOURCE_VIEW_DESC z{};
+            if(!(f.zFar>.08f && std::isfinite(f.zFar)) || !textureSize(live.depth.Get(),dw,dh))return false;
+            live.depth->GetDesc(&z);
+            if(z.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || z.Texture2D.MostDetailedMip ||
+               z.Format!=DXGI_FORMAT_R32_FLOAT)return false;
+        }
         CameraDelta delta;
         const float fx=w/(eye.right-eye.left),fy=h/(eye.up-eye.down);
         if(!(fx>0 && fy>0 && std::isfinite(fx) && std::isfinite(fy))) return false;
-        const float size=std::clamp(.036f*fy,14.f,63.f);
+        const float size=std::clamp(.042f*fy,14.f,78.f);
         PointerParams data{{},{f.cursorX,f.cursorY},{float(w),float(h)},dw,dh,
-                           f.zFar,size,std::isfinite(eyeOffset)?eyeOffset:0.f,
-                           f.pointerPhase,{fx,fy},{},f.cursorContact.z,{-eye.left*fx,eye.up*fy},
-                           {f.cursorContact.z?f.cursorContact.x:f.cursorX,f.cursorContact.z?f.cursorContact.y:f.cursorY},
+                           control?1.f:f.zFar,size,std::isfinite(eyeOffset)?eyeOffset*scale:0.f,
+                           f.pointerPhase,{fx,fy},{-eye.left*fx,eye.up*fy},
+                           {f.cursorX,f.cursorY},f.cursorContact.z,control?1.f:scale,{},
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
                            {},0,{},0};
         if(f.cameraOnly) {
@@ -3603,22 +3484,12 @@ public:
         std::copy_n(f.grid.across,3,data.across);
         std::copy_n(f.grid.down,3,data.down);
         if(f.grid) data.pulse[3]=float(f.grid.width)/f.grid.height;
-        float up[3]{};
-        if(control)up[1]=1;
-        else sourceWorldUp(anchor,up);
-        const auto& q=eye.orientation;
-        const float ix=-q[0],iy=-q[1],iz=-q[2],x=up[0],y=up[1],uz=-up[2];
-        const float a=2*(iy*uz-iz*y),b=2*(iz*x-ix*uz),c=2*(ix*y-iy*x);
-        data.up[0]=x+q[3]*a+iy*c-iz*b;
-        data.up[1]=-(y+q[3]*b+iz*a-ix*c);
-        data.up[2]=-(uz+q[3]*c+ix*b-iy*a);
         if(control){
             if(!control->pointer(eye,scale,f.cursorX,f.cursorY,data.transform))return false;
             data.uv[0]=-2;
             data.tipUV[0]=data.handX=f.cursorX;
             data.tipUV[1]=data.handY=f.cursorY;
             data.contact=1.f;
-            data.eyeOffset*=scale;
             data.across[0]=2;data.across[1]=data.across[2]=0;
             data.down[1]=-2;data.down[0]=data.down[2]=0;
             data.pulse[2]=0;
@@ -3637,7 +3508,7 @@ public:
         ctx->VSSetShaderResources(1,1,live.depth.GetAddressOf());
         ctx->PSSetConstantBuffers(1,1,pointerParams_.GetAddressOf());
         ctx->PSSetShader(pointerPS_.Get(),nullptr,0);
-        ctx->Draw(f.edge.light>0?30:6,0);
+        ctx->Draw(data.pulse[2]>0?42:18,0);
         ID3D11ShaderResourceView* empty=nullptr;
         ID3D11Buffer* none=nullptr;
         ctx->VSSetShaderResources(1,1,&empty);

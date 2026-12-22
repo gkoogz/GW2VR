@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "PointerRig.h"
 #include "HudFrame.h"
+#include "OrbitSites.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -264,7 +265,12 @@ inline void submitField(PointerField field,PointerProjection projection={}) noex
 // are rewritten identically) can turn a valid click into a rejected drag.
 // Only the unpressed client coordinate is in the corrected pick space.
 // Preserve the screen point, OS pointer, polled position and button stream.
-inline bool mapHover(HWND window,MSG& msg) noexcept {
+struct PickSpace {
+    uint64_t generation{},epoch{};
+    bool atHand{};
+};
+inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr) noexcept {
+    if(world)*world={};
     if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
        !window || window!=msg.hwnd || !worldPointer || window!=gameWindow.load() ||
        GetTickCount64()>fieldThrough || !active(window)) return false;
@@ -273,14 +279,20 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
     const auto input=pointerField.load();
     const auto now=GetTickCount64();
-    const auto map=input.updated(pointerRig.load(),now);
-    if(input.generation && !map.projection) return false;
     // A visible desktop control owns its original pixel. Compensating
     // for the game camera here would shift the click during a head turn.
     const auto hud=std::atomic_load(&pointerHud);
     if(hud && hud->current(now,input.generation) &&
        hud->over((p.x+.5f)/r.right,(p.y+.5f)/r.bottom)!=HudPlane::None)
         return true;
+    const auto map=input.updated(pointerRig.load(),now);
+    if(input.generation && !map.projection) return false;
+    if(world && input.generation) {
+        const auto& field=input.original.field;
+        *world={input.generation,input.epoch,
+                std::abs(field.sourceX*r.right-p.x-.5f)<=ClickAnchor::radius &&
+                std::abs(field.sourceY*r.bottom-p.y-.5f)<=ClickAnchor::radius};
+    }
     const auto pixel=map.pixel(p.x,p.y,r.right,r.bottom);
     msg.lParam=MAKELPARAM(pixel.x,pixel.y);
 #ifdef GW2VR_EYE_AUDIT
@@ -516,6 +528,7 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
 struct PendingTap {
     MSG down{},up{};
     LPARAM pick{};
+    PickSpace world{};
     ULONGLONG due{};
     void clear() noexcept {pickDue=0;*this={};}
     bool live(HWND w,ULONGLONG now) const noexcept {
@@ -538,11 +551,46 @@ struct PendingTap {
         manualUntil=GetTickCount64()+32;
         return true;
     }
+    // The pointer can move from a panel to the ground before its first
+    // depth read finishes. Only revise the hover for the original world
+    // point. A drag, panel, focus change or a new view cancels refinement.
+    bool latest(HWND w,MSG& point) const noexcept {
+        if(!world.generation || manualDrag || orbitWindow || GetCapture() ||
+           (physicalButtons&~WPARAM(MK_LBUTTON)))return false;
+        point=down;
+        point.message=WM_MOUSEMOVE;
+        point.wParam=0;
+        PickSpace current{};
+        return mapHover(w,point,&current) && current.generation==world.generation &&
+               current.epoch==world.epoch && current.atHand && point.lParam!=pick;
+    }
+    void refine(HWND w,MSG& msg) noexcept {
+        const auto now=GetTickCount64();
+        MSG point{};
+        if(!live(w,now) || now>=due || !latest(w,point))return;
+        pick=point.lParam;
+        msg=point;
+    }
     void wake(HWND w,MSG& msg,ULONGLONG token) noexcept {
         if(token!=due || !due) return;
         const auto now=GetTickCount64();
         if(!live(w,now)) {clear();return;}
-        if(now>=due) giveBack(w,msg,false);
+        if(now<due)return;
+        // The last pose may arrive on the deadline itself. Put the
+        // corresponding hover immediately before the original buttons.
+        // Do not start a second wait or shift either button's origin.
+        MSG point{};
+        if(!pendingMouse.first.hwnd && now>=lastOrbitEnd.load()+62 &&
+           latest(w,point) && pendingMouse.reserve(w,down)) {
+            if(!up.hwnd || pendingMouse.reserve(w,up)) {
+                msg=point;
+                clear();
+                manualUntil=now+32;
+                return;
+            }
+            pendingMouse.clear();
+        }
+        giveBack(w,msg,false);
     }
     void physical(HWND w,MSG& msg,bool directPress=false) noexcept {
         if(!w || msg.hwnd!=w || msg.message<WM_MOUSEFIRST || msg.message>WM_MOUSELAST) return;
@@ -564,7 +612,7 @@ struct PendingTap {
             }
             MSG hover=msg;
             hover.message=WM_MOUSEMOVE;hover.wParam=0;
-            if(!mapHover(w,hover)) return;
+            if(!mapHover(w,hover,&world)) return;
             down=msg;
             pick=hover.lParam;
             ++deferredClicks;
@@ -756,6 +804,13 @@ struct RightGrip {
         }
         const int distance=int(std::abs(dx)+std::abs(dy));
         if(!drag && travel.fetch_add(distance)+distance>3) drag=true;
+    }
+    // A peek is visual only. A press must have crossed the real drag
+    // threshold. The normal takeMotion exchange still owns the input.
+    int pendingMotion(HWND w,unsigned id) const noexcept {
+        if(!drag || !holding(w) || releaseQueued || held(VK_LEFT) || held(VK_RIGHT)) return 0;
+        const auto x=horizontal.load();
+        return x && GetTickCount64()-movedAt.load()<=88 && starts.load()==id ? x : 0;
     }
     int takeMotion() noexcept {
         const int x=horizontal.exchange(0);
@@ -1018,11 +1073,65 @@ inline bool repeatOrbitMove(HWND w,unsigned id,ULONGLONG through) noexcept {
     queuedRepeat=0;
     return false;
 }
+// A stationary mouse can point at a different game pixel after the
+// headset turns. GW2 picks at its last free hover (including for skills
+// activated by keyboard). Coalesce render samples and resolve on the
+// input thread, where capture, other buttons and the cursor are current.
+// Never advance camera acquisition, move the OS cursor or make a click.
+inline constexpr WPARAM updateHover=finishPick-1;
+inline std::atomic<HWND> hoverPending{};
+inline void followTip(HWND w) noexcept {
+    if(!w || !messages || !gazeMessage || gameWindow!=w || !worldPointer ||
+       releaseQueued || queuedMotion || grip.owns(w) ||
+       turning() || !active(w))return;
+    HWND free{};
+    if(hoverPending.compare_exchange_strong(free,w) &&
+       !PostMessageW(w,gazeMessage,updateHover,0))hoverPending=nullptr;
+}
+inline void refreshHover(HWND w,MSG& msg) noexcept {
+    auto expected=w;
+    if(!hoverPending.compare_exchange_strong(expected,nullptr) ||
+       !active(w) || !worldPointer || releaseQueued || queuedMotion ||
+       pendingMouse.first.hwnd ||
+       turning() || grip.owns(w) || GetTickCount64()>fieldThrough)return;
+    for(int key:{VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
+                 VK_ESCAPE,VK_MENU,VK_LWIN,VK_RWIN})
+        if(held(key))return;
+    if(pickDue){tap.refine(w,msg);return;}
+    if(physicalButtons || held(VK_LBUTTON))return;
+    CURSORINFO ci{sizeof(ci)};
+    const auto owner=orbitWindow.load();
+    const auto capture=GetCapture();
+    if(!GetCursorInfo(&ci))return;
+    // While the add-on owns a hidden orbit, relative raw input drives
+    // the camera. Keep the independent buttonless absolute pick current
+    // at the same physical pixel that feeds the beam. Never enter the
+    // acquisition stroke or a drag owned by the game or the player.
+    POINT screen=ci.ptScreenPos;
+    if(owner){
+        if(owner!=w || (capture && capture!=w) || ci.flags ||
+           !pointing(w,ci,screen))return;
+    } else if(capture || ci.flags!=CURSOR_SHOWING)return;
+    POINT p=screen;
+    if(!ScreenToClient(w,&p))return;
+    MSG point=msg;
+    point.pt=screen;
+    point.message=WM_MOUSEMOVE;
+    point.wParam=(held(VK_SHIFT)?MK_SHIFT:0)|(held(VK_CONTROL)?MK_CONTROL:0);
+    point.lParam=MAKELPARAM(p.x,p.y);
+    if(!mapHover(w,point))return;
+    const auto old=lastHover.load();
+    if(point.lParam!=MAKELPARAM(old.x,old.y))msg=point;
+}
 inline void orbitMessage(MSG& msg,HWND window) noexcept {
     const auto token=msg.wParam;
     const auto key=msg.lParam;
     msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
     if(!window || msg.hwnd!=window) return;
+    if(token==updateHover) {
+        refreshHover(window,msg);
+        return;
+    }
     if(token==finishPick) {
         tap.wake(window,msg,ULONGLONG(key));
         return;
@@ -1067,7 +1176,7 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
     RECT rc{};
     if(!GetClientRect(window,&rc) || rc.right<480 || rc.bottom<320 || rc.right>32000 || rc.bottom>32000) return;
     const auto offset=startOffset.load();
-    if(std::abs(offset.x)>64 || std::abs(offset.y)>64) return;
+    if(!OrbitSites::contains(rc.right,rc.bottom,offset.x,offset.y)) return;
     const int x=rc.right/2+offset.x,y=rc.bottom/2+offset.y;
     const int dx=short(LOWORD(data)),dy=short(HIWORD(data));
     if((!dx && !dy) || std::abs(dx)>48 || std::abs(dy)>48) return;
@@ -1118,7 +1227,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         const auto window=gameWindow.load(std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
         const bool generated=gazeMessage && msg.message==gazeMessage &&
-                             msg.wParam!=resumeMouse && msg.wParam!=finishPick;
+                             msg.wParam!=resumeMouse && msg.wParam!=finishPick && msg.wParam!=updateHover;
 #endif
         const auto forward=[&]() {
             // Record the outgoing message. This includes an uncorrected
@@ -1413,6 +1522,7 @@ inline void enableFor(HWND window) noexcept {
     if(window!=gameWindow.load()) {
         leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(gameWindow.load());
+        hoverPending=nullptr;
         clearField();endOrbit(true);releaseLook();
         lastPickFrame=pickDue=0;
         wheelAt=0;

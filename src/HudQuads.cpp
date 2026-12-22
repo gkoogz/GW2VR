@@ -91,6 +91,43 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
     return out.right>out.left+2 && out.bottom>out.top+2;
 }
 
+unsigned HudQuads::remember(ID3D11ShaderResourceView* ink) noexcept {
+    // Name pages hold many different labels. Preserve a source once for
+    // this pass, even if many units use it. Only the private sheet
+    // outlives observation. All visibility and range tests still apply.
+    if(!ink || !context_)return 0;
+    for(unsigned j=0;j<used_;++j)if(sources_[j].Get()==ink)return j+1;
+    if(used_==std::size(sources_))return 0;
+    D3D11_SHADER_RESOURCE_VIEW_DESC page{};
+    ink->GetDesc(&page);
+    if(page.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || page.Texture2D.MostDetailedMip ||
+       page.Format!=DXGI_FORMAT_B4G4R4A4_UNORM)return 0;
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    ink->GetResource(&resource);
+    if(!resource || FAILED(resource.As(&texture)))return 0;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    constexpr unsigned side=HudFrame::pageSide;
+    if(desc.Width!=side || desc.Height!=side || desc.ArraySize!=1 ||
+       desc.Format!=page.Format || desc.SampleDesc.Count!=1)return 0;
+    if(!sheet_){
+        ComPtr<ID3D11Device> device;
+        context_->GetDevice(&device);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=side*UINT(std::size(sources_));d.Height=side;
+        d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=page.Format;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> dst;
+        if(!device || FAILED(device->CreateTexture2D(&d,nullptr,&dst)) ||
+           FAILED(device->CreateShaderResourceView(dst.Get(),nullptr,&sheet_)))return 0;
+        letters_=std::move(dst);
+    }
+    context_->CopySubresourceRegion(letters_.Get(),0,used_*side,0,0,texture.Get(),0,nullptr);
+    sources_[used_]=ink;
+    return ++used_;
+}
+
 bool HudQuads::capture(INT base) noexcept {
     auto* c=context_;
     ComPtr<ID3D11Buffer> vb,vs,ps;
@@ -101,12 +138,14 @@ bool HudQuads::capture(INT base) noexcept {
     if(!ps)return false;
     D3D11_BUFFER_DESC desc{};
     ps->GetDesc(&desc);
+    const bool compass=stride==80 && desc.ByteWidth==64 && !haveCompass_;
     const bool combat=desc.ByteWidth==48;
-    if(combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96)return false;
+    if(!compass && (batch_.count>=HudQuadBatch::limit ||
+       (combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96)))return false;
     c->VSGetConstantBuffers(0,1,&vs);
     if(!vs)return false;
     vs->GetDesc(&desc);
-    if(desc.ByteWidth!=(stride==80?208u:176u))return false;
+    if(desc.ByteWidth!=(compass?240u:(stride==80?208u:176u)))return false;
     D3D11_PRIMITIVE_TOPOLOGY topology{};
     c->IAGetPrimitiveTopology(&topology);
     if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST)return false;
@@ -115,14 +154,33 @@ bool HudQuads::capture(INT base) noexcept {
     if(start+4*stride>desc.ByteWidth)return false;
     // Range-tested text, decoration and fill draws may be interrupted.
     // The first hit must still close the last pass before it is painted.
+    ComPtr<ID3D11ShaderResourceView> source;
     auto format=[&](UINT index){
         ComPtr<ID3D11ShaderResourceView> ink;
         c->PSGetShaderResources(index,1,&ink);
         D3D11_SHADER_RESOURCE_VIEW_DESC d{};
         if(ink)ink->GetDesc(&d);
+        if(index==0)source=std::move(ink);
         return d.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D?d.Format:DXGI_FORMAT_UNKNOWN;
     };
     const auto page=format(0);
+    if(compass){
+        // Only a masked BGRA map with two paint textures. Check the
+        // transform on the GPU before using it. Copy only the constants,
+        // never bind the game's resource or draw inside the UI callback.
+        if((page!=DXGI_FORMAT_B8G8R8A8_UNORM && page!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
+           format(1)!=DXGI_FORMAT_BC3_UNORM || format(2)!=DXGI_FORMAT_BC3_UNORM)return false;
+        if(!compass_){
+            ComPtr<ID3D11Device> d;
+            c->GetDevice(&d);
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=240;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(!d || FAILED(d->CreateBuffer(&b,nullptr,&compass_)))return false;
+        }
+        c->CopyResource(compass_.Get(),vs.Get());
+        haveCompass_=true;
+        return false;
+    }
     Kind kind=Kind::Text;
     if(combat){
         if(inside_)close();
@@ -141,7 +199,11 @@ bool HudQuads::capture(INT base) noexcept {
         } else return false;
     } else {
         if(stride!=32){
-            if(page!=DXGI_FORMAT_BC3_UNORM ||
+            // Inline sprites (for example the badge between two names)
+            // can use the same packed page as lettering. These still
+            // use the range-tested unit quad and sprite transform.
+            const bool badge=stride==56 && page==DXGI_FORMAT_B4G4R4A4_UNORM;
+            if((page!=DXGI_FORMAT_BC3_UNORM && !badge) ||
                (stride==80 && format(1)!=DXGI_FORMAT_BC1_UNORM))return false;
             kind=stride==80?Kind::Fill:Kind::Art;
         }
@@ -163,7 +225,9 @@ bool HudQuads::capture(INT base) noexcept {
     }
     auto* dst=batch_.read.Get();
     const UINT at=batch_.count*sizeof(Packed);
-    batch_.draws[batch_.count++]={stride,kind};
+    const unsigned index=inside_ && kind==Kind::Text && page==DXGI_FORMAT_B4G4R4A4_UNORM ?
+        remember(source.Get()):0;
+    batch_.draws[batch_.count++]={stride,kind,index};
     D3D11_BOX box{UINT(start),0,0,UINT(start+4*stride),1,1};
     c->CopySubresourceRegion(dst,0,at,0,0,vb.Get(),0,&box);
     c->CopySubresourceRegion(dst,0,at+offsetof(Packed,vs),0,0,vs.Get(),0,nullptr);
@@ -189,7 +253,7 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
     D3D11_MAPPED_SUBRESOURCE m{};
     if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)))return false;
     for(unsigned i=0;i<count;++i){
-        const auto [stride,kind]=draws[i];
+        const auto [stride,kind,page]=draws[i];
         if(stride!=32 && stride!=56 && stride!=80)continue;
         const auto* p=static_cast<const char*>(m.pData)+i*sizeof(Packed);
         HudQuadData q{};
@@ -199,6 +263,17 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
         WorldCaption label{};
         if(q.decode(w,h,farMetres,label,kind)){
             label.isolated=i<isolated;
+            if(label.isolated && page && kind==Kind::Text &&
+               q.ps[0]==1 && q.ps[1]==1 && q.ps[2]==1){
+                // Require one page texel per screen pixel. Clipped,
+                // stretched and unfamiliar layouts use the normal pass.
+                constexpr unsigned side=HudFrame::pageSide;
+                const unsigned x=unsigned(q.vertex[0][6]*side+.5f);
+                const unsigned y=unsigned(q.vertex[0][7]*side+.5f);
+                if(std::abs(q.vertex[3][6]*side-(x+label.right-label.left))<.01f &&
+                   std::abs(q.vertex[3][7]*side-(y+label.bottom-label.top))<.01f)
+                    label.ink={uint16_t((page-1)*side+x),uint16_t(y),q.ps[3]};
+            }
             out.push_back(label);
         }
     }

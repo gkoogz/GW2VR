@@ -38,9 +38,10 @@
 #include <future>
 
 namespace vr {
-// Private diagnostic only. No state changes, draw calls, waits or shader
-// substitutions on the application's device. Only bounded staging copies.
-// Transient input streams are consumed by another D3D device and discarded.
+// Draw hooks only snapshot inputs, without replacing application draws or
+// shaders. At the completed world boundary an optional compute dispatch
+// converts a private shadow snapshot, then restores the compute bindings.
+// Eye rendering and material replay use a separate device.
 class DrawBatch {
 #ifdef GW2VR_FRAME_AUDIT
     audit::InputSurvey inputs_;
@@ -1068,6 +1069,7 @@ public:
         animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference());
         particles_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
         residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled);
+        materials_.shareComparison(enabled_ && !recalibrate_ && sequence_>1 && layer_.single);
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         if(sequence_==1) shadowFrame_=wantsShadows();
@@ -1992,6 +1994,7 @@ public:
             sealed_=true;
             const auto publishBegin=monotonicMs();
             pages_.sealGpu(ctx);
+            materials_.finishComparison(ctx,live && !recalibrate_ && matched_.color && matched_.depth);
             materials_.sealGpu();
             stageMs_+=monotonicMs()-publishBegin;
             ctx->End(fence_.Get());

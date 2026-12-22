@@ -439,6 +439,16 @@ int main() try {
             expect(test.clearOrbitStart(blocked.Get(),&selected,&sites) && selected.y!=0,
                    "Exhausted clear sites allowed a blocked press");
         }
+        // All nine old sites are blocked. A clean outer row must be
+        // checked on THIS frame, including the travel to the drag threshold.
+        D3D11_BOX crowd{230,134,0,410,226,1};
+        game.ctx->CopySubresourceRegion(blocked.Get(),0,230,134,0,menu.Get(),0,&crowd);
+        sites.reset();
+        expect(test.clearOrbitStart(blocked.Get(),&selected,&sites) && std::abs(selected.y)>36 &&
+               OrbitSites::contains(640,360,selected.x,selected.y),"Crowded centre stalled camera capture");
+        expect(!OrbitSites::contains(640,360,234,66) && !OrbitSites::contains(640,360,0,43),
+               "Out-of-grid drag origin");
+        expect(!test.clearOrbitStart(menu.Get(),&selected,&sites),"Outer search reused a previous frame");
         test.discardWorld();
         expect(!test.clearOrbitStart(screen.Get()),"Expired world patch reused");
         game.ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
@@ -526,7 +536,34 @@ int main() try {
         expect(xr.frame.hud==hud && xr.frame.hudColor && xr.frame.depth &&
                other.read(xr.frame.depth.Get(),64,22)==witness && xr.frame.hud->labels.front().metres==7.5f,
                "Mixed pointer tile and HUD packet");
-        auto stale=std::make_shared<HudFrame>(*hud);
+        // Each GPU owns its own last complete layout. An older region must
+    // not bleed into a moved name, or leave a newly opened window blank.
+    for(unsigned i=0;i<3;++i){
+        auto sheet=std::make_shared<HudFrame>(*hud);
+        sheet->namePass=true;sheet->nameRows=360;sheet->lowerWindow=i==1;
+        sheet->time=GetTickCount64();sheet->sequence=i+3;
+        auto& label=sheet->labels.front();
+        if(i==1)label={605,328,640,360,16};
+        if(i==2)label={0,0,24,16,10};
+        label.isolated=true;
+        const auto colour=0xFF885580u+i;
+        auto sourceInk=game.texture(640,840,DXGI_FORMAT_R8G8B8A8_UNORM,colour);
+        ui.hud={sourceInk.Get(),sheet};
+        for(unsigned n=0;n<2;++n){
+            cameraFeed.onWorld(m);
+            expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},ui),"Name transfer");
+            take();
+            auto* view=xr.frame.hudColor.Get();
+            expect(xr.frame.hud==sheet && view &&
+                   other.read(view,0,359)==colour &&
+                   other.read(view,label.left,480+label.top)==colour &&
+                   other.read(view,label.right-1,479+label.bottom)==colour &&
+                   (!sheet->lowerWindow || other.read(view,639,479)==colour),
+                   "Moved name or new window read stale pixels");
+        }
+    }
+    ui.hud={ink.Get(),hud};
+    auto stale=std::make_shared<HudFrame>(*hud);
         ++stale->generation;
         ui.hud.layout=stale;
         cameraFeed.onWorld(m);

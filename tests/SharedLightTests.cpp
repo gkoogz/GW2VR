@@ -1,4 +1,5 @@
 #include "MaterialCapture.h"
+#include "ComputeBindings.h"
 #include "TestDevice.h"
 #include "NativeStereo.h"
 #include "NeutralLight.h"
@@ -479,6 +480,7 @@ void exercise(Device& game,Device& eyes) {
     check(eyes.gpu->GetDeviceRemovedReason(),"Receiver device removed");
     std::puts("PASS: keyed GPU t14 transfer, mutable source, aliases, fallback, private lifetime and reuse.");
 }
+#include "ShadowDepthTests.inl"
 }
 
 int main(int argc,char** argv) try {
@@ -499,6 +501,8 @@ int main(int argc,char** argv) try {
     exercise(game,eyes);
     mutableAtlas(game,eyes,773);
     mutableAtlas(game,eyes,2048);
+    scalarShadow(game,eyes,251);
+    scalarShadow(game,eyes,2048);
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"Shared light test failed. %s\n",e.what());

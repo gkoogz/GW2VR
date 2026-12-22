@@ -43,26 +43,40 @@ struct WorldCaption {
             }
         } total{},vertical{},step{};
         float weight=1,goal{};
+        float below{}; // original pivot relative to the leading text row
         // The presentation offset eases a revised height estimate.
         // It never enters association or the next measurement.
         float anchor[3]{},drift[3]{};
         uint64_t time{};
     } sight{};
+    // Aligned source for this visible text run in the same frame.
+    struct Lettering {
+        uint16_t x{},y{};
+        float opacity{};
+    } ink{};
 };
 struct SkillArea {
     unsigned left{},top{},right{},line{}; // full-width XP strip starts at line
+    // The painted background is wider than the icons. Only its lower
+    // rows extend towards the chat and compass.
+    unsigned paintTop{},paintLeft{},paintRight{};
+    unsigned start(unsigned y) const noexcept {return paintRight && y>=paintTop?paintLeft:left;}
+    unsigned end(unsigned y) const noexcept {return paintRight && y>=paintTop?paintRight:right;}
     static SkillArea fallback(unsigned w,unsigned h) noexcept {
         const unsigned half=std::min(w*29/100,h*33/100);
         return {w/2-half,h*83/100,w/2+half,h*99/100};
     }
     bool covers(unsigned x,unsigned y) const noexcept {
-        return line && (y>=line || (left<=x && x<right && y>=top));
+        return line && (y>=line || (start(y)<=x && x<end(y) && y>=top));
     }
 };
 enum class HudPlane { None,Panel,Skills };
 struct HudFrame {
     unsigned width{},height{};
     uint64_t time{},generation{},sequence{};
+    // Sub-tick intervals for label fitting. The integer clock still
+    // governs expiry, and sequence distinguishes frames within a tick.
+    double capturedSeconds{};
     good_render::Camera camera{};
     Lens lens{};
     std::vector<WorldCaption> labels;
@@ -70,9 +84,22 @@ struct HudFrame {
     SkillArea skills{};
     // Optional extra rows hold window pixels that overlap the lower HUD.
     // Both layers share one keyed transfer and one source camera.
-    unsigned extraRows{},nameRows{};
-    bool lowerWindow{},namePass{};
-    unsigned rows() const noexcept {return height+extraRows+nameRows;}
+    static constexpr unsigned pageSide=256;
+    unsigned extraRows{},nameRows{},letterRows{},letterWidth{};
+    bool lowerWindow{},namePass{},separateWindows{};
+    struct Area {unsigned l{},t{},r{},b{};} window{};
+    Area windowArea() const noexcept {
+        if(window.l<window.r && window.t<window.b && window.r<=width &&
+           window.b<=height && window.t+extraRows>=height)return window;
+        return {0,height-extraRows,width,height};
+    }
+    bool individual(const WorldCaption& a) const noexcept {
+        return namePass && a.isolated && a.kind==WorldCaption::Kind::Text &&
+            a.ink.opacity>0 && a.ink.opacity<=1 &&
+            a.ink.x+a.right<=letterWidth+a.left && a.ink.y+a.bottom<=letterRows+a.top;
+    }
+    unsigned compassTiles{},darkTiles{};
+    unsigned rows() const noexcept {return height+extraRows+nameRows+letterRows;}
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
     HudPlane over(float u,float v) const noexcept {
@@ -85,6 +112,25 @@ struct HudFrame {
         // Text and translucent controls contain small holes. Keep the
         // pointer on the artwork while it crosses a one-cell gap, but
         // never pull a world pick onto the desk for a detached name.
+        if(middle&0x40)return HudPlane::Panel;
+        // A transparent inventory slot or the hole inside a button
+        // can have no new pixels. Require a thick wall of *late window*
+        // pixels on all four sides within one slot. Never bridge from
+        // a name, skill smear or scattered particles into the world.
+        const int reach=std::clamp(int(h)/24,5,24);
+        auto enclosed=[&](int dx,int dy){
+            int i=int(px),j=int(py);
+            bool prev=false;
+            for(int step=1;step<=reach;++step){
+                i+=dx;j+=dy;
+                if(unsigned(i)>=w || unsigned(j)>=h)return false;
+                const bool ink=(coverage[size_t(j)*w+i]&0x40)!=0;
+                if(ink && prev)return true;
+                prev=ink;
+            }
+            return false;
+        };
+        if(enclosed(1,0) && enclosed(-1,0) && enclosed(0,1) && enclosed(0,-1))return HudPlane::Panel;
         if(middle&0x80)return HudPlane::None;
         unsigned total=0,n=0;
         for(unsigned j=py?py-1:0;j<std::min(py+2,h);++j)
@@ -92,7 +138,7 @@ struct HudFrame {
                 total+=coverage[j*w+i]&31;++n;
             }
         if((middle&31)<6 && total<6*n)return HudPlane::None;
-        return !(middle&0x40) && skills.covers(x,y) ? HudPlane::Skills:HudPlane::Panel;
+        return skills.covers(x,y) ? HudPlane::Skills:HudPlane::Panel;
     }
     bool current(uint64_t now,uint64_t world) const noexcept {
         return generation && generation==world && time && now>=time && now-time<=180 &&

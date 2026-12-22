@@ -11,6 +11,7 @@ class HudDraw {
     struct Rect {
         float u0,v0,u1,v1,z,clipTop,clipBottom;
         float contactX{},contactY{},dx{},dy{},ink{};
+        float sheetX{},sheetY{},opacity{};
     };
     struct Params {
         float desk[16],world[16];
@@ -27,7 +28,7 @@ class HudDraw {
     ComPtr<ID3D11RasterizerState> raster_;
     std::shared_ptr<const HudFrame> frame_;
     // One strip per band. Shorter spans need fewer vertices. Keep the
-    // full-width crossing window last in the largest group.
+    // window overlay last in the largest group.
     static constexpr std::array<unsigned,4> columns{12,32,64,96};
     std::array<unsigned,columns.size()> bands_{};
     unsigned capacity_{},panels_{},words_{};
@@ -46,7 +47,8 @@ public:
         const HudPlacement* control(const FrameInfo& f) const noexcept {
             // A world ray can be clamped to the bottom of the desktop
             // as the player looks up. That is not a visit to the XP bar.
-            return f.mapped && f.grid ? over(f.grid.x,f.grid.y):nullptr;
+            return f.mapped && f.grid && f.cursorX>=0 && f.cursorY>=0 ?
+                over(f.grid.x,f.grid.y):nullptr;
         }
         bool onControl(FrameInfo& f) const noexcept {
             if(!control(f))return false;

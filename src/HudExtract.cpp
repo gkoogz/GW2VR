@@ -1,4 +1,6 @@
 #include "HudExtract.h"
+#include "ComputeBindings.h"
+#include <chrono>
 #include "HudLabels.h"
 #include "HudPrograms.h"
 #include <algorithm>
@@ -51,15 +53,8 @@ bool HudExtract::initialize(ID3D11DeviceContext* c) {
     if(ctx_ || device_)reset();
     if(FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx_))))return false;
     ctx_->GetDevice(&device_);
-    ComPtr<ID3D11Device1> d;
-    if(!device_ || FAILED(device_.As(&d)) || d->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)return false;
-    const D3D_FEATURE_LEVEL level=d->GetFeatureLevel();
-    const auto flags=(d->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) ?
-        UINT(D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED) : 0u;
-    // Use a private compute pipeline on the producer, including for
-    // single-threaded GW2 devices. The original state stays untouched.
-    if(FAILED(d->CreateDeviceContextState(flags,&level,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device),
-                                         nullptr,&state_)))return false;
+    auto* d=device_.Get();
+    if(!d || d->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)return false;
     D3D11_BUFFER_DESC cb{};cb.ByteWidth=16;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     D3D11_SAMPLER_DESC s{};
     s.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -110,14 +105,20 @@ bool HudExtract::resize(unsigned w,unsigned h) {
     latest_={};grid_.Reset();gridOut_.Reset();slots_={};
     const auto d=device_.Get();
     D3D11_TEXTURE2D_DESC map{};
-    nameRows_=(2*h+(h+2)/3<=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)?h:0;
+    // Combat text can cross a tooltip at any height. Keep the panel
+    // separate over the whole screen when the GPU texture limits allow.
+    constexpr unsigned limit=D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    extraRows_=3*h<=limit ? h:(h+2)/3;
+    nameRows_=2*h+extraRows_<=limit ? h:0;
+    const unsigned side=HudFrame::pageSide;
+    letterRows_=(w>=side && h>=side && nameRows_ && 2*h+extraRows_+side<=limit) ? side:0;
     map.Width=(w+3)/4;map.Height=(h+3)/4*(nameRows_?2u:1u);
     map.Format=DXGI_FORMAT_R32_UINT;map.MipLevels=map.ArraySize=map.SampleDesc.Count=1;
     map.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
     if(FAILED(d->CreateTexture2D(&map,nullptr,&grid_)) ||
        FAILED(d->CreateUnorderedAccessView(grid_.Get(),nullptr,&gridOut_)))return false;
     auto ink=map;
-    ink.Width=w;ink.Height=h+(h+2)/3+nameRows_;ink.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    ink.Width=w;ink.Height=h+extraRows_+nameRows_+letterRows_;ink.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     map.BindFlags=0;map.Usage=D3D11_USAGE_STAGING;map.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     for(auto& s:slots_)
         if(FAILED(d->CreateTexture2D(&ink,nullptr,&s.color)) ||
@@ -185,11 +186,17 @@ void HudExtract::collect(uint64_t now) {
                     }
                 }
             }
+            if(s.layout->compassTiles){
+                ++counts_.compasses;
+                counts_.darkCompasses+=s.layout->darkTiles*100u>=s.layout->compassTiles*95u;
+            }
             counts_.nativeLabels+=s.layout->nativeLabels;
             counts_.namePasses+=s.layout->namePass;
             for(unsigned i=0;i<s.layout->nativeLabels;++i){
                 const auto& a=s.layout->labels[i];
                 counts_.isolated+=a.isolated;
+                counts_.textRuns+=a.kind==WorldCaption::Kind::Text;
+                counts_.lettering+=s.layout->individual(a);
                 counts_.tracked+=a.contact.dx!=0 || a.contact.dy!=0;
                 const unsigned h=a.bottom-a.top,w=a.right-a.left;
                 counts_.maxHeight=std::max(counts_.maxHeight,h);
@@ -295,7 +302,8 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     slot->view=worldView_;
     auto& f=*slot->layout;
     f.width=width_;f.height=height_;f.time=now;f.sequence=++sequence_;
-    f.generation=generation_;f.camera=view.camera;f.lens=view.lens;f.extraRows=(height_+2)/3;
+    f.capturedSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    f.generation=generation_;f.camera=view.camera;f.lens=view.lens;f.extraRows=extraRows_;
     D3D11_TEXTURE2D_DESC panel{};
     if(beforeWindows_ && panels_.texture)panels_.texture->GetDesc(&panel);
     const bool windows=panel.Width==ui.Width && panel.Height==ui.Height;
@@ -305,31 +313,34 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     f.namePass=nameRows_ && namePass_ && pass.Width==ui.Width && pass.Height==ui.Height &&
         input(pass.Format)==input(ui.Format);
     const bool resumed=f.namePass && resumed_;
+    f.separateWindows=windows && f.extraRows==height_ && !resumed;
+    f.letterRows=letterRows_;
+    if(f.namePass && letterRows_)
+        f.letterWidth=std::min(native_.pages(),width_/HudFrame::pageSide)*HudFrame::pageSide;
     struct Constants {UINT w,h;float farPlane;UINT flags;};
     Constants k{width_,height_,view.farMetres,
         UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|
-        (f.namePass?8u:0u)|(resumed?16u:0u)};
-    ComPtr<ID3DDeviceContextState> saved;
-    ctx_->SwapDeviceContextState(state_.Get(),&saved);
-    if(!saved)return false;
+        (f.namePass?8u:0u)|(resumed?16u:0u)|(native_.compass()?32u:0u)|
+        (f.extraRows==height_?64u:0u)|(f.letterWidth<<8)};
     ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
         f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,
-        resumed?resumedEnd_.view.Get():nullptr};
+        resumed?resumedEnd_.view.Get():nullptr,f.letterWidth?native_.sheet():nullptr};
     constexpr UINT inputCount=sizeof(sources)/sizeof(sources[0]);
     ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get()};
     c->UpdateSubresource(constants_.Get(),0,nullptr,&k,0,0);
-    c->CSSetShader(extract_.Get(),nullptr,0);
-    c->CSSetShaderResources(0,inputCount,sources);
-    c->CSSetUnorderedAccessViews(0,2,destinations,nullptr);
-    c->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
-    c->CSSetSamplers(0,1,linear_.GetAddressOf());
-    c->Dispatch((width_+31)/32,(height_+31)/32,1);
-    ID3D11ShaderResourceView* empty[inputCount]{};
-    ID3D11UnorderedAccessView* none[2]{};
-    c->CSSetShaderResources(0,inputCount,empty);c->CSSetUnorderedAccessViews(0,2,none,nullptr);
+    {
+        ComputeBindings saved(ctx_.Get());
+        static_assert(inputCount==std::size(saved.inputs));
+        c->CSSetShader(extract_.Get(),nullptr,0);
+        c->CSSetUnorderedAccessViews(0,2,destinations,nullptr);
+        c->CSSetShaderResources(0,inputCount,sources);
+        ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};
+        c->CSSetConstantBuffers(0,2,buffers);
+        c->CSSetSamplers(0,1,linear_.GetAddressOf());
+        c->Dispatch((width_+31)/32,(height_+31)/32,1);
+    }
     c->CopyResource(slot->read.Get(),grid_.Get());
-    ctx_->SwapDeviceContextState(saved.Get(),nullptr);
     native_.transfer(c,view.farMetres,slot->quads);
     if(!f.namePass)slot->quads.isolated=0;
     ++counts_.submitted;

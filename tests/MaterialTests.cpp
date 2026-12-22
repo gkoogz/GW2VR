@@ -340,9 +340,9 @@ struct Replay:Device {
     }
 };
 
-void lightDepth(const Snapshot& base) {
-    Device game;
-    Replay xr({base});
+void lightDepth(const Snapshot& base,ID3D11Device* gameDevice=nullptr,ID3D11Device* eyeDevice=nullptr) {
+    Device game(gameDevice);
+    Replay xr({base},eyeDevice);
     auto* c=game.ctx.Get();
     MaterialCapture capture;
     auto code=compile(R"(
@@ -387,8 +387,12 @@ void lightDepth(const Snapshot& base) {
     c->RSSetViewports(1,&vp);
     SurfaceMesh mesh;
     mesh.parts.push_back({0,ClipSource::perspective(lens,1,n,f)});
-    for(float depth:{.25f,.75f}) {
+    LightReader shadows;
+    enum Route { staged, accelerated, partial, delayed, busy, resumed };
+    std::shared_ptr<LightTicket> waiting;
+    for(const auto route:{staged,accelerated,partial,delayed,busy,resumed})for(float depth:{.25f,.75f}) {
         capture.nextFrame();
+        capture.shareComparison(route!=staged);
         ID3D11ShaderResourceView* none{};
         c->PSSetShaderResources(2,1,&none);
         c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,depth,149);
@@ -397,13 +401,31 @@ void lightDepth(const Snapshot& base) {
         capture.sample(c,a);capture.sample(c,b);
         c->PSSetShaderResources(2,1,&none);
         c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH,1.f-depth,0);
+        capture.finishComparison(c,route!=partial);
         game.wait();capture.resolve(c);
         auto draw=base;
         draw.material=capture.take(c,a,read);
         auto other=capture.take(c,b,read);
         expect(draw.material && other && draw.material->textures[2] &&
             draw.material->textures[2]==other->textures[2],"Missing shared light-depth snapshot");
-        xr.native.init(xr.gpu.Get(),{draw},mesh);
+        auto& image=*draw.material->textures[2];
+        const bool shared=bool(image.light);
+        expect(shared==image.pixels.empty(),"Ambiguous shadow transfer");
+        if(route==staged || route==partial || route==busy)expect(!shared,"Unrequested or occupied shadow was shared");
+        else if(!gameDevice)expect(shared,"WARP did not publish or resume shadow transfer");
+        if(route==delayed && depth>.5f && shared) {
+            waiting=image.light;
+            continue;
+        }
+        if(route==busy && depth>.5f && waiting) {
+            expect(waiting->state.load()==LightTicket::fresh,"A later frame consumed the outstanding shadow");
+            expect(shadows.open(xr.gpu.Get(),waiting,image.w,image.h,DXGI_FORMAT_R32_FLOAT) &&
+                   shadows.copy(xr.ctx.Get()),"Delayed import no longer available");
+        }
+        auto views=NativeStereo::acquireLights(xr.gpu.Get(),xr.ctx.Get(),{draw},nullptr,nullptr,nullptr,
+                                                nullptr,nullptr,nullptr,nullptr,&shadows);
+        expect(bool(views.comparisonView)==shared,"Missing private shadow view");
+        xr.native.init(xr.gpu.Get(),{draw},mesh,std::move(views));
         expect(xr.native.count()==1,"Comparison draw was rejected");
         for(float side:{-.032f,.032f}) {
             const auto pixel=xr.draw(side,false)[w*h/2+w/2];
@@ -411,7 +433,7 @@ void lightDepth(const Snapshot& base) {
                 "Incorrect depth channel, comparison sampler or stale shadow");
         }
     }
-    std::puts("PASS: original light-space shadow and comparison sampler, isolated from viewer depth.");
+    std::puts("PASS: staged, GPU, interrupted and resumed shadow transfers retain the comparison in both eyes.");
 }
 void retainedViewLight(const Snapshot& original) {
     Snapshot farPanel=original,nearPanel=original;
@@ -1826,7 +1848,12 @@ int main(int argc,char** argv) try {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
         streamedActor(fixture(),gpu.Get(),requested);
-        if(!requested) particleMotion(fixture(),gpu.Get());
+        if(!requested) {
+            particleMotion(fixture(),gpu.Get());
+            ComPtr<ID3D11Device> other;
+            if(vr::test::create(false,nullptr,0,&other,nullptr) && vr::test::hardware(other.Get()))
+                lightDepth(fixture(),gpu.Get(),other.Get());
+        }
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");

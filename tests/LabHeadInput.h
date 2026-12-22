@@ -47,6 +47,7 @@ struct HeadInputWindows {
     static unsigned gripId() {return axis::grip.starts.load();}
     static uint64_t stroke() {return axis::grip.strokeAt.load();}
     static int motion() {return axis::grip.takeMotion();}
+    static int pendingMotion(HWND window,unsigned id) {return axis::grip.pendingMotion(window,id);}
     static bool canTurn(HWND w,unsigned id) {return axis::grip.canTurn(w,id);}
     static void turn(int direction,unsigned id=0) {axis::grip.turn(axis::gameWindow.load(),direction,id);}
     static bool idleButtons() {
@@ -198,6 +199,8 @@ class HeadInputFor {
     }
     float deskMotion{};
     PresentedTurn presented_{};
+    float pendingTurn_{};
+    bool rightPan_{};
     // A key-up may precede the last measured turn by two game samples.
     // Allow the view to settle through a pose gap without holding a key,
     // replaying any queued mouse motion or moving the game camera.
@@ -220,6 +223,7 @@ class HeadInputFor {
         Platform::permit(false);
         Platform::turn(0);
         split={};alignment={};presented_={};bodyTurning=wasGripping=false;
+        pendingTurn_=0;rightPan_=false;
     }
     float deskAxis=std::numeric_limits<float>::quiet_NaN();
     unsigned misses{};
@@ -374,7 +378,11 @@ public:
         turnGain=dragDegrees*.01f*(std::isfinite(percent)?std::clamp(percent,25.f,200.f):100.f);
         splitEnabled=on;
     }
-    float turnOffset() const noexcept {return presented_.bias();}
+    float turnOffset() const noexcept {
+        const float angle=presented_.bias();
+        return pendingTurn_ ? std::clamp(angle+pendingTurn_,-4.8f*SplitTurn::rad,4.8f*SplitTurn::rad) : angle;
+    }
+    bool rightPan() const noexcept {return rightPan_;}
     float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
     OrbitSites& orbitSites() noexcept {return sites;}
     bool needsPatch() const {return automatic && needPatch;}
@@ -630,6 +638,12 @@ public:
         bodyTurning=step.following;
         activity_=ConeOverlap::activity(r.moving,gripping,step.following);
         presented_.sample(seconds,stroke.stroke,stroke.desk);
+        // The native cursor can take several game frames to disappear.
+        // Once a clear camera site is verified, present the pending X total
+        // directly. Do not integrate it or send keys until capture succeeds.
+        if(gripping && !freeCamera && (allowed || starting))
+            pendingTurn_=SplitTurn::strokeAngle(Platform::pendingMotion(window,id),gain);
+        rightPan_=permitted && !split.failed && split.motionAt && now-split.motionAt<=130;
         // The preview itself leads the body. Avoid predicting the
         // same turn twice when approaching a stop or reversal.
         deskRate=.90f*presented_.speed(deskRate);
@@ -654,7 +668,7 @@ public:
         auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
         // Keep both the confirmed heading and its smoothly presented
         // counterpart in the culling cone while a turn is in flight.
-        footprint.yaw+=.4f*presented_.bias();
+        footprint.yaw+=.4f*turnOffset();
         const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
         if(!starting && !active) {
             if(now-started<((manualTurn || gripping)?1u:80u)) return;
@@ -742,7 +756,7 @@ public:
             // latches the guard. No test movement is issued to the player.
             if(!checkingSeparation && (facing.ambiguous || facing.independent)) {
                 finishTrace(host);
-                split={};presented_={};
+                split={};presented_={};pendingTurn_=0;rightPan_=false;
                 checkingSeparation=true;
                 recheckAfter=now+200;
                 recoverCamera("Rechecking independent camera motion.",now,false);
@@ -917,6 +931,7 @@ public:
     void tick(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age=0,
               SceneClock::Sample packet={}) {
         activity_={};
+        pendingTurn_=0;rightPan_=false;
         if(!enabled) return;
         if(automatic) return follow(host,blocked,cone,age,packet);
         if(sticky) return latchTick(host,blocked,cone,age);

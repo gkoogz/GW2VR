@@ -383,7 +383,7 @@ struct Rig {
         desk.sample(mode,-std::sin(source*rad),std::cos(source*rad));
         const float position[]{x,0,z};
         const float preview=mode==vr::DeskDrag::FreeLook ? control.turnOffset():0.f;
-        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time);
+        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time,nullptr,control.rightPan());
         seenDesk=tracker.at(1,time).desk/rad;
         scenes.push_back({time,source,pitch,x,z});
         while(scenes.size()>1 && scenes[1].ms<=time-c.age) scenes.pop_front();
@@ -823,6 +823,33 @@ static void guardCases() {
     }
     std::puts("gates: map, text entry, mouse capture, focus, missing headset, Escape");
 }
+// A right drag has to feel immediate even in the interval between
+// proving there is bare world and GW2 hiding its cursor. The first
+// stroke may move the view once. It cannot turn the avatar early.
+static void firstStroke() {
+    for(int hz : {30,60,90,120})for(int sign : {-1,1})for(int mode : {0,1,2,3}){
+        Rig r({"first",hz});
+        while(r.next()<500) r.step(still,false,0,0);
+        g.physicalArrow=mode==1;
+        r.clear=mode!=2;
+        const int dx=sign*(mode==3?2:8);
+        r.step(still,true,dx,sign);
+        const float moved=r.control.turnOffset()/rad;
+        const float expected=mode==0?-.22f*dx:0.f;
+        if(std::abs(moved-expected)>.001f || g.downs)
+            std::printf("first %d mode %d dx %d expected %.2f actual %.2f downs %d\n",
+                        hz,mode,dx,expected,moved,g.downs);
+        expect(std::abs(moved-expected)<.001f && !g.downs,
+               "Press preview lost an initial drag or bypassed the camera gate");
+        if(!mode){
+            r.step(still,true,0,sign);
+            expect(std::abs(r.control.turnOffset()/rad-expected)<.11f,
+                   "First delta was spent twice on camera acquisition");
+        }
+        g.physicalArrow=false;
+        r.finish();
+    }
+}
 static void preview() {
     vr::PresentedTurn view;
     // Start a small drag after a long idle and withhold body feedback.
@@ -862,6 +889,7 @@ static void preview() {
     expect(!view.bias(),"A reversed clock replayed a turn");
 }
 static void run() {
+    firstStroke();
     preview();
     guardCases();
     lossCases();

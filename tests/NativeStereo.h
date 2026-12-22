@@ -276,7 +276,7 @@ private:
     LightLease mirror_;
     LightLease normals_;
     LightField field_{};
-    struct Lighting {LightLease source,atlas;};
+    struct Lighting {LightLease source,atlas,comparison;};
     Lighting lighting_;
     void initOverlays(D3D11_DEPTH_STENCIL_DESC depth) {
         depth.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
@@ -1024,6 +1024,8 @@ public:
         LightLease mirror;
         std::shared_ptr<const TransientImage> atlas;
         LightLease atlasView;
+        std::shared_ptr<const TransientImage> comparison;
+        LightLease comparisonView;
         LightLease normals;
         BlockViews blocks;
         Buffer vb;
@@ -1036,7 +1038,7 @@ public:
                                     const std::vector<Snapshot>& batch,LightReader* imports=nullptr,
                                     BlockReader* blocks=nullptr,StreamReader* streams=nullptr,
                                     const std::vector<Snapshot>* surfaces=nullptr,LightReader* reflections=nullptr,
-                                    LightReader* maps=nullptr,LightReader* normals=nullptr) {
+                                    LightReader* maps=nullptr,LightReader* normals=nullptr,LightReader* shadows=nullptr) {
         LightViews result;
         for(const auto& draw:batch) if(auto& m=draw.material; m && m->refractive && m->mirror) {
             LightReader temporary;
@@ -1067,6 +1069,7 @@ public:
                 if(!t || !t->light) continue;
                 if(t->format==DXGI_FORMAT_B8G8R8A8_UNORM) result.source=t;
                 if(t->format==DXGI_FORMAT_R32G32_FLOAT) result.atlas=t;
+                if(t->format==DXGI_FORMAT_R24_UNORM_X8_TYPELESS) result.comparison=t;
             }
         };
         collect(batch);
@@ -1080,6 +1083,13 @@ public:
             auto& reader=maps?*maps:temporary;
             if(reader.open(device,image->light,image->w,image->h,DXGI_FORMAT_R32G32_FLOAT) && reader.copy(ctx))
                 result.atlasView=reader.view();
+        }
+        if(auto image=result.comparison;image && image->pitch==image->w*4 &&
+           image->w==image->h && image->pixels.empty() && !image->level) {
+            LightReader temporary;
+            auto& reader=shadows?*shadows:temporary;
+            if(reader.open(device,image->light,image->w,image->h,DXGI_FORMAT_R32_FLOAT) && reader.copy(ctx))
+                result.comparisonView=reader.view();
         }
         if(auto image=result.source;image && image->pitch==image->w*4 && image->pixels.empty() && !image->level) {
             LightReader temporary;
@@ -1213,6 +1223,16 @@ public:
         }
         lightImports_=lightFailures_=0;
         lightBytes_=0;
+        if(lights.comparison) {
+            Ptr<ID3D11Device> owner;
+            if(lights.comparisonView && lights.comparisonView->srv)lights.comparisonView->srv->GetDevice(&owner);
+            if(owner.Get()==device && lights.comparison->light &&
+               lights.comparison->format==DXGI_FORMAT_R24_UNORM_X8_TYPELESS) {
+                lighting_.comparison=std::move(lights.comparisonView);
+                cache.views.emplace(lights.comparison.get(),lighting_.comparison->srv);
+                payload_+=size_t(lights.comparison->pitch)*lights.comparison->h;
+            } else ++lightFailures_;
+        }
         if(lights.atlas) {
             Ptr<ID3D11Device> owner;
             if(lights.atlasView && lights.atlasView->srv) lights.atlasView->srv->GetDevice(&owner);

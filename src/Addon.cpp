@@ -126,6 +126,7 @@ struct Addon {
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
         axis::submitPointer(PointerInput::bind(map,world.camera,rig),std::move(panels));
+        axis::followTip(window);
         pt={pick.px,pick.py};
         return true;
     }
@@ -592,11 +593,11 @@ struct Addon {
                 char msg[410];
                 if(wantsHud()) {
                     const auto c=hud.counts();
-                    snprintf(msg,sizeof msg,"True VR interface. HUD %u, UI %u, submitted %u, masks %u, ready %u, rejected %u, frames with labels %u, maximum simultaneous labels %u. Native range quads %u, placed %u.",
-                        c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels);
+                    snprintf(msg,sizeof msg,"True VR interface. HUD %u, UI %u, submitted %u, masks %u, ready %u, rejected %u, frames with labels %u, maximum simultaneous labels %u. Native range quads %u, placed %u. Compass frames %u, dark source %u.",
+                        c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels,c.compasses,c.darkCompasses);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u.",
-                        c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight);
+                    snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u.",
+                        c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight,c.lettering,c.textRuns);
                     api->Log(LOGL_INFO,title,msg);
                     snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u.",
                         c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews);
@@ -865,7 +866,10 @@ struct Addon {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
             if(motion.nativePair && wantsHud())
                 motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
-            if(drag==DeskDrag::FreeLook) motion.turn=head.turnOffset();
+            if(drag==DeskDrag::FreeLook) {
+                motion.turn=head.turnOffset();
+                motion.rightPan=head.rightPan();
+            }
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
         if(hideWorld || !settings.immersive || (!settings.gameHud && !settings.worldLabels)) hud.reset();
@@ -1069,8 +1073,8 @@ struct Addon {
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Resize supported names and their attached details together. 100%% matches the desktop camera's angular scale.");
         }
         ImGui::Separator();
-        changed|=ImGui::Checkbox("3D mouse pointer",&settings.worldCursor);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Aim with the gold tip. A silver back edge means the surface is uncertain. Menus or target hit boxes can intercept clicks.");
+        changed|=ImGui::Checkbox("3D mouse pointer and gold beam",&settings.worldCursor);
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Move the mouse to aim the ring at the end of the beam. A silver back edge means uncertain depth. Check the game highlight before clicking.");
         changed|=ImGui::Checkbox("Strafe with independent head look",&settings.arrowTurn);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Requires Left/Right arrows bound to Turn Left/Right and A/D bound to Strafe.\nHold right and move the mouse to turn. Look around freely with the headset.");
         if(settings.arrowTurn) {
@@ -1481,11 +1485,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 5}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 6}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 5}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 6}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

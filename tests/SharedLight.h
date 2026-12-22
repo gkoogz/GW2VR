@@ -86,7 +86,8 @@ class LightPublisher {
         catch(...) { return false; }
         handle->width=desc.Width;
         handle->height=desc.Height;
-        if(desc.Format!=DXGI_FORMAT_R32G32_FLOAT) desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        if(desc.Format!=DXGI_FORMAT_R32G32_FLOAT && desc.Format!=DXGI_FORMAT_R32_FLOAT)
+            desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         handle->format=desc.Format;
         if(desc.Format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,desc.Width,desc.Height)) return false;
         desc.Format=AtlasStrips::shared(desc.Format);
@@ -106,6 +107,14 @@ class LightPublisher {
         return true;
     }
 public:
+    // Single producer. A slow eye import can keep a ticket busy for a
+    // frame. Let the caller skip preparation and retry on the next frame.
+    bool available() const noexcept {
+        if(disabled_)return false;
+        if(!active_)return true;
+        const auto state=active_->state.load();
+        return state==LightTicket::done || (state==LightTicket::fresh && active_.use_count()==1);
+    }
     static bool viewImage(DXGI_FORMAT view,const D3D11_TEXTURE2D_DESC& d) {
         return view==DXGI_FORMAT_B8G8R8A8_UNORM &&
                (d.Format==view || d.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS) &&
@@ -124,12 +133,20 @@ public:
                d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
                d.BindFlags==D3D11_BIND_SHADER_RESOURCE;
     }
+    // Only the private output of ShadowDepth can use this path.
+    static bool scalar(const D3D11_TEXTURE2D_DESC& d) {
+        return d.Format==DXGI_FORMAT_R32_FLOAT && d.Width==d.Height && d.Width>=64 && d.Width<=2048 &&
+               d.MipLevels==1 && d.ArraySize==1 && d.SampleDesc.Count==1 && !d.SampleDesc.Quality &&
+               d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
+               d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;
+    }
     std::shared_ptr<LightTicket> publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* input,
                                           DXGI_FORMAT requested=DXGI_FORMAT_B8G8R8A8_UNORM) {
         if(disabled_ || !ctx || !input || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
         D3D11_TEXTURE2D_DESC desc{};
         input->GetDesc(&desc);
-        if(requested==DXGI_FORMAT_R32G32_FLOAT ? !atlas(desc) : !eligible(14,requested,desc)) return {};
+        if(requested==DXGI_FORMAT_R32G32_FLOAT ? !atlas(desc) :
+           requested==DXGI_FORMAT_R32_FLOAT ? !scalar(desc) : !eligible(14,requested,desc))return {};
         ComPtr<ID3D11Device> device,owner;
         ctx->GetDevice(&device);
         input->GetDevice(&owner);
@@ -240,7 +257,8 @@ public:
         if(held_ || !device || !ticket || !ticket->handle) return false;
         const auto& handle=*ticket->handle;
         if(!handle.value || handle.width!=w || handle.height!=h || handle.format!=format ||
-           (format!=DXGI_FORMAT_B8G8R8A8_UNORM && format!=DXGI_FORMAT_R32G32_FLOAT)) return false;
+           (format!=DXGI_FORMAT_B8G8R8A8_UNORM && format!=DXGI_FORMAT_R32G32_FLOAT &&
+            format!=DXGI_FORMAT_R32_FLOAT)) return false;
         auto expected=LightTicket::fresh;
         if(!ticket->state.compare_exchange_strong(expected,LightTicket::reading)) return false;
         auto fail=[&]{ticket->state.store(LightTicket::failed);return false;};
@@ -264,6 +282,11 @@ public:
         if(d.Width!=w || d.Height!=h || d.Format!=AtlasStrips::shared(format) ||
            d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 ||
            !(d.MiscFlags&D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) return fail();
+        if(format==DXGI_FORMAT_R32_FLOAT) {
+            UINT flags{};
+            if(w!=h || w<64 || w>2048 || FAILED(device->CheckFormatSupport(format,&flags)) ||
+               !(flags&D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON))return fail();
+        }
         if(format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,w,h)) return fail();
         d.Format=format;
         d.MiscFlags=0;
