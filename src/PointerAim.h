@@ -17,6 +17,24 @@ struct PointerSample {
     bool avatar{};
     uint64_t serial{};
     float feet[3]{},arm[3]{};
+    PointerRect area(int width,int height) const noexcept {
+        if(!(width>0 && height>0 && u>=0 && u<1 && v>=0 && v<1)) return {};
+        const int x=int(u*width),y=int(v*height);
+        if(!avatar || !serial || !lens.valid()) return PointerRect::around(width,height,x,y,serial!=0);
+        // Observer baseline in the source camera basis. The derivative
+        // of the projected point w.r.t. inverse depth sets the crop axes.
+        float right=0,up=0,front=0;
+        for(int k=0;k<3;++k) {
+            const int a=(k+1)%3,b=(k+2)%3;
+            const float delta=arm[k]-relative.position[k];
+            right+=delta*(relative.up[a]*relative.front[b]-relative.up[b]*relative.front[a]);
+            up+=delta*relative.up[k];
+            front+=delta*relative.front[k];
+        }
+        return PointerRect::along(width,height,x,y,
+            .5f*width*(right/lens.tanX-(2*u-1)*front),
+            .5f*height*(up/lens.tanY-(1-2*v)*front));
+    }
     static PointerSample capture(good_render::Camera c,Lens lens,const float* position,
                                  float x,float y,float u,float v,
                                  uint64_t serial=0,const float* arm=nullptr) noexcept {
@@ -72,6 +90,7 @@ struct PointerView {
 struct DeskPointer {
     PointerProjection map{};
     uint64_t epoch{},read{},first{};
+    float lastRange{-1};
     bool orbit{};
 
     bool place(const PointerView& view,const good_render::Camera& camera,Lens lens,
@@ -89,7 +108,7 @@ struct DeskPointer {
         if(!continuous || !map || epoch!=view.epoch || orbit!=view.orbit) {
             // Use the same initial convergence distance as StereoFraming.
             map.inverseMetres=1.f/20.f;
-            read=0;
+            read=0;lastRange=-1;
         }
         epoch=view.epoch;orbit=view.orbit;
         map.bounds=view.bounds;
@@ -129,8 +148,21 @@ struct DeskPointer {
         // leaving. Give it less weight than a supported patch hit.
         const float fallback=from+.25f*(wanted-from);
         const float hit=patch ? patch->resolve(old,sample.lens,x,y,from,fallback):fallback;
-        const float next=PointerProjection::refineRange(map.head,map.game,x,y,from,hit,.035f);
+        // Bound convergence in reciprocal metres. One update changes
+        // binocular separation by at most about 0.09 degrees at 64 mm
+        // IPD for an unclipped ray. Horizontal and vertical hand motion
+        // never goes through this filter. A new surface that agrees on
+        // two reads can use the full step, even across a large gap.
+        const float prior=map.inverseMetres;
+        const float measured=hit*z/ray.length;
+        float target=measured;
+        if(lastRange>=0 && std::abs(measured-lastRange)>.01f)
+            target=std::clamp(target,std::min(prior,lastRange),std::max(prior,lastRange));
+        lastRange=measured;
+        target=std::clamp(target,prior-.024f,prior+.024f);
+        const float next=PointerProjection::refineRange(map.head,map.game,x,y,from,target*ray.length/z,.03f);
         map.inverseMetres=z*next/ray.length;
+        if(map.inverseMetres<1.e-6f) map.inverseMetres=0;
     }
 };
 

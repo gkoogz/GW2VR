@@ -3,6 +3,8 @@
 #include "PointerAim.h"
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <new>
 namespace vr {
 // Read a bounded patch for desk pointing, one texel otherwise. Never wait or
 // flush here. The final pass also samples the current depth to confirm
@@ -20,7 +22,7 @@ class PointerDepth {
     ComPtr<ID3D11DeviceContext> ctx_;
     // Keep the newest completed patch across a brief missed read. No
     // D3D mapping survives collect(). Ring entries may complete out of order.
-    float pixels_[PointerRect::side*PointerRect::side];
+    std::unique_ptr<float[]> pixels_;
     PointerPatch patch_{};
     float inverse_{};
     uint64_t last_{};
@@ -39,7 +41,14 @@ public:
     float collect(uint64_t now,float u,float v) noexcept {
         ++submitted;
         if(!ctx_) return -1;
-        for(auto& r:slots_) if(r.when) {
+        // Process the newest read first. When several complete on the
+        // same tick, copy only the one we can actually use.
+        Read* reads[]{&slots_[0],&slots_[1],&slots_[2]};
+        std::sort(std::begin(reads),std::end(reads),[](const Read* a,const Read* b){
+            return a->serial>b->serial;
+        });
+        for(auto* ready:reads) if(ready->when) {
+            auto& r=*ready;
             D3D11_MAPPED_SUBRESOURCE map{};
             HRESULT hr=ctx_->Map(r.stage.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map);
             if(hr==DXGI_ERROR_WAS_STILL_DRAWING) continue;
@@ -55,8 +64,8 @@ public:
                         last_=r.when;
                         inverse_=inverse;
                         for(int j=0;j<r.box.rows;++j)
-                            std::copy_n(mapped.pixels+j*mapped.stride,r.box.cols,pixels_+j*r.box.cols);
-                        patch_={r.box,pixels_,r.box.cols,r.farMetres};
+                            std::copy_n(mapped.pixels+j*mapped.stride,r.box.cols,pixels_.get()+j*r.box.cols);
+                        patch_={r.box,pixels_.get(),r.box.cols,r.farMetres};
                     }
                 }
                 ctx_->Unmap(r.stage.Get(),0);
@@ -110,18 +119,22 @@ private:
         D3D11_TEXTURE2D_DESC d{};
         buffer->GetDesc(&d);
         if(d.Format!=DXGI_FORMAT_R32_FLOAT || d.SampleDesc.Count!=1 || !d.Width || !d.Height) return false;
+        if(!pixels_) {
+            pixels_.reset(new(std::nothrow) float[PointerRect::maxSide*PointerRect::maxSide]);
+            if(!pixels_) return false;
+        }
         for(auto& r:slots_) if(!r.when) {
             if(!r.stage) {
                 D3D11_TEXTURE2D_DESC desc{};
-                desc.Width=desc.Height=PointerRect::side;
+                desc.Width=desc.Height=PointerRect::maxSide;
                 desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
                 desc.Format=DXGI_FORMAT_R32_FLOAT;
                 desc.Usage=D3D11_USAGE_STAGING;
                 desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
                 if(FAILED(device->CreateTexture2D(&desc,nullptr,&r.stage))) return false;
             }
-            UINT x=std::min(d.Width-1,UINT(u*d.Width)),y=std::min(d.Height-1,UINT(v*d.Height));
-            r.box=PointerRect::around(int(d.Width),int(d.Height),int(x),int(y),pick.serial!=0);
+            r.box=pick.area(int(d.Width),int(d.Height));
+            if(!r.box.cols || !r.box.rows) return false;
             const D3D11_BOX box{UINT(r.box.left),UINT(r.box.top),0,UINT(r.box.left+r.box.cols),
                                 UINT(r.box.top+r.box.rows),1};
             ctx_->CopySubresourceRegion(r.stage.Get(),0,0,0,0,buffer,0,&box);

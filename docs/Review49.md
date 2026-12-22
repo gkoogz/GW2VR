@@ -1,6 +1,30 @@
-# GW2VR 0.9.49.35 · Experimental rendering review
+# GW2VR 0.9.49.36 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Foreground targeting in 0.9.49.36
+
+When someone crosses in front of a wall, the game camera and VR seat can see them at different screen positions. Both the character and the wall can line up with the same ray from the headset. The cursor now checks the nearest surface first, looks for agreement among adjacent depth samples and limits how far the two eyes converge in one update. A sustained depth change can move the point toward the new surface. The filter leaves horizontal and vertical mouse motion alone.
+
+The game reads a rectangle of depth samples along the direction where the camera offset can move the pick. The rectangle has a limit of 512 × 512 texels. When several reads finish together, the game copies the newest usable one first. The stereo renderer still uses its separate 128 × 128 tile for confirmation. Only the back edge of the wedge changes metal when depth is uncertain.
+
+### Replay results
+
+We ran both versions through the same three recorded game scenes with simulated mouse and headset movement. The independent check scans the complete current depth image for the nearest supported surface along the pointing ray. The cursor itself uses only the smaller region available at the recorded readback time. A texel here is one sample of the recorded depth image. These distances measure targeting error against that image. GW2 decides which object actually receives a click.
+
+| Measure | 0.9.49.35 | 0.9.49.36 |
+| --- | ---: | ---: |
+| Foreground error over 15 texels out of 166,074 supported samples | 10,115 | 7,175 |
+| Foreground error over 100 texels | 693 | 494 |
+| Error over 15 texels within 20 m out of 61,642 samples | 1,326 | 1,162 |
+| Modeled convergence changes over 0.1° at 64 mm eye separation | 216 | 0 |
+| Immediate reversals over 0.1° in both directions | 22 | 0 |
+| Visible tip direction changes over 5° out of 224,175 steps | 92 | 92 |
+| Game hover movement over 0.1 in normalized image coordinates | 87 | 129 |
+
+The error count above 15 texels fell 29%. Large changes in the game's hover coordinate became more frequent. The same visible direction can require a different game pixel as the surface changes. None of the simulated tip steps exceeded 8°. In each of four press and return conditions, all 6,048 matched returns agreed with uninterrupted pointing to within 0.001°. Each condition excluded 216 stale or inactive samples.
+
+To reproduce the comparison, run `ReplayPress --sweep` on the same depth series for each controller. Use the 0.9.49.36 measurement code for both builds and the previous version's original fixed crop for the baseline. The separate `CameraAim` test moves a foreground object at 10 m across a wall at 20 m from both sides in Fixed Mode and Orbit mode. It also checks a one-frame flash. The hidden-window mouse test passed 120 consecutive runs. Physical Steam Frame selection and comfort still need a playtest.
 
 ## Cursor motion in 0.9.49.35
 

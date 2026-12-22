@@ -103,7 +103,7 @@ struct Plane {
         return true;
     }
     PointerPatch patch(const PointerSample& read) const {
-        const auto crop=PointerRect::around(int(w),int(h),int(read.u*w),int(read.v*h),true);
+        const auto crop=read.area(int(w),int(h));
         return {crop,buffer.data()+crop.top*w+crop.left,int(w),farZ};
     }
 };
@@ -238,6 +238,69 @@ template<class Aim> struct Probe {
 // A returning tip can agree exactly with the uninterrupted tip even
 // when both are off target. Compare them separately with the surface
 // at the actual game pixel in the current (not the delayed) depth plane.
+// Independent check against the current complete plane, including
+// surfaces well outside the readback. Scan the entire line twice per
+// depth texel. The renderer never obtains this reference image.
+struct Foreground {
+    unsigned supported{},miss15{},miss100{},close{},closeMiss{};
+    unsigned largeDepth{},reversals{},sourceSteps{};
+    void check(const Plane& scene,const PointerProjection& map,float u,float v,const PointerSample& hover) {
+        const auto ray=map.direction(u,v);
+        if(!(ray.v[2]>.07 && scene.w>2 && scene.h>2)) return;
+        const auto* t=map.seat.translation;
+        const int w=int(scene.w),h=int(scene.h);
+        const double x=ray.v[0]/double(ray.v[2]),y=ray.v[1]/double(ray.v[2]);
+        const double sx=w*.5/map.game.tanX,sy=-h*.5/map.game.tanY;
+        const double x0=w*.5+x*sx,y0=h*.5+y*sy;
+        const double dx=(t[0]-x*t[2])*sx,dy=(t[1]-y*t[2])*sy;
+        const double length=std::max(std::abs(dx),std::abs(dy));
+        // Ignore near-plane intersections, behind either observer.
+        const double start=std::max(.3,t[2]+.35*ray.v[2]/ray.length);
+        double lo=0,hi=1/start;
+        auto cut=[&](double base,double step,int limit) {
+            if(!step) return base>=0 && base<limit;
+            double a=-base/step,b=(limit-base)/step;
+            if(b<a) std::swap(a,b);
+            lo=std::max(lo,a);hi=std::min(hi,b);
+            return hi>=lo;
+        };
+        if(!cut(x0,dx,w) || !cut(y0,dy,h)) return;
+        const int steps=std::clamp(int(std::ceil((hi-lo)*length*2)),1,4096);
+        const double step=(hi-lo)/steps;
+        int last=-1;
+        double best=0,offset=0;
+        for(int i=0;i<=steps;++i) {
+            const double q=hi-step*i;
+            const int a=int(x0+dx*q),b=int(y0+dy*q);
+            if(a<=0 || a>=w-1 || b<=0 || b>=h-1) continue;
+            const int index=b*w+a;
+            if(index==last) continue;
+            last=index;
+            const float value=scene.buffer[index],z=value*scene.farZ;
+            if(!(value>0 && value<.998f && z>start) || (best && z>=best)) continue;
+            const double px=x0+dx/z,py=y0+dy/z;
+            if(std::max(std::abs(px-(a+.5)),std::abs(py-(b+.5)))>.80) continue;
+            int votes=0;
+            for(int j=-1;j<=1;++j) for(int k=-1;k<=1;++k) {
+                const auto f=scene.buffer[index+j*w+k];
+                votes+=(f>0 && f<.998 && std::abs(f-value)<.037f*value);
+            }
+            if(votes<6) continue;
+            best=z;
+            offset=std::hypot(px-hover.u*w,py-hover.v*h);
+        }
+        if(!best) return;
+        ++supported;miss15+=offset>15;miss100+=offset>100;
+        if((best-t[2])*ray.length/ray.v[2]<20) {++close;closeMiss+=offset>15;}
+    }
+    void print() const {
+        std::printf("Foreground on current depth plane: %u supported, %u over 15 texels, %u over 100, "
+                    "%u of %u over 15 within 20 m.\n",supported,miss15,miss100,closeMiss,close);
+        std::printf("Modeled 64 mm convergence: %u changes over 0.1 deg, %u immediate reversals. "
+                    "Normalized game hover steps over 0.1: %u.\n",largeDepth,reversals,sourceSteps);
+    }
+};
+Foreground foreground;
 struct SweepResult {
     unsigned count{},missing{},outside{},step5{},step8{},miss1{},miss5{},lostDepth{};
     double peak{};
@@ -249,6 +312,8 @@ struct SweepResult {
 template<class Aim> struct Sweep {
     Track<Aim> track;
     Vec previous{};
+    double vergence{},lastChange{};
+    float lastX{},lastY{};
     bool valid{};
     static bool visible(Vec ray,const PointerView& view) {
         const auto& up=view.head.up;
@@ -292,6 +357,25 @@ template<class Aim> struct Sweep {
             result.step5+=step>5;result.step8+=step>8;
             result.outside+=!visible(ray,s.head);
             result.miss1+=error>1;result.miss5+=error>5;
+        }
+        if constexpr(std::is_same_v<Aim,PointerAim>) {
+            const auto map=track.aim.mapping().projection;
+            const auto* t=map.seat.translation;
+            // Nominal vergence for a centered 64 mm eye pair at this
+            // distance. The recordings do not supply a real user's IPD.
+            const double z=contact.z;
+            const double range=std::hypot((2*hover.u-1)*s.lens.tanX*z-t[0],
+                                          (1-2*hover.v)*s.lens.tanY*z-t[1],z-t[2]);
+            const double angle=z>0 ? 114.591559026*std::atan2(.032,range):0;
+            const double change=angle-vergence;
+            if(valid && s.serial>31) {
+                foreground.check(current,map,(x+.5f)/s.width,(y+.5f)/s.height,hover);
+                foreground.largeDepth+=std::abs(change)>.1;
+                foreground.reversals+=change*lastChange<0 && std::min(std::abs(change),std::abs(lastChange))>.1;
+                foreground.sourceSteps+=std::hypot(hover.u-lastX,hover.v-lastY)>.1f;
+            }
+            lastChange=valid && s.serial>31 ? change:0;
+            vergence=angle;lastX=hover.u;lastY=hover.v;
         }
         previous=ray;valid=true;
     }
@@ -467,6 +551,7 @@ int main(int argc,char** argv) try {
         std::puts(early?"Sweep assumes same-frame depth is ready":"Sweep uses recorded readback timing");
         std::puts("hand\tcompared\tmissing tip\toutside\tstep>5\tstep>8\tpeak\tsurface>1\tsurface>5\tno current depth");
         scores[0].report("still");scores[1].report("fine");scores[2].report("wide");
+        if(!reference) foreground.print();
     }
     return 0;
 } catch(const std::exception& e) {

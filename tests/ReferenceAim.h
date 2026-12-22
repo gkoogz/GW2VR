@@ -5,6 +5,78 @@
 // Keep this out of the playable DLL. Its first-surface calibration is the
 // regression baseline, including the former displacement and edge limits.
 namespace vr {
+// Reference recordings used a small square crop and a continuity-first
+// fit. Keep both out of the current nearest-surface solver.
+struct ReferencePatch : PointerPatch {
+    ReferencePatch(const PointerPatch& original,const PointerSample& p) : PointerPatch(original) {
+        const auto region=PointerRect::around(box.width,box.height,int(p.u*box.width),int(p.v*box.height),true);
+        if(region.left<box.left || region.top<box.top || region.left+region.cols>box.left+box.cols ||
+           region.top+region.rows>box.top+box.rows || !pixels) {pixels=nullptr;return;}
+        pixels+=(region.top-box.top)*stride+region.left-box.left;
+        box=region;
+    }
+    float resolve(const CameraDelta& d,Lens lens,float a,float b,float prior,float fallback) const noexcept {
+        if(!pixels || box.cols<3 || box.rows<3 || stride<box.cols ||
+           !(farMetres>.08f) || !lens.valid()) return fallback;
+        const auto* r=d.rotation;
+        const auto* t=d.translation;
+        auto dir=[&](int i){return a*r[i]+b*r[i+3]+r[i+6];};
+        const float front=dir(2);
+        if(!(front>.15f && r[8]>.35f)) return fallback;
+
+        // Parameterize the epipolar line by inverse *source* depth q.
+        // In the source image, (u,v) = (u0,v0) + q*(du,dv).
+        const float x=dir(0)/front,y=dir(1)/front;
+        const float u0=.5f+.5f*x/lens.tanX,v0=.5f-.5f*y/lens.tanY;
+        const float du=.5f*(t[0]-x*t[2])/lens.tanX,dv=-.5f*(t[1]-y*t[2])/lens.tanY;
+        const float scale=std::max(std::abs(du*box.width),std::abs(dv*box.height));
+        if(!(scale>1 && std::isfinite(scale))) return fallback;
+        // Stay in front of both cameras and inside the measured rectangle.
+        float lo=0,hi=t[2]>0 ? std::min(12.5f,.85f/t[2]) : 12.5f;
+        auto clip=[&](float base,float slope,int edge,int extent,int size) {
+            const float first=float(edge)/size,end=float(edge+extent)/size;
+            if(!slope) return base>=first && base<end;
+            float p=(first-base)/slope,q=(end-base)/slope;
+            lo=std::max(lo,std::min(p,q));
+            hi=std::min(hi,std::max(p,q));
+            return hi>=lo;
+        };
+        if(!clip(u0,du,box.left,box.cols,box.width) || !clip(v0,dv,box.top,box.rows,box.height)) return fallback;
+        auto source=[&](float inv){return inv/std::max(.15f,front+t[2]*inv);};
+        const float ref=source(prior);
+        const float sx=1.f/box.width,sy=1.f/box.height;
+        // Error is in source texels. Prefer supported surfaces near the
+        // last result over isolated samples at a silhouette.
+        const float budget=std::max(2.f,box.width/128.f);
+        float best=budget,chosen=fallback;
+        auto test=[&](float q) {
+            if(!(q>=lo && q<=hi)) return;
+            const float u=u0+du*q,v=v0+dv*q;
+            const float sample=read(u,v);
+            if(sample<0 || t[2]*sample>.85f) return;
+            float cost=scale*(std::abs(q-sample)+.07f*std::abs(q-ref));
+            if(!(cost<best)) return;
+            auto error=[&](float x,float y){
+                const float value=read(x,y);
+                return value<0 ? budget : std::min(budget,scale*std::abs(q-value));
+            };
+            cost+=.2f*(error(u+sx,v)+error(u-sx,v)+error(u,v+sy)+error(u,v-sy));
+            if(cost<best) {
+                best=cost;
+                chosen=q*front/(1-t[2]*q);
+            }
+        };
+        test(ref);
+        test(source(fallback));
+        // At most 1.25 samples per texel across the longer projected axis.
+        const float span=(hi-lo)*scale;
+        if(!(span>=0 && span<=PointerRect::side+1)) return fallback;
+        const int n=std::max(1,int(std::ceil(1.25f*span)));
+        for(int i=0;i<=n && best>0;++i) test(lo+(hi-lo)*i/n);
+        return chosen;
+    }
+};
+
 struct ReferenceBounds : PointerFrustum {
     // Leave normal desk motion alone. As a held ray leaves the visible
     // area, ease it into the outer margin of the visor. The original desk
@@ -290,7 +362,7 @@ private:
                     for(int i=0;i<3;++i) seat.position[i]+=avatar[i]-observation->feet[i];
                     CameraDelta delta{};
                     if(relativeCamera(seat,observation->relative,delta))
-                        inv_=patch->resolve(delta,observation->lens,a_,b_,prior,inv_);
+                        inv_=ReferencePatch(*patch,*observation).resolve(delta,observation->lens,a_,b_,prior,inv_);
                 }
                 CameraDelta present{};
                 const float interval=float(std::clamp<uint64_t>(now-time_,4,25));

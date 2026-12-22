@@ -1932,8 +1932,33 @@ void pointerStereo(bool hardware=false) {
     depths[150*W+250]=.02f;
     mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
     const auto targetRight=f.render(pose(.032f),eyeDepth);
+    // A silhouette crossing the source ray should change the small
+    // silver heel alone. Check the rasterized tip, not just the matrix.
+    auto checkFinish=[&](const Image& gold,const Image& unsure,UINT x) {
+        unsigned ink=0,tinted=0;
+        double lumaChange=0;
+        auto luma=[](uint32_t c) {
+            return .2126*(c&255)+.7152*((c>>8)&255)+.0722*((c>>16)&255);
+        };
+        for(UINT i=0;i<W*H;++i) {
+            const int dx=int(i%W)-int(x),dy=int(i/W)-int(H/2);
+            if(gold.rgb[i]!=blue && dx*dx+dy*dy<=18*18) ++ink;
+            if(gold.rgb[i]==unsure.rgb[i]) continue;
+            ++tinted;
+            lumaChange+=std::abs(luma(gold.rgb[i])-luma(unsure.rgb[i]));
+            expect(dx*dx+dy*dy>25,"Confidence changed the front of the cursor");
+        }
+        std::printf("Stereo heel: %u of %u cursor pixels changed, mean brightness change %.3f / 255.\n",
+                    tinted,ink,lumaChange/std::max(ink,1u));
+        expect(tinted && 2*tinted<ink && lumaChange<3*ink,"Cursor confidence flashed or disappeared");
+    };
+    checkFinish(targetRight,behind,256);
     f.baseline=-.032f;
     const auto targetLeft=f.render(pose(-.032f),eyeDepth);
+    depths[150*W+250]=.009f;
+    mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
+    checkFinish(targetLeft,f.render(pose(-.032f),eyeDepth),264);
+    depths[150*W+250]=.02f;
     m.cameraOnly=true;
     m.pointerTile=PointerRect::tile(W,H,216,177);
     std::vector<float> tile(128*128,1);

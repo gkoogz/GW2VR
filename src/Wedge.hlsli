@@ -34,7 +34,7 @@ float3 goldLocal(float3 p,float2 tilt,float2 spin,float2 roll) {
     p.xz=goldTurn(p.xz,spin);
     return p;
 }
-float4 intersectGold(float3 p,float3 v,float3 light,float3 specular) {
+float4 intersectGold(float3 p,float3 v,float3 light,float3 specular,float uncertain) {
     ChiselInterval h=blankGold();
     // Taper to a single point. Two steep bevels meet the broad polished
     // faces, a forty-degree ridge and a thick, dark heel.
@@ -84,6 +84,13 @@ float4 intersectGold(float3 p,float3 v,float3 light,float3 specular) {
     float flash=pow(saturate(dot(r,float3(-.925,.148,.350))),22);
     float3 edgeGold=float3(.94,.71,.317);
     c+=edgeGold*(crest*(.7+.3*sun)+.19*flash);
+    // A depth edge can change confidence from one frame to the next.
+    // Keep the gold point and the face intact. Only the heel changes
+    // metal, at the same luminance, in the model's own coordinates.
+    float heel=smoothstep(.69,.75,p.y+h.front*v.y);
+    float luminance=dot(saturate(c),float3(.2126,.7152,.0722));
+    float3 silver=luminance+min(luminance,1-luminance)*float3(-.15,.024,.205);
+    c=lerp(c,silver,heel*uncertain);
     return float4(c,1);
 }
 // Screen Y increases down. The tapered edges bisect at 60.3 degrees in
@@ -93,7 +100,7 @@ static const float goldAxis=1.0526;
 // p is the ray's intersection with the contact plane. vx and vy are
 // the separation of adjacent pixel rays there. All motion pivots about
 // p=0. Neither the contact nor its depth is wobbled or filtered.
-float4 wedge(float3 p,float3 v,float3 vx,float3 vy,float phase) {
+float4 wedge(float3 p,float3 v,float3 vx,float3 vy,float phase,float uncertain) {
     float2 tilt,spin,roll;
     sincos(.137*sin(2*phase+.53),tilt.x,tilt.y);
     sincos(.197*sin(phase),spin.x,spin.y);
@@ -109,9 +116,12 @@ float4 wedge(float3 p,float3 v,float3 vx,float3 vy,float phase) {
         // A sub-sample along the diagonal covers the true apex
         // even when the tip is exactly on a pixel centre.
         float2 a=float2((i&1)?.25:-.25,(i&2)?.25:-.25);
-        ink+=.25*intersectGold(p+a.x*vx+a.y*vy,v,light,specular);
+        ink+=.25*intersectGold(p+a.x*vx+a.y*vy,v,light,specular,uncertain);
     }
     return ink;
+}
+float4 wedge(float3 p,float3 v,float3 vx,float3 vy,float phase) {
+    return wedge(p,v,vx,vy,phase,0);
 }
 // Map the true usable client rectangle. The same function serves the
 // desk theater and the projection of the live game camera into each eye.

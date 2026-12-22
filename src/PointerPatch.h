@@ -23,6 +23,24 @@ struct PointerRect {
         if(x<0 || y<0 || x>=cols || y>=rows) return false;
         u=(x+.5f)/cols;v=(y+.5f)/rows;return true;
     }
+    // The possible pick on the source image lies on a line through
+    // the last pick. Cover a depth change along that line while keeping
+    // a full hand-sized patch across it. A matching pair of cameras
+    // needs only the original patch.
+    static constexpr int maxSide=512;
+    static PointerRect along(int w,int h,int x,int y,float dx,float dy) noexcept {
+        const auto base=around(w,h,x,y,true);
+        if(!base.cols || !std::isfinite(dx) || !std::isfinite(dy)) return base;
+        const int pad=std::min(side/2,w/40);
+        const float longest=std::max(std::abs(dx),std::abs(dy));
+        // Adapt to the parallax of an object at eight metres. Budget
+        // one fifth of the source width and at most 512 texels per axis.
+        const int room=std::max(0,std::min(w/5,maxSide)-2*pad-1);
+        const float scale=longest>0 ? std::min(1.f/8,room/longest):0.f;
+        const int cols=std::min(w,2*pad+1+int(std::abs(dx)*scale));
+        const int rows=std::min(h,2*pad+1+int(std::abs(dy)*scale));
+        return {w,h,std::clamp(x-cols/2,0,w-cols),std::clamp(y-rows/2,0,h-rows),cols,rows};
+    }
     static PointerRect around(int w,int h,int x,int y,bool desk) noexcept {
         if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h) return {};
         const int r=desk ? std::min(side/2,w/40) : 0;
@@ -80,34 +98,60 @@ struct PointerPatch {
         auto source=[&](float inv){return inv/std::max(.15f,front+t[2]*inv);};
         const float ref=source(prior);
         const float sx=1.f/box.width,sy=1.f/box.height;
-        // Error is in source texels. Prefer supported surfaces near the
-        // last result over isolated samples at a silhouette.
-        const float budget=std::max(2.f,box.width/128.f);
-        float best=budget,chosen=fallback;
+        const float span=(hi-lo)*scale;
+        if(!(span>=0 && span<=PointerRect::maxSide+1)) return fallback;
+        const auto range=[&](float q){return q*front/(1-t[2]*q);};
+
+        // Walk front to back. The true contact projects back onto
+        // the same texel, with neighbours on the same surface. A wall
+        // behind a character can also satisfy that test. Visit it last.
+        const int steps=std::max(1,int(std::ceil(1.5f*span)));
+        float hit=-1,quality=2.f;
+        for(int i=0;i<=steps;++i) {
+            const float q=hi-i*((hi-lo)/steps);
+            if(hit>=0 && (hit-q)*scale>2) return range(hit);
+            const float u=u0+du*q,v=v0+dv*q;
+            const float depth=read(u,v);
+            if(!(depth>0 && t[2]*depth<=.85f && scale*std::abs(q-depth)<=2)) continue;
+            const float ex=std::abs((u0+du*depth)*box.width-int(u*box.width)-.5f);
+            const float ey=std::abs((v0+dv*depth)*box.height-int(v*box.height)-.5f);
+            if(std::max(ex,ey)>.75f) continue;
+            int support=0;
+            for(int j=-1;j<=1;++j) for(int k=-1;k<=1;++k) {
+                const auto adjacent=read(u+sx*k,v+sy*j);
+                if(std::abs(adjacent-depth)<=.04f*depth) ++support;
+            }
+            if(support<8) continue;
+            const float residual=ex*ex+ey*ey+(9-support)*.05f;
+            if(residual<quality) {quality=residual;hit=depth;}
+        }
+        if(hit>=0) return range(hit);
+
+        // At an occlusion gap there may be no exact hit. Compare the
+        // depth disagreement in the observer's projection. Penalize
+        // unsupported edges and prefer continuity when scores are close.
+        float best=.08f*box.width,chosen=fallback;
+        const float missing=std::max(2.5f,box.width*.003f);
         auto test=[&](float q) {
             if(!(q>=lo && q<=hi)) return;
             const float u=u0+du*q,v=v0+dv*q;
             const float sample=read(u,v);
             if(sample<0 || t[2]*sample>.85f) return;
-            float cost=scale*(std::abs(q-sample)+.07f*std::abs(q-ref));
+            auto error=[&](float inv){return scale*std::abs(inv-sample)/std::max(.3f,1-t[2]*inv);};
+            float cost=scale*std::abs(q-sample)/std::max(.3f,1-t[2]*sample)
+                       +.04f*scale*std::abs(q-ref);
             if(!(cost<best)) return;
-            auto error=[&](float x,float y){
+            auto edge=[&](float x,float y){
                 const float value=read(x,y);
-                return value<0 ? budget : std::min(budget,scale*std::abs(q-value));
+                return value<0 ? missing:std::min(std::max(1.f,scale*.04f),error(value));
             };
-            cost+=.2f*(error(u+sx,v)+error(u-sx,v)+error(u,v+sy)+error(u,v-sy));
-            if(cost<best) {
-                best=cost;
-                chosen=q*front/(1-t[2]*q);
-            }
+            cost+=.125f*(edge(u+sx,v)+edge(u-sx,v)+edge(u,v+sy)+edge(u,v-sy));
+            if(cost<best) {best=cost;chosen=range(q);}
         };
         test(ref);
         test(source(fallback));
-        // At most 1.25 samples per texel across the longer projected axis.
-        const float span=(hi-lo)*scale;
-        if(!(span>=0 && span<=PointerRect::side+1)) return fallback;
-        const int n=std::max(1,int(std::ceil(1.25f*span)));
-        for(int i=0;i<=n && best>0;++i) test(lo+(hi-lo)*i/n);
+        const int n=std::max(1,int(std::ceil(span)));
+        for(int i=0;i<=n && best>0;++i) test(hi-(hi-lo)*i/n);
         return chosen;
     }
 };

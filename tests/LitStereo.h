@@ -785,8 +785,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     bool surface=heldDepth==0 ? measured : heldDepth>0;
     float w=surface ? (heldDepth>0 ? heldDepth:z*farPlane) : 1;
     // A new object on the same ray can be metres away in either
-    // direction. Use a silver finish for ambiguity, without moving the
-    // contact or drawing a second cursor on that other surface.
+    // direction. Mark ambiguity on the heel without moving the contact.
     v.uncertain=measured ? (surface ? smoothstep(.018,.065,abs(z*farPlane-w)/w) : 1):1;
     float2 hand=float2(handX,handY);
     float4 tip=float4((tipUV-.5)*float2(2,-2)*w,surface?1:0,w);
@@ -864,11 +863,7 @@ float4 pointerPS(PointerVertex v):SV_Target {
     vx-=ray*(vx.z/max(ray.z,.0001));
     vy-=ray*(vy.z/max(ray.z,.0001));
     [branch] if(any(abs(p.xy)>1.3)) return 0;
-    float4 ink=wedge(p,ray,vx,vy,pointerPhase);
-    float y=dot(ink.rgb,float3(.40,.50,.10));
-    float3 silver=min(ink.a,y*float3(1.13,1.27,1.42));
-    ink.rgb=lerp(ink.rgb,silver,v.uncertain*smoothstep(1.4,3.4,length(v.offset)));
-    return ink;
+    return wedge(p,ray,vx,vy,pointerPhase,v.uncertain);
 }
 )hlsl"
 R"hlsl(

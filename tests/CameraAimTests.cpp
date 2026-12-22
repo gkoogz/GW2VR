@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 constexpr double rad=3.14159265358979323846/180;
@@ -679,7 +680,59 @@ void handOrder() {
     }
     std::printf("Ordered %u horizontal and vertical mouse steps across both camera modes.\n",steps);
 }
+// A character enters the ray against a far wall. From the desktop it
+// appears 128 pixels to one side of the old pick. Both positions
+// project onto the same cursor in VR. The wall remains fully visible
+// at its old coordinate, so searching only around that coordinate can
+// stay locked to the wrong object indefinitely.
+void movingTarget() {
+    using namespace vr;
+    constexpr int w=2560,h=1440;
+    const float feet[]{0,0,0},arm[]{0,0,-10};
+    constexpr Lens lens{1,.6f};
+    for(bool orbit:{false,true}) for(float side:{-1.f,1.f}) {
+        auto view=PointerView::direction(0,0);
+        view.bounds={1.1f,1.1f,.95f,.95f};view.recentered=true;
+        view.epoch=7;view.orbit=orbit;
+        auto c=view.head;
+        c.position[0]=-2*side;c.position[2]=-10;
+        PointerAim aim;
+        PointerSample sample;
+        std::vector<float> pixels;
+        PointerPatch patch{};
+        float inverse=-1,previous=.05f;
+        for(unsigned step=1;step<=38;++step) {
+            const bool visible=step>=7 && step<=26;
+            aim.update(1000+step*16,c,lens,feet,.5f,.5f,inverse,true,&sample,arm,step,&patch,&view);
+            auto mark=aim.contact();
+            require(mark.z>0 && std::abs(mark.y-.5f)<1.e-5f,"Lost the moving target ray");
+            const float world=(mark.x-.5f)*2*mark.z+c.position[0];
+            require(std::abs(world)<.0001f,"A foreground transition moved the tip sideways");
+            const float range=aim.mapping().projection.inverseMetres;
+            require(std::abs(range-previous)<.0241f,"Abrupt depth change between eyes");
+            previous=range;
+            if(step>=11 && step<=26)
+                require(std::abs(mark.z-10)<.02f,"The pointer stayed on the wall behind the target");
+            if(step>=31 || step<=6)
+                require(std::abs(mark.z-20)<.02f,"An expired foreground object still owned the cursor");
+            sample=PointerSample::capture(c,lens,feet,.5f,.5f,mark.x,mark.y,step,arm);
+            const auto box=sample.area(w,h);
+            require(box.cols<=PointerRect::maxSide && box.rows<=PointerRect::maxSide &&
+                    box.cols>box.rows,"The readback missed the horizontal baseline");
+            pixels.assign(size_t(box.rows)*box.cols,.20f);
+            const int centre=int((.5f+side*.1f)*w)+int(step)*2-33;
+            if(visible || step==34) // Include a single-frame foreground flash.
+                for(int y=0;y<box.rows;++y) for(int x=0;x<box.cols;++x)
+                    if(std::abs(x+box.left-centre)<42) pixels[y*box.cols+x]=.10f;
+            patch={box,pixels.data(),box.cols,100};
+            inverse=patch.read(mark.x,mark.y);
+            require(inverse>0,"Target sample fell outside the GPU crop");
+        }
+    }
+    std::puts("PASS: moving foreground and far wall in both directions and camera modes.");
+}
 void run() {
+    movingTarget();
     handOrder();
     absoluteDesk();
     cursorBounds();
