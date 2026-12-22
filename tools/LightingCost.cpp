@@ -71,7 +71,19 @@ struct Cost {
         ComPtr<ID3D11ShaderResourceView> view;
         check(device->CreateShaderResourceView(tex,&d,&view),"timing input");return view;
     }
-    void run(unsigned id,unsigned count) {
+    // Recreate the selected world pixel centres in the archived
+    // geometry and its matching depth. This measures shader work. It
+    // cannot reproduce the subpixel visibility of a fresh raster.
+    template<class T>
+    static void selectCentres(std::vector<T>& input,unsigned w,unsigned h,unsigned side) {
+        if(!side)return;
+        require(w==h && side<=w,"Expected a square, equal or larger recorded eye");
+        for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x){
+            const unsigned i=(2*x+1)*w/(2*side),j=(2*y+1)*h/(2*side);
+            input[y*side+x]=input[j*w+i];
+        }
+    }
+    void run(unsigned id,unsigned count,unsigned world,unsigned display) {
         std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
         Sample scene{};
         scene.separated=true;
@@ -105,13 +117,15 @@ struct Cost {
                 require(LitStereo::incidentTexture(device.Get(),w,h,scene.world,uav,rgba.data()),"incident texture");
                 return ComPtr<ID3D11Texture2D>{};
             }
-            return texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,rgba.data());
+            selectCentres(rgba,w,h,world);
+            return texture(world?world:w,world?world:h,fmt,D3D11_BIND_SHADER_RESOURCE,rgba.data());
         };
-        auto depth=[&](const char* file,UINT w,UINT h,DXGI_FORMAT fmt) {
+        auto depth=[&](const char* file,UINT w,UINT h,DXGI_FORMAT fmt,unsigned select=0) {
             std::ifstream f(prefix+file,std::ios::binary);
             std::vector<float> d(size_t(w)*h);
             require(bool(f.read(reinterpret_cast<char*>(d.data()),d.size()*sizeof(float))),"short depth");
-            return texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,d.data());
+            selectCentres(d,w,h,select);
+            return texture(select?select:w,select?select:h,fmt,D3D11_BIND_SHADER_RESOURCE,d.data());
         };
         constexpr auto rgb=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         constexpr auto zf=DXGI_FORMAT_R32_FLOAT;
@@ -120,10 +134,19 @@ struct Cost {
         scene.depth=srv(depth("depth.f32",s.width,s.height,zf).Get(),zf);
         UINT w=0,h=0;
         auto native=color("native.ppm",w,h,rgb);
-        auto nz=depth("native-depth.f32",w,h,bits);
+        auto nz=depth("native-depth.f32",w,h,bits,world);
         auto ref=color("reference.ppm",w,h,rgb);
-        auto rz=srv(depth("reference-depth.f32",w,h,zf).Get(),zf);
-        auto rt=texture(w,h,rgb,D3D11_BIND_RENDER_TARGET);
+        auto rz=srv(depth("reference-depth.f32",w,h,zf,world).Get(),zf);
+        if(world)w=h=world;
+        const bool scaled=display && world<display;
+        auto rt=texture(w,h,rgb,D3D11_BIND_RENDER_TARGET|(scaled?UINT(D3D11_BIND_SHADER_RESOURCE):0u));
+        ComPtr<ID3D11ShaderResourceView> lower;
+        ComPtr<ID3D11RenderTargetView> output;
+        if(scaled){
+            lower=srv(rt.Get(),rgb);
+            auto eyeTarget=texture(display,display,rgb,D3D11_BIND_RENDER_TARGET);
+            check(device->CreateRenderTargetView(eyeTarget.Get(),nullptr,&output),"display target");
+        }
         auto z=texture(w,h,bits,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE);
         auto in=srv(z.Get(),zf);
         ComPtr<ID3D11RenderTargetView> target;
@@ -157,6 +180,7 @@ struct Cost {
             }
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                 depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
+            if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
             if(interval) {
                 ctx->End(stamp[2].Get());
                 ctx->End(interval.Get());
@@ -183,8 +207,14 @@ struct Cost {
 }
 int main(int argc,char** argv) try {
     const bool hardware=argc>1 && std::string(argv[1])=="--gpu";
-    const int start=hardware?2:1;
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu] repeats pose [pose ...] in a capture folder");
+    int start=hardware?2:1;
+    unsigned world=0,display=0;
+    if(argc>=start+3 && std::string(argv[start])=="--scale") {
+        world=std::stoul(argv[start+1]);display=std::stoul(argv[start+2]);
+        require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
+        start+=3;
+    }
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
@@ -193,7 +223,7 @@ int main(int argc,char** argv) try {
     std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
-        app.run(pose,repeats);
+        app.run(pose,repeats,world,display);
     }
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
