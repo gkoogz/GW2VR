@@ -13,6 +13,10 @@ namespace vr {
 struct AnimationFrame {
     static constexpr unsigned maxSlots=1024, maxRows=384, maxBytes=6u<<20;
     static constexpr uint64_t lifetime=120;
+    // Only the mesh reference may be older. No extra age or movement
+    // is allowed for the actual pose, camera or particle data.
+    static constexpr uint64_t bodySpan=2*lifetime;
+    static_assert(bodySpan<255); // Packed frame audit gap.
     struct Slice {
         UINT first{},bytes{},vertexOffset{},vertexBytes{};
         bool verticesFit(size_t size) const noexcept {
@@ -93,22 +97,22 @@ struct AnimationFrame {
     // with the same bounds as the original stereo pair.
     static bool locate(const good_render::Camera& source,const WalkAvatar& actor,uint64_t captured,
                        const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
-                       uint64_t now,CameraDelta& toBase) noexcept {
-        if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>lifetime ||
+                       uint64_t now,CameraDelta& toBase,bool joined=false) noexcept {
+        if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>(joined?bodySpan:lifetime) ||
            !(std::abs(source.fov-base.fov)<.0001f) || !(std::abs(source.aspect-base.aspect)<.0001f) ||
            !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(actor.position),
-                                1.f+.04f*float(captured-start))) return false;
+                                1.f+.04f*float(std::min(captured-start,lifetime)))) return false;
         return relativeCamera(source,base,toBase) && toBase.rotation[8]>.7f;
     }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
-                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false) const noexcept {
+                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false,bool joined=false) const noexcept {
         // A newly captured actor can have a much younger timestamp than
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
         return !conflict && count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
                (alreadyShown || now-start<=lifetime || (registered && now-time<=lifetime)) &&
-               locate(camera,player,time,base,feet,start,now,toBase);
+               locate(camera,player,time,base,feet,start,now,toBase,joined && registered);
     }
 };
 struct AnimationFeed {
@@ -274,6 +278,28 @@ struct AnimationFeed {
             fromPrevious[toPrevious[slot]]=0;toPrevious[slot]=0;
         }
     }
+    // Registration proves the projection. For a pose that spans more
+    // than one capture interval also require every selected body and
+    // streamed piece to resolve through this exact scene's links.
+    bool joined(const AnimationFrame& frame) const noexcept {
+        if(!ready.load(std::memory_order_acquire) || pieces.empty() ||
+           (frame.scene!=scene && frame.scene!=scene+1))return false;
+        bool skin=false,stream=false;
+        for(unsigned slot=1;slot<cohort.size();++slot) {
+            if(!cohort[slot] || !selected[slot])continue;
+            const unsigned id=frame.scene==scene?slot:frame.fromPrevious[slot];
+            if(!id || id>AnimationFrame::maxSlots)return false;
+            const auto& row=frame.rows[id];
+            if(!row.valid(frame.data.size(),row.bytes))return false;
+            if(streamed[slot]) {
+                const auto* pieceInfo=piece(slot);
+                if(!pieceInfo || !row.vertexBytes || row.vertexBytes!=pieceInfo->vertexBytes ||
+                   !row.verticesFit(frame.vertices.size()))return false;
+                stream=true;
+            } else skin=true;
+        }
+        return skin && stream;
+    }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
         if(!frame || frame->conflict) return;
         auto offer=[&](std::shared_ptr<const AnimationFrame>& inbox) {
@@ -281,21 +307,10 @@ struct AnimationFeed {
             while(!old || frame->newerThan(*old))
                 if(std::atomic_compare_exchange_weak(&inbox,&old,frame))break;
         };
-        // cohere() already removed *all* rows of any incomplete group,
-        // including links omitted from a cross-scene handoff. Keep the
-        // entire immutable packet, never combine parts from two clocks.
-        if(frame->registered && ready.load(std::memory_order_acquire) &&
-           frame->time>=origin && frame->time-origin<=AnimationFrame::lifetime &&
-           (frame->scene==scene || frame->scene==scene+1)) {
-            for(const auto& piece:pieces) {
-                unsigned id=piece.slot;
-                if(!id || id>AnimationFrame::maxSlots || !selected[id] || !cohort[id]) continue;
-                if(frame->scene!=scene)id=frame->fromPrevious[id];
-                if(id && id<=AnimationFrame::maxSlots && frame->rows[id].vertexBytes) {
-                    offer(completePlayer);break;
-                }
-            }
-        }
+        // Keep the entire immutable packet. Never combine parts from
+        // two camera ticks to fabricate a complete set of clothing.
+        if(frame->registered && joined(*frame) && frame->time>=origin &&
+           frame->time-origin<=AnimationFrame::bodySpan) offer(completePlayer);
         offer(latest);
     }
     // Producer only. Both an early handoff and a pose-only tick can

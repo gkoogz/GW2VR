@@ -53,6 +53,13 @@ void pressure() {
         b.sample(i*100,12.5f,cost,b.revision());
     }
     expect(b.percent()>=50 && b.percent()<=65,"no steady state under steady load");
+    WorldBudget missed;
+    missed.configure(output,limits,true,2,0);
+    missed.sample(210,50.f,67.f,missed.revision());
+    missed.sample(450,62.5f,59.f,missed.revision());
+    expect(missed.percent()<100 && missed.period()<=16.67f,"Sluggish runtime disabled recovery at start");
+    missed.sample(500,12.5f,0.f,0);
+    expect(missed.period()==12.5f,"Retained startup period after recovery");
     const auto small=limits.resolve(1,900);
     b.configure(small,limits,true,13,40100);
     for(unsigned i=402;i<500;++i)b.sample(i*100,12.5f,64.f,b.revision());

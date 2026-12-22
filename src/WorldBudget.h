@@ -58,6 +58,10 @@ public:
         if(!enabled_ || minimum_==100 || now<changed_)return;
         if(displayMs>=4.f && displayMs<=22.3f)
             period_=period_ ? std::min(period_,displayMs) : displayMs;
+        // An overloaded runtime may only report missed intervals for
+        // several seconds at startup. Start conservatively at 60 Hz
+        // until the runtime supplies a faster display period.
+        else if(!period_ && displayMs>22.3f && displayMs<=250.f)period_=1000.f/60;
         if(!period_ || tag!=revision_ || !(gpuMs>=.05f && gpuMs<=500.f))return;
         if(lastSample_ && (now<lastSample_ || now-lastSample_>1200))clearVotes();
         lastSample_=now;

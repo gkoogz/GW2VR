@@ -72,25 +72,30 @@ public:
         travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
+        const auto relative=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform,bool shown) {
+            const bool bridge=f->registered && f->time>start && f->time-start>AnimationFrame::lifetime &&
+                feed_->joined(*f);
+            return f->relative(base,player,start,now,transform,shown,bridge);
+        };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
             return f && (!frame_ || f->newerThan(*frame_)) &&
                 (f->scene==feed_->scene || f->scene==feed_->scene+1) &&
                 (!carried_ || f->newerThan(*carried_)) &&
-                f->relative(base,player,start,now,transform);
+                relative(f,transform,false);
         };
         const bool usable=admissible(candidate,delta);
-        bool inherited=false;
-        if(!usable || (!feed_->pieces.empty() && candidate->registered)) {
+        bool inherited=false,rescued=false;
+        if(!usable || !feed_->joined(*candidate)) {
             auto complete=std::atomic_load(&feed_->completePlayer);
             CameraDelta alternate{};
             if(complete && complete!=candidate && admissible(complete,alternate)) {
                 candidate=std::move(complete);
                 delta=alternate;
-                travel_.rescued=1;
+                rescued=true;
             } else if(!usable) {
                 candidate=carried_;
                 inherited=true;
-                if(!candidate || !candidate->relative(base,player,start,now,delta,true)) return;
+                if(!candidate || !relative(candidate,delta,true)) return;
             }
         }
         std::shared_ptr<const PoseContinuity> kept;
@@ -99,7 +104,7 @@ public:
                 kept=PoseContinuity::prepare(*feed_,*candidate,*frame_,delta_,kept_.get());
             } else if(carried_ && (!inherited || incoming_)) {
                 CameraDelta shown;
-                if(carried_->relative(base,player,start,now,shown,true)) {
+                if(relative(carried_,shown,true)) {
                     PoseContinuity::Handoff handoff{base,player,start,now};
                     kept=PoseContinuity::prepare(*feed_,*candidate,*carried_,shown,incoming_.get(),&handoff);
                 }
@@ -158,6 +163,8 @@ public:
         // frames (or a scene handoff) reuse its constants.
         if(!inherited) {
             travel_.add(candidate->travel);
+            travel_.rescued=rescued;
+            travel_.bridged=candidate->time-start>AnimationFrame::lifetime;
             travel_.recovered=candidate->retried;
             travel_.earlyFence=candidate->earlyFence;
             travel_.continued=kept_ ? kept_->count() : 0;

@@ -1718,6 +1718,43 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     expect(!xr.native.poseTravel().rescued,"Replayed an old player update twice");
     compare(rescuedDx,true,-.06f);
     std::puts("PASS: complete pose survived a newer bystander sample without rewind.");
+    // Simulate a terrain update taking 320 ms to reach the eyes. Only
+    // independently registered, complete bodies cross the second interval.
+    const auto deliver=[&](unsigned serial,uint64_t t,float dx,unsigned reject=0) {
+        auto packet=std::make_shared<AnimationFrame>();
+        packet->time=t;packet->ordinal=serial;packet->scene=feed->scene+1;
+        packet->camera=camera;packet->player=feet;packet->player.position[0]+=dx;
+        packet->registered=reject!=1;
+        packet->fromPrevious[2]=5;packet->fromPrevious[3]=reject==2?0:6;
+        if(reject==3)packet->player.position[0]+=7.f;
+        if(reject==4)packet->camera.aspect*=.97f;
+        auto a=panel(2,-.8f+dx,0),b=panel(3,.56f+dx,0);
+        expect(packet->place(5,a.cb.data(),UINT(a.cb.size())) &&
+               packet->place(6,b.cb.data(),UINT(b.cb.size()),b.vb.data(),UINT(b.vb.size())),
+               "Slow terrain packet");
+        feed->accept(packet);
+        now=t+80;
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+    };
+    float lastDx=rescuedDx;
+    const auto prior=evidence.changed;
+    for(unsigned trial=0;trial<8;++trial) {
+        const unsigned reject=trial%2==0?0u:trial/2+1;
+        const float dx=(int(trial)-5)*.04f;
+        deliver(20+trial,1140+trial*14,dx,reject);
+        expect(xr.native.poseTravel().bridged==unsigned(!reject),"Unsafe or missed pose on older mesh");
+        if(!reject)lastDx=dx;
+        compare(lastDx,true,trial%2?.06f:-.06f);
+    }
+    deliver(28,1240,.184f);
+    expect(xr.native.poseTravel().bridged==1,"Dropped complete pose at mesh lifetime boundary");
+    compare(.184f,true,.04f);
+    deliver(29,1241,-.18f);
+    expect(!xr.native.poseTravel().bridged,"Stretched mesh validity beyond the second interval");
+    compare(.184f,true,-.04f);
+    expect(evidence.changed-prior==5 && !evidence.reversed && !evidence.mixed && !evidence.unequal,
+           "Mixed, lost or reversed verified late poses");
+    std::puts("PASS: five independent complete poses on 220-320 ms terrain matched full rebuilds in stereo.");
     // The desktop and headset now have different aspect ratios. Put
     // solid geometry behind the original actor instead of clear depth.
     auto wall=panel(0,0,0);

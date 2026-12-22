@@ -462,9 +462,9 @@ struct Addon {
                     display.width,display.height,unsigned(settings.adaptiveWorld));
                 api->Log(LOGL_INFO,title,line);
             }
-            if(e.poses.earlyFence || e.poses.rescued || e.poses.opaque) {
-                std::snprintf(line,sizeof line,"Pose delivery %u. Early copies %u, preserved player updates %u, opaque camera matches %u.",
-                    windowStats.serial,e.poses.earlyFence,e.poses.rescued,e.poses.opaque);
+            if(e.poses.earlyFence || e.poses.rescued || e.poses.opaque || e.poses.bridged) {
+                std::snprintf(line,sizeof line,"Pose delivery %u. Early copies %u, preserved player updates %u, opaque camera matches %u, joined updates on older meshes %u.",
+                    windowStats.serial,e.poses.earlyFence,e.poses.rescued,e.poses.opaque,e.poses.bridged);
                 api->Log(LOGL_INFO,title,line);
             }
             if(f.travel.moving || e.poses.moving || e.poses.freshOnOlderScene || e.poses.continued ||
