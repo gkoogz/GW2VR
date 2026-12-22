@@ -36,7 +36,8 @@ struct TransientImage {
     // containing no game device COM references.
     std::shared_ptr<LightTicket> light;
     std::shared_ptr<NormalTicket> normals;
-    // Coordinates in 4x4 blocks in a one-shot shared UINT texture.
+    // Coordinates in one-shot page cells. Each cell is a 4x4 compressed
+    // block for materials or one original texel for displacement fields.
     std::shared_ptr<BlockTicket> blocks;
     UINT blockX{},blockY{};
     // Authored, successively smaller BC mips in the same one-shot page.

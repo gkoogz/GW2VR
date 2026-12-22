@@ -1,7 +1,8 @@
 // Timing on the same opaque pre-HUD input, at its actual capture size.
-// This tool builds a WARP device only. It times a warmed eye, excluding
-// shader creation, file reads, initial uploads, measurement and readback.
-// Results compare software paths on one PC. They are not headset FPS.
+// Default: wall time for a warmed WARP eye, excluding shader creation,
+// file reads, initial uploads, measurement and readback. With --gpu,
+// measure the shared lighting work and one eye separately with timestamps.
+// Neither mode measures a complete game frame or headset FPS.
 #include "LitStereo.h"
 #include <algorithm>
 #include <chrono>
@@ -29,14 +30,21 @@ struct Cost {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
+    ComPtr<ID3D11Query> interval,stamp[3];
     LitStereo light;
-    explicit Cost() {
-        check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,
-            D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,nullptr,0,D3D11_SDK_VERSION,
-            &device,nullptr,&ctx),"WARP");
+    explicit Cost(bool hardware) {
+        check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
+            hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
+            &device,nullptr,&ctx),"Lighting device");
         light.init(device.Get());
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
         check(device->CreateQuery(&d,&done),"completion query");
+        if(hardware) {
+            d.Query=D3D11_QUERY_TIMESTAMP_DISJOINT;
+            check(device->CreateQuery(&d,&interval),"timing interval");
+            d.Query=D3D11_QUERY_TIMESTAMP;
+            for(auto& q:stamp) check(device->CreateQuery(&d,&q),"GPU timestamp");
+        }
     }
     void finish() {
         ctx->End(done.Get());
@@ -45,7 +53,7 @@ struct Cost {
         for(;;) {
             auto hr=ctx->GetData(done.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if(hr==S_OK) return;
-            require(hr==S_FALSE && Clock::now()<limit,"WARP completion");
+            require(hr==S_FALSE && Clock::now()<limit,"device completion");
             SwitchToThread();
         }
     }
@@ -124,10 +132,15 @@ struct Cost {
         desc.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;desc.Format=DXGI_FORMAT_D32_FLOAT;
         ComPtr<ID3D11DepthStencilView> depthTarget;
         check(device->CreateDepthStencilView(z.Get(),&desc,&depthTarget),"timing DSV");
-        require(light.measureReference(ctx.Get(),target.Get(),w,h,scene,[&](auto* view,const auto&){
-            ComPtr<ID3D11Resource> t;view->GetResource(&t);
-            ctx->CopyResource(t.Get(),ref.Get());return rz.Get();
-        }),"timing reference");
+        auto measure=[&] {
+            bool submitted=false;
+            require(light.measureReference(ctx.Get(),target.Get(),w,h,scene,[&](auto* view,const auto&){
+                submitted=true;
+                ComPtr<ID3D11Resource> t;view->GetResource(&t);
+                ctx->CopyResource(t.Get(),ref.Get());return rz.Get();
+            }) && submitted,"missing or reused timing reference");
+        };
+        if(!interval) measure();
         const auto layer=std::filesystem::exists(prefix+"refracted-depth.f32")
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         for(unsigned i=0;i<count+2;++i) {
@@ -135,24 +148,50 @@ struct Cost {
             ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
             finish();
             const auto start=Clock::now();
+            if(interval) {
+                ++s.sequence;
+                ctx->Begin(interval.Get());
+                ctx->End(stamp[0].Get());
+                measure();
+                ctx->End(stamp[1].Get());
+            }
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                 depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
+            if(interval) {
+                ctx->End(stamp[2].Get());
+                ctx->End(interval.Get());
+            }
             finish();
             double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-            if(i>=2) std::printf("%u,%u,%u,%u,%.4f\n",id,w,h,i-2,ms);
+            if(i<2) continue;
+            if(!interval) {
+                std::printf("%u,%u,%u,%u,%.4f\n",id,w,h,i-2,ms);
+                continue;
+            }
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
+            require(ctx->GetData(interval.Get(),&freq,sizeof(freq),0)==S_OK && !freq.Disjoint && freq.Frequency,
+                    "unreliable GPU clock");
+            UINT64 t[3]{};
+            for(unsigned k=0;k<3;++k)
+                require(ctx->GetData(stamp[k].Get(),&t[k],sizeof(t[k]),0)==S_OK,"missing GPU timestamp");
+            require(t[0]<=t[1] && t[1]<=t[2],"nonmonotonic GPU clock");
+            const double scale=1000./double(freq.Frequency);
+            std::printf("%u,%u,%u,%u,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,double(t[2]-t[1])*scale);
         }
     }
 };
 }
 int main(int argc,char** argv) try {
-    if(argc<3) throw std::runtime_error("LightingCost repeats pose [pose ...] in a capture folder");
+    const bool hardware=argc>1 && std::string(argv[1])=="--gpu";
+    const int start=hardware?2:1;
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
-    require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
-            SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
-    auto repeats=std::stoul(argv[1]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
-    Cost app;
-    std::puts("pose,width,height,repeat,ms");
-    for(int i=2;i<argc;++i) {
+    if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
+                          SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
+    auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
+    Cost app(hardware);
+    std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms":"pose,width,height,repeat,ms");
+    for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
         app.run(pose,repeats);
     }

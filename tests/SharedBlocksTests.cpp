@@ -43,12 +43,13 @@ struct Device {
         D3D11_MAPPED_SUBRESOURCE m{};
         check(ctx->Map(stage,0,D3D11_MAP_READ,0,&m),"Read staging");
         expect(m.RowPitch>=t.pitch,"Short staging pitch");
-        for(UINT y=0;y<t.h/4;++y)
+        const UINT rows=blockSize(t.format,t.format)?t.h/4:t.h;
+        for(UINT y=0;y<rows;++y)
             std::memcpy(result+y*t.pitch,static_cast<const BYTE*>(m.pData)+size_t(y)*m.RowPitch,t.pitch);
         ctx->Unmap(stage,0);
     }
     void verify(const BlockViews::Record& r,const std::vector<BYTE>& expected) {
-        expect(r.texture && r.texture->view,"Missing BC texture");
+        expect(r.texture && r.texture->view,"Missing private texture");
         ComPtr<ID3D11Device> owner;
         r.texture->view->GetDevice(&owner);
         expect(owner.Get()==gpu.Get(),"Private texture belongs to another device");
@@ -56,13 +57,13 @@ struct Device {
         D3D11_TEXTURE2D_DESC d{};
         r.texture->surface->GetDesc(&d);
         expect(d.Format==image.format && d.Width==image.w && d.Height==image.h && !d.MiscFlags &&
-               r.texture->size==expected.size(),"Wrong private BC descriptor");
+               r.texture->size==expected.size(),"Wrong private texture descriptor");
         auto stage=staging(image);
         ctx->CopyResource(stage.Get(),r.texture->surface.Get());
         fence();
         std::vector<BYTE> actual(expected.size());
         read(stage.Get(),image,actual.data());
-        expect(actual==expected,"Compressed blocks changed across the GPU handoff");
+        expect(actual==expected,"Image bytes changed across the GPU handoff");
     }
 };
 struct Source {
@@ -129,6 +130,9 @@ void exercise(Device& game,Device& eyes) {
     publisher.next();
     auto t=sources[0].info;
     expect(!publisher.stage(game.ctx.Get(),sources[0].texture.Get(),1,t),"Overwrote an outstanding publication");
+    std::vector<std::shared_ptr<TransientImage>> excess(BlockTicket::maxBlocks+1,first.front().material->textures[0]);
+    expect(reader.read(eyes.gpu.Get(),eyes.ctx.Get(),excess).failures==excess.size(),
+           "Compressed tiles borrowed the displacement budget");
     auto old=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),first,nullptr,&reader);
     expect(old.blocks.tiles.size()==sources.size() && !old.blocks.failures,"Repeated bindings or failed import");
     for(size_t i=0;i<sources.size();++i) eyes.verify(old.blocks.tiles[i],saved[i]);
@@ -150,6 +154,76 @@ void exercise(Device& game,Device& eyes) {
     native.init(eyes.gpu.Get(),third,{},std::move(reused));
     expect(native.blockImports()==sources.size() && !native.blockFailures(),"Private batch builder lost textures");
     std::puts("PASS: all 10 BC1-5 views, full mip-byte comparison, mutable sources, stale and busy rejection, reuse.");
+}
+
+void mutableFields(Device& game,Device& eyes) {
+    BlockPublisher publisher;
+    BlockReader reader;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=512;d.Format=DXGI_FORMAT_R16G16_FLOAT;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> surface;
+    check(game.gpu->CreateTexture2D(&d,nullptr,&surface),"Generated field");
+    auto field=[&] {
+        auto t=std::make_shared<TransientImage>();
+        t->w=d.Width;t->h=d.Height;t->pitch=t->w*4;t->format=d.Format;
+        return t;
+    };
+    auto stamp=[&](unsigned n) {
+        std::vector<BYTE> data(size_t(d.Width)*d.Height*4);
+        for(size_t k=0;k<data.size();++k) data[k]=BYTE((k*53+(k>>9)+n*31) & 255u);
+        return data;
+    };
+    const UINT capacity=64;
+    std::vector<std::shared_ptr<TransientImage>> images;
+    auto take=[&](unsigned n) {
+        auto t=field();
+        const auto data=stamp(n);
+        game.ctx->UpdateSubresource(surface.Get(),0,nullptr,data.data(),t->pitch,0);
+        expect(publisher.stageField(game.ctx.Get(),surface.Get(),*t),"Field transfer failed");
+        images.push_back(t);
+    };
+    // Same resource, 64 different versions across four keyed pages.
+    for(unsigned i=0;i<capacity;++i) take(i);
+    auto extra=field();
+    expect(!publisher.stageField(game.ctx.Get(),surface.Get(),*extra) && !extra->blocks &&
+           publisher.fieldBytes()==(64u<<20) && publisher.fieldCount()==capacity &&
+           !publisher.count() && !publisher.bytes(),"Field page ceiling or BC budget");
+    publisher.seal();
+    game.fence();
+    publisher.next();
+    expect(!publisher.stageField(game.ctx.Get(),surface.Get(),*extra),"Outstanding field overwritten");
+    const std::vector<std::shared_ptr<TransientImage>> excess(BlockTicket::maxFields+1,images[0]);
+    expect(reader.read(eyes.gpu.Get(),eyes.ctx.Get(),excess).failures==excess.size(),
+           "Displacement tiles borrowed the compressed budget");
+    auto first=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+    expect(first.tiles.size()==capacity && !first.failures && first.bytes==(64u<<20),"Field import");
+    auto stale=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+    expect(stale.tiles.empty() && stale.failures==capacity,"Consumed fields replayed");
+    publisher.next();images.clear();
+    take(capacity);
+    publisher.seal();
+    game.fence();
+    auto fresh=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+    expect(!fresh.reuses && fresh.tiles.size()==1,"New snapshot borrowed an in-flight field");
+    eyes.verify(fresh.tiles[0],stamp(capacity));
+    for(UINT i=0;i<capacity;++i) eyes.verify(first.tiles[i],stamp(i));
+    first={};publisher.next();images.clear();
+    take(capacity+1);
+    publisher.seal();
+    game.fence();
+    auto reuse=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+    expect(reuse.reuses==1 && reuse.tiles.size()==1,"Private field did not recycle");
+    eyes.verify(reuse.tiles[0],stamp(capacity+1));
+    publisher.next();images.clear();
+    take(capacity+2);
+    publisher.cancel();
+    VertexSample cancelled;
+    cancelled.field=images[0];
+    expect(!cancelled.complete(),"Cancelled field still counted as ready");
+    expect(reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images).failures==1,"Cancelled field accepted");
+    std::puts("PASS: 64 distinct versions of a changing field, page limits, stale rejection, reuse and cancellation.");
 }
 
 void filtered(Device& game,Device& eyes) {
@@ -341,6 +415,63 @@ void material(Device& game,Device& eyes) {
 using Clock=std::chrono::steady_clock;
 double millis(Clock::time_point start) {return std::chrono::duration<double,std::milli>(Clock::now()-start).count();}
 double median(std::vector<double> x) {std::sort(x.begin(),x.end());return x[x.size()/2];}
+void fieldCost(Device& game,Device& eyes) {
+    // Same number of bindings, dimensions and format as a recorded
+    // instanced scene. Measure only transport, without shaders or scene
+    // geometry. Both lanes complete all 56 snapshots before recycling.
+    constexpr unsigned count=56;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=512;d.Format=DXGI_FORMAT_R16G16_FLOAT;
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> src;
+    check(game.gpu->CreateTexture2D(&d,nullptr,&src),"Timing source");
+    TransientImage field;
+    field.w=d.Width;field.h=d.Height;field.pitch=d.Width*4;field.format=d.Format;
+    std::vector<ComPtr<ID3D11Texture2D>> stages;
+    std::vector<std::shared_ptr<TransientImage>> images;
+    std::vector<std::vector<BYTE>> data;
+    for(unsigned i=0;i<count;++i) {
+        stages.push_back(game.staging(field));
+        images.push_back(std::make_shared<TransientImage>(field));
+        data.emplace_back(size_t(field.pitch)*field.h,BYTE(i+1));
+    }
+    game.ctx->UpdateSubresource(src.Get(),0,nullptr,data[0].data(),field.pitch,0);
+    BlockPublisher publisher;
+    BlockReader reader;
+    BlockViews previous;
+    std::vector<double> cpuRead,gpuSubmit,gpuImport,stagedTotal,sharedTotal;
+    for(unsigned i=0;i<11;++i) {
+        auto start=Clock::now();
+        for(auto& t:stages) game.ctx->CopyResource(t.Get(),src.Get());
+        game.fence();
+        auto read=Clock::now();
+        for(unsigned n=0;n<count;++n) game.read(stages[n].Get(),field,data[n].data());
+        const double copy=millis(read),elapsed=millis(start);
+        publisher.next();
+        start=Clock::now();
+        for(auto& t:images) {
+            t=std::make_shared<TransientImage>(field);
+            expect(publisher.stageField(game.ctx.Get(),src.Get(),*t),"Field timing publish");
+        }
+        publisher.seal();
+        const auto submit=millis(start);
+        game.fence();
+        auto current=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+        eyes.fence();
+        const double full=millis(start);
+        expect(current.tiles.size()==count && !current.failures,"Missing field during timing");
+        if(i>=2) {
+            expect(current.reuses==count,"Field pool did not stabilize after two copies");
+            cpuRead.push_back(copy);gpuSubmit.push_back(submit);gpuImport.push_back(current.ms);
+            stagedTotal.push_back(elapsed);sharedTotal.push_back(full);
+        }
+        previous=std::move(current);
+    }
+    std::printf("Fields %u MiB. Median CPU read %.3f ms, GPU submit/import %.3f/%.3f ms. "
+                "Including fences, CPU to bytes %.3f ms, GPU to private textures %.3f ms.\n",
+                count,median(cpuRead),median(gpuSubmit),median(gpuImport),median(stagedTotal),median(sharedTotal));
+}
 void benchmark(Device& game,Device& eyes) {
     constexpr unsigned count=960;
     BlockPublisher publisher;
@@ -405,8 +536,10 @@ int main() try {
     vr::check(dx->GetAdapter(&adapter),"Game adapter");
     expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
     exercise(game,eyes);
+    mutableFields(game,eyes);
     filtered(game,eyes);
     material(game,eyes);
+    fieldCost(game,eyes);
     benchmark(game,eyes);
     vr::check(game.gpu->GetDeviceRemovedReason(),"Game device removed");
     vr::check(eyes.gpu->GetDeviceRemovedReason(),"Private eye device removed");

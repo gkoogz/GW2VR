@@ -39,11 +39,12 @@ struct Registration {
 // for a depth-fit probe is not yet a submitted mesh.
 struct PositionEvidence {
     unsigned missing{},sampler{},view{},resource{},format{},allocation{},accepted{};
-    unsigned generated{},probed{};
+    unsigned generated{},probed{},shared{},sharedKiB{};
     void add(const PositionEvidence& p) noexcept {
         missing+=p.missing;sampler+=p.sampler;view+=p.view;resource+=p.resource;
         format+=p.format;allocation+=p.allocation;accepted+=p.accepted;
         generated+=p.generated;probed+=p.probed;
+        shared+=p.shared;sharedKiB+=p.sharedKiB;
     }
 };
 // Per-capture staging and per-presentation eye counts are separate.

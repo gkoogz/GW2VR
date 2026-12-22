@@ -888,6 +888,81 @@ void grazingReceiver(Fixture& f) {
     expect(largest<=5,"A grazing highlight stretched across a hidden receiver");
     f.frame=saved;
 }
+// A stationary band of shade on a wall, then a shaft of light on a
+// floor. Only the desktop camera moves. A wider/offset headset can see
+// well past that camera's last pixel. The unobserved continuation has
+// no shadow, while the actual stripe must survive in both eyes.
+void edgeProjection(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.sequence=401;info.capturedMs=50000;info.generation=73;info.zFar=700;
+    f.frame.separated=true;
+    const std::vector<uint32_t> neutral(W*H,gray);
+    std::vector<float> reference(W*H),eyeDepth(W*H);
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Moving lens reference");
+    int worstError=0,worstStep=0,worstObserved=0;
+    for(bool floor:{false,true}) {
+        ++info.generation;
+        const int plain=floor?97:181,band=floor?218:53;
+        Image last[2];
+        int error=0,step=0,observed=0;
+        for(int j=-5;j<=6;++j) {
+            ++info.sequence;info.capturedMs+=50;
+            const float travel=j*(floor?.15f:.25f);
+            info.camera.position[0]=floor?0:travel;
+            // Keep the synthetic floor well above the horizontal water plane.
+            info.camera.position[1]=floor?22.f:20.f;
+            info.camera.position[2]=floor?travel:0;
+            for(unsigned y=0;y<H;++y) for(unsigned x=0;x<W;++x) {
+                const auto i=y*W+x;
+                const float down=(y+.5f-H/2)*2/W,right=(x+.5f-W/2)*2/W;
+                const float z=floor ? 2/std::max(.002f,down) : 10.f;
+                const bool stripe=floor ? std::abs(z+travel-3.95f)<.36f : std::abs(z*right+travel-9.6f)<.45f;
+                f.depth[i]=std::min(1.f,z/info.zFar);
+                reference[i]=z>=info.zFar?0:.08f/z;
+                eyeDepth[i]=floor?.08f*std::max(0.f,down)/.85f:.008f;
+                f.rgb[i]=0xff000000u+0x010101u*unsigned(stripe?band:plain);
+            }
+            f.upload();
+            auto ref=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+            expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+                ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+                f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+                return ref.Get();
+            }),"Missing swept lighting reference");
+            for(unsigned side=0;side<2;++side) {
+                auto eye=pose((side?.032f:-.032f)-info.camera.position[0]);
+                eye.left=-1.66f;eye.right=1.66f;
+                eye.position[1]=floor?-1.15f:0;
+                eye.position[2]=info.camera.position[2];
+                auto im=f.render(eye,eyeDepth,true,true,W,H,false,true,nullptr,false,nullptr,
+                                 false,true,false,true,side,false,neutral.data());
+                const auto& prev=last[side];
+                for(UINT y=floor?263:110;y<(floor?291u:195u);y+=2)
+                    for(UINT x=floor?160:450;x<(floor?340u:486u);x+=2) {
+                        const int value=im.at(x,y)&255;
+                        error=std::max(error,std::abs(value-plain));
+                        if(!prev.rgb.empty()) step=std::max(step,std::abs(int(prev.at(x,y)&255)-value));
+                    }
+                if(floor ? j<=-3 : j>=4) {
+                    const int value=im.at(floor?250:394,floor?203:150)&255;
+                    observed=std::max(observed,std::abs(value-band));
+                }
+                last[side]=std::move(im);
+            }
+        }
+        std::printf("Moving lens %s, max off-axis error %d, temporal step %d, measured stripe error %d /255.\n",
+                    floor?"floor":"wall",error,step,observed);
+        worstError=std::max(error,worstError);worstStep=std::max(step,worstStep);
+        worstObserved=std::max(observed,worstObserved);
+    }
+    f.frame=saved;
+    expect(worstObserved<=8,"Real measured stripe lost during camera movement");
+    expect(worstError<=16 && worstStep<=12,"A moving lens projected an edge stripe onto an unobserved surface");
+}
 // The exposed patch of a floor is in the opposite corner of the source.
 // A red wall covers its entire local footprint. The measured exposure can
 // travel along the floor, but never to another storey or another frame.
@@ -1140,6 +1215,18 @@ void lightAtBoundary(Fixture& f) {
     }
     std::printf("Largest step on an illuminated gradient %d/255.\n",step);
     expect(step<=2,"Lighting filter introduced a seam in a smooth gradient");
+    // Both dimensions exceed the source in a wide headset. Crossing
+    // a corner must not snap between the horizontal and vertical fit.
+    g.up=1.56f;g.down=-1.56f;
+    auto wide=view(g);
+    int corner=0;
+    for(UINT y=2;y+2<H;y++) for(UINT x=2;x+2<W;x++) {
+        auto lum=[&](UINT a,UINT b){return int(wide.at(a,b)&255);};
+        int peak=std::max(std::abs(lum(x,y)-lum(x,y-1)),std::abs(lum(x,y)-lum(x-1,y)));
+        corner=std::max(corner,peak);
+    }
+    std::printf("Largest step across the four corners of a lit gradient %d/255.\n",corner);
+    expect(corner<=6,"A view corner cut a diagonal into a smooth gradient");
     f.frame=saved;
 }
 // An eye can look past the desktop's horizon even with matching
@@ -3481,6 +3568,8 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
 } // namespace
 int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
+    const bool gpu=command.rfind("--gpu-",0)==0;
+    if(gpu) command.erase(2,4);
     const bool withReaders=command=="--study-witness";
     const bool pair=command=="--study-pair";
     const bool reflection=command=="--study-mirror";
@@ -3489,22 +3578,20 @@ int main(int argc,char** argv) try {
     if(command=="--study" || withLight || command=="--study-split" || command=="--study-sequence" || pair || withReaders || reflection || response) {
         expect(argc>=5,"Usage: --study|--study-split|--study-sequence|--study-response OUT TAG pose [pose ...]");
         DWORD_PTR process{},system{};
-        expect(GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process &&
-               SetProcessAffinityMask(GetCurrentProcess(),process&(~process+1)),"Limit software replay");
+        if(!gpu) expect(GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process &&
+                        SetProcessAffinityMask(GetCurrentProcess(),process&(~process+1)),"Limit software replay");
         const auto out=std::filesystem::absolute(argv[2]);
         expect(std::filesystem::is_directory(out) && !std::filesystem::equivalent(out,std::filesystem::current_path()),
                "Choose a separate existing output directory");
         const bool sequence=command=="--study-sequence";
         std::unique_ptr<Fixture> sample;
         for(int i=4;i<argc;++i) {
-            if(!sample || !sequence) sample=std::make_unique<Fixture>(false,true);
+            if(!sample || !sequence) sample=std::make_unique<Fixture>(gpu,!gpu);
             recheck(*sample,argv[3],argv[i],command=="--study-split" || withReaders || response,sequence,false,false,
                     nullptr,out,withReaders,pair,reflection,response,withLight);
         }
         return 0;
     }
-    const bool gpu=command.rfind("--gpu-",0)==0;
-    if(gpu) command.erase(2,4);
     Fixture f(gpu,command=="--shore" || command=="--bank-depth");
     if(command=="--bank-depth") {
         expect(argc>=3,"Usage: --bank-depth pose [pose ...]");
@@ -3516,6 +3603,7 @@ int main(int argc,char** argv) try {
     }
     if(command=="--lower-sky") {lowerSky(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
+    if(command=="--edge-projection") {edgeProjection(f);return 0;}
     if(command=="--shore") {
         shoreline(f);
         waterOcclusion(f);
@@ -3550,6 +3638,7 @@ int main(int argc,char** argv) try {
         waterSurfaceMotion(f);
         mirrorGap(f);
         lightAtBoundary(f);
+        edgeProjection(f);
         cloudBoundary(f);
         expect(f.device->GetDeviceRemovedReason()==S_OK,"Device removed");
         return 0;
@@ -3627,6 +3716,7 @@ int main(int argc,char** argv) try {
     directionalReference(f);
     stationaryReference(f);
     grazingReceiver(f);
+    edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);
     transparentGeometry(f);

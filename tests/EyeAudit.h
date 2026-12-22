@@ -305,8 +305,10 @@ class EyeAudit {
     // at native resolution. The other ten poses keep the small motion trace.
     const bool landscape_=allStages_ && skyline && !visibility && !linkCheck &&
         GetFileAttributesA(GW2VR_AUDIT_DIR "landscape")!=INVALID_FILE_ATTRIBUTES;
-    const bool inputs_=allStages_ && canopy && !linkCheck && !visibility &&
-                       GetFileAttributesA(GW2VR_AUDIT_DIR "compare-input")!=INVALID_FILE_ATTRIBUTES;
+    const bool fieldsOnly_=allStages_ && canopy && !linkCheck && !visibility &&
+                           GetFileAttributesA(GW2VR_AUDIT_DIR "compare-fields")!=INVALID_FILE_ATTRIBUTES;
+    const bool inputs_=fieldsOnly_ || (allStages_ && canopy && !linkCheck && !visibility &&
+                       GetFileAttributesA(GW2VR_AUDIT_DIR "compare-input")!=INVALID_FILE_ATTRIBUTES);
     // Exchange two intermediate previews for the four-channel light
     // and normal observations without increasing the staging budget.
     const bool channels_=checking && skyline && !visibility && allStages_ &&
@@ -778,15 +780,20 @@ public:
     // Both passes share the same captured scene, eye pose and animation.
     // At the first hold, omit the restored input paths in the whole pipeline.
     // At each hold also save the opposite native Z from this exact frame.
-    bool omitRestored() const {return inputs_ && running && n<=stages_.first;}
+    // Field comparisons leave the normal scene and both eyes intact.
+    // Only the additional depth control omits generated vertex maps.
+    bool fieldsOnly() const {return fieldsOnly_;}
+    bool omitRestored() const {return inputs_ && !fieldsOnly_ && running && n<=stages_.first;}
     bool checkInputs() const {return inputs_ && !timingOnly && record && samplePasses();}
     void inputStats(unsigned index,bool opposite,const NativeStereo& scene) const {
         if(!checkInputs()) return;
         const auto& s=scene.submission();
         FILE* f=nullptr;
         if(!append(&f,"input-coverage.tsv") && f) {
-            std::fprintf(f,"%u %u %u %u %u %u %u %u %u\n",n,index,unsigned(opposite),
+            std::fprintf(f,"%u %u %u %u %u %u %u %u %u",n,index,unsigned(opposite),
                          unsigned(scene.omitRestored),s.draws,s.placed,s.mapped,s.omitted,s.split);
+            if(fieldsOnly_) std::fprintf(f," %u %u",s.generated,s.sharedFields);
+            std::fputc('\n',f);
             std::fclose(f);
         }
     }

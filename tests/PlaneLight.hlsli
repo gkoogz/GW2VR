@@ -4,10 +4,11 @@ R"hlsl(
 // A foreground card crossing an infinite tangent plane has a different
 // normal and cannot train that plane. Quantise position in world space
 // so a moving camera does not slide the bins along stationary geometry.
-// Keep fixed storage for 26 directions, the unused centre, 160 offsets
-// and ten stops of reference luminance. One frame shared by both eyes.
+// Two banks of 26 directions, the unused centre, 160 offsets and
+// ten stops of reference luminance. One frame shared by both eyes.
 RWStructuredBuffer<int4> planeSums:register(u6);
 StructuredBuffer<int4> planeLight:register(t22);
+static const uint planeCount=27*160*10;
 // The central direction has no normal. Reserve its first 26 entries
 // for two colour moments at each of 13 distances. Use radial distance
 // rather than camera Z so a head turn cannot change a mountain's bin.
@@ -66,39 +67,58 @@ float2 planeCoords(float3 hit,float3 n,float luma,out uint first,out float align
     float3 axis=face*rsqrt(max(1,dot(face,face)));
     alignment=dot(normal,axis);
     float offset=dot(lightToWorld(hit),axis)*.8+frac(dot(sceneOrigin.xyz,axis)*.8);
-    return float2(offset+80,clamp(8+log2(.002+max(0,luma)),0,8.99));
+    // Keep the signed distance until AFTER rounding to each bin. FXC
+    // can fold frac(offset+80) to frac(offset) while still truncating
+    // the biased sum for the index. Just below an integer, adding 80
+    // can round up and send the entire weight to the next plane.
+    return float2(offset,clamp(8+log2(.002+max(0,luma)),0,8.99));
 }
-[numthreads(8,8,1)]
-void reducePlanes(uint3 i:SV_DispatchThreadID) {
+void observePlane(uint3 i,bool refine) {
     if(any(i.xy>=uint2(fieldSize()))) return;
     float4 light=gainTiles.Load(int3(i.xy,0));
     if(light.w<=0) return;
     float4 surface=receiverTiles.Load(int3(i.xy,0));
     float3 hit=light.w*fieldRay(i.xy);
-    measureAir(length(hit),ambientTiles.Load(int3(i.xy,0)).rgb);
+    if(!refine) measureAir(length(hit),ambientTiles.Load(int3(i.xy,0)).rgb);
     uint base;float alignment;
     float2 cell=planeCoords(hit,surface.xyz,surface.w,base,alignment);
-    if(alignment<.94 || cell.x<0 || cell.x>=159) return;
-    uint index=base+uint(cell.x+.5)*10+uint(cell.y+.5);
-    // For an 8192 square neutral view, the worst single bin gets
-    // 1024^2 tiles * (3.5 stops * 256) = 939524096, below 2^31.
-    int3 energy=int3(round(light.rgb*256));
-    InterlockedAdd(planeSums[index].x,energy.x);
-    InterlockedAdd(planeSums[index].y,energy.y);
-    InterlockedAdd(planeSums[index].z,energy.z);
-    InterlockedAdd(planeSums[index].w,1);
+    if(alignment<.94 || cell.x< -80 || cell.x>=79) return;
+    uint index=base+uint(int(floor(cell.x+.5))+80)*10+uint(cell.y+.5);
+    if(!refine) {
+        addRange(index,int4(round(light.rgb*256),1));
+        return;
+    }
+    // This estimate illuminates the *unseen* continuation of a plane.
+    // Keep a highlight or a tight shadow from setting the brightness
+    // of a whole road as it crosses the lens. One bounded reweighting
+    // in stops, with a common weight across channels to preserve tint.
+    int4 coarse=planeSums[index];
+    float3 delta=light.rgb-coarse.rgb/(256.*max(1,coarse.w));
+    float w=round(512./(1.+dot(delta,delta)/3.));
+    // At 8192 square, even 1024^2 samples all in one cell at 3.5
+    // stops with full weight sum to 1879048192, below INT_MAX.
+    addRange(planeCount+index,int4(round(light.rgb*w),w));
+}
+[numthreads(8,8,1)]
+void reducePlanes(uint3 i:SV_DispatchThreadID) {
+    observePlane(i,false);
+}
+[numthreads(8,8,1)]
+void refinePlanes(uint3 i:SV_DispatchThreadID) {
+    observePlane(i,true);
 }
 float4 planeEstimate(float3 hit,float3 normal,float3 raw) {
     uint base;float alignment;
     float2 cell=planeCoords(hit,normal,dot(raw,float3(.2126,.7152,.0722)),base,alignment);
-    if(alignment<.94 || cell.x<0 || cell.x>=159) return 0;
-    uint index=base+uint(cell.x)*10+uint(cell.y);
-    float2 w=frac(cell);
+    if(alignment<.94 || cell.x< -80 || cell.x>=79) return 0;
+    float2 lower=floor(cell);
+    uint index=planeCount+base+uint(int(lower.x)+80)*10+uint(lower.y);
+    float2 w=cell-lower;
     float4 a=lerp(float4(planeLight[index]),float4(planeLight[index+1]),w.y);
     float4 b=lerp(float4(planeLight[index+10]),float4(planeLight[index+11]),w.y);
     float4 result=lerp(a,b,w.x);
-    float support=smoothstep(.94,.99,alignment)*smoothstep(2,20,result.w);
-    return float4(result.rgb*(1./256)/max(1,result.w),support);
+    float support=smoothstep(.94,.99,alignment)*smoothstep(2,20,result.w/512.);
+    return float4(result.rgb/max(1,result.w),support);
 }
 
 Texture2DArray<float4> oldGains:register(t23);

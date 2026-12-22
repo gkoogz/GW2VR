@@ -739,7 +739,7 @@ class DrawBatch {
                 indices_.finish(frame->draws);
                 for(const auto& s:frame->draws) {
                     if(s.indices.empty()) continue;
-                    if(s.vertexSample && s.vertexSample->map && s.vertexSample->map->valid())
+                    if(s.vertexSample && s.vertexSample->complete())
                         ++frame->evidence.inputs.vertexReady;
                     s.witness.add(ledger::Resolved);
                     if(s.material && s.material->program) s.witness.add(ledger::Material);
@@ -1765,11 +1765,13 @@ public:
         // in one scene. Snapshot its writable map only for a selected
         // calibration draw or an accepted replay, once per invocation.
         bool attempted=false;
-        auto prepare=[&] {
+        auto prepare=[&](bool forEyes=false) {
             if(!p.draw.vs->vertex.active()) return true;
             if(!attempted) {
                 attempted=true;
-                p.draw.vertexSample=materials_.vertex(c,p.draw.vs->vertex);
+                // A probe consumes the same sample on a separate software
+                // device. Only an already calibrated draw may skip the CPU.
+                p.draw.vertexSample=materials_.vertex(c,p.draw.vs->vertex,forEyes && !recalibrate_ && streamTransferEnabled);
                 if(unfamiliar && p.draw.vertexSample) ++inputEvidence_.position.probed;
             }
             return bool(p.draw.vertexSample);
@@ -1780,7 +1782,7 @@ public:
                          {vb.Get(),UINT(startV),vbSize},{perInstance.Get(),instanceStart,instanceBytes},shape);
         } catch(...) {probe_.collect=false;}
         if(unfamiliar) {ledger::mark(ledger::Learning);return;}
-        if(!prepare()) return;
+        if(!prepare(true)) return;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         if(!surfaceOnly && shadowFrame_ && !p.draw.splitVertices && overlay==OverlayBlend::None && !shape.strip && !shape.direct && !shape.shift)
             p.draw.shadowId=shadows_.match(vb.Get(),ib.Get(),UINT(startV),UINT(startI),stride,n,indexSize);

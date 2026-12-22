@@ -4,13 +4,27 @@ from pathlib import Path
 
 try:
     import numpy as np
-    from MeasureClicks import review
+    from MeasureClicks import concordance, review
 except ModuleNotFoundError:
     np = None
 
 
 @unittest.skipIf(np is None, "NumPy is optional")
 class TestMeasureClicks(unittest.TestCase):
+    def test_where_the_press_landed(self):
+        # The old hover was at 45. The eye shows 44, repeats it, then
+        # jumps to 118. The repeated sample must not hide the difference.
+        rows = np.array([[0, 90, 1, 80, 44.5/160, .5],
+                         [1, 106, 1, 80, 44.5/160, .5],
+                         [2, 122, 0, 115, 0, 0],
+                         [3, 138, 1, 126, 118.5/160, .5]])
+        result = concordance(rows, 100, 241, (45, 50), (160, 100))
+        self.assertEqual(result["hover_before_delta_px"], 1)
+        self.assertEqual(result["hover_after_delta_px"], 73)
+        self.assertEqual(result["first_frame_ms"], 38)
+        self.assertIsNone(concordance(rows, 100, 135, (45, 50), (160, 100))["hover_after_delta_px"])
+        self.assertIsNone(concordance(rows, 100, 241, None, (160, 100))["hover_before_delta_px"])
+
     def run_trace(self, jump=False, missing=False, move=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -78,7 +78,7 @@ public:
         unsigned placed{},mapped{},split{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
-        unsigned omitted{};
+        unsigned omitted{},generated{},sharedFields{};
         unsigned samples{};
 #endif
         double cpuMs{};
@@ -151,6 +151,9 @@ private:
         Ptr<ID3D11VertexShader> vs;
         VertexBinding vertexMap;
         bool singlePlacement{},splitVertices{};
+#ifdef GW2VR_FRAME_AUDIT
+        bool generated{};
+#endif
         Ptr<ID3D11GeometryShader> gs;
         Ptr<ID3D11PixelShader> ps;
         Ptr<ID3D11InputLayout> layout;
@@ -419,6 +422,7 @@ private:
     unsigned lightImports_{},lightFailures_{};
     size_t lightBytes_{};
     std::vector<std::shared_ptr<BlockTexture>> blockRefs_;
+    size_t fieldPayload_{};
     size_t blockImports_{},blockBytes_{},blockReuses_{},blockFailures_{};
     double blockMs_{};
     // Retain private byte copies even if the next batch reuses addresses.
@@ -812,9 +816,22 @@ private:
         d.overlay=s.overlay;
         d.singlePlacement=s.singlePlacement;
         d.splitVertices=s.splitVertices;
-        if(s.vs->vertex.active() && !d.vertexMap.prepare(device_.Get(),cache.vertexMaps,s.vs->vertex,
-           s.vertexSample,[this](const D3D11_SAMPLER_DESC& desc){return sampler(desc);}))
-            throw std::runtime_error("Missing position texture");
+        if(s.vs->vertex.active()) {
+#ifdef GW2VR_FRAME_AUDIT
+            d.generated=s.vertexSample && s.vertexSample->generated;
+#endif
+            View field;
+            if(s.vertexSample && s.vertexSample->field) {
+                auto it=cache.blocks.find(s.vertexSample->field.get());
+                if(it==cache.blocks.end() || !it->second->field)
+                    throw std::runtime_error("Missing private displacement field");
+                d.vertexMap.lease=it->second;
+                field=it->second->view;
+            }
+            if(!d.vertexMap.prepare(device_.Get(),cache.vertexMaps,s.vs->vertex,s.vertexSample,
+                [this](const D3D11_SAMPLER_DESC& desc){return sampler(desc);},std::move(field)))
+                throw std::runtime_error("Missing position texture");
+        }
         if(custom) {
             auto& state=cache.blends[(UINT(s.factors.src)<<8)|UINT(s.factors.dst)];
             if(!state) {
@@ -992,6 +1009,10 @@ private:
             d.particle=s.particle;
             particles_.include(s,d.viewport?&d.viewport->scale:nullptr);
         }
+        if(d.vertexMap.lease) {
+            fieldPayload_+=d.vertexMap.lease->size;
+            payload_+=d.vertexMap.lease->size;
+        }
         draws_.push_back(std::move(d));
         s.witness.add(ledger::Prepared);
         if(s.overlay!=OverlayBlend::None) ++overlayDraws_;
@@ -1037,6 +1058,10 @@ public:
         std::vector<std::shared_ptr<TransientImage>> images;
         std::unordered_set<const TransientImage*> seen;
         auto collect=[&](const std::vector<Snapshot>& packet) {
+            for(const auto& draw:packet) if(draw.vertexSample && draw.vertexSample->field) {
+                const auto& t=draw.vertexSample->field;
+                if(t->blocks && seen.emplace(t.get()).second) images.push_back(t);
+            }
             for(const auto& draw:packet) if(draw.material) for(const auto& t:draw.material->textures) {
                 if(t && t->blocks && seen.emplace(t.get()).second) images.push_back(t);
                 if(!t || !t->light) continue;
@@ -1122,7 +1147,7 @@ public:
 #endif
         blockRefs_.clear();
         draws_.reserve(mesh.parts.size());
-        payload_=0;
+        fieldPayload_=payload_=0;
         failed_=mipViews_=instances_=instanceCalls_=hits_=0;
         bufferHits_=bufferCreates_=programHits_=layoutHits_=0;
         bufferMs_=programMs_=imageMs_=0;
@@ -1687,14 +1712,17 @@ public:
         }
         const auto eligible=(distinct || needNarrow)?
             std::count_if(old.draws_.begin(),old.draws_.end(),keep):0;
-        if(eligible && reserve(size_t(eligible),old.payload_)) {
+        // The transient draws are removed below. Their private leases
+        // must not displace a valid historical angle from the byte budget.
+        const size_t keptBytes=old.payload_-std::min(old.payload_,old.fieldPayload_);
+        if(eligible && reserve(size_t(eligible),keptBytes)) {
             auto& frame=rolling_.frames[rolling_.used++];
             frame.edgeOnly=!distinct;
             frame.camera=previous;
             frame.avatar=previousAvatar;
             locateAvatar(frame);
             frame.time=previousMs;
-            frame.bytes=old.payload_;
+            frame.bytes=keptBytes;
             frame.packed=old.packedDraws_!=0;
             frame.blocks=std::move(old.blockRefs_);
             frame.lighting=std::move(old.lighting_);
@@ -1846,7 +1874,7 @@ public:
     lab::EyeOwners* ownership{};
 #ifdef GW2VR_FRAME_AUDIT
     lab::LateTrace* trace{};
-    bool omitRestored{};
+    bool omitRestored{},fieldsOnly{};
     bool historyProgram{};
     unsigned historyDraws{};
     struct ControlPass {
@@ -2110,7 +2138,8 @@ public:
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
 #ifdef GW2VR_FRAME_AUDIT
-                if(omitRestored && (call.singlePlacement || call.splitVertices || call.vertexMap.texture)) {
+                if(omitRestored && (fieldsOnly ? call.generated :
+                                    (call.singlePlacement || call.splitVertices || call.vertexMap.texture))) {
                     ++submission_.omitted;
                     continue;
                 }
@@ -2336,6 +2365,8 @@ public:
                 submission_.split+=call.splitVertices;
                 submission_.mapped+=bool(call.vertexMap.texture);
 #ifdef GW2VR_FRAME_AUDIT
+                submission_.generated+=call.generated;
+                submission_.sharedFields+=bool(call.vertexMap.lease);
                 if(trace && effectsOnly) trace->drawn(ctx,call);
                 if(!merged && call.skinned && submission_.samples<submission_.actors.size() &&
                    call.primaryOrdinal<32767) {

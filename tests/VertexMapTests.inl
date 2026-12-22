@@ -145,5 +145,66 @@ void positionTextures(Renderer& dst) {
     const auto other=cache.upload(dst.device.Get(),clone);
     expect(other && other!=gpu,"A key collision aliased a different position input");
     expect(!CalibrationCache::validStreams(missing),"Refresh accepted absent displacement input");
+    // The desktop populates a two-channel displacement field in a prior
+    // pass, then reuses the same view for more than one group of meshes.
+    // Force the per-draw versions to differ visibly. Calibration must
+    // still see the first version after the original has changed.
+    capture->nextFrame();
+    tex.Width=tex.Height=512;tex.MipLevels=1;
+    tex.Format=DXGI_FORMAT_R16G16_FLOAT;
+    tex.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    image.Reset();view.Reset();
+    ComPtr<ID3D11RenderTargetView> generated;
+    expect(SUCCEEDED(src.device->CreateTexture2D(&tex,nullptr,&image)) &&
+           SUCCEEDED(src.device->CreateRenderTargetView(image.Get(),nullptr,&generated)) &&
+           SUCCEEDED(src.device->CreateShaderResourceView(image.Get(),nullptr,&view)),"Generated position input");
+    auto write=[&](float dx) {
+        const float clear[]{dx,1,0,0};
+        ctx->ClearRenderTargetView(generated.Get(),clear);
+        ctx->VSSetShaderResources(3,1,view.GetAddressOf());
+    };
+    write(.5f);
+    draw.vertexSample=capture->vertex(ctx,slots);
+    write(.0f);
+    wait();
+    expect(CalibrationCache::validStreams(draw),"Calibration lost a generated vertex field");
+    replaySnapshots({draw},&mesh);
+    expect(mesh.parts.size()==1 && mesh.vertices.size()==18,"Lost displaced calibration geometry");
+    dst.native.init(dst.device.Get(),{draw},mesh);
+    dst.verify(-1);dst.verify(1);
+    capture->nextFrame();
+    write(.5f);
+    auto original=draw,changed=draw;
+    original.vertexSample=capture->vertex(ctx,slots,true);
+    expect(!CalibrationCache::validStreams(original),"Unpublished field marked ready");
+    write(.0f);
+    changed.vertexSample=capture->vertex(ctx,slots,true);
+    write(1.f);
+    wait();
+    expect(CalibrationCache::validStreams(original) && CalibrationCache::validStreams(changed) &&
+           draw.vertexSample->generated && original.vertexSample->generated && changed.vertexSample->generated &&
+           original.vertexSample->field && changed.vertexSample->field &&
+           original.vertexSample->field!=changed.vertexSample->field &&
+           !original.vertexSample->map && !changed.vertexSample->map,"Reused or staged a changing GPU field");
+    scenery::Evidence evidence;
+    capture->detailEvidence(evidence);
+    expect(evidence.inputs.position.shared==2 && evidence.inputs.position.sharedKiB==2048 &&
+           evidence.inputs.kiB==2048 && !evidence.inputs.positionBudget,"Field transfer accounting");
+    BlockReader reader;
+    auto imported=NativeStereo::acquireLights(dst.device.Get(),dst.ctx.Get(),{original,changed},nullptr,&reader);
+    expect(imported.blocks.tiles.size()==2 && !imported.blocks.failures,"Missing private vertex field");
+    // Use the same sampler and calibrated mesh with both versions. The
+    // near panel must shift by 0.5 m / 2 m * 250 px between updates.
+    dst.native.init(dst.device.Get(),{original},mesh,imported);
+    dst.verify(-1);dst.verify(1);
+    expect(dst.native.primaryBytes()>=(1u<<20),"Position memory not charged");
+    dst.native.init(dst.device.Get(),{changed},mesh,std::move(imported));
+    for(int side:{-1,1}) {
+        const auto row=dst.scan(dst.native,side);
+        expect(row[188-4*side]==green && row[250-4*side]!=green,"Previous version reused after a GPU write");
+    }
+    dst.native.init(dst.device.Get(),{original},mesh);
+    expect(!dst.native.count(),"Missing GPU lease silently reused the previous field");
+    std::puts("PASS: generated field calibration and two distinct versions in both eyes.");
     std::puts("PASS: vertex texture subview, LOD, sampler, calibration, stereo, isolation and mutation.");
 }

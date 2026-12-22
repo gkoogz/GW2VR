@@ -919,6 +919,7 @@ public:
         audit_.begin(observer_.valid && hasLighting && mode_,index,eye,anchor_,!lit_.hasReference(lighting_));
 #ifdef GW2VR_FRAME_AUDIT
         live_->omitRestored=audit_.omitRestored();
+        live_->fieldsOnly=audit_.fieldsOnly();
 #endif
         if(!index && sequence_ && coverageSequence_==sequence_ && lighting_.separated) {
             audit_.step(ctx,surfaceReplay_.coverageDepth(),0,"coverage");

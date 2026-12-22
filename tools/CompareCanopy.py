@@ -39,29 +39,46 @@ def submissions(path, pose):
         fields = list(map(int, line.split()))
         if len(fields) == 8:  # 0.9.49.27 has no second per-vertex stream
             fields.append(0)
-        if len(fields) != 9 or min(fields) < 0:
+        if len(fields) not in (9, 11) or min(fields) < 0:
             raise ValueError("Invalid input count")
-        n, side, alternate, omit, draws, placed, mapped, dropped, split = fields
+        n, side, alternate, omit, draws, placed, mapped, dropped, split = fields[:9]
         if n != pose:
             continue
         k = side, alternate
         if k in entries or k not in ((0, 0), (1, 0), (0, 1)):
             raise ValueError("Invalid or duplicate control")
-        if (omit not in (0, 1) or (omit and (placed or mapped or split)) or
+        if len(fields) == 11:
+            generated, shared = fields[9:]
+            if (omit != alternate or shared > generated or generated > mapped or (omit and generated)):
+                raise ValueError("Invalid generated field control")
+        elif omit and (placed or mapped or split):
+            raise ValueError("Unexpected input in control pass")
+        if (omit not in (0, 1) or
                 (not omit and dropped) or max(placed + split, mapped) > draws):
             raise ValueError("Inconsistent omission mode")
-        entries[k] = (omit, draws, placed, mapped, split, dropped)
+        entries[k] = (omit, draws, placed, mapped, split, *fields[9:], dropped)
     if len(entries) != 3 or entries[0, 0] != entries[1, 0]:
         raise ValueError("Missing control or unequal stereo submissions")
     a, b = entries[0, 0], entries[0, 1]
-    if a[0] == b[0]:
+    if len(a) != len(b) or a[0] == b[0]:
         raise ValueError("Both passes use the same inputs")
     control, full = (a, b) if a[0] else (b, a)
-    if (not control[-1] or control[-1] + control[1] != full[1] or
-            not max(full[2] + full[4], full[3]) <= control[-1] <= sum(full[2:5])):
+    fields = {}
+    if len(full) == 8:
+        # A field-only comparison must preserve authored textures and
+        # independent placements/split streams on other draws.
+        generated, shared = full[5:7]
+        placed, split = full[2]-control[2], full[4]-control[4]
+        if (generated != control[-1] or generated != full[3]-control[3] or
+                min(placed, split) < 0 or placed + split > generated):
+            raise ValueError("Omissions include unrelated inputs")
+        fields = dict(generated_fields=generated, shared_fields=shared)
+    elif not max(full[2] + full[4], full[3]) <= control[-1] <= sum(full[2:5]):
+        raise ValueError("Omission count differs from additional inputs")
+    if not control[-1] or control[-1] + control[1] != full[1]:
         raise ValueError("The additional draws do not account for the control")
     return dict(native_is_control=bool(a[0]), control_draws=control[1], full_draws=full[1],
-                placements=full[2], vertex_textures=full[3], split_vertices=full[4], omitted=control[-1])
+                placements=full[2], vertex_textures=full[3], split_vertices=full[4], omitted=control[-1], **fields)
 
 
 def compare(eye, source, restored, baseline=None):

@@ -86,12 +86,12 @@ private:
                std::memcmp(a.camera.front,b.camera.front,sizeof(a.camera.front))==0 &&
                std::memcmp(a.camera.up,b.camera.up,sizeof(a.camera.up))==0;
     }
+    ComPtr<ID3D11SamplerState> linear_;
     struct Dome {
         ComPtr<ID3D11ComputeShader> update;
         ComPtr<ID3D11ComputeShader> reduce;
         ComPtr<ID3D11ShaderResourceView> radiance,moments;
         ComPtr<ID3D11UnorderedAccessView> base,timeBase;
-        ComPtr<ID3D11SamplerState> linear;
         ComPtr<ID3D11ShaderResourceView> view;
         ComPtr<ID3D11UnorderedAccessView> output,counters;
         ComPtr<ID3D11Buffer> stats,readback;
@@ -107,7 +107,7 @@ private:
     // measured from the original camera can be shared across eye views.
     ComPtr<ID3D11PixelShader> gainPS_;
     struct {
-        ComPtr<ID3D11ComputeShader> reduce;
+        ComPtr<ID3D11ComputeShader> reduce,refine;
         ComPtr<ID3D11UnorderedAccessView> sums;
         ComPtr<ID3D11ShaderResourceView> light;
         bool attempted{},valid{};
@@ -1825,6 +1825,24 @@ float lightWeight(Receiver r,float angleTolerance,int2 at,float4 t,float2 delta,
     float2 pair=small ? (32./15.)*saturate(1-abs(delta)) : w*w;
     return t.w>0?coplanar*pair.x*pair.y:0;
 }
+// Two independent distances inward must agree with the local change
+// in irradiance. The samples can only confirm a gradient, never paint
+// their own colour. Interpolate along the boundary to avoid tile jumps.
+float inwardEvidence(Receiver r,float2 uv,float3 variation,float3 mean) {
+    float4 measured=gainTiles.SampleLevel(skyLinear,uv,0);
+    float3 n=receiverTiles.SampleLevel(skyLinear,uv,0).xyz;
+    float3 delta=float3((uv-.5)*float2(2,-2)*lens,-1)*measured.w-r.hit;
+    float span=.025+.005*measured.w+.024*length(delta);
+    float separation=max(abs(dot(n,delta)),abs(dot(r.normal,delta)));
+    float valid=smoothstep(.93,.99,dot(n,r.normal))*(1-smoothstep(.25*span,span,separation));
+    return measured.w>0 ? dot(measured.rgb-mean,variation)*valid : 0;
+}
+float broadContinuation(Receiver r,float2 uv,float2 axis,float3 variation,float3 mean) {
+    float2 inward=(.5-uv)*axis;
+    float a=inwardEvidence(r,uv+inward*.5,variation,mean);
+    float b=inwardEvidence(r,uv+inward,variation,mean);
+    return smoothstep(.2,.85,min(a,b)/(dot(variation,variation)+.01));
+}
 // Interpolate illumination on the receiver's tangent plane. Fixed
 // source-space grids let both eyes share the same interpolation knots.
 // Broader grids contribute only when closer measurements are missing.
@@ -1850,6 +1868,7 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
     // independent of eye target resolution.
     float beyond=length((r.cell-center)/fieldSize());
     float angleTolerance=.024+.19*smoothstep(0,.08,beyond);
+    float4 knownPoint=0;
     int first=int(lod);
     // A sample on this actual surface from another direction is better
     // evidence than today's nearest *different* surface. On a direct
@@ -1860,7 +1879,8 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             // The saved view has its own incidence and a verified match
             // at this point. The current ray cannot invalidate its shadow.
             float4 known=archiveEstimate(r.hit,r.normal,raw);
-            exposure+=(remaining+reserved)*known.rgb;
+            knownPoint=(remaining+reserved)*known;
+            exposure+=knownPoint.rgb;
             remaining*=1-known.w;
             reserved*=1-known.w;
         }
@@ -1927,8 +1947,22 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
     // never into an unrelated foreground colour.
     supported=1-remaining;
     remaining+=reserved;
-    [branch] if((flags&8192u)!=0 && remaining>.001) {
+    // Use the distance beyond each side plane. The two weights must
+    // join continuously at corners, including asymmetric headset views.
+    float2 outsideLens=max(0,abs(r.cell-center)-.5)/fieldSize();
+    float2 edge=smoothstep(0,.18,outsideLens*2*lens);
+    [branch] if((flags&8192u)!=0 && (remaining>.001 || any(edge>0))) {
         float4 prior=planeEstimate(r.hit,r.normal,raw);
+        float localSupport=max(0,1-remaining-knownPoint.w);
+        [branch] if(localSupport*prior.w>.001 && any(edge>0)) {
+            float3 variation=(exposure-knownPoint.rgb)/localSupport-prior.rgb;
+            float2 uv=(center+.5)/fieldSize();
+            [branch] if(edge.x>0) edge.x*=1-broadContinuation(r,uv,float2(1,0),variation,prior.rgb);
+            [branch] if(edge.y>0) edge.y*=1-broadContinuation(r,uv,float2(0,1),variation,prior.rgb);
+            float confidence=prior.w*(1-(1-edge.x)*(1-edge.y));
+            exposure-=variation*(localSupport*confidence);
+            ambient*=1-confidence;
+        }
         exposure+=remaining*prior.w*prior.rgb;
     }
     // At grazing angles the reference cannot resolve the eye's detail.
@@ -2522,9 +2556,12 @@ public:
             auto code=compile("reducePlanes","cs_5_0");
             if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
                                                    &planes_.reduce))) return false;
+            code=compile("refinePlanes","cs_5_0");
+            if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
+                                                   &planes_.refine))) return false;
             D3D11_BUFFER_DESC d{};
             d.StructureByteStride=4*sizeof(INT);
-            d.ByteWidth=27*160*10*d.StructureByteStride;
+            d.ByteWidth=2*27*160*10*d.StructureByteStride;
             d.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
             d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
             ComPtr<ID3D11Buffer> stats;
@@ -2543,6 +2580,10 @@ public:
         ctx->CSSetShaderResources(11,2,inputs);
         ctx->CSSetShaderResources(21,1,receiverSRV_.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(6,1,planes_.sums.GetAddressOf(),nullptr);
+        ctx->Dispatch((w+63)/64,(h+63)/64,1);
+        // The first dispatch publishes the observations for the whole
+        // neutral image. Reweight once here, shared by both eyes.
+        ctx->CSSetShader(planes_.refine.Get(),nullptr,0);
         ctx->Dispatch((w+63)/64,(h+63)/64,1);
         ID3D11UnorderedAccessView* none=nullptr;
         ID3D11ShaderResourceView* empty=nullptr;
@@ -2871,7 +2912,7 @@ public:
             ctx->CSSetShaderResources(3,1,bands_.GetAddressOf());
             ctx->CSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
             ctx->CSSetShaderResources(26,1,dome_.moments.GetAddressOf());
-            ctx->CSSetSamplers(0,1,dome_.linear.GetAddressOf());
+            ctx->CSSetSamplers(0,1,linear_.GetAddressOf());
         }
         ctx->CSSetShader(mirrorCS_.Get(),nullptr,0);
         if(data.flags&4u) ctx->CSSetShaderResources(32,1,guide_.border.GetAddressOf());
@@ -3050,6 +3091,11 @@ public:
         if(device_.Get()==device && constants_) return;
         *this=LitStereo{};
         device_=device;
+        D3D11_SAMPLER_DESC filter{};
+        filter.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        filter.ComparisonFunc=D3D11_COMPARISON_NEVER;filter.MaxLOD=8;filter.MaxAnisotropy=1;
+        check(device_->CreateSamplerState(&filter,&linear_),"Lighting sampler");
         auto vs=compile("vs","vs_5_0"),ps=compile("ps","ps_5_0");
         check(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vs_),"Lit VS");
         check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&ps_),"Lit PS");
@@ -3329,11 +3375,6 @@ public:
             base.Format=fmt;base.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
             base.Texture2DArray.ArraySize=6;
             check(device_->CreateUnorderedAccessView(field.Get(),&base,&dome_.base),"Sky reduction output");
-            D3D11_SAMPLER_DESC filter{};
-            filter.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-            filter.AddressU=filter.AddressV=filter.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
-            filter.ComparisonFunc=D3D11_COMPARISON_NEVER;filter.MaxLOD=8;filter.MaxAnisotropy=1;
-            check(device_->CreateSamplerState(&filter,&dome_.linear),"Sky sampler");
             D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
             srv.Format=fmt;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
             srv.TextureCube.MipLevels=d.MipLevels;
@@ -3784,8 +3825,8 @@ public:
         if((data.flags&2048u)!=0) {
             ctx->PSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
             ctx->PSSetShaderResources(26,1,dome_.moments.GetAddressOf());
-            ctx->PSSetSamplers(0,1,dome_.linear.GetAddressOf());
         }
+        if(planes || (data.flags&2048u)!=0) ctx->PSSetSamplers(0,1,linear_.GetAddressOf());
         if(soften || atmosphere) {
             // gatherSky samples the captured colour, depth and dome in
             // the source camera. Only the later lookups use an eye ray.
@@ -3840,9 +3881,11 @@ public:
                                               [&](uint8_t tag){return actors.moved.has(tag);});
         if(neighbours) ctx->PSSetShaderResources(33,1,none);
         lab::eyeMark(7+7*eyeIndex);
-        if((data.flags&2048u)!=0) {
+        if(planes || (data.flags&2048u)!=0) {
             ID3D11SamplerState* blank=nullptr;
             ctx->PSSetSamplers(0,1,&blank);
+        }
+        if((data.flags&2048u)!=0) {
             ctx->PSSetShaderResources(19,1,none);
             ctx->PSSetShaderResources(26,1,none);
         }

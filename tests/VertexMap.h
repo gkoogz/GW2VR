@@ -1,5 +1,6 @@
 #pragma once
 #include "Material.h"
+#include "BlockTicket.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -69,6 +70,23 @@ struct VertexMap {
 struct VertexSample {
     std::shared_ptr<const VertexMap> map;
     D3D11_SAMPLER_DESC sampler{};
+    // The GPU path is for a calibrated, single-level draw only. Depth
+    // fitting needs ordinary bytes on its own device and uses map.
+    std::shared_ptr<TransientImage> field;
+    bool generated{}; // Also true for CPU copies during calibration.
+    bool complete() const noexcept {
+        if(map) return !field && map->valid();
+        if(!field || !field->blocks) return false;
+        const auto& ticket=*field->blocks;
+        const auto state=ticket.state.load();
+        return (state==BlockTicket::ready || state==BlockTicket::done) &&
+               ticket.handle && ticket.stride==4 && ticket.page<BlockTicket::fields &&
+               ticket.field==field->format && BlockTicket::transferable(ticket.field) &&
+               field->w && field->h && field->w<=BlockTicket::extent && field->h<=BlockTicket::extent &&
+               field->pitch==4*field->w &&
+               !field->light && !field->normals && !field->cubeMips && !field->tailCount &&
+               !field->level && !field->pendingCopy && field->pixels.empty();
+    }
 };
 
 // One cache per device and batch. A sampler belongs to the draw, not to
@@ -121,15 +139,21 @@ public:
     }
 };
 
+struct BlockTexture;
 struct VertexBinding {
     VertexRead slots{};
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> texture;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> filter;
+    // Held by the transient draw. Filtering this draw out of the rolling
+    // scenery releases its private texture independently of the BC tiles.
+    std::shared_ptr<BlockTexture> lease;
     template<class Sampler>
     bool prepare(ID3D11Device* dev,VertexMapCache& cache,VertexRead read,
-                 const std::shared_ptr<const VertexSample>& sample,Sampler getSampler) {
+                 const std::shared_ptr<const VertexSample>& sample,Sampler getSampler,
+                 Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> field={}) {
         if(!read.valid() || !sample || !dev) return false;
-        auto image=cache.upload(dev,sample->map);
+        if(sample->field && (!sample->complete() || !field)) return false;
+        auto image=sample->field?std::move(field):cache.upload(dev,sample->map);
         if(!image) return false;
         Microsoft::WRL::ComPtr<ID3D11SamplerState> state;
         if(read.sampler) {

@@ -59,7 +59,7 @@ public:
     // addresses the full set of rebased, densely packed instance records.
     static bool validStreams(const Snapshot& d) {
         if(d.vs && d.vs->vertex.active() &&
-           (!d.vs->vertex.valid() || !d.vertexSample || !d.vertexSample->map || !d.vertexSample->map->valid()))
+           (!d.vs->vertex.valid() || !d.vertexSample || !d.vertexSample->complete()))
             return false;
         return d.validInputRows();
     }

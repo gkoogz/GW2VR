@@ -37,7 +37,7 @@ def active(f,xy):
     return good,c
 
 class Frame:
-    def __init__(self,r,root,tags,side=0):
+    def __init__(self,r,root,tags,side=0,*,lighting=False):
         self.r=r
         p=Path(r["input"]);n=r["pose"]
         src=lambda name:p/f"{n:02d}-0-{name}"
@@ -46,8 +46,14 @@ class Frame:
         self.c=row(p/"camera.tsv",n)
         self.time=self.c[10] if len(self.c)>10 else 0
         self.world=image(src("world.ppm"))
-        self.before=image(src("before.ppm"))
-        self.after=image(src("after.ppm"))
+        if lighting:
+            # An isolated lighting replay contains no re-split before/after
+            # pair. Exclude pixels changed by the original transparent pass.
+            self.before=image(src("clean.ppm"))
+            self.after=self.world
+        else:
+            self.before=image(src("before.ppm"))
+            self.after=image(src("after.ppm"))
         self.dh,self.dw=self.world.shape[:2]
         self.z=flat(src("depth.f32"),self.world.shape)
         self.eye=image(view("native.ppm"))

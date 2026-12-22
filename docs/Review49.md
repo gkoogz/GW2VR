@@ -1,6 +1,43 @@
-# GW2VR 0.9.49.31 · Experimental rendering review
+# GW2VR 0.9.49.32 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Lighting and geometry in 0.9.49.32
+
+**Moving light boundaries.** A stripe on a wall could follow the desktop camera past the edge of its image. Two problems compounded this. The lighting grid could choose the next cell while computing a fraction for the previous one. At the boundary, a narrow strip of light could also determine the illumination of a whole surface outside the image.
+
+The cell and fraction now start from the same signed offset. Both eyes share a robust estimate of light intensity and colour on each plane. Beyond the measured area, the renderer checks for a consistent gradient at two distances inward and handles horizontal and vertical edges separately. Known surface history still takes precedence. The estimate cannot reconstruct an unseen cast shadow.
+
+| Moving desktop camera, static test geometry | Previous | This build |
+| --- | ---: | ---: |
+| Worst wall error outside the image, out of 255 | 106 | 2 |
+| Largest step between wall samples | 56 | 1 |
+| Worst floor error outside the image | 69 | 8 |
+| Largest step between floor samples | 35 | 3 |
+| Measured stripe error | 0 | 0 |
+
+Each scene uses 12 poses and both eyes. The software renderer and Radeon agreed on the limits above. Use `LitStereoTests --edge-projection` or `--gpu-edge-projection` to repeat the test.
+
+**Recorded scenes.** Four pairs of previously captured game views supplied eight comparisons in both directions. For each pose, the left eye at 3036 × 3036 was compared against the original 2560 × 1440 game image and a second view of the same place. Lighting replays had identical depth buffers. The figures below are mean absolute differences in the worst RGB channel per sample, on a scale of 0–255, on the Radeon.
+
+| Comparison | Samples | Previous | This build |
+| --- | ---: | ---: | ---: |
+| Directly visible in GW2 | 891,306 | 5.14 | 5.14 |
+| Outside the first image, visible in the other, matching geometry and material | 138,681 | 42.20 | 40.10 |
+| Change between eye poses across the image boundary | 196,154 | 38.78 | 36.61 |
+| Change between eye poses outside both images | 134,727 | 48.73 | 44.41 |
+
+The second row improved in seven directions. The eighth worsened from 6.19 to 6.23. The largest residual was bright ground near the character in a sunlit plaza. Captures are several seconds apart, so these measurements also include real changes in the scene. They do not measure frame pacing or physical headset motion.
+
+For a local repeat, run each build of `LitStereoTests --gpu-study-light <output> <tag> 00 08` from the corresponding capture directory with distinct tags and the same absolute output path. Use the recorded pose numbers. Then run `python tools/CheckLightTransfer.py <capture> <output> --poses 0 8 --tags previous current --columns 640`. The comparison rejects a change of depth winner. Only the tools are distributed.
+
+**Cost.** On an RX 7900 XT, six recorded poses and 72 measurements per version gave a median estimated stereo lighting cost of 8.47 ms before and 8.65 ms after. This adds the shared measurement to twice the cost of one eye. The estimate excludes geometry, compositing and streaming. The shared statistics require 675 KiB of additional GPU scratch space.
+
+**Generated geometry.** Some vertex shaders read positions from a texture produced earlier in the same frame. The renderer now snapshots eligible single-level textures at the draw, even when the game reuses one texture for different meshes. Calibrated transfers use up to four shared 16 MiB pages. The receiving device keeps private copies for the lifetime of their draws and retains up to 128 MiB of spare copies. Generated draws are excluded from scenery history. Multisampled, untyped and unordered-access inputs remain unsupported.
+
+The Radeon test verified 64 successive versions of one input byte for byte. A separate stereo test changed the field between draws and checked the rendered positions and binocular disparity. The live benefit and cost still need a new map capture. In the frame audit only, the `compare-fields` marker produces a control pass omitting these draws. `tools/CompareCanopy.py` reads the extended `input-coverage.tsv`.
+
+**Press coordinates.** This build keeps the 0.9.49.31 input path. `python tools/MeasureClicks.py <audit-directory> --client 2560 1440` also checks the first visible source pixel acquired after each press against GW2’s last hover. Use the actual client size. Both stationary presses in the earlier Caledon Forest run were within one pixel. This small sample leaves physical mouse and headset testing outstanding.
 
 ## Clicks in 0.9.49.31
 

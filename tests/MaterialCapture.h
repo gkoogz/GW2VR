@@ -653,7 +653,7 @@ public:
     // A displacement field can be authored by a previous GPU pass.
     // Preserve the actual vertex-stage binding at the draw. No pixel
     // shader slot, desktop color or depth fallback may supply its data.
-    std::shared_ptr<const VertexSample> vertex(ID3D11DeviceContext* c,VertexRead slots) {
+    std::shared_ptr<const VertexSample> vertex(ID3D11DeviceContext* c,VertexRead slots,bool forEyes=false) {
         if(!c || !slots.valid() || intervalLimit_) return {};
         Ptr<ID3D11ShaderResourceView> view;
         c->VSGetShaderResources(slots.resource-1,1,&view);
@@ -683,14 +683,17 @@ public:
         tex->GetDesc(&desc);
         const UINT first=srv.Texture2D.MostDetailedMip;
         constexpr UINT outputs=D3D11_BIND_RENDER_TARGET|D3D11_BIND_UNORDERED_ACCESS;
-        // A generated position map can change after the mesh is captured.
-        // Only the explicit simulator experiment snapshots these maps.
-#ifdef GW2VR_FRAME_AUDIT
-        static const bool generated=GetFileAttributesA(GW2VR_AUDIT_DIR "generated-positions")!=INVALID_FILE_ATTRIBUTES;
-#else
-        constexpr bool generated=false;
-#endif
-        if(!generated && (desc.BindFlags&outputs)) {++position_.resource;return {};}
+        // Reproduce render-generated fields only from typed, single-level
+        // SRVs. Neither camera calibration nor a later eye can safely
+        // substitute a different view, an arbitrary UAV or an MSAA input.
+        const bool generated=(desc.BindFlags&outputs)!=0;
+        out->generated=generated;
+        if(generated && (desc.BindFlags!=(D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE) ||
+            desc.MipLevels!=1 || desc.Format!=srv.Format || !BlockTicket::transferable(srv.Format) ||
+            desc.SampleDesc.Quality || desc.MiscFlags || desc.CPUAccessFlags || desc.Usage!=D3D11_USAGE_DEFAULT)) {
+            ++position_.resource;
+            return {};
+        }
         if(desc.ArraySize!=1 || desc.SampleDesc.Count!=1 || first>=desc.MipLevels || first>=15 ||
            !(desc.BindFlags&D3D11_BIND_SHADER_RESOURCE) ||
            (desc.BindFlags&~(D3D11_BIND_SHADER_RESOURCE|outputs)) ||
@@ -700,7 +703,22 @@ public:
         }
         const UINT count=std::min(srv.Texture2D.MipLevels,desc.MipLevels-first);
         if(!count || count>VertexMap::levels) {++position_.view;return {};}
-        if(planes_.size()+count>2048 || positionPlanes_+count>192) {++positionLimit_;return {};}
+        if(positionPlanes_+blocks_.fieldCount()+count>BlockTicket::maxFields) {++positionLimit_;return {};}
+        if(generated && forEyes) {
+            auto field=std::make_shared<TransientImage>();
+            field->w=desc.Width;field->h=desc.Height;field->pitch=desc.Width*4;field->format=srv.Format;
+            if(blocks_.stageField(c,tex.Get(),*field)) {
+                // A separate fixed GPU allowance. Do not subtract it from
+                // the room reserved for authored textures and transparency.
+                out->field=std::move(field);
+                ++position_.accepted;++position_.generated;
+                return out;
+            }
+            // Once a field page has been used, avoid a burst of readbacks
+            // when the pages fill. Unsupported devices start on CPU.
+            if(blocks_.fieldCount()) {++positionLimit_;return {};}
+        }
+        if(planes_.size()+count>2048) {++positionLimit_;return {};}
         auto map=std::make_shared<VertexMap>();
         map->count=count;
         Plane levels[VertexMap::levels]{};
@@ -893,7 +911,9 @@ public:
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { blocks_.cancel(); normals_.reset(); }
     void detailEvidence(scenery::Evidence& e) const noexcept {
-        e.inputs.kiB=unsigned((positionBytes_+1023)/1024);
+        e.inputs.kiB=unsigned((positionBytes_+blocks_.fieldBytes()+1023)/1024);
+        e.inputs.position.shared=unsigned(blocks_.fieldCount());
+        e.inputs.position.sharedKiB=unsigned((blocks_.fieldBytes()+1023)/1024);
         e.inputs.positionBudget=positionLimit_;
         e.inputs.position.add(position_);
         e.blockViews=unsigned(blocks_.count());

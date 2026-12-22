@@ -17,6 +17,22 @@ class TestCanopy(unittest.TestCase):
         self.source = np.full((32, 32), .10)
         self.native = np.full((32, 32), .008)
 
+    def test_generated_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"input-coverage.tsv"
+            rows = ["5 0 0 0 55 4 7 0 3 5 4", "5 1 0 0 55 4 7 0 3 5 4", "5 0 1 1 50 3 2 5 3 0 0"]
+            path.write_text("\n".join(rows))
+            meta = submissions(path, 5)
+            self.assertFalse(meta["native_is_control"])
+            self.assertEqual(meta["generated_fields"], 5)
+            self.assertEqual(meta["shared_fields"], 4)
+            self.assertEqual(meta["omitted"], 5)
+            for last in ("5 0 1 1 50 3 1 5 3 0 0", "5 0 1 1 50 3 2 5 3 0 1",
+                         "5 0 1 1 50 3 2 5 3 1 1", "5 0 1 1 50 0 0 5 0"):
+                path.write_text("\n".join(rows[:2]+[last]))
+                with self.assertRaises(ValueError):
+                    submissions(path, 5)
+
     def test_disocclusion(self):
         # Moving the eye 5 m right shifts the projected x coordinate by
         # exactly eight source pixels at 10 m. Sixteen columns of the
