@@ -216,10 +216,26 @@ inline std::atomic<ULONGLONG> fieldThrough{};
 // Last game pick, in client pixels. A headset turn can move it even
 // though the physical mouse hasn't emitted a new WM_MOUSEMOVE.
 inline std::atomic<POINT> lastHover{POINT{-1,-1}};
+// A physical tap and a camera drag start with the same button. Keep
+// the actual press point across the short hidden-cursor interval until
+// either input stream establishes travel. Never move the Windows cursor.
+struct ClickAnchor {
+    POINT screen{};
+    ULONGLONG through{};
+    static constexpr int radius=3;
+    static bool close(LPARAM a,LPARAM b) noexcept {
+        return std::abs(short(LOWORD(a))-short(LOWORD(b)))<=radius &&
+               std::abs(short(HIWORD(a))-short(HIWORD(b)))<=radius;
+    }
+};
+inline std::atomic<ClickAnchor> clickAnchor{};
+// Session totals only. The headset build never logs cursor positions.
+inline std::atomic<unsigned> worldClicks{},deferredClicks{},interruptedClicks{};
 #ifdef GW2VR_EYE_AUDIT
 inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
 #endif
 inline void clearField() noexcept {
+    clickAnchor=ClickAnchor{};
     fieldThrough=0;
     pointerField=PointerField{};
     lastHover=POINT{-1,-1};
@@ -237,10 +253,10 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
        !window || window!=msg.hwnd || !worldPointer || window!=gameWindow.load() ||
        GetTickCount64()>fieldThrough || !active(window)) return false;
-    const auto field=pointerField.load();
     RECT r{};
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
+    const auto field=pointerField.load().at((p.x+.5f)/r.right,(p.y+.5f)/r.bottom);
     p.x=PointerField::pixel(p.x,r.right,field.x);
     p.y=PointerField::pixel(p.y,r.bottom,field.y);
     msg.lParam=MAKELPARAM(p.x,p.y);
@@ -279,9 +295,48 @@ inline std::atomic<ULONGLONG> retainUntil{},turnUntil{};
 inline std::atomic<bool> manualDrag{};
 inline std::atomic<ULONGLONG> lastDragMotion{};
 inline thread_local WPARAM physicalButtons{};
-inline thread_local POINT pressedAt{};
 inline thread_local LPARAM pressClient{};
 inline thread_local WPARAM pressKeys{};
+inline thread_local POINT rawTravel{};
+inline void beginClick(HWND window,const MSG& msg) noexcept {
+    rawTravel={};
+    pressClient=msg.lParam;
+    ClickAnchor click{};
+    const auto now=GetTickCount64();
+    if(msg.message==WM_LBUTTONDOWN && msg.wParam==MK_LBUTTON && worldPointer &&
+       !manualDrag && active(window) && now<=fieldThrough) {
+        POINT p{short(LOWORD(pressClient)),short(HIWORD(pressClient))};
+        RECT rc{};
+        if(GetClientRect(window,&rc) && PtInRect(&rc,p) && ClientToScreen(window,&p))
+            click={p,now+180};
+    }
+    clickAnchor=click;
+    if(click.through) ++worldClicks;
+    // A return to the prior orbit's origin stays stale even if this
+    // click becomes a drag. Allow it if the new click began there too.
+    const auto old=orbitCursor.load();
+    const auto where=click.through?click.screen:msg.pt;
+    if((!movedWhileHidden && !click.through) || (old.x==where.x && old.y==where.y))
+        retainUntil=0;
+}
+inline void dragMotion() noexcept {
+    if(!manualDrag) clickAnchor=ClickAnchor{};
+    manualDrag=true;
+    lastDragMotion=GetTickCount64();
+    if(!worldPointer || physicalButtons!=MK_LBUTTON) retainUntil=0;
+}
+inline void rawMotion(LONG dx,LONG dy) noexcept {
+    // A physical click can move the switch by one count. Accumulate net
+    // travel so even slow intentional drags take control. A single packet
+    // spanning both ends of the tolerance box always leaves the box.
+    if(worldPointer && physicalButtons==MK_LBUTTON && !manualDrag) {
+        constexpr LONG radius=ClickAnchor::radius, span=2*radius+1;
+        rawTravel.x+=std::clamp(dx,-span,span);
+        rawTravel.y+=std::clamp(dy,-span,span);
+        if(std::abs(rawTravel.x)<=radius && std::abs(rawTravel.y)<=radius) return;
+    }
+    dragMotion();
+}
 inline bool turning() noexcept {
     return GetTickCount64()<turnUntil || (manualDrag && (held(VK_LBUTTON) || held(VK_RBUTTON)));
 }
@@ -289,14 +344,30 @@ using Position=decltype(&SetCursorPos);
 inline Position previousPosition{};
 inline void* positionTarget{};
 inline bool aiming() noexcept {return GetTickCount64()<aimUntil.load();}
-// Keep the visible pointer during *our* camera capture only. Physical
-// drags, action-camera style captures and losing focus must still hide it.
+// Keep the visible pointer during our own camera capture and a short
+// physical tap. Physical drags and losing focus must still hide it.
 inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
     if(!window || window!=GetForegroundWindow()) return false;
+    const auto click=clickAnchor.load();
+    const auto now=GetTickCount64();
+    const bool left=held(VK_LBUTTON);
+    const bool picking=left && worldPointer && !manualDrag && active(window) &&
+        !held(VK_RBUTTON) && !held(VK_MBUTTON);
+    if(picking && click.through && now<=click.through && (ci.flags==0 || ci.flags==CURSOR_SHOWING)) {
+        screen=click.screen;
+        return true;
+    }
     if(ci.flags==CURSOR_SHOWING) {screen=ci.ptScreenPos;return true;}
-    if(ci.flags!=0 || !active(window) || held(VK_LBUTTON) || held(VK_RBUTTON) || held(VK_MBUTTON)) return false;
-    if(orbitWindow.load()!=window && GetTickCount64()-lastOrbitEnd.load()>(worldPointer?120u:40u)) return false;
-    screen=(aiming() || movedWhileHidden)?ci.ptScreenPos:orbitCursor.load();
+    if(ci.flags!=0 || !active(window) || held(VK_RBUTTON) || held(VK_MBUTTON)) return false;
+    const bool owned=orbitWindow.load()==window;
+    if(!owned && now-lastOrbitEnd.load()>(worldPointer?120u:40u)) return false;
+    // GetAsyncKeyState can see the switch before the game's window
+    // receives its down. During our own orbit, continue the previous
+    // sample until the queued press identifies its physical origin.
+    if(left && (!picking || click.through || now>fieldThrough)) return false;
+    // Never resurrect the old entry pixel after a press takes over.
+    // A combined motion/button packet may have no preceding move.
+    screen=(owned && !left && !aiming() && !movedWhileHidden)?orbitCursor.load():ci.ptScreenPos;
     return true;
 }
 #ifdef GW2VR_EYE_AUDIT
@@ -342,7 +413,7 @@ inline BOOL WINAPI restorePosition(int x,int y) {
         const auto err=GetLastError();
         const bool stale=staleRestore(gameWindow.load(),x,y);
 #ifdef GW2VR_EYE_AUDIT
-        if(stale) watchPointer("kept",x,y);
+        if(worldPointer && active(gameWindow.load())) watchPointer(stale?"kept":"restore",x,y);
 #endif
         SetLastError(err);
         if(stale) {++keptPoints;return TRUE;}
@@ -425,6 +496,7 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
 }
 struct PendingTap {
     MSG down{},up{};
+    LPARAM pick{};
     ULONGLONG due{};
     void clear() noexcept {pickDue=0;*this={};}
     bool live(HWND w,ULONGLONG now) const noexcept {
@@ -442,6 +514,7 @@ struct PendingTap {
         watchPointer(interrupt?"pickDrag":"pickReady",down.pt.x,down.pt.y,unsigned(up.hwnd!=nullptr));
 #endif
         out=down;
+        if(interrupt) ++interruptedClicks;
         clear();
         manualUntil=GetTickCount64()+32;
         return true;
@@ -467,6 +540,8 @@ struct PendingTap {
             hover.message=WM_MOUSEMOVE;hover.wParam=0;
             if(!mapHover(w,hover)) return;
             down=msg;
+            pick=hover.lParam;
+            ++deferredClicks;
             due=mature;
             pickDue=due;
             msg=hover;
@@ -475,13 +550,21 @@ struct PendingTap {
 #endif
             return;
         }
-        const bool atPoint=down.pt.x==msg.pt.x && down.pt.y==msg.pt.y;
-        if(atPoint && ((msg.message==WM_LBUTTONUP && !up.hwnd) ||
-                        msg.message==WM_MOUSEMOVE)) {
+        // The free WM_MOUSEMOVE sent when capture ends has already
+        // passed mapHover. Test its untouched screen position. A new
+        // free move after release, even by a pixel, must be delivered.
+        const auto& last=up.hwnd?up:down;
+        const bool repeat=msg.message==WM_MOUSEMOVE && !msg.wParam &&
+                          last.pt.x==msg.pt.x && last.pt.y==msg.pt.y;
+        const bool atPoint=!up.hwnd && ClickAnchor::close(down.lParam,msg.lParam) &&
+            ((msg.message==WM_LBUTTONUP && !msg.wParam) ||
+             (msg.message==WM_MOUSEMOVE && msg.wParam==MK_LBUTTON));
+        if(!manualDrag && (repeat || atPoint)) {
             if(msg.message==WM_LBUTTONUP) up=msg;
             msg=down;
             msg.message=WM_MOUSEMOVE;msg.wParam=0;
-            mapHover(w,msg);
+            msg.lParam=pick;
+            lastHover=POINT{short(LOWORD(pick)),short(HIWORD(pick))};
             return;
         }
         if(!giveBack(w,msg,true)) {
@@ -851,8 +934,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         grip.native=true;
         manualUntil=GetTickCount64()+70;
         physicalButtons=pressKeys=MK_LBUTTON|MK_RBUTTON;
-        pressClient=msg.lParam;
-        pressedAt=msg.pt;
+        beginClick(w,msg);
         if(finishOrbit(w)) {
             if(pendingMouse.reserve(w,right) && pendingMouse.reserve(w,msg)) {
                 msg.message=WM_LBUTTONUP;msg.wParam=0;msg.lParam=orbitPoint.load();
@@ -876,7 +958,7 @@ inline void levelPhysical(MSG& msg,HWND window) noexcept {
     // Windows can repeat the down pixel when GW2 hides the cursor.
     // Centre only real camera travel. Otherwise a motionless click near
     // the top or bottom becomes a drag hundreds of pixels long.
-    if((msg.wParam&pressKeys) && pressClient==msg.lParam && !manualDrag) {
+    if((msg.wParam&pressKeys) && ClickAnchor::close(pressClient,msg.lParam) && !manualDrag) {
 #ifdef GW2VR_EYE_AUDIT
         if(active(window)) watchPointer("stationary",short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam)),unsigned(msg.wParam));
 #endif
@@ -1054,26 +1136,18 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // camera command is still coasting.
             if(down) {
                 if(!physicalButtons) {manualDrag=false;lastDragMotion=0;}
-                pressedAt=msg.pt;
+                beginClick(window,msg);
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
                 pressKeys=physicalButtons;
                 if((msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK) &&
                    physicalButtons==MK_LBUTTON && !(msg.wParam&MK_CONTROL) && active(window))
                     leftOrbit.begin(window);
-                pressClient=msg.lParam;
-                // GW2 may process its restore only after reading this
-                // down. Keep the single-use veto for the previous origin
-                // if the pointer moved during our hidden camera capture.
-                const auto old=orbitCursor.load();
-                if(!movedWhileHidden || (old.x==pressedAt.x && old.y==pressedAt.y))
-                    retainUntil=0;
             } else if(msg.message==WM_MOUSEMOVE && physicalButtons && cameraDrag(msg.wParam) &&
                       (physicalButtons&msg.wParam) && active(window) &&
-                      (std::abs(msg.pt.x-pressedAt.x)>3 || std::abs(msg.pt.y-pressedAt.y)>3)) {
-                manualDrag=true;
-                lastDragMotion=GetTickCount64();
-                retainUntil=0;
+                      !ClickAnchor::close(pressClient,msg.lParam)) {
+                dragMotion();
             } else if(msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP) {
+                clickAnchor=ClickAnchor{};
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
                 if(!physicalButtons && manualDrag.exchange(false)) {
                     // GW2 can still have horizontal camera smoothing in
@@ -1276,11 +1350,8 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
             if(left && !right && !m.usButtonFlags && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
                 leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
-            if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
-                manualDrag=true;
-                lastDragMotion=GetTickCount64();
-                retainUntil=0;
-            }
+            if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
+                rawMotion(m.lLastX,m.lLastY);
             if(level && m.lLastY) {
                 if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured)) ++filtered;
                 else ++missed;

@@ -557,6 +557,9 @@ struct Addon {
                         axis::orbitStarts.load(),axis::orbitSteps.load(),axis::orbitHidden.load(),axis::orbitEnds.load(),
                         axis::relativeMoves.load(),axis::rightPresses.load(),axis::handoffs.load(),axis::staleMoves.load(),axis::alternateStarts.load(),axis::sharedMoves.load(),axis::orbitRepeats.load());
                     api->Log(LOGL_INFO,title,msg);
+                    snprintf(msg,sizeof msg,"3D pointer. Left presses %u, waiting for hover %u, interrupted waits %u, stale cursor restores prevented %u.",
+                        axis::worldClicks.load(),axis::deferredClicks.load(),axis::interruptedClicks.load(),axis::keptPoints.load());
+                    api->Log(LOGL_INFO,title,msg);
                 }
             }
         }
@@ -705,7 +708,7 @@ struct Addon {
                     // A free pick belongs to one camera, one compensated
                     // pixel and its depth. During a handoff an uncorrected
                     // OS pixel can be on the opposite side of the scene.
-                    const bool waiting=worldPointer && axis::worldPointer && !registered;
+                    const bool waiting=worldPointer && !registered;
                     if(!waiting)
 #endif
                     {
@@ -717,20 +720,19 @@ struct Addon {
         }
         DeskDrag drag=DeskDrag::Disabled;
 #ifdef GW2VR_LAB
-        // A stationary button press hides the cursor for multiple
-        // presents. Preserve its desk direction independently of the
-        // short-lived message mapping. PointerAim rejects stale poses,
-        // teleports and camera cuts when the cursor becomes visible.
+        // Let a brief capture keep its desk ray even if there was enough
+        // hand motion to start a drag. Disable the pick while steering.
+        // PointerAim checks time, pose, avatar and arm again on return.
         if(!registered) {
             const bool briefGap=lastAimWindow && lastAimWindow==GetForegroundWindow() &&
                 labControl.walking() && !labControl.mapPaused && settings.worldCursor &&
                 !visible && !ImGui::GetIO().WantCaptureMouse && !ImGui::GetIO().WantTextInput &&
-                axis::active(lastAimWindow) && !axis::turning() && (axis::worldPointer || !lab::shown);
+                axis::active(lastAimWindow) && (axis::worldPointer || !lab::shown);
             if(briefGap) {
                 // Let a queued tap finish on its original pixel. Never
                 // extend or renew an invisible pointer's input deadline.
                 const auto now=GetTickCount64();
-                if(!axis::worldPointer || now>axis::fieldThrough) axis::clearField();
+                if(!axis::worldPointer || axis::turning() || now>axis::fieldThrough) axis::clearField();
                 pick.aim.hidden(now);
                 pick.depth.clear();
             } else releasePointer();
@@ -1351,11 +1353,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 30}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 31}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 30}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 31}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

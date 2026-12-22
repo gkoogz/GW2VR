@@ -409,6 +409,70 @@ int main(){
     physicalLeft=physicalRight=false;
     std::puts("PASS: 256 live-motion handoff orderings, no old cursor restoration between down and up.");
     std::puts("PASS: only GW2 hover changes, both click origins, releases and double clicks stay physical.");
+    // The hardware can report a single count as the button goes down,
+    // before GW2 tries to return to the origin of our previous orbit.
+    cursorPos={100,107};begin();
+    submitField({-.0625f,0});
+    hoverOpportunity.last=GetTickCount64();
+    cursorPos={665,407};
+    deliver(0,5,-3);
+    physicalLeft=true;
+    CURSORINFO covered{sizeof(CURSORINFO),0,nullptr,cursorPos};
+    REQUIRE(pointing(w,covered,point) && point.x==665 && point.y==407);
+    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+    drain();
+    MSG shortDown{w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(640,370),1,cursorPos};
+    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&shortDown));
+    // GW2's polled cursor can briefly report the camera's old origin.
+    covered.ptScreenPos={100,107};
+    for(DWORD flags:{0u,unsigned(CURSOR_SHOWING)}) {
+        covered.flags=flags;
+        REQUIRE(pointing(w,covered,point) && point.x==665 && point.y==407);
+    }
+    deliver(0,1,0);
+    REQUIRE(restorePosition(100,107));
+    REQUIRE(!turning());
+    // Real travel can consist entirely of one-count packets.
+    deliver(0,1,0);deliver(0,1,0);
+    REQUIRE(!turning());
+    deliver(0,1,0);
+    covered.flags=0;
+    REQUIRE(turning() && !pointing(w,covered,point));
+    physicalLeft=false;
+    MSG shortUp{w,WM_LBUTTONUP,0,MAKELPARAM(640,370),2,cursorPos};
+    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&shortUp));
+    drain();tap.clear();clearField();turnUntil=0;
+    std::puts("PASS: one count during a press cannot restore the old camera cursor.");
+    // The raw down and the final position may arrive together. There
+    // is then no standalone move to set movedWhileHidden. Never display
+    // the entry point when the physical press has already been released.
+    for(int pass=0;pass<4;++pass) {
+        cursorPos={100,107};begin();
+        submitField({.03f,0});
+        cursorPos={1088,708};
+        physicalLeft=true;
+        covered.ptScreenPos=cursorPos;
+        REQUIRE(pointing(w,covered,point) && point.x==1088 && point.y==708);
+        if(pass&1) {
+            deliver(0,1,1,RI_MOUSE_LEFT_BUTTON_DOWN);
+            drain();
+        }
+        MSG hit{w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(1063,671),1,cursorPos};
+        cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&hit));
+        drain();
+        if(pass&2) {
+            deliver(0,-11,0);
+            REQUIRE(turning());
+        }
+        REQUIRE(restorePosition(100,107));
+        physicalLeft=false;
+        MSG lift{w,WM_LBUTTONUP,0,MAKELPARAM(1063,671),2,cursorPos};
+        cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&lift));
+        drain();
+        covered.ptScreenPos=cursorPos;
+        REQUIRE(pointing(w,covered,point) && point.x==1088 && point.y==708);
+        clearField();tap.clear();turnUntil=0;
+    }
     // A genuine click held back through the orbit's final hover must
     // reach the host once, even if the OS released it in the same tick.
     for(int pass=0;pass<6;++pass) {
@@ -429,9 +493,22 @@ int main(){
         REQUIRE(!idleMouse() && tap.down.hwnd==w);
         auto repeated=emit(WM_MOUSEMOVE,MK_LBUTTON,loc,cursorPos);
         REQUIRE(repeated.message==WM_MOUSEMOVE && !repeated.wParam && !turning());
+        if(!pass) {
+            const auto jitter=emit(WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(641,579),{666,616});
+            REQUIRE(jitter.message==WM_MOUSEMOVE && !jitter.wParam &&
+                    jitter.lParam==MAKELPARAM(720,580) && tap.down.hwnd==w && !turning());
+            // The camera can move before the queued release.
+            submitField({-.25f,.25f});
+        }
         if(pass!=2) {
             auto upResult=emit(WM_LBUTTONUP,0,loc,cursorPos);
             REQUIRE(upResult.message==WM_MOUSEMOVE && tap.up.hwnd==w);
+            if(!pass) {
+                auto echo=emit(WM_MOUSEMOVE,0,loc,cursorPos);
+                REQUIRE(echo.message==WM_MOUSEMOVE && !echo.wParam &&
+                        echo.lParam==MAKELPARAM(720,580) && tap.up.hwnd==w);
+                REQUIRE(lastHover.load().x==720 && lastHover.load().y==580);
+            }
         }
         if(pass==1 || pass==2) {
             // A real drag or a move just after the click is never lost.

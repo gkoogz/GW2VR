@@ -127,7 +127,7 @@ struct PointerPick {
             arm=orbitOrigin;
         } else if(orbitTime) clear();
         const float u=(x+.5f)/width,v=(y+.5f)/height;
-        const auto was=aim.field();
+        const auto was=aim.field().at(u,v);
         inverse=depth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
         const auto f=aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm,
                                 depth.submitted,depth.patch(),headset);

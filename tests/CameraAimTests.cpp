@@ -26,6 +26,27 @@ void pointerField() {
         }
     }
     vr::PointerAim control;
+    // Caledon Forest. A small inward adjustment under the character
+    // selector left a coefficient of -0.5 at 1417. The next physical
+    // sample was at 873, which used to give the game a hover at 153.
+    const PointerField corner{.021299f,-.5f,2342.5f/2560,1417.5f/1440};
+    const auto moved=corner.at(923.5f/2560,873.5f/1440);
+    require(PointerField::pixel(873,1440,moved.y)==836,"Retained a saturated edge correction");
+    for(int width:{320,1440,2560,3840}) for(float from:{.001f,.015f,.25f,.5f,.985f,.999f})
+        for(float bias:{-.50f,-.10f,-.015f,.015f,.10f,.50f}) {
+            const PointerField src{bias,0,from,0};
+            const float cap=std::abs(PointerField::apply(from,bias)-from);
+            int last=-1;
+            for(int i=0;i<width;i++) {
+                const float u=(i+.5f)/width;
+                const auto f=src.at(u,.5f);
+                const int to=PointerField::pixel(i,width,f.x);
+                require(std::abs(to-i)<=std::ceil(cap*width),"Expanded latent bias on motion");
+                require(to>=last && to-last<=3,"Transferred field folded or skipped");
+                require(f.at(u,.5f).x==f.x,"Unmoved pointer adjusted again");
+                last=to;
+            }
+        }
     const auto reach=PointerField::shift(.705f,.917f,PointerField::maxShift);
     require(std::abs(PointerField::apply(.705f,reach)-.917f)<.00001f,"Premature right taper");
     float worst=0,uncorrected=0;
@@ -235,6 +256,38 @@ void deskMotion() {
             "Short stationary click broke the desk anchor");
     aim.hidden(1300);
     require(!advance(1316,.896f,arm),"Long absence preserved a stale cursor");
+}
+void clickDuringTurn() {
+    // Compare the same desk ray with and without a physical camera
+    // capture. Raw packets, a held click and XR frames are independent.
+    constexpr vr::Lens lens{1,.5625f};
+    constexpr float u=.46f,v=.5f;
+    const float feet[]{0,0,0},arm[]{0,0,-8};
+    for(int sign:{-1,1}) for(int count:{4,6,9}) for(int px:{-2,0,2})
+        for(float depth:{0.f,1.f/54.f}) {
+            vr::PointerAim free,pressed;
+            auto cam=vr::PointerView::direction(0,0).head;
+            cam.position[2]=-15;
+            const auto read=vr::PointerSample::capture(cam,lens,feet,u,v,u,v,1,arm);
+            for(auto aim:{&free,&pressed}) {
+                aim->update(1,cam,lens,feet,u,v,-1,true,nullptr,arm,1);
+                aim->update(17,cam,lens,feet,u,v,depth,true,&read,arm,2);
+                require(aim->contact().z!=0,"No initial contact for click");
+            }
+            for(int frame=1;frame<=count;++frame) {
+                const auto now=17+frame*16;
+                cam=vr::PointerView::direction(float(sign*frame*3*rad),0).head;
+                for(int j=0;j<3;j++) cam.position[j]=-15*cam.front[j];
+                const float mouse=u+(frame==count ? px/2560.f:0.f);
+                free.update(now,cam,lens,feet,mouse,v,-1,true,nullptr,arm,frame+2);
+                if(frame!=count) pressed.hidden(now);
+                else pressed.update(now,cam,lens,feet,mouse,v,-1,true,nullptr,arm,frame+2);
+            }
+            const auto expected=free.contact(),actual=pressed.contact();
+            require(actual.z!=0 && std::abs(expected.x-actual.x)<.00002f &&
+                    std::abs(expected.y-actual.y)<.00002f && std::abs(expected.z-actual.z)<.002f,
+                    "Click during head rotation fell behind the uninterrupted ray");
+        }
 }
 void movingStart() {
     constexpr vr::Lens lens{1.f,.5625f};
@@ -451,6 +504,7 @@ void run() {
     delayedStart();
     edgeTracking();
     movingStart();
+    clickDuringTurn();
     depthPatch();
     deskMotion();
     stationaryContact();

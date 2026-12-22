@@ -279,6 +279,7 @@ public:
             hadAvatar_==bool(avatar) && relativeCamera(previous_,current,step) && step.rotation[8]>.85f &&
             (resuming || now-time_<=180 || std::hypot(step.translation[0],step.translation[1],step.translation[2])<1.f);
         if(!continuous) {field_={};anchored_=false;}
+        field_=field_.at(u,v);
         const bool sameMouse=u==lastU_ && v==lastV_;
         const bool compatible=observation && avatar && observation->avatar && inverseDepth>=0 &&
             observation->lens.valid() &&
@@ -424,7 +425,12 @@ public:
                 const auto* r=d.rotation;
                 const auto* t=d.translation;
                 const bool seat=anchored_ && measured_ && observing && desk_;
-                const float travel=.0040f*float(std::clamp<uint64_t>(now-time_,8,20));
+                // The world and source camera kept moving during the tap.
+                // A one-frame allowance here would force the resumed ray
+                // to lag, then snap back. Only a validated desk gesture
+                // may use the elapsed capture time, within its lifetime.
+                const auto budget=resuming && movingPick ? 160u:20u;
+                const float travel=.0040f*float(std::clamp<uint64_t>(now-time_,8,budget));
                 const auto window=DeskRay::Window::around(field_,u,v,travel);
                 float ray[3]{},q=inv_;
                 for(int k=0;k<3;++k) ray[k]=a_*r[k]+b_*r[3+k]+r[6+k];

@@ -1,6 +1,22 @@
-# GW2VR 0.9.49.30 · Experimental rendering review
+# GW2VR 0.9.49.31 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Clicks in 0.9.49.31
+
+**What failed.** The game stores the position of the free mouse before a camera drag. A physical button press can arrive in the same packet as the final movement of the mouse. The old code could display that stored position even after the player took control. One count of motion could also start a drag, clear the aim and allow a late return to the old position.
+
+**Input.** The window and raw input paths now distinguish small switch movement from deliberate travel. A queued tap keeps its original hover through duplicate moves. Native button coordinates stay intact. The return guard applies only to the previous camera capture's exact origin, once, in the foreground game. During a short capture the input mapping can expire independently of the 3D direction. A compatible ray accounts for the time spent hidden. Camera cuts, expired samples, lost focus and map changes still invalidate the relevant state.
+
+**Edges.** Both the window queue and render loop transfer the correction that actually reached the screen at the previous mouse position. Previously a small adjustment under the bottom border could become half a screen of displacement on the next move. In Caledon Forest, moving from the character selection button to client pixel (923, 873) sent the game a hover at (978, 153). The corrected live run put it at (978, 836). A separate left click selected Warden Annwyn at the mapped hover.
+
+**Repeatable checks.** `MouseHandoff` runs the input handlers against a hidden window, including split raw and window events, stale returns, button movement, release echoes and slow drags. `CameraAim` compares an interrupted desk ray with the same uninterrupted turn at two depths. For local frame audits with the `hand` marker, run `python tools/MeasureClicks.py <audit-directory>` with NumPy available. The tool uses the mouse position before each press to flag prior travel, reports hidden and unmeasured samples separately and reconstructs the largest angular step between registered cursor directions. The headset build keeps aggregate counts in the Nexus log. Detailed click and camera traces require the audit build.
+
+**Results.** In the final Caledon Forest run with simulated head movement, the two left presses with a stationary mouse beforehand had 6 and 8 measured samples after press. Both had zero hidden or unregistered samples in the measurement window and no measurable step in direction. A third press followed a large mouse move and was excluded from the stationary comparison.
+
+In a separate replay of three recorded camera and depth sequences, the test hid five samples and compared each returning direction with an uninterrupted turn. Across 441 matched returns, accounting for elapsed time reduced the worst difference from 15.896° to 0.034°. This measures continuity through a simulated gap. It does not measure targeting accuracy.
+
+**Limits.** A continuous direction can still miss if a different object covers the source pixel, the scene moves during selection or the target is beyond GW2’s camera. A simulated headset verifies the projection delivered to the renderer. It cannot establish how a physical mouse feels through a headset.
 
 ## Environment and motion in 0.9.49.30
 

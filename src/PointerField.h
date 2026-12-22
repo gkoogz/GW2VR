@@ -19,6 +19,7 @@ struct PointerContact {
 // Both the rendering path and the window queue round to this same pixel.
 struct PointerField {
     float x{},y{};
+    float sourceX{},sourceY{};
     // Limit the maximum gain at the expanding edge to less than 3.
     // A gentler taper on the compressed side keeps off-centre targets
     // reachable while retaining a positive slope at both endpoints.
@@ -44,6 +45,19 @@ struct PointerField {
         const float value=left>0 && right>0 ?
             std::min(limit,std::max({amount,expand*amount/left,compress*amount/right})):limit;
         return std::copysign(value,desired-u);
+    }
+    // A tapered edge can need a large coefficient for a small correction.
+    // Carry the displacement visible at the previous mouse sample, never
+    // the latent gain. Keep the original taper when moving nearer an edge.
+    // Used by both the input queue and renderer, including before readback.
+    static float transfer(float bias,float from,float to) noexcept {
+        if(!bias || from==to || !(from>0 && from<1)) return bias;
+        const float delta=apply(from,bias)-from;
+        if(std::abs(apply(to,bias)-to)<=std::abs(delta)+1e-7f) return bias;
+        return shift(to,to+delta,std::abs(bias));
+    }
+    PointerField at(float u,float v) const noexcept {
+        return {transfer(x,sourceX,u),transfer(y,sourceY,v),u,v};
     }
 };
 } // namespace vr
