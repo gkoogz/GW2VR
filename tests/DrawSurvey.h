@@ -6,6 +6,7 @@
 #include "VertexSignature.h"
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
+#include "HudQuads.h"
 #endif
 #include <atomic>
 #include <mutex>
@@ -374,6 +375,9 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
     originalInstanced(c,n,copies,first,base,start);
 }
 inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
+#ifdef GW2VR_LAB
+    if(n==6 && !inDraw)vr::HudQuads::observe(c,first,base);
+#endif
 #ifdef GW2VR_SIM
     passcensus::indexed(c,n,first,base);
 #endif

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "PointerRig.h"
+#include "HudFrame.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -212,6 +213,9 @@ inline std::atomic<POINT> orbitCursor{}; // unmodified visible screen pixel at e
 inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMoves{};
 inline std::atomic<bool> worldPointer{};
 inline std::atomic<PointerInput> pointerField{};
+// Immutable 4x4 hit coverage only. No D3D resources on the message queue.
+// Re-test each actual mouse position, including the one just before a tap.
+inline std::shared_ptr<const HudFrame> pointerHud;
 inline std::atomic<ULONGLONG> fieldThrough{};
 // Last free hover actually forwarded by this hook, in client pixels.
 // A queued, cancelled or superseded correction does not count.
@@ -244,9 +248,11 @@ inline void clearField() noexcept {
     clickAnchor=ClickAnchor{};
     fieldThrough=0;
     pointerField=PointerInput{};
+    std::atomic_store(&pointerHud,std::shared_ptr<const HudFrame>{});
     lastHover=POINT{-1,-1};
 }
-inline void submitPointer(PointerInput input) noexcept {
+inline void submitPointer(PointerInput input,std::shared_ptr<const HudFrame> hud={}) noexcept {
+    std::atomic_store(&pointerHud,std::move(hud));
     pointerField=input;
     fieldThrough=GetTickCount64()+90;
 }
@@ -266,8 +272,15 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
     const auto input=pointerField.load();
-    const auto map=input.updated(pointerRig.load(),GetTickCount64());
+    const auto now=GetTickCount64();
+    const auto map=input.updated(pointerRig.load(),now);
     if(input.generation && !map.projection) return false;
+    // A visible desktop control owns its original pixel. Compensating
+    // for the game camera here would shift the click during a head turn.
+    const auto hud=std::atomic_load(&pointerHud);
+    if(hud && hud->current(now,input.generation) &&
+       hud->over((p.x+.5f)/r.right,(p.y+.5f)/r.bottom)!=HudPlane::None)
+        return true;
     const auto pixel=map.pixel(p.x,p.y,r.right,r.bottom);
     msg.lParam=MAKELPARAM(pixel.x,pixel.y);
 #ifdef GW2VR_EYE_AUDIT

@@ -67,6 +67,7 @@ struct Fixture {
     LitStereo lit;
     Sample frame;
     const Sample* pointer{};
+    const HudPlacement* control{};
     float baseline{};
     std::vector<uint32_t> rgb=std::vector<uint32_t>(W*H,blue);
     std::vector<float> depth=std::vector<float>(W*H,.08f);
@@ -160,7 +161,7 @@ struct Fixture {
         if(frame.displayCurve && drawn)
             expect(lit.finishEye(ctx.Get(),target.Get(),w,h,frame),"Display response failed");
         if(pointer) {
-            const bool drawnPointer=lit.pointer(ctx.Get(),target.Get(),w,h,eye,frame.info.camera,*pointer,baseline);
+            const bool drawnPointer=lit.pointer(ctx.Get(),target.Get(),w,h,eye,frame.info.camera,*pointer,baseline,control);
             expect(drawnPointer==(pointer->info.cursorX>=0),"Wrong mouse visibility");
             ComPtr<ID3D11ShaderResourceView> bound;
             ctx->VSGetShaderResources(1,1,&bound);
@@ -2045,6 +2046,32 @@ void pointerStereo(bool hardware=false) {
     m.cursorX=-1;
     const auto hidden=f.render(pose(),eyeDepth);
     expect(hidden.at(250)==blue && hidden.at(254,146)==blue,"Hidden drag cursor retained");
+    // Look down at a bar button, then change both the underlying camera
+    // and the depth underneath it. Neither is allowed to move this pick.
+    const auto skill=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);
+    f.control=&skill;
+    m.cursorX=.5f;m.cursorY=skill.pivot;
+    m.cursorContact={.67f,.1f,8.f};
+    const float angle=-.5f*std::atan2(skill.sine,skill.cosine);
+    for(float x:{-.032f,.032f}){
+        auto eye=pose(x);
+        eye.orientation[0]=std::sin(angle);eye.orientation[3]=std::cos(angle);
+        f.baseline=x;
+        f.pointer=nullptr;
+        const auto empty=f.render(eye,eyeDepth);
+        f.pointer=&mouse;
+        const auto button=f.render(eye,eyeDepth);
+        const auto px=unsigned(W*.5f*(1-x/HudPlacement::distance));
+        bool found=false;
+        for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j)
+            found|=empty.at(px+i,H/2+j)!=button.at(px+i,H/2+j);
+        expect(found,"3D wedge missed the button in a downward glance");
+        m.camera.position[0]+=5.f;
+        m.cursorContact={.18f,.6f,1.f};
+        std::fill(depths.begin(),depths.end(),x<0?1.f:.01f);
+        mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,depths.data());
+        expect(button.rgb==f.render(eye,eyeDepth).rgb,"Terrain under the skill moved the cursor");
+    }
 }
 void receiverRegressions() {
     Fixture f;

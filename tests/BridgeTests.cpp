@@ -509,6 +509,35 @@ int main() try {
         expect(xr.frame.info.cameraOnly && !xr.frame.info.grid && !xr.frame.info.edge.light &&
                xr.frame.info.zFar==m.z_far && !xr.frame.depth &&
                !xr.frame.color && !xr.frame.world,"Stale cursor ownership while steering");
+        // A hidden cursor still needs the isolated artwork for the headset.
+        auto ink=game.texture(640,480,DXGI_FORMAT_R8G8B8A8_UNORM,0xAA115577);
+        auto hud=std::make_shared<HudFrame>();
+        hud->width=640;hud->height=360;hud->generation=cameraFeed.generation();
+        hud->extraRows=120;hud->lowerWindow=true;
+        hud->time=GetTickCount64();hud->camera=camera;hud->lens={1,.5625f};
+        hud->labels.push_back({102,70,145,80,7.5f});
+        ViewMotion ui{};
+        ui.nativePair=true;
+        ui.hud={ink.Get(),hud};
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},ui),"HUD while steering");
+        take();
+        expect(xr.frame.hud==hud && xr.frame.hudColor && !xr.frame.depth && !xr.frame.info.pointerTile.cols &&
+               other.read(xr.frame.hudColor.Get(),222,100)==0xAA115577 &&
+               other.read(xr.frame.hudColor.Get(),639,479)==0xAA115577,"HUD or its window strip depended on a visible cursor");
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},ui),"HUD and cursor");
+        take();
+        expect(xr.frame.hud==hud && xr.frame.hudColor && xr.frame.depth &&
+               other.read(xr.frame.depth.Get(),64,22)==witness && xr.frame.hud->labels.front().metres==7.5f,
+               "Mixed pointer tile and HUD packet");
+        auto stale=std::make_shared<HudFrame>(*hud);
+        ++stale->generation;
+        ui.hud.layout=stale;
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},ui),"Dropped stale HUD");
+        take();
+        expect(xr.frame.depth && !xr.frame.hud && !xr.frame.hudColor,"HUD leaked between maps");
         expect(!xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get()) && !xr.frame.info.cameraOnly,
                "Depth mode accepted a camera-only pair");
         cameraFeed.onWorld(m);

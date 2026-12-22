@@ -1,6 +1,6 @@
 # GW2 VR · Quest 3S first session
 
-Open **Ctrl+Alt+V**. Select **True VR Mode** for third-person play. Select **Depth Mode** for the game camera with the HUD. Switch between them at any time. The other controls are under **Settings**. See [Turning at your desk](Desk.md) for recovery.
+Open **Ctrl+Alt+V**. Select **True VR Mode** for third-person play. Glance down for the [skill bar](Interface.md). Select **Depth Mode** for a fixed screen. Switch between them at any time. The other controls are under **Settings**. See [Turning at your desk](Desk.md) for recovery.
 
 ## Connect the headset to this PC
 
@@ -24,7 +24,7 @@ Optional check before GW2 — run **HeadsetCheck.exe** from the extracted packag
 |---|---|
 | Open or close the VR panel | Ctrl+Alt+V |
 | Recenter, facing the game camera’s direction | Ctrl+Alt+C |
-| Read the HUD and menus during a walking capture | Ctrl+Alt+B, then press again to resume |
+| Open the full game screen for menus | Ctrl+Alt+B, then press again to resume |
 | Release camera control | Select Depth Mode or Stop VR |
 | Stop VR | Open the panel and click Stop VR |
 

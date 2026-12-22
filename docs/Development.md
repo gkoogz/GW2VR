@@ -9,6 +9,7 @@ Use the [Windows build instructions](../README.md#build-the-headset-add-on) firs
 3. [LabEyes.h](../tests/LabEyes.h) adopts each complete scene, latches the pair settings and calls [NativeStereo.h](../tests/NativeStereo.h) to draw the mesh packets. [LitStereo.h](../tests/LitStereo.h) handles light, sky, depth recovery and compositing. The renderer submits later effects against the depth of the corresponding eye.
 4. [StereoFraming.h](../src/StereoFraming.h) computes the angular limits used by [LabHeadInput.h](../tests/LabHeadInput.h). [ViewHistory.h](../tests/ViewHistory.h) decides which earlier directions can extend a turn. Keep movement independent of headset orientation when testing any change here.
 5. [RigidScene.h](../tests/RigidScene.h) checks agreement between world transforms and the reported camera. [SceneryCatalog.h](../tests/SceneryCatalog.h) tracks stationary placements through consecutive captures. [Scenery.md](Scenery.md) explains how to check actual image motion and interpret the log.
+6. [HudExtract.cpp](../src/HudExtract.cpp) compares the world and the native UI on the GPU. [HudQuads.cpp](../src/HudQuads.cpp) checks range data from native label draws. [HudLabels.cpp](../src/HudLabels.cpp) checks visibility and estimates ranges on a smaller grid for other text. [HudDraw.cpp](../src/HudDraw.cpp) draws panels and words for each eye. See the [interface checks](Interface.md#automated-checks).
 
 ## Local checks
 

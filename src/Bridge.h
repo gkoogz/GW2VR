@@ -13,6 +13,7 @@
 #include "OrbitSites.h"
 #include "PointerField.h"
 #include "PointerPatch.h"
+#include "HudFrame.h"
 #include "good_render.h"
 namespace good_render { struct Moment; }
 
@@ -29,6 +30,7 @@ struct ViewMotion {
     float turn{};
     bool nativePair{};
     PointerGrid grid{};
+    HudSource hud{};
 };
 
 struct FrameInfo {
@@ -45,8 +47,8 @@ struct FrameInfo {
     bool mapped{};
     PointerContact cursorContact{};
     GamePanel panel=GamePanel::Ordinary;
-    // True VR has its own paired material packet. Its fast camera path
-    // carries at most one small GPU depth tile for the 3D pointer.
+    // The native world has its own paired material packet. This path
+    // carries the camera, an optional pointer tile and isolated UI.
     bool cameraOnly{};
     PointerGrid grid{};
     PointerRect pointerTile{};
@@ -69,6 +71,8 @@ struct Sample {
     // No source silhouettes or screen-space masks may enter this stage.
     ComPtr<ID3D11ShaderResourceView> displayCurve;
     bool observerLight{}; // world contains the paired directional correction
+    std::shared_ptr<const HudFrame> hud;
+    ComPtr<ID3D11ShaderResourceView> hudColor;
 };
 
 // Single producer (GW2), single consumer (OpenXR). The CPU lock only protects
@@ -86,6 +90,7 @@ public:
     // Only the producer calls these. No references to GW2 targets survive a call.
     void onWorld(const good_render::Moment&);
     void discardWorld() { pending_ = 0; }
+    ID3D11Texture2D* pendingWorld() const noexcept {return pending_>0 ? world_.Get() : nullptr;}
     // Borrowed only on the producer, until the next publish/discard.
     struct PendingRay {
         const good_render::Camera& camera;

@@ -1,6 +1,6 @@
-# GW2 VR 0.9.49.36 · Turning at your desk
+# GW2 VR 0.9.50.0 · Turning at your desk
 
-Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
+Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** to play on a fixed screen. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
 ## First turn
 
@@ -10,6 +10,10 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 4. Right-drag to turn the world. An active right-drag over the game closes the VR settings panel. With independent strafing enabled, you can keep looking around throughout the turn. Use **Ctrl+Alt+C** to recenter.
 
 When you steer with the right button, the view follows the horizontal mouse movement between character turn updates. GW2 still controls your facing and your path. Fixed Mode also follows new character positions between scenery updates. If tracking briefly pauses during a drag, the view can still finish the part of the turn GW2 already made. Tracking must return before another turn can start. These changes are automatic. Rapid mouse travel can still outrun the game's turn speed.
+
+## Health, skills and names
+
+Face your desk and press **Ctrl+Alt+C**. Glance below your character for the skill bar. To move it up, lower **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. [HUD controls and limitations](Interface.md) explains which labels can appear in 3D. Press **Ctrl+Alt+B** for the full game screen and again to return.
 
 ## Camera position and pointer
 
@@ -116,7 +120,7 @@ Open **Settings → Advanced True VR Mode controls** to find these options.
 
 | Panel | Expected behavior |
 |---|---|
-| **True VR Mode · Fixed Mode / Orbit mode** | Two eye views replay game geometry. The observer sits behind your character along the desk direction. The native view has no HUD yet. |
+| **True VR Mode · Fixed Mode / Orbit mode** | Two eye views replay game geometry. The observer sits behind your character along the desk direction. The HUD faces your seat and supported labels sit near their subjects. |
 | **Depth Mode active** | Reprojects the game camera’s image and depth into two eyes. A rectangle surrounded by black and a flat HUD are possible. Right drag still updates the neutral view. |
 | **True VR Mode · World map** | The map appears on a panel with steering suspended. Close it for automatic return to True VR Mode. |
 | **Screen** | The full monitor image for menus. **Ctrl+Alt+B** toggles it. If you change zones in Screen, toggle back for a fresh capture. |

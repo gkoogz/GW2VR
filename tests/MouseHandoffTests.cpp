@@ -377,6 +377,33 @@ int main(){
                 events[0].lParam==MAKELPARAM(int(tip.x*1280),int(tip.y*743)));
         REQUIRE(events[1].message==WM_LBUTTONDOWN && events[1].lParam==pos &&
                 events[2].message==WM_LBUTTONUP && events[2].lParam==pos);
+        // A real HUD target has a different coordinate system. A new
+        // XR pose between hover and press must not pull it onto the
+        // newly exposed world behind it. Test unequal UI/client grids.
+        auto ui=std::make_shared<HudFrame>();
+        ui->width=640;ui->height=360;ui->generation=initialRig.generation;
+        ui->time=GetTickCount64();ui->lens={1,.75f};
+        ui->coverage.resize(160*90);
+        ui->coverage[45*160+80]=16;
+        ui->coverage[84*160+80]=16;
+        ui->skills=SkillArea::fallback(640,360);
+        submitPointer(request,ui);
+        REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+        REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+        const auto clicked=drain();
+        REQUIRE(clicked.size()==3 && clicked[0].message==WM_MOUSEMOVE && clicked[0].lParam==pos);
+        REQUIRE(clicked[1].message==WM_LBUTTONDOWN && clicked[1].lParam==pos &&
+                clicked[2].message==WM_LBUTTONUP && clicked[2].lParam==pos);
+        const auto skill=MAKELPARAM(640,695);
+        MSG onBar{w,WM_MOUSEMOVE,0,skill};
+        REQUIRE(mapHover(w,onBar) && onBar.lParam==skill);
+        const auto outside=MAKELPARAM(625,695);
+        MSG inWorld{w,WM_MOUSEMOVE,0,outside};
+        REQUIRE(mapHover(w,inWorld) && inWorld.lParam!=outside);
+        auto oldUI=std::make_shared<HudFrame>(*ui);
+        ++oldUI->generation;
+        submitPointer(request,oldUI);
+        REQUIRE(mapHover(w,onBar) && onBar.lParam!=skill);
         pointerRig.store({});
         MSG expiredMove{w,WM_MOUSEMOVE,0,pos};
         REQUIRE(!mapHover(w,expiredMove) && expiredMove.lParam==pos);

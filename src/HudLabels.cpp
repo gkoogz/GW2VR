@@ -1,0 +1,477 @@
+#include "HudLabels.h"
+#include "Observer.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <climits>
+#include <utility>
+#include <vector>
+
+namespace vr {
+namespace {
+using Cell=uint32_t;
+constexpr Cell actor=1u<<29,window=1u<<30,outline=1u<<31;
+int coverage(Cell a){return (a>>16)&31;}
+int pigment(Cell a){return (a>>21)&31;}
+int hue(Cell a){return (a>>26)&7;}
+float depth(Cell a) {
+    // Positive, normal binary16 in axial metres, never NDC depth.
+    const unsigned exp=(a>>10)&31;
+    if(!exp || exp==31)return 0;
+    const uint32_t word=((exp+112u)<<23)|((a&1023)<<13);
+    float value;std::memcpy(&value,&word,4);
+    return value>.25f && value<10000 ? value:0;
+}
+struct Grid {
+    const Cell* cells;unsigned pitch;
+    int w,h;
+    const uint8_t* ownership;
+    bool detached(int x,int y) const {return (ownership[size_t(y)*w+x]&0x80)!=0;}
+    Cell operator()(int x,int y) const {return cells[size_t(y)*pitch+x];}
+};
+struct Box {
+    int l,t,r,b;
+    int width() const{return r-l;}
+    int height() const{return b-t;}
+    int area() const{return height()*width();}
+    int cx() const{return (l+r)/2;}
+    bool hits(const Box& other) const{return l<other.r && r>other.l && t<other.b && b>other.t;}
+    void extend(const Box& other){
+        l=std::min(l,other.l);t=std::min(t,other.t);r=std::max(r,other.r);b=std::max(b,other.b);
+    }
+    Box grow(int s,const Grid& g) const {
+        return {std::max(0,l-s),std::max(0,t-s),std::min(g.w,r+s),std::min(g.h,b+s)};
+    }
+};
+// Find the native lower toolbar using its broad continuous row, not the
+// location or colour of any one health globe. Gaps between slots may be
+// several pixels wide. Upper corners and the minimap keep their own plane.
+SkillArea skillArea(const HudFrame& f,const Grid& g) {
+    auto bar=SkillArea::fallback(f.width,f.height);
+    const int center=g.w/2;
+    int line=g.h;
+    for(int y=g.h-1;y>=g.h*96/100;y--){
+        int painted=0;
+        for(int i=0;i<g.w;i++)painted+=coverage(g(i,y))>=3;
+        // Chat + minimap + skill slots can briefly span over 90% of a
+        // row. Only the contiguous band at the bottom is the XP strip.
+        if(painted*100>=g.w*98)line=y;
+        else if(line!=g.h || y<g.h-2)break;
+    }
+    bar.line=std::min(f.height,unsigned(4*line));
+    const int gap=std::max(2,g.w/200);
+    std::vector<int> spans;
+    for(int y=std::min(line-1,g.h-1);y>=g.h*81/100;y--){
+        auto reach=[&](int dir) {
+            int end=0;
+            for(int d=0;d-end<=gap && center+d*dir>=0 && center+d*dir<g.w;++d){
+                const auto a=g(center+d*dir,y);
+                if(coverage(a)>2)end=d+1;
+            }
+            return end;
+        };
+        int l=reach(-1),r=reach(1);
+        int a=std::min(l,r),b=std::max(l,r);
+        if(a>=g.w/12 && b<=g.w*43/100 && a*4>b*3)spans.push_back(b);
+    }
+    if(spans.size()>=3) {
+        auto mid=spans.begin()+spans.size()/2;
+        std::nth_element(spans.begin(),mid,spans.end());
+        int extent=*mid+std::max(2,g.w/128);
+        // Reserve space for profession-specific buttons, cooldowns and boons.
+        bar.top=4*std::max(g.h*72/100,line-std::max(g.h/7,extent/2));
+        bar.left=4*std::max(0,center-extent);
+        bar.right=std::min(unsigned(4*(center+extent)),f.width);
+    }
+    return bar;
+}
+// A matching draw can be completely hidden by the game's own depth
+// test. Detach only visible text, and leave controls that cover a name
+// where they are. No source text or unoccluded glyph atlas is ever used.
+bool visible(const Box& b,const Grid& g){
+    int ink=0,core=0,edge=0;
+    const Box surround=b.grow(1,g);
+    int outside=0;
+    for(int y=surround.t;y<surround.b;++y)for(int x=surround.l;x<surround.r;++x){
+        const auto a=g(x,y);
+        if(x<b.l || x>=b.r || y<b.t || y>=b.b){
+            outside+=coverage(a);
+            continue;
+        }
+        if(a&window)return false;
+        ink+=coverage(a);
+        core+=pigment(a);
+        edge+=(a&outline)!=0;
+    }
+    // An occasional touching title is fine. A large surrounding block
+    // of UI or a solid fill is unsafe to move as a rectangle.
+    return ink>=std::max(8,b.area()/3) && ink<15*b.area() &&
+           (core>=3 || edge>=3) && outside<10*std::max(1,surround.area()-b.area());
+}
+// Permanent panels live at the perimeter. In particular, a team-coloured
+// line in chat, the red health globe and an objective title are not names.
+// Window/tooltip pixels also carry a separate before-windows witness.
+bool fixed(Box b,const Grid& g){
+    return b.t<g.h*6/100 || b.b>g.h*89/100 ||
+        (b.cx()<g.w*28/100 && b.b>g.h*71/100) ||
+        (b.cx()>g.w*81/100 && b.b>g.h*66/100) ||
+        (b.cx()>g.w*79/100 && b.t<g.h*47/100) ||
+        (b.cx()<g.w*21/100 && b.t<g.h*28/100) ||
+        (b.l<g.w*64/100 && b.r>g.w*36/100 && b.t<g.h*14/100) ||
+        (b.l<g.w*68/100 && b.r>g.w*32/100 && b.b>g.h*85/100);
+}
+struct Run:Box {
+    unsigned parent{};
+};
+// Join rows of glyph cores, not the background they're drawn over.
+// Disconnected letters and spaces stay together. Adjacent vertical lines
+// can share the eventual distance without turning a panel into a word.
+std::vector<Box> words(const Grid& g){
+    std::vector<Run> runs;
+    runs.reserve(512);
+    size_t previous=0;
+    auto root=[&](unsigned i){
+        while(runs[i].parent!=i){
+            runs[i].parent=runs[runs[i].parent].parent;
+            i=runs[i].parent;
+        }
+        return i;
+    };
+    const int gap=std::clamp(g.h/144,1,3);
+    for(int y=0;y<g.h;y++){
+        const auto before=runs.size();
+        auto prior=previous;
+        for(int x=0;x<g.w;){
+            auto core=[&](int i){
+                Cell a=g(i,y);
+                return pigment(a)>0 && !(a&window) && !g.detached(i,y);
+            };
+            while(x<g.w && !core(x))++x;
+            if(x==g.w)break;
+            const auto start=x;
+            int end=x+1;
+            while(++x<g.w && x-end<=gap)if(core(x))end=x+1;
+            // The first pixel after the permitted gap may start another run.
+            Run r{{start,y,end,y+1},unsigned(runs.size())};
+            while(prior<before && runs[prior].r<start)++prior;
+            for(auto i=prior;i<before && runs[i].l<=end;i++){
+                const auto a=root(unsigned(i));
+                if(r.parent==runs.size())r.parent=a;
+                else if(a!=r.parent){runs[std::max(a,r.parent)].parent=std::min(a,r.parent); r.parent=std::min(a,r.parent);}
+            }
+            runs.push_back(r);
+            if(runs.size()>16384)return {};
+        }
+        previous=before;
+    }
+    for(unsigned i=0;i<runs.size();++i)runs[root(i)].extend(runs[i]);
+    std::vector<Box> out;
+    for(unsigned i=0;i<runs.size();++i)if(root(i)==i){
+        const auto b=runs[i];
+        if(b.width()<2 || b.height()<2 || b.height()>std::max(12,g.h/14) ||
+           b.width()>g.w/3 || fixed(b,g))continue;
+        out.push_back(b);
+        if(out.size()>768)return {};
+    }
+    return out;
+}
+struct Mark:Box {
+    int tone{},ink{};
+};
+bool strokes(const Box& b,const Grid& g,Mark& result) {
+    // Include the dark edge and the one-pixel antialiasing fringe.
+    const Box bound=b.grow(1,g);
+    int count=0,edge=0,paint=0;
+    std::array<int,8> votes{};
+    for(int y=bound.t;y<bound.b;++y)for(int x=bound.l;x<bound.r;++x) {
+        Cell a=g(x,y);
+        if((a&window) || g.detached(x,y))return false;
+        if(a&outline)++edge;
+        paint+=coverage(a);
+        votes[hue(a)]+=pigment(a);
+        count+=pigment(a);
+    }
+    const int area=bound.area()*16;
+    if(!edge || edge<std::max(1,b.width()/4) || count<6 || count<area/55 ||
+       paint>area*93/100 || count>area*57/100)return false;
+    const int tone=int(std::max_element(votes.begin()+1,votes.end())-votes.begin());
+    if(!votes[tone])return false;
+    result={bound,tone,count};
+    return true;
+}
+// A row of adjacent names can look exactly like a single long word.
+// Only cut it when the game also drew distinct silhouettes under it,
+// and the text has a matching space or a change of colour at the cut.
+void splitRow(const Mark& word,const Grid& g,std::vector<Mark>& out) {
+    const int h=word.height();
+    auto keep=[&]{out.push_back(word);};
+    if(word.width()<4*h || word.width()<16)return keep();
+    struct Body {int l,r,y;float z;int center() const{return (l+r)/2;}};
+    std::vector<Body> shapes;
+    const int limit=std::min(g.h-1,word.b+std::min(std::max(3*h,g.h/24),g.h/7));
+    for(int x=word.l;x<word.r;++x)for(int y=word.b-1;y<limit;++y){
+        if(!(g(x,y)&g(x,y+1)&actor))continue;
+        const auto z=depth(g(x,y));
+        if(!z || std::abs(z-depth(g(x,y+1)))>std::max(.35f,z*.03f))continue;
+        if(!shapes.empty() && x-shapes.back().r<2 && std::abs(y-shapes.back().y)<h &&
+           std::abs(z-shapes.back().z)<std::max(.5f,z*.035f)) {
+            shapes.back().r=x+1;
+        } else shapes.push_back({x,x+1,y,z});
+        break;
+    }
+    shapes.erase(std::remove_if(shapes.begin(),shapes.end(),[](const Body& a){return a.r-a.l<2;}),shapes.end());
+    if(shapes.size()<2 || shapes.size()>10)return keep();
+    auto ink=[&](int l,int r) {
+        l=std::max(l,word.l);r=std::min(r,word.r);
+        std::array<int,8> bins{};
+        int n=0;
+        for(int x=l;x<r;x++)for(int y=word.t;y<word.b;y++){
+            const auto a=g(x,y);
+            bins[hue(a)]+=pigment(a);n+=pigment(a);
+        }
+        const auto best=std::max_element(bins.begin()+1,bins.end());
+        return std::pair<int,int>{n,*best*2>=n?int(best-bins.begin()):0};
+    };
+    const size_t begin=out.size();
+    // If a run extends across several distinct actors but cannot be
+    // separated, do not assign everybody the distance of the middle one.
+    auto undo=[&] {
+        out.resize(begin);
+        if(shapes.size()<3 || shapes.back().center()-shapes.front().center()<word.width()/2)keep();
+    };
+    int l=word.l;
+    for(size_t i=0;i<shapes.size();i++){
+        const int x=shapes[i].center();
+        int r=word.r;
+        if(i+1<shapes.size()){
+            const int next=shapes[i+1].center(),span=next-x;
+            if(span<std::max(4,3*h/2) || std::abs(shapes[i].y-shapes[i+1].y)>h)return undo();
+            const int mid=(x+next)/2,range=std::max(1,span/5);
+            int best=INT_MAX,penalty=0;
+            const int left=ink(x-range,x+range).second;
+            const int right=ink(next-range,next+range).second;
+            for(int cut=mid-range;cut<=mid+range;cut++){
+                auto a=ink(cut-1,cut),b=ink(cut,cut+1);
+                // Moving the cut one column right reassigns just that
+                // column. Accumulate mismatched colour in a single scan.
+                if(left && right && left!=right){
+                    if(a.second==right)penalty+=a.first;
+                    if(a.second==left)penalty-=a.first;
+                } else if(a.first && b.first)continue;
+                const int cost=4*std::abs(cut-mid)+a.first+b.first+penalty*6;
+                if(cost<best){best=cost;r=cut;}
+            }
+            if(r==word.r)return undo();
+        }
+        // Reject incidental shoulders under one long, centered title.
+        int a=l,b=r;
+        while(a<b && !ink(a,a+1).first)++a;
+        while(b>a && !ink(b-1,b).first)--b;
+        const auto [n,tone]=ink(a,b);
+        if(b-a<3 || n<8 || std::abs(a+b-2*x)>std::max(5,(b-a)/(shapes.size()<3?3:2)))return undo();
+        out.push_back({{l,word.t,r,word.b},tone?tone:word.tone,n});
+        l=r;
+    }
+}
+// Look *below* the word. Its pixels often face the sky. Prefer the
+// game's character mask, then allow a well-supported foreground object.
+// Never use different depths for two letters in one caption.
+float anchor(const Mark& m,const Grid& g) {
+    const int cx=m.cx(),h=m.height();
+    const bool number=m.width()<=3*h;
+    const int rx=std::clamp(number?h:std::max(h/2,m.width()/12),2,std::max(3,g.w/22));
+    const int limit=std::min(g.h,m.b+std::min(std::max(h*(number?7:4),g.h/23),g.h/6));
+    const int start=number?m.t:m.b-1;
+    float best=1.e6f,z=0;
+    for(int y=start;y<limit;y++) {
+        const float vertical=float(std::abs(y-m.b))/h;
+        if(y>=m.b && vertical>=best)break;
+        for(int x=std::max(1,cx-rx);x<std::min(g.w-1,cx+rx+1);x++) {
+            const auto cell=g(x,y);
+            if(!(cell&actor))continue;
+            const float d=depth(cell);
+            if(!d)continue;
+            const float score=vertical+float(3*std::abs(x-cx))/rx;
+            if(score>=best)continue;
+            float distances[9]{};
+            int n=0;
+            for(int i=std::max(0,y-1);i<=std::min(y+1,g.h-1);++i)
+                for(int j=x-1;j<=x+1;++j){
+                    const auto neighbour=g(j,i);float zd=depth(neighbour);
+                    if((neighbour&actor) && zd && std::abs(zd-d)<std::max(.4f,.03f*d))distances[n++]=zd;
+                }
+            if(n<2)continue;
+            std::sort(distances,distances+n);
+            const float weight=score+1.f/n;
+            if(weight<best) {best=weight;z=distances[n/2];}
+        }
+    }
+    if(z)return z;
+
+    // Nodes have no character tag, and some frame providers supply
+    // only depth. Require an abrupt, supported foreground edge. A slope
+    // sampled a whole line above can look nearer by several metres.
+    if(m.tone==5 && !number)return 0;
+    // Look on both sides of the visual centre. Kerning, level icons
+    // and the last short word of a title can bias its ink by a few pixels.
+    // Require agreement on both rows and a real step behind the object.
+    const int width=std::min(3,std::max(1,h/4));
+    const int span=std::max(rx,std::min(m.width()/6,g.w/28));
+    for(int y=m.b-1;y<limit-1;y++){
+        const float vertical=float(y-(m.b-1))/h;
+        if(vertical>=best)break;
+        for(int x=std::max(width,cx-span);x<=std::min(g.w-width-1,cx+span);x++){
+            const float d=depth(g(x,y));
+            if(!d || y<2)continue;
+            const float above=depth(g(x,y-1)),prior=depth(g(x,y-2));
+            const float step=above?above-d:d;
+            if(above && (step<std::max(.32f,.045f*d) ||
+                (prior && step<2.25f*std::max(0.f,prior-above))))continue;
+            const float score=vertical+float(2*std::abs(x-cx))/span+
+                              2.f*std::max(0.f,1.f-step/(d*.35f));
+            if(score>=best)continue;
+            float sum=0;
+            int hits[2]{};
+            for(int i=0;i<2;i++)for(int j=x-width;j<=x+width;j++) {
+                const float range=depth(g(j,y+i));
+                if(range && std::abs(range-d)<std::max(.25f,.02f*d)){sum+=range;++hits[i];}
+            }
+            if(hits[0]<=width || hits[1]<=width)continue;
+            best=score;
+            z=sum/(hits[0]+hits[1]);
+        }
+    }
+    return z;
+}
+// A rising number can move beyond its supporting silhouette. Associate
+// only ink that's actually present in this frame, never re-draw an old
+// word. Bring the old 3D anchor into the new source camera first, so a
+// camera turn or a zoom is not mistaken for migration of a label.
+struct Prediction {
+    float x,y,width,height,z;
+    int tone;
+    uint64_t measured;
+    bool used{};
+};
+std::vector<Prediction> history(const HudFrame* previous,const HudFrame& f) {
+    std::vector<Prediction> tracks;
+    if(!previous || previous->generation!=f.generation || !previous->time ||
+       previous->width!=f.width || previous->height!=f.height ||
+       f.time<previous->time || f.time-previous->time>100 ||
+       !previous->lens.valid() || !f.lens.valid() || previous->labels.size()>192)return tracks;
+    CameraDelta delta{};
+    if(!relativeCamera(previous->camera,f.camera,delta) ||
+       std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])>4)return tracks;
+    for(const auto& a:previous->labels){
+        if(!a.measured || a.measured>f.time || f.time-a.measured>260 || !a.tone)continue;
+        const auto x=(float(a.left+a.right)/f.width-1)*previous->lens.tanX*a.metres;
+        const auto y=(1-float(a.top+a.bottom)/f.height)*previous->lens.tanY*a.metres;
+        auto point=[&](int i){
+            return delta.translation[i]+x*delta.rotation[i]+y*delta.rotation[i+3]+a.metres*delta.rotation[i+6];
+        };
+        const auto z=point(2);
+        if(!(z>.25f && z<10000))continue;
+        const auto u=(1+point(0)/(z*f.lens.tanX))*f.width*.125f;
+        const auto v=(1-point(1)/(z*f.lens.tanY))*f.height*.125f;
+        if(!(u>0 && v>0 && u<f.width*.25f && v<f.height*.25f))continue;
+        tracks.push_back({u,v,(a.right-a.left)*.25f,(a.bottom-a.top)*.25f,z,a.tone,a.measured});
+    }
+    return tracks;
+}
+float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uint64_t& measured){
+    const float x=(m.l+m.r)*.5f,y=(m.t+m.b)*.5f;
+    float best=1.f;
+    Prediction* match=nullptr;
+    for(auto& p:tracks){
+        if(p.used || p.tone!=m.tone)continue;
+        const float h=std::max(2.f,p.height);
+        const bool small=p.width<=3*h;
+        float dx=(x-p.x)/(h*(small?1.f:.65f));
+        // Floating combat text tends to rise, but can drift sideways.
+        float dy=(y-p.y)/(h*(small && y<p.y?1.8f:.85f));
+        float dw=(m.width()-p.width)/std::max(2.f,p.width*.32f);
+        float dh=(m.height()-p.height)/std::max(2.f,h*.5f);
+        float loss=dx*dx+dy*dy+dw*dw+dh*dh;
+        if(loss<best){match=&p;best=loss;}
+    }
+    if(!match)return observed;
+    match->used=true;
+    if(!observed){
+        measured=match->measured;
+        return match->z;
+    }
+    // Suppress only small depth changes within an actor's own surface.
+    // A resolved different target wins immediately, with no transition.
+    if(std::abs(match->z-observed)<std::min(.23f,.024f*observed))
+        return .5f*(match->z+observed);
+    return observed;
+}
+} // namespace
+
+bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
+                         const std::vector<WorldCaption>& quads) {
+    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
+    if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
+    const int w=int((f.width+3)/4),h=int((f.height+3)/4);
+    if(w<16 || h<16)return false;
+    unsigned changed=0;
+    f.coverage.resize(size_t(w)*h);
+    const Grid g{cells,pitch,w,h,f.coverage.data()};
+    for(int y=0;y<g.h;y++)for(int x=0;x<g.w;x++){
+        auto cell=g(x,y);
+        changed+=coverage(cell);
+        if((cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows)f.lowerWindow=true;
+        f.coverage[size_t(y)*g.w+x]=uint8_t(coverage(cell)|((cell&window)?0x40:0));
+    }
+    if(changed>uint64_t(f.width)*f.height*57/100)return false;
+    if(!changed)return true;
+    f.skills=skillArea(f,g);
+    auto detach=[&](const Box& box) {
+        for(int y=box.t;y<box.b;y++)
+            std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
+    };
+    for(const auto& q:quads){
+        if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
+           !(q.metres>.25f && q.metres<10000))continue;
+        const Box box{int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
+        if(!visible(box,g))continue;
+        f.labels.push_back(q);
+        detach(box);
+        if(++f.nativeLabels==192)return true;
+    }
+    std::vector<Mark> marks;
+    for(const auto& b:words(g)){
+        Mark m{};
+        if(strokes(b,g,m))marks.push_back(m);
+    }
+    // Merge touching strokes before assigning depth. If two overlapping
+    // labels cannot be separated cleanly, leave the combined ink intact.
+    for(size_t i=0;i<marks.size();++i){
+        auto& a=marks[i];
+        for(size_t j=0;j<i;){
+            auto& b=marks[j];
+            if(!b.ink || !a.hits(b)){++j;continue;}
+            if(b.ink>a.ink)a.tone=b.tone;
+            a.ink+=b.ink;
+            a.extend(b);b.ink=0;j=0;
+        }
+    }
+    std::vector<Mark> pieces;
+    pieces.reserve(marks.size());
+    for(const auto& m:marks)if(m.ink)splitRow(m,g,pieces);
+    auto tracks=history(previous,f);
+    for(const auto& m:pieces){
+        if(m.width()>g.w/3 || m.height()>std::max(14,g.h/12) || fixed(m,g))continue;
+        if(f.skills.covers(4*m.cx(),4*(m.b-1)))continue;
+        auto measured=f.time;
+        const float z=associate(m,tracks,anchor(m,g),measured);
+        if(!z)continue;
+        f.labels.push_back({unsigned(m.l*4),unsigned(m.t*4),std::min(f.width,unsigned(m.r*4)),
+                            std::min(f.height,unsigned(m.b*4)),z,m.tone,measured});
+        detach(m);
+        if(f.labels.size()>=192)break;
+    }
+    return true;
+}
+} // namespace vr

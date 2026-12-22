@@ -108,6 +108,7 @@ struct Locks {
 struct SharedFrames {
     Surfaces planes;
     FrameInfo info;
+    std::shared_ptr<const HudFrame> hud;
     bool ready = false;
 };
 struct ReadState {
@@ -291,13 +292,25 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         transfer.Height=UINT(tile.rows);
         transfer.Format=DXGI_FORMAT_R32_FLOAT;
     }
+    const auto& overlay=motion.hud;
+    bool hud=camera && overlay.color && overlay.layout && overlay.layout->current(now,generation_.load()) &&
+        overlay.layout->width==d.Width && overlay.layout->height==d.Height;
+    D3D11_TEXTURE2D_DESC ui{};
+    if(hud) {
+        ui=descriptor(overlay.color);
+        hud=simple(ui) && ui.Width==d.Width && overlay.layout->extraRows<=d.Height &&
+            ui.Height==d.Height+overlay.layout->extraRows &&
+            ui.Format==DXGI_FORMAT_R8G8B8A8_UNORM && matches(overlay.color,device.Get(),ui);
+    }
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
     if (!slot_ || (trim && slot_->planes[1].tex) || !matches(slot_->planes[0].tex.Get(), device.Get(), transfer) ||
+        (hud && !matches(slot_->planes[1].tex.Get(),device.Get(),ui)) ||
         (stereo && !camera && (!matches(slot_->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
                     !matches(slot_->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
         auto next = std::make_shared<SharedFrames>();
         next->planes[0].create(device.Get(), transfer);
+        if(hud) next->planes[1].create(device.Get(),ui);
         if (stereo && !camera) {
             next->planes[1].create(device.Get(), descriptor(world_.Get()));
             next->planes[2].create(device.Get(), descriptor(depth_.Get()));
@@ -307,7 +320,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     ComPtr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);
     Locks locks{slot_->planes};
-    const size_t count=camera ? size_t(pointing) : stereo ? 3 : 1;
+    const size_t count=camera ? (hud ? 2 : size_t(pointing)) : stereo ? 3 : 1;
     if (!locks.take(count)) { ++skipped; return false; }
     if(pointing) {
         const D3D11_BOX region{UINT(tile.left),UINT(tile.top),0,
@@ -318,6 +331,8 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         ctx->CopyResource(slot_->planes[1].tex.Get(), world_.Get());
         ctx->CopyResource(slot_->planes[2].tex.Get(), depth_.Get());
     }
+    if(hud) ctx->CopyResource(slot_->planes[1].tex.Get(),overlay.color);
+    slot_->hud=hud ? overlay.layout:nullptr;
     if(count) ctx->Flush();
     slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
@@ -353,7 +368,8 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
     if(stale(packet->info)) { packet->ready=false; return false; }
     const bool camera=packet->info.cameraOnly;
     if(camera && !keepFlat) {packet->ready=false;return false;}
-    if(camera && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
+    const bool hud=camera && bool(packet->hud);
+    if(camera && !hud && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
                    packet->info.cursorY>=0 && packet->info.cursorY<1)) {
         frame={};
         frame.info=packet->info;
@@ -372,16 +388,20 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
         source_ = std::move(next);
     }
     const bool stereo = !camera && packet->info.zFar > 0;
-    const size_t count = stereo ? 3 : 1;
+    const size_t count = stereo ? 3 : hud ? 2 : 1;
     Locks locks{source_->input};
     if (!locks.take(count)) return false;
-    for (size_t i = 0; i < count; ++i)
+    // A hidden mouse must not disable HUD updates or touch old pointer data.
+    const bool pointer=camera && packet->info.pointerTile.cols>0;
+    for (size_t i = (camera && !pointer) ? 1 : 0; i < count; ++i)
         ctx->CopyResource(source_->local[i].Get(), source_->input[i].tex.Get());
     ctx->Flush();
     frame.info = packet->info;
     frame.color = camera ? nullptr : source_->views[0].Get();
     frame.world = stereo ? source_->views[1].Get() : nullptr;
-    frame.depth = camera ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
+    frame.depth = pointer ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
+    frame.hud=hud?packet->hud:nullptr;
+    frame.hudColor=hud?source_->views[1].Get():nullptr;
     packet->ready = false;
     return true;
 }

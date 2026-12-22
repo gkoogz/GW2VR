@@ -8,6 +8,10 @@ Run GW2 on the Windows PC with Nexus, Good Render and **GW2VRLab.dll**. The Fram
 2. If GW2 is already open with both add-ons loaded, return to that window. Otherwise launch the PC copy through Steam and enter the world.
 3. Dismiss the SteamVR dashboard and bring GW2 to the foreground on your PC. Face your keyboard. Press **Ctrl+Alt+V** and choose **True VR Mode**. Choose **Fixed Mode** to stay behind your character or **Orbit mode** to follow GW2’s own camera. Scroll to zoom. In Fixed Mode the height adjusts automatically. **Depth Mode** puts the game and HUD on a stationary screen. The desktop game can remain visible while the first stereo pair is prepared. Press **Ctrl+Alt+C** to recenter if needed.
 
+## Place the interface
+
+Look down for health and skills. If the bar sits too low, decrease **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. Use **HUD size** to resize the panels independently of the world. See [HUD and labels](Interface.md) for how nameplates and damage numbers are positioned.
+
 ## Choose the eye image size
 
 Open **Ctrl+Alt+V → Settings → Eye resolution**. **Now** shows the actual projection size per eye while the headset is displaying stereo. **OpenXR 100%** is the size your runtime recommends for this session.

@@ -5,9 +5,11 @@
 #include "Nexus.h"
 #include "imgui.h"
 #include "EyeResolutionControl.h"
+#include "HudPlacement.h"
 #include "good_render.h"
 #ifdef GW2VR_LAB
 #include "LabControl.h"
+#include "HudExtract.h"
 #include "DragAxis.h"
 #include "PointerAim.h"
 #include "PointerDepth.h"
@@ -48,6 +50,16 @@ struct Addon {
 #ifdef GW2VR_LAB
     lab::Control labControl;
     PointerPick pick;
+    HudExtract hud;
+    bool wantsHud() const {
+#if defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_LOCAL_UI_CHECK)
+        // Default audits must never record a chat panel or a name.
+        return false;
+#else
+        return settings.immersive && !settings.demo && (settings.gameHud || settings.worldLabels) &&
+               labControl.currentPair() && labControl.walking();
+#endif
+    }
     PresentBudget presentBudget;
 #ifdef GW2VR_FRAME_AUDIT
     audit::PointerAudit pointerAudit;
@@ -98,7 +110,8 @@ struct Addon {
         const auto map=pick.aim.mapping();
         if(!map.projection || !pick.contact.z) return false;
         lastAimWindow=window;
-        axis::submitPointer(PointerInput::bind(map,world.camera,rig));
+        auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
+        axis::submitPointer(PointerInput::bind(map,world.camera,rig),std::move(panels));
         pt={pick.px,pick.py};
         return true;
     }
@@ -549,6 +562,12 @@ struct Addon {
             if(s.id && s.id==lab::shown.load()) {
                 lastCoverage=GetTickCount64();
                 char msg[410];
+                if(wantsHud()) {
+                    const auto c=hud.counts();
+                    snprintf(msg,sizeof msg,"True VR interface. HUD %u, UI %u, submitted %u, masks %u, ready %u, rejected %u, frames with labels %u, maximum simultaneous labels %u. Native range quads %u, placed %u.",
+                        c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels);
+                    api->Log(LOGL_INFO,title,msg);
+                }
                 const auto cone=lab::coneReading.load();
                 snprintf(msg,sizeof msg,"Geometry %u. Eligible %u, unfamiliar %u, staged %u, inputs %u, calibrated %u, replay %u, prepare failures %u. Paired %u, full scan %u, recovered eye area per thousand L %d R %d (-1 unavailable). Effects tested %u, staged %u, submitted %u. Head steering %u, overlap %.2f/%.2f.",
                     s.id,s.eligible,s.unknown,s.staged,s.inputs,s.fitted,s.prepared,s.failed,
@@ -632,6 +651,7 @@ struct Addon {
         if (!start && !xr.capturing()) {
 #ifdef GW2VR_LAB
             presentBudget.clear();
+            hud.reset();
 #endif
             xr.bridge.discardWorld();
             return;
@@ -806,9 +826,12 @@ struct Addon {
         xr.bridge.steerDesk(head.takeDeskMotion());
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
+            if(motion.nativePair && wantsHud())
+                motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
             if(drag==DeskDrag::FreeLook) motion.turn=head.turnOffset();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
+        if(hideWorld || !settings.immersive || (!settings.gameHud && !settings.worldLabels)) hud.reset();
 #endif
         xr.bridge.publish(back.Get(), x, y,drag,registered,contact,motion,panel);
 #ifdef GW2VR_LAB
@@ -932,7 +955,7 @@ struct Addon {
             ImGui::TextColored(mint,"True VR Mode  |  %s",!lab::avatarActive ? "Game camera" :
                                    settings.cameraOrigin==2 ? "Orbit mode" : "Fixed Mode");
             if(labControl.startup.basic) ImGui::TextColored(amber,"Recovery mode  |  Extra effects and sky extension paused");
-            ImGui::TextWrapped("Right-drag to turn. Press Ctrl+Alt+B for the HUD and menus.");
+            ImGui::TextWrapped("Right-drag to turn. Press Ctrl+Alt+B for the full menu screen.");
         } else if(wanted) {
             if(labControl.sceneryDelay>lab::WorldArrival::settleMs) {
                 ImGui::TextColored(mint,"True VR Mode  |  Waiting for scenery");
@@ -988,8 +1011,22 @@ struct Addon {
             ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
         ImGui::Spacing();
         ImGui::Separator();
+        ImGui::TextColored(mint,"True VR interface");
+        changed|=ImGui::Checkbox("Show game HUD",&settings.gameHud);
+        if(settings.gameHud) {
+            changed|=ImGui::SliderFloat("HUD size",&settings.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Skill bar angle",&settings.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.0f deg down",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Higher angles lower the bar. Recenter with Ctrl+Alt+C while facing your desk.");
+            if(ImGui::SmallButton("Reset HUD position")) {
+                settings.hudSize=Settings{}.hudSize;
+                settings.skillDrop=HudPlacement::defaultDrop;
+                changed=true;
+            }
+        }
+        changed|=ImGui::Checkbox("Names and combat text in 3D",&settings.worldLabels);
+        ImGui::Separator();
         changed|=ImGui::Checkbox("3D mouse pointer",&settings.worldCursor);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("The tip marks your desktop click ray. Gold indicates a surface and silver indicates the sky. Menus or target hit boxes can intercept clicks.");
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Aim with the gold tip. A silver back edge means the surface is uncertain. Menus or target hit boxes can intercept clicks.");
         changed|=ImGui::Checkbox("Strafe with independent head look",&settings.arrowTurn);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Requires Left/Right arrows bound to Turn Left/Right and A/D bound to Strafe.\nHold right and move the mouse to turn. Look around freely with the headset.");
         if(settings.arrowTurn) {
@@ -1073,7 +1110,7 @@ struct Addon {
             changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
 #endif
 #ifdef GW2VR_LAB
-            if(labControl.walking()) ImGui::TextWrapped("True VR Mode hides the HUD. Press Ctrl+Alt+B for menus.");
+            if(labControl.walking()) ImGui::TextWrapped("Press Ctrl+Alt+B for the full menu screen.");
             else {
 #endif
             changed |= ImGui::Checkbox("Include HUD and menus", &settings.hud);
@@ -1194,12 +1231,17 @@ void world(const good_render::Moment* moment) {
             a.preparePointer();
 #endif
         }
+#ifdef GW2VR_LAB
+        if(a.wantsHud() && a.xr.capturing())
+            a.hud.observe(*moment,a.xr.bridge,GetTickCount64());
+#endif
     }
     catch (const std::exception& e) { a.xr.bridge.discardWorld(); a.fail(e.what()); }
 }
 void post() {
 #ifdef GW2VR_LAB
     if(drawsurvey::inDraw) return;
+    addon->hud.finish();
 #endif
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
@@ -1392,11 +1434,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 36}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 0}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 36}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 0}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

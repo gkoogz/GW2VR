@@ -167,6 +167,7 @@ struct Runtime {
     ProbeEyes probe;
 #elif defined(GW2VR_LAB)
     lab::Eyes materialEyes;
+    HudDraw hud;
     double locateAt{};
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
@@ -350,6 +351,7 @@ struct Runtime {
         const auto tracked=bridge.latest(frame.info);
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,
                                                   settings.cameraOrigin,tracked,geometrySelected);
+        const auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
         lab::eyeMark(2);
         locateAt=CameraTrack::now();
 #else
@@ -401,9 +403,10 @@ struct Runtime {
             pointerRig.store(rig);
             if(settings.worldCursor) {
                 pointer.info=frame.info;
-                if(locatePointer(pointer.info,rig,GetTickCount64()))
+                if(locatePointer(pointer.info,rig,GetTickCount64())) {
+                    overlay.onControl(pointer.info);
                     pointer.depth=frame.depth;
-                else pointer.info.mapped=false;
+                } else pointer.info.mapped=false;
             }
         } else pointerRig.store({});
         // Live Depth has its own stable frame independent of desk rotation.
@@ -454,7 +457,7 @@ struct Runtime {
                     const auto& b=poses[1].pose.position;
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
-                                      i?halfIpd:-halfIpd);
+                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye);
                     return;
                 }
 #endif

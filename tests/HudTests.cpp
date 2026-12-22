@@ -1,0 +1,591 @@
+// Physical and WARP tests of the production True VR compositor. No game,
+// headset or recorded pixels are needed. Coordinates are client pixels.
+#include "HudDraw.h"
+#include "HudExtract.h"
+#include "HudLabels.h"
+#include "TestDevice.h"
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+using namespace vr;
+namespace {
+void expect(bool ok,const char* msg) {if(!ok) throw std::runtime_error(msg);}
+using P=HudPlacement;
+float depression(P::Point p) {return std::atan2(-p.y,p.z)/P::rad;}
+Eye pose(float x=0,float yaw=0,float pitch=0) {
+    Eye e;
+    e.position[0]=x;
+    e.left=e.down=-1.75f;
+    e.right=e.up=1.75f;
+    const float a=.5f*P::rad*yaw,b=.5f*P::rad*pitch;
+    e.orientation[0]=std::cos(a)*std::sin(b);
+    e.orientation[1]=std::sin(a)*std::cos(b);
+    e.orientation[2]=-std::sin(a)*std::sin(b);
+    e.orientation[3]=std::cos(a)*std::cos(b);
+    return e;
+}
+void placement(){
+    Settings s;
+    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop,"HUD defaults");
+    auto panel=P::fit(16.f/9,s.hudSize,s.skillDrop);
+    // Clearance for the closest end of the Fixed Mode wheel range.
+    expect(depression(panel.point(.5f,.895f))>51.4f && depression(panel.point(.5f,1))<59,
+           "Skills cover the avatar or sit outside the bottom of the measured view");
+    for(bool left:{true,false}){
+        auto e=pose(left?-.016f:.016f);
+        e.left=left?-1.70475388f:-1.21580529f;e.right=left?1.1867528f:1.667855f;
+        e.down=left?-1.74230444f:-1.724025f;e.up=left?1.16351247f:1.17566f;
+        const auto main=P::frame(16.f/9,s.hudSize);
+        // Measured asymmetric Steam Frame views. Both eyes need the
+        // minimap and chat, even with 2x world scale and level gaze.
+        float m[16]{},tip[16]{};
+        expect(main.matrix(e,2,m) && main.pointer(e,2,tip),"Panel lost recentered pose");
+        for(float u:{0.f,.85f,1.f})for(float v:{0.f,.72f,1.f}){
+            float clip[4]{};
+            for(int k=0;k<4;++k){
+                clip[k]=m[k]*u+m[k+4]*v+m[k+12];
+                expect(std::abs(clip[k]-(tip[k]*(2*u-1)+tip[k+4]*(1-2*v)+tip[k+12]))<1e-5f,
+                       "Cursor missed a panel texel");
+            }
+            expect(clip[3]>0 && std::abs(clip[0])<.96f*clip[3] && std::abs(clip[1])<.96f*clip[3],
+                   "Main HUD outside one eye");
+        }
+    }
+    for(float aspect:{1.f,4.f/3,16.f/9,21.f/9,32.f/9})
+        for(float size:{P::minSize,s.hudSize,P::maxSize}) {
+            auto fit=P::fit(aspect,size,s.skillDrop);
+            expect(std::abs(depression(fit.point(.5f,1))-s.skillDrop)<.001f,"HUD resize moved skill bar");
+            expect(std::abs(fit.halfWidth/fit.halfHeight-aspect)<.001f,"HUD artwork stretched");
+            for(float yaw:{0.f,-18.f,57.f})
+                for(float pitch:{0.f,11.f,-39.f}) {
+                    Eye eye=pose(-.032f,yaw,pitch);
+                    float m[16]{},b[16]{};
+                    expect(fit.matrix(eye,1,m),"Invalid physical panel");
+                    eye.position[0]/=1.875f;
+                    expect(fit.matrix(eye,1.875f,b),"Invalid world scale");
+                    for(unsigned i=0;i<16;++i)expect(std::abs(m[i]-b[i])<1e-5f,"World scale moved desk controls");
+                    const auto p=fit.point(.21f,.87f);
+                    float ref[16]{};
+                    eye.position[0]*=1.875f;
+                    expect(eyePointMatrix({{1,1},1,0,.08f},eye,ref),"Reference projection");
+                    for(int i=0;i<4;i++)
+                        expect(std::abs(p.x*ref[i]+p.y*ref[4+i]+ref[8+i]+p.z*ref[12+i]-
+                            (.21f*m[i]+.87f*m[4+i]+m[i+12]))<2e-5f,"Panel moved with the headset");
+                }
+        }
+    float m[16]{};
+    expect(!P::fit(0,s.hudSize,s.skillDrop).matrix(pose(),1,m) &&
+           !panel.matrix(pose(),std::numeric_limits<float>::quiet_NaN(),m),"Invalid input accepted");
+}
+void movement(){
+    constexpr int w=160,h=90,stride=167;
+    std::vector<uint32_t> grid(stride*h);
+    auto make=[&](unsigned now,int x,int y,bool support,const HudFrame* previous,
+                  float advance=0,float sidestep=0,uint64_t generation=1){
+        std::fill(grid.begin(),grid.end(),0);
+        HudFrame form;
+        form.generation=generation;form.time=now;form.lens={1,.5625f};
+        form.camera.front[2]=form.camera.up[1]=1;
+        form.camera.position[0]=sidestep;form.camera.position[2]=advance;
+        form.width=w*4;form.height=h*4;
+        if(x>0){
+            for(int i=x-4;i<x+4;i++)for(int j=y-2;j<y+2;j++)
+                grid[j*stride+i]=(1u<<31)|(5u<<26)|(4u<<21)|(11u<<16);
+            if(support)for(int j=y+7;j<y+12;++j)for(int i=x-1;i<x+2;++i)
+                grid[j*stride+i]=(1u<<29)|0x4800; // 8 m, character mask
+        }
+        expect(HudLabels::separate(form,grid.data(),stride,previous),"Invalid tracking grid");
+        return form;
+    };
+    auto a=make(100,80,45,true,nullptr);
+    expect(a.labels.size()==1 && a.labels.front().metres==8,"Floating damage lacks a source");
+    auto b=make(161,63,40,false,&a,1,1.5f);
+    expect(b.labels.size()==1 && std::abs(b.labels.front().metres-7)<.01f &&
+           b.labels.front().top==148 && b.labels.front().measured==100,"Number didn't follow changed camera and rise");
+    auto c=make(238,63,35,false,&b,1,1.5f);
+    auto d=make(310,63,31,false,&c,1,1.5f);
+    expect(c.labels.size()==1 && d.labels.size()==1 && d.labels.front().metres==7,"Depth jumped during rise");
+    expect(make(369,63,30,false,&d,1,1.5f).labels.empty(),"Inferred depth extended its own lifetime");
+    expect(make(184,63,40,false,&b,1,1.5f,2).labels.empty(),"Label predicted after travel");
+    expect(make(184,88,40,false,&b,1,1.5f).labels.empty(),"Two numbers shared an unrelated range");
+    expect(make(184,0,0,false,&b,1,1.5f).labels.empty(),"Old number left a ghost");
+    expect(make(184,63,40,true,&b,1,1.5f).labels.front().metres==8,"Fresh evidence lost to a prediction");
+    // A smooth hillside can change by metres between the word and
+    // the actor. It must not steal the range of the silhouette below.
+    make(100,80,45,false,nullptr);
+    for(unsigned y=41;y<=66;++y)for(unsigned x=60;x<=100;++x)
+        grid[y*stride+x]|=0x5000u-16u*(y-41);
+    auto slope=a;
+    expect(HudLabels::separate(slope,grid.data(),stride) && slope.labels.empty(),
+           "A sloped surface anchored text by itself");
+    for(unsigned y=54;y<=57;++y)for(unsigned x=78;x<=82;++x)
+        grid[y*stride+x]=0x4c00u; // 16 m
+    expect(HudLabels::separate(slope,grid.data(),stride) && slope.labels.size()==1 &&
+           slope.labels.front().metres==16.f,"Lost foreground step below digits");
+    std::fill(grid.begin(),grid.end(),16u<<16);
+    expect(!HudLabels::separate(a,grid.data(),stride),"Full screen change became an opaque viewport");
+    expect(!HudLabels::separate(a,grid.data(),w-1),"Short grid accepted");
+}
+void crowd(){
+    constexpr int w=320,h=180;
+    std::vector<uint32_t> grid(w*h);
+    HudFrame frame;
+    frame.generation=2;frame.time=150;frame.lens={1,.5625f};
+    frame.camera.front[2]=frame.camera.up[1]=1;
+    frame.width=w*4;frame.height=h*4;
+    // No empty columns between titles. The middle actor must not
+    // acquire its two neighbours, even if all three form a single run.
+    const uint32_t depths[]{0x4400,0x4a00,0x4800}; // 4, 12, 8 m
+    const float metres[]{4,12,8};
+    for(int i=0;i<3;i++){
+        const int mid=136+i*24;
+        for(int x=mid-12;x<mid+12;x++)for(int y=70;y<74;y++)
+            grid[y*w+x]=(1u<<31)|((i+1)<<26)|(4u<<21)|(11u<<16);
+        for(int x=mid-2;x<=mid+1;x++)for(int y=78;y<=84;y++)
+            grid[y*w+x]=(1u<<29)|depths[i];
+    }
+    auto detect=[&](){expect(HudLabels::separate(frame,grid.data(),w),"Invalid crowd");};
+    detect();
+    expect(frame.labels.size()==3,"Names at different depths became one word");
+    for(unsigned i=0;i<3;i++){
+        auto& a=frame.labels[i];
+        expect(a.metres==metres[i] && a.tone==int(i+1) &&
+               a.left<4*(136+24*i) && a.right>4*(136+24*i) &&
+               (!i || frame.labels[i-1].right==a.left),"Cut crossed adjacent names");
+    }
+    for(int x=124;x<196;x++)for(int y=70;y<74;y++)
+        grid[y*w+x]=(1u<<31)|(2u<<26)|(4u<<21)|(11u<<16);
+    detect();
+    expect(frame.labels.empty(),"Ambiguous shared ink assigned to one player");
+    // A real space with the same hue can also separate two players.
+    for(int x:{147,171})for(int y=70;y<74;y++)grid[y*w+x]=0;
+    detect();
+    expect(frame.labels.size()==3 && frame.labels.back().metres==8,"Missed gaps between allies");
+    // Multiple words and a single actor are still one nameplate.
+    for(int x=124;x<196;x++)if(x<158 || x>161)
+        for(int y=78;y<=84;y++)grid[y*w+x]=0;
+    detect();
+    expect(frame.labels.size()==1 && frame.labels[0].metres==12,"Single long name torn in thirds");
+}
+// Model the observed UI signature using invented vertices and constants.
+// The game can reuse the very same constant buffers for every name.
+HudQuadData rangeQuad(int l,int t,int r,int b,float z,float scale=1.f){
+    constexpr float w=960,h=540;
+    HudQuadData q{};
+    q.vs[0]=2/(w*scale);q.vs[5]=2/(h*scale);q.vs[15]=1;
+    q.vs[3]=2*l/w-1;q.vs[7]=1-2*b/h;q.vs[11]=.0005f;
+    q.ps[3]=.7f;q.ps[4]=1/w;q.ps[5]=1/h;
+    q.ps[6]=.5f/.0254f;q.ps[7]=1000/.0254f;
+    q.ps[20]=z/.0254f-50;q.ps[21]=50;
+    for(unsigned i=0;i<4;i++){
+        auto& v=q.vertex[i];
+        v[0]=(i&1)?(r-l)*scale:0;
+        v[1]=(i&2)?0:(b-t)*scale;
+        v[3]=1;v[6]=(i&1)?.875f:.5f;v[7]=(i&2)?.75f:.625f;
+    }
+    return q;
+}
+void rangeChecks(){
+    WorldCaption a{};
+    auto label=rangeQuad(-11,231,90,249,36.25f,.9f);
+    expect(label.decode(960,540,1000,a) && a.left==0 && a.top==231 && a.right==90 &&
+           a.bottom==249 && std::abs(a.metres-36.25f)<.001f,"Clipped native label or UI scale");
+    expect(!label.decode(961,540,1000,a) && !label.decode(960,540,1170,a),
+           "Mismatched frame accepted");
+    auto no=label;
+    no.vertex[2][0]=6;
+    expect(!no.decode(960,540,1000,a),"Skew glyph atlas accepted");
+    no=label;no.ps[3]=0;
+    expect(!no.decode(960,540,1000,a),"Invisible draw accepted");
+    no=label;no.ps[20]=std::numeric_limits<float>::quiet_NaN();
+    expect(!no.decode(960,540,1000,a),"Invalid range accepted");
+    no=label;no.ps[21]=no.ps[7];
+    expect(!no.decode(960,540,1000,a),"Invalid bias accepted");
+    no=label;no.vs[11]=.7f;
+    expect(!no.decode(960,540,1000,a),"Different projection accepted");
+
+    constexpr unsigned w=240,h=135;
+    HudFrame f;
+    f.width=4*w;f.height=4*h;
+    std::vector<uint32_t> grid(w*h);
+    for(unsigned x=0;x<w;x++){
+        grid[(h-1)*w+x]=16u<<16;
+        if(x>10)grid[(h-6)*w+x]=13u<<16; // Three busy panels above XP.
+    }
+    // The name occupies an area normally reserved for quest text. A
+    // matching range can override the heuristic, a window cannot.
+    for(unsigned x=202;x<222;x++)for(unsigned y=40;y<44;y++)
+        grid[y*w+x]=(1u<<31)|(4u<<21)|(11u<<16);
+    const std::vector<WorldCaption> q{{808,160,888,176,16},{180,118,249,134,28}};
+    expect(HudLabels::separate(f,grid.data(),w,nullptr,q) && f.skills.line==536 &&
+           f.nativeLabels==1 && f.labels.size()==1 && f.labels[0].metres==16 &&
+           f.over(.86f,.31f)==HudPlane::None,"Lost range near panel, moved hidden label, or cut XP too high");
+    grid[41*w+205]|=1u<<30;
+    expect(HudLabels::separate(f,grid.data(),w,nullptr,q) && f.labels.empty() &&
+           !f.nativeLabels && f.over(.86f,.31f)==HudPlane::Panel,"Stole a window pixel");
+}
+
+struct RangeDraws {
+    ID3D11DeviceContext* c;
+    ComPtr<ID3D11Buffer> vb,vs,ps;
+    RangeDraws(ID3D11Device* d,ID3D11DeviceContext* ctx):c(ctx){
+        auto allocate=[&](UINT size,UINT bind,ComPtr<ID3D11Buffer>& dst){
+            D3D11_BUFFER_DESC b{};b.ByteWidth=size;b.BindFlags=bind;
+            check(d->CreateBuffer(&b,nullptr,&dst),"Create label draw buffers");
+        };
+        allocate(192,D3D11_BIND_VERTEX_BUFFER,vb);
+        allocate(176,D3D11_BIND_CONSTANT_BUFFER,vs);
+        allocate(96,D3D11_BIND_CONSTANT_BUFFER,ps);
+        const UINT stride=32,offset=32;
+        c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->PSSetConstantBuffers(0,1,ps.GetAddressOf());
+        c->VSSetConstantBuffers(0,1,vs.GetAddressOf());
+    }
+    void send(const HudQuadData& q){
+        D3D11_BOX box{64,0,0,192,1,1};
+        c->UpdateSubresource(vb.Get(),0,&box,q.vertex,0,0);
+        c->UpdateSubresource(vs.Get(),0,nullptr,q.vs,0,0);
+        c->UpdateSubresource(ps.Get(),0,nullptr,q.ps,0,0);
+        HudQuads::observe(c,0,-1);
+        HudQuads::observe(c,3,1);
+        HudQuads::observe(c,0,2);
+        HudQuads::observe(c,0,1);
+    }
+};
+
+constexpr unsigned W=896,H=896;
+struct Color {
+    double x{},y{};
+    unsigned count{};
+    void add(unsigned u,unsigned v) {x+=u+.5;y+=v+.5;++count;}
+    float cx() const {return float(x/count);}
+    float cy() const {return float(y/count);}
+};
+struct Result {
+    Color skill,nearName,farName;
+    unsigned center{};
+};
+struct Fixture {
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> c;
+    ComPtr<ID3D11Texture2D> dst,read;
+    ComPtr<ID3D11RenderTargetView> rt;
+    HudDraw draw;
+    Settings settings{};
+    Sample sample;
+    std::shared_ptr<HudFrame> f;
+    bool open(bool warp) {
+        if(!test::create(warp,nullptr,0,&d,&c) || (!warp&&!test::hardware(d.Get())))return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Width=W;desc.Height=H;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        check(d->CreateTexture2D(&desc,nullptr,&dst),"Eye texture");
+        check(d->CreateRenderTargetView(dst.Get(),nullptr,&rt),"Eye target");
+        desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        check(d->CreateTexture2D(&desc,nullptr,&read),"Eye readback");
+        desc.Width=960;desc.Height=540;
+        desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.CPUAccessFlags=0;
+        desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        std::vector<unsigned> art(desc.Width*desc.Height);
+        auto fill=[&](unsigned l,unsigned t,unsigned r,unsigned b,unsigned rgba){
+            for(unsigned y=t;y<b;y++)
+                std::fill(art.data()+y*desc.Width+l,art.data()+y*desc.Width+r,rgba);
+        };
+        fill(387,490,573,524,0xff0000ffu); // red skill bar
+        fill(408,224,462,238,0xff00ff00u); // green name
+        fill(488,242,556,256,0xffff0000u); // blue name
+        D3D11_SUBRESOURCE_DATA initial{art.data(),4*desc.Width,0};
+        ComPtr<ID3D11Texture2D> isolated;
+        check(d->CreateTexture2D(&desc,&initial,&isolated),"Artwork");
+        check(d->CreateShaderResourceView(isolated.Get(),nullptr,&sample.hudColor),"Interface texture");
+        f=std::make_shared<HudFrame>();
+        f->width=sample.info.width=desc.Width;f->height=sample.info.height=desc.Height;
+        f->time=1200;f->sequence=1;f->generation=sample.info.generation=7;
+        f->lens={1,.5625f};f->camera.up[1]=1;f->camera.front[2]=1;
+        f->skills=SkillArea::fallback(f->width,f->height);
+        f->labels={{405,221,466,241,2.25f},{485,239,559,259,12.f}};
+        f->coverage.resize(240*135);
+        f->coverage[125*240+120]=16;
+        f->coverage[58*240+110]=0x80;
+        sample.info.cameraOnly=true;sample.hud=f;
+        return true;
+    }
+    Result eye(Eye desk,Eye world,const good_render::Camera& anchor,const HudDraw::Pair& pair,bool show=true) {
+        const float black[4]{0,0,0,1};
+        c->ClearRenderTargetView(rt.Get(),black);
+        expect(draw.draw(c.Get(),rt.Get(),W,H,desk,world,anchor,pair)==show,"Unexpected HUD submission");
+        c->CopyResource(read.Get(),dst.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read eye");
+        Result r{};
+        for(unsigned y=0;y<H;y++){
+            auto row=static_cast<const unsigned char*>(m.pData)+m.RowPitch*y;
+            for(unsigned x=0;x<W;x++){
+                auto p=row+4*x;
+                if(p[0]>128)r.skill.add(x,y);
+                if(p[1]>128)r.nearName.add(x,y);
+                if(p[2]>128)r.farName.add(x,y);
+                if(x==W/2 && y==H/2)r.center=p[0]+p[1]+p[2];
+            }
+        }
+        c->Unmap(read.Get(),0);
+        return r;
+    }
+    void run() {
+        auto prep=[&](uint64_t now=1202){return draw.prepare(c.Get(),sample,settings,now);};
+        auto pair=prep();
+        expect(pair.hud && pair.names && pair.image,"No UI pair");
+        FrameInfo pointer=sample.info;
+        pointer.mapped=true;pointer.grid.width=1920;pointer.grid.height=1080;
+        pointer.grid.x=960.5f/1920;pointer.grid.y=1000.5f/1080;
+        pointer.cursorX=.023f;pointer.cursorY=.27f;
+        expect(pair.onControl(pointer) && pointer.cursorX==pointer.grid.x &&
+               pointer.cursorY==pointer.grid.y && pair.over(pointer.cursorX,pointer.cursorY)==&pair.skills,
+               "Looking down pulled the click away from its button");
+        pointer.grid.x=440.5f/960;pointer.grid.y=232.5f/540;
+        pointer.cursorX=.12f;pointer.cursorY=.3f;
+        expect(!pair.onControl(pointer) && pointer.cursorX==.12f && pointer.cursorY==.3f,
+               "A detached world label stole the physical mouse");
+        pointer.cursorX=960.5f/1920;pointer.cursorY=1000.5f/1080;
+        expect(pair.over(pointer.cursorX,pointer.cursorY) && !pair.control(pointer) && !pair.onControl(pointer),
+               "Compensation projected a free world pointer onto the skill bar");
+        const Eye le=pose(-.032f),re=pose(.032f);
+        auto l=eye(le,le,f->camera,pair);
+        auto r=eye(re,re,f->camera,pair);
+        expect(!l.center && !r.center && l.skill.count>500 && r.skill.count>500 &&
+               l.skill.cy()>H*.85f && l.skill.cy()<H*.97f,"Skill row or center clearance");
+        expect(l.nearName.count>20 && r.nearName.count>20 && l.farName.count>20 && r.farName.count>20,
+               "Missing world labels");
+        auto distance=[](const Color& left,const Color& right) {return left.cx()-right.cx();};
+        const float nearD=distance(l.nearName,r.nearName),farD=distance(l.farName,r.farName);
+        const float stereo=.064f*W/3.5f;
+        expect(std::abs(nearD-stereo/2.25f)<1.1f && std::abs(farD-stereo/12.f)<1.1f && nearD>3*farD,
+               "Labels used a common plane or swapped eyes");
+        expect(std::abs(l.nearName.cy()-r.nearName.cy())<.1f,"Vertical mismatch");
+        // Move the virtual observer independently of the recentered desk.
+        auto moved=f->camera;moved.position[0]=.5f;
+        auto m=eye(le,le,moved,pair);
+        expect(m.nearName.count && m.farName.count && std::abs(m.skill.cx()-l.skill.cx())<.1f &&
+               std::abs(l.nearName.cx()-m.nearName.cx()-W/3.5f*.5f/2.25f)<1.1f &&
+               std::abs(l.farName.cx()-m.farName.cx()-W/3.5f*.5f/12.f)<1.1f,"Labels detached from the world");
+        auto overlap=std::make_shared<HudFrame>(*f);
+        // An older label overlaps the middle of the green name. Moving
+        // the observer should still produce one copy at precisely 2.25 m.
+        overlap->labels.insert(overlap->labels.begin(),{416,228,457,237,15.f});
+        sample.hud=overlap;
+        auto clipped=eye(le,le,moved,prep());
+        expect(clipped.nearName.count==m.nearName.count &&
+               std::abs(clipped.nearName.cx()-m.nearName.cx())<.05f,"Overlap drew the same glyph twice");
+        sample.hud=f;pair=prep();
+        auto turned=eye(pose(-.032f,0,-29.f),pose(-.032f,0,-29.f),f->camera,pair);
+        expect(turned.skill.count>100 && turned.skill.cy()<l.skill.cy()-150,"Skill row followed a nod");
+        settings.worldLabels=false;
+        auto flat=eye(le,le,f->camera,prep());
+        expect(!flat.nearName.count && !flat.farName.count && flat.skill.count==l.skill.count,
+               "Disabled labels left duplicate text on the panel");
+        settings.worldLabels=true;settings.gameHud=false;
+        auto words=eye(le,le,f->camera,prep());
+        expect(words.nearName.count==l.nearName.count && words.farName.count==l.farName.count && !words.skill.count,
+               "World labels depended on flat HUD");
+        settings.worldLabels=false;
+        expect(!prep().image,"Disabled all UI");
+        settings.gameHud=settings.worldLabels=true;
+        expect(!prep(1199).image && !prep(1381).image && !prep(1321).names,"Expired metadata reused");
+        ++sample.info.generation;
+        expect(!prep().image,"Different map drew previous labels");
+        --sample.info.generation;sample.info.cameraOnly=false;
+        expect(!prep().image,"Depth Mode double rendered the interface");
+        std::printf("W=%u skill=%.1f%%, near/far disparity=%.2f/%.2f pixels.\n",W,100*l.skill.cy()/H,nearD,farD);
+    }
+};
+
+// Exercise the actual capture API with world, HUD and window moments on
+// one D3D11 immediate context. Glyph-shaped test marks deliberately sit on
+// sky with tagged geometry BELOW them at several different ranges.
+struct Scene {
+    static constexpr UINT w=960,h=540;
+    using Image=ComPtr<ID3D11Texture2D>;
+    using Target=ComPtr<ID3D11RenderTargetView>;
+    ID3D11Device* d;
+    ID3D11DeviceContext* c;
+    std::vector<UINT> art=std::vector<UINT>(w*h,0xff494949),mask=std::vector<UINT>(w*h,0);
+    std::vector<float> z=std::vector<float>(w*h,1);
+    struct Cue {unsigned x,y,colour; float distance;};
+    // Text colours span other players, hostiles, objects, NPCs and damage.
+    const Cue cues[5]{{247,150,0xffb9b816,8},{405,216,0xff2014ef,14},
+                      {619,150,0xff29d9ff,20},{734,244,0xff1bc03b,25},{312,302,0xffffffff,4.5f}};
+    Image create(const void* data,DXGI_FORMAT format,Target* target=nullptr,ComPtr<ID3D11ShaderResourceView>* view=nullptr) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=w;desc.Height=h;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=format;
+        desc.BindFlags=target?D3D11_BIND_RENDER_TARGET:D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA start{data,4*w,0};
+        Image tex;
+        check(d->CreateTexture2D(&desc,&start,&tex),"Scene test texture");
+        if(target)check(d->CreateRenderTargetView(tex.Get(),nullptr,target->GetAddressOf()),"Scene test target");
+        if(view)check(d->CreateShaderResourceView(tex.Get(),nullptr,view->GetAddressOf()),"Scene test view");
+        return tex;
+    }
+    void text(unsigned x,unsigned y,UINT color,bool digits=false) {
+        int wide=digits?16:33;
+        for(int j=-9;j<=8;++j) for(int i=-wide;i<wide;++i){
+            const int col=(i+wide)%8;
+            if(col==7)continue;
+            const bool lit=j>=-7 && j<7 && (col==1 || col==2 || (col<6 && (j==-6 || j==0 || j==5)));
+            art[(y+j)*w+x+i]=lit?color:0xff020202;
+        }
+    }
+    void actorBelow(unsigned x,unsigned y,float distance,bool tagged) {
+        for(unsigned j=y+17;j<std::min(h,y+60);++j)for(unsigned i=x-8;i<x+9;++i){
+            z[j*w+i]=distance/1000;
+            if(tagged)mask[j*w+i]=5u<<24;
+        }
+    }
+    void run(bool direct){
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        Target start,hud,full;
+        // Alternating ground texture behind two controls. One panel
+        // transmits half the background, the other is completely opaque.
+        for(unsigned y=396;y<436;++y)for(unsigned x=730;x<814;++x)
+            art[y*w+x]=((x+y)&1)?0xffb4b4b4:0xff484848;
+        for(unsigned y=236;y<252;++y)for(unsigned x=50;x<74;++x)
+            art[y*w+x]=((x+y)&1)?0xff818181:0xff727272;
+        auto bg=create(art.data(),format,&start);
+        // Dense but sub-threshold differences must not turn into an
+        // opaque panel over the world, even on high contrast scenery.
+        for(unsigned y=236;y<252;++y)for(unsigned x=50;x<74;++x)
+            art[y*w+x]+=((x&1)?0x030303:0xfffcfcfd);
+        for(unsigned y=396;y<436;++y)for(unsigned x=730;x<814;++x)
+            art[y*w+x]=x<772?(((x+y)&1)?0xff5a5a5a:0xff242424):0xff706259;
+        for(unsigned i=0;i<5;i++){
+            auto a=cues[i];
+            text(a.x,a.y,a.colour,i==4);
+            // Put an unrelated actor behind the first name when range
+            // quads are available. The quad must win over the silhouette.
+            actorBelow(a.x,a.y,direct && i==0?43.f:a.distance,i!=2);
+        }
+        text(440,500,0xff2211ff);actorBelow(440,500,9,true); // skills
+        text(110,421,0xffb9b816);actorBelow(110,421,9,true); // chat
+        text(844,130,0xff29d9ff);actorBelow(844,130,9,true); // objective
+        text(560,301,0xffb9b816); // no evidence anywhere below the name
+        auto core=create(art.data(),format,&hud);
+        text(500,196,0xffffff22);actorBelow(500,196,3,true); // tooltip after HUD
+        // A window intersects the right end of the lower bar.
+        for(unsigned y=430;y<512;y++)for(unsigned x=460;x<620;x++)
+            art[y*w+x]=0xffb53714;
+        auto end=create(art.data(),format,&full);
+        ComPtr<ID3D11ShaderResourceView> linear,tags;
+        auto depths=create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        auto ids=create(mask.data(),format,nullptr,&tags);
+        good_render::Camera camera{};camera.front[2]=1;camera.up[1]=1;camera.fov=1.1f;camera.aspect=float(w)/h;
+        good_render::Moment m{};
+        m.moment=good_render::MOMENT_WORLD_FINISHED;m.context=c;m.camera=&camera;
+        m.linear_depth=linear.Get();m.mask=tags.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        RangeDraws draws(d,c);
+        const auto visible=rangeQuad(214,141,280,159,8.f,.9f);
+        const auto hidden=rangeQuad(230,130,293,140,7.f);
+        auto frame=[&](uint64_t now){
+            draws.send(visible); // outside the HUD interval
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;
+            bridge.onWorld(m);
+            extract.observe(m,bridge,now);
+            c->OMSetRenderTargets(1,hud.GetAddressOf(),nullptr);
+            if(direct){
+                draws.send(visible);
+                draws.send(hidden);
+                draws.send(rangeQuad(372,207,438,225,14.f));
+                draws.send(rangeQuad(467,187,533,205,3.f)); // covered by a window
+            }
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;
+            extract.observe(m,bridge,now);
+            draws.send(visible); // controls cannot become native captions
+            c->OMSetRenderTargets(1,full.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_UI_FINISHED;
+            extract.observe(m,bridge,now);
+            Target saved;
+            c->OMGetRenderTargets(1,&saved,nullptr);
+            expect(saved.Get()==full.Get(),"HUD pass did not restore original game target");
+            c->Flush();
+        };
+        HudSource latest;
+        for(unsigned i=0;i<36 && !latest.color;++i) {
+            frame(1000+i);
+            latest=extract.current(1000+i,bridge.generation());
+            if(!latest.color)Sleep(1);
+        }
+        expect(latest.color && latest.layout,"No GPU capture or GPU shader compilation failed");
+        const auto counts=extract.counts();
+        expect(counts.hud && counts.hud==counts.ui && counts.submitted==counts.masks &&
+               counts.ready && !counts.rejected && counts.withLabels && counts.mostLabels==5,
+               "Missing counts for scene capture, mask or detected labels");
+        expect(counts.quads==counts.ready*(direct?4u:0u) &&
+               counts.nativeLabels==counts.ready*(direct?2u:0u) &&
+               latest.layout->nativeLabels==(direct?2u:0u),"Wrong interval or stale native draw inputs");
+        const auto& list=latest.layout->labels;
+        for(auto& item:list)
+            std::printf("Client [%u,%u..%u,%u] at %.2f m\n",item.left,item.top,item.right,item.bottom,item.metres);
+        for(const auto& a:cues){
+            auto found=std::find_if(list.begin(),list.end(),[&](const WorldCaption& b){
+                return b.left<=a.x && b.right>a.x && b.top<=a.y && b.bottom>a.y &&
+                       std::abs(b.metres-a.distance)<.02f;
+            });
+            expect(found!=list.end(),"World label missing or at the wrong depth");
+        }
+        expect(list.size()==5,"HUD widget/tooltip leaked to world or one name split");
+        auto hover=[&](float x,float y){return latest.layout->over((x+.5f)/w,(y+.5f)/h);};
+        expect(hover(440,500)==HudPlane::Skills && hover(500,196)==HudPlane::Panel &&
+               hover(110,421)==HudPlane::Panel && hover(247,150)==HudPlane::None &&
+               hover(462,500)==HudPlane::Panel && latest.layout->lowerWindow &&
+               hover(480,270)==HudPlane::None,"Cursor drifted between interface and world");
+        expect(latest.layout->over(1,.5f)==HudPlane::None &&
+               latest.layout->over(.5f,-1)==HudPlane::None,"Invalid mouse wrapped onto a button");
+        expect(!extract.current(1300,bridge.generation()).color &&
+               !extract.current(1050,bridge.generation()+1).color,"Stale scene reused");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image staging;
+        check(d->CreateTexture2D(&desc,nullptr,&staging),"Test HUD copy");
+        c->CopyResource(staging.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(staging.Get(),0,D3D11_MAP_READ,0,&data),"Read isolated HUD");
+        auto pixel=[&](unsigned x,unsigned y) {return reinterpret_cast<const UINT*>(
+            static_cast<const unsigned char*>(data.pData)+y*data.RowPitch)[x];};
+        expect(!pixel(380,340) && !pixel(480,270) && (pixel(440,500)>>24)>200 &&
+               (pixel(500,196)>>24)>200,"World pixels contaminated the panel or GUI pixels missing");
+        std::printf("Half-tone %08X/%08X, opaque %08X/%08X\n",
+                    pixel(750,413),pixel(751,413),pixel(788,414),pixel(789,414));
+        expect(std::abs(int(pixel(750,413)>>24)-128)<=2 && (pixel(750,413)&0xffffff)<2 &&
+               (pixel(788,414)>>24)>252 && (pixel(789,414)>>24)>252 &&
+               (pixel(788,414)&0xffffff)==0x706259,
+               "Opaque widget or translucent panel lost coverage");
+        expect((pixel(61,241)>>24)<9 && (pixel(62,241)>>24)<9,
+               "Small scene quantization became an opaque overlay");
+        expect(desc.Height==h+latest.layout->extraRows && pixel(462,500)!=pixel(462,500+latest.layout->extraRows)
+            && (pixel(462,500+latest.layout->extraRows)>>24)>200 &&
+            !pixel(440,500+latest.layout->extraRows),"Window straddled the skill plane");
+        c->Unmap(staging.Get(),0);
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        extract.reset();
+        expect(!extract.current(1050,bridge.generation()).color,"Capture survived reset");
+    }
+};
+}
+int main(int argc,char** argv) try {
+    placement();movement();crowd();rangeChecks();
+    Fixture f;
+    if(!f.open(test::software(argc,argv)))return 77;
+    f.run();
+    for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"HUD test failed: %s\n",e.what());
+    return 1;
+}

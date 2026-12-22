@@ -1,0 +1,173 @@
+#include "HudDraw.h"
+#include "HudPrograms.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace vr {
+bool HudDraw::init(ID3D11Device* d) {
+    if(!d) return false;
+    if(device_.Get()==d)return ready_;
+    *this={};
+    device_=d;
+    D3D11_INPUT_ELEMENT_DESC attrs[]{
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",1,DXGI_FORMAT_R32_FLOAT,0,16,D3D11_INPUT_PER_INSTANCE_DATA,1}};
+    D3D11_BLEND_DESC bd{};auto& b=bd.RenderTarget[0];
+    b.BlendEnable=TRUE;b.SrcBlend=b.SrcBlendAlpha=D3D11_BLEND_ONE;
+    b.DestBlend=b.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+    b.BlendOp=b.BlendOpAlpha=D3D11_BLEND_OP_ADD;b.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc=D3D11_COMPARISON_NEVER;sd.MaxAnisotropy=1;
+    D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Params);cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;
+    ready_=SUCCEEDED(d->CreateVertexShader(hudProgram::vs,sizeof(hudProgram::vs),nullptr,&vs_)) &&
+        SUCCEEDED(d->CreatePixelShader(hudProgram::ps,sizeof(hudProgram::ps),nullptr,&ps_)) &&
+        SUCCEEDED(d->CreateInputLayout(attrs,2,hudProgram::vs,sizeof(hudProgram::vs),&layout_)) &&
+        SUCCEEDED(d->CreateBlendState(&bd,&blend_)) && SUCCEEDED(d->CreateSamplerState(&sd,&sampler_)) &&
+        SUCCEEDED(d->CreateBuffer(&cb,nullptr,&params_)) && SUCCEEDED(d->CreateRasterizerState(&rd,&raster_));
+    return ready_;
+}
+
+// Cut holes only where a real, positioned label will draw. A changed
+// rectangle list costs one small vertex upload, no second HUD bitmap.
+bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame) {
+    if(frame_==frame)return true;
+    if(frame->labels.size()>192)return false;
+    const unsigned w=frame->width,h=frame->height;
+    std::vector<Rect> quads;
+    const auto bar=frame->skills;
+    bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
+    std::vector<unsigned> rows{0,h};
+    if(separate){rows.push_back(bar.top);rows.push_back(bar.line);}
+    std::vector<const WorldCaption*> labels;
+    for(const auto& c:frame->labels) {
+        if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
+            c.right<=w && c.bottom<=h)) continue;
+        labels.push_back(&c);
+        rows.push_back(c.top);rows.push_back(c.bottom);
+    }
+    std::sort(rows.begin(),rows.end());
+    rows.erase(std::unique(rows.begin(),rows.end()),rows.end());
+    std::sort(labels.begin(),labels.end(),[](auto a,auto b){return a->left<b->left;});
+    auto rect=[&](unsigned l,unsigned t,unsigned r,unsigned b,float depth) {
+        if(l<r && t<b)quads.push_back({float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth});
+    };
+    auto surface=[&](unsigned l,unsigned t,unsigned r,unsigned b){
+        if(!separate || t<bar.top || r<=l)return rect(l,t,r,b,0);
+        if(t>=bar.line)return rect(l,t,r,b,-1);
+        rect(l,t,std::min(r,bar.left),b,0);
+        rect(std::max(l,bar.left),t,std::min(r,bar.right),b,-1);
+        rect(std::max(l,bar.right),t,r,b,0);
+    };
+    for(size_t k=1;k<rows.size();k++){
+        const unsigned t=rows[k-1],b=rows[k];
+        unsigned cursor=0;
+        for(const auto* c:labels) if(t>=c->top && t<c->bottom){
+            surface(cursor,t,c->left,b);
+            cursor=std::max(cursor,c->right);
+        }
+        surface(cursor,t,w,b);
+    }
+    if(frame->lowerWindow && frame->extraRows && frame->extraRows<=h)
+        rect(0,h-frame->extraRows,w,h,-2);
+    unsigned panels=unsigned(quads.size());
+    // Nearby labels can overlap. Only the final composite exists, so
+    // assigning those same source pixels to both ranges creates a
+    // stereo double. In draw order, the later rectangle owns the overlap.
+    std::sort(labels.begin(),labels.end());
+    std::vector<WorldCaption> pieces;
+    for(size_t i=0;i<labels.size();++i){
+        pieces.clear();
+        pieces.push_back(*labels[i]);
+        for(size_t j=i+1;j<labels.size() && !pieces.empty();++j){
+            const auto& cover=*labels[j];
+            for(size_t k=pieces.size();k;--k){
+                const auto a=pieces[k-1];
+                const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
+                const unsigned t=std::max(a.top,cover.top),b=std::min(a.bottom,cover.bottom);
+                if(l>=r || t>=b)continue;
+                pieces[k-1]=pieces.back();pieces.pop_back();
+                if(a.top<t)pieces.push_back({a.left,a.top,a.right,t,a.metres});
+                if(b<a.bottom)pieces.push_back({a.left,b,a.right,a.bottom,a.metres});
+                if(a.left<l)pieces.push_back({a.left,t,l,b,a.metres});
+                if(r<a.right)pieces.push_back({r,t,a.right,b,a.metres});
+            }
+        }
+        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,p.metres);
+    }
+    std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){return a.z>b.z;});
+    if(quads.empty()) return false;
+    if(capacity_<quads.size()) {
+        unsigned capacity=std::max(256u,unsigned(quads.size()*3/2));
+        D3D11_BUFFER_DESC buf{};
+        buf.ByteWidth=capacity*sizeof(Rect);buf.Usage=D3D11_USAGE_DYNAMIC;
+        buf.BindFlags=D3D11_BIND_VERTEX_BUFFER;buf.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        ComPtr<ID3D11Buffer> vb;
+        if(FAILED(device_->CreateBuffer(&buf,nullptr,&vb)))return false;
+        rectangles_=std::move(vb);capacity_=capacity;
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if(FAILED(ctx->Map(rectangles_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+    std::memcpy(mapped.pData,quads.data(),quads.size()*sizeof(Rect));
+    ctx->Unmap(rectangles_.Get(),0);
+    frame_=frame;panels_=panels;words_=unsigned(quads.size())-panels;return true;
+}
+
+HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const Settings& s,uint64_t now) noexcept {
+    const auto& hud=sample.hud;
+    if(!c || (!s.gameHud && !s.worldLabels) || !hud || !sample.hudColor || !sample.info.cameraOnly ||
+       !hud->current(now,sample.info.generation) || hud->extraRows>hud->height || hud->width!=sample.info.width ||
+       hud->height!=sample.info.height || !(s.worldScale>0.f))return {};
+    ComPtr<ID3D11Device> d;c->GetDevice(&d);
+    try {
+        if(!init(d.Get()) || !partition(c,hud)) return {};
+    } catch(...) {return {};}
+    const float aspect=float(hud->width)/hud->height;
+    return {&sample,HudPlacement::frame(aspect,s.hudSize),HudPlacement::fit(aspect,s.hudSize,s.skillDrop),
+            s.worldScale,s.gameHud,s.worldLabels && now-hud->time<=120};
+}
+
+bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
+                   const Eye& desk,const Eye& world,const good_render::Camera& anchor,const Pair& pair) const noexcept {
+    if(!pair.image || !ready_ || !frame_ || pair.image->hud!=frame_ || !w || !h || !rt || !c)return false;
+    Params p{};
+    const float rows=float(frame_->height+frame_->extraRows);
+    p.atlas[0]=frame_->height/rows;
+    p.atlas[1]=frame_->extraRows/rows;
+    p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
+    bool panel=pair.hud && panels_ && pair.panel.matrix(desk,pair.scale,p.panel) &&
+        pair.skills.matrix(desk,pair.scale,p.skills);
+    CameraDelta delta{};
+    bool labels=pair.names && words_ && relativeCamera(frame_->camera,anchor,delta) &&
+        std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])<80 &&
+        eyePointMatrix({frame_->lens,1,0,.08f},world,p.world,&delta);
+    if(!panel && !labels)return false;
+    D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
+    c->RSSetViewports(1,&vp);c->RSSetState(raster_.Get());
+    c->OMSetRenderTargets(1,&rt,nullptr);
+    c->OMSetBlendState(blend_.Get(),nullptr,~0u);c->OMSetDepthStencilState(nullptr,0);
+    c->UpdateSubresource(params_.Get(),0,nullptr,&p,0,0);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    c->IASetInputLayout(layout_.Get());
+    const UINT stride=sizeof(Rect),offset=0;
+    c->IASetVertexBuffers(0,1,rectangles_.GetAddressOf(),&stride,&offset);
+    c->GSSetShader(nullptr,nullptr,0);
+    c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,params_.GetAddressOf());
+    c->PSSetShader(ps_.Get(),nullptr,0);
+    c->PSSetShaderResources(0,1,pair.image->hudColor.GetAddressOf());
+    c->PSSetSamplers(0,1,sampler_.GetAddressOf());
+    if(labels)c->DrawInstanced(4,words_,0,panels_);
+    if(panel)c->DrawInstanced(4,panels_,0,0);
+    ID3D11ShaderResourceView* empty=nullptr;
+    c->PSSetShaderResources(0,1,&empty);
+    ID3D11Buffer* none=nullptr;
+    c->IASetVertexBuffers(0,1,&none,&stride,&offset);c->IASetInputLayout(nullptr);
+    c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,~0u);c->RSSetState(nullptr);
+    return true;
+}
+} // namespace vr

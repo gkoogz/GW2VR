@@ -3,6 +3,7 @@
 #include "Bridge.h"
 #include "EyeTiming.h"
 #include "Observer.h"
+#include "HudPlacement.h"
 #include "LightArchive.h"
 #ifdef GW2VR_TEST_MIRROR_INPUTS
 #include "LightTape.h"
@@ -780,7 +781,9 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     // Outside the copied region the original pixel tells us nothing
     // about the new target. Keep the contact and mark it uncertain.
     uint2 at=min(uint2(saturate(mouseUV)*desktopSize),desktopSize-1);
-    float z=mouseUV.x<0 ? 1:sourceDepth.Load(int3(at,0));
+    // Desk controls have a known surface. Their stereo contact is on
+    // the interface itself, independent of the terrain behind the button.
+    float z=mouseUV.x==-2 ? 1/farPlane : (mouseUV.x<0 ? 1:sourceDepth.Load(int3(at,0)));
     bool measured=z>0 && z<.998 && z*farPlane>.08;
     bool surface=heldDepth==0 ? measured : heldDepth>0;
     float w=surface ? (heldDepth>0 ? heldDepth:z*farPlane) : 1;
@@ -3566,7 +3569,8 @@ public:
         return true;
     }
     bool pointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
-                 const good_render::Camera& anchor,const Sample& live,float eyeOffset=0) {
+                 const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,
+                 const HudPlacement* control=nullptr,float scale=1) {
         const auto& f=live.info;
         // The normalized client ray is shared, but render sampling and
         // window resizing can give depth a different grid from the HUD.
@@ -3600,15 +3604,26 @@ public:
         std::copy_n(f.grid.down,3,data.down);
         if(f.grid) data.pulse[3]=float(f.grid.width)/f.grid.height;
         float up[3]{};
-        sourceWorldUp(anchor,up);
+        if(control)up[1]=1;
+        else sourceWorldUp(anchor,up);
         const auto& q=eye.orientation;
         const float ix=-q[0],iy=-q[1],iz=-q[2],x=up[0],y=up[1],uz=-up[2];
         const float a=2*(iy*uz-iz*y),b=2*(iz*x-ix*uz),c=2*(ix*y-iy*x);
         data.up[0]=x+q[3]*a+iy*c-iz*b;
         data.up[1]=-(y+q[3]*b+iz*a-ix*c);
         data.up[2]=-(uz+q[3]*c+ix*b-iy*a);
-        if(!relativeCamera(f.camera,anchor,delta) ||
-           !eyeClipMatrix({f.lens,1,0,1},eye,data.transform,&delta)) return false;
+        if(control){
+            if(!control->pointer(eye,scale,data.transform))return false;
+            data.uv[0]=-2;
+            data.tipUV[0]=data.handX=f.cursorX;
+            data.tipUV[1]=data.handY=f.cursorY;
+            data.contact=1.f;
+            data.eyeOffset*=scale;
+            data.across[0]=2;data.across[1]=data.across[2]=0;
+            data.down[1]=-2;data.down[0]=data.down[2]=0;
+            data.pulse[2]=0;
+        } else if(!relativeCamera(f.camera,anchor,delta) ||
+                  !eyeClipMatrix({f.lens,1,0,1},eye,data.transform,&delta)) return false;
         ctx->UpdateSubresource(pointerParams_.Get(),0,nullptr,&data,0,0);
         const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetState(nullptr);ctx->RSSetViewports(1,&vp);

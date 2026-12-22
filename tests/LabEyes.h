@@ -14,6 +14,7 @@
 #include "ConeOverlap.h"
 #include "PointerPress.h"
 #include "PointerRig.h"
+#include "HudDraw.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -876,7 +877,8 @@ public:
         return true;
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
-              const Sample* pointer=nullptr,float eyeOffset=0) {
+              const Sample* pointer=nullptr,float eyeOffset=0,
+              const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr) {
         if(index>=2) return;
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
@@ -1246,11 +1248,19 @@ public:
 #endif
 #endif
         if(record_.active()) record_.end(ctx,rt,index);
+        // The ordinary scene recorder must never save chat or the HUD.
+        // Keep the original recentered pose for desk UI and the final
+        // aligned pose for labels. Post-processing is already complete.
+        const bool displayed=hud && overlay && deskEye && !delayed_ &&
+            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay);
+        const auto* control=displayed && pointer ?
+            overlay->control(pointer->info):nullptr;
         // A producer transition may still send a perfectly valid desktop
         // cursor for Depth Mode. It has no registered pick in this world.
         const bool pointed=observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
             pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
-            lit_.pointer(ctx,rt,w,h,eye,anchor_,*pointer,eyeOffset);
+            lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
+                         control?overlay->scale:1.f);
         auto counts=pointerPresses.load();
         if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts))
             pointerPresses.store(counts);

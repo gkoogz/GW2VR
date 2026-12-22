@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.49 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -21,10 +21,20 @@ add_library(imgui STATIC ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp
     ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp)
 target_include_directories(imgui PUBLIC ${IMGUI} third_party/nexus)
 
+add_executable(BakeHud tools/BakeHud.cpp)
+target_link_libraries(BakeHud PRIVATE d3dcompiler)
+set(hud_dir "${CMAKE_CURRENT_BINARY_DIR}/hud/$<CONFIG>")
+add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
+    COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${hud_dir}/HudPrograms.tmp"
+    COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudPrograms.tmp" "${hud_dir}/HudPrograms.h"
+    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl VERBATIM)
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
-    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp)
-target_include_directories(video PUBLIC src third_party/good_render)
+    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp
+    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
+target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32)
 add_library(vr STATIC src/Session.cpp)
 target_link_libraries(vr PUBLIC video OpenXR::openxr_loader)
@@ -334,6 +344,11 @@ if(BUILD_TESTING)
     target_include_directories(ProjectionTests PRIVATE ${openxr_SOURCE_DIR}/include)
     target_link_libraries(ProjectionTests PRIVATE video)
     add_test(NAME Projection COMMAND ProjectionTests)
+    add_executable(HudTests tests/HudTests.cpp)
+    target_link_libraries(HudTests PRIVATE video)
+    add_test(NAME HudHardware COMMAND HudTests)
+    add_test(NAME HudSoftware COMMAND HudTests --warp)
+    set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
     add_executable(EyeResolutionTests tests/EyeResolutionTests.cpp)
     target_link_libraries(EyeResolutionTests PRIVATE video imgui)
     add_test(NAME EyeResolution COMMAND EyeResolutionTests)

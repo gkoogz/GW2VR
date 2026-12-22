@@ -1,5 +1,6 @@
 #include "Settings.h"
 #include "EyeResolution.h"
+#include "HudPlacement.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -15,6 +16,8 @@ void Settings::clamp() {
     width = safe(width, 1.2f, 5.f, defaults.width);
     distance = safe(distance, 1.f, 4.f, defaults.distance);
     height = safe(height, -1.f, 1.f, defaults.height);
+    hudSize=safe(hudSize,HudPlacement::minSize,HudPlacement::maxSize,defaults.hudSize);
+    skillDrop=safe(skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,defaults.skillDrop);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
@@ -64,7 +67,15 @@ Settings Settings::read(const std::filesystem::path& path) {
                         if(in >> zoom) {
                             s.wheelZoom=zoom;
                             unsigned pixels;
-                            if(in >> pixels) s.eyePixels=pixels;
+                            if(in >> pixels) {
+                                s.eyePixels=pixels;
+                                bool panel,labels;
+                                float size,drop;
+                                if(in >> panel >> labels >> size >> drop) {
+                                    s.gameHud=panel;s.worldLabels=labels;
+                                    s.hudSize=size;s.skillDrop=drop;
+                                }
+                            }
                         }
                     }
                 }
@@ -87,7 +98,8 @@ bool Settings::write(const std::filesystem::path& path) const {
         << lockHeading << ' ' << surround << ' ' << desk << ' ' << horizontal << ' ' << detail
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
-        << ' ' << wheelZoom << ' ' << eyePixels << '\n';
+        << ' ' << wheelZoom << ' ' << eyePixels << '\n'
+        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << '\n';
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
