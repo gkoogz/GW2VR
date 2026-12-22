@@ -102,6 +102,61 @@ void cursorReadback(Device& game) {
     probe(22,111,false);
 }
 
+void capturedPointer(Device& game) {
+    // Exercise the actual depth queue on both sides of a capture. Give
+    // the two paths identical completion times with a test-only fence.
+    constexpr int width=320,height=180;
+    auto raw=game.texture(width,height,DXGI_FORMAT_R32_FLOAT,0);
+    std::vector<float> image(width*height);
+    const float feet[3]{},arm[]{0,1,-8};
+    const D3D11_QUERY_DESC end{D3D11_QUERY_EVENT,0};
+    ComPtr<ID3D11Query> fence;
+    check(game.gpu->CreateQuery(&end,&fence),"Pointer test query");
+    for(bool orbit:{false,true}) for(int direction:{-1,1}) {
+        PointerPick visible,hidden;
+        const int mouseX=direction>0 ? 1000:1560;
+        constexpr int mouseY=641;
+        for(int frame=0;frame<17;++frame) {
+            const auto now=100+frame*22;
+            const bool hold=frame>=3 && frame<15;
+            const auto view=PointerView::direction(direction*.057f*std::max(frame-2,0),0);
+            auto camera=view.head;
+            for(int k=0;k<3;++k) camera.position[k]=-15*camera.front[k];
+            const Bridge::PendingRay world{camera,{1,.5625f},raw.Get(),100};
+            for(int y=0;y<height;++y) for(int x=0;x<width;++x)
+                image[y*width+x]=((x+y+frame*11)%61<18) ? .34f : .73f;
+            game.ctx->UpdateSubresource(raw.Get(),0,nullptr,image.data(),width*sizeof(float),0);
+            const auto observe=[&](PointerPick& pick) {
+                pick.update(game.gpu.Get(),world,now,feet,mouseX+(frame>=15?2:0),mouseY,
+                            2560,1440,true,arm,orbit,&view);
+            };
+            observe(visible);
+            if(hold) {
+                hidden.hidden(game.gpu.Get(),world,now,feet,arm,orbit,view);
+                expect(!hidden.contact.z && !hidden.aim.contact().z,"Invisible pointer published a contact");
+                expect(hidden.depth.submitted==visible.depth.submitted &&
+                       hidden.depth.received==visible.depth.received,"Missing depth during short capture");
+            } else {
+                observe(hidden);
+                if(frame>=2) expect(hidden.contact.z && hidden.px==visible.px && hidden.py==visible.py &&
+                    std::abs(hidden.contact.z-visible.contact.z)<.001f &&
+                    std::abs(hidden.contact.x-visible.contact.x)<.00001f &&
+                    std::abs(hidden.contact.y-visible.contact.y)<.00001f,"Returning pointer chose a different surface");
+            }
+            game.ctx->End(fence.Get());
+            game.ctx->Flush();
+            waitFor([&]{return game.ctx->GetData(fence.Get(),nullptr,0,0)==S_OK;},"Pointer test fence");
+        }
+        const auto copies=hidden.depth.submitted;
+        auto pose=PointerView::direction(0,0);
+        const Bridge::PendingRay world{pose.head,{1,.5625f},raw.Get(),100};
+        hidden.hidden(game.gpu.Get(),world,1200,feet,arm,orbit,pose);
+        expect(hidden.depth.submitted==copies && !hidden.depth.patch() && !hidden.contact.z,
+               "A long hold kept the depth queue active");
+    }
+    std::puts("PASS: pointer through changing GPU depth, short holds and expiry in Fixed and Orbit.");
+}
+
 void settingsTest() {
     auto path = std::filesystem::current_path() / ("test-" + std::to_string(GetCurrentProcessId()) + ".txt");
     Settings s;
@@ -177,6 +232,7 @@ int main() try {
         expect(SUCCEEDED(q->SetMaximumFrameLatency(original)),"Return queue to default");
     }
     cursorReadback(game);
+    capturedPointer(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
     auto color = game.texture(640, 360, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF445566);

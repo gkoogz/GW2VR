@@ -4,11 +4,13 @@ Reconstruct world-space tip directions from paired source camera and seat
 samples before the compositor. A change in these directions is observable
 motion, not proof that the game picked the intended object. Report mouse
 travel separately. Never treat missing depth or hidden frames as stability.
-With --client WIDTH HEIGHT, compare GW2's hover at the actual press to
-the source pixel on either side of it. A delayed frame may have been
+With --client WIDTH HEIGHT, compare the incoming hover to source pixels
+on either side of a press. Newer audits also identify which hover the
+hook actually forwarded before the button. A delayed frame may have been
 acquired before the press but displayed after. Keep both timestamps.
 """
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -81,30 +83,54 @@ def concordance(rows, when, until, hover, client):
                 first_frame_ms=int(after[0, 1]-when) if len(after) else None)
 
 
+def read_buttons(path):
+    """Pair incoming presses and outgoing events by original MSG time.
+
+    The raw event, the hover and the deferred press can all arrive on
+    different ticks. Never count a missing or ambiguous send as a hit.
+    """
+    buttons = []
+    pending = None
+    pressed, sent = defaultdict(list), defaultdict(list)
+    for line in path.read_text().splitlines():
+        row = line.split()
+        if len(row) < 6:
+            raise ValueError("Incomplete input event")
+        stamp = (row[4], row[5], row[14]) if len(row) >= 15 else None
+        if row[1] == "button":
+            pending = None
+            if row[4] in ("513", "515"):
+                pending = row[4]
+                buttons.append([int(row[0]), int(row[2]), int(row[3]), None, None])
+                if stamp:
+                    pressed[stamp].append(buttons[-1])
+        elif row[1] == "hoverAtPress" and pending == row[4]:
+            if 0 <= int(row[0])-buttons[-1][0] <= 32:
+                buttons[-1][3] = (int(row[2]), int(row[3]))
+            pending = None
+        elif row[1] == "sentHover" and stamp:
+            sent[stamp].append((int(row[0]), (int(row[2]), int(row[3]))))
+    for key, values in pressed.items():
+        if len(values) == len(sent[key]) == 1:
+            event = values[0]
+            when, point = sent[key][0]
+            if 0 <= when-event[0] <= 200:
+                event[4] = (when-event[0], point)
+    return buttons
+
+
 def review(root, client=None):
     if client is not None and (len(client) != 2 or min(client) <= 0):
         raise ValueError("Invalid client size")
     axis = np.loadtxt(root / "axis.tsv", usecols=(0, 1, 2), ndmin=2)
     if not len(axis) or not np.isfinite(axis).all() or (np.diff(axis[:, 0]) < 0).any():
         raise ValueError("Missing or unordered physical positions")
-    buttons = []
-    pending = None
-    for line in (root / "pointer.tsv").read_text().splitlines():
-        row = line.split()
-        if row[1] == "button":
-            pending = None
-            if row[4] in ("513", "515"):
-                pending = row[4]
-                buttons.append([int(row[0]), int(row[2]), int(row[3]), None])
-        elif row[1] == "hoverAtPress" and pending == row[4]:
-            if 0 <= int(row[0])-buttons[-1][0] <= 32:
-                buttons[-1][-1] = (int(row[2]), int(row[3]))
-            pending = None
+    buttons = read_buttons(root / "pointer.tsv")
     result = {}
     for path in sorted((root / "series").glob("*/tip.tsv")):
         rows, ray = tips(path)
         events = []
-        for i, (when, x, y, hover) in enumerate(buttons):
+        for i, (when, x, y, hover, forwarded) in enumerate(buttons):
             if rows[0, 1] <= when <= rows[-1, 1]:
                 until = when + 141
                 if i + 1 < len(buttons):
@@ -112,6 +138,11 @@ def review(root, client=None):
                 event = press(axis, rows, ray, when, x, y, until)
                 if client is not None:
                     event.update(concordance(rows, when, until, hover, client))
+                    delay, actual = forwarded or (None, None)
+                    sent = concordance(rows, when, until, actual, client)
+                    event.update(sent_ms=delay,
+                                 sent_before_delta_px=sent["hover_before_delta_px"],
+                                 sent_after_delta_px=sent["hover_after_delta_px"])
                 events.append(event)
         result[path.parent.name] = events
     if not any(result.values()):

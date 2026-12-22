@@ -734,8 +734,9 @@ struct Addon {
                 // extend or renew an invisible pointer's input deadline.
                 const auto now=GetTickCount64();
                 if(!axis::worldPointer || axis::turning() || now>axis::fieldThrough) axis::clearField();
-                pick.aim.hidden(now);
-                pick.depth.clear();
+                const auto seat=lab::pointerSeat.load();
+                pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
+                            seat.current(now),settings.cameraOrigin==2,pointerView(now));
             } else releasePointer();
         }
         if(head.needsPatch()) {
@@ -1354,11 +1355,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 32}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 33}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 32}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 33}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

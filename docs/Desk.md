@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.32 · Turning at your desk
+# GW2 VR 0.9.49.33 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -24,7 +24,7 @@ The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mou
 
 In Fixed Mode, the pointer aims from your seat. In Orbit mode it starts from the current GW2 camera. You can move the mouse immediately after releasing a camera drag. Depth updates adjust distance while the add-on keeps the direction steady. When you turn far enough for the pointer to approach the edge of your vision, it moves into reach and returns as you turn back. GW2 receives the corresponding hover pixel. When a point falls outside GW2's view, the pointer moves toward a reachable point along its line of sight.
 
-Aim with the wedge and left-click normally. The add-on keeps the press position through slight finger movement. A deliberate drag hands the camera to the mouse. On return from a short drag, the pointer accounts for head motion during the gap. Near an edge, the correction tapers to keep all four corners reachable.
+Aim with the wedge and left-click normally. The add-on keeps the press position through slight finger movement, including Shift-clicks, Ctrl-clicks and the second press of a double-click. A deliberate drag hands the camera to the mouse. During a short drag, the hidden pointer continues to follow head motion and depth for up to half a second. Near an edge, the correction tapers to keep all four corners reachable.
 
 GW2 chooses what the click hits. Something passing in front can take the click, even while the tip stays steady. The Windows cursor can be elsewhere on the monitor. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 

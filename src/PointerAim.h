@@ -233,7 +233,7 @@ class PointerAim {
     good_render::Camera previous_{},origin_{};
     Lens lens_{};
     uint64_t time_{},quietSince_{},lastSample_{};
-    uint64_t lastRead_{},hidden_{};
+    uint64_t lastRead_{},hidden_{},lastVisible_{};
     uint64_t behind_{};
     struct Motion {uint64_t serial{},when{};float x{},y{};};
     static constexpr uint64_t trailSize=8;
@@ -254,7 +254,23 @@ public:
     void reset() noexcept {*this={};}
     // Only the host knows whether a missing sample was a button
     // capture. Silence alone must not prolong an old depth reading.
-    void hidden(uint64_t now) noexcept {hidden_=now;}
+    void hidden(uint64_t now) noexcept {hidden_=now;contact_={};}
+    // A continuous turn can exceed the cut threshold across a short
+    // capture. Follow each real camera sample with the last free mouse
+    // coordinate. No input field or contact is published.
+    // Keep the expiry tied to the last *visible* pick.
+    bool canFollow(uint64_t now) const noexcept {
+        return time_ && anchored_ && measured_ && desk_ && now>=time_ &&
+               now-time_<=100 && now-lastVisible_<=500;
+    }
+    void hidden(uint64_t now,const good_render::Camera& camera,Lens lens,const float* avatar,
+                const float* arm,const PointerView* headset,float inverseDepth=-1,
+                const PointerSample* read=nullptr,uint64_t serial=0,const PointerPatch* patch=nullptr) noexcept {
+        hidden(now);
+        if(!canFollow(now) || !avatar || !arm) return;
+        project(now,camera,lens,avatar,lastU_,lastV_,inverseDepth,true,read,arm,serial,patch,headset);
+        hidden(now);
+    }
     PointerField field() const noexcept {return field_;}
     PointerContact contact() const noexcept {return contact_;}
     PointerField update(uint64_t now,const good_render::Camera& camera,Lens lens,
@@ -262,6 +278,16 @@ public:
                         const PointerSample* observation=nullptr,const float* arm=nullptr,
                         uint64_t serial=0,const PointerPatch* patch=nullptr,
                         const PointerView* headset=nullptr) noexcept {
+        const auto result=project(now,camera,lens,avatar,u,v,inverseDepth,compensate,
+                                  observation,arm,serial,patch,headset);
+        lastVisible_=time_;
+        return result;
+    }
+private:
+    PointerField project(uint64_t now,const good_render::Camera& camera,Lens lens,
+                         const float* avatar,float u,float v,float inverseDepth,bool compensate,
+                         const PointerSample* observation,const float* arm,
+                         uint64_t serial,const PointerPatch* patch,const PointerView* headset) noexcept {
         contact_={};
         if(!(u>=0 && u<1 && v>=0 && v<1 && lens.valid() &&
              std::isfinite(lens.tanX) && std::isfinite(lens.tanY))) {reset();return {};}
@@ -274,7 +300,7 @@ public:
         // This is independent of the short foreground input deadline.
         const bool resuming=hidden_ && now>=hidden_ && now-hidden_<=100;
         hidden_=0;
-        const bool continuous=time_ && now>=time_ && now-time_<=500 && lens_.valid() &&
+        const bool continuous=time_ && now>=time_ && now-lastVisible_<=500 && lens_.valid() &&
             std::abs(lens.tanX/lens_.tanX-1)<.02f && std::abs(lens.tanY/lens_.tanY-1)<.02f &&
             hadAvatar_==bool(avatar) && relativeCamera(previous_,current,step) && step.rotation[8]>.85f &&
             (resuming || now-time_<=180 || std::hypot(step.translation[0],step.translation[1],step.translation[2])<1.f);

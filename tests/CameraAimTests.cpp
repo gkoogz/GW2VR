@@ -289,6 +289,70 @@ void clickDuringTurn() {
                     "Click during head rotation fell behind the uninterrupted ray");
         }
 }
+void hiddenCameraChain() {
+    constexpr vr::Lens lens{1,.5625f};
+    const float feet[]{0,0,0},arm[]{0,0,-8};
+    const auto viewAt=[&](float angle) {
+        auto view=vr::PointerView::direction(angle*float(rad),0);
+        for(int k=0;k<3;++k) view.head.position[k]=-15*view.head.front[k];
+        return view;
+    };
+    const auto base=viewAt(0);
+    const auto pin=[&](float u,float v) {
+        vr::PointerAim aim;
+        const auto read=vr::PointerSample::capture(base.head,lens,feet,u,v,u,v,1,arm);
+        aim.update(1,base.head,lens,feet,u,v,-1,true,nullptr,arm,1);
+        aim.update(17,base.head,lens,feet,u,v,0,true,&read,arm,2);
+        require(aim.contact().z<0,"Missing initial desk ray");
+        return aim;
+    };
+    unsigned runs=0;
+    for(int sign:{-1,1}) for(int frames:{9,12,17}) for(int dx:{-2,0,2})
+        for(float u:{.1f,.46f,.9f}) for(float v:{.1f,.5f,.9f}) {
+            auto free=pin(u,v),pressed=free,missing=free;
+            auto read=vr::PointerSample::capture(base.head,lens,feet,u,v,u,v,2,arm);
+            for(int k=1;k<=frames;++k) {
+                const auto now=17+24*k;
+                const auto pose=viewAt(float(sign*4*k));
+                const auto x=k==frames ? u+float(dx)/2560.f : u;
+                const auto f=free.update(now,pose.head,lens,feet,x,v,0,true,&read,arm,k+2,nullptr,&pose);
+                read=vr::PointerSample::capture(pose.head,lens,feet,x,v,
+                    vr::PointerField::apply(x,f.x),vr::PointerField::apply(v,f.y),k+2,arm);
+                if(k<frames) {
+                    pressed.hidden(now,pose.head,lens,feet,arm,&pose);
+                    missing.hidden(now);
+                    require(!pressed.contact().z,"A hidden update published a contact");
+                } else {
+                    for(auto* a:{&pressed,&missing})
+                        a->update(now,pose.head,lens,feet,x,v,-1,true,nullptr,arm,3,nullptr,&pose);
+                }
+            }
+            const auto shown=free.contact(),back=pressed.contact();
+            const bool match=shown.z!=0 && back.z!=0 && std::abs(shown.x-back.x)<.00002f &&
+                             std::abs(shown.y-back.y)<.00002f && std::abs(shown.z-back.z)<.002f;
+            if(!match) std::printf("Turn %d frames %d step %d, at %.2f %.2f, reference %.6f %.6f %.4f, resumed %.6f %.6f %.4f\n",
+                sign,frames,dx,u,v,shown.x,shown.y,shown.z,back.x,back.y,back.z);
+            require(match,"A continuous camera turn lost its pointer");
+            require(!missing.contact().z,"An unobserved camera cut kept a stale ray");
+            ++runs;
+        }
+    // A genuine cut during a hold must not be hidden by matching end
+    // poses. A long chain of valid samples cannot extend the pick either.
+    for(int why=0;why<5;++why) {
+        auto aim=pin(.5f,.5f);
+        const float teleported[]{4,0,0},otherArm[]{0,0,-7};
+        const int frames=why==4 ? 33:8;
+        for(int i=1;i<frames;++i) {
+            const bool change=i==3;
+            const auto camera=change && why==0 ? viewAt(65) : base;
+            aim.hidden(17+16*i,camera.head,change && why==1 ? vr::Lens{1.1f,.6f}:lens,
+                       change && why==2 ? teleported:feet,change && why==3 ? otherArm:arm,&camera);
+        }
+        aim.update(17+16*frames,base.head,lens,feet,.5f,.5f,-1,true,nullptr,arm,3);
+        require(!aim.contact().z,"Hidden samples renewed an expired or interrupted pick");
+    }
+    std::printf("%u desk rays through 36 to 68 degree turns and five invalidations.\n",runs);
+}
 void movingStart() {
     constexpr vr::Lens lens{1.f,.5625f};
     const float feet[]{100,100,100},arm[]{1,3,-8};
@@ -505,6 +569,7 @@ void run() {
     edgeTracking();
     movingStart();
     clickDuringTurn();
+    hiddenCameraChain();
     depthPatch();
     deskMotion();
     stationaryContact();

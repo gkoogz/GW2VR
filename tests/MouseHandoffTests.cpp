@@ -346,6 +346,86 @@ int main(){
                 events[2].message==WM_LBUTTONUP && events[2].lParam==at && !pendingMouse.holding(w));
         clearField();
     }
+    // A real press can arrive in the short gap between ending the head
+    // orbit and a new source frame. Keep the most recent valid map even if
+    // the last pick tick is already too old to defer a tap. A modifier or
+    // a second press must not send an old hover to a different target.
+    {
+        constexpr auto pos=MAKELPARAM(640,370);
+        unsigned staleHovers=0,wrong=0,unexpected=0,cases=0;
+        for(const UINT down:{UINT(WM_LBUTTONDOWN),UINT(WM_LBUTTONDBLCLK)})
+        for(const WPARAM mods:{WPARAM(0),WPARAM(MK_SHIFT),WPARAM(MK_CONTROL),WPARAM(MK_SHIFT|MK_CONTROL)})
+        for(int phase=0;phase<3;++phase) {
+            enableFor(w);
+            physicalLeft=physicalRight=hide=false;
+            manualDrag=false;turnUntil=manualUntil=0;
+            clearField();tap.clear();pendingMouse.clear();
+            REQUIRE(drain().empty());
+            const auto now=GetTickCount64();
+            lastPickFrame=phase==1 ? now-78:now;
+            lastOrbitEnd=phase ? now:0;
+            submitField({-.25f,0});
+            REQUIRE(PostMessageW(w,WM_MOUSEMOVE,mods,pos));
+            const auto old=drain();
+            REQUIRE(old.size()==1 && old[0].lParam==MAKELPARAM(320,370));
+            // A new render sample changed the mapped hover while the
+            // physical device was stationary. The prior hover is wrong.
+            submitField({.25f,0});
+            physicalLeft=true;
+            REQUIRE(PostMessageW(w,down,MK_LBUTTON|mods,pos));
+            const auto stream=drain();
+            const bool wait=phase==2 && down==WM_LBUTTONDOWN && !mods;
+            if(stream.empty() || stream[0].message!=WM_MOUSEMOVE ||
+               stream[0].wParam!=mods || stream[0].lParam!=MAKELPARAM(960,370)) ++staleHovers;
+            POINT held{};
+            CURSORINFO covered{sizeof(CURSORINFO),CURSOR_SHOWING,nullptr,{345,407}};
+            if(!pointing(w,covered,held) || held.x!=665 || held.y!=407) ++wrong;
+            auto native=[&](const MSG& m) {
+                return m.message==down && m.wParam==(MK_LBUTTON|mods) && m.lParam==pos;
+            };
+            if(wait ? (stream.size()!=1 || !tap.down.hwnd) : (stream.empty() || !native(stream.back()))) ++unexpected;
+            physicalLeft=false;
+            REQUIRE(PostMessageW(w,WM_LBUTTONUP,mods,pos));
+            auto finish=drain();
+            if(wait && tap.down.hwnd) {
+                tap.due=GetTickCount64()-1;pickDue=tap.due;
+                pickFrame(w,GetTickCount64());
+                finish=drain();
+                REQUIRE(finish.size()==2 && native(finish[0]));
+            } else REQUIRE(finish.size()==1);
+            REQUIRE(finish.back().message==WM_LBUTTONUP && finish.back().wParam==mods &&
+                    finish.back().lParam==pos && !pendingMouse.first.hwnd && !tap.down.hwnd);
+            ++cases;
+        }
+        std::printf("Press phases %u, stale hovers %u, displaced tips %u, unexpected buttons %u.\n",
+                    cases,staleHovers,wrong,unexpected);
+        REQUIRE(!staleHovers && !wrong && !unexpected);
+        clearField();lastPickFrame=lastOrbitEnd=0;
+    }
+    // During a long Present the old map can expire briefly. GW2
+    // receives the raw position during the gap. The returning field
+    // can be exactly the same as the last *mapped* hover. Its effect
+    // must still be sent to GW2 before the next physical click.
+    {
+        enableFor(w);
+        const auto pos=MAKELPARAM(640,370),targetPos=MAKELPARAM(960,370);
+        submitField({.25f,0});
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,pos));
+        const auto valid=drain();
+        REQUIRE(valid.size()==1 && valid[0].lParam==targetPos);
+        fieldThrough=0;
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,pos));
+        const auto gap=drain();
+        REQUIRE(gap.size()==1 && gap[0].lParam==pos);
+        submitField({.25f,0});
+        REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+        REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+        const auto back=drain();
+        REQUIRE(back.size()==3 && back[0].message==WM_MOUSEMOVE && back[0].lParam==targetPos);
+        REQUIRE(back[1].message==WM_LBUTTONDOWN && back[1].lParam==pos &&
+                back[2].message==WM_LBUTTONUP && back[2].lParam==pos);
+        clearField();
+    }
     HoverOpportunity interval{};
     REQUIRE(interval.begin(5000,true));
     for(unsigned t=5001;t<6050;++t) REQUIRE(!interval.begin(t,true));
@@ -369,13 +449,19 @@ int main(){
             hover[1].message==WM_MOUSEMOVE && hover[1].lParam==MAKELPARAM(560,370));
     REQUIRE(restorePosition(100,107));
     physicalLeft=true;
-    MSG still{w,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(640,675),0,cursorPos};
-    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
-    still.message=WM_MOUSEMOVE;
-    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
-    REQUIRE(!manualDrag && !turning() && still.lParam==MAKELPARAM(640,675));
-    still.message=WM_LBUTTONUP;still.wParam=0;physicalLeft=false;
-    cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&still));
+    const auto lower=MAKELPARAM(640,675);
+    REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,lower));
+    REQUIRE(PostMessageW(w,WM_MOUSEMOVE,MK_LBUTTON,lower));
+    const auto still=drain();
+    REQUIRE(still.size()==3 && still[0].message==WM_MOUSEMOVE &&
+            still[0].lParam==MAKELPARAM(560,675) && !still[0].wParam);
+    REQUIRE(still[1].message==WM_LBUTTONDOWN && still[1].lParam==lower && still[1].wParam==MK_LBUTTON);
+    REQUIRE(still[2].message==WM_MOUSEMOVE && still[2].lParam==lower && still[2].wParam==MK_LBUTTON);
+    REQUIRE(!manualDrag && !turning() && !pendingMouse.holding(w));
+    physicalLeft=false;
+    REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,lower));
+    const auto released=drain();
+    REQUIRE(released.size()==1 && released[0].message==WM_LBUTTONUP && released[0].lParam==lower);
     REQUIRE(!turning());
     clearField();
     std::puts("PASS: first real hover gets one input window, zero-distance clicks never steer.");

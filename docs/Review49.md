@@ -1,6 +1,41 @@
-# GW2VR 0.9.49.32 · Experimental rendering review
+# GW2VR 0.9.49.33 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Press timing in 0.9.49.33
+
+The window hook now remembers the last free mouse position it actually forwarded. That includes a raw move during a slow frame. Previously a new correction that matched the old one could be skipped even though the game had received a different position in between. In the regression test, the wedge indicated client pixel 960 on a 1280-pixel window while the last hover remained at 640.
+
+The same handler chooses between immediately sending a changed hover and waiting for a free camera frame. The previous paths could both skip a click when the last frame was 78 ms old. The mapping was valid for 90 ms, but waiting was allowed only for a frame at most 62 ms old. The time limits are unchanged. Only ordinary taps can wait. A modified click or double-click gets its corrected hover immediately and keeps its original button, coordinates and modifier keys.
+
+The offline window test covers three timing cases, two press types and four modifier combinations. These deliberately force the old and new locations apart, so the counts below are not gameplay failure rates.
+
+| Failures out of 24 | Previous | This build |
+| --- | ---: | ---: |
+| Stale hover | 22 | 0 |
+| Wedge followed a stale system position while pressed | 21 | 0 |
+| Unexpected button sequence | 0 | 0 |
+
+The mouse suite also passed 120 consecutive runs with simulated input. It exercises the window hook in an inactive test window, including free look, right hold, overlapping buttons, an interrupted tap and loss of focus. Testing this change with a physical headset remains outstanding.
+
+**Head turns during a hold.** In one recorded turn the camera rotated 36° while the pointer was hidden. Comparing only the endpoints made a smooth rotation look like a camera cut. The renderer now follows the intervening poses and the depth under the last free mouse position. It keeps the wedge hidden and does not renew the game’s input mapping. This uses the existing nonblocking depth queue for at most half a second after the last visible pick. A long hold, a cut or a teleport still invalidates the contact.
+
+The hardware bridge test fed alternating near and far surfaces through the D3D11 queue in Fixed and Orbit modes. The returning contact matched an uninterrupted pointer on both turn directions. A separate test covered 162 turns of 36° to 68° and five cases requiring a reset.
+
+**Replay.** Three local recordings supplied camera poses, source depth, per-eye fields of view and readback timing. The replay moves an imaginary mouse around the centre and edges, simulates repeated holds of one to eight source frames, then compares the returning ray to a continuously visible pointer at the same mouse location. The synthetic hand can move two pixels at release. It tests whether hiding the pointer changes the result. It cannot tell which object the game selected.
+
+| Information available during a hold | Missing returns | Returns over 1° from reference | Largest measured difference |
+| --- | ---: | ---: | ---: |
+| Elapsed time only | 36 | 234 | 41.53° |
+| Camera poses only | 0 | 44 | 7.26° |
+| Poses with every third depth sample omitted | 0 | 11 | 5.95° |
+| Poses with recorded depth | 0 | 0 | <0.001° |
+
+Each row used 6,048 returns. An additional 216 had no recent paired pose at the end of the recordings. Missing tips are counted separately. The partial-depth test shows that heavy readback loss can still change which surface anchors a later gesture.
+
+Build the optional `ReplayPress` target and pass it one or more Fixed Mode frame audit directories, each with a single series. Use the `pointer-study` and `pointer-planes` markers for this local audit. The latter can save up to 2.4 GB per recording. The tool reads the existing files without launching the game or generating input. The headset package does not record this data.
+
+For local frame audits, `tools/MeasureClicks.py --client WIDTH HEIGHT <audit-directory>` now distinguishes the incoming hover from the last hover passed on by the hook before the original press. A delayed click keeps its original Windows message timestamp. The report leaves unmatched, late or ambiguous deliveries blank. A forwarded hover alone cannot establish which object GW2 ultimately selected.
 
 ## Lighting and geometry in 0.9.49.32
 

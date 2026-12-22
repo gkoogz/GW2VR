@@ -4,13 +4,33 @@ from pathlib import Path
 
 try:
     import numpy as np
-    from MeasureClicks import concordance, review
+    from MeasureClicks import concordance, read_buttons, review
 except ModuleNotFoundError:
     np = None
 
 
 @unittest.skipIf(np is None, "NumPy is optional")
 class TestMeasureClicks(unittest.TestCase):
+    def test_queued_press_keeps_its_own_hover(self):
+        # A rapid second click can arrive before the first has left the
+        # queue. Use the original timestamp, not the sampling clock.
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "pointer.tsv"
+            lines = ["90 button 5 7 513 1 0 0 0 0 0 0 0 0 71",
+                     "90 hoverAtPress 9 8 513 1 0 0 0 0 0 0 0 0 0",
+                     "102 button 6 7 515 5 0 0 0 0 0 0 0 0 92",
+                     "103 sentHover 12 8 513 1 0 0 0 0 0 0 0 0 71",
+                     "104 sentHover 20 8 515 5 0 0 0 0 0 0 0 0 92"]
+            p.write_text("\n".join(lines))
+            first, second = read_buttons(p)
+            self.assertEqual(first[3:], [(9, 8), (13, (12, 8))])
+            self.assertEqual(second[3:], [None, (2, (20, 8))])
+            for extra in (lines[0], lines[3]):
+                p.write_text("\n".join(lines+[extra]))
+                self.assertIsNone(read_buttons(p)[0][4])
+            p.write_text("\n".join(lines[:3]+[lines[3].replace("103 ", "331 ")]))
+            self.assertIsNone(read_buttons(p)[0][4])
+
     def test_where_the_press_landed(self):
         # The old hover was at 45. The eye shows 44, repeats it, then
         # jumps to 118. The repeated sample must not hide the difference.

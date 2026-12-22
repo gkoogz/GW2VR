@@ -109,7 +109,20 @@ struct PointerPick {
     int px{},py{};
     float orbitOrigin[3]{},lastFeet[3]{};
     uint64_t orbitTime{};
-    void clear() noexcept {aim.reset();depth.clear();contact={};orbitTime=0;}
+    struct Hand {int x{},y{},width{},height{};} last;
+    void clear() noexcept {aim.reset();depth.clear();contact={};orbitTime=0;last={};}
+    void hidden(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,const float* avatar,
+                const float* arm,bool orbit,const PointerView& headset) noexcept {
+        contact={};
+        if(!device || !world.depth || !avatar || !last.width || !last.height ||
+           orbit!=bool(orbitTime) || (!orbit && !arm) || !aim.canFollow(now)) {
+            aim.hidden(now);depth.clear();return;
+        }
+        // The desktop can cross a depth edge during a brief camera hold.
+        // Follow the last hand position using the existing nonblocking
+        // reads. Never use GW2's temporary recenter position as a pick.
+        sample(device,world,now,avatar,true,orbit?orbitOrigin:arm,&headset,false);
+    }
     PointerField update(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,
                         const float* avatar,int x,int y,int width,int height,bool compensate,
                         const float* arm=nullptr,bool orbit=false,const PointerView* headset=nullptr) {
@@ -126,11 +139,25 @@ struct PointerPick {
             std::copy_n(avatar,3,lastFeet);
             arm=orbitOrigin;
         } else if(orbitTime) clear();
+        last={x,y,width,height};
+        return sample(device,world,now,avatar,compensate,arm,headset,true);
+    }
+private:
+    PointerField sample(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,
+                        const float* avatar,bool compensate,const float* arm,
+                        const PointerView* headset,bool visible) noexcept {
+        const auto [x,y,width,height]=last;
         const float u=(x+.5f)/width,v=(y+.5f)/height;
         const auto was=aim.field().at(u,v);
         inverse=depth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
-        const auto f=aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm,
-                                depth.submitted,depth.patch(),headset);
+        if(visible) aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm,
+                               depth.submitted,depth.patch(),headset);
+        else {
+            aim.hidden(now,world.camera,world.lens,avatar,arm,headset,inverse,&depth.sample,
+                       depth.submitted,depth.patch());
+            if(!aim.canFollow(now)) {depth.clear();return {};}
+        }
+        const auto f=aim.field();
         px=PointerField::pixel(x,width,f.x);py=PointerField::pixel(y,height,f.y);
         contact=aim.contact();
         // pixel() preserves the physical endpoints, including the last
@@ -140,9 +167,9 @@ struct PointerPick {
             if(y==0 || y==height-1) contact.y=v;
         }
         if(!contact.at(px,py,width,height)) contact={};
-        const auto sample=PointerSample::capture(world.camera,world.lens,avatar,u,v,
-                                                 (px+.5f)/width,(py+.5f)/height,depth.submitted,arm);
-        depth.submit(device,world.depth,now,sample,world.farMetres);
+        const auto ray=PointerSample::capture(world.camera,world.lens,avatar,u,v,
+                                              (px+.5f)/width,(py+.5f)/height,depth.submitted,arm);
+        depth.submit(device,world.depth,now,ray,world.farMetres);
         return f;
     }
 };
