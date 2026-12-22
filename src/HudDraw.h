@@ -2,17 +2,19 @@
 #include "Bridge.h"
 #include "HudPlacement.h"
 #include "Settings.h"
+#include <array>
 
 namespace vr {
 // A single snapshot and rectangle partition for both eyes. Submit after
 // world post-processing, before the stereoscopic pointer.
 class HudDraw {
     struct Rect {
-        float u0,v0,u1,v1,z;
+        float u0,v0,u1,v1,z,clipTop,clipBottom;
     };
     struct Params {
-        float panel[16],skills[16],world[16];
-        float atlas[4];
+        float desk[16],world[16];
+        struct Patch {float flat[4],arc[4];} panel,skills;
+        float shape[4],grid[4],atlas[4];
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_;
@@ -23,6 +25,10 @@ class HudDraw {
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11RasterizerState> raster_;
     std::shared_ptr<const HudFrame> frame_;
+    // One strip per band. Shorter spans need fewer vertices. Keep the
+    // full-width crossing window last in the largest group.
+    static constexpr std::array<unsigned,4> columns{12,32,64,96};
+    std::array<unsigned,columns.size()> bands_{};
     unsigned capacity_{},panels_{},words_{};
     bool ready_{};
     bool init(ID3D11Device*);

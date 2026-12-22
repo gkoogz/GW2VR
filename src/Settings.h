@@ -34,7 +34,7 @@ struct Settings {
     unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
     // Independent of Depth Mode's full game image.
     bool gameHud = true, worldLabels = true;
-    float hudSize = 100.f, skillDrop = 58.5f;
+    float hudSize = 100.f, skillDrop = 58.5f, hudCurve = 100.f;
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
     static Settings read(const std::filesystem::path&);

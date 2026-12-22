@@ -28,58 +28,85 @@ Eye pose(float x=0,float yaw=0,float pitch=0) {
     e.orientation[3]=std::cos(a)*std::cos(b);
     return e;
 }
+// The wedge's contact and the artwork must meet even when the contact
+// is far from either tangent centre and the two eye frusta differ.
+void verifyPoint(const P& surface,const Eye& eye,float u,float v,float scale,bool mustFit=false){
+    float transform[16]{},tip[16]{};
+    expect(surface.matrix(eye,scale,transform) && surface.pointer(eye,scale,u,v,tip),"Invalid panel pose");
+    const auto a=surface.point(u,v);
+    Eye physical=eye;for(auto& p:physical.position)p*=scale;
+    float ref[16]{},clip[4]{};
+    expect(eyePointMatrix({{1,1},1,0,.08f},physical,ref),"Reference projection");
+    for(unsigned i=0;i<4;++i){
+        expect(std::abs(transform[i]-ref[i])<1.e-6f,"Desk scale moved a panel");
+        clip[i]=a.x*ref[i]+a.y*ref[i+4]+ref[i+8]+a.z*ref[i+12];
+        expect(std::abs(clip[i]-(tip[i]*(2*u-1)+tip[i+4]*(1-2*v)+tip[i+12]))<2e-5f,
+               "Cursor missed a panel texel");
+    }
+    if(mustFit)expect(clip[3]>0 && std::abs(clip[0])<.96f*clip[3] && std::abs(clip[1])<.96f*clip[3],
+                      "Main HUD outside one eye");
+}
+void facing(const P& panel,float u,float v){
+    const auto p=panel.point(u,v),a=panel.point(u-.001f,v),b=panel.point(u+.001f,v);
+    const auto t=panel.point(u,v-.001f),d=panel.point(u,v+.001f);
+    auto distance=[](P::Point p){return std::hypot(p.x,p.y,p.z);};
+    auto delta=[](P::Point a,P::Point b){return P::Point{a.x-b.x,a.y-b.y,a.z-b.z};};
+    auto across=delta(b,a),down=delta(d,t);
+    expect(std::abs(distance(p)-P::distance)<.00001f,"A curved corner receded");
+    for(auto dir:{across,down})
+        expect(std::abs(p.x*dir.x+p.y*dir.y+p.z*dir.z)<.0005f*distance(p)*distance(dir),
+               "A HUD tangent no longer faces the seat");
+    expect(std::abs(distance(across)*panel.angleY/(distance(down)*panel.angleX)-1)<.0015f,
+           "Curving the HUD stretched a small icon");
+}
 void placement(){
     Settings s;
-    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop,"HUD defaults");
+    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
+           s.hudCurve==P::defaultCurve,"HUD defaults");
     auto panel=P::fit(16.f/9,s.hudSize,s.skillDrop);
-    // Clearance for the closest end of the Fixed Mode wheel range.
     expect(depression(panel.point(.5f,.895f))>51.4f && depression(panel.point(.5f,1))<59,
            "Skills cover the avatar or sit outside the bottom of the measured view");
     for(bool left:{true,false}){
         auto e=pose(left?-.016f:.016f);
         e.left=left?-1.70475388f:-1.21580529f;e.right=left?1.1867528f:1.667855f;
         e.down=left?-1.74230444f:-1.724025f;e.up=left?1.16351247f:1.17566f;
-        const auto main=P::frame(16.f/9,s.hudSize);
-        // Measured asymmetric Steam Frame views. Both eyes need the
-        // minimap and chat, even with 2x world scale and level gaze.
-        float m[16]{},tip[16]{};
-        expect(main.matrix(e,2,m) && main.pointer(e,2,tip),"Panel lost recentered pose");
-        for(float u:{0.f,.85f,1.f})for(float v:{0.f,.72f,1.f}){
-            float clip[4]{};
-            for(int k=0;k<4;++k){
-                clip[k]=m[k]*u+m[k+4]*v+m[k+12];
-                expect(std::abs(clip[k]-(tip[k]*(2*u-1)+tip[k+4]*(1-2*v)+tip[k+12]))<1e-5f,
-                       "Cursor missed a panel texel");
-            }
-            expect(clip[3]>0 && std::abs(clip[0])<.96f*clip[3] && std::abs(clip[1])<.96f*clip[3],
-                   "Main HUD outside one eye");
+        for(float curve:{0.f,40.f,100.f}){
+            const auto main=P::frame(16.f/9,s.hudSize,curve);
+            const auto bar=P::fit(16.f/9,s.hudSize,s.skillDrop,curve);
+            for(float u:{0.f,.15f,.5f,.85f,1.f})for(float v:{0.f,.72f,1.f})
+                verifyPoint(main,e,u,v,2,true);
+            for(float u:{.32f,.5f,.68f})verifyPoint(bar,e,u,.93f,2);
         }
     }
     for(float aspect:{1.f,4.f/3,16.f/9,21.f/9,32.f/9})
-        for(float size:{P::minSize,s.hudSize,P::maxSize}) {
-            auto fit=P::fit(aspect,size,s.skillDrop);
-            expect(std::abs(depression(fit.point(.5f,1))-s.skillDrop)<.001f,"HUD resize moved skill bar");
-            expect(std::abs(fit.halfWidth/fit.halfHeight-aspect)<.001f,"HUD artwork stretched");
-            for(float yaw:{0.f,-18.f,57.f})
-                for(float pitch:{0.f,11.f,-39.f}) {
-                    Eye eye=pose(-.032f,yaw,pitch);
-                    float m[16]{},b[16]{};
-                    expect(fit.matrix(eye,1,m),"Invalid physical panel");
-                    eye.position[0]/=1.875f;
-                    expect(fit.matrix(eye,1.875f,b),"Invalid world scale");
-                    for(unsigned i=0;i<16;++i)expect(std::abs(m[i]-b[i])<1e-5f,"World scale moved desk controls");
-                    const auto p=fit.point(.21f,.87f);
-                    float ref[16]{};
-                    eye.position[0]*=1.875f;
-                    expect(eyePointMatrix({{1,1},1,0,.08f},eye,ref),"Reference projection");
-                    for(int i=0;i<4;i++)
-                        expect(std::abs(p.x*ref[i]+p.y*ref[4+i]+ref[8+i]+p.z*ref[12+i]-
-                            (.21f*m[i]+.87f*m[4+i]+m[i+12]))<2e-5f,"Panel moved with the headset");
+        for(float size:{P::minSize,s.hudSize,P::maxSize})
+            for(float curve:{0.f,36.f,100.f}){
+                const auto fit=P::fit(aspect,size,s.skillDrop,curve);
+                const auto main=P::frame(aspect,size,curve);
+                expect(std::abs(depression(fit.point(.5f,1))-s.skillDrop)<.001f,"Resize or curve moved the bar");
+                expect(std::abs(fit.halfWidth/fit.halfHeight-aspect)<.001f,"HUD artwork stretched");
+                if(curve==0) {
+                    const auto a=main.point(.91f,.76f);
+                    expect(std::abs(a.z-P::distance)<.0001f &&
+                           std::abs(a.x-P::distance*.82f*main.halfWidth)<.0001f &&
+                           std::abs(a.y+P::distance*.62f*main.halfHeight)<.0001f,"Flat mode changed");
                 }
-        }
+                for(float u:{0.f,.21f,.5f,.8f,1.f})if(curve==100){
+                    for(float v:{0.f,.45f,1.f})facing(main,u,v);
+                    for(float v:{.82f,.945f,1.f})facing(fit,u,v);
+                }
+                for(float yaw:{0.f,-18.f,57.f})for(float pitch:{0.f,11.f,-39.f}){
+                    Eye eye=pose(-.032f,yaw,pitch);
+                    verifyPoint(fit,eye,.21f,.87f,1);
+                    eye.position[0]/=1.875f;
+                    verifyPoint(fit,eye,.93f,.98f,1.875f);
+                    verifyPoint(main,eye,.17f,.12f,1.875f);
+                }
+            }
     float m[16]{};
     expect(!P::fit(0,s.hudSize,s.skillDrop).matrix(pose(),1,m) &&
-           !panel.matrix(pose(),std::numeric_limits<float>::quiet_NaN(),m),"Invalid input accepted");
+           !panel.matrix(pose(),std::numeric_limits<float>::quiet_NaN(),m) &&
+           !panel.pointer(pose(),1,1.1f,.45f,m),"Invalid input accepted");
 }
 void movement(){
     constexpr int w=160,h=90,stride=167;

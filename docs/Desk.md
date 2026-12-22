@@ -13,7 +13,7 @@ When you steer with the right button, the view follows the horizontal mouse move
 
 ## Health, skills and names
 
-Face your desk and press **Ctrl+Alt+C**. Glance below your character for the skill bar. To move it up, lower **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. [HUD controls and limitations](Interface.md) explains which labels can appear in 3D. Press **Ctrl+Alt+B** for the full game screen and again to return.
+Face your desk and press **Ctrl+Alt+C**. Glance below your character for the skill bar. To move it up, lower **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. The edges of both panels bend toward your seat. Reduce **HUD curvature** for a gentler bend or set it to 0% for flat panels. [HUD controls and limitations](Interface.md) explains which labels can appear in 3D. Press **Ctrl+Alt+B** for the full game screen and again to return.
 
 ## Camera position and pointer
 

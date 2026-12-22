@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.50.0** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.50.1** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [Rendering tests](docs/Review49.md)
 
@@ -15,7 +15,7 @@ In **True VR Mode**, glance down for health and skills. The rest of the HUD sits
 
 Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** uses GW2’s camera distance and shoulder offset, then updates the orbit for the current headset pose. In Fixed Mode, scroll over the game to set your distance. Height adjusts automatically.
 
-In **Ctrl+Alt+V → Settings → True VR interface**, adjust HUD size and how far down to place the skill bar. Flat panels and 3D text have separate switches. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. Use **Ctrl+Alt+B** for the full game screen when you need a large window.
+In **Ctrl+Alt+V → Settings → True VR interface**, adjust HUD size, curvature and how far down to place the skill bar. The panels curve toward you horizontally and vertically by default. Panels and 3D text have separate switches. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. Use **Ctrl+Alt+B** for the full game screen when you need a large window.
 
 Open **Ctrl+Alt+V → Settings → Eye resolution**. Drag the scale from 50% to 200% in steps of 5%, or type the width of a square eye image under **Custom**. Choose **Apply resolution** to resize both eyes together. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 

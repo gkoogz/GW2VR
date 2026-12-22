@@ -1015,11 +1015,14 @@ struct Addon {
         changed|=ImGui::Checkbox("Show game HUD",&settings.gameHud);
         if(settings.gameHud) {
             changed|=ImGui::SliderFloat("HUD size",&settings.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("HUD curvature",&settings.hudCurve,0.f,100.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("At 100%% the panels curve toward your seat on both axes. Set to 0%% for flat panels.");
             changed|=ImGui::SliderFloat("Skill bar angle",&settings.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.0f deg down",ImGuiSliderFlags_AlwaysClamp);
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Higher angles lower the bar. Recenter with Ctrl+Alt+C while facing your desk.");
             if(ImGui::SmallButton("Reset HUD position")) {
                 settings.hudSize=Settings{}.hudSize;
                 settings.skillDrop=HudPlacement::defaultDrop;
+                settings.hudCurve=HudPlacement::defaultCurve;
                 changed=true;
             }
         }
@@ -1434,11 +1437,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 0}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 1}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 0}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 1}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

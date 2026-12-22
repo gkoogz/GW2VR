@@ -3613,7 +3613,7 @@ public:
         data.up[1]=-(y+q[3]*b+iz*a-ix*c);
         data.up[2]=-(uz+q[3]*c+ix*b-iy*a);
         if(control){
-            if(!control->pointer(eye,scale,data.transform))return false;
+            if(!control->pointer(eye,scale,f.cursorX,f.cursorY,data.transform))return false;
             data.uv[0]=-2;
             data.tipUV[0]=data.handX=f.cursorX;
             data.tipUV[1]=data.handY=f.cursorY;

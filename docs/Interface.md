@@ -8,11 +8,12 @@ Open **Ctrl+Alt+V → Settings → True VR interface**.
 
 | Setting | What changes |
 | --- | --- |
-| **Show game HUD** | Shows the flat game controls, including the separate skill bar. Turn this off to see just the world and any enabled 3D labels. |
+| **Show game HUD** | Shows the game controls, including the separate skill bar. Turn this off to see just the world and any enabled 3D labels. |
 | **HUD size** | Scales the panels from 70% to 130%. The default is 100%. It leaves camera distance and eye resolution alone. |
+| **HUD curvature** | At the default 100% the panels curve around your seat in both directions, so the skill icons face up toward you and the corners turn inward. Use 0% for flat panels. |
 | **Skill bar angle** | Moves the lower edge from 32° to 67° below level. Decrease it to bring the bar up. Increase it to leave more room for the character. The default is 58.5°. |
-| **Reset HUD position** | Restores size and angle. Use **Ctrl+Alt+C** to change where the desk faces. |
-| **Names and combat text in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the flat HUD. |
+| **Reset HUD position** | Restores size, angle and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
+| **Names and combat text in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 
 Use the tip of the wedge to point. Over a visible control the add-on uses the original client pixel for both the hover and the two eyes. Elsewhere it can correct the pointer for the different game and headset cameras. GW2 still determines whether a click hits a button or a target.
 
@@ -25,7 +26,7 @@ Press **Ctrl+Alt+B** for the full game screen if you need a large window, a dens
 3. [HudQuads](../src/HudQuads.cpp) observes six-index draws between the world and HUD boundaries. It copies four vertices and two small constant buffers for up to 192 candidates into a single staging buffer. A match requires consistent UI dimensions, projection, atlas coordinates, clip planes and a plausible range. The observed range plus its depth allowance gives axial distance after conversion to metres. This interpretation of shader inputs is empirical. If the layout changes or the batch is still busy, the next step can work without it.
 4. [HudLabels](../src/HudLabels.cpp) requires visible marks in the final image before detaching a matched rectangle. For other text, including damage numbers, it groups strokes and outlines, protects common panel regions and looks below each word for character surfaces or a well-supported foreground edge. Each accepted word gets one distance even when its last letters have sky behind them. Color helps group text. The renderer never assigns faction or identity.
 5. A rising number can briefly reuse a measured distance if its new ink matches the previous position projected into the new camera. Predictions expire 260 ms after the last direct measurement. Missing ink cannot keep a label alive. Labels older than 120 ms and panels older than 180 ms are withheld. A world change invalidates the pair.
-6. [HudDraw](../src/HudDraw.cpp) cuts recognized words out of the panel and projects them from the capture camera into each eye. For overlapping rectangles only the later draw gets the shared pixels. A closer name has more binocular disparity. The main panel and lower skill bar each use the recentered physical pose. [HudPlacement](../src/HudPlacement.h) shares their transforms with the pointer.
+6. [HudDraw](../src/HudDraw.cpp) cuts recognized words out of the panel and projects them from the capture camera into each eye. For overlapping rectangles only the later draw gets the shared pixels. A closer name has more binocular disparity. The main panel and lower skill bar each use the recentered physical pose. [HudPlacement](../src/HudPlacement.h) shares their transforms with the pointer. The default surface is a sphere centered at the recentered eye position. The mapping keeps small icons at the same local scale in both directions. The cursor tip follows the curved surface at the game pixel, with the body of the wedge tangent there. World labels stay separate from this surface.
 
 The shipping HUD path keeps the images in memory. Its local diagnostics count frames, masks and labels without saving text, coordinates or HUD screenshots. The ordinary scene recorder finishes before the HUD pass.
 
