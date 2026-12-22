@@ -184,13 +184,16 @@ struct Fixture {
             ctx->PSGetShaderResources(i,1,&resource);
             expect(!resource,"Input left bound");
         }
-        ctx->CopyResource(staging.Get(),image.Get());
+        return readback(image.Get(),staging.Get(),w,h);
+    }
+    Image readback(ID3D11Texture2D* image,ID3D11Texture2D* staging,UINT w,UINT h) {
+        ctx->CopyResource(staging,image);
         Image result{w,h,std::vector<uint32_t>(size_t(w)*h)};
         D3D11_MAPPED_SUBRESOURCE map{};
-        check(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&map),"Lighting test readback");
+        check(ctx->Map(staging,0,D3D11_MAP_READ,0,&map),"Lighting test readback");
         for(UINT y=0;y<h;++y)
             std::memcpy(result.rgb.data()+size_t(y)*w,static_cast<const BYTE*>(map.pData)+y*map.RowPitch,w*4);
-        ctx->Unmap(staging.Get(),0);
+        ctx->Unmap(staging,0);
         return result;
     }
 };
@@ -1862,10 +1865,71 @@ void clearGlassSky(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: foreground lattice stays in both eyes without a duplicate in direct or retained sky.");
 }
+// Simulate the same physical scene in three different game scales.
+// The emitter and ring must agree pixel for pixel in each eye, including
+// when depth comes from a tilted control instead of a world surface.
+void pointerScale(Fixture& f) {
+    auto mouse=f.frame;
+    auto& m=mouse.info;
+    const auto skill=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);
+    constexpr auto fmt=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const float clear[]{0,0,1,1};
+    const auto image=f.texture(W,H,fmt,D3D11_BIND_RENDER_TARGET);
+    const auto staging=f.texture(W,H,fmt,0);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(image.Get(),nullptr,&target),"Pointer scale target");
+    unsigned cases=0;
+    for(float side:{-.032f,.032f})for(float depth:{0.f,1.f,2.f,12.f,28.f})
+        for(float u:{.32f,.5f,.69f}) {
+        Image expected{};
+        for(float scale:{1.f,.5f,2.f}) {
+            const float offset=side/scale;
+            auto eye=pose(offset);
+            eye.left+=side<0?-.15f:.15f;
+            eye.right+=side<0?-.15f:.15f;
+            m.cursorX=u;
+            m.cursorY=depth?.43f:skill.pivot;
+            m.camera.position[0]=.08f/scale;
+            if(depth){
+                std::vector<float> scene(W*H,depth/(scale*m.zFar));
+                mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,scene.data());
+            } else {
+                const float angle=-.5f*std::atan2(skill.sine,skill.cosine);
+                eye.orientation[0]=std::sin(angle);
+                eye.orientation[3]=std::cos(angle);
+                mouse.depth.Reset();
+            }
+            f.ctx->ClearRenderTargetView(target.Get(),clear);
+            expect(f.lit.pointer(f.ctx.Get(),target.Get(),W,H,eye,f.frame.info.camera,
+                                 mouse,offset,depth?nullptr:&skill,scale),"Lost scaled beam");
+            auto view=f.readback(image.Get(),staging.Get(),W,H);
+            if(scale==1) {
+                expected=std::move(view);
+                auto ink=[&](float x,float y) {
+                    for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)
+                        if(expected.at(UINT(int(x)+i),UINT(int(y)+j))!=blue)return true;
+                    return false;
+                };
+                const float cx=-eye.left*250,cy=eye.up*250;
+                expect(ink(cx+250*(.15f-side)/.76f,cy+250*.15f/.76f),"Missing emitter apex");
+                const auto panel=skill.point(u,skill.pivot);
+                const float x=depth ? 2*u-1+(.08f-side)/depth :
+                    (panel.x-side)/std::hypot(panel.y,panel.z);
+                expect(ink(cx+250*x,depth?H*m.cursorY:cy),"Missing beam contact");
+            } else {
+                expect(view.rgb==expected.rgb,"Changing world scale displaced a physical pointer");
+                ++cases;
+            }
+        }
+    }
+    std::printf("PASS: %u per-eye world and panel emitter comparisons across 0.5x, 1x and 2x.\n",cases);
+}
+
 void pointerStereo(bool hardware=false) {
     Fixture f(hardware);
     f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
     f.upload();
+    pointerScale(f);
     Sample mouse=f.frame;
     f.pointer=&mouse;
     auto& m=mouse.info;

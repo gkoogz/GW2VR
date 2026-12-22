@@ -24,6 +24,7 @@ The following observations come from separate tests. They measure different part
 | Check | Result |
 | --- | --- |
 | GW2 at practice golems with simulated head turns | GW2 selected a heavy golem and the stereo ring landed on that model. The hover and mapped point agreed at the delivered press. A separate ground click also agreed. Ground-targeted skill impact still needs a placement test. |
+| Stereo pointer at different world scales | On the software renderer, the pointer pixels matched at 0.5×, 1× and 2× when physical distances were held constant. Both asymmetric views covered the skill bar and surfaces at 1, 2, 12 and 28 metres. |
 | Combat text during one recorded fight | 8,549 of 8,576 captured digit observations joined world-space hits. The count includes repeated frames. It cannot detect a digit the extractor never saw. |
 | Fixed observer replay of 11 stationary names | Relative to the previous version, same-tick resets fell from 594 to zero. Steps over two pixels fell from 158 to 24 at a reference focal length of 1,028 pixels. Initial range estimates can still drift. |
 | Recorded timing in the steering replay | The 95th percentile difference between requested and presented yaw fell from 3.61° to 3.16°. Physical mouse feel still needs a headset check. |
@@ -38,11 +39,11 @@ Build the [Release targets](../README.md#build-the-headset-add-on) with tests en
 
 ```powershell
 cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure -R '^(MouseHandoff|HeadHold|Strafe|DisplayPan|DragRecovery|LeftDrag|CameraAim|DrawBatch|SharedLightSoftware|HudSoftware|LabHost|LabRetry)$'
+ctest --test-dir build -C Release --output-on-failure -R '^(MouseHandoff|HeadHold|Strafe|DisplayPan|DragRecovery|LeftDrag|CameraAim|DrawBatch|SharedLightSoftware|HudSoftware|LabHost|LabRetry|LitStereo)$'
 ```
 
 The second group includes GPU tests. Use a stable system. These tests do not launch GW2.
 
 ```powershell
-ctest --test-dir build -C Release --output-on-failure -R '^(Bridge|HudHardware|Material|SharedLight|LitStereo|PlayerCaptureHardware)$'
+ctest --test-dir build -C Release --output-on-failure -R '^(Bridge|HudHardware|Material|SharedLight|PlayerCaptureHardware)$'
 ```
