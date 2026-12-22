@@ -16,6 +16,7 @@
 #include <openxr/openxr_platform.h>
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
+#include "ImportWindow.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
 #include "XrVisibility.h"
@@ -594,6 +595,7 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
         lab::DisplayWait displayWait; // joined before Runtime releases the session
         StereoPacing stereoPacing;
+        [[maybe_unused]] ImportWindow importWindow;
 #endif
         Settings s;
         {
@@ -840,7 +842,21 @@ void Session::run(LUID adapter) {
             lab::stage(16);
 #endif
 #ifdef GW2VR_LAB
-            const auto submitting=CameraTrack::now();
+            // Both swapchain images have been released. Detach this
+            // pair's counters before a new packet can populate the next.
+            StereoPacing::Work work;
+            work.packet=r.materialEyes.takeImport();
+            const auto rendered=CameraTrack::now();
+            auto submitting=rendered;
+#ifndef GW2VR_EYE_AUDIT
+            const auto world=projected && geometrySelected?reader.frame.info.generation:0;
+            if(importWindow.open(world,rendered,float(time.predictedDisplayPeriod)*1.e-6f,
+                                 float(rendered-begun),work.packet.upload) && allowImport() &&
+               r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get())) {
+                submitting=CameraTrack::now();
+                work.launch=float(submitting-rendered);
+            }
+#endif
 #endif
             xr(xrEndFrame(r.session, &end), "Submit XR frame");
 #ifdef GW2VR_EYE_AUDIT
@@ -850,16 +866,15 @@ void Session::run(LUID adapter) {
             if(!projected) lab::shown=0;
             StereoPacing::Report window{};
             const auto submitted=CameraTrack::now();
-            StereoPacing::Work work;
             work.prediction=double(time.predictedDisplayTime)*1.e-6;
             work.age=lab::ageMs.load();
-            work.packet=r.materialEyes.takeImport();
-            if(r.locateAt>=begun && r.locateAt<=submitting) {
+            if(r.locateAt>=begun && r.locateAt<=rendered) {
                 work.prepare=float(r.locateAt-begun);
-                work.eyes=float(submitting-r.locateAt);
+                work.eyes=float(rendered-r.locateAt);
                 work.submit=float(submitted-submitting);
             }
 #ifndef GW2VR_EYE_AUDIT
+            importWindow.finish(submitted,work.submit,work.launch);
             work.gpu=r.gpuTime.take();
             if(projected && geometrySelected && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());

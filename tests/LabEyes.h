@@ -530,9 +530,11 @@ public:
             !panorama && !liveFront && !menuActive_ && shown.load()==sequence_ &&
             consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
     }
-    void afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    bool afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         deferredToEnd_=false;
-        if(acceptsEarlyPacket()) beginImport(device,ctx,true);
+        if(!acceptsEarlyPacket()) return false;
+        beginImport(device,ctx,true);
+        return importedThisFrame_;
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& fresh,bool lockHeading=true,
                  unsigned cameraOrigin=0,TrackedView tracked={},bool preferSubmission=false) {

@@ -45,6 +45,7 @@ Frame lastFrame();
 void onNextPair(void (*deliver)());
 void onNextWait(void (*deliver)());
 void onNextBegin(void (*deliver)());
+void paceOnEnd(bool enabled);
 #endif
 PoseStats stats(int token);
 void reset(LUID adapter);

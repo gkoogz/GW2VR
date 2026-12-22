@@ -31,6 +31,20 @@ class MeasurePlayer(unittest.TestCase):
         self.assertEqual(data["suspect_windows"], [2])
         self.assertEqual(summarize(list(windows([WORLD, good])))["inputs"], {})
 
+    def test_player_holds(self):
+        report = TAG + ("Player cadence 1. Continuous intervals / changes 389/254. "
+                        "Holds reaching 100 / 200 ms 0/1. Longest 380.25 ms. "
+                        "Early builds 20, peak launch 1.15 ms.")
+        values = summarize(list(windows([WORLD, report, report, PLAYER, WORLD, PLAYER,
+                                         WORLD, report.replace("cadence 1", "cadence 2"), PLAYER])))
+        self.assertEqual(values["windows"], 3)
+        self.assertEqual(values["cadence"], dict(windows=1, continuous=389, advances=254,
+                         holds_100=0, holds_200=1, longest_ms=380.25, early_builds=20,
+                         peak_launch_ms=1.15))
+        self.assertEqual(summarize(list(windows([WORLD, PLAYER])))["cadence"], {})
+        with self.assertRaises(ValueError):
+            list(windows([WORLD, report.replace("389", "410"), PLAYER]))
+
     def test_separate_clocks(self):
         data = summarize(list(windows([WORLD, TAG + "Travel 1.", PLAYER] * 2)))
         self.assertEqual(data["windows"], 2)

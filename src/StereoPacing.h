@@ -15,7 +15,7 @@ public:
     // respective calls. A delayed GPU query belongs to an earlier pair.
     struct Work {
         double prediction{};
-        float prepare{},eyes{},submit{},gpu{};
+        float prepare{},eyes{},submit{},gpu{},launch{};
         unsigned age{};
         struct Import {
             float fence{},decode{},queue{},upload{};
@@ -27,6 +27,8 @@ public:
         float period{},maxPeriod{},elapsedMs{},p95{},peak{},reachStep{},heightStep{};
         unsigned periodChanges{};
         unsigned reuses{};
+        unsigned launched{},poseIntervals{},poseChanges{},held100{},held200{};
+        float maxLaunch{},maxHold{};
         unsigned serial{},predictionGaps{},workOver{},workOverFresh{},imports{},gpuSamples{},gpuOver{};
         float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
         float averageAge{},maxAge{},maxSceneGap{};
@@ -38,6 +40,8 @@ private:
     std::array<unsigned,buckets> spread_{};
     Report sample_{};
     double start_{},last_{},prediction_{},lastFresh_{};
+    uint64_t pose_{};
+    double poseStart_{};
     unsigned serial_{};
     uint64_t generation_{};
     unsigned scene_{},reuses_{};
@@ -79,7 +83,11 @@ public:
             sample_.shortened+=shortened;
             if(work.prediction>0 && prediction_>0 && work.prediction-prediction_>std::max(period,previousPeriod_)*1.5)
                 ++sample_.predictionGaps;
-            const bool over=work.prepare+work.eyes+work.submit>period;
+            const bool over=work.prepare+work.eyes+work.launch+work.submit>period;
+            if(work.launch>0) {
+                ++sample_.launched;
+                sample_.maxLaunch=std::max(sample_.maxLaunch,work.launch);
+            }
             sample_.workOver+=over;
             sample_.workOverFresh+=over && fresh;
             sample_.maxPrepare=std::max(sample_.maxPrepare,work.prepare);
@@ -115,6 +123,20 @@ public:
                 sample_.heightStep=std::max(sample_.heightStep,std::abs(height-height_));
             }
         }
+        // Measure unchanged player samples on the submission clock. The age
+        // of the input measures latency, which can be high even at a steady
+        // cadence. Do not join missing, invalid or reversed observations.
+        const auto pose=work.packet.evidence.actor.presented;
+        if(contiguous && pose && pose_ && pose>=pose_) {
+            const auto hold=ms-poseStart_,was=last_-poseStart_;
+            ++sample_.poseIntervals;
+            sample_.poseChanges+=pose!=pose_;
+            sample_.held100+=was<100 && hold>=100;
+            sample_.held200+=was<200 && hold>=200;
+            sample_.maxHold=std::max(sample_.maxHold,float(hold));
+        }
+        if(!contiguous || !pose || pose!=pose_)poseStart_=ms;
+        pose_=pose;
         scene_=scene;generation_=generation;last_=ms;prediction_=work.prediction;
         fixed_=fixed;back_=back;height_=height;previousPeriod_=period;
         if(ms-start_<5000) return false;

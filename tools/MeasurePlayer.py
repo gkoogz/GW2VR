@@ -11,6 +11,12 @@ from pathlib import Path
 WINDOW = re.compile(
     r"Stereo window (\d+)\. Intervals (\d+), fresh (\d+), period [^,]+, "
     r"changes \d+, elapsed ([\d.]+) ms,")
+CADENCE = re.compile(
+    r"Player cadence (\d+)\. Continuous intervals / changes (\d+)/(\d+)\. "
+    r"Holds reaching 100 / 200 ms (\d+)/(\d+)\. Longest ([\d.]+) ms\. "
+    r"Early builds (\d+), peak launch ([\d.]+) ms\.")
+CADENCE_KEYS = ("continuous", "advances", "holds_100", "holds_200", "longest_ms",
+                "early_builds", "peak_launch_ms")
 ACTOR = re.compile(
     r"Actor (\d+)\. Pairs (\d+)\. Near draws / fresh (\d+)/(\d+)\. "
     r"Joined pairs (\d+)\. Parts / streamed / animated / retained (\d+)/(\d+)/(\d+)/(\d+)\. "
@@ -50,6 +56,19 @@ def windows(lines):
                 pending = int(i), int(pairs), int(complete), float(ms)
             continue
         if pending is None:
+            continue
+        if text.startswith("Player cadence "):
+            m = CADENCE.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "continuous" not in evidence:
+                c = dict(zip(CADENCE_KEYS, (int(m[2]), int(m[3]), int(m[4]), int(m[5]),
+                                             float(m[6]), int(m[7]), float(m[8]))))
+                # A hold can reach 100 ms just before a reporting boundary
+                # and 200 ms just after. Count each crossing independently.
+                if not (max(c["advances"], c["holds_100"], c["holds_200"]) <=
+                        c["continuous"] <= pending[1] and c["early_builds"] <= pending[1] and
+                        math.isfinite(c["longest_ms"]) and math.isfinite(c["peak_launch_ms"])):
+                    raise ValueError(f"Inconsistent player timing at line {number}")
+                evidence.update(c)
             continue
         if text.startswith(("Geometry inputs ", "GPU readback ")):
             # The game emits these only in windows with relevant events.
@@ -106,7 +125,15 @@ def summarize(rows):
         if observed:
             inputs[group] = dict(reporting_windows=len(observed),
                                  **{key: sum(r[key] for r in observed) for key in keys})
-    return dict(windows=len(rows), elapsed_ms=round(ms, 2), totals=totals,
+    measured = [r for r in rows if "continuous" in r]
+    cadence = {}
+    if measured:
+        cadence = {k: sum(r[k] for r in measured)
+                   for k in ("continuous", "advances", "holds_100", "holds_200", "early_builds")}
+        cadence["windows"] = len(measured)
+        cadence["longest_ms"] = max((r["longest_ms"] for r in measured if r["continuous"]), default=None)
+        cadence["peak_launch_ms"] = max((r["peak_launch_ms"] for r in measured if r["early_builds"]), default=None)
+    return dict(windows=len(rows), cadence=cadence, elapsed_ms=round(ms, 2), totals=totals,
                 stereo_pairs_per_s=rates["intervals"], full_scenes_per_s=rates["scenes"],
                 joined_coverage=round(joined / totals["pairs"], 4),
                 observed_pose_changes_per_s=rates["changes"] if joined else None,

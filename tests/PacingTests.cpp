@@ -1,8 +1,55 @@
 #include "Pacing.h"
+#include "ImportWindow.h"
 #include "StereoPacing.h"
 #include "OrbitCapture.h"
 #include <iostream>
+namespace {
+bool importTiming() {
+    vr::ImportWindow q;
+    double ms=1;
+    auto opportunity=[&](float upload=2.f,float submit=55.f,float spent=3.f,
+                         float early=0.f,unsigned generation=4) {
+        const auto b=q.open(generation,ms,12.5f,spent,upload);
+        ms+=submit+early;
+        q.finish(ms,submit,early);
+        ms+=7;
+        return b;
+    };
+    for(int i=0;i<8;i++)if(opportunity(2,.7f))return false; // WaitFrame paced
+    if(opportunity() || opportunity() || opportunity() || !opportunity())return false;
+    if(opportunity(2,50,10) || !opportunity(2,50,2,8) || opportunity())return false;
+    // An expensive launch defers further attempts even after several short uploads.
+    for(int i=0;i<12;i++)if(opportunity())return false;
+    for(int i=0;i<24;i++)opportunity();
+    if(!opportunity() || opportunity(9) || opportunity() || opportunity(2,60,1,0,5))return false;
+    if(opportunity() || opportunity() || opportunity() || !opportunity())return false;
+    if(!opportunity(2,2) || opportunity())return false;
+    return !q.open(0,ms,12.5f,1,1) && !q.open(4,ms,0,1,1);
+}
+bool cadence() {
+    vr::StereoPacing p;
+    vr::StereoPacing::Report r;
+    for(unsigned i=0;i<=100;i++) {
+        vr::StereoPacing::Work w{};
+        // Two slow holds, one missing observation, then one crossing
+        // a reporting boundary. No double counting or invented change.
+        auto tick=i<5?1:i<10?2:i<21?0:i<48?i:i<54?48:i;
+        w.packet.evidence.actor.presented=tick;
+        w.launch=i==38?2.5f:0.f;
+        if(!p.pair(r,1000+i*100.,12.5f,1,1,0,0,false,0,w))continue;
+        if(i==50) {
+            if(r.held200!=3 || r.maxHold!=500 || r.launched!=1 || r.maxLaunch!=2.5f)return false;
+        } else if(i==100) {
+            return r.held100==46 && !r.held200 && r.maxHold==600 && !r.launched &&
+                   r.poseChanges==47 && r.poseIntervals==50;
+        } else return false;
+    }
+    return false;
+}
+}
 int main() {
+    if(!importTiming())return 31;
+    if(!cadence())return 32;
     vr::StereoPacing pace;
     vr::StereoPacing::Report result;
     const auto frame=[&](double ms,unsigned scene,float period=12.5f,uint64_t generation=4) {

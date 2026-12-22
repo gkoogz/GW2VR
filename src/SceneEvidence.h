@@ -1,9 +1,12 @@
 #pragma once
 #include <algorithm>
+#include <cstdint>
 namespace vr::scenery {
 // Only aggregate counts and maximum corrections leave the capture worker.
 // All positional evidence and short-lived object IDs stay in memory.
 struct PlayerEvidence {
+    // Per pair only. Aggregate evidence below deliberately drops the timestamp.
+    uint64_t presented{};
     unsigned pairs{},nearby{},fresh{},joined{},parts{},streamed{},animated{},retained{};
     unsigned changed{},reversed{},mixed{},unequal{},oldest{};
     struct Repair {

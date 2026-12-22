@@ -45,6 +45,7 @@ public:
         if(index!=1 || !base || !now || leftTime_!=now) return;
         leftTime_=0;
         ++out.pairs;
+        out.presented=0;
         out.nearby+=eye.nearby;
         out.fresh+=eye.fresh;
         bool mismatch=left_.count!=eye.count || left_.nearby!=eye.nearby || left_.fresh!=eye.fresh;
@@ -70,6 +71,7 @@ public:
         out.mixed+=mixed;
         out.unequal+=mismatch;
         if(!mixed && !mismatch && newest) {
+            out.presented=newest;
             out.changed+=newest!=last_;
             out.reversed+=newest<last_;
             last_=newest;

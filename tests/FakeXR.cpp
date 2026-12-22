@@ -283,6 +283,8 @@ XrResult XRAPI_CALL requirements(XrInstance instance, XrSystemId id, XrGraphicsR
 namespace fake {
 #ifdef GW2VR_TEST_HANDOFF
 static std::atomic<void(*)()> delivery{},onWait{},onBegin{};
+static std::atomic<bool> endPaced{};
+void paceOnEnd(bool enabled) {endPaced=enabled;}
 void onNextBegin(void (*deliver)()) {onBegin=deliver;}
 void onNextWait(void (*deliver)()) {onWait=deliver;}
 void onNextPair(void (*deliver)()) {delivery=deliver;}
@@ -320,7 +322,7 @@ void reset(LUID adapter) {
 #endif
     std::lock_guard guard(trackingLock);
 #ifdef GW2VR_TEST_HANDOFF
-    delivery=nullptr;onWait=nullptr;onBegin=nullptr;
+    delivery=nullptr;onWait=nullptr;onBegin=nullptr;endPaced=false;
 #endif
     runtime = Runtime{};
     requestedDisplay=Display::Focused;
@@ -729,8 +731,11 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
     runtime.predicted=std::max<XrTime>(runtime.predicted+1,XrTime(nowMs()*1000000.)+period);
     out->predictedDisplayPeriod=period;
 #else
-    runtime.predicted += period;
     out->predictedDisplayPeriod = period;
+#ifdef GW2VR_TEST_HANDOFF
+    if(fake::endPaced)out->predictedDisplayPeriod=20'000'000;
+#endif
+    runtime.predicted += out->predictedDisplayPeriod;
 #endif
     out->predictedDisplayTime = runtime.predicted;
     out->shouldRender = runtime.state==XR_SESSION_STATE_SYNCHRONIZED ? XR_FALSE : XR_TRUE;
@@ -825,6 +830,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
 #ifdef GW2VR_TEST_HANDOFF
     if(observation.layer==fake::Layer::Projection)
         if(auto deliver=fake::delivery.exchange(nullptr)) deliver();
+    if(fake::endPaced)Sleep(35);
 #endif
     return XR_SUCCESS;
 }

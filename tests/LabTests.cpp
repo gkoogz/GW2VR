@@ -819,10 +819,39 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     }
     std::atomic_store(&queuedBatch,walkingPanel(74,8.f));
     waitFor(session,[]{return lab::shown==74 && lab::avatarActive;},"Fresh geometry did not rearm normal input");
-    auto expiredScene=walkingPanel(75,8.f);
+#ifdef GW2VR_TEST_HANDOFF
+    // A runtime which blocks in EndFrame can overlap a small packet's
+    // CPU build with that wait. Neither eye may adopt it until next pair.
+    fake::paceOnEnd(true);
+    unsigned launched=0,readyNext=0;
+    for(unsigned seq=75;seq<87;++seq) {
+        delivery=walkingPanel(seq,8.f);
+        lateImported=lateShown=nextSubmitted=0;
+        fake::onNextBegin([] {
+            publishBatch(std::move(delivery));
+            fake::onNextPair([] {
+                lateImported=importedBatch.load();
+                lateShown=lab::shown.load();
+                fake::onNextPair([] {nextSubmitted=consumedBatch.load();});
+            });
+        });
+        waitFor(session,[&]{return lab::shown==seq && consumedBatch==seq && nextSubmitted!=0;},
+                "A packet was lost across a blocked submission");
+        const bool ran=lateImported==seq;
+        expect(lateShown==seq-1 && (lateImported==seq-1 || ran) &&
+               (nextSubmitted==seq-1 || nextSubmitted==seq),
+               "An early packet changed the current stereo pair");
+        launched+=ran;
+        readyNext+=ran && nextSubmitted==seq;
+    }
+    fake::paceOnEnd(false);
+    std::printf("End-paced launches %u/12, immediately following pair %u.\n",launched,readyNext);
+    expect(launched && readyNext,"No overlap with a blocked EndFrame");
+#endif
+    auto expiredScene=walkingPanel(87,8.f);
     expiredScene->time-=3000;
     std::atomic_store(&queuedBatch,std::move(expiredScene));
-    waitFor(session,[]{return consumedBatch==75 && !lab::shown && !lab::avatarActive;},
+    waitFor(session,[]{return consumedBatch==87 && !lab::shown && !lab::avatarActive;},
             "Geometry beyond the display deadline did not retire");
     session.selectGeometry(false);
     lab::staleAfterMs=4000;

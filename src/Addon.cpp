@@ -424,6 +424,10 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
+            std::snprintf(line,sizeof line,"Player cadence %u. Continuous intervals / changes %u/%u. Holds reaching 100 / 200 ms %u/%u. Longest %.2f ms. Early builds %u, peak launch %.2f ms.",
+                windowStats.serial,windowStats.poseIntervals,windowStats.poseChanges,windowStats.held100,
+                windowStats.held200,windowStats.maxHold,windowStats.launched,windowStats.maxLaunch);
+            api->Log(LOGL_INFO,title,line);
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;
             std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
