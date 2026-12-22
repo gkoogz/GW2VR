@@ -56,19 +56,15 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         // Use the same anchor for every part and every clipped fragment.
         float2 at=contact.y>0 ? contact.xy:o.uv;
         o.p=mul(float4((at+contact.zw-.5)*float2(2,-2)*z,1,z),projection);
-        o.p.xy+=(o.uv-at)*grid.zw*o.p.w*((nameLayer<0 || nameLayer>1)?1:name.x);
+        o.p.xy+=(o.uv-at)*grid.zw*o.p.w*(nameLayer<0?1:name.x);
     } else {
         float3 p=deskPoint(o.uv,z==-1);
         o.p=mul(float4(p.xy,1,p.z),desk);
     }
     float offset=nameLayer>0 ? atlas.x+atlas.y:(z==-2 ? atlas.y:0);
-    o.box=rect;
-    if(z>0){
-        o.uv+=clipY;
-        o.box+=clipY.xyxy;
-    } else o.box.yw=clipY;
     o.uv.y=o.uv.y*atlas.x+offset;
-    o.box.yw=o.box.yw*atlas.x+offset;
+    o.box=rect;
+    o.box.yw=clipY*atlas.x+offset;
     o.box+=float4(atlas.zw,-atlas.zw);
     return o;
 }

@@ -40,32 +40,17 @@ bool HudDraw::init(ID3D11Device* d) {
 // rectangle list costs one small vertex upload, no second HUD bitmap.
 bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame) {
     if(frame_==frame)return true;
-    if(frame->labels.size()>192 || frame->combatParts.size()>192)return false;
+    if(frame->labels.size()>192)return false;
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
     const auto bar=frame->skills;
     bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
     std::vector<unsigned> rows{0,h};
     if(separate){rows.push_back(bar.top);rows.push_back(bar.line);}
-    std::vector<WorldCaption> artwork;
-    artwork.reserve(frame->labels.size()+frame->combatParts.size());
-    for(const auto& q:frame->labels){
-        if(!q.parts){artwork.push_back(q);continue;}
-        if(q.kind!=WorldCaption::Kind::Number || q.firstPart>frame->combatParts.size() ||
-           q.parts>frame->combatParts.size()-q.firstPart || artwork.size()+q.parts>384)return false;
-        for(unsigned i=0;i<q.parts;++i){
-            auto& a=artwork.emplace_back(frame->combatParts[q.firstPart+i]);
-            if(!a.tile.valid)return false;
-            a.kind=q.kind;a.metres=q.metres;a.contact=q.contact;
-        }
-    }
     std::vector<const WorldCaption*> labels;
-    for(const auto& c:artwork) {
+    for(const auto& c:frame->labels) {
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
             c.right<=w && c.bottom<=h)) continue;
-        if(c.tile.valid && ((!c.isolated && c.kind!=WorldCaption::Kind::Number) ||
-           c.tile.x>w-(c.right-c.left) ||
-           c.tile.y>h-(c.bottom-c.top)))return false;
         labels.push_back(&c);
         if(!c.isolated){rows.push_back(c.top);rows.push_back(c.bottom);}
     }
@@ -80,18 +65,8 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         if(l>=r || t>=b)return;
         Rect strip{float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth,float(t)/h,float(b)/h};
         if(depth>0){
-            // Desk bands need the outer vertical clip bounds. Use those
-            // same two fields for a label's independent artwork offset.
-            strip.clipTop=strip.clipBottom=0;
-            if(label && (label->isolated || label->tile.valid)){
-                strip.ink=1;
-                if(label->tile.valid){
-                    strip.clipTop=(float(label->tile.x)-label->left)/w;
-                    strip.clipBottom=(float(label->tile.y)-label->top)/h;
-                }
-            }
-            if(label && label->kind==WorldCaption::Kind::Number)
-                strip.ink=label->tile.valid ? 2.f:-1.f;
+            if(label && label->isolated)strip.ink=1;
+            if(label && label->kind==WorldCaption::Kind::Number)strip.ink=-1;
             if(label && label->contact.present()){
                 const auto& p=label->contact;
                 strip.contactX=p.x/w;strip.contactY=p.y/h;
@@ -135,8 +110,9 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     }
     quads.reserve(panels+labels.size());
     for(const auto& group:groups)quads.insert(quads.end(),group.begin(),group.end());
-    // Independent tiles can overlap freely. Where only the composite
-    // exists, each pixel still belongs to exactly one range.
+    // Nearby labels can overlap. Only the final composite exists, so
+    // assigning those same source pixels to both ranges creates a
+    // stereo double. In draw order, the later rectangle owns the overlap.
     std::sort(labels.begin(),labels.end());
     std::vector<WorldCaption> pieces;
     for(size_t i=0;i<labels.size();++i){
@@ -144,7 +120,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         pieces.push_back(*labels[i]);
         for(size_t j=i+1;j<labels.size() && !pieces.empty();++j){
             const auto& cover=*labels[j];
-            if(cover.isolated!=labels[i]->isolated || labels[i]->tile.valid || cover.tile.valid)continue;
+            if(cover.isolated!=labels[i]->isolated)continue;
             for(size_t k=pieces.size();k;--k){
                 const auto a=pieces[k-1];
                 const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
@@ -162,7 +138,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     // Keep the original game stacking order. Floating hits are painted
     // over names, including when a more distant actor took the hit.
     std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){
-        const bool aHit=a.ink<0 || a.ink>1,bHit=b.ink<0 || b.ink>1;
+        const bool aHit=a.ink<0,bHit=b.ink<0;
         if(aHit!=bHit)return bHit;
         return a.z>b.z;
     });

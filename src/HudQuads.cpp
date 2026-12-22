@@ -13,9 +13,8 @@ using Kind=WorldCaption::Kind;
 // The unused tail of each chunk is never interpreted as input.
 struct Packed {
     float vertices[4*20],vs[52],ps[24];
-    unsigned tile[4];
 };
-static_assert(offsetof(Packed,vs)==320 && offsetof(Packed,tile)==624 && sizeof(Packed)==640);
+static_assert(offsetof(Packed,vs)==320 && offsetof(Packed,ps)==528 && sizeof(Packed)==624);
 }
 
 bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out,Kind kind) const noexcept {
@@ -59,6 +58,9 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
     const float t=text?y-sy*vertex[0][1]:b-sy*vs[21];
     if(!(r-l>=3 && b-t>=3 && r-l<=w*.6f && b-t<=h*.16f &&
          l<w && t<h && r>0 && b>0))return false;
+    // A fill narrower than half a pixel cannot reliably be distinguished
+    // from its backing in the mask. The backing is captured separately.
+    if(kind==Kind::Fill && (r-l)*ps[20]<.5f)return false;
     if(combat){
         if(!(x>=0 && x<w && y>0 && y<=h && std::abs(x-(l+r)*.5f)<.24f*w &&
              std::abs(y-(t+b)*.5f)<.18f*h))return false;
@@ -82,8 +84,8 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
         out.region=uv(vertex[0][6])|(uv(vertex[0][7])<<16)|
                    (uv(vertex[3][6])<<32)|(uv(vertex[3][7])<<48);
     } else if(kind==Kind::Art) {
-        // A decoration without a text row can still be tracked. This
-        // non-text key cannot be a valid positive-area UV rectangle.
+        // A sentinel outside the set of nonempty UV rectangles. Match
+        // isolated icons by proximity, never by a specific texture.
         out.region=1;
     }
     return out.right>out.left+2 && out.bottom>out.top+2;
@@ -154,26 +156,7 @@ bool HudQuads::capture(INT base) noexcept {
         read.Usage=D3D11_USAGE_STAGING;read.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         if(!d || FAILED(d->CreateBuffer(&read,nullptr,&batch_.read)))return false;
     }
-    if(!batch_.count && inside_ && stamp_){
-        if(!raw_){
-            ComPtr<ID3D11Device> device;
-            c->GetDevice(&device);
-            D3D11_BUFFER_DESC d{};
-            d.ByteWidth=sizeof(Packed)*HudQuadBatch::limit;
-            d.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
-            d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-            D3D11_UNORDERED_ACCESS_VIEW_DESC view{};
-            view.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
-            view.Format=DXGI_FORMAT_R32_TYPELESS;
-            view.Buffer.NumElements=d.ByteWidth/4;
-            view.Buffer.Flags=D3D11_BUFFER_UAV_FLAG_RAW;
-            if(device && SUCCEEDED(device->CreateBuffer(&d,nullptr,&upload_)))
-                device->CreateUnorderedAccessView(upload_.Get(),&view,&raw_);
-        }
-        useRaw_=raw_.Get()!=nullptr;
-    }
-    pending_=useRaw_ && (inside_ || combat) && stamp_;
-    auto* dst=useRaw_ ? upload_.Get():batch_.read.Get();
+    auto* dst=batch_.read.Get();
     const UINT at=batch_.count*sizeof(Packed);
     batch_.draws[batch_.count++]={stride,kind};
     D3D11_BOX box{UINT(start),0,0,UINT(start+4*stride),1,1};
@@ -184,11 +167,8 @@ bool HudQuads::capture(INT base) noexcept {
 }
 void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexcept {
     dest.count=dest.isolated=0;
-    dest.tiles=false;
     if(c && context_==c && batch_.count){
-        if(useRaw_)c->CopyResource(batch_.read.Get(),upload_.Get());
         batch_.read.Swap(dest.read);
-        dest.tiles=batch_.tiles && stamp_ && !pending_;
         dest.count=batch_.count;
         dest.isolated=batch_.isolated;
         std::copy_n(batch_.draws,batch_.count,dest.draws);
@@ -203,7 +183,6 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
     out.reserve(count);
     D3D11_MAPPED_SUBRESOURCE m{};
     if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)))return false;
-    bool valid=tiles;
     for(unsigned i=0;i<count;++i){
         const auto [stride,kind]=draws[i];
         if(stride!=32 && stride!=56 && stride!=80)continue;
@@ -215,20 +194,10 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
         WorldCaption label{};
         if(q.decode(w,h,farMetres,label,kind)){
             label.isolated=i<isolated;
-            if(valid && (label.isolated || kind==Kind::Digit || kind==Kind::Accent)){
-                unsigned tile[4];
-                std::memcpy(tile,p+offsetof(Packed,tile),sizeof(tile));
-                const unsigned x=tile[0]&65535,y=tile[0]>>16;
-                const unsigned tw=tile[1]&65535,th=tile[1]>>16;
-                valid=tile[2] && x+tw<=w && y+th<=h &&
-                    tw==label.right-label.left && th==label.bottom-label.top;
-                if(valid)label.tile={x,y,tile[3],true};
-            }
             out.push_back(label);
         }
     }
     c->Unmap(read.Get(),0);
-    if(tiles && !valid)for(auto& q:out)q.tile={};
     return true;
 }
 } // namespace vr

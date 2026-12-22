@@ -51,6 +51,20 @@ struct Addon {
     lab::Control labControl;
     PointerPick pick;
     HudExtract hud;
+    bool loggedCombat{};
+    // One early sample per active HUD. A short fight may begin and
+    // end entirely between normal coverage reports.
+    void reportFirstCombat() {
+        if(!wantsHud()) { loggedCombat=false;return; }
+        if(loggedCombat || !api->Log)return;
+        const auto c=hud.counts();
+        if(!c.digits)return;
+        loggedCombat=true;
+        char msg[208];
+        snprintf(msg,sizeof msg,"First combat text. Ready %u, fills %u, attached %u, glyphs %u, hits %u, placed %u.",
+                 c.ready,c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
+        api->Log(LOGL_INFO,title,msg);
+    }
     bool wantsHud() const {
 #if defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_LOCAL_UI_CHECK)
         // Default audits must never record a chat panel or a name.
@@ -240,6 +254,18 @@ struct Addon {
     }
     LUID adapter{};
     ComPtr<ID3D11Device> device;
+    // Only check our existing game device on failure or before release.
+    // Device removal can otherwise disappear with the last reference.
+    bool loggedLoss{};
+    void reportGraphicsFailure() noexcept {
+        if(!device || loggedLoss || !api || !api->Log)return;
+        const HRESULT reason=device->GetDeviceRemovedReason();
+        if(SUCCEEDED(reason))return;
+        loggedLoss=true;
+        char msg[96];
+        snprintf(msg,sizeof msg,"Game Direct3D device removed. HRESULT 0x%08lX.",static_cast<unsigned long>(reason));
+        api->Log(LOGL_WARNING,title,msg);
+    }
 
     void configure() {
         settings.clamp();
@@ -264,6 +290,7 @@ struct Addon {
     }
 
     void fail(const char* what) {
+        reportGraphicsFailure();
 #ifdef GW2VR_LAB
         presentBudget.clear();
         labControl.pendingStart=false;
@@ -555,6 +582,7 @@ struct Addon {
                      unsigned(axis::target!=nullptr),unsigned(axis::messages!=nullptr),unsigned(axis::positionTarget!=nullptr));
             api->Log(LOGL_INFO,title,msg);
         }
+        reportFirstCombat();
         const unsigned learned=drawsurvey::batch.autoLearnedShapes();
         if(api->Log && projected && labControl.walking() && lab::shown &&
            GetTickCount64()-lastCoverage>10000) {
@@ -570,8 +598,8 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u.",
                         c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Label detail. Individual sheets %u, pieces %u. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed.",
-                        c.sheets,c.pieces,c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
+                    snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed.",
+                        c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
@@ -650,6 +678,7 @@ struct Addon {
             xr.join();
             xr.bridge.reset();
             cleanup = false;
+            reportGraphicsFailure();
             device.Reset();
             auto status = xr.status();
             if (status.error && api->Log) api->Log(LOGL_WARNING, title, status.message.c_str());
@@ -671,8 +700,10 @@ struct Addon {
         if (current != device) {
             auto id = adapterId(current.Get());
             if (!start && !sameAdapter(adapter, id)) { fail("Game GPU changed. Restart VR."); return; }
+            reportGraphicsFailure();
             adapter = id;
             device = current;
+            loggedLoss=false;
         }
         if (start) {
             start = false;
@@ -1433,6 +1464,7 @@ void unload() {
     good_render::close(a.link);
     a.xr.requestStop();
     a.xr.join();
+    a.reportGraphicsFailure();
 #ifdef GW2VR_LAB
     a.labControl.unload(api);
     ledger::close();
@@ -1447,11 +1479,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 3}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 4}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 3}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 4}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

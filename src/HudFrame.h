@@ -16,7 +16,7 @@ struct WorldCaption {
     int tone{};
     uint64_t measured{}; // Last direct depth evidence, never extended on prediction.
     // Texture coordinates always come from the current draw. Only the
-    // contact with the world can move by a fraction of a source pixel.
+    // projected contact moves as its placement is refined.
     struct Contact {
         float x{},y{},dx{},dy{};
         bool present() const noexcept {return y>0;}
@@ -27,15 +27,13 @@ struct WorldCaption {
     // with a matching group of glyphs can reach the stereo renderer.
     enum class Kind { Text, Art, Fill, Digit, Accent, Number } kind{};
     unsigned glyphs{};
-    unsigned firstPart{},parts{};
-    // An optional tile of this draw's own visible pixels. Its bounds
-    // are independent of any name that overlapped it on the monitor.
-    struct Tile {unsigned x{},y{},ink{};bool valid{};} tile{};
     // A short-lived geometric measurement only. The range comparison
     // and label contact can be at different heights on the same body.
     struct Sight {
         float point[3]{},slope[3]{};
         float offset{},goal{};
+        // Residual from a newly estimated height, kept in world axes.
+        float drift[3]{},du{},dv{};
         uint64_t time{};
     } sight{};
 };
@@ -56,9 +54,6 @@ struct HudFrame {
     good_render::Camera camera{};
     Lens lens{};
     std::vector<WorldCaption> labels;
-    // Each complete number has one motion/placement record. Its
-    // overlapping digits and hit marker can have separate artwork.
-    std::vector<WorldCaption> combatParts;
     unsigned nativeLabels{}; // First entries have a validated per-draw range.
     SkillArea skills{};
     // Optional extra rows hold window pixels that overlap the lower HUD.

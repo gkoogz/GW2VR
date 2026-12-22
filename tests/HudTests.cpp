@@ -387,6 +387,51 @@ void verticalOffset(){
     }
 }
 
+// Acquire range while pitching, then move sideways past a stationary
+// subject. Seen from the original eye, a correction along the original
+// ray may change depth, but must never sweep the name sideways.
+void acquireAndOrbit(){
+    constexpr float z=24.f,height=3.f;
+    HudFrame prev;
+    double before=0,after=0;
+    for(unsigned i=0;i<12;++i){
+        HudFrame f;
+        f.width=2560;f.height=1440;f.generation=27;f.time=1000+20*i;
+        f.lens={1.25f,.703125f};
+        auto& c=f.camera;
+        const float angle=i==0?-.42f:-.33f;
+        const float sy=std::sin(angle),cy=std::cos(angle);
+        c.front[1]=sy;c.front[2]=cy;c.up[1]=cy;c.up[2]=-sy;
+        c.position[0]=i>1?1.4f*(i-1):0.f;
+        c.position[1]=7;
+        const float x=i==11?1.25f:0.f;
+        const float forward=z*cy+(height-7)*sy;
+        const float depth=forward-sy*height;
+        const float u=1280*(1+(x-c.position[0])/(forward*f.lens.tanX));
+        const float v=720*(1-((height-7)*cy-z*sy)/(forward*f.lens.tanY));
+        const unsigned l=unsigned(std::round(u)),b=unsigned(std::round(v));
+        f.labels={{l-48,b-24,l+48,b-8,depth},{l-52,b-9,l+52,b,depth}};
+        f.nativeLabels=2;f.labels[0].region=64;f.labels[1].kind=WorldCaption::Kind::Fill;
+        HudTrack::stabilize(f,i?&prev:nullptr);
+        const auto& a=f.labels[0];
+        auto residual=[&](float screen,float range){
+            return c.position[0]+(screen/1280-1)*range*f.lens.tanX-x;
+        };
+        const float raw=residual(a.contact.x,depth),fixed=residual(a.contact.x+a.contact.dx,a.metres);
+        if(i==11){
+            expect(!a.sight.goal && !a.contact.dx && std::abs(fixed-raw)<.0001f,
+                   "Previous position carried into an independently moving actor");
+        } else {
+            before+=raw*raw;after+=fixed*fixed;
+            expect(f.labels[1].contact.dx==a.contact.dx && f.labels[1].contact.dy==a.contact.dy &&
+                   f.labels[1].metres==a.metres,"Fill detached during orbit");
+        }
+        prev=std::move(f);
+    }
+    std::printf("New contact, lateral RMS %.4f -> %.4f m.\n",std::sqrt(before/11),std::sqrt(after/11));
+    expect(after<before*.08,"Depth correction turned with the camera");
+}
+
 using Part=WorldCaption::Kind;
 // Match the native unit-square sprite layout instead of substituting a
 // resized text quad. The animation origin is independent of the quad.
@@ -459,6 +504,8 @@ void spriteChecks(){
     WorldCaption q{};
     expect(fill.decode(960,540,1000,q,Part::Fill) && q.left==429 && q.right==533 &&
         q.top==204 && q.bottom==216 && std::abs(q.metres-14)<.001f,"Bar range or padded geometry");
+    fill.ps[20]=.001f;
+    expect(!fill.decode(960,540,1000,q,Part::Fill),"Backing revived a depleted fill");
     fill.ps[20]=1.1f;
     expect(!fill.decode(960,540,1000,q,Part::Fill),"Impossible health fraction accepted");
     auto hit=sprite(Part::Digit,482,202,14,25,420,240,0);
@@ -493,6 +540,7 @@ struct RangeDraws {
         c->UpdateSubresource(vs.Get(),0,nullptr,q.vs,0,0);
         c->UpdateSubresource(ps.Get(),0,nullptr,q.ps,0,0);
         if(!contiguous){
+            HudQuads::observe(c,0,INT_MAX);
             HudQuads::observe(c,0,-1);
             HudQuads::observe(c,3,1);
             HudQuads::observe(c,0,2);
@@ -500,6 +548,39 @@ struct RangeDraws {
         HudQuads::observe(c,0,1);
     }
 };
+
+// Exhaust the readback precisely on the widest supported sprite and
+// then submit more draws. No overwrite or change in game bindings is
+// permitted, including with a large, invalid base vertex.
+void fullPass(ID3D11Device* d,ID3D11DeviceContext* c){
+    HudQuads capture;
+    HudQuadBatch batch;
+    auto edge=[](void*,ID3D11DeviceContext*,bool) noexcept {return true;};
+    capture.begin(c,nullptr,edge);
+    {
+        // Start with a bound glyph page, then reuse that resource for
+        // a run of suballocated vertex buffers like the game does.
+        PlateDraws{d,c}.send(Part::Text,rangeQuad(31,140,131,161,18,.9f));
+        RangeDraws draws(d,c);
+        for(unsigned i=1;i<HudQuadBatch::limit-1;i++)
+            draws.send(rangeQuad(48,120,108,140,27,.9f),true);
+        PlateDraws{d,c}.send(Part::Fill,sprite(Part::Fill,428,208,104,12,434,218,14));
+        HudQuads::observe(c,0,INT_MAX);
+        HudQuads::observe(c,0,0);
+        HudQuads::boundary(c);
+    }
+    capture.transfer(c,1000,batch);
+    expect(batch.count==HudQuadBatch::limit && batch.isolated==batch.count,
+           "Full native batch lost its boundary");
+    c->Flush();
+    std::vector<WorldCaption> labels;
+    for(unsigned n=0;n<400 && !batch.decode(c,960,540,labels);++n)Sleep(1);
+    expect(labels.size()==HudQuadBatch::limit && labels[0].left==31 && labels[1].left==48 &&
+           labels.back().kind==Part::Fill && labels.back().left==428 &&
+           std::abs(labels.back().metres-14)<.001f,"Last sprite overwrote a readback");
+    expect(d->GetDeviceRemovedReason()==S_OK,"Device lost while filling the label batch");
+    c->ClearState();
+}
 
 constexpr unsigned W=896,H=896;
 struct Color {
@@ -729,6 +810,11 @@ struct Scene {
         Bridge bridge;
         HudExtract extract;
         PlateDraws draws{d,c};
+        // The fixture paints via UpdateSubresource. A compute invocation
+        // in this interval can only come from the in-draw observer.
+        D3D11_QUERY_DESC query{D3D11_QUERY_PIPELINE_STATISTICS,0};
+        ComPtr<ID3D11Query> work;
+        check(d->CreateQuery(&query,&work),"Combat pipeline query");
         HudSource latest;
         auto paint=[&](unsigned x,unsigned y,unsigned width,unsigned height,UINT rgba){
             D3D11_BOX box{x,y,0,x+width,y+height,1};
@@ -742,6 +828,7 @@ struct Scene {
             bridge.onWorld(m);extract.observe(m,bridge,now);
             c->CopyResource(output.Get(),bg.Get());
             c->OMSetRenderTargets(1,ui.GetAddressOf(),nullptr);
+            if(!i)c->Begin(work.Get());
             draws.send(Part::Art,sprite(Part::Art,428,208,104,12,434,218,14));
             paint(434,212,92,6,0xffff0000);
             draws.send(Part::Fill,sprite(Part::Fill,428,208,104,12,434,218,14));
@@ -764,6 +851,7 @@ struct Scene {
             draws.send(Part::Accent,sprite(Part::Accent,630,225,64,60,630,285,0));
             paint(630,225,64,60,0xff00ffff);
             HudQuads::boundary(c);
+            if(!i)c->End(work.Get());
             ComPtr<ID3D11RenderTargetView> checkRT;
             c->OMGetRenderTargets(1,&checkRT,nullptr);
             expect(checkRT.Get()==ui.Get(),"Lost the game's output target");
@@ -785,7 +873,8 @@ struct Scene {
         expect(counts.bars==counts.ready && counts.attached==counts.ready &&
                counts.placedDigits==counts.ready*3 && counts.numbers==counts.ready,
                "Incorrect bar or hit counts");
-        expect(f.labels.size()==f.nativeLabels+1 && f.nativeLabels==(readable?4u:5u) &&
+        expect(f.labels.size()==f.nativeLabels+1 && f.nativeLabels==4u &&
+               f.labels[2].metres==f.labels[0].metres &&
                f.labels.back().kind==Part::Number && f.labels.back().glyphs==3,
                "Duplicate, missing or clipped number");
         const auto& hit=f.labels.back();
@@ -794,12 +883,6 @@ struct Scene {
                "Hit missed its supporting target");
         expect(f.over(.68f,.46f)==HudPlane::Panel && f.over(.50f,.37f)==HudPlane::None,
                "Wrong ownership of combat text or a control");
-        if(!readable){
-            expect(!hit.parts && !counts.sheets && !counts.pieces,"Missing fallback");
-            return;
-        }
-        expect(counts.sheets==counts.ready && f.combatParts.size()==4 && hit.parts==4 &&
-               counts.pieces==8*counts.ready,"Expected one tile per visible draw");
         D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
         desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;desc.BindFlags=0;
         Image copy;
@@ -807,17 +890,23 @@ struct Scene {
         c->CopyResource(copy.Get(),latest.color);
         D3D11_MAPPED_SUBRESOURCE data{};
         check(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&data),"Combat art");
-        auto pixel=[&](const WorldCaption& a,unsigned x,unsigned y){
-            expect(a.tile.valid && x>=a.left && x<a.right && y>=a.top && y<a.bottom,"Tile bounds");
-            return *(static_cast<const UINT*>(data.pData)+a.tile.x+(x-a.left)+
-                     size_t(f.height+f.extraRows+a.tile.y+y-a.top)*(data.RowPitch/4));
+        auto pixel=[&](unsigned x,unsigned y,bool name){
+            const auto row=y+(name?f.height+f.extraRows:0);
+            return static_cast<const UINT*>(data.pData)[size_t(row)*(data.RowPitch/4)+x];
         };
-        expect(pixel(f.labels[2],513,199)==0xff0000ff &&
-               pixel(f.labels[3],513,199)==0xffffff00,"Two overlapping names stole each other's pixels");
-        expect(pixel(f.labels[1],480,215)==0xff00ff00 &&
-               pixel(f.combatParts[2],480,215)==0xffffffff,"Health fill clipped a damage glyph");
-        expect(pixel(f.combatParts[0],453,225)==0xff0000ff,"Lost hit marker");
+        expect(pixel(513,199,true)==0xffffff00,"Lost the later name before the control was painted");
+        expect(pixel(480,215,true)==0xff00ff00 && pixel(480,215,false)==0xffffffff,
+               "A damage glyph and a fill must occupy independent layers");
+        expect(pixel(453,225,false)==0xff0000ff,"Lost hit marker");
         c->Unmap(copy.Get(),0);
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS measured{};
+        HRESULT ready=S_FALSE;
+        for(unsigned i=0;i<400 && ready==S_FALSE;i++){
+            ready=c->GetData(work.Get(),&measured,sizeof(measured),0);
+            if(ready==S_FALSE)Sleep(1);
+        }
+        expect(ready==S_OK && !measured.CSInvocations,"Compute work inserted between label draws");
+        expect(d->GetDeviceRemovedReason()==S_OK,"The game device was lost during combat");
     }
     void namePass(){
         // The name and an early selection strip have already been
@@ -1036,9 +1125,10 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    placement();movement();crowd();rangeChecks();turning();verticalOffset();spriteChecks();
+    placement();movement();crowd();rangeChecks();turning();verticalOffset();acquireAndOrbit();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
+    fullPass(f.d.Get(),f.c.Get());
     f.run();f.minification();
     Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);

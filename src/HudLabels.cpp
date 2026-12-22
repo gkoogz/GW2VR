@@ -439,8 +439,7 @@ struct CombatMark {
     float z{};
     uint64_t measured{};
     unsigned group{};
-    size_t start{},finish{};
-    bool blocked{},tiled{};
+    bool blocked{};
 };
 Box cellsFor(const WorldCaption& q) {
     return {int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
@@ -466,8 +465,6 @@ float combatRange(const Mark& m,const HudFrame& f,const Grid& g) {
         if(!p.isolated || !p.contact.present())continue;
         if(surface && std::abs(p.metres-surface)>std::max(1.f,.08f*surface))continue;
         const float u=(x-p.contact.x)/rx,v=(y-p.contact.y)/ry;
-        // A genuine fill is stronger evidence than text alone in a
-        // crowd. Keep a closer character or a conflicting mask decisive.
         const float score=u*u+v*v-(p.kind==WorldCaption::Kind::Fill?.24f:0.f);
         if(score<nearest){nearest=score;z=p.metres;}
     }
@@ -479,37 +476,27 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
     using Kind=WorldCaption::Kind;
     std::vector<CombatMark> numbers;
     const WorldCaption* accent=nullptr;
-    for(size_t i=0;i<quads.size();++i){
-        const auto& q=quads[i];
+    for(const auto& q:quads){
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !q.contact.present() || q.isolated)continue;
         if(q.kind==Kind::Accent){accent=&q;continue;}
         if(q.kind!=Kind::Digit)continue;
         const Box b=cellsFor(q);
-        if(!numbers.empty() && numbers.back().finish==i && sameOrigin(numbers.back().art,q)){
+        if(!numbers.empty() && sameOrigin(numbers.back().art,q)){
             auto& a=numbers.back();
             a.digits.extend(b);enclose(a.art,q);++a.art.glyphs;
-            a.tiled&=q.tile.valid;
-            a.finish=i+1;
         } else {
             CombatMark a{q,b};
             a.art.kind=Kind::Number;a.art.glyphs=1;
             a.group=unsigned(numbers.size());
-            a.art.tile={};
-            a.tiled=q.tile.valid;
-            a.start=i;a.finish=i+1;
-            if(accent && i && accent==&quads[i-1] && sameOrigin(*accent,q)){
-                enclose(a.art,*accent);
-                a.tiled&=accent->tile.valid;
-                --a.start;
-            }
+            if(accent && sameOrigin(*accent,q))enclose(a.art,*accent);
             numbers.push_back(a);
         }
         accent=nullptr;
     }
-    // If only the composite is available, share a projection where two
-    // events intersect. A second depth would slice the original digits
-    // in two. Independent tiles never need to borrow a neighbour's range.
+    // Overlapping native damage is already composited. Keep each event's
+    // exact bounds, but use one projection for the intersecting ink. A
+    // second depth at this seam would slice the original digits in two.
     for(size_t i=0;i<numbers.size();++i){
         auto& a=numbers[i];
         const auto area=cellsFor(a.art);
@@ -533,8 +520,7 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
         }
         for(size_t j=0;j<i;++j){
             const auto& b=numbers[j];
-            if(a.group==b.group || (a.tiled && b.tiled) ||
-               !area.hits(cellsFor(b.art)))continue;
+            if(a.group==b.group || !area.hits(cellsFor(b.art)))continue;
             const unsigned prior=a.group;
             for(size_t k=0;k<=i;++k)if(numbers[k].group==prior)numbers[k].group=b.group;
         }
@@ -555,11 +541,6 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
         for(const auto& a:numbers)if(a.group==i){
             auto& q=f.labels.emplace_back(a.art);
             q.contact=contact;q.metres=lead->z;q.measured=lead->measured;q.tone=7;
-            if(a.tiled){
-                q.firstPart=unsigned(f.combatParts.size());
-                q.parts=unsigned(a.finish-a.start);
-                f.combatParts.insert(f.combatParts.end(),quads.begin()+a.start,quads.begin()+a.finish);
-            }
             const auto box=cellsFor(q);
             for(int y=box.t;y<box.b;++y)
                 std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
@@ -570,7 +551,7 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
 
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
-    f.labels.clear();f.combatParts.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
+    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
@@ -594,8 +575,20 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !(q.metres>.25f && q.metres<10000))continue;
         const Box box{int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
-        if(q.tile.valid ? !q.isolated || q.tile.ink<4 :
-           (q.isolated ? !printed(q,nameMask,pitch):!visible(box,g)))continue;
+        if(q.isolated ? !printed(q,nameMask,pitch):!visible(box,g))continue;
+        // A depth-rejected quad can have the very same footprint as a
+        // closer name. The pass has only one set of pixels there. Never
+        // let a farther submission pull them away from a visible bar.
+        if(q.isolated && q.kind==WorldCaption::Kind::Text){
+            auto found=std::find_if(f.labels.begin(),f.labels.end(),[&](const WorldCaption& a){
+                return a.isolated && a.kind==q.kind && a.left==q.left && a.top==q.top &&
+                       a.right==q.right && a.bottom==q.bottom;
+            });
+            if(found!=f.labels.end()){
+                if(q.metres<=found->metres)*found=q;
+                continue;
+            }
+        }
         f.labels.push_back(q);
         // A separate sheet never steals a real control beneath the name.
         if(!q.isolated)detach(box);

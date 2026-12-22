@@ -74,7 +74,7 @@ class HudTrack {
              residual<.19f*r2))return 0;
         return h;
     }
-    static void update(Sight& now,const Sight& prior,float fit,float z,float pitch,float previousPitch,float seconds) noexcept {
+    static void update(Sight& now,const Sight& prior,float fit,float& z,Label::Contact& p,const HudFrame& f,float seconds) noexcept {
         const auto time=now.time;
         if(prior.time && time>prior.time && time-prior.time<580){
             float moved=0;
@@ -88,14 +88,31 @@ class HudTrack {
         }
         now.goal=prior.goal;
         if(fit)now.goal=prior.goal ? prior.goal+.25f*(fit-prior.goal):fit;
-        // Match the old range at acquisition. Converge on the estimate
-        // without an instantaneous jump in disparity. The correction
-        // follows orientation immediately, never low-pass the camera.
-        const float remaining=prior.offset-previousPitch*(now.goal-prior.goal);
-        now.offset=remaining*std::exp(-std::min(seconds,.04f)/.64f);
-        const float change=pitch*now.goal+now.offset;
-        if(z+change<=.25f || std::abs(change)>z*.5f)
-            now.goal=now.offset=0;
+        // Retain continuity at acquisition in world coordinates. A
+        // scalar depth residual rotates with the source camera and
+        // sweeps a stationary name sideways as the camera orbits.
+        const float retain=std::exp(-std::min(seconds,.04f)/.64f);
+        const auto& c=f.camera;
+        float x=0,y=0,d=0;
+        for(int i=0;i<3;i++){
+            const int j=(i+1)%3,k=(i+2)%3;
+            const float right=c.up[j]*c.front[k]-c.up[k]*c.front[j];
+            now.drift[i]=(prior.drift[i]-prior.slope[i]*(now.goal-prior.goal))*retain;
+            x+=right*now.drift[i];
+            y+=c.up[i]*now.drift[i];
+            d+=c.front[i]*now.drift[i];
+        }
+        const float change=c.front[1]*now.goal+d;
+        if(z+change<=.25f || std::abs(change)>z*.5f){
+            now.offset=now.goal=now.du=now.dv=0;
+            for(auto& v:now.drift)v=0;
+            return;
+        }
+        z+=change;
+        now.offset=d;
+        now.du=(x*.5f*f.width/f.lens.tanX-(p.x-.5f*f.width)*d)/z;
+        now.dv=(-y*.5f*f.height/f.lens.tanY-(p.y-.5f*f.height)*d)/z;
+        p.dx=now.du;p.dy=now.dv;
     }
     struct Prediction {float x,y,z;const Label* previous;bool used;};
     static unsigned predict(const HudFrame& f,const HudFrame* prev,
@@ -114,8 +131,8 @@ class HudTrack {
             const auto& p=a.contact;
             if(!a.region || !p.present())continue;
             const float range=a.metres-a.sight.offset;
-            const float x=(2*(p.x+p.dx)/f.width-1)*prev->lens.tanX*range;
-            const float y=(1-2*(p.y+p.dy)/f.height)*prev->lens.tanY*range;
+            const float x=(2*(p.x+p.dx-a.sight.du)/f.width-1)*prev->lens.tanX*range;
+            const float y=(1-2*(p.y+p.dy-a.sight.dv)/f.height)*prev->lens.tanY*range;
             auto coord=[&](unsigned j) {
                 return d.translation[j]+x*d.rotation[j]+y*d.rotation[j+3]+range*d.rotation[j+6];
             };
@@ -182,7 +199,10 @@ public:
                 const float off=std::max(std::abs(b.x-p.x),std::abs(b.y-p.y));
                 if(off>16 || diff>1.8f)continue;
                 const float height=estimate(g.sight,prior,g.depth,pixel);
-                const bool same=prior.goal && diff<2*dz && (off<8 || (sameKey && off<14));
+                // Off-axis raster error also contributes to the axial
+                // comparison when two camera poses are far apart.
+                const float margin=sameKey ? 2*pixel:0;
+                const bool same=prior.goal && diff<2*dz+margin && (off<8 || (sameKey && off<14));
                 if(!sameKey && !same)continue;
                 if((diff>dz || off>3) && !height && !same)continue;
                 if(chosen){chosen=nullptr;break;}
@@ -190,8 +210,7 @@ public:
             }
             if(!chosen)continue;
             chosen->used=true;
-            update(g.sight,chosen->previous->sight,fit,g.depth,pitch,prev->camera.front[1],float(f.time-prev->time)*.001f);
-            g.depth+=g.sight.goal*pitch+g.sight.offset;
+            update(g.sight,chosen->previous->sight,fit,g.depth,p,f,float(f.time-prev->time)*.001f);
             if(chosen->previous->region!=lead.region)continue;
             // Native UI is snapped to the pixel grid. Filter only the
             // residual AFTER projecting the previous point through the
@@ -200,7 +219,7 @@ public:
             const float distance=std::max(std::abs(dx),std::abs(dy));
             const float still=std::clamp((2.5f-distance)/1.75f,0.f,1.f);
             const float weight=still*std::pow(.88f,float(f.time-prev->time)/16.67f);
-            p.dx=dx*weight;p.dy=dy*weight;
+            p.dx+=dx*weight;p.dy+=dy*weight;
             // Fresh axial depth is precise. Only smooth very small
             // residuals, with no pull toward a moving subject in depth.
             const float diff=chosen->z+g.sight.offset-g.depth;

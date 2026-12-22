@@ -10,8 +10,8 @@
 
 using Microsoft::WRL::ComPtr;
 int wmain(int argc,wchar_t** argv) try {
-    if(argc!=5)return 2;
-    std::ofstream out(std::filesystem::path(argv[4]),std::ios::binary|std::ios::trunc);
+    if(argc!=4)return 2;
+    std::ofstream out(std::filesystem::path(argv[3]),std::ios::binary|std::ios::trunc);
     out.exceptions(std::ios::badbit|std::ios::failbit);
     out<<"#pragma once\nnamespace vr::hudProgram {\n";
     auto bake=[&](const wchar_t* path,const char* entry,const char* target) {
@@ -31,7 +31,6 @@ int wmain(int argc,wchar_t** argv) try {
     bake(argv[1],"cs","cs_5_0");
     bake(argv[2],"vs","vs_5_0");
     bake(argv[2],"ps","ps_5_0");
-    bake(argv[3],"stamp","cs_5_0");
     out<<"}\n";
     out.close();
     return 0;

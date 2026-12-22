@@ -45,63 +45,6 @@ bool HudExtract::Image::copy(ID3D11Device* dev,ID3D11DeviceContext* ctx,ID3D11Te
     ctx->CopyResource(texture.Get(),src);return true;
 }
 
-bool HudExtract::Sheet::prepare(ID3D11Device* d,unsigned w,unsigned h,DXGI_FORMAT format) {
-    D3D11_TEXTURE2D_DESC desc{};
-    if(image)image->GetDesc(&desc);
-    if(pixels && desc.Width==w && desc.Height==h && desc.Format==format)return true;
-    image.Reset();pixels.Reset();
-    desc={};desc.Width=w;desc.Height=h;desc.Format=format;
-    desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
-    desc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
-    return SUCCEEDED(d->CreateTexture2D(&desc,nullptr,&image)) &&
-           SUCCEEDED(d->CreateUnorderedAccessView(image.Get(),nullptr,&pixels));
-}
-
-bool HudExtract::beginTiles(ID3D11Texture2D* target,const D3D11_TEXTURE2D_DESC& desc) noexcept {
-    currentTarget_.Reset();
-    if(!(desc.BindFlags&D3D11_BIND_SHADER_RESOURCE))return false;
-    auto* d=device_.Get();
-    if(!stamp_ && FAILED(d->CreateComputeShader(hudProgram::stamp,sizeof(hudProgram::stamp),nullptr,&stamp_)))return false;
-    const unsigned w=desc.Width,h=desc.Height;
-    if(!previousPixels_.prepare(d,w,h,DXGI_FORMAT_R32_UINT) ||
-       !tiles_.prepare(d,w,h,DXGI_FORMAT_R8G8B8A8_UNORM))return false;
-    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-    srv.Format=input(desc.Format);srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
-    srv.Texture2D.MipLevels=1;
-    if(FAILED(d->CreateShaderResourceView(target,&srv,&currentTarget_)))return false;
-    UINT empty[4]{};
-    ctx_->ClearUnorderedAccessViewUint(previousPixels_.pixels.Get(),empty);
-    sheetWidth_=w;sheetHeight_=h;
-    return true;
-}
-
-bool HudExtract::stamp(void* opaque,ID3D11UnorderedAccessView* raw,unsigned index,unsigned stride) noexcept {
-    auto& self=*static_cast<HudExtract*>(opaque);
-    if(!self.currentTarget_ || !raw)return false;
-    // Called at the next draw boundary, after the game actually painted
-    // the quad. Temporarily unbind its target to read it on our private
-    // compute pipeline. Never reissue, replace or modify a game draw.
-    auto* c=self.ctx_.Get();
-    ComPtr<ID3DDeviceContextState> saved;
-    c->SwapDeviceContextState(self.state_.Get(),&saved);
-    if(!saved)return false;
-    UINT info[]{index,stride,self.sheetWidth_,self.sheetHeight_};
-    ID3D11ShaderResourceView* src[]{self.currentTarget_.Get(),self.startInk_.view.Get()};
-    ID3D11UnorderedAccessView* output[]{self.previousPixels_.pixels.Get(),self.tiles_.pixels.Get(),raw};
-    c->UpdateSubresource(self.constants_.Get(),0,nullptr,info,0,0);
-    c->CSSetShader(self.stamp_.Get(),nullptr,0);
-    c->CSSetShaderResources(0,2,src);
-    c->CSSetUnorderedAccessViews(0,3,output,nullptr);
-    c->CSSetConstantBuffers(0,1,self.constants_.GetAddressOf());
-    c->Dispatch(1,1,1);
-    ID3D11ShaderResourceView* off[2]{};
-    ID3D11UnorderedAccessView* unbound[3]{};
-    c->CSSetShaderResources(0,2,off);
-    c->CSSetUnorderedAccessViews(0,3,unbound,nullptr);
-    c->SwapDeviceContextState(saved.Get(),nullptr);
-    return true;
-}
-
 bool HudExtract::initialize(ID3D11DeviceContext* c) {
     if(!c || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return false;
     if(ctx_.Get()==c && device_)return valid_;
@@ -145,10 +88,7 @@ bool HudExtract::nameEdge(void* opaque,ID3D11DeviceContext* c,bool beginning) no
         return false;
     Image& image=beginning?self.startInk_:self.endInk_;
     if(!image.copy(self.device_.Get(),c,source.Get()))return false;
-    if(beginning){
-        self.target_=key;
-        self.beginTiles(source.Get(),d);
-    }
+    if(beginning)self.target_=key;
     else self.namePass_=true;
     return true;
 }
@@ -214,12 +154,7 @@ void HudExtract::collect(uint64_t now) {
         const unsigned pitch=result.RowPitch/4;
         const auto* names=s.layout->namePass?cells+size_t(pitch)*((height_+3)/4):nullptr;
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
-            unsigned used=0;
             for(const auto& a:s.layout->labels){
-                if(a.tile.valid){
-                    ++counts_.pieces;
-                    used=std::max(used,a.tile.y+(a.bottom-a.top));
-                }
                 if(a.kind==WorldCaption::Kind::Number){
                     ++counts_.numbers;
                     counts_.placedDigits+=a.glyphs;
@@ -234,18 +169,6 @@ void HudExtract::collect(uint64_t now) {
                         }
                     }
                 }
-            }
-            for(const auto& a:s.layout->combatParts)if(a.tile.valid){
-                ++counts_.pieces;
-                used=std::max(used,a.tile.y+(a.bottom-a.top));
-            }
-            if(used){
-                if(!s.tiles.image || used>height_)continue;
-                // Reuse the existing name layer, no extra bridge plane.
-                D3D11_BOX rows{0,0,0,width_,used,1};
-                ctx_->CopySubresourceRegion(s.color.Get(),0,0,height_+s.layout->extraRows,0,
-                                            s.tiles.image.Get(),0,&rows);
-                ++counts_.sheets;
             }
             counts_.nativeLabels+=s.layout->nativeLabels;
             counts_.namePasses+=s.layout->namePass;
@@ -298,13 +221,12 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     if(m.moment==good_render::MOMENT_WORLD_FINISHED){
         finish();
         if(!m.map && m.context && bridge.pendingWorld() && initialize(m.context))
-            native_.begin(m.context,this,nameEdge,stamp);
+            native_.begin(m.context,this,nameEdge);
         return;
     }
     if(m.moment!=good_render::MOMENT_BEFORE_WINDOWS && m.moment!=good_render::MOMENT_UI_FINISHED)return;
     if(!m.map)HudQuads::boundary(m.context);
     native_.stop();
-    currentTarget_.Reset();
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS)++counts_.hud;
     else ++counts_.ui;
     if(m.map || !m.context || !bridge.pendingWorld() || !initialize(m.context))return;
@@ -386,11 +308,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     c->CopyResource(slot->read.Get(),grid_.Get());
     ctx_->SwapDeviceContextState(saved.Get(),nullptr);
     native_.transfer(c,view.farMetres,slot->quads);
-    if(!f.namePass){
-        slot->quads.isolated=0;
-        slot->quads.tiles=false;
-    }
-    if(slot->quads.tiles)std::swap(slot->tiles,tiles_);
+    if(!f.namePass)slot->quads.isolated=0;
     ++counts_.submitted;
     counts_.masks+=mask!=nullptr;
     slot->pending=true;

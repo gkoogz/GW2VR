@@ -14,8 +14,8 @@ public:
     struct Counts {
         unsigned hud{},ui{},submitted{},masks{},ready{},rejected{},withLabels{},mostLabels{};
         unsigned quads{},nativeLabels{},namePasses{},isolated{},tracked{},groups{};
+        unsigned bars{},attached{},digits{},numbers{},placedDigits{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
-        unsigned pieces{},sheets{},bars{},attached{},digits{},numbers{},placedDigits{};
     };
 private:
     Counts counts_{};
@@ -28,14 +28,8 @@ private:
         bool copy(ID3D11Device*,ID3D11DeviceContext*,ID3D11Texture2D*);
         bool bind(ID3D11Device*,ID3D11Texture2D*);
     };
-    struct Sheet {
-        Texture image;
-        ComPtr<ID3D11UnorderedAccessView> pixels;
-        bool prepare(ID3D11Device*,unsigned,unsigned,DXGI_FORMAT);
-    };
     struct Slot {
         Texture color,read;
-        Sheet tiles;
         ComPtr<ID3D11UnorderedAccessView> output;
         std::shared_ptr<HudFrame> layout;
         HudQuadBatch quads;
@@ -48,15 +42,6 @@ private:
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
     Image world_,final_,depth_,panels_,startInk_,endInk_;
-    // Current colour target is read only during the native label passes.
-    // No borrowed resource survives it. The rolling comparison and
-    // packed artwork live entirely on the game device.
-    View currentTarget_;
-    Sheet previousPixels_,tiles_;
-    ComPtr<ID3D11ComputeShader> stamp_;
-    unsigned sheetWidth_{},sheetHeight_{};
-    bool beginTiles(ID3D11Texture2D*,const D3D11_TEXTURE2D_DESC&) noexcept;
-    static bool stamp(void*,ID3D11UnorderedAccessView*,unsigned,unsigned) noexcept;
     // Compare the same target on both sides of the name pass. Its
     // address is a transient equality token, never a borrowed reference.
     uintptr_t target_{};
@@ -80,7 +65,7 @@ public:
     Counts counts() const noexcept {return counts_;}
     // The post-render callback also closes a partial interval if GW2
     // omitted a HUD or UI moment during a map or focus transition.
-    void finish() noexcept {native_.clear();currentTarget_.Reset();beforeWindows_=namePass_=false;target_=0;}
+    void finish() noexcept {native_.clear();beforeWindows_=namePass_=false;target_=0;}
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}
     HudSource current(uint64_t now,uint64_t generation) const noexcept {
         if(!latest_.layout || !latest_.layout->current(now,generation))return {};
