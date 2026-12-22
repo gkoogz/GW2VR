@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 namespace vr {
 // The source camera's axial depth on the original aim point. A signed
 // value distinguishes a ray at infinity from an ordinary, unpinned pick.
@@ -10,6 +11,21 @@ struct PointerContact {
     float at(int px,int py,int width,int height) const noexcept {
         return z && x>=0 && y>=0 && x<1 && y<1 &&
                int(x*width)==px && int(y*height)==py ? z : 0;
+    }
+};
+
+// The hand and its two projected axes. The cursor reaches its limit
+// at the edge of the physical client, which can be in the middle of
+// the game image after a turn. The axes are source clip increments
+// per unit of normalized hand travel, divided by the contact's w.
+struct PointerGrid {
+    float x{-1},y{-1};
+    float across[3]{2,0,0},down[3]{0,-2,0};
+    int width{},height{};
+    unsigned presses{};
+    uint64_t epoch{};
+    explicit operator bool() const noexcept {
+        return x>=0 && x<1 && y>=0 && y<1 && width>0 && height>0;
     }
 };
 

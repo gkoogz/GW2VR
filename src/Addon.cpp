@@ -66,7 +66,23 @@ struct Addon {
         const float desk=xr.bridge.deskHeading();
         auto view=PointerView::direction(desk+pose.yaw,pose.pitch);
         view.orient(desk,pose.orientation,pointerBounds);
+        view.epoch=pose.epoch;
+        view.orbit=settings.cameraOrigin==2;
         return view;
+    }
+    void preparePointer() {
+        pick.depth.newWorld();
+        const HWND window=lastAimWindow;
+        if(!window || !axis::worldPointer || !axis::active(window) || axis::gameWindow!=window ||
+           !aimAvatar.valid || axis::turning()) return;
+        const auto now=GetTickCount64();
+        if(!pick.aim.canFollow(now)) return;
+        CURSORINFO cursor{sizeof(CURSORINFO)};
+        POINT point{};
+        if(!GetCursorInfo(&cursor) || !axis::pointing(window,cursor,point) || !ScreenToClient(window,&point)) return;
+        const auto seat=lab::pointerSeat.load();
+        const auto view=pointerView(now);
+        pick.prepare(xr.bridge.pickSource(),now,aimAvatar.position,seat.current(now,view.orbit),view,point.x,point.y);
     }
     bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window) {
         const auto world=xr.bridge.pickSource();
@@ -77,15 +93,17 @@ struct Addon {
         const auto seat=lab::pointerSeat.load();
         const auto now=GetTickCount64();
         const auto view=pointerView(now);
+        const auto* arm=seat.current(now,view.orbit);
+        if(!aimAvatar.valid || !arm || !view.bounds.valid()) return false;
         // The input handoff briefly pauses the motor driving the game
         // camera. It does not move the observer. Keep mapping against
         // the actual pose right through a tap, even at zero motor speed.
-        const auto field=pick.update(dev,world,now,aimAvatar.valid?aimAvatar.position:nullptr,
-                                     pt.x,pt.y,rc.right,rc.bottom,
-                                     true,
-                                     seat.current(now),settings.cameraOrigin==2,&view);
+        const auto field=pick.update(dev,world,now,aimAvatar.position,pt.x,pt.y,
+                                     rc.right,rc.bottom,true,arm,view.orbit,&view);
+        const auto map=pick.aim.mapping();
+        if(!map.projection || !pick.contact.z) return false;
         lastAimWindow=window;
-        axis::submitField(field);
+        axis::submitField(field,map.projection);
         pt={pick.px,pick.py};
         return true;
     }
@@ -561,6 +579,17 @@ struct Addon {
                     snprintf(msg,sizeof msg,"3D pointer. Left presses %u, waiting for hover %u, interrupted waits %u, stale cursor restores prevented %u.",
                         axis::worldClicks.load(),axis::deferredClicks.load(),axis::interruptedClicks.load(),axis::keptPoints.load());
                     api->Log(LOGL_INFO,title,msg);
+                    const auto press=lab::pointerPresses.load();
+                    if(pick.depth.prefetched) {
+                        snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u.",
+                                 pick.depth.prefetched,pick.depth.early,pick.depth.retargeted);
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(press.still || press.moved) {
+                        snprintf(msg,sizeof msg,"3D pointer pairs across press. Stationary %u, over 2 degrees %u, peak %.3f degrees, moved %u, over quarter window %u.",
+                                 press.still,press.overTwo,press.peak,press.moved,press.largeMove);
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                 }
             }
         }
@@ -683,7 +712,7 @@ struct Addon {
             if(GetClientRect(axisWindow,&client))
                 pointerAudit.sample(audit::motionCheck.ms.load(),current.Get(),xr.bridge.pickSource(),
                                     aimAvatar.position,axis::worldPointer && !axis::turning(),
-                                    client.right,client.bottom,seat.current(GetTickCount64()),settings.cameraOrigin==2,&view);
+                                    client.right,client.bottom,seat.current(GetTickCount64(),view.orbit),view.orbit,&view);
         }
 #endif
         if (pointer) {
@@ -705,7 +734,14 @@ struct Addon {
                     PtInRect(&rc, pt) && rc.right && rc.bottom) {
 #ifdef GW2VR_LAB
                     if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow);
-                    if(registered) contact=pick.contact;
+                    if(registered) {
+                        contact=pick.contact;
+                        const auto map=pick.aim.mapping();
+                        motion.grid=map.projection.grid(contact,map.field.sourceX,map.field.sourceY,
+                                                       rc.right,rc.bottom);
+                        motion.grid.presses=axis::worldClicks.load();
+                        motion.grid.epoch=pick.aim.epoch();
+                    }
                     // A free pick belongs to one camera, one compensated
                     // pixel and its depth. During a handoff an uncorrected
                     // OS pixel can be on the opposite side of the scene.
@@ -736,7 +772,7 @@ struct Addon {
                 if(!axis::worldPointer || axis::turning() || now>axis::fieldThrough) axis::clearField();
                 const auto seat=lab::pointerSeat.load();
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
-                            seat.current(now),settings.cameraOrigin==2,pointerView(now));
+                            seat.current(now,settings.cameraOrigin==2),settings.cameraOrigin==2,pointerView(now));
             } else releasePointer();
         }
         if(head.needsPatch()) {
@@ -801,7 +837,7 @@ struct Addon {
             if(count<110000 && (count%5==0 || !registered || audit::motionCheck.ms)) {
                 FILE* picks=nullptr;
                 if(!fopen_s(&picks,GW2VR_AUDIT_DIR "aim.tsv","a") && picks) {
-                    const auto field=axis::pointerField.load();
+                    const auto field=axis::pointerField.load().field;
                     const auto hover=axis::lastHover.load();
                     std::fprintf(picks,"%llu %.6f %.6f %.6f %.6f %u %ld %ld %u %u %u %u %u %u %u %.8g %.8g %.8g %llu\n",
                         GetTickCount64(),x,y,field.x,field.y,axis::mappedMoves.load(),hover.x,hover.y,
@@ -1156,7 +1192,12 @@ void world(const good_render::Moment* moment) {
 #endif
         if (a.watch.active()) a.watch.observe(*moment);
         if (moment->moment == good_render::MOMENT_WORLD_FINISHED &&
-            a.settings.wantsDepth() && a.xr.capturing()) a.xr.bridge.onWorld(*moment);
+            a.settings.wantsDepth() && a.xr.capturing()) {
+            a.xr.bridge.onWorld(*moment);
+#ifdef GW2VR_LAB
+            a.preparePointer();
+#endif
+        }
     }
     catch (const std::exception& e) { a.xr.bridge.discardWorld(); a.fail(e.what()); }
 }
@@ -1355,11 +1396,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 33}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 49, 34}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 33}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 49, 34}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

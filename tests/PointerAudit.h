@@ -1,4 +1,5 @@
 #pragma once
+#include "ReferenceAim.h"
 #include "PointerAim.h"
 #include "PointerDepth.h"
 #include "PointerPlanes.h"
@@ -11,7 +12,8 @@ namespace vr::audit {
 // source serial across the asynchronous depth read. Never wait for a
 // delayed sample, or pair a previous depth with a newer transformation.
 class PointerAudit {
-    PointerPick ray_[27];
+    PointerPick ray_[18];
+    PointerPicker<ReferenceAim> control_[9];
     PointerPlanes planes_;
     int enabled_=-1;
     bool moving_{},restart_{};
@@ -45,8 +47,7 @@ public:
         if(restart_ && serial_>1 && dx==previousX_) ++dx;
         previousX_=dx;
         const int dy=int(std::round(height/1440.f*12*rise));
-        for(unsigned k=0;k<(moving_?27u:9u);++k) {
-            auto& r=ray_[k];
+        auto observe=[&](unsigned k,auto& r) {
             const unsigned first=restart_ && k>=9 ? 1+((serial_-1)/40)*40 : 1;
             if(first==serial_) r.clear();
             const int px=int((.295f+.205f*float(k%3))*width)+(k>=9?dx:0);
@@ -64,7 +65,9 @@ public:
                 avatar[0],avatar[1],avatar[2],c.position[0],c.position[1],c.position[2],
                 c.front[0],c.front[1],c.front[2],c.up[0],c.up[1],c.up[2],r.contact.z,
                 r.contact.z?r.contact.x:x,r.contact.z?r.contact.y:y,width,height,first);
-        }
+        };
+        for(unsigned k=0;k<(moving_?18u:9u);++k) observe(k,ray_[k]);
+        if(moving_) for(unsigned k=18;k<27;++k) observe(k,control_[k-18]);
         std::fclose(fp);
     }
 };

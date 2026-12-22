@@ -172,8 +172,9 @@ private:
         float eyeOffset,phase,focal[2];
         float up[3],contact;
         float optical[2],tipUV[2],pulse[4];
+        float across[3],handX,down[3],handY;
     };
-    static_assert(sizeof(PointerParams)==160);
+    static_assert(sizeof(PointerParams)==192);
     ComPtr<ID3D11ComputeShader> linearDepthCS_,mirrorCS_,projectMirrorCS_,closeMirrorCS_;
     struct MirrorGuide {
         ComPtr<ID3D11ShaderResourceView> view,source;
@@ -757,6 +758,8 @@ cbuffer PointerParams:register(b1) {
     float3 vertical; float heldDepth;
     float2 optical; float2 tipUV;
     float4 pointerPulse;
+    float3 across; float handX;
+    float3 down; float handY;
 };
 struct PointerVertex {
     float4 position:SV_Position;
@@ -783,6 +786,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     // direction. Use a silver finish for ambiguity, without moving the
     // contact or drawing a second cursor on that other surface.
     v.uncertain=measured ? (surface ? smoothstep(.018,.065,abs(z*farPlane-w)/w) : 1):1;
+    float2 hand=float2(handX,handY);
+    float4 tip=float4((tipUV-.5)*float2(2,-2)*w,surface?1:0,w);
     if(pointerPulse.z>0 && id<24) {
         uint side=id/6, tri=id%6;
         uint j=tri%3;
@@ -793,13 +798,15 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
                           float2(st.y*.07/pointerPulse.w,.07+st.x*.86);
         if(side&1) uv=1-uv;
         v.offset=uv;
-        v.position=mul(float4((uv-.5)*float2(2,-2)*w,surface?1:0,w),clickToEye);
+        float4 edge=tip;
+        edge.xyw+=w*((uv.x-hand.x)*across+(uv.y-hand.y)*down);
+        v.position=mul(edge,clickToEye);
         v.position.z=0;
         v.border=1;
         return v;
     }
     // An infinite ray has no positional offset, including IPD.
-    float4 clip=mul(float4((tipUV-.5)*float2(2,-2)*w,surface?1:0,w),clickToEye);
+    float4 clip=mul(tip,clickToEye);
     // Express one gravity-aligned 3D model in this eye. Reconstruct
     // its cyclopean facing direction with the IPD, including asymmetric
     // lens centres. The per-eye rays themselves are never averaged.
@@ -814,11 +821,11 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     v.downward=cross(v.lateral,v.facing);
     // Roll the heel toward the interior before the model crosses an
     // edge. Only the local basis rotates. Both eyes retain the exact tip.
-    float2 gap=min(mouseUV,1-mouseUV);
+    float2 gap=min(hand,1-hand);
     float nearEdge=1-smoothstep(.018,.085,min(gap.x*pointerPulse.w,gap.y));
     [branch] if(nearEdge>0) {
-        float2 toCentre=(.5-tipUV)*float2(2,-2)*w;
-        float4 towards=mul(float4(toCentre,0,0),clickToEye);
+        float3 toCentre=((.5-hand.x)*across+(.5-hand.y)*down)*w;
+        float4 towards=mul(float4(toCentre.xy,0,toCentre.z),clickToEye);
         float3 d=float3(towards.xy*float2(.5,-.5)*renderSize/focal+
                          (.5*renderSize-optical)/focal*towards.w,towards.w);
         float2 target=float2(dot(d,v.lateral),dot(d,v.downward));
@@ -3583,7 +3590,13 @@ public:
                            f.zFar,size,std::isfinite(eyeOffset)?eyeOffset:0.f,
                            f.pointerPhase,{fx,fy},{},f.cursorContact.z,{-eye.left*fx,eye.up*fy},
                            {f.cursorContact.z?f.cursorContact.x:f.cursorX,f.cursorContact.z?f.cursorContact.y:f.cursorY},
-                           {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height}};
+                           {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
+                           {},0,{},0};
+        data.handX=f.grid?f.grid.x:data.tipUV[0];
+        data.handY=f.grid?f.grid.y:data.tipUV[1];
+        std::copy_n(f.grid.across,3,data.across);
+        std::copy_n(f.grid.down,3,data.down);
+        if(f.grid) data.pulse[3]=float(f.grid.width)/f.grid.height;
         float up[3]{};
         sourceWorldUp(anchor,up);
         const auto& q=eye.orientation;

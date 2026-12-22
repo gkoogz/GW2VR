@@ -1,10 +1,10 @@
 # GW2VR
 
-**0.9.49.33** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.49.34** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [Current test results](docs/Review49.md)
 
-This build corrects the target under the wedge when head steering releases the camera, including after a slow frame. It also protects modifier clicks and the second press of a double-click. See the [cursor tests](docs/Review49.md#press-timing-in-094933) and [rendering tests](docs/Review49.md#lighting-and-geometry-in-094932).
+The True VR pointer now has a consistent direction for each mouse position. Both eyes and the game’s hover handler use the same projection, including when the mouse moves and clicks between frames. The [cursor comparison](docs/Review49.md#pointing-in-094934) covers stability, surface alignment and the remaining targeting limits. See also the [rendering tests](docs/Review49.md#lighting-and-geometry-in-094932).
 
 ## Choose a view
 

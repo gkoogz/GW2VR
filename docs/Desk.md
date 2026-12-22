@@ -1,4 +1,4 @@
-# GW2 VR 0.9.49.33 · Turning at your desk
+# GW2 VR 0.9.49.34 · Turning at your desk
 
 Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choose **Depth Mode** for the game camera and HUD. The highlighted button shows your selection. During setup the full game image stays on a fixed panel until both eyes have geometry.
 
@@ -22,9 +22,9 @@ In Fixed Mode, **Settings** shows the actual distance and height during play. Th
 
 The **3D mouse pointer** appears in True VR Mode while GW2 has focus and the mouse is free. Close the VR settings to use it. Aim with the sharp point of the dark gold wedge. It points **45° up and left**. Only its body rocks. Gold means the tip agrees with the measured surface. Silver means the cursor points into the sky or another surface crosses that line of sight. If you see silver, check the game's hover feedback before clicking. Touch an edge of the game's rectangle to reveal the boundary. At the edge the wedge turns inward around its tip. The glow uses the same depth as the current tip and fades in 1.5 seconds, even when you keep the mouse there.
 
-In Fixed Mode, the pointer aims from your seat. In Orbit mode it starts from the current GW2 camera. You can move the mouse immediately after releasing a camera drag. Depth updates adjust distance while the add-on keeps the direction steady. When you turn far enough for the pointer to approach the edge of your vision, it moves into reach and returns as you turn back. GW2 receives the corresponding hover pixel. When a point falls outside GW2's view, the pointer moves toward a reachable point along its line of sight.
+In **Fixed Mode** the pointer aims from the floating seat behind your character. In **Orbit mode** it uses the position calculated for the two eyes as they orbit. Returning the mouse to the same place restores the same direction at a given camera angle and zoom. Depth determines how far away the tip appears. When you turn far enough to lose sight of the pointer, it moves into reach and returns as you turn back. GW2 receives the corresponding hover pixel.
 
-Aim with the wedge and left-click normally. The add-on keeps the press position through slight finger movement, including Shift-clicks, Ctrl-clicks and the second press of a double-click. A deliberate drag hands the camera to the mouse. During a short drag, the hidden pointer continues to follow head motion and depth for up to half a second. Near an edge, the correction tapers to keep all four corners reachable.
+Aim with the wedge and left-click normally. The add-on keeps the press position through slight finger movement, including Shift-clicks, Ctrl-clicks and the second press of a double-click. A deliberate drag hands the camera to the mouse. During a short drag, the hidden pointer continues to follow head motion and depth for up to half a second. If the camera or headset loses tracking, the pointer can briefly disappear until its position is known again.
 
 GW2 chooses what the click hits. Something passing in front can take the click, even while the tip stays steady. The Windows cursor can be elsewhere on the monitor. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 

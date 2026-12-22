@@ -1,6 +1,7 @@
 // Real two-device D3D11 transfer on this PC. The XR protocol peer is simulated.
 #include "Session.h"
 #include "PointerDepth.h"
+#include "PointerPress.h"
 #include "PresentBudget.h"
 #include "FakeXR.h"
 #include "good_render.h"
@@ -100,6 +101,63 @@ void cursorReadback(Device& game) {
     probe(0,0,true);
     probe(width-1,height-1,true);
     probe(22,111,false);
+    // A superseding world, without an intervening presentation, cannot
+    // consume depth that belongs to the previous world callback.
+    depth.clear();
+    const auto seq=depth.submitted+1;
+    auto pending=PointerSample::capture(camera,{1,.6f},feet,.5f,.5f,.5f,.5f,seq,arm);
+    depth.begin(game.gpu.Get(),raw.Get(),now,pending,100);
+    depth.newWorld();
+    expect(depth.collect(now,.5f,.5f)<0 && depth.received==0,"Superseded world depth escaped");
+    // Exercise the late-data path independently of adapter scheduling.
+    for(bool within:{true,false}) {
+        depth.clear();
+        const auto before=depth.retargeted;
+        pending.serial=depth.submitted+1;
+        depth.begin(game.gpu.Get(),raw.Get(),now,pending,100);
+        // Model the early Map returning STILL_DRAWING.
+        ++depth.submitted;
+        auto actual=pending;
+        actual.u=within ? .51f:.94f;
+        depth.submit(game.gpu.Get(),raw.Get(),now,actual,100);
+        game.ctx->Flush();
+        waitFor([&]{return depth.collect(now+1,actual.u,.5f)>0;},"Expected deferred depth");
+        expect(depth.retargeted==before+unsigned(within) && depth.sample.u==actual.u &&
+               depth.received==actual.serial,"Predicted point replaced the final hand");
+        const int x=int(width*actual.u);
+        expect(std::abs(depth.measured()-1.f/(100*pattern[(height/2)*width+x]))<.00001f,
+               "Retargeted depth read the wrong texel");
+        now+=22;
+    }
+}
+
+void pressPairs() {
+    PointerPress probe;
+    PointerPress::Report report;
+    FrameInfo f{};
+    f.camera=PointerView::direction(0,0).head;f.lens={1,1};
+    f.grid={.46f,.54f,{2,0,0},{0,-2,0},1280,720};
+    f.cursorContact={.5f,.5f,4};f.mapped=true;
+    auto pair=[&](unsigned tick,unsigned clicks,float centre=0) {
+        f.grid.presses=clicks;
+        Eye left{},right{};
+        left.position[0]=centre-.032f;right.position[0]=centre+.032f;
+        expect(!probe.eye(0,left,f.camera,&f,tick,report),"Single eye counted a press");
+        return probe.eye(1,right,f.camera,&f,tick,report);
+    };
+    expect(!pair(100,0),"First eye pair was a click");
+    f.cursorContact.x=.525f;
+    expect(pair(110,1,.2f) && report.still==1 && report.peak<.001f,"Physical lean moved a compensated tip");
+    f.cursorContact.x=.75f;
+    expect(pair(120,2) && report.overTwo==1 && std::abs(report.peak-26.565f)<.01f,"Lost a large press jump");
+    f.grid.x=.92f;
+    expect(pair(125,3) && report.moved==1 && report.largeMove==1,"Large hand move counted as stationary");
+    ++f.grid.epoch;
+    expect(!pair(140,4),"Compared across recenter");
+    ++f.generation;
+    expect(!pair(150,5) && !pair(400,6) && !pair(415,8),"Compared across a missing pair or world");
+    expect(!probe.eye(0,{},f.camera,&f,430,report) && !probe.eye(1,{},f.camera,nullptr,430,report) &&
+           !pair(440,9),"Compared a one-eyed marker");
 }
 
 void capturedPointer(Device& game) {
@@ -112,27 +170,47 @@ void capturedPointer(Device& game) {
     const D3D11_QUERY_DESC end{D3D11_QUERY_EVENT,0};
     ComPtr<ID3D11Query> fence;
     check(game.gpu->CreateQuery(&end,&fence),"Pointer test query");
-    for(bool orbit:{false,true}) for(int direction:{-1,1}) {
+    for(bool early:{false,true}) for(bool orbit:{false,true}) for(int direction:{-1,1}) {
         PointerPick visible,hidden;
         const int mouseX=direction>0 ? 1000:1560;
         constexpr int mouseY=641;
         for(int frame=0;frame<17;++frame) {
             const auto now=100+frame*22;
             const bool hold=frame>=3 && frame<15;
-            const auto view=PointerView::direction(direction*.057f*std::max(frame-2,0),0);
+            auto view=PointerView::direction(direction*.057f*std::max(frame-2,0),0);
+            view.bounds={1.1f,1.2f,1.f,1.4f};
+            view.recentered=true;
+            view.orbit=orbit;
             auto camera=view.head;
             for(int k=0;k<3;++k) camera.position[k]=-15*camera.front[k];
+            const auto seat=orbit ? camera.position:arm;
             const Bridge::PendingRay world{camera,{1,.5625f},raw.Get(),100};
             for(int y=0;y<height;++y) for(int x=0;x<width;++x)
                 image[y*width+x]=((x+y+frame*11)%61<18) ? .34f : .73f;
             game.ctx->UpdateSubresource(raw.Get(),0,nullptr,image.data(),width*sizeof(float),0);
+            if(early && frame>0) {
+                for(auto* pick:{&visible,&hidden})
+                    pick->prepare(world,now,feet,seat,view,mouseX+(frame>=15?2:0),mouseY);
+                // Force early availability in this test only. The add-on
+                // never flushes or waits for speculative depth.
+                game.ctx->End(fence.Get());
+                game.ctx->Flush();
+                waitFor([&]{return game.ctx->GetData(fence.Get(),nullptr,0,0)==S_OK;},"Early patch fence");
+            }
             const auto observe=[&](PointerPick& pick) {
                 pick.update(game.gpu.Get(),world,now,feet,mouseX+(frame>=15?2:0),mouseY,
-                            2560,1440,true,arm,orbit,&view);
+                            2560,1440,true,seat,orbit,&view);
+                const auto map=pick.aim.mapping();
+                const auto pixel=map.pixel(mouseX+(frame>=15?2:0),mouseY,2560,1440);
+                expect(map.projection && pixel.x==pick.px && pixel.y==pick.py &&
+                       pick.contact.at(pixel.x,pixel.y,2560,1440),"Window hover did not match D3D cursor");
+                if(orbit) expect(std::abs(map.projection.seat.translation[0])<.00001f &&
+                                 std::abs(map.projection.seat.translation[2])<.00001f,
+                                 "Orbit pick used an old boom");
             };
             observe(visible);
             if(hold) {
-                hidden.hidden(game.gpu.Get(),world,now,feet,arm,orbit,view);
+                hidden.hidden(game.gpu.Get(),world,now,feet,seat,orbit,view);
                 expect(!hidden.contact.z && !hidden.aim.contact().z,"Invisible pointer published a contact");
                 expect(hidden.depth.submitted==visible.depth.submitted &&
                        hidden.depth.received==visible.depth.received,"Missing depth during short capture");
@@ -148,6 +226,9 @@ void capturedPointer(Device& game) {
             waitFor([&]{return game.ctx->GetData(fence.Get(),nullptr,0,0)==S_OK;},"Pointer test fence");
         }
         const auto copies=hidden.depth.submitted;
+        if(early) expect(hidden.depth.early==16 && visible.depth.early==16 &&
+                           hidden.depth.prefetched==16 && hidden.depth.received==copies,
+                           "Same-frame GPU patch missed or resubmitted");
         auto pose=PointerView::direction(0,0);
         const Bridge::PendingRay world{pose.head,{1,.5625f},raw.Get(),100};
         hidden.hidden(game.gpu.Get(),world,1200,feet,arm,orbit,pose);
@@ -232,6 +313,7 @@ int main() try {
         expect(SUCCEEDED(q->SetMaximumFrameLatency(original)),"Return queue to default");
     }
     cursorReadback(game);
+    pressPairs();
     capturedPointer(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
@@ -308,17 +390,22 @@ int main() try {
                     "No native packet");
         };
         cameraFeed.onWorld(m);
-        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},{nullptr,0,true}),
+        PointerGrid grid{};
+        grid.width=2560;grid.height=1440;grid.x=.5f/grid.width;grid.y=.62f;
+        expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},{nullptr,0,true,grid}),
                "Native pointer publication");
         take();
         expect(xr.frame.info.cameraOnly && !xr.frame.color && !xr.frame.world && xr.frame.depth &&
                xr.frame.info.width==640 && xr.frame.info.height==360 && xr.frame.info.cursorContact.z==4 &&
                other.read(xr.frame.depth.Get())==witness,"Native pointer depth or camera lost");
+        expect(xr.frame.info.grid && xr.frame.info.edge.x==0 && xr.frame.info.edge.y==.62f &&
+               xr.frame.info.edge.light>0,"Native pick pixel replaced the physical mouse boundary");
         cameraFeed.onWorld(m);
         expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},{nullptr,0,true}),
                "Native metadata publication");
         take();
-        expect(xr.frame.info.cameraOnly && xr.frame.info.zFar==m.z_far && !xr.frame.depth &&
+        expect(xr.frame.info.cameraOnly && !xr.frame.info.grid && !xr.frame.info.edge.light &&
+               xr.frame.info.zFar==m.z_far && !xr.frame.depth &&
                !xr.frame.color && !xr.frame.world,"Stale cursor ownership while steering");
         expect(!xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get()) && !xr.frame.info.cameraOnly,
                "Depth mode accepted a camera-only pair");

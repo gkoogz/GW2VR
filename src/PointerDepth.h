@@ -26,6 +26,7 @@ class PointerDepth {
     uint64_t last_{};
 public:
     uint64_t submitted{},received{};
+    unsigned prefetched{},early{},retargeted{};
     PointerSample sample;
     const PointerPatch* patch() const noexcept {return patch_.pixels ? &patch_:nullptr;}
     float measured() const noexcept {return inverse_;}
@@ -65,9 +66,41 @@ public:
         return last_ && now>=last_ && now-last_<=90 && std::abs(u-sample.u)<.12f &&
                std::abs(v-sample.v)<.14f ? inverse_:-1;
     }
+    // The world finishes before the final UI and the Nexus render
+    // callback. Start the same bounded copy then, if a pick is active.
+    void newWorld() noexcept {
+        // A repeated world callback can supersede a frame that never
+        // reached Present. Do not re-label its depth with a later pose.
+        for(auto& r:slots_) if(r.serial>submitted) r.when=0;
+    }
+    void begin(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,
+               const PointerSample& pick,float farMetres) {
+        if(!pick.serial || pick.serial!=submitted+1) return;
+        for(const auto& r:slots_) if(r.when && r.serial==pick.serial) return;
+        if(copy(device,buffer,now,pick,farMetres,pick.serial)) ++prefetched;
+    }
     void submit(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,const PointerSample& pick,float farMetres) {
+        if(!(pick.u>=0 && pick.u<1 && pick.v>=0 && pick.v<1)) return;
+        if(submitted && received==submitted) {++early;return;}
+        // If the GPU is still busy, use the final pick inside the same
+        // rectangle for next frame. A large hand move can miss the patch.
+        // Only that case has to replace the speculative copy.
+        for(auto& r:slots_) if(r.when && r.serial==submitted) {
+            const int x=int(pick.u*r.box.width)-r.box.left,y=int(pick.v*r.box.height)-r.box.top;
+            if(device==device_.Get() && x>=0 && x<r.box.cols && y>=0 && y<r.box.rows) {
+                r.pick=pick;
+                ++retargeted;
+                return;
+            }
+            r.when=0;
+        }
+        copy(device,buffer,now,pick,farMetres,submitted);
+    }
+private:
+    bool copy(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,const PointerSample& pick,
+              float farMetres,uint64_t serial) {
         const float u=pick.u,v=pick.v;
-        if(!buffer || !device || !(u>=0 && u<1 && v>=0 && v<1 && farMetres>.08f)) return;
+        if(!buffer || !device || !(u>=0 && u<1 && v>=0 && v<1 && farMetres>.08f)) return false;
         if(device!=device_.Get()) {
             clear();
             for(auto& r:slots_) r.stage.Reset();
@@ -76,7 +109,7 @@ public:
         }
         D3D11_TEXTURE2D_DESC d{};
         buffer->GetDesc(&d);
-        if(d.Format!=DXGI_FORMAT_R32_FLOAT || d.SampleDesc.Count!=1 || !d.Width || !d.Height) return;
+        if(d.Format!=DXGI_FORMAT_R32_FLOAT || d.SampleDesc.Count!=1 || !d.Width || !d.Height) return false;
         for(auto& r:slots_) if(!r.when) {
             if(!r.stage) {
                 D3D11_TEXTURE2D_DESC desc{};
@@ -85,60 +118,61 @@ public:
                 desc.Format=DXGI_FORMAT_R32_FLOAT;
                 desc.Usage=D3D11_USAGE_STAGING;
                 desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-                if(FAILED(device->CreateTexture2D(&desc,nullptr,&r.stage))) return;
+                if(FAILED(device->CreateTexture2D(&desc,nullptr,&r.stage))) return false;
             }
             UINT x=std::min(d.Width-1,UINT(u*d.Width)),y=std::min(d.Height-1,UINT(v*d.Height));
             r.box=PointerRect::around(int(d.Width),int(d.Height),int(x),int(y),pick.serial!=0);
             const D3D11_BOX box{UINT(r.box.left),UINT(r.box.top),0,UINT(r.box.left+r.box.cols),
                                 UINT(r.box.top+r.box.rows),1};
             ctx_->CopySubresourceRegion(r.stage.Get(),0,0,0,0,buffer,0,&box);
-            r.serial=submitted;r.pick=pick;
+            r.serial=serial;r.pick=pick;
             r.when=now;r.farMetres=farMetres;
-            return;
+            return true;
         }
+        return false;
     }
 };
 
 // One implementation for actual picks and the simulator's imaginary
 // cursors. Only the caller can publish a field to the window.
-struct PointerPick {
-    PointerAim aim;
+template<class Aim> struct PointerPicker {
+    Aim aim;
     PointerDepth depth;
     float inverse{-1};
     PointerContact contact{};
     int px{},py{};
-    float orbitOrigin[3]{},lastFeet[3]{};
-    uint64_t orbitTime{};
+    bool lastOrbit{};
     struct Hand {int x{},y{},width{},height{};} last;
-    void clear() noexcept {aim.reset();depth.clear();contact={};orbitTime=0;last={};}
+    void clear() noexcept {aim.reset();depth.clear();contact={};lastOrbit=false;last={};}
+    void prepare(const Bridge::PendingRay& world,uint64_t now,const float* avatar,
+                 const float* arm,const PointerView& view,int x,int y) {
+        if(!world.depth || x<0 || x>=last.width || y<0 || y>=last.height) return;
+        const auto guess=aim.preview(now,world.camera,world.lens,avatar,arm,view);
+        if(!guess.projection) return;
+        const auto pixel=guess.pixel(x,y,last.width,last.height);
+        const auto ray=PointerSample::capture(world.camera,world.lens,avatar,(x+.5f)/last.width,
+            (y+.5f)/last.height,(pixel.x+.5f)/last.width,(pixel.y+.5f)/last.height,depth.submitted+1,arm);
+        ComPtr<ID3D11Device> owner;
+        world.depth->GetDevice(&owner);
+        depth.begin(owner.Get(),world.depth,now,ray,world.farMetres);
+    }
     void hidden(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,const float* avatar,
                 const float* arm,bool orbit,const PointerView& headset) noexcept {
         contact={};
-        if(!device || !world.depth || !avatar || !last.width || !last.height ||
-           orbit!=bool(orbitTime) || (!orbit && !arm) || !aim.canFollow(now)) {
+        if(!device || !world.depth || !avatar || !arm || !last.width || !last.height ||
+           orbit!=lastOrbit || !headset.bounds.valid() || !aim.canFollow(now)) {
             aim.hidden(now);depth.clear();return;
         }
         // The desktop can cross a depth edge during a brief camera hold.
         // Follow the last hand position using the existing nonblocking
         // reads. Never use GW2's temporary recenter position as a pick.
-        sample(device,world,now,avatar,true,orbit?orbitOrigin:arm,&headset,false);
+        sample(device,world,now,avatar,true,arm,&headset,false);
     }
     PointerField update(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,
                         const float* avatar,int x,int y,int width,int height,bool compensate,
                         const float* arm=nullptr,bool orbit=false,const PointerView* headset=nullptr) {
-        // Orbit changes the observer's position as well as its orientation.
-        // Measure the ray at gesture entry. Following the new position
-        // every frame would restart acquisition on every head turn.
-        if(orbit && avatar && compensate) {
-            const float step=std::hypot(avatar[0]-lastFeet[0],avatar[1]-lastFeet[1],avatar[2]-lastFeet[2]);
-            if(!orbitTime || now<orbitTime || now-orbitTime>500 || step>2.5f) {
-                clear();
-                for(unsigned i=0;i<3;++i) orbitOrigin[i]=world.camera.position[i]-avatar[i];
-            }
-            orbitTime=now;
-            std::copy_n(avatar,3,lastFeet);
-            arm=orbitOrigin;
-        } else if(orbitTime) clear();
+        if(orbit!=lastOrbit || width!=last.width || height!=last.height) clear();
+        lastOrbit=orbit;
         last={x,y,width,height};
         return sample(device,world,now,avatar,compensate,arm,headset,true);
     }
@@ -148,8 +182,8 @@ private:
                         const PointerView* headset,bool visible) noexcept {
         const auto [x,y,width,height]=last;
         const float u=(x+.5f)/width,v=(y+.5f)/height;
-        const auto was=aim.field().at(u,v);
-        inverse=depth.collect(now,PointerField::apply(u,was.x),PointerField::apply(v,was.y));
+        const auto was=aim.mapping().pixel(x,y,width,height);
+        inverse=depth.collect(now,(was.x+.5f)/width,(was.y+.5f)/height);
         if(visible) aim.update(now,world.camera,world.lens,avatar,u,v,inverse,compensate,&depth.sample,arm,
                                depth.submitted,depth.patch(),headset);
         else {
@@ -157,12 +191,13 @@ private:
                        depth.submitted,depth.patch());
             if(!aim.canFollow(now)) {depth.clear();return {};}
         }
-        const auto f=aim.field();
-        px=PointerField::pixel(x,width,f.x);py=PointerField::pixel(y,height,f.y);
+        const auto mapping=aim.mapping();
+        const auto pixel=mapping.pixel(x,y,width,height);
+        px=pixel.x;py=pixel.y;
         contact=aim.contact();
         // pixel() preserves the physical endpoints, including the last
         // half-pixel. Snap only that axis to the endpoint's true centre.
-        if(arm && contact.z) {
+        if(arm && contact.z && !mapping.projection) {
             if(x==0 || x==width-1) contact.x=u;
             if(y==0 || y==height-1) contact.y=v;
         }
@@ -170,7 +205,8 @@ private:
         const auto ray=PointerSample::capture(world.camera,world.lens,avatar,u,v,
                                               (px+.5f)/width,(py+.5f)/height,depth.submitted,arm);
         depth.submit(device,world.depth,now,ray,world.farMetres);
-        return f;
+        return mapping.field;
     }
 };
+using PointerPick=PointerPicker<PointerAim>;
 } // namespace vr

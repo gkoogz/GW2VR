@@ -323,6 +323,31 @@ int main(){
                 stream[3].message==UINT(dbl) && stream[4].message==UINT(up));
         clearField();
     }
+    // A full angular projection is published once. Move from one
+    // physical edge to the other between frames. The first button
+    // gets its own hover, with the raw button and screen point intact.
+    for(bool right:{false,true}) {
+        vr::PointerProjection projector{};
+        projector.bounds={1.2f,1.15f,1.1f,1.15f};
+        projector.game={1,.6f};projector.desk={.6f,.45f};
+        projector.inverseMetres=.05f;
+        for(int k:{0,4,8}) projector.head.rotation[k]=projector.seat.rotation[k]=1;
+        lastOrbitEnd=0;physicalButtons=0;manualDrag=false;turnUntil=0;
+        const auto prev=MAKELPARAM(right?0:1279,371);
+        const auto pos=MAKELPARAM(right?1279:0,371);
+        submitField({0,0,right?0.f:1.f,.5f},projector);
+        REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,prev));
+        const auto old=drain();
+        REQUIRE(old.size()==1 && old[0].lParam==MAKELPARAM(right?256:1023,371));
+        REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+        REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+        const auto events=drain();
+        REQUIRE(events.size()==3 && events[0].message==WM_MOUSEMOVE &&
+                events[0].lParam==MAKELPARAM(right?1023:256,371));
+        REQUIRE(events[1].message==WM_LBUTTONDOWN && events[1].lParam==pos &&
+                events[2].message==WM_LBUTTONUP && events[2].lParam==pos);
+        clearField();
+    }
     // The mouse hasn't moved since the last visible hover, but a head
     // turn changed the corresponding GW2 pixel. Refresh it before the
     // original press without changing either physical button record.

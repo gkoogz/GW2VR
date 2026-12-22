@@ -313,7 +313,10 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     slot_->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
-    pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
+    const auto grid=stereo && mapped && contact.z ? motion.grid:PointerGrid{};
+    slot_->info.grid=grid;
+    if(grid) pointer_.sample(now,generation_.load(),grid.x,grid.y,grid.width,grid.height);
+    else pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     slot_->info.edge=pointer_.at(now);
     slot_->info.mapped=mapped;
     slot_->info.panel=stereo?GamePanel::Ordinary:panel;

@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include "PointerField.h"
+#include "PointerProjection.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -211,7 +211,7 @@ inline thread_local HoverOpportunity hoverOpportunity{};
 inline std::atomic<POINT> orbitCursor{}; // unmodified visible screen pixel at entry
 inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMoves{};
 inline std::atomic<bool> worldPointer{};
-inline std::atomic<PointerField> pointerField{};
+inline std::atomic<PointerMap> pointerField{};
 inline std::atomic<ULONGLONG> fieldThrough{};
 // Last free hover actually forwarded by this hook, in client pixels.
 // A queued, cancelled or superseded correction does not count.
@@ -243,11 +243,11 @@ inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
 inline void clearField() noexcept {
     clickAnchor=ClickAnchor{};
     fieldThrough=0;
-    pointerField=PointerField{};
+    pointerField=PointerMap{};
     lastHover=POINT{-1,-1};
 }
-inline void submitField(PointerField field) noexcept {
-    pointerField=field;
+inline void submitField(PointerField field,PointerProjection projection={}) noexcept {
+    pointerField=PointerMap{field,projection};
     fieldThrough=GetTickCount64()+90;
 }
 // GW2 picks from the last free pointer move. Button events are used
@@ -262,10 +262,8 @@ inline bool mapHover(HWND window,MSG& msg) noexcept {
     RECT r{};
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
-    const auto field=pointerField.load().at((p.x+.5f)/r.right,(p.y+.5f)/r.bottom);
-    p.x=PointerField::pixel(p.x,r.right,field.x);
-    p.y=PointerField::pixel(p.y,r.bottom,field.y);
-    msg.lParam=MAKELPARAM(p.x,p.y);
+    const auto pixel=pointerField.load().pixel(p.x,p.y,r.right,r.bottom);
+    msg.lParam=MAKELPARAM(pixel.x,pixel.y);
 #ifdef GW2VR_EYE_AUDIT
     ++mappedMoves;
 #endif

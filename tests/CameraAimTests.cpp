@@ -1,5 +1,6 @@
 #include "CameraAim.h"
 #include "PointerAim.h"
+#include "ReferenceAim.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -25,7 +26,7 @@ void pointerField() {
             previous=mapped;
         }
     }
-    vr::PointerAim control;
+    vr::ReferenceAim control;
     // Caledon Forest. A small inward adjustment under the character
     // selector left a coefficient of -0.5 at 1417. The next physical
     // sample was at 873, which used to give the game a hover at 153.
@@ -124,7 +125,7 @@ void pointerField() {
     std::puts("PASS: 3 full rotations with camera handoffs, changing occlusion and stationary mouse.");
 }
 void stationaryContact() {
-    vr::PointerAim control;
+    vr::ReferenceAim control;
     constexpr int w=2560,h=1440;
     constexpr int px=1152,py=838;
     constexpr float u=(px+.5f)/w,v=(py+.5f)/h;
@@ -185,7 +186,7 @@ void deskMotion() {
     float worst=0;
     int count=0;
     for(int lag:{1,2,3}) {
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         vr::PointerSample readings[4]{};
         float expectedX=((2*startU-1)*lens.tanX*33-1)/26;
         float expectedY=((1-2*startV)*lens.tanY*33-3)/26;
@@ -225,7 +226,7 @@ void deskMotion() {
     std::printf("%d moving desk picks under occlusion, peak slope error %.7g.\n",count,worst);
     require(worst<.00004f,"Depth or headset steered the moving pointer");
 
-    vr::PointerAim aim;
+    vr::ReferenceAim aim;
     vr::PointerSample prev{};
     float avatar[]{0,0,0};
     good_render::Camera cam{};
@@ -265,7 +266,7 @@ void clickDuringTurn() {
     const float feet[]{0,0,0},arm[]{0,0,-8};
     for(int sign:{-1,1}) for(int count:{4,6,9}) for(int px:{-2,0,2})
         for(float depth:{0.f,1.f/54.f}) {
-            vr::PointerAim free,pressed;
+            vr::ReferenceAim free,pressed;
             auto cam=vr::PointerView::direction(0,0).head;
             cam.position[2]=-15;
             const auto read=vr::PointerSample::capture(cam,lens,feet,u,v,u,v,1,arm);
@@ -299,7 +300,7 @@ void hiddenCameraChain() {
     };
     const auto base=viewAt(0);
     const auto pin=[&](float u,float v) {
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         const auto read=vr::PointerSample::capture(base.head,lens,feet,u,v,u,v,1,arm);
         aim.update(1,base.head,lens,feet,u,v,-1,true,nullptr,arm,1);
         aim.update(17,base.head,lens,feet,u,v,0,true,&read,arm,2);
@@ -366,7 +367,7 @@ void movingStart() {
         constexpr float u=1200.5f/w,v=756.5f/h;
         float mouse=reject==7 ? .1f:u+.0125f;
         const float vertical=v-.009f;
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         aim.update(100,base,lens,feet,u,v,-1,true,nullptr,arm,10);
         const auto read=vr::PointerSample::capture(base,lens,feet,u,v,u,v,reject==1 ? 9:10,
                                                     reject==2 ? nullptr:arm);
@@ -396,7 +397,7 @@ void movingStart() {
     };
     for(int i=0;i<=8;++i) start(i);
     for(bool moving:{false,true}) {
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         vr::PointerSample last;
         for(int i=0;i<8;++i) {
             const float u=.5f+(moving ? i*.004f:0),v=.6f;
@@ -457,7 +458,7 @@ void delayedStart() {
     c.front[2]=1;c.up[1]=1;c.position[2]=-14;
     const float u=.4f,v=.6f;
     for(unsigned lag=1;lag<=7;++lag) for(unsigned test=0;test<4;++test) {
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         const auto read=vr::PointerSample::capture(c,lens,feet,u,v,u,v,21,arm);
         for(unsigned i=0;i<lag;++i) {
             const auto x=test==1 && !i ? u+.01f:u+i*.004f;
@@ -481,7 +482,7 @@ void edgeTracking() {
     float peak=0;
     unsigned tracked=0;
     for(int startX:{755,1280,1805}) for(int startY:{424,741,1059}) for(int move:{0,1}) {
-        vr::PointerAim aim;
+        vr::ReferenceAim aim;
         vr::PointerSample read{};
         float lastX=0,lastY=0;
         for(unsigned i=0;i<1250;i++) {
@@ -562,7 +563,87 @@ void cursorBounds() {
     float right[]{1.35f,0,1};
     require(!view.guide(game,right,d,lens,.75f,.5f),"Head roll ignored the lower eye field");
 }
+// Measure a registered contact independently, in the observer's axes.
+// The contact may move on the desktop when its depth changes. Its
+// direction on the desk must not depend on which object was hit first.
+void absoluteDesk() {
+    using namespace vr;
+    constexpr int w=2561,h=1441;
+    constexpr Lens lens{1.245f,.7f};
+    constexpr PointerFrustum optics{1.145f,1.111f,1.05f,1.6f};
+    const float feet[3]{},arm[]{0,8,-8};
+    const float identity[]{0,0,0,1};
+    auto head=PointerView::direction(0,-.17f);
+    const float q[]{std::sin(-.085f),0,0,std::cos(-.085f)};
+    head.orient(0,q,optics);
+    const auto source=PointerView::direction(0,-.25f).head;
+    auto camera=source;
+    camera.position[1]=4;camera.position[2]=-14;
+    CameraDelta toDesk{};
+    auto seat=PointerView::direction(0,0).head;
+    std::copy_n(arm,3,seat.position);
+    require(relativeCamera(camera,seat,toDesk),"Bad desk fixture");
+    const auto angle=[&](PointerContact tip,int axis) {
+        const float dx=(2*tip.x-1)*lens.tanX,dy=(1-2*tip.y)*lens.tanY;
+        const auto at=[&](int i) {
+            const auto* r=toDesk.rotation;
+            return dx*r[i]+dy*r[i+3]+r[i+6]+(tip.z>0 ? toDesk.translation[i]/tip.z:0);
+        };
+        return std::atan2(at(axis),at(2));
+    };
+    for(int row=0;row<7;++row) for(int col=0;col<7;++col) {
+        PointerAim aim;
+        PointerSample sample;
+        for(unsigned i=1;i<=48;++i) {
+            const int x=i<20?col*(w-1)/6:w/2,y=i<20?row*(h-1)/6:h/2;
+            const float u=(x+.5f)/w,v=(y+.5f)/h;
+            const auto before=aim.mapping().pixel(x,y,w,h);
+            const float z=i<21 ? (col%3==0 ? .03f:col%3==1 ? .06f:0.f) : i<32 ? .05f:0.f;
+            aim.update(20*i,camera,lens,feet,u,v,z,true,&sample,arm,i,nullptr,&head);
+            const auto map=aim.mapping();
+            const auto [px,py]=map.pixel(x,y,w,h);
+            const auto mark=aim.contact();
+            require(map.projection && mark.at(px,py,w,h)!=0,"Calibrated pick and hover diverged");
+            require(px>=0 && py>=0 && px<w && py<h,"Projected pick escaped the game window");
+            if(i==20 && (row!=3 || col!=3))
+                require(before.x==px && before.y==py,"Move plus press used a different ray between frames");
+            if(i>=20) {
+                require(std::abs(angle(mark,0))<1.e-5f,"Centre yaw inherited the first pick");
+                require(std::abs(angle(mark,1)-(-.78539816f+std::atan(.8f*lens.tanY)))<1.e-5f,
+                        "Depth or gesture changed the vertical centre");
+            }
+            sample=PointerSample::capture(camera,lens,feet,u,v,(px+.5f)/w,(py+.5f)/h,i,arm);
+        }
+        ++head.epoch;
+        aim.update(980,camera,lens,feet,.5f,.5f,0,true,&sample,arm,49,nullptr,&head);
+        aim.update(1000,camera,lens,feet,.5f,.5f,0,true,&sample,arm,50,nullptr,&head);
+        require(aim.mapping().projection.inverseMetres==.05f,"Pre-recenter depth entered the new gesture");
+        aim.hidden(1010,camera,lens,feet,arm,&head);
+        require(!aim.contact().z && aim.canFollow(1010),"Held desk exposed a click or forgot its arm");
+        require(!aim.canFollow(1600),"A hidden desk renewed its own lifetime");
+    }
+    // A gentle turn across the antipode must not swap the two edges.
+    for(bool orbit:{false,true}) for(float u:{.002f,.5f,.998f}) {
+        PointerAim aim;
+        float last[2]{};
+        for(int i=0;i<=1440;++i) {
+            const float yaw=i*.25f*float(rad);
+            auto look=PointerView::direction(yaw,0);
+            look.orient(0,identity,optics);look.orbit=orbit;
+            auto src=look.head;
+            // Coincident origin isolates the angular boundary rule.
+            std::copy_n(arm,3,src.position);
+            aim.update(i*8+1,src,lens,feet,u,.5f,-1,true,nullptr,arm,i+1,nullptr,&look);
+            const auto tip=aim.contact();
+            const float x=(2*tip.x-1)*lens.tanX,y=(1-2*tip.y)*lens.tanY;
+            require(tip.z && x>=-optics.left-.001f && x<=optics.right+.001f,"Full turn lost the pick");
+            if(i) require(std::hypot(x-last[0],y-last[1])<.035f,"Absolute ray flipped through the visor");
+            last[0]=x;last[1]=y;
+        }
+    }
+}
 void run() {
+    absoluteDesk();
     cursorBounds();
     visorEdge();
     delayedStart();

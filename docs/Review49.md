@@ -1,6 +1,41 @@
-# GW2VR 0.9.49.33 · Experimental rendering review
+# GW2VR 0.9.49.34 · Experimental rendering review
 
 Press **Ctrl+Alt+V** after entering a map. **Depth Mode** keeps a screen at your desk. Under **True VR Mode camera**, select **Fixed Mode** to look around from behind your character or **Orbit mode** to move with GW2’s camera. Only True VR Mode uses these choices. Earlier notes call these renderers Live Depth and Geometry.
+
+## Pointing in 0.9.49.34
+
+The previous controller could assign different directions to the same mouse position. Which surface it had acquired first mattered. In a frozen scene, moving the mouse to the center from 49 starting locations produced a horizontal spread of about 34°. A press can also reach the game after the hand has moved and before the next rendered frame.
+
+**What changed.** The actual seat, desk heading, mouse position and shared field of the two eyes determine the ray. A depth patch can change its range. The game thread receives the whole projection, so it can evaluate a new position between frames. Only the hover coordinate changes. The physical buttons keep their original locations. The click anchor still yields to a deliberate drag. Orbit uses the position of the rendered orbit, including its ground stop.
+
+The edge glow follows the physical limits of the mouse in the client, even when the corresponding pick lands in the middle of the game image. The two eyes project the same contact and boundary. Both the software renderer and Radeon test passed with an off-center pick and a foreground obstruction.
+
+**What the replay measures.** Three local Fixed Mode recordings supplied game cameras, poses from a simulated headset, per-eye fields of view, depth planes and readback timing. The test moves 49 simulated pointers in each of three ways, stationary, small circles and broad sweeps. The first 31 samples warm up each track. Comparisons use successive valid samples with a measured depth plane. A further 441 samples lacked the current depth plane. The old and new paths each produced 224,175 comparisons.
+
+| Measurement | 0.9.49.33 | 0.9.49.34 |
+| --- | ---: | ---: |
+| Changes in tip direction over 5° | 832 | 119 |
+| Changes over 8° | 119 | 0 |
+| Largest change | 22.20° | 7.81° |
+| Tips beyond the shared field | 1,306 | 0 |
+| Surface direction more than 1° from tip | 70,736 | 20,507 |
+| Surface direction more than 5° from tip | 27,826 | 2,743 |
+
+The step measure includes deliberate mouse motion and the correction near the edge during a head turn. Surface error compares the visible tip direction with the direction to the sampled surface at the hover pixel. A different object can cover that pixel. The test cannot identify which object GW2 would select. The recordings have no physical headset or controller feedback.
+
+**Press and return.** A separate replay checks 6,048 matched returns per condition after one to eight hidden frames. It compares a returning tip with the uninterrupted pointer on the same path. Another 216 lacked a recent pose. With one in three depth updates missing during the hold, the previous peak difference was 5.95°. With the new controller all four conditions stayed below 0.001°, including holds without depth. The window test also covers a full-width move and button press without a render tick in between.
+
+**Timing.** While the mouse is active, the add-on requests a small depth copy after the world pass. If the copy is still pending at presentation, it can supply the next frame. A hand move beyond the copied rectangle can require a replacement. No GPU wait or flush was added. The two-device test exercises both schedules. Assuming the depth is ready every frame reduces the count over 5° to 1,365 in the sweep. The table uses recorded timing. The actual availability during gameplay still needs a headset run.
+
+**Repeat the comparison.** Build the optional `ReplayPress` target and open PowerShell in its output directory. Set `$recording` to a Fixed Mode frame audit directory with one series. You can pass more directories after it. The commands run locally without input or game launches. The last command models an ideal readback schedule.
+
+```powershell
+.\ReplayPress.exe --reference --sweep $recording
+.\ReplayPress.exe --sweep $recording
+.\ReplayPress.exe --sweep --early $recording
+```
+
+**During a headset session.** The Nexus log reports how often early depth was ready. The pointer report compares consecutive stereo pairs across a left press. It separates physical movement over three client pixels from a stationary press and records the largest angular step for the latter. Only adjacent samples within 100 ms, from the same world, tracking epoch and client dimensions, count. Missing eyes and gaps stay unmeasured. The playable DLL records aggregate counts and the peak angle without writing mouse positions or images.
 
 ## Press timing in 0.9.49.33
 

@@ -12,6 +12,7 @@
 #include "OrbitCapture.h"
 #include "CasterLayer.h"
 #include "ConeOverlap.h"
+#include "PointerPress.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -76,11 +77,13 @@ inline std::atomic<float> fittedBack{},fittedHeight{},sourceFov{};
 struct PointerSeat {
     float arm[3]{};
     ULONGLONG time{};
-    const float* current(ULONGLONG now) const noexcept {
-        return time && now>=time && now-time<=150 ? arm : nullptr;
+    bool orbit{};
+    const float* current(ULONGLONG now,bool expectedOrbit=false) const noexcept {
+        return orbit==expectedOrbit && time && now>=time && now-time<=150 ? arm : nullptr;
     }
 };
 inline std::atomic<PointerSeat> pointerSeat{};
+inline std::atomic<PointerPress::Report> pointerPresses{};
 inline std::atomic<OrbitSample> wheelOrbit{}; // coherent absolute wheel sample for both eyes
 inline std::atomic<float> offCameraLight{.15f};
 inline std::atomic<float> orbitMetres{},closer{};
@@ -184,6 +187,7 @@ class Eyes {
     SeatFit seatFit_;
     StereoFraming optics_{};
     WalkObserver observer_{};
+    PointerPress pointerPress_{};
     OrbitSample pairOrbit_{};
     float pairDeskYaw_=DeskTurn::unset;
     ULONGLONG menuThrough_{};
@@ -423,6 +427,13 @@ public:
 #endif
         const bool applied=observer_.orbit(anchor_,pairOrbit_,left,right);
         if(applied) avatarMargin=observer_.margin;
+        PointerSeat seat{};
+        if(observer_.valid) {
+            seat.time=GetTickCount64();
+            seat.orbit=true;
+            for(int k=0;k<3;++k) seat.arm[k]=observer_.pos[k]-observer_.avatar[k];
+        }
+        pointerSeat.store(seat);
 #ifdef GW2VR_EYE_AUDIT
         audit_.orbit(control.pos,pairOrbit_.reach,pairOrbit_.rise,pairOrbit_.side,applied);
 #endif
@@ -821,7 +832,8 @@ public:
             pointer.time=now;
             for(int k=0;k<3;++k) pointer.arm[k]=observer_.pos[k]-observer_.avatar[k];
         }
-        pointerSeat.store(pointer);
+        // Orbit's position is finalized after locating both eyes.
+        if(!orbiting()) pointerSeat.store(pointer);
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;
@@ -1252,9 +1264,14 @@ public:
 #endif
 #endif
         if(record_.active()) record_.end(ctx,rt,index);
-        const bool pointed=observer_.valid && pointer && hasLighting && mode_ &&
+        // A producer transition may still send a perfectly valid desktop
+        // cursor for Depth Mode. It has no registered pick in this world.
+        const bool pointed=observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
             pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
             lit_.pointer(ctx,rt,w,h,eye,anchor_,*pointer,eyeOffset);
+        auto counts=pointerPresses.load();
+        if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts))
+            pointerPresses.store(counts);
 #ifdef GW2VR_EYE_AUDIT
         if(index) audit_.observe(sequence_,liveTime_,pairDeskYaw_,observer_,anchor_,
             pointer?&pointer->info:nullptr,coneReading.load(),stats_.prefetched);

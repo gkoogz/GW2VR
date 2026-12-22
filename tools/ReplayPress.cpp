@@ -2,6 +2,8 @@
 // data. No window, device or input APIs. Motion between samples and the
 // physical hand are simulated. Use one Fixed Mode series per recording.
 #include "PointerAim.h"
+#include "ReferenceAim.h"
+#include <type_traits>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -29,7 +31,7 @@ std::ifstream table(const Path& file,const char* prefix) {
 }
 struct Pose {
     uint64_t tick{};
-    float heading{},pitch{};
+    float heading{},pitch{},desk{};
     Vec seat{};
     PointerView::Bounds bounds{};
 };
@@ -54,7 +56,7 @@ std::vector<Pose> poses(const Path& root) {
         };
         const auto bounds=PointerView::Bounds::common(eye(17),eye(28));
         require(bounds.left>0,"No common field of view");
-        out.push_back({uint64_t(p[1]),float(p[3]+p[5]),float(p[4]),{p[10],p[11],p[12]},bounds});
+        out.push_back({uint64_t(p[1]),float(p[3]+p[5]),float(p[4]),float(p[5]),{p[10],p[11],p[12]},bounds});
     }
     require(!out.empty(),"No paired eyes");
     return out;
@@ -111,6 +113,7 @@ struct Sample {
         require(tick>=p.tick && lens.valid(),"Camera timeline mismatch");
         current=f[4]!=0 && tick-p.tick<=120;
         head=PointerView::direction(p.heading,p.pitch);head.bounds=p.bounds;
+        head.recentered=true;head.deskYaw=p.desk;
         for(int i=0;i<3;++i) {
             feet[i]=float(f[i+15]);arm[i]=float(p.seat[i])-feet[i];
             camera.position[i]=float(f[i+18]);
@@ -135,9 +138,14 @@ struct Sample {
     }
 };
 enum Policy { Gap,PoseOnly,Partial,Full,Count };
-struct Track {
-    PointerAim aim;
+double degrees(Vec a,Vec b) {
+    const auto chord=std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+    return std::asin(std::min(1.,chord*.5))*114.591559026;
+}
+template<class Aim> struct Track {
+    Aim aim;
     std::array<PointerSample,capacity> history{};
+    std::array<uint64_t,capacity> times{};
     PointerContact advance(const Sample& s,const Plane& plane,int phase,int count,Policy policy) {
         const bool hold=phase>=16-count && phase<16;
         if(hold && policy==Gap) {aim.hidden(s.tick);return {};}
@@ -153,22 +161,41 @@ struct Track {
                                 (phase>=16 ? 2*((gesture+s.k)%3-1):0),0,s.width-1);
         const int y=std::clamp(int(grid[(place/3+5*s.k)%9]*s.height)+
                                 (phase>=16 ? 2*((s.k+1)%3-1):0),0,s.height-1);
+        return point(s,plane,x,y,hold);
+    }
+    PointerContact point(const Sample& s,const Plane& plane,int x,int y,bool hold,const Plane* early=nullptr) {
         const float u=(x+.5f)/s.width,v=(y+.5f)/s.height;
-        const auto& r=history[s.measured%capacity];
-        const bool have=s.measured && r.serial==uint64_t(s.measured) && plane.id==r.serial;
-        const auto patch=have ? plane.patch(r):PointerPatch{};
-        const auto old=aim.field().at(u,v);
-        const float inverse=have && std::abs(PointerField::apply(u,old.x)-r.u)<.12f &&
-            std::abs(PointerField::apply(v,old.y)-r.v)<.14f ? patch.read(r.u,r.v) : -1.f;
+        const auto* depth=&plane;
+        int id=s.measured;
+        if constexpr(std::is_same_v<Aim,PointerAim>) {
+            // An explicitly requested timing experiment, never the
+            // default. Simulate an early copy completed before Present.
+            if(early && early->id==unsigned(s.serial)) {
+                const auto guess=aim.preview(s.tick,s.camera,s.lens,s.feet,s.arm,s.head);
+                if(guess.projection) {
+                    id=s.serial;depth=early;
+                    const auto pixel=guess.pixel(x,y,s.width,s.height);
+                    history[id%capacity]=PointerSample::capture(s.camera,s.lens,s.feet,u,v,
+                        (pixel.x+.5f)/s.width,(pixel.y+.5f)/s.height,id,s.arm);
+                    times[id%capacity]=s.tick;
+                }
+            }
+        }
+        const auto& r=history[id%capacity];
+        const auto when=times[id%capacity];
+        const bool have=id && r.serial==uint64_t(id) && depth->id==r.serial &&
+                        s.tick>=when && s.tick-when<=90;
+        const auto patch=have ? depth->patch(r):PointerPatch{};
+        const auto old=aim.mapping().pixel(x,y,s.width,s.height);
+        const float inverse=have && std::abs((old.x+.5f)/s.width-r.u)<.12f &&
+            std::abs((old.y+.5f)/s.height-r.v)<.14f ? patch.read(r.u,r.v) : -1.f;
         if(hold) aim.hidden(s.tick,s.camera,s.lens,s.feet,s.arm,&s.head,inverse,&r,s.serial,&patch);
         else aim.update(s.tick,s.camera,s.lens,s.feet,u,v,inverse,true,&r,s.arm,s.serial,&patch,&s.head);
-        const auto field=aim.field();
-        const int px=PointerField::pixel(x,s.width,field.x),py=PointerField::pixel(y,s.height,field.y);
+        const auto [px,py]=aim.mapping().pixel(x,y,s.width,s.height);
         history[s.serial%capacity]=PointerSample::capture(s.camera,s.lens,s.feet,u,v,
             (px+.5f)/s.width,(py+.5f)/s.height,s.serial,s.arm);
+        times[s.serial%capacity]=s.tick;
         auto tip=aim.contact();
-        if(x==0 || x==s.width-1) tip.x=u;
-        if(y==0 || y==s.height-1) tip.y=v;
         return tip.at(px,py,s.width,s.height) ? tip:PointerContact{};
     }
 };
@@ -179,19 +206,78 @@ struct Result {
         if(!ref.z) {++unavailable;return;}
         ++samples;
         if(!actual.z) {++missing;return;}
-        auto d=s.direction(ref),p=s.direction(actual);
-        const auto chord=std::hypot(d[0]-p[0],d[1]-p[1],d[2]-p[2]);
-        const double degrees=std::asin(std::min(1.,chord*.5))*114.591559026;
-        if(degrees>1) ++overOne;
-        peak=std::max(peak,degrees);
+        const double step=degrees(s.direction(ref),s.direction(actual));
+        if(step>1) ++overOne;
+        peak=std::max(peak,step);
     }
 };
-struct Probe {
+template<class Aim> struct Probe {
     int last{};
-    Track visible;
-    std::array<std::array<Track,8>,Count> held;
+    Track<Aim> visible;
+    std::array<std::array<Track<Aim>,8>,Count> held;
 };
-void study(const Path& root,Result (&results)[Count]) {
+// A returning tip can agree exactly with the uninterrupted tip even
+// when both are off target. Compare them separately with the surface
+// at the actual game pixel in the current (not the delayed) depth plane.
+struct SweepResult {
+    unsigned count{},missing{},outside{},step5{},step8{},miss1{},miss5{},lostDepth{};
+    double peak{};
+    void report(const char* kind) const {
+        std::printf("%s\t%u\t%u\t%u\t%u\t%u\t%.4f\t%u\t%u\t%u\n",
+                    kind,count,missing,outside,step5,step8,peak,miss1,miss5,lostDepth);
+    }
+};
+template<class Aim> struct Sweep {
+    Track<Aim> track;
+    Vec previous{};
+    bool valid{};
+    static bool visible(Vec ray,const PointerView& view) {
+        const auto& up=view.head.up;
+        const auto& f=view.head.front;
+        double x=0,y=0,z=0;
+        for(int i=0;i<3;++i) {
+            const int j=(i+1)%3,k=(i+2)%3;
+            x+=ray[i]*(up[j]*f[k]-up[k]*f[j]);
+            y+=ray[i]*up[i];z+=ray[i]*f[i];
+        }
+        const auto& b=view.bounds;
+        // Remove the inset that the controller leaves for the heel.
+        auto limit=[](float t){return std::tan(std::atan(t)+.025);};
+        return z>0 && x>=-z*limit(b.left) && x<=z*limit(b.right) &&
+               y>=-z*limit(b.down) && y<=z*limit(b.up);
+    }
+    void run(const Sample& s,const Plane& old,const Plane& current,int kind,int k,SweepResult& result,bool early) {
+        if(!s.current) {*this={};return;}
+        constexpr float grid[]={.075f,.20f,.35f,.5f,.65f,.8f,.925f};
+        float u=grid[k%7],v=grid[k/7];
+        if(kind==1) {
+            const float a=.052f*s.serial+.13f*k;
+            u+=.058f*std::sin(a);v+=.045f*std::cos(.97f*a);
+        } else if(kind==2) {
+            const float a=.081f*s.serial+.55f*k;
+            u=.5f+.25f*std::sin(a)+.21f*(2*u-1);v+=.055f*std::cos(a);
+        }
+        const int x=std::clamp(int(u*s.width),0,s.width-1);
+        const int y=std::clamp(int(v*s.height),0,s.height-1);
+        const auto contact=track.point(s,old,x,y,false,early?&current:nullptr);
+        if(!contact.z) {++result.missing;valid=false;return;}
+        const auto& hover=track.history[s.serial%capacity];
+        const float inv=current.id==unsigned(s.serial)?current.patch(hover).read(hover.u,hover.v):-1.f;
+        if(inv<0) {++result.lostDepth;valid=false;return;}
+        const auto ray=s.direction(contact);
+        if(valid && s.serial>31) {
+            ++result.count;
+            const double step=degrees(previous,ray);
+            const double error=degrees(ray,s.direction({hover.u,hover.v,inv>0 ? 1.f/inv:-1.f}));
+            result.peak=std::max(result.peak,step);
+            result.step5+=step>5;result.step8+=step>8;
+            result.outside+=!visible(ray,s.head);
+            result.miss1+=error>1;result.miss5+=error>5;
+        }
+        previous=ray;valid=true;
+    }
+};
+template<class Aim> void study(const Path& root,Result (&results)[Count],SweepResult* scores,bool early=false) {
     const auto views=poses(root);
     auto input=table(root/"mouse-rays.tsv","id tick ms k steer ");
     const auto path=root/"pointer-planes.bin";
@@ -201,7 +287,8 @@ void study(const Path& root,Result (&results)[Count]) {
     Plane next;
     bool pending=next.next(file);
     require(pending,"No planes");
-    std::vector<Probe> probes(18);
+    std::vector<Probe<Aim>> probes(18);
+    std::vector<Sweep<Aim>> hand(scores ? 3*49:0);
     size_t pos{};
     std::string line;
     unsigned lastPlane=0;
@@ -219,6 +306,11 @@ void study(const Path& root,Result (&results)[Count]) {
             pending=next.next(file);
         }
         const auto& depth=ring[s.measured%capacity];
+        if(scores && !s.k) {
+            const auto& surface=ring[s.serial%capacity];
+            for(int kind=0;kind<3;++kind) for(int k=0;k<49;++k)
+                hand[kind*49+k].run(s,depth,surface,kind,k,scores[kind],early);
+        }
         const int phase=s.serial%31;
         if(!s.current) {
             probe.visible.aim.reset();
@@ -239,15 +331,35 @@ void study(const Path& root,Result (&results)[Count]) {
 } // namespace
 
 int main(int argc,char** argv) try {
-    require(argc>=2,"Usage: ReplayPress <audit-root> [<audit-root> ...]");
+    bool sweep=false,reference=false,early=false;
+    int first=1;
+    for(;first<argc;++first) {
+        const std::string option=argv[first];
+        if(option=="--sweep") sweep=true;
+        else if(option=="--reference") reference=true;
+        else if(option=="--early") early=true;
+        else break;
+    }
+    require(argc>first && (!early || (sweep && !reference)),
+            "Usage: ReplayPress [--reference] [--sweep [--early]] <audit-root> [<audit-root> ...]");
     Result r[Count]{};
-    for(int i=1;i<argc;++i) study(argv[i],r);
+    SweepResult scores[3]{};
+    for(int i=first;i<argc;++i) {
+        if(reference) study<ReferenceAim>(argv[i],r,sweep?scores:nullptr);
+        else study<PointerAim>(argv[i],r,sweep?scores:nullptr,early);
+    }
+    std::puts(reference ? "Reference controller 0.9.49.33":"Current controller");
     const char* names[]{"clock only","camera only","camera + partial depth","camera + depth"};
     std::puts("path\tmatched reference\tmissing tip\tover 1 degree\tpeak degrees\treference unavailable\tstale or inactive");
     for(int i=0;i<Count;++i) {
         require(r[i].samples>r[i].missing,"No registered returns to compare");
         std::printf("%s\t%u\t%u\t%u\t%.6f\t%u\t%u\n",names[i],r[i].samples,r[i].missing,
                     r[i].overOne,r[i].peak,r[i].unavailable,r[i].stale);
+    }
+    if(sweep) {
+        std::puts(early?"Sweep assumes same-frame depth is ready":"Sweep uses recorded readback timing");
+        std::puts("hand\tcompared\tmissing tip\toutside\tstep>5\tstep>8\tpeak\tsurface>1\tsurface>5\tno current depth");
+        scores[0].report("still");scores[1].report("fine");scores[2].report("wide");
     }
     return 0;
 } catch(const std::exception& e) {

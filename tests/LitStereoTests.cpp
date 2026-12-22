@@ -1861,8 +1861,8 @@ void clearGlassSky(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: foreground lattice stays in both eyes without a duplicate in direct or retained sky.");
 }
-void pointerStereo() {
-    Fixture f;
+void pointerStereo(bool hardware=false) {
+    Fixture f(hardware);
     f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
     f.upload();
     Sample mouse=f.frame;
@@ -1971,6 +1971,26 @@ void pointerStereo() {
         expect(!outside && inside>10,"heel left the projected clicking area");
         m.edge={1,.5f,1};
     }
+    // A right-hand stop maps into the interior of the GW2 client.
+    // It must not illuminate the desktop's right border, in either eye.
+    m.camera.position[0]=0;
+    m.cursorX=400.5f/W;
+    m.cursorContact={m.cursorX,m.cursorY,2};
+    m.grid={499.5f/W,150.5f/H,{1.2f,0,0},{0,-1.6f,0},W,H};
+    for(float offset:{-.032f,.032f}) {
+        const unsigned tip=offset<0 ? 404u:396u;
+        const auto grid=f.render(pose(offset),eyeDepth);
+        m.edge={};
+        const auto plain=f.render(pose(offset),eyeDepth);
+        // The right eye sees clear colour beyond the background plane.
+        // Compare against that same eye with just the glow removed.
+        expect((grid.at(tip,141)&255)>55 && grid.at(tip,141)!=plain.at(tip,141) &&
+               grid.at(W-1,150)==plain.at(W-1,150) && grid.at(tip+4,150)==plain.at(tip+4,150),
+               "Projected mouse boundary missed the stereo contact");
+        expect(plain.at(tip-1,150)!=blue && plain.at(tip+4,150)==blue,"Heel crossed physical stop");
+        m.edge={1,.5f,1};
+    }
+    m.grid={};m.cursorContact={};
     m.edge={};
     m.cursorX=-1;
     const auto hidden=f.render(pose(),eyeDepth);
@@ -3570,6 +3590,7 @@ int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
+    if(command=="--pointer") {pointerStereo(gpu);return 0;}
     const bool withReaders=command=="--study-witness";
     const bool pair=command=="--study-pair";
     const bool reflection=command=="--study-mirror";
