@@ -64,14 +64,19 @@ struct PointerProjection {
     // e.g. when only the right-hand side passes behind the observer.
     // The centre stays on the desk through ordinary head movements.
     void alignDesk() noexcept {
-        auto* d=seat.rotation;
+        orient(seat.rotation,false);
+        if(ui)orient(deskFrame.rotation,true);
+    }
+    void orient(float* d,bool panel) const noexcept {
         const auto* h=head.rotation;
         float trace=0;
         for(int i=0;i<9;++i) trace+=d[i]*h[i];
         const float angle=std::acos(std::clamp(.5f*(trace-1.f),-1.f,1.f));
         constexpr float pi=3.141592654f;
-        const float limit=std::min(pi/4,.85f*std::atan(std::min(bounds.left,bounds.right)));
-        const float start=.9f*limit,peak=1.1f*limit;
+        const float limit=panel ? pi/2 : std::min(pi/4,.85f*std::atan(std::min(bounds.left,bounds.right)));
+        // Preserve the desk until a near-side turn. As the wearer looks
+        // behind the panel, bring the entire field around with the head.
+        const float start=(panel ? .965f : .9f)*limit,peak=2*limit-start;
         if(angle<=start) return;
         // Match the slope at both joins. At the antipode both the
         // correction and its derivative vanish, independent of turn side.
@@ -101,53 +106,43 @@ struct PointerProjection {
 
     struct Ray {float v[3]{}; float length{};};
     Ray direction(float u,float v) const noexcept {
-        const auto* r=seat.rotation;
-        const float dx=(2*u-1)*desk.tanX,dy=(1-2*v)*desk.tanY;
         Ray ray;
-        for(int i=0;i<3;++i) ray.v[i]=dx*r[i]+dy*r[i+3]+r[i+6];
+        if(ui) {
+            const auto p=ui.panel.point(u,v);
+            const auto* r=deskFrame.rotation;
+            for(int i=0;i<3;++i)
+                ray.v[i]=(p.x-ui.centre.x)*r[i]+(p.y-ui.centre.y)*r[i+3]+(p.z-ui.centre.z)*r[i+6];
+        } else {
+            const auto* r=seat.rotation;
+            const float dx=(2*u-1)*desk.tanX,dy=(1-2*v)*desk.tanY;
+            for(int i=0;i<3;++i) ray.v[i]=dx*r[i]+dy*r[i+3]+r[i+6];
+        }
         // A continuous angular taper at the four visor limits. This
         // radial map is increasing even as an outer corner passes 90°.
         const auto* h=head.rotation;
         auto dot=[&](int k){return ray.v[0]*h[k]+ray.v[1]*h[k+1]+ray.v[2]*h[k+2];};
         const float x=dot(0),y=dot(3),z=dot(6);
-        const float side=std::max(std::abs(x)/(x<0?bounds.left:bounds.right),
-                                  std::abs(y)/(y<0?bounds.down:bounds.up));
-        constexpr float inside=.75f,margin=1-inside;
+        const float mx=std::abs(x)/(x<0?bounds.left:bounds.right);
+        const float my=std::abs(y)/(y<0?bounds.down:bounds.up);
+        float side=std::max(mx,my);
+        // Round the four corners over the outer 8% of the boundary.
+        // The bound stays outside max(mx,my), for all visor aspect ratios.
+        if(ui && side>.00001f && side>.94f*z) {
+            const float width=.04f*(mx+my);
+            const float blend=std::max(0.f,width-std::abs(mx-my));
+            side+=.25f*blend*blend/width;
+        }
+        const float inside=ui?.97f:.75f,margin=1-inside;
         if(side>inside*z && side>.000001f) {
             const float arc=(std::atan2(side,z)-std::atan(inside))*(1+inside*inside);
-            const float gain=(inside+margin*arc/(margin+arc))/side;
+            // Leave a small slope at the rim. Even at the antipode
+            // arc < 4.61 in panel mode, hence .97+.008+.0046*arc < 1.
+            const float tail=ui?.0046f:0.f;
+            const float soft=ui?.008f:margin;
+            const float gain=(inside+tail*arc+soft*arc*(1-tail)/(soft+arc*(1-tail)))/side;
             for(int k=0;k<3;++k) ray.v[k]=(x*h[k]+y*h[k+3])*gain+h[k+6];
-        }
-        if(ui) {
-            const auto p=ui.panel.point(u,v);
-            const auto* axes=deskFrame.rotation;
-            const float sx=p.x-ui.centre.x,sy=p.y-ui.centre.y,sz=p.z-ui.centre.z;
-            float through[3];
-            for(int i=0;i<3;++i)through[i]=sx*axes[i]+sy*axes[i+3]+sz*axes[i+6];
-            const auto component=[&](int k) {
-                return through[0]*h[k]+through[1]*h[k+1]+through[2]*h[k+2];
-            };
-            const float a=component(0),b=component(3),c=component(6);
-            // While the UI is visible, head rotation cannot drag the
-            // target away from a panel edge. When looking behind the
-            // desk, transition to the usual guided field at the rim.
-            if(c>0) {
-                const float outer=std::max(std::abs(a)/(a<0?bounds.left:bounds.right),
-                                           std::abs(b)/(b<0?bounds.down:bounds.up));
-                const float reach=outer/c;
-                if(reach<=.97f){
-                    for(int i=0;i<3;++i)ray.v[i]=through[i]/c;
-                } else if(reach<1.8f) {
-                    const float u01=(reach-.97f)/.83f;
-                    const float blend=u01*u01*(3-2*u01);
-                    const float dz=std::max(.001f,dot(6));
-                    const float compressed=(.97f+.03f*(reach-.97f)/(reach-.94f))/reach;
-                    for(int i=0;i<3;++i) {
-                        const float edge=h[i+6]+(through[i]/c-h[i+6])*compressed;
-                        ray.v[i]=edge+(ray.v[i]/dz-edge)*blend;
-                    }
-                }
-            }
+        } else if(ui && z>0) {
+            for(float& vi:ray.v)vi/=z;
         }
         ray.length=std::hypot(ray.v[0],ray.v[1],ray.v[2]);
         return ray;

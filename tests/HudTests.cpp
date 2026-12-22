@@ -120,6 +120,68 @@ void panelTransition() {
                 samples,peak,original);
     expect(peak<.03f && original>30.f,"Panel edge changes aim");
 }
+// Follow a continuous mouse sweep, including the part outside the current
+// field of view. Check the mapping before the game's depth lookup.
+void sweepPanel() {
+    unsigned samples{},matched{};
+    const Lens lens{1.45f,.8f};
+    const float feet[3]{},seat[]{0,4,-8};
+    for(float curve:{0.f,50.f,100.f}) for(float size:{80.f,125.f})
+    for(int pitch:{-40,0,40}) for(int yaw=-180;yaw<=180;yaw+=5) {
+        auto l=pose(-.032f,float(yaw),float(pitch)),r=pose(.032f,float(yaw),float(pitch));
+        r.left=-1.04f;l.right=1.06f;
+        for(auto* eye:{&l,&r}){
+            eye->up=1.05f;eye->down=-1.21f;
+            eye->position[0]+=.04f;eye->position[2]=-.023f;eye->position[1]=.06f;
+        }
+        HeadPoseSample head{true,10,1};
+        head.yaw=P::rad*yaw;head.pitch=P::rad*pitch;
+        std::copy_n(l.orientation,4,head.orientation);
+        auto rig=PointerRig::locate(head,l,r,0,seat,feet,false,1);
+        const auto layout=P::frame(16.f/9,size,curve);
+        rig.ui=PointerPanel::locate(layout,l,r,1);
+        auto camera=rig.view(feet).head;
+        std::copy_n(seat,3,camera.position);
+        const auto m=rig.projection(camera,lens,.1f);
+        expect(bool(m),"Missing curved pointer field");
+        auto local=[&](unsigned i,float x,float y,float z) {
+            const auto* h=m.head.rotation+i;
+            return x*h[0]+y*h[1]+z*h[2];
+        };
+        for(float v:{.07f,.45f,.93f}) {
+            float last=-2;
+            for(int x=0;x<512;++x) {
+                const float u=(x+.5f)/512;
+                const auto d=m.direction(u,v);
+                auto dot=[&](unsigned i){return local(i,d.v[0],d.v[1],d.v[2]);};
+                const float z=dot(6),a=dot(0)/z,b=dot(3)/z;
+                expect(z>0 && a>=-m.bounds.left && a<=m.bounds.right &&
+                       b>=-m.bounds.down && b<=m.bounds.up,"Pointer escaped the common lens");
+                if(!pitch && v==.45f) expect(a>=last-.00001f,"Continuous horizontal motion reversed");
+                last=a;
+                ++samples;
+                if(std::abs(yaw)>70 || x%16!=0)continue;
+                const auto p=layout.point(u,v);
+                // Independently express the physical panel sample in the
+                // wearer's coordinate system, without using the mapped ray.
+                const float dx=p.x-.04f,dy=p.y-.06f,dz=p.z-.023f;
+                const auto* front=camera.front;
+                const auto* up=camera.up;
+                const float physical[]{
+                    dx*(up[1]*front[2]-up[2]*front[1])+dy*(up[2]*front[0]-up[0]*front[2])+dz*(up[0]*front[1]-up[1]*front[0]),
+                    dx*up[0]+dy*up[1]+dz*up[2],dx*front[0]+dy*front[1]+dz*front[2]};
+                const float depth=physical[2];
+                if(depth<=0 || std::abs(physical[0])>.94f*depth || std::abs(physical[1])>.94f*depth)continue;
+                expect(std::hypot(a-physical[0]/depth,b-physical[1]/depth)<.00001f,
+                       "Visible panel edge pulled the ray sideways");
+                ++matched;
+            }
+        }
+    }
+    expect(matched>5000,"Insufficient tilted inventory samples");
+    std::printf("Panel sweep %u rays, %u checked against visible HUD positions.\n",samples,matched);
+}
+
 void placement(){
     Settings s;
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
@@ -1667,7 +1729,7 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    panelTransition();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
+    panelTransition();sweepPanel();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
