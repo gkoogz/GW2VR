@@ -32,9 +32,10 @@ class HudDraw {
     static constexpr std::array<unsigned,4> columns{12,32,64,96};
     std::array<unsigned,columns.size()> bands_{};
     unsigned capacity_{},panels_{},words_{};
-    bool ready_{};
+    bool ready_{},curved_{};
+    float panelArea_{};
     bool init(ID3D11Device*);
-    bool partition(ID3D11DeviceContext*,const std::shared_ptr<const HudFrame>&);
+    bool partition(ID3D11DeviceContext*,const std::shared_ptr<const HudFrame>&,bool curved);
 public:
     struct Pair {
         const Sample* image{};
@@ -65,6 +66,8 @@ public:
             }
         }
     };
+    // Submitted area of the HUD mesh relative to one native layer.
+    float panelArea() const noexcept {return panelArea_;}
     Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&,

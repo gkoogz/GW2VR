@@ -762,6 +762,68 @@ struct Fixture {
     // Two parts of the same plate, far from its contact. Each coloured
     // patch has a known fixed position in the scene. Screen-space offsets
     // can get the contact exactly right and still shear these patches.
+    void checkPanels(const HudSource& image,bool modal) {
+        expect(image.layout->sparse,"Missing HUD occupancy");
+        D3D11_TEXTURE2D_DESC desc{};
+        image.color->GetDesc(&desc);
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> src;
+        check(d->CreateTexture2D(&desc,nullptr,&src),"HUD tile copy");
+        c->CopyResource(src.Get(),image.color);
+        Sample data;
+        data.info.cameraOnly=true;
+        data.info.width=image.layout->width;
+        data.info.height=image.layout->height;
+        data.info.generation=image.layout->generation;
+        check(d->CreateShaderResourceView(src.Get(),nullptr,&data.hudColor),"Panel tiles view");
+        auto all=std::make_shared<HudFrame>(*image.layout);
+        all->sparse=false;
+        D3D11_QUERY_DESC q{D3D11_QUERY_PIPELINE_STATISTICS,0};
+        ComPtr<ID3D11Query> stats;
+        d->CreateQuery(&q,&stats);
+        uint64_t shaded[2]{};
+        float area[2]{};
+        Settings options{};
+        auto readback=[&](bool sparse,Eye e) {
+            data.hud=sparse?image.layout:all;
+            auto pair=draw.prepare(c.Get(),data,options,all->decodedMs);
+            expect(pair.hud && pair.image,"Tile frame rejected");
+            area[sparse]=draw.panelArea();
+            const float clear[4]{.17f,.09f,.5f,1};
+            c->ClearRenderTargetView(rt.Get(),clear);
+            if(stats)c->Begin(stats.Get());
+            expect(draw.draw(c.Get(),rt.Get(),W,H,e,e,all->camera,pair),"Failed panel comparison");
+            if(stats)c->End(stats.Get());
+            c->CopyResource(read.Get(),dst.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"HUD tile read");
+            std::vector<uint8_t> rgba(W*H*4);
+            for(unsigned y=0;y<H;y++)std::memcpy(rgba.data()+W*y*4,
+                static_cast<const uint8_t*>(m.pData)+m.RowPitch*y,W*4);
+            c->Unmap(read.Get(),0);
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS result{};
+            if(stats && c->GetData(stats.Get(),&result,sizeof result,0)==S_OK)
+                shaded[sparse]+=result.PSInvocations;
+            return rgba;
+        };
+        unsigned peak=0,changed=0;
+        for(float curve:{0.f,65.f,100.f})for(float side:{-.032f,.032f}){
+            options.hudCurve=curve;
+            const auto e=pose(side,side*410.f,-9);
+            const unsigned was=changed;
+            auto full=readback(false,e),tiled=readback(true,e);
+            for(size_t i=0;i<tiled.size();i++) {
+                const unsigned error=unsigned(std::abs(int(full[i])-tiled[i]));
+                peak=std::max(peak,error);
+                changed+=error!=0;
+            }
+            if(changed>was)std::printf("Curve %.0f, side %.3f, changes %u, peak %u\n",curve,side,changed-was,peak);
+        }
+        std::printf("Panels modal %u, normalized %.3f -> %.3f, pixels shaded %llu -> %llu. Changed %u channels, peak %u.\n",
+                    unsigned(modal),area[0],area[1],shaded[0],shaded[1],changed,peak);
+        expect(peak<=1 && changed<300,"Panel culling lost visible artwork");
+        if(!modal)expect(area[1]<area[0]*.65f,"Ordinary HUD shaded the entire eye");
+    }
     void billboard(){
         std::vector<UINT> art(960*540);
         auto hud=std::make_shared<HudFrame>(*f);
@@ -1071,7 +1133,7 @@ struct Scene {
             if(tagged)mask[j*w+i]=5u<<24;
         }
     }
-    void confirmation(bool late,bool controls,bool unrelated=false) {
+    void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
         // Draw a textured scene, a skill strip, then a modal dimmer and
         // its buttons. Verify both possible sides of BEFORE_WINDOWS.
         Target start,hud,full;
@@ -1116,6 +1178,7 @@ struct Scene {
                "A real dimmer and buttons erased the interface");
         expect(latest.layout->over(405.f/w,286.f/h)==HudPlane::Panel &&
                latest.layout->over(.02f,.95f)==HudPlane::Panel,"Ground target leaked through modal UI");
+        if(eyes)eyes->checkPanels(latest,true);
         D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
         desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         Image read;
@@ -1381,7 +1444,7 @@ struct Scene {
         c->Unmap(stage.Get(),0);
         extract.reset();
     }
-    void run(bool direct,int compass=0){
+    void run(bool direct,int compass=0,Fixture* eyes=nullptr){
         const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
         Target start,hud,full;
         // Alternating ground texture behind two controls. One panel
@@ -1474,6 +1537,7 @@ struct Scene {
             if(!latest.color)Sleep(1);
         }
         if(compass==1)next.verify();
+        if(eyes && latest.layout)eyes->checkPanels(latest,false);
         expect(latest.color && latest.layout,"No GPU capture or GPU shader compilation failed");
         const auto counts=extract.counts();
         expect(counts.hud && counts.hud==counts.ui && counts.submitted==counts.masks &&
@@ -1552,12 +1616,12 @@ int main(int argc,char** argv) try {
     f.run();f.billboard();f.minification();f.lettering();
     Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool late:{false,true}) {
-        Scene{f.d.Get(),f.c.Get()}.confirmation(late,true);
+        Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,false,&f);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
     }
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
-    for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i);
+    for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i,i==2?&f:nullptr);
     for(bool readable:{false,true})for(bool gap:{false,true})
         Scene{f.d.Get(),f.c.Get()}.combat(readable,gap);
     return 0;

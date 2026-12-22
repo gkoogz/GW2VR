@@ -266,6 +266,9 @@ void cs(uint3 tid:SV_DispatchThreadID){
     // The high half has room for exact control coverage in addition
     // to 0..16 ordinary changed texels. Count dark blocks separately.
     if(compass)count=strongest>.04?17:18;
+    // A faint single texel may have alpha even below the click/noise
+    // threshold. Retain its block without making it a clickable tile.
+    if(!baseCount && strongest>0)baseCount=17;
     uint range=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
     // Keep the exact 16 name bits. The unused upper half carries
     // per-pass occupancy and transmission, even on a label-free frame.

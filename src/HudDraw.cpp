@@ -40,11 +40,12 @@ bool HudDraw::init(ID3D11Device* d) {
 
 // Cut holes only where a real, positioned label will draw. A changed
 // rectangle list costs one small vertex upload, no second HUD bitmap.
-bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame) {
-    if(frame_==frame)return true;
+bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame,bool curved) {
+    if(frame_==frame && curved_==curved)return true;
     if(frame->labels.size()>192)return false;
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
+    float panelArea=0;
     const auto bar=frame->skills;
     bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
     std::vector<unsigned> rows{0,h};
@@ -85,14 +86,39 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
             quads.push_back(strip);
             return;
         }
-        const unsigned span=(columns.back()*r+w-1)/w-(columns.back()*l)/w;
-        auto& dst=depth==-2 ? groups.back() :
-            groups[std::lower_bound(columns.begin(),columns.end(),span)-columns.begin()];
+        constexpr unsigned mesh=columns.back();
+        const auto& blocks=depth==-2?frame->windows:frame->artwork;
         const unsigned n=((b-t)*64+h-1)/h;
+        unsigned top=t;
         for(unsigned i=1;i<=n;i++){
-            strip.v1=float(t+(b-t)*i/n)/h;
-            dst.push_back(strip);
+            const unsigned bottom=t+(b-t)*i/n;
+            strip.v1=float(bottom)/h;
+            const auto add=[&](unsigned first,unsigned last) {
+                const unsigned start=std::max(first,mesh*l/w);
+                const unsigned stop=std::min(last,(mesh*r+w-1)/w);
+                if(start>=stop)return;
+                auto piece=strip;
+                piece.u0=std::max(piece.u0,float(start)/mesh);
+                piece.u1=std::min(piece.u1,float(stop)/mesh);
+                if(piece.u0>=piece.u1)return;
+                auto& dst=depth==-2 ? groups.back() :
+                    groups[std::lower_bound(columns.begin(),columns.end(),stop-start)-columns.begin()];
+                dst.push_back(piece);
+                panelArea+=(piece.u1-piece.u0)*(piece.v1-piece.v0);
+            };
+            if(!frame->sparse)add(0,mesh);
+            else if(curved)blocks.runs<mesh>(w,top,bottom,add);
+            else {
+                // Flat strips have just two triangles. Keep their original
+                // diagonal so raster precision cannot shift a fine stroke.
+                bool populated=false;
+                blocks.runs<mesh>(w,top,bottom,[&](unsigned first,unsigned last){
+                    populated|=first*w<r*mesh && last*w>l*mesh;
+                });
+                if(populated)add(0,mesh);
+            }
             strip.v0=strip.v1;
+            top=bottom;
         }
     };
     auto surface=[&](unsigned l,unsigned t,unsigned r,unsigned b){
@@ -176,6 +202,8 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     if(FAILED(ctx->Map(rectangles_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
     std::memcpy(mapped.pData,quads.data(),quads.size()*sizeof(Rect));
     ctx->Unmap(rectangles_.Get(),0);
+    panelArea_=panelArea;
+    curved_=curved;
     frame_=frame;bands_=sizes;panels_=panels;words_=unsigned(quads.size())-panels;return true;
 }
 
@@ -188,7 +216,7 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
        hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide))return {};
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if(!init(d.Get()) || !partition(c,hud)) return {};
+        if(!init(d.Get()) || !partition(c,hud,s.hudCurve>0)) return {};
     } catch(...) {return {};}
     const float aspect=float(hud->width)/hud->height;
     return {&sample,HudPlacement::frame(aspect,s.hudSize,s.hudCurve),

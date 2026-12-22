@@ -603,7 +603,8 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
         const auto* row=stats+size_t(y)*g.pitch;
         for(int x=0;x<g.w;++x) {
             const auto word=row[x];
-            base+=(word>>16)&31;
+            const auto n=(word>>16)&31;
+            if(n<=16)base+=n;
             late+=(word>>21)&31;
             ++hist[word>>26];
         }
@@ -627,7 +628,7 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
                 ++quarters[(x>=g.w/2)+2*(y>=g.h/2)];
             } else if(x>=g.w/6 && x<g.w-g.w/6 && y>=g.h/6 && y<g.h-g.h/6) {
                 const auto n=(word>>((peak&32)?21:16))&31;
-                if(n>=12 && !code)++inside;
+                if(n>=12 && n<=16 && !code)++inside;
             }
         }
     }
@@ -646,6 +647,8 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
     unsigned changed=0;
+    f.sparse=f.tileStats && nameMask;
+    if(f.sparse){f.artwork={};f.windows={};}
     f.compassTiles=f.darkTiles=0;
     f.window={f.width,f.height,0,0};
     f.coverage.resize(size_t(w)*h);
@@ -654,6 +657,11 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         auto cell=g(x,y);
         const auto n=coverage(cell);
         const bool map=n>16;
+        if(f.sparse) {
+            const unsigned occupancy=nameMask[size_t(y)*pitch+x];
+            if(map || ((occupancy>>16)&31))f.artwork.mark(x,y);
+            if(!map && ((occupancy>>21)&31))f.windows.mark(x,y);
+        }
         f.compassTiles+=map;f.darkTiles+=n==18;
         changed+=std::min(n,16);
         if(!map && (cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows){
