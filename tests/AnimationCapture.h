@@ -71,10 +71,11 @@ class AnimationCapture {
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
         good_render::Camera camera{};
+        DrawCamera::Ticket view;
         WalkAvatar player{};
         bool waiting{},retried{};
         void clear() noexcept {
-            waiting=retried=false;copies.clear();feed.reset();
+            waiting=retried=false;copies.clear();feed.reset();view.reset();
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
             seen.fill(0);hits.fill(0);protectedSlot.fill(0);
             vertexBytes=reservedRows=reservedBytes=0;
@@ -177,7 +178,7 @@ class AnimationCapture {
             std::fclose(file);
         }
 #endif
-        p.feed->publish(std::move(fresh));
+        p.feed->publish(std::move(fresh),p.view);
         return S_OK;
     }
     // The two extra copies come from this exact draw, before the game
@@ -439,7 +440,8 @@ public:
         try {copy(c,count,first,base);}
         catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
     }
-    void end(const good_render::Moment& m,bool walking,const WalkAvatar& player) noexcept {
+    void end(const good_render::Moment& m,bool walking,const WalkAvatar& player,
+             const DrawCamera::Ticket& view={}) noexcept {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
         armed_=walking && m.context && m.camera && !m.map && m.linear_depth;
         finishGroups();
@@ -449,7 +451,7 @@ public:
         writing_=nullptr;
         if(!p) return;
         if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
-        p->camera=*m.camera;p->player=player;
+        p->camera=*m.camera;p->player=player;p->view=view;
         m.context->End(p->ready.Get());
         p->waiting=true;
     }

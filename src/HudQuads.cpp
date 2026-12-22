@@ -102,7 +102,7 @@ bool HudQuads::capture(INT base) noexcept {
     D3D11_BUFFER_DESC desc{};
     ps->GetDesc(&desc);
     const bool combat=desc.ByteWidth==48;
-    if(combat ? (stride==32 || (!inside_ && !combat_)):desc.ByteWidth!=96)return false;
+    if(combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96)return false;
     c->VSGetConstantBuffers(0,1,&vs);
     if(!vs)return false;
     vs->GetDesc(&desc);
@@ -113,9 +113,8 @@ bool HudQuads::capture(INT base) noexcept {
     vb->GetDesc(&desc);
     const auto start=uint64_t(offset)+uint64_t(base)*stride;
     if(start+4*stride>desc.ByteWidth)return false;
-    // The first contiguous range-tested pass includes text, decorations
-    // and masked fills. Take the end snapshot BEFORE the first combat
-    // glyph, even when both passes use the same vertex layout.
+    // Range-tested text, decoration and fill draws may be interrupted.
+    // The first hit must still close the last pass before it is painted.
     auto format=[&](UINT index){
         ComPtr<ID3D11ShaderResourceView> ink;
         c->PSGetShaderResources(index,1,&ink);
@@ -127,7 +126,10 @@ bool HudQuads::capture(INT base) noexcept {
     Kind kind=Kind::Text;
     if(combat){
         if(inside_)close();
-        if(!combat_)return false;
+        // An intervening unrelated draw ends the name snapshot, not
+        // recognition of digits. The validated glyph layout and the
+        // current HUD interval, rather than adjacency, constrain hits.
+        if(!batch_.isolated)return false;
         if(stride==56 && page==DXGI_FORMAT_B8G8R8A8_UNORM){
             kind=Kind::Digit;
             pendingIcons_=0;
@@ -145,8 +147,11 @@ bool HudQuads::capture(INT base) noexcept {
         }
         const bool sheet=stride!=32 || page==DXGI_FORMAT_B4G4R4A4_UNORM;
         if(inside_ && !sheet)close();
-        if(edge_ && !batch_.count && sheet)inside_=edge_(owner_,c,true);
-        combat_=false;
+        // No combat or fallback artwork may be included in the prefix.
+        if(sheet && !inside_ && edge_ && batch_.count==batch_.isolated){
+            inside_=edge_(owner_,c,true,batch_.isolated!=0);
+            if(!inside_)edge_=nullptr;
+        }
     }
     if(!batch_.read){
         ComPtr<ID3D11Device> d;

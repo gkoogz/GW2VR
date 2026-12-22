@@ -20,6 +20,7 @@ struct ParticleFrame {
     uint64_t time{},ordinal{};
     unsigned scene{};
     good_render::Camera camera{};
+    DrawCamera::Ticket view;
     WalkAvatar player{};
     static UINT align(UINT bytes) noexcept {return (bytes+255u)&~255u;}
     static bool valid(const uint8_t* bytes,UINT n,UINT vertices) noexcept {
@@ -33,10 +34,14 @@ struct ParticleFrame {
     }
     bool locate(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,uint64_t now,
                 CameraDelta& out) const noexcept {
+        // Sample only at pair selection. The particle readback can
+        // complete before the corresponding pose is registered.
+        auto source=camera;
+        if(view)view->apply(source);
         return ordinal && !rows.empty() && rows.size()<=maxRows &&
                !geometry.empty() && geometry.size()<=maxBytes && !constants.empty() &&
                constants.size()<=constantBytes && !(constants.size()%256) &&
-               time<=now && now-time<=100 && AnimationFrame::locate(camera,player,time,base,feet,start,now,out);
+               time<=now && now-time<=100 && AnimationFrame::locate(source,player,time,base,feet,start,now,out);
     }
     void sort() {
         std::sort(rows.begin(),rows.end(),[](const Row& a,const Row& b){

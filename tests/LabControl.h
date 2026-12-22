@@ -522,7 +522,7 @@ struct Control {
             }
         }
     }
-    void observe(const good_render::Moment& m) {
+    void observe(const good_render::Moment& m,const DrawCamera::Ticket& view={}) {
         const bool finished=m.moment==good_render::MOMENT_WORLD_FINISHED;
         if(finished || m.map) currentOrbit={};
         const auto id=finished ? MapIdentity::read(m) : MapIdentity{};
@@ -560,7 +560,7 @@ struct Control {
             ledger::observer->moment(m,!changes.load(),walking() && !mapPaused && !parked);
         if(m.context && m.context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread) {
             const bool eligible=walking() && !closed && !mapPaused && !parked && !mountChanged && !changes.load();
-            drawsurvey::batch.betweenMoment(m,eligible);
+            drawsurvey::batch.betweenMoment(m,eligible,view);
         }
         if(closed || mapPaused) return;
         if(merge && m.moment==good_render::MOMENT_WORLD_FINISHED && m.camera && !m.map) {
@@ -585,7 +585,7 @@ struct Control {
             drawsurvey::surfaceEnd();
         }
         else if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
-            drawsurvey::batch.world(m);
+            drawsurvey::batch.world(m,view);
             drawsurvey::advance(m,walking() && !parked);
         }
     }

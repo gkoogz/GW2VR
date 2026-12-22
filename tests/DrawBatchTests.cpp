@@ -1474,7 +1474,18 @@ struct IntervalTest {
         BetweenFrame data;
         expect(!gate->accept(flash,1,f.moment,140,data),"Missing colour boundary");
         gate->begin(f.moment,154); gate->eligible(flash,10);gate->end(10);
+        const auto flashView=DrawCamera::begin();
+        gate->finish(flashView);
         expect(gate->accept(flash,2,f.moment,170,data) && data.captured==154,"Missing complete pulse");
+        auto emitted=f.camera,received=f.camera;
+        emitted.position[0]+=.375f;received.position[0]-=.25f;
+        flashView->publish(emitted,true);
+        CameraDelta reference{};
+        expect(relativeCamera(emitted,received,reference) && data.align(received) &&
+               !std::memcmp(&data.toCurrent,&reference,sizeof(reference)),
+               "Flash and destination applied different registrations");
+        received.position[0]+=25;
+        expect(!data.align(received),"Late correction crossed a teleport");
         expect(!gate->accept(flash,2,f.moment,281,data) && !gate->accept(flash,2,f.moment,145,data),"Stale or future frame");
         f.camera.aspect+=.2f;
         expect(!gate->accept(flash,2,f.moment,170,data),"Mixed fields of view");

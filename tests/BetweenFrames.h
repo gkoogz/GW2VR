@@ -1,6 +1,7 @@
 #pragma once
 #include "Snapshot.h"
 #include "Observer.h"
+#include "DrawCamera.h"
 #include "good_render.h"
 #include <array>
 #include <cmath>
@@ -15,6 +16,18 @@ struct BetweenFrame {
     CameraDelta toCurrent{};
     uint64_t captured{};
     std::vector<Snapshot> draws;
+    // A transient can be admitted before the next scene has been
+    // registered. Retain its own source pose until BOTH ends are known.
+    good_render::Camera source{};
+    DrawCamera::Ticket registration;
+    bool align(const good_render::Camera& destination) noexcept {
+        auto camera=source;
+        if(registration)registration->apply(camera);
+        if(!relativeCamera(camera,destination,toCurrent))return false;
+        const auto& t=toCurrent.translation;
+        // Reject a discontinuity even if it appeared only after registration.
+        return t[0]*t[0]+t[1]*t[1]+t[2]*t[2]<=12.f*12.f;
+    }
     static constexpr unsigned maxIntervals=6,maxDraws=32,maxElements=65536;
     static constexpr unsigned geometryBytes=4u<<20,textureBytes=3u<<20;
     static constexpr uint64_t maxAge=125;
@@ -80,10 +93,11 @@ private:
         uint64_t captured{};
         uintptr_t target{};
         bool complete{};
+        DrawCamera::Ticket registration;
     };
     std::array<Source,BetweenFrame::maxIntervals> frames_{};
     unsigned used_{};
-    unsigned active_{};
+    unsigned active_{},completed_{};
     unsigned width_{},height_{};
     bool compatible(const Source& src,const good_render::Moment& m) const noexcept {
         return m.camera && m.width==width_ && m.height==height_ &&
@@ -95,11 +109,11 @@ private:
 public:
     void clear() noexcept {
         sets_[0].clear();sets_[1].clear();
-        started_=false;previous_=0;active_=used_=0;
+        started_=false;previous_=0;active_=completed_=used_=0;frames_={};
     }
     void full(const Key& k) noexcept {sets_[cursor_].find(k,true);}
     void begin(const good_render::Moment& m,uint64_t now) noexcept {
-        active_=0;
+        active_=completed_=0;
         if(!started_ || used_==frames_.size() || m.map || !m.camera ||
            m.width!=width_ || m.height!=height_ || !BetweenFrame::fresh(previous_,now)) return;
         frames_[used_]={*m.camera,m.z_far,now};
@@ -119,21 +133,23 @@ public:
         if(active_) {
             auto& f=frames_[active_-1];
             f.complete=rt && f.target==rt;
+            if(f.complete)completed_=active_;
             if(!f.target) --used_; // an idle interval costs no evidence slot
         }
         active_=0;
+    }
+    void finish(const DrawCamera::Ticket& view) noexcept {
+        if(completed_ && completed_<=used_)frames_[completed_-1].registration=view;
+        completed_=0;
     }
     bool accept(const Key& k,unsigned index,const good_render::Moment& m,uint64_t now,
                 BetweenFrame& dst) noexcept {
         if(!started_ || !index || index>used_ || m.map || sets_[cursor_].overflow ||
            sets_[cursor_].find(k)) return false;
         const auto& src=frames_[index-1];
-        if(!src.complete || !BetweenFrame::fresh(src.captured,now) || !compatible(src,m) ||
-           !relativeCamera(src.camera,*m.camera,dst.toCurrent)) return false;
-        const auto& t=dst.toCurrent.translation;
-        // An abrupt teleport or a discontinuous change of third-person
-        // orbit invalidates a historic particle. Normal strafing survives.
-        if(!(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]<=12.f*12.f)) return false;
+        if(!src.complete || !BetweenFrame::fresh(src.captured,now) || !compatible(src,m))return false;
+        dst.source=src.camera;dst.registration=src.registration;
+        if(!dst.align(*m.camera))return false;
         dst.captured=src.captured;
         return true;
     }
@@ -141,7 +157,7 @@ public:
         started_=!sets_[cursor_].overflow && m.camera && !m.map && m.width && m.height;
         cursor_^=1;
         sets_[cursor_].clear();
-        active_=used_=0;
+        active_=completed_=used_=0;frames_={};
         width_=m.width;height_=m.height;previous_=now;
     }
 };

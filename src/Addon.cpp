@@ -598,8 +598,8 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u.",
                         c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed.",
-                        c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
+                    snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u.",
+                        c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
@@ -1263,7 +1263,9 @@ void world(const good_render::Moment* moment) {
     try {
         if (a.survey.armed()) a.survey.observe(*moment);
 #ifdef GW2VR_LAB
-        a.labControl.observe(*moment);
+        const auto view=moment->moment==good_render::MOMENT_WORLD_FINISHED && !moment->map &&
+            moment->camera && a.labControl.walking() ? DrawCamera::begin():DrawCamera::Ticket{};
+        a.labControl.observe(*moment,view);
         a.measureDrag(*moment);
         if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.aimAvatar=WalkAvatar::read(*moment);
 #endif
@@ -1277,7 +1279,7 @@ void world(const good_render::Moment* moment) {
         }
 #ifdef GW2VR_LAB
         if(a.wantsHud() && a.xr.capturing())
-            a.hud.observe(*moment,a.xr.bridge,GetTickCount64());
+            a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view);
 #endif
     }
     catch (const std::exception& e) { a.xr.bridge.discardWorld(); a.fail(e.what()); }
@@ -1479,11 +1481,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 4}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 5}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 4}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 5}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

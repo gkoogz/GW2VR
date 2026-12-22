@@ -138,6 +138,7 @@ class DrawBatch {
     size_t primaryPrograms_{};
     bool returningPrimary_{};
     good_render::Camera pose_{};
+    DrawCamera::Ticket fullView_;
     WalkAvatar avatar_{};
     WalkTravel travel_;
     bool recalibrate_=true;
@@ -692,7 +693,7 @@ class DrawBatch {
                 });
             }
             frame->animation->prioritize(batch,frame->camera,frame->avatar,inputs);
-            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs);
+            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs,fullView_);
         } catch(...) {} // A missed pose may never invalidate the complete scene.
         frame->readMs=monotonicMs()-frame->readAt;
         delivered_=true;
@@ -723,7 +724,7 @@ class DrawBatch {
         }
 #endif
         renderer_=std::thread([this,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
-                               copy=std::move(copy),frame=std::move(frame)]() mutable {
+                               copy=std::move(copy),frame=std::move(frame),view=std::move(fullView_)]() mutable {
             try {
                 if(!synchronous) copy(*frame,textureCopyMs,geometryCopyMs);
                 const auto geometry=pages_.stats;
@@ -800,6 +801,7 @@ class DrawBatch {
                         frame->evidence.fit=cameraFit_.update(frame->camera,frame->avatar,frame->draws,
                                                            frame->mesh,frame->sequence,frame->time);
                         if(frame->evidence.fit.corrected) {
+                            if(view)view->publish(frame->camera,true);
                             frame->matched.info.camera=frame->fx.info.camera=frame->camera;
                             if(frame->supplementTime==frame->time) frame->supplementCamera=frame->camera;
                         }
@@ -823,6 +825,10 @@ class DrawBatch {
 #endif
                     }
                 } catch(...) {cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();}
+                for(auto& interval:frame->between){
+                    if(!interval.align(frame->camera))interval.draws.clear();
+                    interval.registration.reset();
+                }
                 if(frame->sequence>1 && !frame->mesh.parts.empty()) {
                     try {
                         renewal_.collect(*frame,wantsShadows());
@@ -969,7 +975,7 @@ public:
         bytes_=totalIndices_=known_=knownLayout_=rejected_=polls_=0;
         learnedShapes_=0;completed_=false;
         startMs_=stageMs_=0;time_=0;
-        pose_={};avatar_={};travel_.reset();result_.clear();
+        pose_={};fullView_.reset();avatar_={};travel_.reset();result_.clear();
         importedBatch=consumedBatch=0;
         return true;
     }
@@ -1210,7 +1216,7 @@ private:
         shadowFrame_=!recalibrate && renewal_.available() && needsShadowFrame();
 #endif
 #endif
-        pose_={};
+        pose_={};fullView_.reset();
         avatar_={};
         recalibrate_=recalibrate;
         materials_.nextFrame();
@@ -1234,14 +1240,14 @@ public:
 #endif
     // Called on the verified producer only. AfterOpaque can be announced
     // inside a D3D query. Begin only records scalars and never re-enters it.
-    void betweenMoment(const good_render::Moment& m,bool running) noexcept {
+    void betweenMoment(const good_render::Moment& m,bool running,const DrawCamera::Ticket& view={}) noexcept {
 #ifdef GW2VR_LAB
         if(!running || m.map) travel_.reset();
         if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
             const auto player=running && !m.map ?
                 travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};
-            animation_.end(m,running && enabled_,player);
-            particles_.finish(m,player);
+            animation_.end(m,running && enabled_,player,view);
+            particles_.finish(m,player,view);
         }
 #endif
         if(!running || !m.context || m.map || !enabled_ || !allowFx_ || !layer_.single) {
@@ -1271,6 +1277,7 @@ public:
             } else if(!sealed_) completeBoundary_=true;
         } else if(historyGate_ && m.moment==good_render::MOMENT_WORLD_FINISHED && sealed_) {
             historyGate_->end(0); // an interrupted interval is never complete
+            historyGate_->finish(view);
         }
     }
     bool betweenActive() const noexcept {return historyGate_ && historyGate_->active() && sealed_;}
@@ -1922,7 +1929,7 @@ public:
         if(FAILED(dev->CreateTexture2D(&d,nullptr,&depth_))) { camera_.reset();return; }
         m.context->CopyResource(depth_.Get(),depth.Get());
     }
-    void world(const good_render::Moment& m) {
+    void world(const good_render::Moment& m,const DrawCamera::Ticket& view={}) {
         if(!enabled_ || sealed_ || !camera_ || matched_.color || !m.context || m.map || !m.linear_depth ||
            !m.camera || m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
         Ptr<ID3D11RenderTargetView> rt;
@@ -1933,6 +1940,7 @@ public:
         rt->GetResource(&resource);
         m.linear_depth->GetResource(&z);
         if(FAILED(resource.As(&color)) || FAILED(z.As(&depth))) return;
+        fullView_=view;
         probe_.depth(m.context,depth.Get(),*camera_);
         FrameInfo f;
         f.lens=camera_->lens; f.zFar=camera_->zFar;

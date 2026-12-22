@@ -4,9 +4,10 @@ cbuffer Placement:register(b0) {
     float4 panelFlat,panelArc; // half extents, sine and cosine of the tilt
     float4 skillFlat,skillArc;
     float4 shape; // two vertical pivots, radius, curvature fraction
-    float4 grid;  // columns, reciprocal, per-eye label scale
+    float4 grid;  // columns, reciprocal, source lens tangents
     float4 atlas; // native height ratio, tail offset, half texel UV
-    float4 name;  // x resizes native plates without changing combat animations
+    float4 name;  // name scale, world up in source camera axes
+    float4 observer; // shared centre of the eyes in the same axes
 };
 Texture2D<float4> artwork:register(t0);
 SamplerState linearClamp:register(s0);
@@ -27,7 +28,7 @@ float3 deskPoint(float2 uv,bool skill) {
     float3 flatPoint=tilt(float3(xy*plane.xy,1),plane.zw);
     if(shape.w==0)return flatPoint*shape.z;
 
-    // Same conformal sphere as HudPlacement::point. Interpolate clipped
+    // Same conformal sphere as HudPlacement::pivot. Interpolate clipped
     // endpoints along the shared column edge. A hole left by a name can
     // then start halfway through a strip without opening a seam.
     float col=uv.x*grid.x;
@@ -51,12 +52,22 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         o.uv=lerp(rect.xy,rect.zw,float2(id&1,(id>>1)&1));
     }
     if(z>0) {
-        // The contact is in world space. Build the plate facing the
-        // current eyes, independent of the desktop camera's yaw/pitch.
-        // Use the same anchor for every part and every clipped fragment.
+        // Build the complete plate in metric space before projection.
+        // A pixel offset added afterwards rolls with the headset and
+        // slides across the scene as the contact leaves the lens centre.
         float2 at=contact.y>0 ? contact.xy:o.uv;
-        o.p=mul(float4((at+contact.zw-.5)*float2(2,-2)*z,1,z),projection);
-        o.p.xy+=(o.uv-at)*grid.zw*o.p.w*(nameLayer<0?1:name.x);
+        float2 scale=float2(2,-2)*grid.zw;
+        float3 pivot=float3((at+contact.zw-.5)*scale,1)*z;
+        float3 ray=pivot-observer.xyz;
+        float range=max(length(ray),.001);
+        float3 forward=ray/range;
+        float3 across=cross(name.yzw,forward);
+        float squared=dot(across,across);
+        across=squared>.000001?across*rsqrt(max(squared,.000001)):float3(1,0,0);
+        float3 up=cross(forward,across);
+        float2 shift=(o.uv-at)*scale*range*(nameLayer<0?1:name.x);
+        pivot+=shift.x*across+shift.y*up;
+        o.p=mul(float4(pivot.xy/grid.zw,1,pivot.z),projection);
     } else {
         float3 p=deskPoint(o.uv,z==-1);
         o.p=mul(float4(p.xy,1,p.z),desk);

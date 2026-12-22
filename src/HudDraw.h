@@ -15,7 +15,7 @@ class HudDraw {
     struct Params {
         float desk[16],world[16];
         struct Patch {float flat[4],arc[4];} panel,skills;
-        float shape[4],grid[4],atlas[4],name[4];
+        float shape[4],grid[4],atlas[4],name[4],observer[4];
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_;
@@ -65,6 +65,7 @@ public:
     };
     Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
-              const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&) const noexcept;
+              const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&,
+              float signedHalfIpd=0) const noexcept;
 };
 } // namespace vr

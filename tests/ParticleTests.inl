@@ -54,7 +54,10 @@ void particleMotion(const Snapshot& solid,ID3D11Device* gpu=nullptr) {
     };
     init(xr,tagged);
     auto frame=std::make_shared<ParticleFrame>();
-    frame->camera=camera;frame->camera.position[0]=.125f;frame->player=feet;
+    // The report is displaced. The two shader buffers actually belong
+    // to the registered origin, delivered AFTER the particle readback.
+    frame->camera=camera;frame->camera.position[0]=-.19f;frame->player=feet;
+    auto sourceView=DrawCamera::begin();frame->view=sourceView;
     frame->time=1030;frame->ordinal=1;frame->scene=14;
     for(unsigned i=0;i<2;++i) {
         auto fresh=sprite(i,true,.125f);
@@ -104,6 +107,8 @@ void particleMotion(const Snapshot& solid,ID3D11Device* gpu=nullptr) {
     };
     check(0,1010);
     group->feed->publish(frame);
+    auto measured=camera;measured.position[0]=.125f;
+    sourceView->publish(measured,true);
     check(2,1040);
     auto incomplete=std::make_shared<ParticleFrame>(*frame);
     incomplete->rows.pop_back();incomplete->ordinal=2;

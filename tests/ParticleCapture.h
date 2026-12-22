@@ -48,6 +48,7 @@ class ParticleCapture {
         uintptr_t target{};
         uint64_t time{},ordinal{};
         good_render::Camera camera{};
+        DrawCamera::Ticket view;
         WalkAvatar player{};
         bool waiting{},checked{},interrupted{},retry{};
         void clear() noexcept {
@@ -55,7 +56,7 @@ class ParticleCapture {
                 try {pool.recycle(c.vs);pool.recycle(c.ps);} catch(...) {pool.clear();}
             }
             pool.nextFrame();
-            copies.clear();seen.fill(0);feed.reset();
+            copies.clear();seen.fill(0);feed.reset();view.reset();
             waiting=checked=interrupted=retry=false;
             bytes=constants=0;target=0;
         }
@@ -155,6 +156,7 @@ class ParticleCapture {
         auto frame=std::make_shared<ParticleFrame>();
         frame->time=p.time;frame->scene=p.scene;frame->ordinal=p.ordinal;
         frame->camera=p.camera;frame->player=p.player;
+        frame->view=p.view;
         frame->geometry.resize(p.bytes);frame->constants.resize(p.constants);
         auto copy=[&](ID3D11Buffer* buf,uint8_t* out,UINT size) noexcept {
             D3D11_MAPPED_SUBRESOURCE map{};
@@ -223,7 +225,8 @@ public:
     void boundary(ID3D11RenderTargetView* rt) noexcept {
         if(writing_) writing_->checked=rt && writing_->target==reinterpret_cast<uintptr_t>(rt);
     }
-    void finish(const good_render::Moment& m,const WalkAvatar& player) noexcept {
+    void finish(const good_render::Moment& m,const WalkAvatar& player,
+                const DrawCamera::Ticket& view={}) noexcept {
         auto* p=writing_;writing_=nullptr;
         if(m.map || !m.context || !m.camera || !m.linear_depth || !player.valid) {
             if(p) p->clear();
@@ -232,7 +235,7 @@ public:
         poll(m.context);
         if(!p) return;
         if(!p->checked || p->interrupted || p->copies.empty()) {p->clear();return;}
-        p->camera=*m.camera;p->player=player;
+        p->camera=*m.camera;p->player=player;p->view=view;
         m.context->End(p->ready.Get());
         p->waiting=true;
     }

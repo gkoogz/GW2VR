@@ -30,10 +30,22 @@ struct WorldCaption {
     // A short-lived geometric measurement only. The range comparison
     // and label contact can be at different heights on the same body.
     struct Sight {
-        float point[3]{},slope[3]{};
-        float offset{},goal{};
-        // Residual from a newly estimated height, kept in world axes.
-        float drift[3]{},du{},dv{};
+        // For height h, a candidate contact is point + h * slope.
+        struct Sample {float point[3]{},slope[3]{};} last{},mean{};
+        struct Scatter {
+            float pp{},pb{},bb{};
+            void add(float p,float b) noexcept {pp+=p*p;pb+=p*b;bb+=b*b;}
+            void combine(const Scatter& prior,float a,float b) noexcept {
+                pp=a*prior.pp+b*pp;pb=a*prior.pb+b*pb;bb=a*prior.bb+b*bb;
+            }
+            float residual(float h) const noexcept {
+                return std::max(0.f,pp+h*(2*pb+h*bb));
+            }
+        } total{},vertical{},step{};
+        float weight=1,goal{};
+        // The presentation offset eases a revised height estimate.
+        // It never enters association or the next measurement.
+        float anchor[3]{},drift[3]{};
         uint64_t time{};
     } sight{};
 };

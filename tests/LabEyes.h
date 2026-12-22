@@ -1252,7 +1252,7 @@ public:
         // Keep the original recentered pose for desk UI and the final
         // aligned pose for labels. Post-processing is already complete.
         const bool displayed=hud && overlay && deskEye && !delayed_ &&
-            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay);
+            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset);
         const auto* control=displayed && pointer ?
             overlay->control(pointer->info):nullptr;
         // A producer transition may still send a perfectly valid desktop

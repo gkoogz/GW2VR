@@ -5,6 +5,8 @@ Texture2D<float4> surface:register(t3);
 Texture2D<float4> fixedHud:register(t4);
 Texture2D<float4> beforeNames:register(t5);
 Texture2D<float4> afterNames:register(t6);
+Texture2D<float4> beforeMoreNames:register(t7);
+Texture2D<float4> afterMoreNames:register(t8);
 SamplerState scaled:register(s0);
 cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
 RWTexture2D<unorm float4> ink:register(u0);
@@ -50,7 +52,8 @@ void cs(uint3 tid:SV_DispatchThreadID){
     float strong=0;
     float3 bs=0,asum=0,moments=0;
     float strongest=0;
-    uint covered=0,distinct=0,nameMask=0;
+    uint covered=0,distinct=0,nameMask=0,laterMask=0;
+    bool layered=false;
     uint2 depthSize;geometry.GetDimensions(depthSize.x,depthSize.y);
     float depth=1;
     // Sample a compact range neighbourhood even where there is no text.
@@ -75,13 +78,34 @@ void cs(uint3 tid:SV_DispatchThreadID){
         // windows an independent strip so a tooltip never drags half
         // of its pixels down to the player's feet.
         uint extra=(size.y+2)/3;
+        float4 between=0;
         [branch] if((flags&8)!=0){
             float3 under=beforeNames.Load(int3(p,0)).rgb;
             float3 printed=afterNames.Load(int3(p,0)).rgb;
+            uint bit=1u<<(4*y+x);
             bool changed=peak(abs(under-printed))>.5/255.;
-            ink[p+uint2(0,size.y+extra)]=changed?letter(printed,under):0;
+            float4 first=changed?letter(printed,under):0;
+            // One optional continuation. Measure each run against its
+            // own background. A control between runs stays on the HUD,
+            // even if a later label covers its location.
+            [branch] if((flags&16)!=0){
+                float3 prior=beforeMoreNames.Load(int3(p,0)).rgb;
+                float3 next=afterMoreNames.Load(int3(p,0)).rgb;
+                if(peak(abs(next-prior))>.5/255.){
+                    if(peak(abs(prior-printed))>.5/255.){
+                        float4 last=letter(next,prior);
+                        first=last+first*(1-last.a);
+                        between=letter(prior,printed);
+                        layered=true;
+                    } else first=letter(next,under);
+                    printed=next;
+                    laterMask|=bit;
+                    changed=first.a>0;
+                }
+            }
+            ink[p+uint2(0,size.y+extra)]=first;
             if(changed){
-                nameMask|=1u<<(4*y+x);
+                nameMask|=bit;
                 // Controls must stay on their own plane, even where a
                 // minimap or a window covers a complete nameplate.
                 b=printed;
@@ -110,6 +134,10 @@ void cs(uint3 tid:SV_DispatchThreadID){
                 if(peak(a)<.28)tags|=4;
             }
         }
+        if(between.a>0){
+            color+=between*(1-color.a);
+            tags|=2;
+        }
         bs+=b;asum+=a;
         moments+=float3(dot(b,b),dot(a,a),dot(a,b));
         strongest=max(strongest,color.a);
@@ -125,7 +153,7 @@ void cs(uint3 tid:SV_DispatchThreadID){
     // Smooth chat tints follow the background and retain their opacity.
     // A small resize or rounding difference on textured ground also
     // touches every pixel. Do not amplify it into a solid foreground tile.
-    [branch] if(covered>=15 && distinct>=6 && all(start+3<size)){
+    [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size)){
         float bg=max(0,moments.x-dot(bs,bs)/16);
         float fg=max(0,moments.y-dot(asum,asum)/16);
         float cov=moments.z-dot(asum,bs)/16;
@@ -143,8 +171,10 @@ void cs(uint3 tid:SV_DispatchThreadID){
                 uint2 p=start+uint2(i,j);
                 float3 a=((flags&4)!=0 && p.y+(size.y+2)/3>=size.y) ?
                     fixedHud.Load(int3(p,0)).rgb:after.Load(int3(p,0)).rgb;
-                float3 b=(nameMask&(1u<<(4*j+i)))!=0 ?
-                    afterNames.Load(int3(p,0)).rgb:background(p);
+                uint bit=1u<<(4*j+i);
+                float3 b=(nameMask&bit)!=0 ?
+                    ((laterMask&bit)!=0?afterMoreNames.Load(int3(p,0)).rgb:
+                                       afterNames.Load(int3(p,0)).rgb):background(p);
                 float opacity=max(matte,coverageFloor(a,b));
                 ink[p]=float4(clamp(a-b*(1-opacity),0,opacity),opacity);
             }

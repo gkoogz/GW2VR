@@ -177,7 +177,8 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
 }
 
 bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
-                   const Eye& desk,const Eye& world,const good_render::Camera& anchor,const Pair& pair) const noexcept {
+                   const Eye& desk,const Eye& world,const good_render::Camera& anchor,const Pair& pair,
+                   float signedHalfIpd) const noexcept {
     if(!pair.image || !ready_ || !frame_ || pair.image->hud!=frame_ || !w || !h || !rt || !c)return false;
     Params p{};
     const float rows=float(frame_->rows());
@@ -198,9 +199,21 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])<80 &&
         eyePointMatrix({frame_->lens,1,0,.08f},world,p.world,&delta);
     if(labels){
-        p.grid[2]=4*frame_->lens.tanX/(world.right-world.left);
-        p.grid[3]=-4*frame_->lens.tanY/(world.up-world.down);
+        p.grid[2]=frame_->lens.tanX;p.grid[3]=frame_->lens.tanY;
+        // Put the shared eye midpoint and world up in the original
+        // label camera's axes. Orientation changes must not rotate a
+        // label about its contact or change its size on a fixed ray.
+        const auto& q=world.orientation;
+        const float right[]={1-2*(q[1]*q[1]+q[2]*q[2]),2*(q[0]*q[1]+q[2]*q[3]),
+                             2*(q[0]*q[2]-q[1]*q[3])};
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j){
+            const float v=(world.position[j]-right[j]*signedHalfIpd)*(j==2?-1.f:1.f);
+            p.observer[i]+=delta.rotation[3*i+j]*(v-delta.translation[j]);
+        }
+        const auto& c0=frame_->camera;
         p.name[0]=pair.nameScale;
+        p.name[1]=c0.up[2]*c0.front[0]-c0.up[0]*c0.front[2];
+        p.name[2]=c0.up[1];p.name[3]=c0.front[1];
     }
     if(!panel && !labels)return false;
     D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};

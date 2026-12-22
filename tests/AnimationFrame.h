@@ -1,5 +1,6 @@
 #pragma once
 #include "PoseMatch.h"
+#include "DrawCamera.h"
 #include "PlayerGeometry.h"
 #include <atomic>
 #include <memory>
@@ -324,7 +325,7 @@ struct AnimationFeed {
         }
         return stats;
     }
-    void publish(std::shared_ptr<AnimationFrame> frame) {
+    void publish(std::shared_ptr<AnimationFrame> frame,const DrawCamera::Ticket& view={}) {
         if(!frame || !frame->count) return;
         frame->fromPrevious=fromPrevious;
         const auto submitted=frame->count;
@@ -334,6 +335,7 @@ struct AnimationFeed {
         if(front && front->scene+1==scene) front->cohere(*frame,true);
         if(!frame->count) return;
         const auto stats=registerView(*frame);
+        if(view && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
         frame->travel=stats.travel;
 #ifdef GW2VR_FRAME_AUDIT
         if(scene<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
@@ -370,7 +372,8 @@ struct AnimationFeed {
     // Deliver the fresh base pose to the previous pair as soon as the
     // primary uniforms have arrived, ahead of shader and texture import.
     void refreshPrior(const std::vector<Snapshot>& draws,const good_render::Camera& camera,
-                      const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr) {
+                      const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr,
+                      const DrawCamera::Ticket& view={}) {
         const auto front=prior.lock();
         locate(draws,time,front.get());
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
@@ -391,7 +394,7 @@ struct AnimationFeed {
             if(streamed[slot] && (!in || !d.animatedVertices || in->available<d.animatedVertices)) continue;
             f->place(slot,d.cb.data(),UINT(d.cb.size()),in?in->vertices:nullptr,d.animatedVertices);
         }
-        publish(std::move(f));
+        publish(std::move(f),view);
     }
     void select(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,
                 const scenery::MotionPermits& stable) noexcept {

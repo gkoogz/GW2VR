@@ -70,7 +70,7 @@ bool HudExtract::initialize(ID3D11DeviceContext* c) {
     return valid_;
 }
 
-bool HudExtract::nameEdge(void* opaque,ID3D11DeviceContext* c,bool beginning) noexcept {
+bool HudExtract::nameEdge(void* opaque,ID3D11DeviceContext* c,bool beginning,bool resumed) noexcept {
     auto& self=*static_cast<HudExtract*>(opaque);
     ComPtr<ID3D11RenderTargetView> view;
     c->OMGetRenderTargets(1,&view,nullptr);
@@ -78,7 +78,8 @@ bool HudExtract::nameEdge(void* opaque,ID3D11DeviceContext* c,bool beginning) no
     ComPtr<ID3D11Resource> resource;
     view->GetResource(&resource);
     const auto key=reinterpret_cast<uintptr_t>(resource.Get());
-    if(!beginning && (!self.target_ || self.target_!=key))return false;
+    if((!beginning || resumed) && (!self.target_ || self.target_!=key))return false;
+    if(resumed && (!self.namePass_ || self.resumed_))return false;
     Texture source;
     if(FAILED(resource.As(&source)))return false;
     D3D11_TEXTURE2D_DESC d{};
@@ -86,9 +87,18 @@ bool HudExtract::nameEdge(void* opaque,ID3D11DeviceContext* c,bool beginning) no
     if(d.Width<64 || d.Height<64 || d.Width>8192 || d.Height>8192 ||
        uint64_t(d.Width)*d.Height>12*1024*1024 || 2*d.Height+(d.Height+2)/3>D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
         return false;
-    Image& image=beginning?self.startInk_:self.endInk_;
+    if(!beginning || resumed){
+        D3D11_TEXTURE2D_DESC original{};
+        if(!self.startInk_.texture)return false;
+        self.startInk_.texture->GetDesc(&original);
+        if(original.Width!=d.Width || original.Height!=d.Height ||
+           input(original.Format)!=input(d.Format))return false;
+    }
+    Image& image=resumed ? (beginning?self.resumedStart_:self.resumedEnd_) :
+                           (beginning?self.startInk_:self.endInk_);
     if(!image.copy(self.device_.Get(),c,source.Get()))return false;
     if(beginning)self.target_=key;
+    else if(resumed)self.resumed_=true;
     else self.namePass_=true;
     return true;
 }
@@ -153,7 +163,12 @@ void HudExtract::collect(uint64_t now) {
         const auto* cells=static_cast<const uint32_t*>(result.pData);
         const unsigned pitch=result.RowPitch/4;
         const auto* names=s.layout->namePass?cells+size_t(pitch)*((height_+3)/4):nullptr;
+        // Resolve before computing a single world contact. No published
+        // layout is ever revised as another worker finishes a later frame.
+        const auto view=s.view ? s.view->apply(s.layout->camera):DrawCamera::Result::Unavailable;
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
+            counts_.matchedViews+=view!=DrawCamera::Result::Unavailable;
+            counts_.correctedViews+=view==DrawCamera::Result::Corrected;
             for(const auto& a:s.layout->labels){
                 if(a.kind==WorldCaption::Kind::Number){
                     ++counts_.numbers;
@@ -217,11 +232,14 @@ void HudExtract::collect(uint64_t now) {
     }
 }
 
-void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint64_t now) noexcept {
+void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint64_t now,
+                         const DrawCamera::Ticket& view) noexcept {
     if(m.moment==good_render::MOMENT_WORLD_FINISHED){
         finish();
-        if(!m.map && m.context && bridge.pendingWorld() && initialize(m.context))
+        if(!m.map && m.context && bridge.pendingWorld() && initialize(m.context)){
+            worldView_=view;
             native_.begin(m.context,this,nameEdge);
+        }
         return;
     }
     if(m.moment!=good_render::MOMENT_BEFORE_WINDOWS && m.moment!=good_render::MOMENT_UI_FINISHED)return;
@@ -274,6 +292,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
            input(desc.Format)==DXGI_FORMAT_UNKNOWN)mask=nullptr;
     }
     slot->layout=std::make_shared<HudFrame>();
+    slot->view=worldView_;
     auto& f=*slot->layout;
     f.width=width_;f.height=height_;f.time=now;f.sequence=++sequence_;
     f.generation=generation_;f.camera=view.camera;f.lens=view.lens;f.extraRows=(height_+2)/3;
@@ -285,31 +304,36 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     f.nameRows=nameRows_;
     f.namePass=nameRows_ && namePass_ && pass.Width==ui.Width && pass.Height==ui.Height &&
         input(pass.Format)==input(ui.Format);
+    const bool resumed=f.namePass && resumed_;
     struct Constants {UINT w,h;float farPlane;UINT flags;};
     Constants k{width_,height_,view.farMetres,
-        UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|(f.namePass?8u:0u)};
+        UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|
+        (f.namePass?8u:0u)|(resumed?16u:0u)};
     ComPtr<ID3DDeviceContextState> saved;
     ctx_->SwapDeviceContextState(state_.Get(),&saved);
     if(!saved)return false;
     ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
-        f.namePass?endInk_.view.Get():nullptr};
+        f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,
+        resumed?resumedEnd_.view.Get():nullptr};
+    constexpr UINT inputCount=sizeof(sources)/sizeof(sources[0]);
     ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get()};
     c->UpdateSubresource(constants_.Get(),0,nullptr,&k,0,0);
     c->CSSetShader(extract_.Get(),nullptr,0);
-    c->CSSetShaderResources(0,7,sources);
+    c->CSSetShaderResources(0,inputCount,sources);
     c->CSSetUnorderedAccessViews(0,2,destinations,nullptr);
     c->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
     c->CSSetSamplers(0,1,linear_.GetAddressOf());
     c->Dispatch((width_+31)/32,(height_+31)/32,1);
-    ID3D11ShaderResourceView* empty[7]{};
+    ID3D11ShaderResourceView* empty[inputCount]{};
     ID3D11UnorderedAccessView* none[2]{};
-    c->CSSetShaderResources(0,7,empty);c->CSSetUnorderedAccessViews(0,2,none,nullptr);
+    c->CSSetShaderResources(0,inputCount,empty);c->CSSetUnorderedAccessViews(0,2,none,nullptr);
     c->CopyResource(slot->read.Get(),grid_.Get());
     ctx_->SwapDeviceContextState(saved.Get(),nullptr);
     native_.transfer(c,view.farMetres,slot->quads);
     if(!f.namePass)slot->quads.isolated=0;
     ++counts_.submitted;
+    counts_.resumed+=resumed;
     counts_.masks+=mask!=nullptr;
     slot->pending=true;
     return true;

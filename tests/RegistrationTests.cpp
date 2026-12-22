@@ -1,5 +1,6 @@
 #include "SceneryCatalog.h"
 #include "AnimationFrame.h"
+#include "HudTrack.h"
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -54,6 +55,79 @@ struct Scene {
         }
     }
 };
+// Hold a luminous object and a label at one world position. The game
+// camera orbits a different point, and its report leads or trails the
+// projection in the actual draws. Compare both against the same two
+// physical eyes. No source name or texture is required.
+void layerRegistration(){
+    Scene scene;
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->reference=clip;feed->scene=12;
+    const auto target=Point::read(avatar.position)+Point{2.7f,3.5f,7};
+    const auto view=Rigid::from(orbit(0,-.23f));
+    HudFrame previous;
+    double unregistered=0,registered=0,glow=0;
+    float worst=0;
+    unsigned n=0,adjusted=0;
+    for(unsigned i=0;i<480;++i){
+        const float t=float(i)*.045f;
+        const float yaw=.42f*std::sin(t),pitch=-.23f+.17f*std::cos(t*1.27f);
+        const int slip=i<4||i%3==0 ? 0:(i%3==1?1:-1);
+        const auto truth=orbit(yaw,pitch);
+        const auto reported=orbit(yaw+slip*.032f,pitch-slip*.013f);
+        const auto sample=Rigid::from(truth).local(target);
+        scene.pose(truth,true);
+        const auto ticket=DrawCamera::begin();
+        auto pose=std::make_shared<AnimationFrame>();
+        pose->ordinal=i+2;pose->time=1000+16*i;pose->camera=reported;pose->player=avatar;
+        for(unsigned j=0;j<scene.draws.size();++j){
+            const auto& d=scene.draws[j];
+            feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+            expect(pose->place(j+1,d.cb.data(),unsigned(d.cb.size())),"Missing pose evidence");
+        }
+        feed->publish(pose,ticket);
+        HudFrame f;
+        f.camera=reported;f.width=2560;f.height=1440;
+        f.lens=clip.lens;f.time=pose->time;f.generation=5;
+        const auto state=ticket->apply(f.camera);
+        expect(pose->registered && state!=DrawCamera::Result::Unavailable,"Missing draw camera");
+        adjusted+=state==DrawCamera::Result::Corrected;
+        const unsigned x=unsigned(std::round(1280*(1+sample.x/(f.lens.tanX*sample.z))));
+        const unsigned y=unsigned(std::round(720*(1-sample.y/(f.lens.tanY*sample.z))));
+        f.labels={{x-64,y-27,x+64,y-9,sample.z},{x-52,y-9,x+52,y,sample.z}};
+        f.labels[0].region=17;f.labels[1].kind=WorldCaption::Kind::Fill;f.nativeLabels=2;
+        HudTrack::stabilize(f,i?&previous:nullptr);
+        const auto& plate=f.labels.front();
+        const auto& p=plate.contact;
+        expect(p.dx==f.labels[1].contact.dx && p.y==f.labels[1].contact.y,"Detached health fill");
+        const Point local{((p.x+p.dx)/1280-1)*f.lens.tanX*plate.metres,
+                          (1-(p.y+p.dy)/720)*f.lens.tanY*plate.metres,plate.metres};
+        // The headset swings independently of the boom and has its
+        // own origin. Measure error after perspective division, per eye.
+        const float a=.51f*std::sin(.86f*t),b=.24f*std::cos(1.1f*t);
+        const Point right{std::cos(a),0,std::sin(a)};
+        const Point front{-right.z*std::cos(b),std::sin(b),right.x*std::cos(b)};
+        for(float side:{-.032f,.032f}){
+            const Rigid eye{right,front.cross(right),front,view.p+right*side};
+            const auto point=eye.local(target);
+            auto error=[&](Point q){
+                const auto test=eye.local(q);
+                return 1042.f*std::hypot(test.x/test.z-point.x/point.z,test.y/test.z-point.y/point.z);
+            };
+            const auto bad=error(Rigid::from(reported).world(sample));
+            const auto corrected=error(Rigid::from(f.camera).world(sample));
+            const auto actual=error(Rigid::from(f.camera).world(local));
+            unregistered+=bad*bad;registered+=actual*actual;glow+=corrected*corrected;
+            worst=std::max(worst,actual);++n;
+        }
+        previous=std::move(f);
+    }
+    std::printf("Joint view: %u corrected packets, %u eye samples, old glow %.3f px RMS, registered %.4f, plate %.3f, peak %.3f.\n",
+                adjusted,n,std::sqrt(unregistered/n),std::sqrt(glow/n),std::sqrt(registered/n),worst);
+    expect(adjusted>300 && unregistered>n*10 && glow<n*.001 && registered<n*.14 && worst<1.5f,
+           "Late plates or particles drifted from the scene on head turns");
+}
+
 void testRegistration(bool global) {
     Scene data;
     CameraFit fit;
@@ -381,7 +455,11 @@ void conflictedSamples() {
     feed->publish(good);
     expect(good->registered && front->latest==good && feed->latest==good,"First camera not latched");
     auto disputed=packet(wall,3,132);
-    feed->publish(disputed);
+    const auto conflictView=DrawCamera::begin();
+    feed->publish(disputed,conflictView);
+    auto rejected=wall;
+    expect(conflictView->apply(rejected)==DrawCamera::Result::Unavailable &&
+           rejected.position[1]==wall.position[1],"Disputed pose moved an independent layer");
     CameraDelta delta{};
     expect(disputed->conflict && !disputed->relative(camera,avatar,110,135,delta) && feed->withheld==1 &&
            front->latest==good && feed->latest==good,"Fresh but contradictory camera evicted a verified pose");
@@ -390,12 +468,20 @@ void conflictedSamples() {
     expect(feed->latest==good && front->latest==good,"Backwards timestamp or conflict admitted");
     auto matched=packet(wall,5,140);
     matched->player.previous=measured.previous;
-    feed->publish(matched);
+    const auto ticket=DrawCamera::begin();
+    feed->publish(matched,ticket);
+    ticket->publish(camera,false); // A late producer cannot revise this interval.
+    auto shared=camera;
+    expect(ticket->apply(shared)==DrawCamera::Result::Corrected &&
+           Rigid::from(shared).agrees(Rigid::from(wall),.00004f,.002f),"Registration was overwritten");
     expect(feed->latest==matched && front->latest==matched && matched->registered && matched->travel.previous &&
            Rigid::from(matched->camera).agrees(Rigid::from(wall),.00004f,.002f),"Valid pose did not resume");
     auto sparse=packet(wall,6,140);
     for(auto& vote:feed->witness) vote.binding=1;
-    feed->publish(sparse);
+    const auto sparseView=DrawCamera::begin();
+    feed->publish(sparse,sparseView);
+    expect(sparseView->apply(shared)==DrawCamera::Result::Unavailable,
+           "Sparse evidence inherited a different view with the same time");
     expect(feed->latest==sparse && !sparse->conflict && !sparse->registered,
            "Equal timestamp or lack of evidence blocked an ordinary update");
 }
@@ -660,7 +746,7 @@ void testSavedMotion() {
 }
 
 int main() try {
-    testSavedMotion();precision();running();travelChecks();circles();conflictedSamples();
+    testSavedMotion();precision();running();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

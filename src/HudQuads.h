@@ -29,18 +29,21 @@ class HudQuads {
     inline static thread_local HudQuads* active_{};
     ID3D11DeviceContext* context_{};
     HudQuadBatch batch_{};
-    using Edge=bool(*)(void*,ID3D11DeviceContext*,bool) noexcept;
+    // Open/close a bounded run of related name draws. The last flag
+    // marks a single continuation past an unrelated batch.
+    using Edge=bool(*)(void*,ID3D11DeviceContext*,bool,bool) noexcept;
     Edge edge_{};
     void* owner_{};
-    bool inside_{},combat_{};
+    bool inside_{};
     unsigned pendingIcons_{};
     bool capture(INT base) noexcept;
     void close() noexcept {
-        if(inside_ && edge_ && edge_(owner_,context_,false)){
+        const bool resumed=batch_.isolated!=0;
+        if(inside_ && edge_ && edge_(owner_,context_,false,resumed))
             batch_.isolated=batch_.count;
-            combat_=true;
-        }
-        inside_=false;edge_=nullptr;
+        else edge_=nullptr;
+        if(resumed || !batch_.isolated)edge_=nullptr;
+        inside_=false;
     }
 public:
     ~HudQuads(){stop();}
@@ -52,16 +55,12 @@ public:
     void clear() noexcept {
         stop();context_=nullptr;owner_=nullptr;edge_=nullptr;inside_=false;
         batch_.count=batch_.isolated=pendingIcons_=0;
-        combat_=false;
     }
     // The first different draw is the last safe point to copy the
     // finished name pass. Never read a context from clear()/destruction.
     static void boundary(ID3D11DeviceContext* c) noexcept {
         auto* current=active_;
-        if(current && current->context_==c){
-            if(current->inside_)current->close();
-            current->combat_=false;
-        }
+        if(current && current->context_==c && current->inside_)current->close();
     }
     void transfer(ID3D11DeviceContext*,float farMetres,HudQuadBatch&) noexcept;
     static void observe(ID3D11DeviceContext* c,UINT first,INT base) noexcept {

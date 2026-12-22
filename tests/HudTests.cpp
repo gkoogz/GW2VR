@@ -432,6 +432,55 @@ void acquireAndOrbit(){
     expect(after<before*.08,"Depth correction turned with the camera");
 }
 
+// The same controller must reject uncorrelated source noise without
+// making a label chase a moving character. Use a distinct orbit pivot
+// and a world-fixed observation plane. Reuse no desktop pose as the eye.
+void movingContact(){
+    for(int dt:{16,40,80})for(int vel:{0,1,2,3}){
+        HudFrame prev;
+        float rms=0,peak=0;
+        int n=0;
+        for(int i=0;i<250;++i){
+            HudFrame f;
+            f.width=2560;f.height=1440;f.generation=55;f.time=1000+i*dt;
+            f.lens={1.25f,.703125f};
+            const float t=.001f*dt*i;
+            const float yaw=vel==3 ? 0:.39f*std::sin(3.92f*t);
+            const float pitch=vel==3 ? -.26f:-.24f+.18f*std::cos(3.34f*t);
+            const float cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+            auto& c=f.camera;
+            c.front[0]=sy*cp;c.front[1]=sp;c.front[2]=cy*cp;
+            c.up[0]=-sy*sp;c.up[1]=cp;c.up[2]=-cy*sp;
+            c.position[0]=-15.f*sy*cp;c.position[1]=6.f-15.f*sp;c.position[2]=-15.f*cy*cp;
+            constexpr float height=3.2f;
+            const float move=vel==2?4.f*std::sin(1.8f*t):(vel==1 || vel==3?1.4f*std::sin(.9f*t):0.f);
+            const float x=1.5f+move-c.position[0],y=height-c.position[1],z=9.f-c.position[2];
+            const float forward=sy*x+cy*z;
+            const float range=cp*forward+sp*y;
+            const float depth=range-sp*(vel==3?0:height);
+            const float u=(1+(cy*x-sy*z)/(range*f.lens.tanX))*1280;
+            const float v=(1-(cp*y-sp*forward)/(range*f.lens.tanY))*720;
+            const float dx=vel?0.f:2.7f*std::sin(i*1.7f),dy=vel?0.f:2.8f*std::cos(i*2.5f);
+            const unsigned l=unsigned(std::round(u+dx)),b=unsigned(std::round(v+dy));
+            f.labels={{l-48,b-24,l+48,b-8,depth},{l-52,b-9,l+52,b,depth}};
+            f.nativeLabels=2;f.labels[0].region=64;f.labels[1].kind=WorldCaption::Kind::Fill;
+            HudTrack::stabilize(f,i?&prev:nullptr);
+            const auto& a=f.labels[0];
+            const float px=(a.contact.x+a.contact.dx-1280)/1024,py=(720-a.contact.y-a.contact.dy)/1024;
+            float X=c.position[0]+(sy*cp+px*cy-py*sy*sp)*a.metres;
+            float Y=c.position[1]+(sp+py*cp)*a.metres;
+            float errX=(X-1.5f-move)*1024/24,errY=(Y-height)*1024/24;
+            if(i*dt>2200){
+                const float at=std::hypot(errX,errY);++n;
+                rms+=at*at;peak=std::max(peak,at);
+            }
+            prev=std::move(f);
+        }
+        std::printf("Contact %d ms, path %d, RMS %.3f px, peak %.3f.\n",dt,vel,std::sqrt(rms/n),peak);
+        expect(peak<2 && rms<.49f*n,"Camera noise passed through or label dragged behind a moving target");
+    }
+}
+
 using Part=WorldCaption::Kind;
 // Match the native unit-square sprite layout instead of substituting a
 // resized text quad. The animation origin is independent of the quad.
@@ -555,7 +604,7 @@ struct RangeDraws {
 void fullPass(ID3D11Device* d,ID3D11DeviceContext* c){
     HudQuads capture;
     HudQuadBatch batch;
-    auto edge=[](void*,ID3D11DeviceContext*,bool) noexcept {return true;};
+    auto edge=[](void*,ID3D11DeviceContext*,bool,bool) noexcept {return true;};
     capture.begin(c,nullptr,edge);
     {
         // Start with a bound glyph page, then reuse that resource for
@@ -639,10 +688,10 @@ struct Fixture {
         sample.info.cameraOnly=true;sample.hud=f;
         return true;
     }
-    Result eye(Eye desk,Eye world,const good_render::Camera& anchor,const HudDraw::Pair& pair,bool show=true) {
+    Result eye(Eye desk,Eye world,const good_render::Camera& anchor,const HudDraw::Pair& pair,bool show=true,float ipd=0) {
         const float black[4]{0,0,0,1};
         c->ClearRenderTargetView(rt.Get(),black);
-        expect(draw.draw(c.Get(),rt.Get(),W,H,desk,world,anchor,pair)==show,"Unexpected HUD submission");
+        expect(draw.draw(c.Get(),rt.Get(),W,H,desk,world,anchor,pair,ipd)==show,"Unexpected HUD submission");
         c->CopyResource(read.Get(),dst.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read eye");
@@ -659,6 +708,57 @@ struct Fixture {
         }
         c->Unmap(read.Get(),0);
         return r;
+    }
+    // Two parts of the same plate, far from its contact. Each coloured
+    // patch has a known fixed position in the scene. Screen-space offsets
+    // can get the contact exactly right and still shear these patches.
+    void billboard(){
+        std::vector<UINT> art(960*540);
+        auto hud=std::make_shared<HudFrame>(*f);
+        hud->labels.clear();
+        for(unsigned x:{391u,559u}){
+            for(unsigned y=210;y<222;++y)
+                std::fill(art.begin()+960*y+x,art.begin()+960*y+x+12,x<480?0xff00ff00u:0xffff0000u);
+            WorldCaption q{x,210,x+12,222,4.f};
+            q.contact={480,270};hud->labels.push_back(q);
+        }
+        ComPtr<ID3D11Resource> image;
+        sample.hudColor->GetResource(&image);
+        c->UpdateSubresource(image.Get(),0,nullptr,art.data(),4*960,0);
+        sample.hud=hud;sample.info.cameraOnly=true;
+        Settings s;s.worldLabels=true;s.gameHud=false;s.nameSize=100;
+        const auto pair=draw.prepare(c.Get(),sample,s,hud->time+5);
+        double sum=0;
+        float worst=0;
+        unsigned observations=0;
+        for(float yaw:{-26.f,0.f,27.f})for(float roll:{-25.f,0.f,31.f,90.f})for(float side:{-.032f,.032f}){
+            Eye e=pose(0,yaw,11);
+            const float cs=std::cos(roll*.5f*P::rad),sn=std::sin(roll*.5f*P::rad);
+            auto& q=e.orientation;
+            const auto origin=e;
+            const auto* a=origin.orientation;
+            q[0]=a[0]*cs+a[1]*sn;q[1]=a[1]*cs-a[0]*sn;
+            q[2]=a[2]*cs+a[3]*sn;q[3]=a[3]*cs-a[2]*sn;
+            e.position[0]=side*(1-2*(q[1]*q[1]+q[2]*q[2]));
+            e.position[1]=side*2*(q[0]*q[1]+q[2]*q[3]);
+            e.position[2]=side*2*(q[0]*q[2]-q[1]*q[3]);
+            e.left=-1.17f+side;e.right=1.17f+side;e.up=1.2f;e.down=-1.1f;
+            const auto result=eye(e,e,hud->camera,pair,true,side);
+            float matrix[16];
+            expect(eyePointMatrix({hud->lens,1,0,.08f},e,matrix),"Cannot project marker");
+            auto measure=[&](const Color& c0,float x){
+                expect(c0.count>14,"Lost label corner");
+                auto clip=[&](int j){return (x/480-1)*4*matrix[j]+.8f*matrix[j+4]+matrix[j+8]+4*matrix[j+12];};
+                const float dx=c0.cx()-.5f*W*(1+clip(0)/clip(3));
+                const float dy=c0.cy()-.5f*H*(1-clip(1)/clip(3));
+                const float err=std::hypot(dx,dy);
+                worst=std::max(worst,err);sum+=err*err;++observations;
+            };
+            measure(result.nearName,397);measure(result.farName,565);
+        }
+        std::printf("Off-centre plate parts, %u samples, RMS %.3f px, peak %.3f px.\n",
+                    observations,std::sqrt(sum/observations),worst);
+        expect(worst<.85f && sum<observations*.12,"Label rotated with the eyes or slid off its body");
     }
     void minification(){
         // At half scale a one-pixel stripe should contribute the same
@@ -796,7 +896,7 @@ struct Scene {
             if(tagged)mask[j*w+i]=5u<<24;
         }
     }
-    void combat(bool readable) {
+    void combat(bool readable,bool gap) {
         Target start,ui;
         const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
         std::fill(art.begin(),art.end(),0xff000000);
@@ -825,12 +925,20 @@ struct Scene {
             const auto now=2000+i;
             c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
             m.moment=good_render::MOMENT_WORLD_FINISHED;
-            bridge.onWorld(m);extract.observe(m,bridge,now);
+            const auto view=DrawCamera::begin();
+            bridge.onWorld(m);extract.observe(m,bridge,now,view);
             c->CopyResource(output.Get(),bg.Get());
             c->OMSetRenderTargets(1,ui.GetAddressOf(),nullptr);
             if(!i)c->Begin(work.Get());
             draws.send(Part::Art,sprite(Part::Art,428,208,104,12,434,218,14));
             paint(434,212,92,6,0xffff0000);
+            if(gap) {
+                // A native state break and an unrelated HUD element
+                // between the bar backing and the rest of the name.
+                HudQuads::boundary(c);
+                paint(370,236,26,16,0xff00ff00);
+                paint(443,196,5,8,0xff00ff00);
+            }
             draws.send(Part::Fill,sprite(Part::Fill,428,208,104,12,434,218,14));
             paint(434,213,58,5,0xff00ff00);
             draws.send(Part::Text,rangeQuad(443,194,517,210,14,.9f));
@@ -843,6 +951,7 @@ struct Scene {
             draws.send(Part::Accent,sprite(Part::Accent,448,182,64,60,442,236,0));
             paint(452,220,12,9,0xff0000ff);
             for(int digit=2;digit>=0;--digit){
+                if(gap && digit==1)HudQuads::boundary(c);
                 const int x=459+14*digit;
                 draws.send(Part::Digit,sprite(Part::Digit,x,196,14,25,442,236,0));
                 paint(x+3,196,8,25,0xffffffff);
@@ -860,6 +969,10 @@ struct Scene {
             paint(512,180,80,35,0xff00ffff);
             m.moment=good_render::MOMENT_UI_FINISHED;
             extract.observe(m,bridge,now);
+            // Finish after submission, before collection. Give the next
+            // frame a different answer to catch accidental "latest" use.
+            auto measured=cam;measured.position[0]=.125f*(i+1);
+            if(gap)view->publish(measured,true);
             c->Flush();
             latest=extract.current(now,bridge.generation());
             if(!latest.color)Sleep(1);
@@ -870,6 +983,14 @@ struct Scene {
         expect(latest.layout && latest.layout->namePass && latest.color,"Missing native pass");
         auto& f=*latest.layout;
         const auto counts=extract.counts();
+        expect(counts.correctedViews==(gap?counts.ready:0) &&
+               counts.matchedViews==counts.correctedViews &&
+               f.camera.position[0]==(gap?.125f*float(f.sequence):0.f),
+               "HUD camera leaked across asynchronous readback frames");
+        std::printf("Combat, readable %d gap %d. Ready %u, resumed %u, fills %u, paired %u, glyphs %u/%u, hits %u.\n",
+                    int(readable),int(gap),counts.ready,counts.resumed,counts.bars,counts.attached,
+                    counts.placedDigits,counts.digits,counts.numbers);
+        expect(counts.resumed==(gap?counts.submitted:0u),"Missed or invented a second label run");
         expect(counts.bars==counts.ready && counts.attached==counts.ready &&
                counts.placedDigits==counts.ready*3 && counts.numbers==counts.ready,
                "Incorrect bar or hit counts");
@@ -898,6 +1019,12 @@ struct Scene {
         expect(pixel(480,215,true)==0xff00ff00 && pixel(480,215,false)==0xffffffff,
                "A damage glyph and a fill must occupy independent layers");
         expect(pixel(453,225,false)==0xff0000ff,"Lost hit marker");
+        if(gap){
+            expect(pixel(380,240,true)==0 && pixel(380,240,false)==0xff00ff00,
+                   "An unrelated control entered the name texture");
+            expect(pixel(445,198,true)==0xff0000ff && pixel(445,198,false)==0xff00ff00,
+                   "A later name ate the earlier control");
+        }
         c->Unmap(copy.Get(),0);
         D3D11_QUERY_DATA_PIPELINE_STATISTICS measured{};
         HRESULT ready=S_FALSE;
@@ -1125,14 +1252,15 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    placement();movement();crowd();rangeChecks();turning();verticalOffset();acquireAndOrbit();spriteChecks();
+    placement();movement();crowd();rangeChecks();turning();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.minification();
+    f.run();f.billboard();f.minification();
     Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
-    for(bool readable:{false,true})Scene{f.d.Get(),f.c.Get()}.combat(readable);
+    for(bool readable:{false,true})for(bool gap:{false,true})
+        Scene{f.d.Get(),f.c.Get()}.combat(readable,gap);
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"HUD test failed: %s\n",e.what());

@@ -1,5 +1,6 @@
 #pragma once
 #include "Bridge.h"
+#include "DrawCamera.h"
 #include "HudQuads.h"
 #include <array>
 #include <d3d11_1.h>
@@ -14,8 +15,9 @@ public:
     struct Counts {
         unsigned hud{},ui{},submitted{},masks{},ready{},rejected{},withLabels{},mostLabels{};
         unsigned quads{},nativeLabels{},namePasses{},isolated{},tracked{},groups{};
-        unsigned bars{},attached{},digits{},numbers{},placedDigits{};
+        unsigned bars{},attached{},digits{},numbers{},placedDigits{},resumed{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
+        unsigned matchedViews{},correctedViews{};
     };
 private:
     Counts counts_{};
@@ -33,6 +35,7 @@ private:
         ComPtr<ID3D11UnorderedAccessView> output;
         std::shared_ptr<HudFrame> layout;
         HudQuadBatch quads;
+        DrawCamera::Ticket view;
         bool pending{};
     };
     ComPtr<ID3D11Device> device_;
@@ -42,11 +45,15 @@ private:
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
     Image world_,final_,depth_,panels_,startInk_,endInk_;
+    // Allocate these only on the first split name pass. Never sample
+    // the game target while a native draw is in progress.
+    Image resumedStart_,resumedEnd_;
     // Compare the same target on both sides of the name pass. Its
     // address is a transient equality token, never a borrowed reference.
     uintptr_t target_{};
-    bool namePass_{};
-    static bool nameEdge(void*,ID3D11DeviceContext*,bool beginning) noexcept;
+    DrawCamera::Ticket worldView_;
+    bool namePass_{},resumed_{};
+    static bool nameEdge(void*,ID3D11DeviceContext*,bool beginning,bool resumed) noexcept;
     unsigned nameRows_{};
     Texture grid_;
     ComPtr<ID3D11UnorderedAccessView> gridOut_;
@@ -59,13 +66,17 @@ private:
     void collect(uint64_t now);
     HudSource latest_{};
 public:
-    void observe(const good_render::Moment& m,const Bridge&,uint64_t now) noexcept;
+    void observe(const good_render::Moment& m,const Bridge&,uint64_t now,
+                 const DrawCamera::Ticket& view={}) noexcept;
     bool submit(ID3D11DeviceContext*,ID3D11Texture2D* final,ID3D11ShaderResourceView* mask,
                 const Bridge&,uint64_t now) noexcept;
     Counts counts() const noexcept {return counts_;}
     // The post-render callback also closes a partial interval if GW2
     // omitted a HUD or UI moment during a map or focus transition.
-    void finish() noexcept {native_.clear();beforeWindows_=namePass_=false;target_=0;}
+    void finish() noexcept {
+        native_.clear();worldView_.reset();
+        beforeWindows_=namePass_=resumed_=false;target_=0;
+    }
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}
     HudSource current(uint64_t now,uint64_t generation) const noexcept {
         if(!latest_.layout || !latest_.layout->current(now,generation))return {};
