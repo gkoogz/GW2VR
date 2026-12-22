@@ -74,6 +74,11 @@ enum class HudPlane { None,Panel,Skills };
 struct HudFrame {
     unsigned width{},height{};
     uint64_t time{},generation{},sequence{};
+    // The readback and the two-device transfer can consume most of a
+    // frame's lifetime. Give a decoded, complete layout time to reach
+    // both eyes without ever refreshing the original capture timestamp.
+    uint64_t decodedMs{};
+    bool tileStats{},modal{};
     // Sub-tick intervals for label fitting. The integer clock still
     // governs expiry, and sequence distinguishes frames within a tick.
     double capturedSeconds{};
@@ -106,6 +111,9 @@ struct HudFrame {
         if(!(u>=0 && u<1 && v>=0 && v<1) || !width || !height)return HudPlane::None;
         const unsigned w=(width+3)/4,h=(height+3)/4;
         if(coverage.size()!=size_t(w)*h)return HudPlane::None;
+        // A modal backdrop consumes input even in dark gaps between
+        // its controls. Do not send a ground target through a dialog.
+        if(modal)return HudPlane::Panel;
         const unsigned x=std::min(unsigned(u*width),width-1),y=std::min(unsigned(v*height),height-1);
         const unsigned px=x/4,py=y/4;
         const unsigned middle=coverage[py*w+px];
@@ -141,8 +149,10 @@ struct HudFrame {
         return skills.covers(x,y) ? HudPlane::Skills:HudPlane::Panel;
     }
     bool current(uint64_t now,uint64_t world) const noexcept {
-        return generation && generation==world && time && now>=time && now-time<=180 &&
-               width>0 && height>0 && lens.valid();
+        if(!generation || generation!=world || !time || now<time || !width || !height || !lens.valid())return false;
+        if(!decodedMs)return now-time<=180;
+        return decodedMs>=time && decodedMs-time<=180 && now>=decodedMs &&
+            (now-time<=180 || now-decodedMs<=140);
     }
 };
 struct HudSource {

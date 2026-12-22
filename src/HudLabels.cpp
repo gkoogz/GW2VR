@@ -590,11 +590,58 @@ void combatText(HudFrame& f,const Grid& g,const std::vector<WorldCaption>& quads
         }
     }
 }
+// Broad differences are normally a loading screen or an unrelated
+// backbuffer. Windows and the ordinary HUD have independent ownership.
+// A confirmation is recognizable from how the background was multiplied
+// across the view, with a distinct foreground inside it. No dialog name,
+// font, colour scheme or exact button location is part of this decision.
+bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
+    if(!f.tileStats || !stats)return false;
+    unsigned hist[64]{},base=0,late=0;
+    const unsigned total=g.w*g.h;
+    for(int y=0;y<g.h;++y) {
+        const auto* row=stats+size_t(y)*g.pitch;
+        for(int x=0;x<g.w;++x) {
+            const auto word=row[x];
+            base+=(word>>16)&31;
+            late+=(word>>21)&31;
+            ++hist[word>>26];
+        }
+    }
+    // An inventory and the HUD underneath it can exceed the combined
+    // threshold without either pass covering the scene.
+    if(f.separateWindows && base*100ull<=total*16ull*57 && late &&
+       late*100ull<=total*16ull*85)return true;
+    unsigned best=0,peak=0;
+    for(unsigned i=1;i<64;i++)if(i&31u) {
+        const unsigned n=hist[i]+((i&31u)>1?hist[i-1]:0)+((i&31u)<31?hist[i+1]:0);
+        if(n>best){best=n;peak=i;}
+    }
+    if(best*5<total || ((peak&32) && base*100ull>total*16ull*57))return false;
+    unsigned quarters[4]{},inside=0;
+    for(int y=0;y<g.h;++y) {
+        const auto* row=stats+size_t(y)*g.pitch;
+        for(int x=0;x<g.w;++x) {
+            const unsigned word=row[x],code=word>>26;
+            if(code && std::abs(int(code)-int(peak))<=1) {
+                ++quarters[(x>=g.w/2)+2*(y>=g.h/2)];
+            } else if(x>=g.w/6 && x<g.w-g.w/6 && y>=g.h/6 && y<g.h-g.h/6) {
+                const auto n=(word>>((peak&32)?21:16))&31;
+                if(n>=12 && !code)++inside;
+            }
+        }
+    }
+    // A uniform fade without a dialog has no contrasting interior.
+    if(inside<std::max(8u,total/800))return false;
+    for(auto n:quarters)if(n<total/80)return false;
+    f.modal=true;
+    return true;
+}
 } // namespace
 
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
-    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=false;
+    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
@@ -618,9 +665,15 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         }
         f.coverage[size_t(y)*g.w+x]=uint8_t(std::min(n,16)|((map || (cell&window))?0x40:0));
     }
-    if(changed>uint64_t(f.width)*f.height*57/100)return false;
-    if(!changed && !nameMask)return true;
-    f.skills=skillArea(f,g);
+    if(changed>uint64_t(f.width)*f.height*57/100 && !broadInterface(f,g,nameMask))return false;
+    if(!changed && !f.namePass && quads.empty())return true;
+    if(f.modal) {
+        // A screen-filling scrim cannot tell us the skill bar boundaries.
+        // Keep the previous split, but never its pixels or world contacts.
+        f.skills=previous && previous->generation==f.generation && previous->width==f.width &&
+            previous->height==f.height && previous->skills.line ? previous->skills :
+            SkillArea::fallback(f.width,f.height);
+    } else f.skills=skillArea(f,g);
     auto detach=[&](const Box& box) {
         for(int y=box.t;y<box.b;y++)
             std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
@@ -649,7 +702,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(++f.nativeLabels==192)break;
     }
     HudTrack::stabilize(f,previous);
-    if(f.nativeLabels==192)return true;
+    if(f.nativeLabels==192 || f.modal)return true;
     auto tracks=history(previous,f);
     combatText(f,g,quads,tracks);
     if(f.labels.size()>=192)return true;

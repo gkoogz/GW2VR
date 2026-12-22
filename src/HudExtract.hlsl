@@ -62,12 +62,21 @@ uint pigment(float3 c){
     if(c.b>c.r*1.25||c.b>c.g*1.16)return 6;
     return 0;
 }
+// Fit a neutral, multiplicative dimmer using the samples we already
+// read for opacity. The CPU checks spatial agreement and requires a
+// separate region of foreground controls before admitting a modal layer.
+uint dimmer(float3 sums) {
+    float k=sums.z/max(sums.x,1.e-6);
+    float error=max(0,sums.y-k*sums.z);
+    if(sums.x<.03 || k<.04 || k>.975 || error>.00052+.00015*sums.x)return 0;
+    return clamp(uint(k*31+.5),1u,31u);
+}
 // A window can cover a bright spell or a label with a nearly black
 // background. Per-pixel opacity bounds alone turn that background into
 // transparent speckles. Fit one transmitted fraction over each interior
 // tile. When the foreground varies more than the signal in the backdrop
 // (icons or lettering), favour the measured coverage instead.
-void fitWindow(uint2 start,uint extra) {
+uint fitWindow(uint2 start,uint extra) {
     float3 back=0,front=0,sums=0;
     float minimum=0;
     [loop] for(uint i=0;i<16;i++){
@@ -85,6 +94,10 @@ void fitWindow(uint2 start,uint extra) {
     float residual=max(0,fg+through*(through*bg-2*cov));
     float confidence=bg/(bg+residual+.0004);
     float matte=lerp(minimum,1-through,confidence);
+    uint dim=dimmer(sums);
+    // Quantization can swamp the covariance of smooth terrain. For a
+    // neutral veil, use its fitted gain rather than per-tile gradients.
+    if(dim && bg<.002)matte=1-saturate(sums.z/sums.x);
     [loop] for(uint j=0;j<16;j++){
         uint2 p=start+uint2(j&3,j>>2);
         float3 a=after.Load(int3(p,0)).rgb;
@@ -92,13 +105,14 @@ void fitWindow(uint2 start,uint extra) {
         float alpha=max(matte,coverageFloor(a,b));
         ink[p+uint2(0,extra)]=float4(clamp(a-b*(1-alpha),0,alpha),alpha);
     }
+    return dim?dim+32:0;
 }
 [numthreads(8,8,1)]
 void cs(uint3 tid:SV_DispatchThreadID){
     uint2 start=tid.xy*4;
     if(any(start>=size))return;
     uint extra=(flags&64)!=0?size.y:(size.y+2)/3;
-    uint count=0,hue=0,votes=0,tags=0;
+    uint count=0,hue=0,votes=0,tags=0,baseCount=0,veil=0;
     float strong=0;
     float3 bs=0,asum=0,moments=0;
     float strongest=0;
@@ -206,6 +220,7 @@ void cs(uint3 tid:SV_DispatchThreadID){
         strongest=max(strongest,color.a);
         if(change>threshold)covered++;
         if(change>.027)distinct++;
+        if(change>.027 || color.a>.1)baseCount++;
         if(change>.027 || color.a>.1 || window)count++;
         ink[p]=color;
     }
@@ -217,13 +232,16 @@ void cs(uint3 tid:SV_DispatchThreadID){
     // A small resize or rounding difference on textured ground also
     // touches every pixel. Do not amplify it into a solid foreground tile.
     [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size)){
+        veil=dimmer(moments);
         float bg=max(0,moments.x-dot(bs,bs)/16);
         float fg=max(0,moments.y-dot(asum,asum)/16);
         float cov=moments.z-dot(asum,bs)/16;
         float through=saturate(cov/max(bg,1.e-6));
         float residual=max(0,fg+through*(through*bg-2*cov));
         float matte=0;
-        if(bg>.00038 && residual<.00025+.028*fg)
+        if(veil && bg<.002)
+            matte=1-saturate(moments.z/moments.x);
+        else if(bg>.00038 && residual<.00025+.028*fg)
             matte=1-through;
         else if(fg>.0007 || (bg>.001 && fg<.00032))
             matte=1;
@@ -244,11 +262,14 @@ void cs(uint3 tid:SV_DispatchThreadID){
         }
     }
     [branch] if(!compass && windowCount>=15 && start.y+extra>=size.y && all(start+3<size))
-        fitWindow(start,extra);
+        veil=fitWindow(start,extra);
     // The high half has room for exact control coverage in addition
     // to 0..16 ordinary changed texels. Count dark blocks separately.
     if(compass)count=strongest>.04?17:18;
     uint range=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
-    if((flags&8)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=nameMask;
+    // Keep the exact 16 name bits. The unused upper half carries
+    // per-pass occupancy and transmission, even on a label-free frame.
+    if((flags&128)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=
+        nameMask|(baseCount<<16)|(windowCount<<21)|(veil<<26);
     cells[tid.xy]=range|(count<<16)|(votes<<21)|(hue<<26)|(tags<<29);
 }

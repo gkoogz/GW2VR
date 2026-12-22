@@ -943,7 +943,15 @@ struct Fixture {
         settings.worldLabels=false;
         expect(!prep().image,"Disabled all UI");
         settings.gameHud=settings.worldLabels=true;
-        expect(!prep(1199).image && !prep(1381).image && !prep(1321).names,"Expired metadata reused");
+        expect(!prep(1199).image && !prep(1381).image && prep(1321).names,"Split HUD and label lifetime");
+        f->decodedMs=1325;
+        for(uint64_t now=1325;now<=1465;now+=20){
+            auto held=prep(now);
+            expect(held.image && held.names && eye(le,le,f->camera,held).nearName.count==l.nearName.count,
+                   "Labels vanished while the coherent HUD was still available");
+        }
+        expect(!prep(1466).image,"Retained labels beyond the handoff");
+        f->decodedMs=0;
         ++sample.info.generation;
         expect(!prep().image,"Different map drew previous labels");
         --sample.info.generation;sample.info.cameraOnly=false;
@@ -1062,6 +1070,70 @@ struct Scene {
             z[j*w+i]=distance/1000;
             if(tagged)mask[j*w+i]=5u<<24;
         }
+    }
+    void confirmation(bool late,bool controls,bool unrelated=false) {
+        // Draw a textured scene, a skill strip, then a modal dimmer and
+        // its buttons. Verify both possible sides of BEFORE_WINDOWS.
+        Target start,hud,full;
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++)
+            art[y*w+x]=0xff000000 | ((x%101+80)<<16) | ((y%105+60)<<8) | (x%103+92);
+        auto bg=create(art.data(),format,&start);
+        if(late)text(440,500,0xff2211ff);
+        if(late)create(art.data(),format,&hud);
+        for(auto& p:art)p=unrelated?0xff9832e7:0xff000000|((p&0xfefefe)>>1);
+        if(controls) {
+            for(unsigned y=211;y<321;y++)for(unsigned x=300;x<660;x++)
+                art[y*w+x]=0xff1c1b19;
+            text(447,235,0xffffffff);
+            text(405,286,0xff38d3fc);text(530,286,0xff38d3fc);
+        }
+        if(!late)create(art.data(),format,&hud);
+        create(art.data(),format,&full);
+        ComPtr<ID3D11ShaderResourceView> linear;
+        create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        for(unsigned i=0;i<36 && !extract.counts().ready && !extract.counts().rejected;++i){
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;bridge.onWorld(m);
+            extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,hud.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,full.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,1000+i);
+            c->Flush();Sleep(1);
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        const auto latest=extract.current(1040,bridge.generation());
+        if(!controls || unrelated) {
+            expect(!latest.layout && extract.counts().rejected,"A plain fade or unrelated scene became a dialog");
+            return;
+        }
+        expect(latest.color && latest.layout && latest.layout->modal && extract.counts().modals,
+               "A real dimmer and buttons erased the interface");
+        expect(latest.layout->over(405.f/w,286.f/h)==HudPlane::Panel &&
+               latest.layout->over(.02f,.95f)==HudPlane::Panel,"Ground target leaked through modal UI");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image read;
+        check(d->CreateTexture2D(&desc,nullptr,&read),"Dialog transfer");
+        c->CopyResource(read.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Dialog read");
+        auto pixel=[&](unsigned x,unsigned y){
+            const auto* bytes=static_cast<const uint8_t*>(data.pData);
+            return reinterpret_cast<const UINT*>(bytes+data.RowPitch*y)[x];
+        };
+        unsigned buttons=0;
+        for(unsigned y=275;y<300;++y)for(unsigned x=360;x<570;++x)
+            buttons+=(pixel(x,y+(late?h:0))&255)>200;
+        const UINT alpha=pixel(82,92+(late?h:0))>>24;
+        c->Unmap(read.Get(),0);
+        printf("Dialog %s, %u bright button pixels, dimmer %u/255.\n",late?"late":"base",buttons,alpha);
+        expect(buttons>190 && alpha>=118 && alpha<=145,"Dialog controls vanished or dimmer hid the world");
     }
     void combat(bool readable,bool gap) {
         Target start,ui;
@@ -1479,6 +1551,11 @@ int main(int argc,char** argv) try {
     fullPass(f.d.Get(),f.c.Get());
     f.run();f.billboard();f.minification();f.lettering();
     Scene{f.d.Get(),f.c.Get()}.namePass();
+    for(bool late:{false,true}) {
+        Scene{f.d.Get(),f.c.Get()}.confirmation(late,true);
+        Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
+        Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
+    }
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i);
     for(bool readable:{false,true})for(bool gap:{false,true})

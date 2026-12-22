@@ -18,7 +18,7 @@ public:
         unsigned bars{},attached{},digits{},numbers{},placedDigits{},resumed{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
         unsigned matchedViews{},correctedViews{},compasses{},darkCompasses{};
-        unsigned lettering{},textRuns{};
+        unsigned lettering{},textRuns{},modals{},maxDecode{};
     };
 private:
     Counts counts_{};

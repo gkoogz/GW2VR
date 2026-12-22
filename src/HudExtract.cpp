@@ -163,7 +163,8 @@ void HudExtract::collect(uint64_t now) {
         }
         const auto* cells=static_cast<const uint32_t*>(result.pData);
         const unsigned pitch=result.RowPitch/4;
-        const auto* names=s.layout->namePass?cells+size_t(pitch)*((height_+3)/4):nullptr;
+        const auto* names=(s.layout->namePass || s.layout->tileStats)?
+            cells+size_t(pitch)*((height_+3)/4):nullptr;
         // Resolve before computing a single world contact. No published
         // layout is ever revised as another worker finishes a later frame.
         const auto view=s.view ? s.view->apply(s.layout->camera):DrawCamera::Result::Unavailable;
@@ -223,6 +224,9 @@ void HudExtract::collect(uint64_t now) {
                     counts_.neighbours+=below*2>=r-l;
                 }
             }
+            s.layout->decodedMs=now;
+            counts_.modals+=s.layout->modal;
+            counts_.maxDecode=std::max(counts_.maxDecode,unsigned(now-s.layout->time));
             latest_={s.color.Get(),s.layout};
             ++counts_.ready;
             const auto n=unsigned(s.layout->labels.size());
@@ -314,6 +318,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         input(pass.Format)==input(ui.Format);
     const bool resumed=f.namePass && resumed_;
     f.separateWindows=windows && f.extraRows==height_ && !resumed;
+    f.tileStats=nameRows_!=0;
     f.letterRows=letterRows_;
     if(f.namePass && letterRows_)
         f.letterWidth=std::min(native_.pages(),width_/HudFrame::pageSide)*HudFrame::pageSide;
@@ -321,7 +326,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     Constants k{width_,height_,view.farMetres,
         UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|
         (f.namePass?8u:0u)|(resumed?16u:0u)|(native_.compass()?32u:0u)|
-        (f.extraRows==height_?64u:0u)|(f.letterWidth<<8)};
+        (f.extraRows==height_?64u:0u)|(f.tileStats?128u:0u)|(f.letterWidth<<8)};
     ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
         f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,

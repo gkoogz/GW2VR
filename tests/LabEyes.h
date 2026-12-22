@@ -1268,7 +1268,9 @@ public:
         // The ordinary scene recorder must never save chat or the HUD.
         // Keep the original recentered pose for desk UI and the final
         // aligned pose for labels. Post-processing is already complete.
-        const bool displayed=hud && overlay && deskEye && !delayed_ &&
+        // The registered UI has its own generation, camera and clock.
+        // A long scene build must not blink an otherwise current HUD.
+        const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset);
         const auto* control=displayed && pointer ?
             overlay->control(pointer->info):nullptr;
