@@ -95,6 +95,78 @@ static_assert(!vr::SurfaceLimits::accepts(424,250000,0,3,UINT64_MAX));
 static_assert(!vr::SurfaceLimits::accepts(1,3,UINT64_MAX));
 using namespace drawfixture;
 
+// Compare against the previous one-resource-per-constant path, including
+// DISCARD of the original D3D buffer between two uses of the same binding.
+void packedConstants(ID3D11Device* device=nullptr) {
+    Fixture f(device);
+    auto* c=f.ctx.Get();
+    constexpr UINT widths[]{16,80,256,768,2048,2048,2592,4096,65536};
+    constexpr UINT n=384;
+    using Buffer=ComPtr<ID3D11Buffer>;
+    Buffer source[std::size(widths)];
+    for(UINT i=0;i<std::size(widths);++i) {
+        D3D11_BUFFER_DESC d{};
+        d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;d.ByteWidth=widths[i];
+        d.Usage=D3D11_USAGE_DYNAMIC;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        expect(SUCCEEDED(f.device->CreateBuffer(&d,nullptr,&source[i])),"Dynamic constants");
+    }
+    vr::ConstantReadback pages;
+    vr::StagePool direct;
+    std::vector<Buffer> single(n);
+    std::vector<vr::ConstantReadback::Range> ranges(n);
+    std::vector<std::vector<uint8_t>> original(n),packed(n);
+    std::vector<double> timing[2];
+    for(UINT round=0;round<10;++round) {
+        pages.reset();
+        for(UINT i=0;i<n;++i) {
+            const auto k=round==9?4:i%std::size(widths);
+            auto* cb=source[k].Get();
+            D3D11_MAPPED_SUBRESOURCE m{};
+            expect(c->Map(cb,0,D3D11_MAP_WRITE_DISCARD,0,&m)==S_OK,"Discard constants");
+            for(UINT j=0;j<widths[k]/4;++j)
+                static_cast<UINT*>(m.pData)[j]=((round+1)*n+i)*65537+j;
+            c->Unmap(cb,0);
+            if(!round || round==9) {
+                single[i].Reset();
+                expect(direct.buffer(f.device.Get(),widths[k],single[i]),"Single resource");
+            }
+            c->CopyResource(single[i].Get(),cb);
+            ranges[i]={};
+            expect(pages.copy(f.device.Get(),c,cb,widths[k],ranges[i]),"Constant page");
+        }
+        f.waitHost();
+        expect(pages.count()==(round==9?1u:4u),"Unexpected number of constant pages");
+        for(UINT pass=0;pass<2;++pass) {
+            const auto grouped=(pass+round)&1;
+            vr::PoseReadbackTest reads{c};
+            const auto start=std::chrono::steady_clock::now();
+            if(grouped) {
+                vr::ConstantReadback::Reader<vr::PoseReadbackTest> src(&reads);
+                for(UINT i=0;i<n;++i)
+                    expect(src.read(ranges[i],packed[i])==S_OK,"Read packed constants");
+            } else for(UINT i=0;i<n;++i) {
+                D3D11_MAPPED_SUBRESOURCE m{};
+                expect(reads.Map(single[i].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)==S_OK,"Read single constants");
+                const auto* bytes=static_cast<const uint8_t*>(m.pData);
+                original[i].assign(bytes,bytes+ranges[i].bytes);
+                reads.Unmap(single[i].Get(),0);
+            }
+            const auto elapsed=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count();
+            if(round>=2 && round<9)timing[grouped].push_back(elapsed);
+            expect(reads.mapped==reads.unmapped && reads.mapped==(grouped?pages.count():n),"Unexpected map count");
+        }
+        for(UINT i=0;i<n;++i) {
+            unsigned a{},b{};
+            std::memcpy(&a,packed[i].data(),4);std::memcpy(&b,packed[i].data()+packed[i].size()-4,4);
+            expect(original[i]==packed[i] && a==((round+1)*n+i)*65537 && b==a+packed[i].size()/4-1,
+                   "Constant snapshot changed across a DISCARD");
+        }
+    }
+    for(auto& group:timing)std::sort(group.begin(),group.end());
+    std::printf("PASS: 384 mixed uniforms, 4 pages, identical through DISCARD. Median CPU read us %.1f direct %.1f packed.\n",
+                timing[0][3],timing[1][3]);
+}
+
 // Intervening game frames can draw the same mesh many times, with
 // different targets, materials and purposes. Exercise real D3D11 state
 // capture and asynchronous readback, including a roster change in flight.
@@ -349,14 +421,17 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
             f.waitHost();
             if(!mode) {
                 // Fill 384 rows then delay the attachment's vertex read.
-                vr::PoseReadbackTest split{c,AnimationFrame::maxRows+1};
+                vr::PoseReadbackTest split{c,2};
                 split.advance(*capture,true);
                 expect(!split.delay && split.mapped==split.unmapped &&
                        !std::atomic_load(&feed.latest),"Busy attachment split a player from the rest of the frame");
                 const auto prior=split.mapped;
+                expect(prior==1,"The constants for the crowded packet did not fit one read");
                 split.advance(*capture);
                 expect(split.mapped==prior+2 && split.mapped==split.unmapped,
                        "Retried the entire frame for one late vertex range");
+                std::printf("Packed %u pose ranges, %u successful maps through a late vertex retry.\n",
+                            AnimationFrame::maxRows,split.mapped);
                 expect(feed.latest && !feed.latest->earlyFence,
                        "Late geometry was paired with an invalidated query");
             }
@@ -1392,11 +1467,15 @@ struct IntervalTest {
         const float later[]{0.f,0.f,0.f,0.f};
         ctx->UpdateSubresource(constants.Get(),0,nullptr,later,0,0);
         f.waitHost();
-        expect(batch->work_.size()==3 && batch->work_[0].material.data && batch->work_[0].material.buffers[0],
+        expect(batch->work_.size()==3 && batch->work_[0].material.data && batch->work_[0].vertex.page &&
+               batch->work_[0].material.ranges[0].page && batch->vertexReadback_.count()==1 &&
+               batch->pixelReadback_.count()==1,
                "Missing staged constant sources");
         PoseReadbackTest delayed{ctx};
-        // 3 draws x 2 constants, then the calibration image and mesh page.
-        for(UINT at:{1u,4u,7u,8u}) {
+        // Delay first vertex, first pixel, depth and mesh. A busy pixel
+        // unmaps its matching vertex page. The second draw then needs
+        // one more map of that shared page to continue at its own range.
+        for(UINT at:{1u,2u,4u,5u}) {
             delayed.delay=at;
             const auto start=GetTickCount64();
             do {
@@ -1655,6 +1734,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--player-hardware")) {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        packedConstants(gpu.Get());
         posePasses(gpu.Get());
         vr::IntervalTest::placementCapture(gpu.Get());
         vr::IntervalTest::delayedInputs(gpu.Get());
@@ -1662,6 +1742,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
+    packedConstants();
     posePasses();
     vr::IntervalTest::placementCapture();
     vr::IntervalTest::delayedInputs();

@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationFrame.h"
+#include "ConstantReadback.h"
 #include "StagePool.h"
 #include <d3d11_1.h>
 #include <unordered_map>
@@ -55,13 +56,14 @@ class AnimationCapture {
     };
     struct Copy {
         unsigned slot{},bytes{};
-        Ptr<ID3D11Buffer> buffer;
+        ConstantReadback::Range constants;
         bool grouped{};
         Ptr<ID3D11Buffer> geometry;
         UINT vertexBytes{},indexBytes{};
     };
     struct Pending {
         StagePool pool{AnimationFrame::maxBytes};
+        ConstantReadback constants;
         std::shared_ptr<AnimationFeed> feed;
         std::vector<Copy> copies;
         std::array<uint8_t,AnimationFrame::maxSlots+1> seen{},hits{};
@@ -86,7 +88,7 @@ class AnimationCapture {
             seen.fill(0);hits.fill(0);protectedSlot.fill(0);
             vertexBytes=reservedRows=reservedBytes=0;
         }
-        void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();}
+        void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();constants.clear();}
         bool early() const noexcept {return fencedCopies && fencedCopies==copies.size();}
     };
     std::unordered_map<Mesh,Binding,Hash> entries_,previous_;
@@ -154,36 +156,33 @@ class AnimationCapture {
         fresh->retried=p.retried;
         fresh->earlyFence=p.early();
         const bool filtered=p.filtered;
+        ConstantReadback::Reader<Context> input(ctx);
         for(;p.nextCopy<p.copies.size();++p.nextCopy) {
             auto& row=p.copies[p.nextCopy];
             // For shared meshes this slot names a staging position.
             // Filtering it as a character before matching loses the
             // update whenever two actors trade submission order.
             if(p.seen[row.slot]==1 && (!filtered || row.grouped || p.feed->selected[row.slot])) {
-                D3D11_MAPPED_SUBRESOURCE m{};
-                auto result=ctx->Map(row.buffer.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+                const uint8_t* cb=nullptr;
+                auto result=input.get(row.constants,cb);
                 if(result!=S_OK) return result;
-                // All storage has been reserved before mapping. Even on a
-                // late stream, unmap the constants before leaving the poll.
-                if(!row.geometry) fresh->place(row.slot,m.pData,row.bytes);
+                if(!row.geometry) fresh->place(row.slot,cb,row.bytes);
                 else if(const auto* part=p.feed->piece(row.slot);part && part->vertexBytes==row.vertexBytes) {
                     D3D11_MAPPED_SUBRESOURCE stream{};
                     result=ctx->Map(row.geometry.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream);
                     if(result==S_OK) {
                         const auto* vb=static_cast<const uint8_t*>(stream.pData);
-                        if(part->matches(static_cast<const uint8_t*>(m.pData),row.bytes,vb+row.vertexBytes,
+                        if(part->matches(cb,row.bytes,vb+row.vertexBytes,
                                          row.indexBytes,vb,row.vertexBytes,p.feed->reference,p.camera,p.player))
-                            fresh->place(row.slot,m.pData,row.bytes,vb,row.vertexBytes);
+                            fresh->place(row.slot,cb,row.bytes,vb,row.vertexBytes);
                         ctx->Unmap(row.geometry.Get(),0);
                     }
                 }
-                ctx->Unmap(row.buffer.Get(),0);
                 if(result!=S_OK) return result;
             }
         }
         // No checkout may be reused until the complete packet was read.
         for(auto& row:p.copies) {
-            p.pool.recycle(row.buffer);
             if(row.geometry) p.pool.recycle(row.geometry);
         }
         p.pool.nextFrame();
@@ -305,9 +304,8 @@ class AnimationCapture {
         if(p.copies.size()+p.reservedRows>=AnimationFrame::maxRows ||
            p.bytes+rounded+p.reservedBytes>AnimationFrame::maxBytes) return;
         Copy row{slot,entry.bytes,{},entry.members.count>1};
-        if(!p.pool.buffer(device_.Get(),entry.bytes,row.buffer)) return;
-        if(part && !capturePiece(c,p,row,mesh,*part)) {p.pool.recycle(row.buffer);return;}
-        c->CopyResource(row.buffer.Get(),constants.Get());
+        if(part && !capturePiece(c,p,row,mesh,*part)) return;
+        if(!p.constants.copy(device_.Get(),c,constants.Get(),entry.bytes,row.constants))return;
         p.bytes+=AnimationFrame::rounded(entry.bytes);
         p.copies.push_back(std::move(row));
         ++p.verified;
@@ -426,7 +424,7 @@ public:
         for(auto& p:ring_) if(!p.waiting) {
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
-            p.clear();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
+            p.clear();p.constants.reset();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
             filtered_=source_->ready.load(std::memory_order_acquire);
             // Hold space until each player binding arrives. A repeated
             // mesh needs all candidates for the identity check.

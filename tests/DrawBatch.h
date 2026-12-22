@@ -93,6 +93,7 @@ class DrawBatch {
         MaterialCapture::Pending material;
         GeometryPages::Slice slice;
         Ptr<ID3D11Buffer> b;
+        ConstantReadback::Range vertex;
     };
     std::mutex registry_;
     std::unordered_map<ID3D11VertexShader*,ProgramEntry> programs_;
@@ -104,6 +105,7 @@ class DrawBatch {
     MaterialCapture materials_;
     OverlayCapture overlays_;
     StagePool pool_;
+    ConstantReadback vertexReadback_,pixelReadback_;
     GeometryPages pages_;
     GeometryPages::Indices indices_;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -310,10 +312,11 @@ class DrawBatch {
     // Resume on a later normal callback under the existing capture deadline.
     // All temporary constant and depth mappings are released here.
     template<class Context> bool stageInputs(Context* ctx) {
+        ConstantReadback::Reader<Context> vertices(ctx),pixels(ctx);
         for(;stagedRows_<work_.size();++stagedRows_) {
             auto& p=work_[stagedRows_];
             if(p.draw.cb.empty()) {
-                const auto hr=readBuffer(ctx,p.b.Get(),p.draw.cb);
+                const auto hr=p.vertex.page ? vertices.read(p.vertex,p.draw.cb) : readBuffer(ctx,p.b.Get(),p.draw.cb);
                 if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.vertexWait;return false;}
                 if(hr!=S_OK) continue;
             }
@@ -321,8 +324,9 @@ class DrawBatch {
             if(!mat.data) continue;
             for(size_t i=0;i<mat.buffers.size();++i) {
                 auto& data=mat.data->constants[i];
-                if(!mat.buffers[i] || !data.empty()) continue;
-                const auto hr=readBuffer(ctx,mat.buffers[i].Get(),data);
+                if(!data.empty() || (!mat.buffers[i] && !mat.ranges[i].page)) continue;
+                const auto hr=mat.ranges[i].page ? pixels.read(mat.ranges[i],data) :
+                    readBuffer(ctx,mat.buffers[i].Get(),data);
                 if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.pixelWait;return false;}
                 if(hr!=S_OK) {mat.data.reset();break;}
             }
@@ -965,6 +969,7 @@ public:
         shadows_.clear();
 #endif
         work_.clear();
+        vertexReadback_.clear();pixelReadback_.clear();
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
         primaryCalibration_={};primaryPrograms_=0;
@@ -1043,6 +1048,7 @@ public:
         layoutBytes_+=bytes;
     }
     bool arm(ID3D11Device* dev,bool requireCalibration=false) {
+        vertexReadback_.reset();pixelReadback_.reset();
         eligible_=0;
         stagedRows_=0;inputMs_=imageMs_=0;
         inputEvidence_={};
@@ -1812,7 +1818,6 @@ public:
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
-        if(!staging.buffer(device.Get(),b.ByteWidth,p.b)) return;
         bool inspectVertices=false;
 #ifdef GW2VR_LAB
         if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None && !shape.shift &&
@@ -1827,7 +1832,12 @@ public:
            !pages.stage(c,staging,interval ? BetweenFrame::geometryBytes : 192u*1024*1024-constantBytes_-b.ByteWidth,
                          {ib.Get(),UINT(startI),ibSize},indexSize,{vb.Get(),UINT(startV),vbSize},
                          {perInstance.Get(),instanceStart,instanceBytes},p.slice,shape,inspectVertices)) return;
-        c->CopyResource(p.b.Get(),cb.Get());
+        // Intervening effects have independent lifetimes and keep
+        // their private buffers. A full scene has one pair of readers.
+        if(interval || !vertexReadback_.copy(device.Get(),c,cb.Get(),b.ByteWidth,p.vertex)) {
+            if(!staging.buffer(device.Get(),b.ByteWidth,p.b))return;
+            c->CopyResource(p.b.Get(),cb.Get());
+        }
 #ifdef GW2VR_EYE_AUDIT
         if(surfaceOnly) --charge.capacity;
 #endif
@@ -1867,10 +1877,10 @@ public:
                     p.draw.overlay=overlay;
                     p.draw.factors=factors;
                     if(interval) interval->materials.sample(c,p.material,true,true,&materials_);
-                    else materials_.sample(c,p.material,true,true);
+                    else materials_.sample(c,p.material,true,true,nullptr,&pixelReadback_);
                 }
             }
-        } else materials_.sample(c,p.material,overlay!=OverlayBlend::None);
+        } else materials_.sample(c,p.material,overlay!=OverlayBlend::None,false,nullptr,&pixelReadback_);
 #ifdef GW2VR_LAB
         if(!surfaceOnly && !shape.direct && !shape.strip && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None &&
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
@@ -2033,6 +2043,7 @@ public:
         shadows_.clear();
 #endif
         work_.clear(); camera_.reset(); depth_.Reset(); shared_={}; fence_.Reset();
+        vertexReadback_.clear();pixelReadback_.clear();
         return out.str();
     }
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include "ConstantReadback.h"
 #include "Material.h"
 #include "SceneColorVersions.h"
 #include "SharedLight.h"
@@ -562,6 +563,7 @@ public:
         std::shared_ptr<Material> data;
         UINT sceneTicket{};
         std::array<Ptr<ID3D11Buffer>,4> buffers;
+        std::array<ConstantReadback::Range,4> ranges{};
     };
     void program(ID3D11PixelShader* ps,const void* bytes,SIZE_T len) {
         if(!ps) return;
@@ -778,7 +780,7 @@ public:
     }
     void limitInterval(size_t bytes) noexcept {intervalLimit_=bytes;}
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
-                MaterialCapture* programsFrom=nullptr) {
+                MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
 #ifdef GW2VR_EYE_AUDIT
         if(surface) ++audit_.attempted;
 #endif
@@ -836,8 +838,10 @@ public:
                 if(bytes_+intervalConstants_+d.ByteWidth>intervalLimit_) return;
                 intervalConstants_+=d.ByteWidth;
             }
-            if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return;
-            c->CopyResource(pending.buffers[i].Get(),cb.Get());
+            if(!pages || !pages->copy(dev.Get(),c,cb.Get(),d.ByteWidth,pending.ranges[i])) {
+                if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return;
+                c->CopyResource(pending.buffers[i].Get(),cb.Get());
+            }
         }
         for(UINT slotIndex=0;slotIndex<16;++slotIndex) {
             // If t13 aliases t14, freeze the light under its primary slot.
@@ -1048,9 +1052,10 @@ public:
         if(!p.data) return {};
         for(auto& t:p.data->textures) if(t && t->pixels.empty() && !t->pendingCopy && !t->light &&
             (!t->blocks || t->blocks->state.load()!=BlockTicket::ready)) return {};
-        for(unsigned i=0;i<4;++i)
-            if(p.buffers[i] && p.data->constants[i].empty() &&
-               !read(c,p.buffers[i].Get(),p.data->constants[i])) return {};
+        for(unsigned i=0;i<4;++i) if(p.data->constants[i].empty()) {
+            if(p.ranges[i].page)return {}; // Not staged yet.
+            if(p.buffers[i] && !read(c,p.buffers[i].Get(),p.data->constants[i]))return {};
+        }
         for(auto& buffer:p.buffers) pool_.recycle(buffer);
         ++ready_;
         p.data->backgroundVersion=versions_.version(p.sceneTicket);
