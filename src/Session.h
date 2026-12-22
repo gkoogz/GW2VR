@@ -24,6 +24,7 @@ struct Status {
     unsigned width = 0, height = 0;
     EyeLimits eyeLimits{};
     EyeSizePair submitted{},worldSize{};
+    float lensCoverage=1;
     bool resizeFailed = false;
     // Last submitted OpenXR angles, in radians. Each eye is asymmetric.
     struct Frustum { float left{},right{},up{},down{}; } headsetFov[2]{};

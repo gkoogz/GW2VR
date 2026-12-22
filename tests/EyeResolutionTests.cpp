@@ -2,6 +2,7 @@
 // real mouse or keyboard, game, headset or user preference file is involved.
 #include "EyeResolutionControl.h"
 #include "WorldBudget.h"
+#include "XrVisibility.h"
 #include "imgui_internal.h"
 #include <windows.h>
 #include <fstream>
@@ -17,6 +18,48 @@ EyeLimits frameLimits() {
     return {{{3036,3036},{3036,3036}},{{8192,8192},{8192,8192}}};
 }
 
+unsigned maskReads[2]{};
+bool maskChanged{};
+XrResult XRAPI_PTR lensQuery(XrSession,XrViewConfigurationType type,uint32_t index,
+                            XrVisibilityMaskTypeKHR kind,XrVisibilityMaskKHR* mask) {
+    if(index>=2 || type!=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
+       kind!=XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR ||
+       !mask || mask->type!=XR_TYPE_VISIBILITY_MASK_KHR)return XR_ERROR_VALIDATION_FAILURE;
+    ++maskReads[index];
+    mask->vertexCountOutput=8;mask->indexCountOutput=18;
+    if(!mask->vertexCapacityInput || !mask->indexCapacityInput)return XR_SUCCESS;
+    if(maskChanged)return XR_ERROR_SIZE_INSUFFICIENT;
+    const XrVector2f octagon[]{{-.93f,-.32f},{-.30f,-.93f},{.3f,-.93f},{.93f,-.32f},
+                                {.93f,.32f},{.30f,.93f},{-.30f,.93f},{-.93f,.32f}};
+    std::copy_n(octagon,8,mask->vertices);
+    for(unsigned i=0;i<6;i++){
+        mask->indices[3*i]=0;mask->indices[3*i+1]=i+1;mask->indices[3*i+2]=i+2;
+    }
+    if(index)mask->indices[17]=8; // bad index in the right mesh only
+    return XR_SUCCESS;
+}
+void lensMask() {
+    XrVisibility mask;
+    XrFovf fov{-.7854f,.7854f,.7854f,-.7854f};
+    const auto session=reinterpret_cast<XrSession>(&mask);
+    expect(!mask.forEye(session,0,fov),"Missing extension clipped a lens");
+    mask.bind(lensQuery);
+    auto* first=mask.forEye(session,0,fov);
+    expect(first && first->active() && first->fraction<.91f && maskReads[0]==2,"Expected lens coverage");
+    const float left=first->rows[32].l;
+    fov.angleLeft=-.94f;
+    const auto* shifted=mask.forEye(session,0,fov);
+    expect(shifted && shifted->rows[32].l>left+.08f && maskReads[0]==2,
+           "Changed FOV lost tangent projection or re-queried mesh");
+    expect(!mask.forEye(session,1,fov) && maskReads[1]==2 && mask.forEye(session,0,fov),
+           "Corrupt mesh crossed eyes");
+    mask.invalidate(0);
+    maskChanged=true;
+    expect(!mask.forEye(session,0,fov) && maskReads[0]==4,"Changed mask reused an old crop");
+    maskChanged=false;
+    mask.invalidate(0);
+    expect(mask.forEye(session,0,fov) && maskReads[0]==6,"Valid mask could not recover");
+}
 void pressure() {
     auto limits=frameLimits();
     const auto output=limits.resolve(1.f);
@@ -206,7 +249,7 @@ struct Menu {
 
 int main() try {
     persistence();
-    pressure();
+    pressure();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

@@ -878,6 +878,7 @@ public:
         } else releaseHeading();
         return true;
     }
+    float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,

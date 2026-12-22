@@ -35,7 +35,7 @@ int main(int argc,char** argv) try {
     };
     pass("parity",vr::ledger::WorldParity::compile,{{"vs_5_0",{"seedVS"}},{"ps_5_0",{"seedPS","labelPS"}},{"cs_5_0",{"parity"}}});
     pass("lighting",vr::LitStereo::compile,{
-        {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS"}},
+        {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS","lensVS"}},
         {"ps_5_0",{"ps","gatherSky","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","separateSurface","linearEyeDepth",
                    "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes","refinePlanes","adjustShine"}}

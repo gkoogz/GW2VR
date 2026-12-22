@@ -11,6 +11,7 @@
 #include "LightField.h"
 #include "PoseCoverage.h"
 #include "EyeResolution.h"
+#include "LensBands.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -102,7 +103,22 @@ private:
         bool attempted{},pending{},active{},filtered{};
     } dome_;
     ComPtr<ID3D11Device> device_;
-    ComPtr<ID3D11VertexShader> vs_;
+    ComPtr<ID3D11VertexShader> vs_,lensVS_;
+    struct EyeCover {
+        ComPtr<ID3D11Buffer> gpu;
+        LensBands mask;
+    } cover_[2];
+    unsigned activeCover_=2;
+    void shadeEye(ID3D11DeviceContext* ctx) const noexcept {
+        if(activeCover_>1){ctx->Draw(3,0);return;}
+        auto* data=cover_[activeCover_].gpu.Get();
+        ctx->VSSetShader(lensVS_.Get(),nullptr,0);
+        ctx->VSSetConstantBuffers(3,1,&data);
+        ctx->Draw(6*LensBands::count,0);
+        data=nullptr;
+        ctx->VSSetConstantBuffers(3,1,&data);
+        ctx->VSSetShader(vs_.Get(),nullptr,0);
+    }
     ComPtr<ID3D11PixelShader> ps_,skyPS_;
     // Material scratch is reused after the source pass. Only the light
     // measured from the original camera can be shared across eye views.
@@ -260,6 +276,14 @@ Texture2D<float> baselineDepth:register(t16);
 Texture2D<float> poseDepth:register(t28);
 Texture2D<uint2> poseTags:register(t29);
 static const int BAND_WIDTH=64;
+cbuffer VisibleBounds:register(b3) { float4 lensRect[64]; }
+float4 lensVS(uint id:SV_VertexID):SV_Position {
+    float4 r=lensRect[id/6];
+    uint tri=id%6,j=tri%3;
+    float2 st=float2(j&1,j>>1);
+    if(tri>=3)st=1-st;
+    return float4(lerp(r.xy,r.zw,st)*float2(2,-2)+float2(-1,1),0,1);
+}
 float4 vs(uint id:SV_VertexID):SV_Position {
     float2 t=float2((id<<1)&2,id&2);
     return float4(t*float2(2,-2)+float2(-1,1),0,1);
@@ -2993,6 +3017,11 @@ public:
         auto vs=compile("vs","vs_5_0"),ps=compile("ps","ps_5_0");
         check(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vs_),"Lit VS");
         check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&ps_),"Lit PS");
+        // Optional. Never prevent creation of the ordinary full-eye path.
+        try {
+            auto bands=compile("lensVS","vs_5_0");
+            if(bands)device->CreateVertexShader(bands->GetBufferPointer(),bands->GetBufferSize(),nullptr,&lensVS_);
+        } catch(...) {lensVS_.Reset();}
         auto sky=compile("gatherSky","ps_5_0");
         check(device->CreatePixelShader(sky->GetBufferPointer(),sky->GetBufferSize(),nullptr,&skyPS_),"Sky PS");
         auto gain=compile("measureGain","ps_5_0");
@@ -3435,6 +3464,27 @@ public:
         resolveWorld(ctx,rt,w,h,materialSRV_.Get(),w,h,frame.displayCurve.Get());
         return true;
     }
+    // Mask only the final eye-space lighting and translucent resolve.
+    // Reference, mirror, material and depth surfaces remain complete.
+    float selectCover(unsigned index,const LensBands* area) noexcept {
+        static_assert(LensBands::count==64 && sizeof(LensBands::Rect)==16);
+        activeCover_=2;
+        if(index>1 || !area || !area->active() || !lensVS_ || !device_)return 1;
+        auto& c=cover_[index];
+        if(std::memcmp(c.mask.rows.data(),area->rows.data(),sizeof c.mask.rows)) {
+            c.mask=*area;
+            c.gpu.Reset();
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth=sizeof c.mask.rows;
+            desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            desc.Usage=D3D11_USAGE_IMMUTABLE;
+            D3D11_SUBRESOURCE_DATA data{c.mask.rows.data(),0,0};
+            if(FAILED(device_->CreateBuffer(&desc,&data,&c.gpu)))return 1;
+        }
+        if(!c.gpu)return 1;
+        activeCover_=index;
+        return c.mask.fraction;
+    }
     bool canResolve() const noexcept {return responsePS_ && linear_ && constants_ && vs_;}
     // Both routes end here. With separate scene and display surfaces we
     // can grade and reconstruct in one draw, with no full-eye copy.
@@ -3582,7 +3632,7 @@ public:
         ctx->PSSetShader(coveragePS_.Get(),nullptr,0);
         auto* count=measure(ctx,eyeIndex,w*h,true);
         if(count) ctx->Begin(count);
-        ctx->Draw(3,0);
+        shadeEye(ctx);
         if(count) ctx->End(count);
         ctx->PSSetShaderResources(0,5,empty);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -3779,7 +3829,7 @@ public:
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
-        ctx->Draw(3,0);
+        shadeEye(ctx);
 #ifdef GW2VR_FRAME_AUDIT
         if(actors.beforeTransport) actors.beforeTransport();
         if(actors.directOnly) {

@@ -18,6 +18,7 @@
 #include "DisplayWait.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
+#include "XrVisibility.h"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -170,6 +171,8 @@ struct Runtime {
     lab::Eyes materialEyes;
     HudDraw hud;
     WorldBudget budget;
+    XrVisibility visibility;
+    float cover[2]{1,1};
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
     double locateAt{};
@@ -200,14 +203,33 @@ struct Runtime {
         if (instance) xrDestroyInstance(instance);
     }
     void init(LUID gameAdapter) {
-        const char* ext = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+        const char* ext[]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME};
         XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
         strcpy_s(ci.applicationInfo.applicationName, "GW2VR");
         ci.applicationInfo.applicationVersion = 1;
         ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
         ci.enabledExtensionCount = 1;
-        ci.enabledExtensionNames = &ext;
-        xr(xrCreateInstance(&ci, &instance), "Start OpenXR");
+        ci.enabledExtensionNames = ext;
+#ifdef GW2VR_LAB
+        if(XrVisibility::available(xrEnumerateInstanceExtensionProperties))ci.enabledExtensionCount=2;
+#endif
+        auto created=xrCreateInstance(&ci,&instance);
+        if(created==XR_ERROR_EXTENSION_NOT_PRESENT && ci.enabledExtensionCount==2) {
+            ci.enabledExtensionCount=1;
+            created=xrCreateInstance(&ci,&instance);
+        }
+        xr(created,"Start OpenXR");
+#ifdef GW2VR_LAB
+        if(ci.enabledExtensionCount==2) {
+            PFN_xrVoidFunction function{};
+            PFN_xrGetVisibilityMaskKHR mask{};
+            static_assert(sizeof mask==sizeof function);
+            if(xrGetInstanceProcAddr(instance,"xrGetVisibilityMaskKHR",&function)==XR_SUCCESS){
+                std::memcpy(&mask,&function,sizeof function);
+                visibility.bind(mask);
+            }
+        }
+#endif
         XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
         si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
         XrSystemId sys = XR_NULL_SYSTEM_ID;
@@ -480,6 +502,10 @@ struct Runtime {
                     const auto& a=poses[0].pose.position;
                     const auto& b=poses[1].pose.position;
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
+                    // The angular mask comes from this eye's actual
+                    // projection. Never trim evidence or reference surfaces.
+                    const auto* visible=adaptive ? visibility.forEye(session,i,poses[i].fov):nullptr;
+                    cover[i]=materialEyes.lensCover(i,visible);
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
@@ -595,6 +621,13 @@ void Session::run(LUID adapter) {
                 if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
                     throw std::runtime_error("OpenXR closed. Reconnect your headset and try again.");
                 if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) recenter();
+#ifdef GW2VR_LAB
+                if(event.type==XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR) {
+                    const auto& mask=reinterpret_cast<const XrEventDataVisibilityMaskChangedKHR&>(event);
+                    if(mask.session==r.session && mask.viewConfigurationType==XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO)
+                        r.visibility.invalidate(mask.viewIndex);
+                }
+#endif
                 if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
                 auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
                 if (change.session != r.session) continue;
@@ -887,6 +920,7 @@ void Session::run(LUID adapter) {
                     state_.submitted=r.submitted;
 #ifdef GW2VR_LAB
                     state_.worldSize=geometrySelected ? r.worldSize : EyeSizePair{};
+                    state_.lensCoverage=.5f*(r.cover[0]+r.cover[1]);
 #endif
                     state_.resizeFailed=r.rejected.eye[0].valid();
                     ++state_.projectionPairs;

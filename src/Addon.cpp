@@ -457,9 +457,9 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
             }
             if(display.worldSize.eye[0].valid()) {
-                std::snprintf(line,sizeof line,"Stereo targets %u. World %u x %u, display %u x %u, adaptive %u.",
+                std::snprintf(line,sizeof line,"Stereo targets %u. World %u x %u, display %u x %u, adaptive %u. Lighting coverage %.1f%%.",
                     windowStats.serial,display.worldSize.eye[0].width,display.worldSize.eye[0].height,
-                    display.width,display.height,unsigned(settings.adaptiveWorld));
+                    display.width,display.height,unsigned(settings.adaptiveWorld),100.f*display.lensCoverage);
                 api->Log(LOGL_INFO,title,line);
             }
             if(e.poses.earlyFence || e.poses.rescued || e.poses.opaque || e.poses.bridged) {

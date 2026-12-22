@@ -1926,6 +1926,32 @@ void pointerScale(Fixture& f) {
     std::printf("PASS: %u per-eye world and panel emitter comparisons across 0.5x, 1x and 2x.\n",cases);
 }
 
+void visibleLens(Fixture& f) {
+    struct Corner {float x,y;};
+    const Corner corners[]{{-.94f,-.18f},{-.3f,-.564f},{.3f,-.564f},{.94f,-.18f},
+                           {.94f,.18f},{.3f,.564f},{-.3f,.564f},{-.94f,.18f}};
+    constexpr uint32_t tris[]{0,1,2,0,2,3,0,3,4,0,4,5,0,5,6,0,6,7};
+    const auto area=LensBands::project(corners,8,tris,18,-1,1,-.6f,.6f);
+    expect(area.active(),"No conservative lens cover");
+    f.upload();
+    const std::vector<float> depth(W*H,.01f);
+    const auto full=f.render(pose(),depth);
+    for(unsigned i=0;i<2;i++){
+        expect(f.lit.selectCover(i,&area)<.94f,"Missing lens shader");
+        const auto cut=f.render(pose(),depth);
+        unsigned skipped=0,tested=0;
+        for(unsigned y=0;y<H;y++)for(unsigned x=0;x<W;x++){
+            const float u=std::abs(2*(x+.5f)/W-1),v=std::abs(2*(y+.5f)/H-1);
+            if(u<=.94f && v<=.94f && u+v<=1.24f) {
+                expect(full.at(x,y)==blue && full.at(x,y)==cut.at(x,y),"Cut a visible pixel");
+                ++tested;
+            } else skipped+=cut.at(x,y)!=full.at(x,y);
+        }
+        std::printf("Optical cover eye %u. Verified %u content pixels, skipped %u hidden.\n",i,tested,skipped);
+        expect(tested>90000 && skipped>15000,"Missing savings or missing visible lens");
+        expect(f.lit.selectCover(i,nullptr)==1 && f.render(pose(),depth).rgb==full.rgb,"Eye cover stuck");
+    }
+}
 void worldResolve(Fixture& f) {
     WorldSurface scratch;
     const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -3939,7 +3965,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
-    worldResolve(f);
+    worldResolve(f);visibleLens(f);
     stereo(f);
     screenInputs(f);
     reflectedPattern(f);
