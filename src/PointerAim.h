@@ -61,6 +61,7 @@ struct PointerView {
     // The arm controls framing. Physical lean and the difference
     // between smoothed and source feet affect only the ray origin.
     float offset[3]{};
+    PointerPanel ui{};
     static PointerView direction(float heading,float pitch) noexcept {
         PointerView result;
         if(!std::isfinite(heading) || !std::isfinite(pitch)) return result;
@@ -116,6 +117,14 @@ struct DeskPointer {
         const float half=std::min(view.bounds.left,view.bounds.right);
         map.desk={std::min(lens.tanX,.88f*half),lens.tanY};
         if(!relativeCamera(desk,camera,map.seat) || !relativeCamera(head,camera,map.head)) return false;
+        map.ui=view.ui;
+        if(map.ui) {
+            // HUD pitch is set by HudPlacement, independent of the
+            // downward bias applied to ordinary ground aiming.
+            auto level=PointerView::direction(heading,0).head;
+            std::copy_n(desk.position,3,level.position);
+            if(!relativeCamera(level,camera,map.deskFrame))return false;
+        }
         map.alignDesk();
         return true;
     }

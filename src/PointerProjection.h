@@ -1,5 +1,6 @@
 #pragma once
 #include "Observer.h"
+#include "HudPlacement.h"
 #include "PointerField.h"
 
 namespace vr {
@@ -30,6 +31,21 @@ struct PointerFrustum {
     }
 };
 
+// The same spherical patch and physical head centre as HudDraw.
+// The desktop owns button coordinates. The world continuation through
+// an uncovered pixel must start in exactly that direction as well.
+struct PointerPanel {
+    HudPlacement panel{};
+    HudPlacement::Point centre{};
+    explicit operator bool() const noexcept {return panel.halfWidth>0;}
+    static PointerPanel locate(const HudPlacement& layout,const Eye& left,const Eye& right,float scale) noexcept {
+        const auto mid=[&](int k){return .5f*scale*(left.position[k]+right.position[k]);};
+        const HudPlacement::Point p{mid(0),mid(1),-mid(2)};
+        if(!(scale>0 && std::hypot(p.x,p.y,p.z)<HudPlacement::distance*.9f))return {};
+        return {layout,p};
+    }
+};
+
 // One immutable transform for a game frame. The game thread may receive
 // an entire sweep, including its button down, before the next render.
 // Evaluate the actual hand position in that transform, even at the edges.
@@ -39,6 +55,8 @@ struct PointerProjection {
     CameraDelta seat{},head{};
     PointerFrustum bounds{};
     float inverseMetres{};
+    PointerPanel ui{};
+    CameraDelta deskFrame{};
     explicit operator bool() const noexcept {return game.valid() && desk.valid() && bounds.valid();}
 
     // Limit the orientation of the whole pointing plane. A per-ray
@@ -99,6 +117,37 @@ struct PointerProjection {
             const float arc=(std::atan2(side,z)-std::atan(inside))*(1+inside*inside);
             const float gain=(inside+margin*arc/(margin+arc))/side;
             for(int k=0;k<3;++k) ray.v[k]=(x*h[k]+y*h[k+3])*gain+h[k+6];
+        }
+        if(ui) {
+            const auto p=ui.panel.point(u,v);
+            const auto* axes=deskFrame.rotation;
+            const float sx=p.x-ui.centre.x,sy=p.y-ui.centre.y,sz=p.z-ui.centre.z;
+            float through[3];
+            for(int i=0;i<3;++i)through[i]=sx*axes[i]+sy*axes[i+3]+sz*axes[i+6];
+            const auto component=[&](int k) {
+                return through[0]*h[k]+through[1]*h[k+1]+through[2]*h[k+2];
+            };
+            const float a=component(0),b=component(3),c=component(6);
+            // While the UI is visible, head rotation cannot drag the
+            // target away from a panel edge. When looking behind the
+            // desk, transition to the usual guided field at the rim.
+            if(c>0) {
+                const float outer=std::max(std::abs(a)/(a<0?bounds.left:bounds.right),
+                                           std::abs(b)/(b<0?bounds.down:bounds.up));
+                const float reach=outer/c;
+                if(reach<=.97f){
+                    for(int i=0;i<3;++i)ray.v[i]=through[i]/c;
+                } else if(reach<1.8f) {
+                    const float u01=(reach-.97f)/.83f;
+                    const float blend=u01*u01*(3-2*u01);
+                    const float dz=std::max(.001f,dot(6));
+                    const float compressed=(.97f+.03f*(reach-.97f)/(reach-.94f))/reach;
+                    for(int i=0;i<3;++i) {
+                        const float edge=h[i+6]+(through[i]/c-h[i+6])*compressed;
+                        ray.v[i]=edge+(ray.v[i]/dz-edge)*blend;
+                    }
+                }
+            }
         }
         ray.length=std::hypot(ray.v[0],ray.v[1],ray.v[2]);
         return ray;

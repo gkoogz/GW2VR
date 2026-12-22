@@ -403,7 +403,14 @@ struct Runtime {
             const auto left=anchor.relative(poses[0],settings);
             const auto right=anchor.relative(poses[1],settings);
             if(materialEyes.orbiting()) materialEyes.locateOrbit(left,right);
-            const auto rig=materialEyes.locateHand(left,right,frame.info.generation);
+            auto rig=materialEyes.locateHand(left,right,frame.info.generation);
+            // Use the same transform on the game, input and stereo paths.
+            // A missed HUD capture must not change the angular mouse field.
+            if(rig.time && settings.gameHud && settings.worldCursor && frame.info.height){
+                const float aspect=float(frame.info.width)/frame.info.height;
+                const auto panel=HudPlacement::frame(aspect,settings.hudSize,settings.hudCurve);
+                rig.ui=PointerPanel::locate(panel,left,right,settings.worldScale);
+            }
             pointerRig.store(rig);
             if(settings.worldCursor) {
                 pointer.info=frame.info;

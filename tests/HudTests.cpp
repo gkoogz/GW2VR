@@ -1,6 +1,7 @@
 // Physical and WARP tests of the production True VR compositor. No game,
 // headset or recorded pixels are needed. Coordinates are client pixels.
 #include "HudDraw.h"
+#include "PointerRig.h"
 #include "HudExtract.h"
 #include "HudLabels.h"
 #include "HudTrack.h"
@@ -61,6 +62,63 @@ void facing(const P& panel,float u,float v){
                "A HUD tangent no longer faces the seat");
     expect(std::abs(distance(across)*panel.angleY/(distance(down)*panel.angleX)-1)<.0015f,
            "Curving the HUD stretched a small icon");
+}
+void panelTransition() {
+    // Independently project the game-space contact back to the physical
+    // visor midpoint. Its line must run through the same visible desktop
+    // pixel at every range, even as head orientation changes.
+    unsigned samples=0;
+    float peak=0,original=0;
+    const int w=2560,h=1440;
+    const Lens lens{1.47f,.89f};
+    for(bool orbit:{false,true})for(float scale:{.5f,1.f,2.f})
+    for(float curve:{0.f,55.f,100.f})for(float size:{80.f,100.f,120.f})
+    for(float turn:{-12.f,0.f,12.f}) {
+        const float angle=.41f;
+        auto camera=PointerView::direction(angle,0).head;
+        const float seat[]{2,5,-8},feet[]{-1,0,0};
+        for(int i=0;i<3;++i)camera.position[i]=seat[i];
+        camera.position[1]+=.12f;
+        auto le=pose(-.032f/scale,turn,-5),re=pose(.032f/scale,turn,-5);
+        for(auto* item:{&le,&re}){
+            item->position[0]+=.08f/scale;item->position[1]=.04f/scale;
+            item->position[2]=-.063f/scale;
+        }
+        HeadPoseSample head{true,810,9};
+        head.yaw=turn*P::rad;head.pitch=-5*P::rad;
+        std::copy_n(le.orientation,4,head.orientation);
+        auto rig=PointerRig::locate(head,le,re,angle,seat,feet,orbit,3);
+        const auto layout=P::frame(float(w)/h,size,curve);
+        auto legacy=rig;
+        rig.ui=PointerPanel::locate(layout,le,re,scale);
+        for(float range:{4.f,17.f,85.f}) {
+            const auto projection=rig.projection(camera,lens,1/range);
+            const auto old=legacy.projection(camera,lens,1/range);
+            const auto input=PointerInput::bind({{},projection},camera,rig);
+            for(int x:{580,581,1260,1824,1825})for(int y:{363,704,1032}) {
+                const float u=(x+.5f)/w,v=(y+.5f)/h;
+                const auto p=layout.point(u,v);
+                const float dx=p.x-.08f,dy=p.y-.04f,dz=p.z-.063f;
+                const auto error=[&](PointerContact hit){
+                    expect(hit.z>0,"Missing panel continuation");
+                    const float a=(2*hit.x-1)*lens.tanX*hit.z-.08f/scale;
+                    const float b=(1-2*hit.y)*lens.tanY*hit.z+.12f-.04f/scale;
+                    const float c=hit.z-.063f/scale;
+                    return 1000.f*std::hypot(a/c-dx/dz,b/c-dy/dz);
+                };
+                const auto contact=projection.contact(u,v);
+                peak=std::max(peak,error(contact));
+                original=std::max(original,error(old.contact(u,v)));
+                const auto hover=input.updated(rig,820).pixel(x,y,w,h);
+                expect(hover.x==int(contact.x*w) && hover.y==int(contact.y*h),
+                       "Hover and visible contact used different panel transforms");
+                ++samples;
+            }
+        }
+    }
+    std::printf("Inventory transitions %u, max tangent offset at 1000 px focal %.4f, previous %.1f.\n",
+                samples,peak,original);
+    expect(peak<.03f && original>30.f,"Panel edge changes aim");
 }
 void placement(){
     Settings s;
@@ -1609,7 +1667,7 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
+    panelTransition();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());

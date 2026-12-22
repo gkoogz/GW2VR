@@ -10,6 +10,7 @@ struct PointerRig {
     float arm[3]{},origin[3]{};
     float desk{},yaw{},pitch{},q[4]{};
     PointerFrustum bounds{};
+    PointerPanel ui{};
     uint64_t time{},epoch{},generation{};
     bool orbit{};
 
@@ -45,7 +46,7 @@ struct PointerRig {
     PointerView view(const float* feet) const noexcept {
         auto v=PointerView::direction(desk+yaw,pitch);
         v.orient(desk,q,bounds);
-        v.orbit=orbit;v.epoch=epoch;
+        v.orbit=orbit;v.epoch=epoch;v.ui=ui;
         for(int k=0;k<3;++k) v.offset[k]=(origin[k]-feet[k])-arm[k];
         return v;
     }
