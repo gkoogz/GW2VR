@@ -422,12 +422,14 @@ void mirrorMotion(Fixture& f) {
     f.frame=saved;
 }
 
+#include "ReflectionVisibility.inl"
+
 // Integrate the three stages. A vertical bank above a flat lake supplies
 // the measured geometry. A known patch of light in the reflected image
 // must appear at the projection of its *virtual world point*, after the
 // actual planar mesh has sampled t10 in both eyes. Generate the image at
 // a different resolution from the eyes to catch stale screen constants.
-void waterSurfaceMotion(Fixture& f) {
+void waterSurfaceMotion(Fixture& f,bool visibility=false,bool hardware=false) {
     using namespace DirectX;
     const auto saved=f.frame;
     auto& v=f.frame.info;
@@ -461,7 +463,7 @@ void waterSurfaceMotion(Fixture& f) {
             v.uv=coeff.ww;return v;
         })","vs_5_0");
     const auto clip=ClipSource::perspective(v.lens,1,.1f,100);
-    auto meshPart=[&](bool lake) {
+    auto meshPart=[&](bool lake,bool reflective=true) {
         Snapshot s;
         s.vs=vs;s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0}};
         const float wall[]={-5,-1,10,5,-1,10,5,3,10,-5,3,10};
@@ -505,6 +507,18 @@ void waterSurfaceMotion(Fixture& f) {
                     return float4(mirror.Sample(s,float2(t.x,1-t.y)).r,
                         back.Sample(s,t).g,depth.Sample(s,t),1);
                 })","ps_5_0");
+            if(!reflective) {
+                ps.textures=m.screenInputs=Material::softDepth|Material::background;
+                ps.code=program(R"(
+                    Texture2D<float> depth:register(t12);
+                    Texture2D<float4> back:register(t14);
+                    SamplerState s:register(s0);
+                    cbuffer Screen:register(b0) { float2 pixel;float2 other; }
+                    float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                        float2 t=p.xy*pixel;
+                        return float4(back.Sample(s,t).g,depth.Sample(s,t),1,1);
+                    })","ps_5_0");
+            }
             ps.constants=1;ps.viewport={{0,1,false}};
             float params[]={1.f/v.width,1.f/v.height,0,0};
             m.constants[0].resize(sizeof(params));
@@ -514,6 +528,11 @@ void waterSurfaceMotion(Fixture& f) {
     };
     NativeStereo scene;SurfaceMesh mesh;
     mesh.parts={{0,clip},{1,clip}};
+    if(visibility) {
+        mirrorVisibilityTest(f,mesh,meshPart,source.Get(),hardware);
+        f.frame=saved;
+        return;
+    }
     NativeStereo::LightViews lights;
     lights.mirror=std::make_shared<PrivateLight>(PrivateLight{{},source});
     scene.init(f.device.Get(),{meshPart(false),meshPart(true)},mesh,std::move(lights));
@@ -695,4 +714,3 @@ void mirrorGap(Fixture& f) {
                 samples,bad,painted);
     expect(!bad && !painted,"reflection depth hole or painted-over opening");
 }
-

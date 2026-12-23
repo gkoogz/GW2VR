@@ -4,12 +4,16 @@
 // measure the shared lighting work and one eye separately with timestamps.
 // --gpu-spaced isolates successive eyes by two seconds, including warmup.
 // Neither mode measures a complete game frame or headset FPS.
+// --compare runs both lighting programs on the same input in alternating
+// order. --combined forces the ordinary water path as a negative control.
+#define GW2VR_COMPARE_LIGHTING
 #include "LitStereo.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -32,12 +36,13 @@ struct Cost {
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
     ComPtr<ID3D11Query> interval,stamp[3];
-    LitStereo light;
+    LitStereo candidate;
+    std::unique_ptr<LitStereo> general;
     explicit Cost(bool hardware) {
         check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
             hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
             &device,nullptr,&ctx),"Lighting device");
-        light.init(device.Get());
+        candidate.init(device.Get());
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
         check(device->CreateQuery(&d,&done),"completion query");
         if(hardware) {
@@ -84,7 +89,27 @@ struct Cost {
             input[y*side+x]=input[j*w+i];
         }
     }
-    void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced) {
+    // A/B readback is opt-in, local to this executable and outside the
+    // timestamp interval. Include alpha and the exact reversed depth bits.
+    std::vector<uint32_t> image(ID3D11Texture2D* source) {
+        D3D11_TEXTURE2D_DESC d{};
+        source->GetDesc(&d);
+        d.Usage=D3D11_USAGE_STAGING;
+        d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.BindFlags=d.MiscFlags=0;
+        ComPtr<ID3D11Texture2D> copy;
+        check(device->CreateTexture2D(&d,nullptr,&copy),"comparison surface");
+        std::vector<uint32_t> data(size_t(d.Width)*d.Height);
+        ctx->CopyResource(copy.Get(),source);
+        finish();
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m),"comparison read");
+        for(UINT y=0;y<d.Height;++y)
+            std::memcpy(data.data()+y*d.Width,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,d.Width*4);
+        ctx->Unmap(copy.Get(),0);
+        return data;
+    }
+    void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced,bool compare,bool combined) {
         std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
         Sample scene{};
         scene.separated=true;
@@ -143,9 +168,10 @@ struct Cost {
         auto rt=texture(w,h,rgb,D3D11_BIND_RENDER_TARGET|(scaled?UINT(D3D11_BIND_SHADER_RESOURCE):0u));
         ComPtr<ID3D11ShaderResourceView> lower;
         ComPtr<ID3D11RenderTargetView> output;
+        ComPtr<ID3D11Texture2D> eyeTarget;
         if(scaled){
             lower=srv(rt.Get(),rgb);
-            auto eyeTarget=texture(display,display,rgb,D3D11_BIND_RENDER_TARGET);
+            eyeTarget=texture(display,display,rgb,D3D11_BIND_RENDER_TARGET);
             check(device->CreateRenderTargetView(eyeTarget.Get(),nullptr,&output),"display target");
         }
         auto z=texture(w,h,bits,D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE);
@@ -156,7 +182,12 @@ struct Cost {
         desc.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;desc.Format=DXGI_FORMAT_D32_FLOAT;
         ComPtr<ID3D11DepthStencilView> depthTarget;
         check(device->CreateDepthStencilView(z.Get(),&desc,&depthTarget),"timing DSV");
-        auto measure=[&] {
+        if(compare && !general) {
+            general=std::make_unique<LitStereo>();
+            general->init(device.Get());
+            general->useGeneralLighting=true;
+        }
+        auto measure=[&](LitStereo& light) {
             bool submitted=false;
             require(light.measureReference(ctx.Get(),target.Get(),w,h,scene,[&](auto* view,const auto&){
                 submitted=true;
@@ -164,22 +195,35 @@ struct Cost {
                 ctx->CopyResource(t.Get(),ref.Get());return rz.Get();
             }) && submitted,"missing or reused timing reference");
         };
-        if(!interval) measure();
-        const auto layer=std::filesystem::exists(prefix+"refracted-depth.f32")
+        if(!interval) {
+            measure(candidate);
+            if(compare) measure(*general);
+        }
+        const auto layer=!combined && std::filesystem::exists(prefix+"refracted-depth.f32")
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
-        for(unsigned i=0;i<count+2;++i) {
+        const unsigned choices=compare?2:1;
+        std::vector<uint32_t> colorControl,depthControl;
+        for(unsigned step=0;step<(count+2)*choices;++step) {
+            const unsigned i=step/choices,order=step%choices;
+            const bool control=compare && order==(i&1u);
+            auto& light=control ? *general : candidate;
             // Outside the measured region. Never queue a run's worth of
             // eyes or spin the CPU between individual offline samples.
-            if(spaced) Sleep(2000);
+            if(spaced) Sleep(compare?250:2000);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
             finish();
             const auto start=Clock::now();
             if(interval) {
-                ++s.sequence;
+                // Equal preparation in both arms. Running a reference
+                // only before the first shader biased hardware timings
+                // even with alternating A/B order and a paced workload.
+                // Separate temporal histories advance exactly once per
+                // iteration. Both receive the same source sequence.
+                if(!order) ++s.sequence;
                 ctx->Begin(interval.Get());
                 ctx->End(stamp[0].Get());
-                measure();
+                measure(light);
                 ctx->End(stamp[1].Get());
             }
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
@@ -191,7 +235,27 @@ struct Cost {
             }
             finish();
             double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+            if(compare) {
+                const bool expected=!control && layer==LitStereo::Layer::OpaqueBeforeRefraction;
+                require(light.usedOpaqueLighting==expected,"unexpected lighting program");
+                if(!i || i==count+1) {
+                    auto c=image(rt.Get()),depths=image(z.Get());
+                    if(scaled) {
+                        auto displayPixels=image(eyeTarget.Get());
+                        c.insert(c.end(),displayPixels.begin(),displayPixels.end());
+                    }
+                    if(!order) {colorControl=std::move(c);depthControl=std::move(depths);}
+                    else {
+                        const bool equal=c==colorControl && depths==depthControl;
+                        std::fprintf(stderr,"pose %u, %u x %u, %s, %s, color %s, depth %s\n",
+                            id,w,h,layer==LitStereo::Layer::OpaqueBeforeRefraction?"before refraction":"combined",
+                            i?"last":"first",c==colorControl?"equal":"different",depths==depthControl?"equal":"different");
+                        require(equal,"lighting comparison mismatch");
+                    }
+                }
+            }
             if(i<2) continue;
+            if(compare) std::printf("%s,%u,",control?"control":"candidate",unsigned(light.usedOpaqueLighting));
             if(!interval) {
                 std::printf("%u,%u,%u,%u,%.4f\n",id,w,h,i-2,ms);
                 continue;
@@ -213,22 +277,27 @@ int main(int argc,char** argv) try {
     const bool spaced=argc>1 && std::string(argv[1])=="--gpu-spaced";
     const bool hardware=spaced || (argc>1 && std::string(argv[1])=="--gpu");
     int start=hardware?2:1;
+    const bool compare=argc>start && std::string(argv[start])=="--compare";
+    if(compare) ++start;
+    const bool combined=compare && argc>start && std::string(argv[start])=="--combined";
+    if(combined) ++start;
     unsigned world=0,display=0;
     if(argc>=start+3 && std::string(argv[start])=="--scale") {
         world=std::stoul(argv[start+1]);display=std::stoul(argv[start+2]);
         require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
         start+=3;
     }
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     Cost app(hardware);
+    if(compare) std::printf("variant,specialized,");
     std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
-        app.run(pose,repeats,world,display,spaced);
+        app.run(pose,repeats,world,display,spaced,compare,combined);
     }
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

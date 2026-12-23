@@ -15,6 +15,7 @@
 #include "ProjectionRows.h"
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
+#include "HistoryBounds.h"
 #include "AnimationPair.h"
 #include "ParticlePair.h"
 #include "PoseCoverage.h"
@@ -68,6 +69,8 @@ public:
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
         unsigned backgroundCopies{},direct{};
+        unsigned historyCandidates{},historyMeasured{},outside{};
+        uint64_t historyIndices{},outsideIndices{};
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
         PlayerSubmission player;
@@ -118,7 +121,7 @@ private:
     struct Call {
         ledger::Submission witness{};
         UINT count{}, vbOffset{}, stride{},instanceCount{1},instanceStride{},streamedBytes{};
-        UINT firstIndex{},instanceOffset{};
+        UINT firstIndex{},instanceOffset{},vertices{};
         // Keep the source extent with each call across saved/rolling views.
         UINT lightW{},lightH{},auxLightW{},auxLightH{};
         uint64_t groupKey{},membership{},oldestInstance{};
@@ -128,7 +131,7 @@ private:
         unsigned animationSlot{},animationBytes{},animatedVertices{};
         ParticleTag particle;
         uint8_t poseTag{};
-        Ptr<ID3D11GeometryShader> paired;
+        Ptr<ID3D11GeometryShader> paired,measure;
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
         unsigned sample{},primaryOrdinal{};
@@ -268,6 +271,19 @@ private:
 #endif
     bool surfaceReady_{},intervalReady_{};
     unsigned screenInputs_{},refractiveInputs_{};
+    struct Reflectors {
+        uint64_t indices{};
+        unsigned draws{};
+        bool unknown{},sharedInputs{};
+        // A 55k-index lake broke even in the visible case. At 194k
+        // indices the extra draw was measurable even with no pixels saved.
+        bool withinBudget() const noexcept {return !unknown && draws && draws<=48 && indices<=65536;}
+    } reflectors_;
+    struct MirrorProbe {
+        Ptr<ID3D11Predicate> query;
+        bool pending{};
+        unsigned defer{};
+    } mirrorVisibility_[2];
     bool initialBackground_{};
     std::array<BetweenFrame::Pose,BetweenFrame::maxIntervals> intervals_{};
     std::array<unsigned,BetweenFrame::maxIntervals> intervalInputs_{};
@@ -308,6 +324,9 @@ private:
     // changes. Stage bindings are always reset at the start of an angle.
     struct Angle {
         CameraDelta transform;
+        std::shared_ptr<scenery::HistorySurvey> survey;
+        unsigned reuses{};
+        bool tooSmallForSurvey{};
         std::vector<Call> draws;
         std::vector<std::shared_ptr<BlockTexture>> blocks;
         Lighting lighting;
@@ -338,6 +357,27 @@ private:
         unsigned located{},early{},locatedIndices{},stationary{};
         bool packed{};
     } rolling_;
+    std::unique_ptr<scenery::HistoryBounds> bounds_;
+    bool surveyHistory_{true};
+#ifdef GW2VR_TEST_VISIBILITY
+public:
+    // Only the offline test can disable rejection or demand a tiny survey.
+    bool ordinaryReplay{},testSmallBounds{};
+private:
+#endif
+    static constexpr uint64_t minimumSurveyIndices=2048;
+    static constexpr uint64_t minimumPacketIndices=262144;
+    uint64_t surveyMinimum() const noexcept {
+#ifdef GW2VR_TEST_VISIBILITY
+        if(testSmallBounds) return 48;
+#endif
+        return minimumSurveyIndices;
+    }
+    static int winding(unsigned raster) noexcept {
+        // 2*(CullMode-1) + FrontCounterClockwise. D3D11_CULL_NONE
+        // keeps both sides of foliage, cloth and other two-sided assets.
+        return raster<2 ? 0 : raster==4 || raster==3 ? 1 : -1;
+    }
     scenery::Fringe fringe_;
     uint64_t instanceTime_{};
     static bool rigidPose(const CameraDelta& delta) {
@@ -434,8 +474,8 @@ private:
         std::vector<Layout> layouts;
         unsigned frame{};
         ProjectionRows rows;
-        Ptr<ID3D11GeometryShader> paired;
-        bool attemptedPair{};
+        Ptr<ID3D11GeometryShader> paired,measure;
+        bool attemptedPair{},attemptedMeasure{};
     };
     struct Pixel {
         std::vector<uint8_t> bytes;
@@ -746,6 +786,20 @@ private:
         }
         d.paired=cached->paired;
     }
+    void measurementShader(Vertex* cached,Call& d,const Snapshot& s) noexcept {
+        const uint64_t count=uint64_t(d.count)*d.instanceCount;
+#ifndef GW2VR_TEST_VISIBILITY
+        if(count<minimumSurveyIndices) return;
+#endif
+        if(!cached || !d.retainable || d.surface || s.material->refractive || d.vertexMap.texture ||
+           d.vertices>d.count/2 ||
+           count>scenery::HistoryBounds::capacity) return;
+        if(!cached->attemptedMeasure) {
+            cached->attemptedMeasure=true;
+            cached->measure=scenery::HistoryBounds::output(device_.Get(),cached->bytes);
+        }
+        d.measure=cached->measure;
+    }
     ProjectionRows vertex(const Snapshot& s,Call& d) {
         const auto& code=s.vs->code;
         const auto key=fingerprint(code.data(),code.size(),0);
@@ -762,6 +816,7 @@ private:
             if(!stage) stage=materialShader(code,use);
             d.gs=stage;
             pairShader(code,cached,d);
+            measurementShader(cached,d,s);
 #ifdef GW2VR_FRAME_AUDIT
             compareProgram(use,cached,code,d);
 #endif
@@ -780,6 +835,7 @@ private:
                 cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
                 cached->gs[size_t(use)]=d.gs;
                 pairShader(code,cached,d);
+                measurementShader(cached,d,s);
             }
 #ifdef GW2VR_FRAME_AUDIT
             compareProgram(use,cached,code,d);
@@ -804,11 +860,15 @@ private:
            s.material->program->needsDiffuse || (!s.material->program->textures &&
            !(s.surfaceOnly && s.material->program->colorOnly)) || s.indices.empty() || s.indices.size()%3 ||
            s.layout.empty() || s.layout.size()>32 ||
-           !s.stride || *std::max_element(s.indices.begin(),s.indices.end())>=(s.vertexRange()?s.vbBytes:s.vb.size())/s.stride)
+           !s.stride)
             throw std::runtime_error("Incomplete original material draw");
         const bool instanced=!s.instances.empty();
         if(!s.validInputRows()) throw std::runtime_error("Incomplete vertex or instance stream");
         Call d;
+        const auto last=*std::max_element(s.indices.begin(),s.indices.end());
+        if(last>=(s.vertexRange()?s.vbBytes:s.vb.size())/s.stride)
+            throw std::runtime_error("Incomplete original material draw");
+        d.vertices=last+1;
         d.witness.ticket=s.witness;
         if(s.cull<D3D11_CULL_NONE || s.cull>D3D11_CULL_BACK)
             throw std::runtime_error("Invalid cull mode");
@@ -1000,7 +1060,14 @@ private:
             d.changes.transform=true;
             intervalInputs_[interval-1]|=d.screenInputs;
         }
-        else if(d.refractive) refractiveInputs_|=d.screenInputs;
+        else if(d.refractive) {
+            refractiveInputs_|=d.screenInputs;
+            if(d.screenInputs&Material::reflection) {
+                reflectors_.indices+=uint64_t(d.count)*d.instanceCount;
+                ++reflectors_.draws;
+                reflectors_.unknown|=!d.fixedCoverage;
+            } else reflectors_.sharedInputs=true;
+        }
         else {
             screenInputs_|=d.screenInputs;
             if((d.screenInputs&Material::background) && !d.backgroundVersion) initialBackground_=true;
@@ -1147,6 +1214,7 @@ public:
         referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
+        reflectors_={};
         initialBackground_=false;
         intervalCount_=visibleIntervals_=visibleInputs_=0;
         intervalInputs_={};firstPair_=0;
@@ -1367,6 +1435,48 @@ public:
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
+    // Only the private XR thread calls this, once before both eyes. First
+    // accept outstanding results, then sample at most one retained angle.
+    // Extra VS work only pays for large, reused side/rear packets. The
+    // angle and budget select measurements, never visibility. A packet
+    // outside this policy still gets the exact per-eye triangle checks.
+    void measureHistory(ID3D11DeviceContext* ctx) noexcept {
+        if(!ctx || !surveyHistory_ || (!rolling_.views && !saved_.used)) return;
+        if(bounds_ && !bounds_->accept(ctx)) return;
+        auto measure=[&](Angle& frame) {
+            if(frame.tooSmallForSurvey) return false;
+            if(frame.reuses<2) {++frame.reuses;return false;}
+            if(frame.survey && frame.survey->depleted) return false;
+            const uint64_t minimum=surveyMinimum();
+            if(minimum==minimumSurveyIndices) {
+                if(frame.transform.rotation[8]>.42f) return false;
+                if(!frame.survey) {
+                    uint64_t indices=0;
+                    for(const auto& draw:frame.draws) {
+                        if(scenery::HistoryBounds::eligible(draw,minimum))
+                            indices+=uint64_t(draw.count)*draw.instanceCount;
+                        if(indices>=minimumPacketIndices) break;
+                    }
+                    // All source buffers and instance counts are immutable.
+                    if(indices<minimumPacketIndices) {frame.tooSmallForSurvey=true;return false;}
+                }
+            }
+            if(!frame.survey) frame.survey=std::make_shared<scenery::HistorySurvey>(frame.draws.size());
+            if(!bounds_) {
+                auto query=std::make_unique<scenery::HistoryBounds>();
+                if(!query->create(device_.Get())) {surveyHistory_=false;return true;}
+                bounds_=std::move(query);
+            }
+            Ptr<ID3D11DeviceContext1> ranged;
+            if(frame.packed) ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+            return bounds_->submit(ctx,ranged.Get(),frame,minimum);
+        };
+        try {
+            for(size_t i=0;i<rolling_.used;++i)
+                if(rolling_.frames[i].visible && measure(rolling_.frames[i])) return;
+            for(size_t i=0;i<saved_.used;++i) if(measure(saved_.angles[i])) return;
+        } catch(...) {surveyHistory_=false;}
+    }
     void beginPair(uint64_t now) noexcept {
         visibleIntervals_=visibleInputs_=0;
         instanceTime_=!now || now<instanceTime_ ? UINT64_MAX:now;
@@ -1415,6 +1525,7 @@ public:
         ID3D11ShaderResourceView* background;
         ID3D11ShaderResourceView* depth;
         ID3D11ShaderResourceView* reflection;
+        bool visibilityOnly{};
     };
     // Move lookup tables, never the currently displayed draw list. Each
     // call owns its resources until that eye pair has finished rendering.
@@ -1508,6 +1619,9 @@ public:
             if(!rigidPose(adjusted[i])) return reject("composition");
         }
         saved_=std::move(old.saved_);
+        // The survey belongs to the immutable source, even when the
+        // current camera changes before its asynchronous result arrives.
+        if(old.bounds_) bounds_=std::move(old.bounds_);
         old.saved_={};
         for(size_t i=0;i<saved_.used;++i) saved_.angles[i].transform=adjusted[i];
         // The previous front packet is retired, never kept as a fifth view.
@@ -1568,6 +1682,9 @@ public:
             if(best>1.f) break;
             auto& frame=rolling_.frames[rolling_.used++];
             static_cast<Angle&>(frame)=std::move(old.saved_.angles[chosen]);
+            // Removing individual draws changes every later survey index.
+            frame.survey.reset();
+            frame.reuses=0;
             frame.camera=current;
             frame.avatar=avatar;
             frame.time=currentMs;
@@ -1798,6 +1915,7 @@ public:
         }
         if(!rolling_.used) return false;
         rolling_.budgetDrops=dropped;
+        if(old.bounds_) bounds_=std::move(old.bounds_);
         old.rolling_={};
         old.draws_.clear();
         old.blockRefs_.clear();
@@ -1942,6 +2060,45 @@ public:
              nullptr,nullptr,nullptr,&plane);
         return depthView();
     }
+    // Background and linear depth can be shared with non-reflective
+    // refraction. Only guard them when every consumer was tested.
+    bool exclusiveMirror() const noexcept {return !reflectors_.sharedInputs;}
+    // Test the actual mirror consumers against this eye's opaque depth.
+    // Read-only GREATER_EQUAL admits even depth ties. Later opaque writes
+    // can hide more samples but cannot reveal a failed one. No CPU wait
+    // and no reuse of a visibility decision from a previous eye or pose.
+    ID3D11Predicate* mirrorVisibility(ID3D11DeviceContext* ctx,UINT w,UINT h,const Eye& eye,
+                                     unsigned side) noexcept {
+        if(side>1 || !reflectors_.withinBudget() || !ctx || !overlayDepth_ || !z_ ||
+           width_!=w || height_!=h || !mirror()) return nullptr;
+        auto& test=mirrorVisibility_[side];
+        auto& predicate=test.query;
+        // Earlier coverage may only elect to render the full mirror.
+        // Suppressing it always requires a fresh predicate in this eye.
+        if(test.defer) {--test.defer;return nullptr;}
+        if(test.pending) {
+            BOOL seen{};
+            const auto status=ctx->GetData(predicate.Get(),&seen,sizeof(seen),D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if(status==S_FALSE) return nullptr;
+            test.pending=false;
+            if(status!=S_OK || seen) {test.defer=2;return nullptr;}
+        }
+        const D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION_PREDICATE,0};
+        if(!predicate && FAILED(device_->CreatePredicate(&q,&predicate))) return nullptr;
+        const auto prior=submission_;
+        const Refraction inputs{nullptr,nullptr,nullptr,true};
+        bool complete=false;
+        ctx->Begin(predicate.Get());
+        try {
+            draw(ctx,nullptr,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,
+                 &inputs,nullptr,z_.Get());
+            complete=submission_.draws==prior.draws+reflectors_.draws;
+        } catch(...) {} // Incomplete evidence must leave the full reflection live.
+        ctx->End(predicate.Get());
+        test.pending=complete;
+        submission_=prior;
+        return complete?predicate.Get():nullptr;
+    }
     // Re-run only successfully linked scene readers at the original
     // lens. The neutral depth witness never borrows or clears an eye.
     // A colour target is supplied only for a diagnostic composite.
@@ -1999,6 +2156,7 @@ public:
         const bool boom=privateDepth && !rt && !effectsOnly && !transmission && !reflected;
         if(privateDepth && !boom && (effectsOnly==bool(transmission) || reflected)) return;
         const bool measureTransmission=privateDepth && transmission && !rt;
+        const bool visibility=measureTransmission && transmission->visibilityOnly;
         const auto start=Clock::now();
         if(reflected) {
             if(!reflected->valid() || effectsOnly || transmission) return;
@@ -2093,7 +2251,8 @@ public:
         else if(reflected) ctx->OMSetRenderTargets(0,nullptr,z_.Get());
         else ctx->OMSetRenderTargets(1,&rt,privateDepth?privateDepth:opaqueTarget);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
-        ctx->OMSetDepthStencilState(depthState_.Get(),0);
+        auto* opaqueDepth=visibility?overlayDepth_.Get():depthState_.Get();
+        ctx->OMSetDepthStencilState(opaqueDepth,0);
         unsigned currentRaster=UINT_MAX;
         const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetViewports(1,&vp);
@@ -2121,7 +2280,7 @@ public:
         const Changes full;
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
-        auto* activeDepth=depthState_.Get();
+        auto* activeDepth=opaqueDepth;
         UINT activeTag=0;
         auto* measuredZ=measuredPoses_?sourcePose_.depth():referenceZ_.Get();
         const bool comparePrimary=includeMerged && rolling_.views && !privateDepth &&
@@ -2130,17 +2289,29 @@ public:
         // its rounding near the waterline. Only project ordinary eyes.
         auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
             projections_.upload(ctx,eye) : nullptr;
-        auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,bool merged,
+        auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,const Angle* angle,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
+            const bool merged=angle!=nullptr;
+            bool clipHistory=merged && !privateDepth && !reflected && !tagSource && !boom && !effectsOnly;
+#ifdef GW2VR_TEST_VISIBILITY
+            if(ordinaryReplay) clipHistory=false;
+#endif
+            const float tolerance=clipHistory && w>=32 && h>=32 ? .064f/std::min(w,h)+.000005f : 0;
+            const auto* survey=clipHistory && surveyHistory_ &&
+                angle->survey && angle->survey->items.size()==packet.size() ? angle->survey.get():nullptr;
+            scenery::EyePlanes planes;
+            const ClipSource* lens=nullptr;
             const Call* previous=nullptr;
             const VertexBinding* boundMap=nullptr;
             const CameraDelta* priorPose=nullptr;
+            int windingBound=0;
             bool priorProjection=false,priorStream=false,priorParticle=false;
             bool priorPair=false,wrotePairs=false;
             for(const auto& call:packet) {
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
                    call.refractive!=bool(transmission)) continue;
+                if(visibility && !(call.screenInputs&Material::reflection)) continue;
                 if((call.screenInputs&Material::reflection) && (!transmission || !transmission->reflection) &&
                    !(measureTransmission && call.fixedCoverage)) continue;
                 if(call.surface) {
@@ -2153,10 +2324,30 @@ public:
                     } else if(!effectsOnly) continue;
                 }
                 if(call.interval && (privateDepth || !(visibleIntervals_&(1u<<(call.interval-1))))) continue;
-                if((call.screenInputs&Material::background) && !background) continue;
-                if((call.screenInputs&Material::softDepth) && !softDepth) continue;
+                if(!visibility && (call.screenInputs&Material::background) && !background) continue;
+                if(!visibility && (call.screenInputs&Material::softDepth) && !softDepth) continue;
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
+                if(merged) {
+                    const uint64_t indices=uint64_t(call.count)*call.instanceCount;
+                    ++submission_.historyCandidates;
+                    submission_.historyIndices+=indices;
+                    if(survey) {
+                        const auto& box=survey->items[&call-packet.data()].extent;
+                        if(box.valid()) {
+                            ++submission_.historyMeasured;
+                            if(!lens || std::memcmp(lens,&call.source,sizeof(ClipSource))) {
+                                lens=&call.source;
+                                planes.set(*lens,eye,pose);
+                            }
+                            if(planes.outside(box)) {
+                                ++submission_.outside;
+                                submission_.outsideIndices+=indices;
+                                continue;
+                            }
+                        }
+                    }
+                }
 #ifdef GW2VR_FRAME_AUDIT
                 if(omitRestored && (fieldsOnly ? call.generated :
                                     (call.singlePlacement || call.splitVertices || call.vertexMap.texture))) {
@@ -2172,15 +2363,28 @@ public:
                         previous=nullptr; // Restore t14 even when the two bindings match.
                     }
                 }
-                // No state is assumed across eyes. An omitted or invalid draw
-                // also forces the next submitted call to bind all ten groups.
+                // A culled draw changes no state. Compare the next retained
+                // mesh against the last one actually submitted. Using the
+                // adjacent delta across a gap risks inheriting the wrong
+                // binding, and forcing every slot costs more than the skip.
                 // No colour target in the planar depth pass. Keep pixel
                 // programs which can change coverage (e.g. foliage), and
                 // rebind fully after an omitted set of pixel resources.
                 const bool depthOnly=(boom || reflected || measureTransmission) && call.fixedCoverage;
                 const bool transition=(reflected || measureTransmission) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
-                const auto& c=reuseState && previous && !transition && previous+1==&call ? call.changes : full;
+                // Reuse the same comparison across interleaved primary,
+                // refraction and effect draws. Interval samples may change
+                // the camera even if the two clip sources are identical.
+                bool compareGap=!privateDepth && !reflected && !call.interval &&
+                                previous && !previous->interval;
+#ifdef GW2VR_TEST_VISIBILITY
+                if(ordinaryReplay) compareGap=false;
+#endif
+                Changes afterGap;
+                const auto& c=!reuseState || !previous || transition ? full :
+                    previous+1==&call ? call.changes :
+                    compareGap ? (afterGap=compareBindings(*previous,call)) : full;
                 const auto* particle=movingEffects && call.surface && !merged ? particles_.lookup(call.particle):nullptr;
                 if(effectsOnly && call.particle.group) ++submission_.particleCalls;
                 auto updated=refreshPose && !merged ?
@@ -2199,7 +2403,12 @@ public:
                                   poses_.records(call.poseTag,tagSource);
                 const bool direct=projected && !merged && !updated && !paired && call.projected.count;
                 const bool switchProjection=direct!=priorProjection;
-                if(!direct && (c.transform || retarget || switchProjection)) {
+                // Alternating raster modes must not force a matrix upload
+                // per draw. On the first mismatch fall back to hardware
+                // winding until the next naturally different transform.
+                const bool changeTransform=c.transform || retarget || switchProjection;
+                const bool mixed=windingBound && windingBound!=winding(call.rasterIndex);
+                if(!direct && (changeTransform || mixed)) {
                     MaterialTransform transform{};
                     auto& matrix=transform.clip;
                     if(reflected) {
@@ -2235,6 +2444,16 @@ public:
                             primary[row+1]/=referenceLens_.tanY;
                         }
                     }
+                    if(clipHistory) {
+                        // Even at the smallest supported size this exceeds
+                        // rasterizer vertex snapping and projection roundoff.
+                        windingBound=changeTransform?winding(call.rasterIndex):0;
+                        transform.primary[3]=windingBound*tolerance;
+                        // For a near-forward packet that alternates raster
+                        // states, hardware clipping alone is cheaper.
+                        // Keep the plane checks for side and rear views.
+                        transform.primary[7]=mixed && !changeTransform && pose.rotation[8]>.8f ? 0.f : 1.f;
+                    }
                     if(integratedSky && effectsOnly && !privateDepth && call.surface && !call.interval) {
                         transform.depth[0]=1.f;
                         transform.depth[1]=SurfaceDepth::clipTolerance;
@@ -2250,7 +2469,7 @@ public:
                 }
                 // Read-only effects can share a blend equation and still
                 // disagree on fragments coplanar with an opaque surface.
-                auto* nextDepth=overlay==OverlayBlend::None ? depthState_.Get() :
+                auto* nextDepth=overlay==OverlayBlend::None ? opaqueDepth :
                                 (call.strictDepth?strictOverlayDepth_.Get():overlayDepth_.Get());
                 // REPLACE runs only when the original material survived
                 // clipping, alpha test and depth. A nearer static surface
@@ -2426,7 +2645,7 @@ public:
             if(wrotePairs) ctx->SOSetTargets(0,nullptr,nullptr);
             if(boundMap) submission_.bindingCalls+=VertexBinding::switchTo(ctx,boundMap,nullptr);
         };
-        submit(draws_,CameraDelta{{1,0,0,0,1,0,0,0,1},{}},false);
+        submit(draws_,CameraDelta{{1,0,0,0,1,0,0,0,1},{}},nullptr);
 #if defined(GW2VR_SIM_WALK) && defined(GW2VR_SIM_EYE_PAIRS)
         if(diagnosticPrimaryDepth && !effectsOnly && !reflected && !privateDepth && !tagSource) {
             Ptr<ID3D11Resource> depth;
@@ -2437,11 +2656,11 @@ public:
         }
 #endif
         if(includeMerged) for(size_t i=0;i<saved_.used;++i)
-            submit(saved_.angles[i].draws,saved_.angles[i].transform,true);
+            submit(saved_.angles[i].draws,saved_.angles[i].transform,&saved_.angles[i]);
         if(comparePrimary) ctx->GSSetShaderResources(0,1,&measuredZ);
         if(includeMerged) for(size_t i=0;i<rolling_.used;++i) {
             const auto& frame=rolling_.frames[i];
-            if(frame.visible) submit(frame.draws,frame.transform,true,frame.maskAvatar ? &frame.toAvatar : nullptr,
+            if(frame.visible) submit(frame.draws,frame.transform,&frame,frame.maskAvatar ? &frame.toAvatar : nullptr,
                                      frame.locatedExpired,true);
         }
         if(comparePrimary) {

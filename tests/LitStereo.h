@@ -123,7 +123,12 @@ private:
         ctx->VSSetConstantBuffers(3,1,&data);
         ctx->VSSetShader(vs_.Get(),nullptr,0);
     }
-    ComPtr<ID3D11PixelShader> ps_,skyPS_;
+    ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_;
+#ifdef GW2VR_COMPARE_LIGHTING
+public:
+    bool useGeneralLighting{},usedOpaqueLighting{};
+private:
+#endif
     // Material scratch is reused after the source pass. Only the light
     // measured from the original camera can be shared across eye views.
     ComPtr<ID3D11PixelShader> gainPS_;
@@ -1294,7 +1299,13 @@ float4 broadSky() {
 // image. No history, eye position, CPU readback, or clamped scene texture.
 // Store only local low-frequency color, never a copy of the edge pixels.
 bool estimateWater() {
+#ifdef BEFORE_REFRACTION
+    // This permutation only runs when bit 4096 is set. Refraction
+    // still gets its original surface, colour and depth in the next pass.
+    return false;
+#else
     return (flags&256u)!=0 && (flags&4096u)==0 && axisY.w>.15;
+#endif
 }
 float4 airAt(float distanceM,bool bounds);
 // Angular field of exterior sky colour. Gather once per scene on a
@@ -2437,7 +2448,9 @@ public:
         return baked::lighting(name,target);
 #else
         ComPtr<ID3DBlob> code,err;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",nullptr,nullptr,name,target,
+        const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
+        const bool before=std::strcmp(name,"opaquePS")==0;
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",before?opaque:nullptr,nullptr,before?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -2625,12 +2638,15 @@ public:
         return background_.Get();
     }
     // Opaque water and glass require a snapshot before their first draw.
-    ID3D11ShaderResourceView* background(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
+    ID3D11ShaderResourceView* background(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,
+                                        ID3D11Predicate* visible=nullptr) {
         if(!reserveBackground(ctx,rt,w,h)) return nullptr;
         ComPtr<ID3D11Resource> src,dst;
         rt->GetResource(&src);background_->GetResource(&dst);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        if(visible) ctx->SetPredication(visible,FALSE);
         ctx->CopySubresourceRegion(dst.Get(),0,0,0,0,src.Get(),0,nullptr);
+        if(visible) ctx->SetPredication(nullptr,FALSE);
         return background_.Get();
     }
     // The game's vertex shader still interpolates a particle's distance
@@ -2653,7 +2669,7 @@ public:
         return true;
     }
     ID3D11ShaderResourceView* linearDepth(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,UINT w,UINT h,
-                                          float farZ,const Eye& basis=Eye{}) {
+                                          float farZ,const Eye& basis=Eye{},ID3D11Predicate* visible=nullptr) {
         if(!owns(ctx) || !(farZ>.08f) || !std::isfinite(farZ) || format(depth,w,h)!=DXGI_FORMAT_R32_FLOAT) return nullptr;
         if(!linearDepthCS_) {
             auto cs=compile("linearEyeDepth","cs_5_0");
@@ -2677,7 +2693,9 @@ public:
         ctx->CSSetShader(linearDepthCS_.Get(),nullptr,0);
         ctx->CSSetShaderResources(2,1,&depth);
         ctx->CSSetUnorderedAccessViews(4,1,linearOutput_.GetAddressOf(),nullptr);
+        if(visible) ctx->SetPredication(visible,FALSE);
         ctx->Dispatch((w+15)/16,(h+15)/16,1);
+        if(visible) ctx->SetPredication(nullptr,FALSE);
         ID3D11ShaderResourceView* none=nullptr;
         ID3D11UnorderedAccessView* clear=nullptr;
         ctx->CSSetShaderResources(2,1,&none);
@@ -2781,7 +2799,8 @@ public:
         return guide_.matches(f,mirror)?guide_.view.Get():nullptr;
     }
     ID3D11ShaderResourceView* reflection(ID3D11DeviceContext* ctx,UINT w,UINT h,const Eye& eye,
-                                        const FrameInfo& f,ID3D11ShaderResourceView* mirror) {
+                                        const FrameInfo& f,ID3D11ShaderResourceView* mirror,
+                                        ID3D11Predicate* visible=nullptr) {
         if(!owns(ctx) || !valid(eye) || !f.lens.valid() || !w || !h || w>maxEyeSide || h>maxEyeSide) return nullptr;
         if(mirror && format(mirror,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM) return nullptr;
         if(!mirrorCS_) {
@@ -2839,6 +2858,9 @@ public:
         }
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        // Scope the predicate to this private eye's mirror work. No
+        // constants, CPU bookkeeping, timers or other passes depend on it.
+        if(visible) ctx->SetPredication(visible,FALSE);
         if(finite) {
             const UINT zero[4]{};
             ctx->ClearUnorderedAccessViewUint(candidates_.Get(),zero);
@@ -2862,6 +2884,7 @@ public:
         if(data.flags&64u) ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(3,1,mirrorOutput_.GetAddressOf(),nullptr);
         ctx->Dispatch((w+15)/16,(h+15)/16,1);
+        if(visible) ctx->SetPredication(nullptr,FALSE);
         ID3D11ShaderResourceView* empty=nullptr;
         ID3D11UnorderedAccessView* none=nullptr;
         ctx->CSSetUnorderedAccessViews(3,1,&none,nullptr);
@@ -3041,6 +3064,11 @@ public:
         auto vs=compile("vs","vs_5_0"),ps=compile("ps","ps_5_0");
         check(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vs_),"Lit VS");
         check(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&ps_),"Lit PS");
+        try {
+            auto opaque=compile("opaquePS","ps_5_0");
+            check(device->CreatePixelShader(opaque->GetBufferPointer(),opaque->GetBufferSize(),nullptr,&opaquePS_),
+                  "Pre-refraction lighting");
+        } catch(...) {opaquePS_.Reset();} // The general shader handles both layers.
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -3901,7 +3929,11 @@ public:
         }
         ctx->RSSetViewports(1,&viewport);
         ctx->OMSetRenderTargets(1,&rt,nullptr);
-        ctx->PSSetShader(ps_.Get(),nullptr,0);
+        bool before=opaquePS_ && (data.flags&4096u)!=0;
+#ifdef GW2VR_COMPARE_LIGHTING
+        usedOpaqueLighting=before=before && !useGeneralLighting;
+#endif
+        ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
         lab::passMark(7,eyeIndex);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);

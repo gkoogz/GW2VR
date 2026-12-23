@@ -452,6 +452,14 @@ struct Addon {
                     i.split,i.eye[0].split,i.eye[1].split);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(e.inputs.eye[0].history || e.inputs.eye[1].history) {
+                const auto& l=e.inputs.eye[0];
+                const auto& r=e.inputs.eye[1];
+                std::snprintf(line,sizeof line,"Retained scenery %u. Candidate / bounded / skipped draws L %u/%u/%u R %u/%u/%u. Skipped / candidate indices L %llu/%llu R %llu/%llu.",
+                    windowStats.serial,l.history,l.bounded,l.outside,r.history,r.bounded,r.outside,
+                    l.outsideIndices,l.historyIndices,r.outsideIndices,r.historyIndices);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(e.inputs.vertexReads) {
                 const auto& v=e.inputs.position;
                 std::snprintf(line,sizeof line,"Position inputs %u. Accepted / generated / probe %u/%u/%u. Missing / sampler / view / resource / format / allocation %u/%u/%u/%u/%u/%u. Shared %u fields, %u KiB.",
@@ -1529,11 +1537,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 12}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 13}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 12}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 13}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

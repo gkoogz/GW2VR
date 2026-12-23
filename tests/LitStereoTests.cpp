@@ -3975,6 +3975,10 @@ int main(int argc,char** argv) try {
     if(command=="--exposure") {exposureOwnership(f);return 0;}
     if(command=="--edge-projection") {edgeProjection(f);return 0;}
     if(command=="--sky-tiles"){skyTiles(f);return 0;}
+    if(command=="--visibility" || command=="--gpu-visibility") {
+        waterSurfaceMotion(f,true,gpu);
+        return 0;
+    }
     if(command=="--shore") {
         shoreline(f);
         waterOcclusion(f);

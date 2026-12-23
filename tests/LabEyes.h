@@ -874,6 +874,10 @@ public:
             shown=0;
             return false;
         }
+        // Defer optional work until both eyes will use the held geometry.
+        // A blocked map, a late pose bridge or caster-only rendering can
+        // reuse existing bounds without scheduling a new measurement.
+        if(history_ && !blocked && !discard && !delayed_) live_->measureHistory(ctx);
         if(observer_.valid && !delayed_) {
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;
@@ -1002,8 +1006,11 @@ public:
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
         playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
-        lastImport_.evidence.inputs.eye[index]={live_->submission().placed,live_->submission().mapped,
-                                                live_->submission().split};
+        {
+            const auto& eyeWork=live_->submission();
+            lastImport_.evidence.inputs.eye[index]={eyeWork.placed,eyeWork.mapped,eyeWork.split,
+                eyeWork.historyCandidates,eyeWork.historyMeasured,eyeWork.outside,eyeWork.historyIndices,eyeWork.outsideIndices};
+        }
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
         auto& repair=lastImport_.evidence.actor.repair[index];
@@ -1127,10 +1134,16 @@ public:
             // the opaque result, not the later particles and layers. All
             // three screen resources have this eye's size and projection.
             if(keep && refraction) {
-                auto* background=lit_.background(ctx,rt,w,h);
+                ID3D11Predicate* mirrorTest=nullptr;
+#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_FRAME_AUDIT)
+                if(refraction&Material::reflection)
+                    mirrorTest=live_->mirrorVisibility(ctx,w,h,eye,index);
+#endif
+                auto* sharedTest=live_->exclusiveMirror()?mirrorTest:nullptr;
+                auto* background=lit_.background(ctx,rt,w,h,sharedTest);
                 passMark(8,index);
                 auto* mirror=refraction&Material::reflection ?
-                    lit_.reflection(ctx,w,h,eye,lighting_.info,live_->mirror()):nullptr;
+                    lit_.reflection(ctx,w,h,eye,lighting_.info,live_->mirror(),mirrorTest):nullptr;
                 // As with soft particles, the unmodified material interpolates
                 // surface depth along the original camera axis. Compare that
                 // distance with this eye's opaque hit in the same coordinates.
@@ -1140,7 +1153,7 @@ public:
                     audit_.mirrorProbe(ctx,*live_,eye,{background,raw,mirror},true);
                 }
 #endif
-                auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye);
+                auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye,sharedTest);
                 const NativeStereo::Refraction inputs{background,depth,mirror};
                 passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);

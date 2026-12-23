@@ -40,6 +40,12 @@ RECOVERY_KEYS = ("compact", "own_span", "after_read")
 TRANSFERS = re.compile(
     r"Player transfers (\d+)\. Boundary (\d+), early (\d+), live beyond ordinary table (\d+)\.")
 TRANSFER_KEYS = ("boundary_pose", "early_pose", "live_pose")
+SCENERY = re.compile(
+    r"Retained scenery (\d+)\. Candidate / bounded / skipped draws L (\d+)/(\d+)/(\d+) "
+    r"R (\d+)/(\d+)/(\d+)\. Skipped / candidate indices L (\d+)/(\d+) R (\d+)/(\d+)\.")
+SCENERY_KEYS = ("left_candidates", "left_bounded", "left_skipped",
+                "right_candidates", "right_bounded", "right_skipped",
+                "left_saved_indices", "left_indices", "right_saved_indices", "right_indices")
 ACTOR = re.compile(
     r"Actor (\d+)\. Pairs (\d+)\. Near draws / fresh (\d+)/(\d+)\. "
     r"Joined pairs (\d+)\. Parts / streamed / animated / retained (\d+)/(\d+)/(\d+)/(\d+)\. "
@@ -172,6 +178,17 @@ def _reports(lines):
                     c.update(repeated_pairs=repeats, pair_gap_ms=gap)
                 evidence.update(c)
             continue
+        if text.startswith("Retained scenery "):
+            m = SCENERY.fullmatch(text)
+            if m and int(m[1]) == pending[0] and SCENERY_KEYS[0] not in evidence:
+                counts = dict(zip(SCENERY_KEYS, map(int, m.groups()[1:])))
+                for eye in ("left_", "right_"):
+                    n, bulk = counts[eye+"skipped"], counts[eye+"saved_indices"]
+                    if (n > counts[eye+"bounded"] or counts[eye+"bounded"] > counts[eye+"candidates"]
+                            or bulk > counts[eye+"indices"] or bool(n) != bool(bulk)):
+                        raise ValueError(f"Inconsistent scenery counters at line {number}")
+                evidence.update(counts)
+            continue
         if text.startswith(("Geometry inputs ", "GPU readback ")):
             # The game emits these only in windows with relevant events.
             # Older builds have no such counters. Never infer a zero from
@@ -301,11 +318,18 @@ def summarize(rows):
     inputs = {}
     for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS),
                         ("delivery", DELIVERY_KEYS), ("recovery", RECOVERY_KEYS),
-                        ("transfers", TRANSFER_KEYS)):
+                        ("transfers", TRANSFER_KEYS), ("scenery", SCENERY_KEYS)):
         observed = [r for r in rows if keys[0] in r]
         if observed:
             inputs[group] = dict(reporting_windows=len(observed),
                                  **{key: sum(r[key] for r in observed) for key in keys})
+    if "scenery" in inputs:
+        # Independent masks make asymmetric skips normal. These are CPU
+        # submission counts, never the count of rejected GPU triangles.
+        group = inputs["scenery"]
+        for eye in ("left_", "right_"):
+            indices = group[eye+"indices"]
+            group[eye+"skipped_fraction"] = round(group[eye+"saved_indices"] / indices, 5) if indices else None
     measured = [r for r in rows if "continuous" in r]
     cadence = {}
     if measured:

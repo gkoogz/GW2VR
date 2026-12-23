@@ -1,0 +1,7 @@
+case,timed_per_arm,gpu_ms_base,gpu_ms_guarded
+visible_quad,10,0.33424,0.35898
+hidden_quad,10,0.25868,0.02248
+left_hidden,5,0.33116,0.01968
+right_visible,5,0.33236,0.32904
+visible_55296,10,0.34102,0.33264
+hidden_55296,10,0.24508,0.031

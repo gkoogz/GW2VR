@@ -62,7 +62,13 @@ struct InputEvidence {
     unsigned vertexReads{},vertexStaged{},vertexReady{},positionBudget{},kiB{};
     unsigned vertexWait{},pixelWait{},depthWait{},pageWait{},textureWait{};
     PositionEvidence position;
-    struct Eye {unsigned placed{},mapped{},split{};} eye[2]{};
+    struct Eye {
+        unsigned placed{},mapped{},split{};
+        // Whole draw rejections before submission. The GPU may also
+        // reject triangles, which would require a pipeline query to count.
+        unsigned history{},bounded{},outside{};
+        uint64_t historyIndices{},outsideIndices{};
+    } eye[2]{};
     void add(const InputEvidence& e) noexcept {
         layouts+=e.layouts;ordinary+=e.ordinary;unbound+=e.unbound;varying+=e.varying;placed+=e.placed;
         split+=e.split;
@@ -75,6 +81,11 @@ struct InputEvidence {
             eye[i].placed+=e.eye[i].placed;
             eye[i].mapped+=e.eye[i].mapped;
             eye[i].split+=e.eye[i].split;
+            eye[i].history+=e.eye[i].history;
+            eye[i].bounded+=e.eye[i].bounded;
+            eye[i].outside+=e.eye[i].outside;
+            eye[i].historyIndices+=e.eye[i].historyIndices;
+            eye[i].outsideIndices+=e.eye[i].outsideIndices;
         }
     }
 };

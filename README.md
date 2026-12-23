@@ -1,10 +1,10 @@
 # GW2VR
 
-**0.9.50.12** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.50.13** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
-**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions 0.9.50.4 through 0.9.50.12 omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
+**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions 0.9.50.4 through 0.9.50.13 omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
-[Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.12 motion tests](docs/Release5012.md) · [0.9.50.11 character motion](docs/Release5011.md) · [GPU timing](docs/Release509.md) · [Earlier measurements](docs/Release5010.md) · [Rendering tests](docs/Review49.md)
+[Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.13 visibility and timing](docs/Release5013.md) · [0.9.50.12 motion tests](docs/Release5012.md) · [0.9.50.11 character motion](docs/Release5011.md) · [GPU timing](docs/Release509.md) · [Earlier measurements](docs/Release5010.md) · [Rendering tests](docs/Review49.md)
 
 In **True VR Mode**, glance down for health and skills. The rest of the HUD sits around the edges of your view. Names and damage numbers with a reliable depth estimate appear in stereo near their subject. The add-on keeps supported health bars and names together, groups combat digits into hits and separates GW2's own lettering before later panels cover it. During head turns the add-on can use the same corrected camera for the moving character, its label and short particle effects. Each supported name and bar sits on an upright plane in the world. The game still decides which labels to show. See [how the interface works](docs/Interface.md) for controls, tests and limitations.
 
@@ -24,6 +24,8 @@ In **Ctrl+Alt+V → Settings → True VR interface**, adjust HUD size, nameplate
 Open **Ctrl+Alt+V → Settings → Eye resolution**. Drag the scale from 50% to 200% in steps of 5%, or type the width of a square eye image under **Custom**. Choose **Apply resolution** to resize both eyes together. **Adapt world resolution to GPU load** is on by default. It adjusts the 3D scene automatically in True VR Mode while the controls, text and pointer keep the chosen eye resolution. The menu shows the active sizes. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 
 After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
+
+In **0.9.50.13**, each eye can skip retained scenery outside its own view and reflection work behind opaque surfaces. The renderer also reuses unchanged draw bindings and streamlines lighting before refraction. These changes keep your chosen resolution and existing graphics settings. The [performance report](docs/Release5013.md) separates isolated gains from the frame rate you can expect in game, which still needs a headset test.
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
 

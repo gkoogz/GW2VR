@@ -276,6 +276,26 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
             bool smallEdge(float3 a,float3 b) {
                 return dot(a-b,a-b)<4.84;
             }
+            // Clip both eyes independently in homogeneous coordinates.
+            // Keep uncertain triangles for the fixed-function rasterizer,
+            // including any back face crossing a clip boundary.
+            bool invisible(float4 a,float4 b,float4 c) {
+                float4 sides=max(max(a.wwww+float4(a.xy,-a.xy),b.wwww+float4(b.xy,-b.xy)),
+                                 c.wwww+float4(c.xy,-c.xy));
+                float guard=max(max(abs(a.w),abs(b.w)),abs(c.w))*.0001+.0001;
+                if(any(sides < -guard)) return true;
+                float threshold=toPrimary._14;
+                if(threshold==0 || min(min(a.w,b.w),c.w)<=0) return false;
+                float2 p=a.xy/a.w,q=b.xy/b.w,r=c.xy/c.w;
+                bool interior=all(max(abs(p),max(abs(q),abs(r)))<.999) &&
+                    a.z>0 && b.z>0 && c.z>0 && a.z<a.w && b.z<b.w && c.z<c.w;
+                float2 u=q-p,v=r-p;
+                float area=u.x*v.y-u.y*v.x;
+                // The viewport reverses Y. The CPU supplies the winding to
+                // reject and a bound on subpixel snapping in either axis.
+                float len=dot(abs(u)+abs(v),float2(1,1));
+                return interior && area*sign(threshold)>abs(threshold)*(len+8*abs(threshold));
+            }
             #endif
             [maxvertexcount(3)]
             void main(triangle Vertex src[3], inout TriangleStream<Vertex> stream) {
@@ -288,7 +308,25 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                     float3 w=float3(src[0].pos.w,src[1].pos.w,src[2].pos.w);
                     if(all(w>0) && all(abs(z-w*depthParams.x)<=w*depthParams.y)) return;
                 }
+                float4 projected[3];
+                [unroll] for (int i=0;i<3;++i) {
+                    float4 position=src[i].pos;
+                    // Reconstruct the homogeneous coordinate once, before
+                    // applying the boom translation. For finite points its
+                    // known value is one. Preserve directions and custom
+                    // depths outside the rounding interval of z=A*w+B.
+                    if(depthParams.w!=0) {
+                        float expected=depthParams.z*position.w;
+                        float offset=position.z-expected;
+                        float error=5.e-7*(abs(expected)+abs(position.z)+abs(depthParams.w));
+                        position.z=abs(offset-depthParams.w)<=error ? 1 : offset/depthParams.w;
+                    }
+                    projected[i]=mul(position,clipTransform);
+                }
                 #ifndef CURRENT_ONLY
+                [branch] if(toPrimary._24!=0) {
+                    if(invisible(projected[0],projected[1],projected[2])) return;
+                }
                 [branch] if(toPrimary._44!=0) {
                     if(currentSurface(src[0].pos,src[1].pos,src[2].pos)) return;
                 }
@@ -305,17 +343,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 #endif
                 [unroll] for (int i = 0; i < 3; ++i) {
                     Vertex v=src[i];
-                    // Reconstruct the homogeneous coordinate once, before
-                    // applying the boom translation. For finite points its
-                    // known value is one. Preserve directions and custom
-                    // depths outside the rounding interval of z=A*w+B.
-                    if(depthParams.w!=0) {
-                        float expected=depthParams.z*v.pos.w;
-                        float offset=v.pos.z-expected;
-                        float error=5.e-7*(abs(expected)+abs(v.pos.z)+abs(depthParams.w));
-                        v.pos.z=abs(offset-depthParams.w)<=error ? 1 : offset/depthParams.w;
-                    }
-                    v.pos=mul(v.pos,clipTransform);
+                    v.pos=projected[i];
                     stream.Append(v);
                 }
             }

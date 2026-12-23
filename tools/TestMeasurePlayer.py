@@ -16,6 +16,22 @@ TRAVEL = TAG + ("Travel 1. Moving / measured / aligned / step corrections / decl
 
 
 class MeasurePlayer(unittest.TestCase):
+    def test_scenery_independent_eyes(self):
+        good = PLAYER.replace("255/1/2/3", "255/0/0/0")
+        line = TAG + ("Retained scenery 1. Candidate / bounded / skipped draws L 7/5/2 R 7/5/0. "
+                      "Skipped / candidate indices L 5000000000/10000000000 R 0/10000000000.")
+        rows = list(windows([WORLD, line, line, good, WORLD, line.replace("scenery 1", "scenery 9"), good]))
+        result = summarize(rows)
+        self.assertEqual(result["suspect_windows"], [])
+        metrics = result["inputs"]["scenery"]
+        self.assertEqual(metrics["reporting_windows"], 1)
+        self.assertEqual(metrics["left_skipped_fraction"], .5)
+        self.assertEqual(metrics["right_skipped_fraction"], 0)
+        self.assertNotIn("scenery", summarize(rows[1:])["inputs"])
+        for change in ("7/5/6", "7/8/1", "7/5/0"):
+            with self.assertRaises(ValueError):
+                list(windows([WORLD, line.replace("7/5/2", change), good]))
+
     def test_movement_limits(self):
         body = PLAYER.replace("255/1/2/3", "25/0/0/0")
         posts = TAG + ("Game posts 1. Intervals 131 in 5240.00 ms. Longest 299.40 ms. "

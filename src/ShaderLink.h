@@ -26,7 +26,9 @@ bool supportsMaterialInputs(const void* ps, std::size_t size) noexcept;
 struct MaterialTransform {
     float clip[16]{};
     float avatar[16]{};
-    // Source-clip to the current primary camera, only for rolling geometry.
+    // The first three columns map captured geometry into the live camera.
+    // Column four is metadata, never consumed by the position transform.
+    // [3] signed winding tolerance, [7] early clipping, [15] depth comparison.
     float primary[16]{};
     // X,Y describe a measured sky plane on linked late surfaces.
     // Z,W hold the source clip coefficients A,B. A zero B bypasses

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.12 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.13 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -140,7 +140,7 @@ if(BUILD_TESTING)
     target_link_libraries(CameraAimTests PRIVATE video)
     target_compile_options(CameraAimTests PRIVATE /W4)
     add_test(NAME CameraAim COMMAND CameraAimTests)
-    foreach(t Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
+    foreach(t HistoryBounds Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
         add_executable(${t}Tests tests/${t}Tests.cpp)
         target_link_libraries(${t}Tests PRIVATE video)
         target_compile_options(${t}Tests PRIVATE /W4)
@@ -273,8 +273,10 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
     add_test(NAME ShorelineSoftware COMMAND LitStereoTests --shore)
+    add_test(NAME ReflectionVisibilitySoftware COMMAND LitStereoTests --visibility)
     add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
-    set_tests_properties(SkyTilesSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
+    set_tests_properties(SkyTilesSoftware HistoryBounds ReflectionVisibilitySoftware
+        PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
         PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
@@ -289,13 +291,13 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
+        DEPENDS BakeStereo tests/HistoryBounds.h tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)
     target_include_directories(LightingCost PRIVATE tests)
     target_link_libraries(LightingCost PRIVATE video)
-    foreach(t GW2VRLab LabTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost)
+    foreach(t GW2VRLab LabTests HistoryBoundsTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost)
         add_dependencies(${t} FixedStereoShaders)
         target_include_directories(${t} PRIVATE "${fixed_dir}")
         target_compile_definitions(${t} PRIVATE GW2VR_FIXED_SHADERS)
