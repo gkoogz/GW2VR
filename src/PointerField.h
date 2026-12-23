@@ -28,6 +28,7 @@ struct PointerGrid {
     float inverseMetres{};
     bool orbit{};
     PointerRoute route{};
+    uint64_t travel{}; // relative-device movement sequence, never a coordinate
     explicit operator bool() const noexcept {
         return x>=0 && x<1 && y>=0 && y<1 && width>0 && height>0;
     }

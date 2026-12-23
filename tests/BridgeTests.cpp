@@ -168,7 +168,7 @@ void pressPairs() {
     expect(!pair(150,5) && !pair(400,6) && !pair(415,8),"Compared across a missing pair or world");
     expect(!probe.eye(0,{},f.camera,&f,430,report) && !probe.eye(1,{},f.camera,nullptr,430,report) &&
            !pair(440,9),"Compared a one-eyed marker");
-    const auto panel=HudPlacement::fit(16.f/9,100,58.5f);
+    const auto panel=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);
     auto desk=[&](unsigned tick,unsigned clicks) {
         f.grid.presses=clicks;Eye left{},right{};
         expect(!probe.eye(0,left,f.camera,&f,tick,report,&panel),"HUD half pair");
@@ -188,6 +188,21 @@ void pressPairs() {
     expect(pair(610,12),"Missed world tap");
     f.cursorContact.x=.5f;
     expect(pair(645,12) && report.afterJump==1 && !pair(665,12),"Release motion not counted once");
+    const auto untouched=report.withoutMotion;
+    f.grid.x+=.08f;
+    expect(pair(948,12) && !pair(960,12) && report.withoutMotion==untouched+1 &&
+           report.delayed==1,"Missed a deferred warp after the angular check");
+    expect(desk(970,13),"Later click missing");
+    f.grid.x+=.3f;++f.grid.travel;
+    expect(desk(1250,13) && report.firstMotionJump==1 && report.delayed==2,
+           "Did not distinguish a large first movement");
+    expect(desk(1260,14),"Third click missing");
+    f.grid.x+=.01f;++f.grid.travel;
+    expect(!desk(1475,14) && !desk(1485,14) && report.withoutMotion==untouched+1,
+           "Ordinary movement counted as a warp");
+    expect(desk(1500,15),"Last click missing");
+    f.grid.x+=.4f;++f.grid.epoch;
+    expect(!desk(1820,15) && report.delayed==2,"Recenter looked like a delayed warp");
 }
 
 void latePress() {

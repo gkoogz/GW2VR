@@ -264,8 +264,27 @@ public:
         const float fit=std::min(1.f,room/std::hypot(requested,desired-pivot_));
         // At first person or against a wall the disk can be smaller
         // than a usable third-person view. Keep the avatar in sight.
-        const float back=std::max(.85f,fit*requested);
+        const float base=std::max(.85f,fit*requested);
         const float height=std::clamp(pivot_+fit*(desired-pivot_),shoulders,ceiling);
+        float back=base;
+        if(optics_.left>0 && optics_.right>0 && camera.aspect>1.f && base>2.5f) {
+            // Wide game lenses leave extra space between the eye and
+            // the side planes. Use it only for horizontal pullback. The
+            // seat must not travel in response to headset yaw or pitch.
+            const float h=tangent*camera.aspect;
+            const float horizontal=zoom.reach*h/std::hypot(1.f,h)-std::abs(zoom.side)-reserve;
+            const float radial=std::hypot(base,height-pivot_);
+            // Keep the origin inside the horizontal planes at every yaw.
+            // At steep pitch, protect the central axis from 2 m outward.
+            // Also reserve the full vertical span of the headset at the
+            // 5 m near-field sample used by ConeOverlap. The desktop
+            // depth there is reach - back + 5 when looking straight ahead.
+            const float vertical=room+2.f*tangent/std::hypot(1.f,tangent);
+            const float halfSpan=.5f*(std::tan(optics_.top)-std::tan(optics_.bottom));
+            const float nearLimit=zoom.reach+5.f*(1.f-halfSpan/tangent)-reserve;
+            const float spare=std::min({horizontal-radial,vertical-radial,nearLimit-base});
+            back+=std::clamp(spare,0.f,std::min(.25f*(base-2.5f),1.1f));
+        }
         const auto& p=eye.avatar;
         const float point[]={p[0]-back*eye.forward[0],p[1]+height,p[2]-back*eye.forward[2]};
         return eye.place(camera,point,80.f);

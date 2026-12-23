@@ -164,9 +164,23 @@ void persistence() {
     {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1\n";}
     auto s=Settings::read(path);
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
-    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==58.5f && s.hudCurve==100.f && s.nameSize==100.f,
+    expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==51.5f && s.hudCurve==40.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
     expect(s.adaptiveWorld,"adaptive default missing for v3 profiles");
+    const auto legacy=[&](float size) {
+        {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1 0\n"
+                            <<"1 1 "<<size<<" 58.5 100 115 0\n";}
+        return Settings::read(path);
+    };
+    auto migrated=legacy(100);
+    expect(migrated.skillDrop==51.5f && migrated.hudCurve==40 && migrated.nameSize==115 &&
+           !migrated.adaptiveWorld && migrated.renderScale==.65f,"Legacy default HUD migration");
+    const auto custom=legacy(95);
+    expect(custom.hudSize==95 && custom.skillDrop==58.5f && custom.hudCurve==100,
+           "Custom HUD silently migrated");
+    migrated.skillDrop=58.5f;migrated.hudCurve=100;
+    expect(migrated.write(path) && Settings::read(path).skillDrop==58.5f &&
+           Settings::read(path).hudCurve==100,"Explicit legacy layout migrated twice");
     s.adaptiveWorld=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;
     for(int pct=50;pct<=200;pct+=5) {

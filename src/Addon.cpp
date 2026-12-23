@@ -108,7 +108,7 @@ struct Addon {
         if(rig.time) pick.prepare(xr.bridge.pickSource(),now,aimAvatar.position,rig.arm,
                                   rig.view(aimAvatar.position),point.x,point.y);
     }
-    bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window) {
+    bool aimPixel(ID3D11Device* dev,POINT& pt,RECT rc,HWND window,uint64_t travel) {
         const auto world=xr.bridge.pickSource();
         if(!world.depth || !axis::worldPointer || !axis::messages || !axis::active(window) ||
            axis::gameWindow!=window || !settings.lockHeading || !settings.desk ||
@@ -127,7 +127,9 @@ struct Addon {
         if(!map.projection || !pick.contact.z) return false;
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
-        axis::submitPointer(PointerInput::bind(map,world.camera,rig),std::move(panels));
+        auto input=PointerInput::bind(map,world.camera,rig);
+        input.travel=travel;
+        axis::submitPointer(input,std::move(panels));
         axis::followTip(window);
         pt={pick.px,pick.py};
         return true;
@@ -677,6 +679,9 @@ struct Addon {
                     snprintf(msg,sizeof msg,"3D pointer. Left presses %u, waiting for hover %u, interrupted waits %u, stale cursor restores prevented %u.",
                         axis::worldClicks.load(),axis::deferredClicks.load(),axis::interruptedClicks.load(),axis::keptPoints.load());
                     api->Log(LOGL_INFO,title,msg);
+                    snprintf(msg,sizeof msg,"Pointer hand. Guarded presses %u, right taps %u, camera restores blocked %u, queued position corrections %u, physical motion recoveries %u.",
+                        axis::hand.presses.load(),axis::hand.rightTaps.load(),axis::hand.restores.load(),axis::hand.corrections.load(),axis::hand.recoveries.load());
+                    api->Log(LOGL_INFO,title,msg);
                     const auto press=lab::pointerPresses.load();
                     if(pick.depth.prefetched) {
                         snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u.",
@@ -689,6 +694,9 @@ struct Addon {
                         api->Log(LOGL_INFO,title,msg);
                         snprintf(msg,sizeof msg,"Pointer checks. HUD presses %u, surface changes %u, after press over 2 degrees %u, quarter window %u, resumed %u.",
                                  press.panels,press.changedSurface,press.afterJump,press.afterMove,press.resumed);
+                        api->Log(LOGL_INFO,title,msg);
+                        snprintf(msg,sizeof msg,"Pointer through release. Grid shifts without mouse travel %u, large first movement %u, after 150 ms %u.",
+                                 press.withoutMotion,press.firstMotionJump,press.delayed);
                         api->Log(LOGL_INFO,title,msg);
                     }
                 }
@@ -824,6 +832,9 @@ struct Addon {
             CURSORINFO cursor{sizeof(CURSORINFO)};
             DXGI_SWAP_CHAIN_DESC desc{};
             POINT pt{};
+#ifdef GW2VR_LAB
+            const auto travel=axis::hand.travel.load();
+#endif
             bool hasPoint = GetCursorInfo(&cursor) && SUCCEEDED(swap->GetDesc(&desc)) &&
                             desc.OutputWindow == GetForegroundWindow();
             if (hasPoint) {
@@ -838,13 +849,14 @@ struct Addon {
                 if (ScreenToClient(desc.OutputWindow, &pt) && GetClientRect(desc.OutputWindow, &rc) &&
                     PtInRect(&rc, pt) && rc.right && rc.bottom) {
 #ifdef GW2VR_LAB
-                    if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow);
+                    if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow,travel);
                     if(registered) {
                         contact=pick.contact;
                         const auto map=pick.aim.mapping();
                         motion.grid=map.projection.grid(contact,map.field.sourceX,map.field.sourceY,
                                                        rc.right,rc.bottom);
                         motion.grid.presses=axis::worldClicks.load();
+                        motion.grid.travel=travel;
                         motion.grid.epoch=pick.aim.epoch();
                         motion.grid.inverseMetres=map.projection.inverseMetres;
                         motion.grid.orbit=settings.cameraOrigin==2;
@@ -880,7 +892,8 @@ struct Addon {
                 // Let a queued tap finish on its original pixel. Never
                 // extend or renew an invisible pointer's input deadline.
                 const auto now=GetTickCount64();
-                if(!axis::worldPointer || axis::turning() || now>axis::fieldThrough) axis::clearField();
+                if(!axis::worldPointer || axis::turning())axis::clearField();
+                else if(now>axis::fieldThrough)axis::clearField(true);
                 const auto rig=currentRig(now);
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
                             rig.time?rig.arm:nullptr,settings.cameraOrigin==2,rig.view(aimAvatar.position));
@@ -1122,7 +1135,7 @@ struct Addon {
             changed|=ImGui::SliderFloat("HUD size",&settings.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
             changed|=ImGui::SliderFloat("HUD curvature",&settings.hudCurve,0.f,100.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("At 100%% the whole HUD curves toward your seat on both axes. Set to 0%% for a flat HUD.");
-            changed|=ImGui::SliderFloat("Skill bar angle",&settings.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.0f deg down",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Skill bar angle",&settings.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down",ImGuiSliderFlags_AlwaysClamp);
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Moves the whole HUD with the skill bar. Higher angles lower it. Recenter with Ctrl+Alt+C while facing your desk.");
             if(ImGui::SmallButton("Reset HUD position")) {
                 settings.hudSize=Settings{}.hudSize;
@@ -1549,11 +1562,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 16}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 17}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 16}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 17}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -1,8 +1,8 @@
 cbuffer Placement:register(b0) {
     row_major float4x4 desk;
     row_major float4x4 projection;
-    float4 panelFlat,panelArc; // half extents, sine and cosine of the tilt
-    float4 shape; // flat and curved pivots, radius, curvature fraction
+    float4 panelFlat,panelArc; // tangent plane, tilt, angular spans and sphere radius
+    float4 shape; // vertical pivot, reserved, centre distance, curvature
     float4 grid;  // columns, reciprocal, source lens tangents
     float4 atlas; // native height ratio, tail offset, half texel UV
     float4 name;  // name scale, world up in source camera axes
@@ -23,20 +23,20 @@ float3 tilt(float3 p,float2 sc) {
 }
 float3 deskPoint(float2 uv) {
     float2 xy=float2(uv.x-.5,shape.x-uv.y)*2;
-    float3 plane=tilt(float3(xy*panelFlat.xy,1),panelFlat.zw);
-    if(shape.w==0)return plane*shape.z;
-    // Match HudPlacement::point. Evaluate both ends of the global
-    // column segment so a clipped label never opens a vertical seam.
+    if(shape.w==0)return tilt(float3(xy*panelFlat.xy,1),panelFlat.zw)*shape.z;
+    // The same latitude and sphere as HudPlacement::point. Interpolate
+    // the ends of the global column segment so a clipped label cannot
+    // open a seam between two regions sharing an edge.
     float col=uv.x*grid.x;
-    float2 x=((floor(col)+float2(0,1))*grid.y*2-1)*panelArc.x;
-    float2 ex=exp(x);
-    float2 inv=rcp(ex*ex+1);
-    float2 horizontal=(ex*ex-1)*inv;
-    float2 radius=2*ex*inv;
-    float2 sc;
-    sincos(2*(shape.y-uv.y)*panelArc.y,sc.x,sc.y);
-    float3 shell=float3(lerp(horizontal.x,horizontal.y,frac(col)),sc*lerp(radius.x,radius.y,frac(col)));
-    return lerp(plane,tilt(shell,panelArc.zw),shape.w)*shape.z;
+    float2 longitude=((floor(col)+float2(0,1))*grid.y*2-1)*panelArc.x;
+    float2 s,c;
+    sincos(longitude,s,c);
+    float e=exp(xy.y*panelArc.y);
+    float inv=rcp(e*e+1);
+    float2 circle=lerp(float2(s.x,c.x),float2(s.y,c.y),frac(col))*(2*e*inv);
+    float3 shell=float3(circle.x,(e*e-1)*inv,circle.y-1)*panelArc.z;
+    shell.z+=1;
+    return tilt(shell,panelFlat.zw)*shape.z;
 }
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
           float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5) {

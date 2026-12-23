@@ -2172,19 +2172,19 @@ void pointerStereo(bool hardware=false) {
             glint+=(view.at(unsigned(u),unsigned(v))&255)>150;
             along-=i*dx+j*dy;side+=i*dy-j*dx;
         }
-        unsigned core=0,gap=0;
+        unsigned core=0,gap=0,clearSamples=0;
         const int length=int(d);
-        for(int i=0;i<length-7;++i){
+        for(int i=0;i<length-6;++i){
             const float u=baseX+i*dx/d,v=baseY+i*dy/d;
             const bool visible=ink(u,v) || ink(u+.8f,v) || ink(u-.8f,v) || ink(u,v+.8f) || ink(u,v-.8f);
-            if(i<length/3)core+=visible;
-            if(i>length*.71f)gap+=visible;
+            if(i<length*3/4)core+=visible;
+            if(i>length*.923f){gap+=visible;++clearSamples;}
         }
         std::printf("Rear gold wedge %u px, glints %u, aim deviation %.1f deg, core %u/%d, gap ink %u.\n",
-                    pixels,glint,57.2958*std::atan2(side,along),core,length/3,gap);
+                    pixels,glint,57.2958*std::atan2(side,along),core,length*3/4,gap);
         expect(pixels>30 && glint && glint<pixels && along>0 && std::abs(side)<.45*along,
                "Lost the gold wedge or its aim");
-        expect(core==unsigned(length/3) && !gap,"Detached or overly long beam");
+        expect(core==unsigned(length*3/4) && clearSamples && !gap,"Detached or overly long beam");
     };
     beam(sky,.032f,250.5f,150.5f);
     depths[150*W+250]=0;

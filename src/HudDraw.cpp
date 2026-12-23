@@ -239,10 +239,10 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     bool panel=pair.hud && panels_ && pair.panel.matrix(desk,pair.scale,p.desk);
     const auto patch=[](const HudPlacement& q) {
         return Params::Patch{{q.halfWidth,q.halfHeight,q.sine,q.cosine},
-                             {q.angleX,q.angleY,q.arcSine,q.arcCosine}};
+                             {q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,0.f}};
     };
     p.panel=patch(pair.panel);
-    p.shape[0]=HudPlacement::flatPivot;p.shape[1]=HudPlacement::arcPivot;
+    p.shape[0]=HudPlacement::flatPivot;
     p.shape[2]=HudPlacement::distance;p.shape[3]=pair.panel.curve;
     p.grid[0]=float(columns.back());p.grid[1]=1.f/p.grid[0];
     CameraDelta delta{};

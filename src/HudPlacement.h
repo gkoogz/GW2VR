@@ -6,20 +6,20 @@
 namespace vr {
 // One seat-relative sheet for panels, skill icons, XP and overlays.
 // The lower centre is pinned to the user-selected angle at every size.
-// A transverse Mercator grid uses vertical angle as its long axis.
-// This keeps the outer columns close without squeezing square icons.
+// The same latitude runs across the whole row. This keeps outer
+// columns as tall as the centre and preserves small icon proportions.
 struct HudPlacement {
     static constexpr float rad=.017453292519943295f;
     static constexpr float distance=2.2f;
     static constexpr float minDrop=32.f,maxDrop=67.f;
     static constexpr float minSize=70.f,maxSize=130.f;
-    static constexpr float defaultDrop=58.5f,defaultTop=30.f;
+    static constexpr float defaultDrop=51.5f,defaultTop=20.f;
     static constexpr float defaultArc=.5f*(defaultDrop+defaultTop)*rad;
-    static constexpr float defaultCurve=100.f;
+    static constexpr float defaultCurve=40.f;
     static constexpr float skillCenter=.945f;
-    static constexpr float flatPivot=.5f,arcPivot=1.f;
+    static constexpr float flatPivot=.5f;
     float halfWidth{},halfHeight{},sine{},cosine{};
-    float angleX{},angleY{},arcSine{},arcCosine{},curve{};
+    float angleX{},angleY{},curve{};
 
     static HudPlacement fit(float aspect,float size,float drop,float curvature=defaultCurve) noexcept {
         if(!(aspect>=.25f && aspect<=6.f && std::isfinite(size) && std::isfinite(drop) &&
@@ -27,24 +27,34 @@ struct HudPlacement {
         const float scale=std::clamp(size,minSize,maxSize)*.01f;
         const float bottom=std::clamp(drop,minDrop,maxDrop)*rad;
         const float half=std::min(std::tan(defaultArc)*scale,2.30f/aspect);
-        const float tilt=bottom-std::atan(2*(1-flatPivot)*half);
-        // Scale up from the lower centre at the selected skill bar angle.
-        // Flat and curved use the same centre-column limits at 100%.
-        // Use the same scale on both axes to preserve square icons.
-        const float arc=std::min(defaultArc*scale,2.30f/aspect);
-        const float curvedTilt=bottom;
-        return {half*aspect,half,std::sin(tilt),std::cos(tilt),
-                arc*aspect,arc,std::sin(curvedTilt),std::cos(curvedTilt),std::clamp(curvature,0.f,100.f)*.01f};
+        const float k=curvature<.5f ? 0.f:std::min(curvature,100.f)*.01f;
+        float extent=std::atan(half),span=0;
+        if(k>0) {
+            // Use a sphere of radius distance/k, tangent to the flat
+            // sheet at its centre. Its centre moves behind the viewer
+            // as the curve relaxes. Solve for the surface angle seen
+            // along a specified ray, then use Mercator along latitude.
+            const auto surface=[k](float a){return a-std::asin((1-k)*std::sin(a));};
+            const float limit=std::atan(2.30f)*(1-k)+72*rad*k;
+            span=std::min(std::asinh(std::tan(surface(extent))),surface(limit)/aspect);
+            // A very wide desktop can hit the horizontal limit. Move
+            // the whole sheet to keep the bottom centre at its setting.
+            extent=std::atan2(std::tanh(span),1/std::cosh(span)-(1-k));
+        }
+        const float tilt=bottom-extent;
+        return {half*aspect,half,std::sin(tilt),std::cos(tilt),span*aspect,span,k};
     }
     struct Point { float x,y,z; };
     Point point(float u,float v) const noexcept {
-        const float x=2*u-1,up=2*(flatPivot-v)*halfHeight;
-        const Point plane{x*halfWidth,up*cosine-sine,cosine+up*sine};
-        const float t=x*angleX,angle=2*(arcPivot-v)*angleY;
-        const float r=1/std::cosh(t),y=std::sin(angle)*r,z=std::cos(angle)*r;
-        const Point sphere{std::tanh(t),y*arcCosine-z*arcSine,z*arcCosine+y*arcSine};
-        auto mix=[&](float l,float r){return distance*(l+curve*(r-l));};
-        return {mix(plane.x,sphere.x),mix(plane.y,sphere.y),mix(plane.z,sphere.z)};
+        float x=(2*u-1)*halfWidth,y=2*(flatPivot-v)*halfHeight,z=1;
+        if(curve>0) {
+            const float longitude=(2*u-1)*angleX,t=(1-2*v)*angleY;
+            const float r=1/std::cosh(t);
+            x=std::sin(longitude)*r/curve;
+            y=std::tanh(t)/curve;
+            z=1+(std::cos(longitude)*r-1)/curve;
+        }
+        return {distance*x,distance*(y*cosine-z*sine),distance*(z*cosine+y*sine)};
     }
     // The gold wedge rides a uniformly reduced copy of this same
     // surface. Its midpoint stays low in view. Only the displacement
@@ -57,8 +67,8 @@ struct HudPlacement {
     // points would introduce a ridge and a speed change near the edges.
     float handScale() const noexcept {
         const float flat=std::hypot(halfWidth,halfHeight);
-        const float arc=std::sqrt(std::max(0.f,2.f-2.f*std::cos(angleY)/std::cosh(angleX)));
-        const float extent=distance*(flat+(arc-flat)*curve);
+        const float extent=distance*(curve>0?
+            std::sqrt(std::max(0.f,2.f-2.f*std::cos(angleX)/std::cosh(angleY)))/curve:flat);
         return extent*emitterScale>.31f ? .31f/extent : emitterScale;
     }
     Point emitter(float u,float v,const Eye& left,const Eye& right) const noexcept {

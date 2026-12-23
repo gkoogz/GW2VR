@@ -14,6 +14,7 @@ struct PointerPress {
         unsigned still{},overTwo{},moved{},largeMove{};
         float peak{};
         unsigned panels{},changedSurface{},afterJump{},afterMove{},resumed{};
+        unsigned withoutMotion{},firstMotionJump{},delayed{};
     };
 private:
     struct Sample {
@@ -22,7 +23,8 @@ private:
         int width{},height{};
         float x{},y{},dir[3]{};
         bool panel{};
-    } last_{},watch_{};
+        uint64_t travel{};
+    } last_{},watch_{},hand_{};
     bool gap_{};
     static float difference(const Sample& a,const Sample& b) noexcept {
         const float chord=std::hypot(a.dir[0]-b.dir[0],a.dir[1]-b.dir[1],a.dir[2]-b.dir[2]);
@@ -36,7 +38,7 @@ public:
         if(!f || !f->grid || !f->mapped || (!control && (!f->cursorContact.z || !f->lens.valid()))) {
             // A pair with no pointer is an interruption. Never compare
             // across a one-eyed pointer or mix two different surfaces.
-            if(index && paired_) {last_={};watch_={};}
+            if(index && paired_) {last_={};watch_={};hand_={};}
             gap_=true;paired_=false;return false;
         }
         if(!index) {
@@ -44,11 +46,12 @@ public:
             paired_=true;panel_=control!=nullptr;
             return false;
         }
-        if(!paired_ || panel_!=(control!=nullptr)) {paired_=false;last_={};watch_={};return false;}
+        if(!paired_ || panel_!=(control!=nullptr)) {paired_=false;last_={};watch_={};hand_={};return false;}
         paired_=false;
         const auto& g=f->grid;
         const auto& p=f->cursorContact;
         Sample current{now,f->generation,g.epoch,g.presses,g.width,g.height,g.x,g.y};
+        current.travel=g.travel;
         const auto previous=last_;
         // Exclude unpaired presses, map changes, tracking resets and
         // stale observations. Still seed the next comparison.
@@ -88,16 +91,35 @@ public:
         const bool resumed=gap_;
         gap_=false;
         last_=current;
+        // An angular comparison is meaningful only over a short time.
+        // Keep a separate check on the actual client grid through a
+        // slow capture/release, even across a temporary missing ray.
+        bool updated=false;
+        if(press)hand_=current;
+        else if(!matches(hand_,1000) || hand_.presses!=g.presses)hand_={};
+        else {
+            const float dx=std::abs(g.x-hand_.x),dy=std::abs(g.y-hand_.y);
+            const bool moved=hand_.travel!=g.travel;
+            if(moved || dx*g.width>3.01f || dy*g.height>3.01f) {
+                if(!moved || std::max(dx,dy)>.125f) {
+                    if(moved)++report.firstMotionJump;
+                    else ++report.withoutMotion;
+                    if(now-hand_.time>150)++report.delayed;
+                    updated=true;
+                }
+                hand_={};
+            }
+        }
         if(!press) {
             // Inspect the release and first visible pair after a press,
             // not just the down edge. Count at most once per click.
-            if(!matches(watch_,150) || watch_.presses!=g.presses) {watch_={};return false;}
+            if(!matches(watch_,150) || watch_.presses!=g.presses) {watch_={};return updated;}
             const float x=std::abs(g.x-watch_.x),y=std::abs(g.y-watch_.y);
             if(x>.25f || y>.25f)++report.afterMove;
-            else if(x*g.width>3.01f || y*g.height>3.01f) {watch_={};return false;}
+            else if(x*g.width>3.01f || y*g.height>3.01f) {watch_={};return updated;}
             else if(current.panel!=watch_.panel)++report.changedSurface;
             else if(difference(current,watch_)>2.f)++report.afterJump;
-            else return false;
+            else return updated;
             watch_={};
             if(resumed)++report.resumed;
             return true;

@@ -199,12 +199,14 @@ static float quantile(std::vector<float> samples,float fraction) {
     std::sort(samples.begin(),samples.end());
     return samples[size_t(fraction*(samples.size()-1))];
 }
+constexpr vr::OrbitSample standardArm{15.24f,7.08f,.05f,true};
 struct Config {
     const char* name;
     int hz{60},xr{80},responseDelay{0},keyDelay{0};
     float response{.56f},turnRate{144},gain{.221f},age{50};
     int bodyStepMs{},phase{};
     bool coarseClock{},lensAim{};
+    vr::OrbitSample arm=standardArm;
 };
 struct ViewSample {
     int ms;
@@ -217,7 +219,8 @@ struct Coverage {
 // Geometry only. Use the actual Frame lenses for both seats. The game
 // pivot, arm and offset come from the camera/seat difference in that take.
 // This tests frustum inclusion, never occlusion or the presence of meshes.
-static Coverage overlap(const ViewSample& src,float desk,float yaw,float pitch,vr::SeatFit* fit=nullptr) {
+static Coverage overlap(const ViewSample& src,float desk,float yaw,float pitch,
+                        vr::SeatFit* fit=nullptr,vr::OrbitSample arm=standardArm) {
     vr::WalkAvatar avatar{{src.x,0,src.z},true};
     good_render::Camera c{};
     c.fov=2*std::atan(.7004084f);c.aspect=16.f/9;
@@ -225,9 +228,9 @@ static Coverage overlap(const ViewSample& src,float desk,float yaw,float pitch,v
     const float sy=std::sin(src.pitch*rad),cy=std::cos(src.pitch*rad);
     c.front[0]=x*cy;c.front[1]=sy;c.front[2]=z*cy;
     c.up[0]=-x*sy;c.up[1]=cy;c.up[2]=-z*sy;
-    c.position[0]=src.x-15.24f*c.front[0]-.05f*z;
-    c.position[1]=7.08f-15.24f*sy;
-    c.position[2]=src.z-15.24f*c.front[2]+.05f*x;
+    c.position[0]=src.x-arm.reach*c.front[0]-arm.side*z;
+    c.position[1]=arm.rise-arm.reach*sy;
+    c.position[2]=src.z-arm.reach*c.front[2]+arm.side*x;
     vr::WalkAnchor seat;
     auto observer=seat.measure(c,avatar,15.3f,9.2f,desk*rad,0);
     if(fit) {
@@ -418,7 +421,7 @@ static Result route(Config c,bool pan=true,bool look=true,bool regrip=false,bool
     std::vector<float> nearArea,centreArea,farArea;
     float bodyError=0,travel=0;
     vr::SeatFit fitted;
-    if(c.lensAim) r.control.frameStereo(overlap({0,0,-13,0,0},0,0,0,&fitted).aim);
+    if(c.lensAim) r.control.frameStereo(overlap({0,0,-13,0,0},0,0,0,&fitted,c.arm).aim);
     std::vector<float> fitNear,fitCentre,fitFar;
     int oldX=0,changes=0,errors=0;
     int baseline=0,counts=0,strokes=0,engaged=0,answered=0;
@@ -454,9 +457,9 @@ static Result route(Config c,bool pan=true,bool look=true,bool regrip=false,bool
             sourceError.push_back(std::abs(err));frameError.push_back(std::abs(rendered));
             pitchError.push_back(std::abs(r.pitch-r.tilt));
             if(!quiet) {
-                const auto lens=overlap(r.scenes.front(),r.seenDesk,r.head,r.tilt);
+                const auto lens=overlap(r.scenes.front(),r.seenDesk,r.head,r.tilt,nullptr,c.arm);
                 nearArea.push_back(lens.close);centreArea.push_back(lens.mid);farArea.push_back(lens.distant);
-                const auto guard=overlap(r.scenes.front(),r.seenDesk,r.head,r.tilt,&fitted);
+                const auto guard=overlap(r.scenes.front(),r.seenDesk,r.head,r.tilt,&fitted,c.arm);
                 fitNear.push_back(guard.close);fitCentre.push_back(guard.mid);fitFar.push_back(guard.distant);
             }
             if(std::strstr(r.control.message(),"Unexpected") || std::strstr(r.control.message(),"stopped")) ++errors;
@@ -919,6 +922,11 @@ static void run() {
     route(frame);
     route(frame,false,true);
     route(frame,true,true,true);
+    // Shorter wheel reach reconstructed from the headset session.
+    // Apply the same two-eye visibility thresholds to both setups.
+    frame.name="Wide";
+    frame.arm={14.189f,6.35f,0,true};
+    route(frame);route(frame,false,true);route(frame,true,true,true);
     route({"swaps",60,80,0,1},true,true,true);
     route({"reversals",80,80,0,1,.45f,144,.221f,45});
     route({"slow",30,80,0,1,.55f,144,.221f,70});

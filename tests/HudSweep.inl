@@ -46,7 +46,7 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             std::fill(ink.begin()+w*row+l,ink.begin()+w*row+r,rgba);
     };
     const unsigned top=layout->skills.top;
-    for(float curvature:{0.f,50.f,100.f})for(unsigned y:{165u,top-1,top,top+1,503u})
+    for(float curvature:{0.f,P::defaultCurve,50.f,100.f})for(unsigned y:{165u,top-1,top,top+1,503u})
     for(unsigned x:{285u,480u,675u}) {
         settings.hudCurve=curvature;
         auto pair=draw.prepare(f.ctx.Get(),sample,settings,1502);
@@ -112,7 +112,7 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             expect(changed(contact,180),"Gold contact missed a rendered control");
             expect(changed(apex,35),"Emitter detached from the near surface");
             ++tested;
-            if(!folder.empty() && curvature==100) {
+            if(!folder.empty() && curvature==P::defaultCurve) {
                 const auto name="pointer-"+std::to_string(x)+"-"+std::to_string(y)+(e.position[0]<0?"-L":"-R")+".ppm";
                 std::ofstream out(folder/name,std::ios::binary);
                 out<<"P6\n"<<n<<' '<<n<<"\n255\n";
@@ -121,7 +121,7 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             }
         }
     }
-    expect(skills && panels && tested==90,"Incomplete control transitions");
+    expect(skills && panels && tested==120 && panels==48 && skills==12,"Incomplete control transitions");
     std::printf("HUD sweep: %u per-eye renders, %u panel and %u skill picks, peak centre error %.3f px.\n",
                 tested,panels,skills,maxError);
 }

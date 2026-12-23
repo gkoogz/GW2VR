@@ -288,34 +288,44 @@ void continuousDesk() {
     const auto defaultView=P::fit(16.f/9,100,P::defaultDrop);
     expect(defaultView.handScale()==P::emitterScale,"Default travel reduced");
     const auto middle=defaultView.point(.5f,P::skillCenter);
-    expect(std::abs(depression(middle)-53.6325f)<.01f &&
-           std::abs(depression(defaultView.point(.5f,1))-58.5f)<.001f,"Default skill bar height");
-    expect(std::abs(depression(defaultView.point(.5f,0))+30.f)<.01f &&
-           std::abs(depression(defaultView.point(.5f,.5f))-14.25f)<.01f,"Top or centre of HUD");
-    auto originalSize=defaultView;
-    originalSize.angleY=.53f;originalSize.angleX=.53f*16.f/9;
+    expect(std::abs(depression(middle)-48.022f)<.015f &&
+           std::abs(depression(defaultView.point(.5f,1))-51.5f)<.001f,"Default skill bar height");
+    expect(std::abs(depression(defaultView.point(.5f,0))+20.f)<.01f &&
+           std::abs(depression(defaultView.point(.5f,.5f))-15.75f)<.01f,"Top or centre of HUD");
     const auto head=pose();
     const auto neutral=defaultView.emitter(.5f,.5f,head,head);
     expect(distance(neutral,P::neutralEmitter)<.00001f,"Moving the hand centre moved the neutral origin");
-    // The old scale and tilt define an independent reference for the
-    // actual button row. Compare the full width in angular units.
-    float drift=0;
-    for(int i=-18;i<=18;++i)for(float v:{.895f,.945f,.97f}){
-        const float u=.5f+i*.01f,tilt=P::defaultDrop*P::rad-std::atan(std::sinh(.11f*.53f));
-        const float a=2*(u-.5f)*.53f*(16.f/9),b=2*(.945f-v)*.53f;
-        const float y=std::tanh(b),z=std::cos(a)/std::cosh(b);
-        const P::Point prior{P::distance*std::sin(a)/std::cosh(b),
-            P::distance*(y*std::cos(tilt)-z*std::sin(tilt)),
-            P::distance*(z*std::cos(tilt)+y*std::sin(tilt))};
-        drift=std::max(drift,2*std::asin(distance(prior,originalSize.point(u,v))/(2*P::distance))/P::rad);
+    const auto angle=[](P::Point a,P::Point b){
+        const auto len=[](P::Point p){return std::hypot(p.x,p.y,p.z);};
+        return std::acos(std::clamp((a.x*b.x+a.y*b.y+a.z*b.z)/(len(a)*len(b)),-1.f,1.f))/P::rad;
+    };
+    const auto below=defaultView.point(.5f,P::skillCenter+.001f);
+    const float tilt=std::atan2(middle.z-below.z,middle.y-below.y)/P::rad;
+    const float height=distance(defaultView.point(.5f,0),defaultView.point(.5f,1));
+    const float span=angle(defaultView.point(1,0),defaultView.point(1,1));
+    // Independent measurements of the 0.9.50.16 transverse sphere.
+    const float oldEdge=1/std::cosh(44.25f*P::rad*16/9);
+    const float oldSpan=2*std::asin(oldEdge*std::sin(44.25f*P::rad))/P::rad;
+    expect(tilt>26 && tilt<32 && span>54 && span>oldSpan+14,"Outer columns pinched or skills too flat");
+    for(int col=0;col<=100;++col) {
+        const float u=col/100.f;
+        const float column=distance(defaultView.point(u,0),defaultView.point(u,1));
+        expect(std::abs(column/height-1)<.0001f,"Outer columns shorter than centre");
+        for(float v:{.02f,.5f,.94f}) {
+            const float width=distance(defaultView.point(u+.001f,v),defaultView.point(u-.001f,v));
+            const float row=distance(defaultView.point(u,v+.001f),defaultView.point(u,v-.001f));
+            expect(std::abs(width/row*9/16-1)<.001f,"Default surface distorted a square");
+        }
     }
-    expect(drift<.55f,"Skill row changed apparent size or location");
+    std::printf("HUD edge span %.2f of 71.5 degrees (previous %.2f of 88.5), skills %.2f down, tilt %.2f from vertical.\n",
+                span,oldSpan,depression(middle),tilt);
     // Check the whole grid against the observed asymmetric frusta. A
     // conformal mapping can still put side controls far beyond both eyes.
     constexpr unsigned total=201*101;
     std::array<bool,total> reached{};
-    for(bool enlarged:{false,true})for(float yaw:{0.f,-30.f,30.f})for(float pitch:{0.f,-20.f,-30.f}){
-        if(!enlarged && yaw)continue;
+    for(bool standard:{false,true})for(float yaw:{0.f,-30.f,30.f})for(float pitch:{0.f,-20.f,-30.f}){
+        if(!standard && yaw)continue;
+        const auto smaller=P::fit(16.f/9,P::minSize,P::defaultDrop);
         float m[2][16]{};
         for(int i=0;i!=2;++i){
             auto eye=pose(i?.032f:-.032f,yaw,pitch);
@@ -325,40 +335,39 @@ void continuousDesk() {
         }
         unsigned either=0,both=0;
         for(unsigned j=0;j<=100;++j)for(unsigned i=0;i<=200;++i){
-            const auto p=(enlarged?defaultView:originalSize).point(i/200.f,j/100.f);
+            const auto p=(standard?defaultView:smaller).point(i/200.f,j/100.f);
             unsigned visible=0;
             for(const auto& mat:m){
                 auto clip=[&](int k){return p.x*mat[k]+p.y*mat[k+4]+mat[k+8]+p.z*mat[k+12];};
                 if(std::max(std::abs(clip(0)),std::abs(clip(1)))<clip(3))++visible;
             }
-            if(enlarged && visible==2)reached[j*201+i]=true;
+            if(standard && visible==2)reached[j*201+i]=true;
             if(!yaw && i>=64 && i<=136 && j>=90 && j<=97)
                 expect(visible==2,"Skill row lost in one eye");
             either+=visible>=1;both+=visible==2;
         }
         if(yaw)continue;
-        if(enlarged) {
-            // At +30 above level the outer controls take a glance to
-            // the side. Verify binocular reach across the whole sheet.
-            expect(either>=total*(pitch==0?.86f:pitch==-20?.87f:.775f) &&
-                   both>=total*(pitch==0?.649f:pitch==-20?.66f:.585f),"Extended HUD beyond intended reach");
-        } else if(pitch!=-20)
-            expect(either>=total*.99f && both>=total*(pitch==0?.89f:.985f),
-                   "Outer controls at the former scale");
         std::printf("HUD %s at %.0f deg: %u/%u both, %u either.\n",
-                    enlarged?"expanded":"original",pitch,both,total,either);
+                    standard?"default":"small",pitch,both,total,either);
+        if(standard) {
+            expect(either>=total*.92f && both>=total*.76f,"Default controls beyond intended reach");
+        } else if(pitch!=-20)
+            expect(either>=total*.99f && both>=total*.89f,"Outer controls at the small scale");
     }
     expect(std::all_of(reached.begin(),reached.end(),[](bool q){return q;}),
            "HUD pixels outside binocular reach through 30-degree turns");
-    std::printf("Paired surface sweep %u steps, %u crossings, largest step %.3f mm, scale error %.6f, "
-                "skill drift %.3f degrees.\n",checks,seams,1000*largest,worstRatio,drift);
+    std::printf("Paired surface sweep %u steps, %u crossings, largest step %.3f mm, scale error %.6f.\n",
+                checks,seams,1000*largest,worstRatio);
 }
 void placement(){
     Settings s;
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
            s.hudCurve==P::defaultCurve,"HUD defaults");
     auto panel=P::fit(16.f/9,s.hudSize,s.skillDrop);
-    expect(depression(panel.point(.5f,.895f))>49.f && depression(panel.point(.5f,1))<59,
+    // Reserve room for a boot half a metre behind the avatar centre
+    // at the reproduced Fixed Mode zoom, including the upper paint.
+    const auto boot=std::atan2(7.826f,8.574f-.50f)/P::rad;
+    expect(depression(panel.point(.5f,.895f))>boot+.5f && depression(panel.point(.5f,1))<52,
            "Skills cover the avatar or sit outside the bottom of the measured view");
     for(bool left:{true,false}){
         auto e=pose(left?-.016f:.016f);
@@ -366,7 +375,7 @@ void placement(){
         e.down=left?-1.74230444f:-1.724025f;e.up=left?1.16351247f:1.17566f;
         for(float curve:{0.f,40.f,100.f}){
             const auto main=P::fit(16.f/9,s.hudSize,s.skillDrop,curve);
-            expect(std::abs(depression(main.point(.5f,0))+30.f)<.001f,"Upper edge moved with curvature");
+            expect(std::abs(depression(main.point(.5f,0))+20.f)<.001f,"Upper edge moved with curvature");
             for(float u:{0.f,.15f,.5f,.85f,1.f})for(float v:{0.f,.72f,1.f})
                 verifyPoint(main,e,u,v,2,u==.5f && v<1);
             for(float u:{.32f,.5f,.68f})verifyPoint(main,e,u,.93f,2);
@@ -1099,7 +1108,7 @@ struct Fixture {
             return rgba;
         };
         unsigned peak=0,changed=0;
-        for(float curve:{0.f,65.f,100.f})for(float side:{-.032f,.032f}){
+        for(float curve:{0.f,P::defaultCurve,65.f,100.f})for(float side:{-.032f,.032f}){
             options.hudCurve=curve;
             const auto e=pose(side,side*410.f,-9);
             const unsigned was=changed;
@@ -1260,7 +1269,8 @@ struct Fixture {
         auto l=eye(le,le,f->camera,pair);
         auto r=eye(re,re,f->camera,pair);
         expect(!l.center && !r.center && l.skill.count>500 && r.skill.count>500 &&
-               l.skill.cy()>H*.85f && l.skill.cy()<H*.97f,"Skill row or center clearance");
+               l.skill.cy()>H*.775f && l.skill.cy()<H*.84f && std::abs(l.skill.cy()-r.skill.cy())<.25f,
+               "Skill row or center clearance");
         expect(l.nearName.count>20 && r.nearName.count>20 && l.farName.count>20 && r.farName.count>20,
                "Missing world labels");
         auto distance=[](const Color& left,const Color& right) {return left.cx()-right.cx();};

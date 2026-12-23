@@ -71,6 +71,7 @@ struct PointerInput {
     float position[3]{},front[3]{},up[3]{};
     uint64_t generation{},epoch{};
     bool orbit{};
+    uint64_t travel{};
     static PointerInput bind(PointerMap map,const good_render::Camera& camera,const PointerRig& rig) noexcept {
         PointerInput input{map};
         std::copy_n(camera.position,3,input.position);
@@ -103,7 +104,7 @@ bool locatePointer(Frame& f,const PointerRig& rig,uint64_t now) noexcept {
     if(!contact.z) return false;
     auto next=p.grid(contact,g.x,g.y,g.width,g.height);
     if(!next) return false;
-    next.presses=g.presses;next.epoch=g.epoch;
+    next.presses=g.presses;next.epoch=g.epoch;next.travel=g.travel;
     next.inverseMetres=g.inverseMetres;next.orbit=g.orbit;next.route=g.route;
     f.grid=next;f.cursorContact=contact;
     f.cursorX=(int(contact.x*g.width)+.5f)/g.width;

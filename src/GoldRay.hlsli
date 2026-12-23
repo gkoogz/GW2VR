@@ -97,8 +97,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         float len=length(d);
         float2 along=d/max(len,.1);
         float halfWidth=max(1.6,.43*r);
-        // Fade well before the contact. A short hint leaves the
-        // destination clear, including on the inventory.
+        // Carry the taper close to the contact. Leave a clean gap
+        // before the ring, including on inventory controls.
         v.offset=float2(corner.x,2*corner.y-1);
         pixel=from+along*(corner.x*max(0,len-r*.8))+
               float2(-along.y,along.x)*halfWidth*v.offset.y;
@@ -143,7 +143,7 @@ float4 pointerPS(PointerVertex v):SV_Target {
         float d=abs(v.offset.y);
         float core=1-smoothstep(.08,.52,d);
         float rim=1-smoothstep(.44,.98,d);
-        float alpha=(.16*rim+.49*core)*(1-smoothstep(.06,.66,v.offset.x));
+        float alpha=(.16*rim+.49*core)*(1-smoothstep(.26,.91,v.offset.x));
         return float4(lerp(float3(.035,.011,.001),float3(1,.57,.093),core),1)*alpha;
     }
     [branch] if(v.border==-2){

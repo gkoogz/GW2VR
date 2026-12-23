@@ -76,11 +76,11 @@ int main(){
         REQUIRE(orbit(w,3,2,false) && CameraPackets::tagged(tag));
     };
     original=mockRead;first=0;limit=UINTPTR_MAX;
-    const auto deliver=[&](ULONG packet,LONG x,LONG y,USHORT flags=0u,USHORT data=0u) {
+    const auto deliver=[&](ULONG packet,LONG x,LONG y,USHORT flags=0u,USHORT data=0u,USHORT mode=0u) {
         RAWINPUT raw{};
         raw.header.dwType=RIM_TYPEMOUSE;raw.header.dwSize=sizeof(raw);raw.header.wParam=RIM_INPUT;
         raw.data.mouse.lLastX=x;raw.data.mouse.lLastY=y;raw.data.mouse.usButtonFlags=flags;
-        raw.data.mouse.usButtonData=data;
+        raw.data.mouse.usButtonData=data;raw.data.mouse.usFlags=mode;
         raw.data.mouse.ulExtraInformation=packet;
         UINT bytes=sizeof(raw);
         REQUIRE(readMouse(nullptr,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==sizeof(raw));
@@ -452,6 +452,205 @@ int main(){
             REQUIRE(!displaced && restores==128);
             cursorPos=saved;orbitCursor=keep;lastHover=last;
             passedThrough=pass;keptPoints=kept;retainUntil=0;
+        }
+        // Polling can see a camera recenter before, during or well after
+        // a click. A stalled presenter must never turn it into hand travel.
+        // Model both SetCursorPos requests and an already displaced OS
+        // sample. Neither fixture touches the actual desktop.
+        {
+            const POINT saved=cursorPos,keep=orbitCursor.load(),last=lastHover.load();
+            const auto pass=passedThrough,kept=keptPoints.load();
+            previousPosition=mockPosition;
+            unsigned displaced=0,restores=0,wrongNext=0;
+            for(unsigned i=0;i!=96;++i) {
+                clearField();manualDrag=false;physicalButtons=0;lastOrbitEnd=0;
+                turnUntil=retainUntil=0;
+                physicalRight=physicalLeft=hide=false;
+                cursorPos={665,408};
+                const POINT wrong=(i%3)==0?POINT{78,140}:(i%3)==1?POINT{1233,708}:POINT{324,594};
+                orbitCursor=i%3==0?wrong:POINT{99,125};
+                ui->time=GetTickCount64();
+                submitPointer(request,ui);
+                physicalLeft=true;
+                deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+                const auto before=drain();
+                REQUIRE(!before.empty() && before.back().message==WM_LBUTTONDOWN &&
+                        before.back().lParam==pos);
+                physicalLeft=false;
+                deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
+                REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+                auto after=drain();
+                REQUIRE(!after.empty() && after.back().message==WM_LBUTTONUP && after.back().lParam==pos);
+                auto expired=clickAnchor.load();
+                expired.through=GetTickCount64()-1;
+                clickAnchor=expired;
+                if(i&1)orbitWindow=w; // the next automatic camera step
+                for(int retry=0;retry!=2;retry++)
+                    if(restorePosition(wrong.x,wrong.y))++restores;
+                // A late sample can already be at the camera's position
+                // even if a later reset request was intercepted.
+                cursorPos=wrong;
+                CURSORINFO warpedOs{sizeof(CURSORINFO),CURSOR_SHOWING,nullptr,wrong};
+                POINT picked{};
+                if(!pointing(w,warpedOs,picked) || picked.x!=665 || picked.y!=408) ++displaced;
+                orbitWindow=nullptr;
+                REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,MAKELPARAM(wrong.x-25,wrong.y-37)));
+                drain();
+                if(!pointing(w,warpedOs,picked) || picked.x!=665 || picked.y!=408) ++displaced;
+                const int step=(i&2)?1:-1;
+                cursorPos.x+=step;
+                deliver(0,step,0);
+                warpedOs.ptScreenPos=cursorPos;
+                if(!pointing(w,warpedOs,picked) || picked.x!=665+step || picked.y!=408)++wrongNext;
+            }
+            std::printf("96 delayed restores: %u/192 displaced, %u/192 prevented, %u/96 first counts lost.\n",
+                        displaced,restores,wrongNext);
+            REQUIRE(!displaced && restores==192 && !wrongNext);
+            clearField();cursorPos=saved;orbitCursor=keep;lastHover=last;
+            passedThrough=pass;keptPoints=kept;retainUntil=0;
+        }
+        // Real raw packets, window events and XR polling are independent.
+        // Exercise the actual hand coordinates for both subsequent clicks
+        // and deliberate steering, including raw input arriving first.
+        {
+            const auto saved=cursorPos;
+            const auto pass=passedThrough,kept=keptPoints.load();
+            previousPosition=mockPosition;
+            const POINT real{665,408},reset{1188,694};
+            const auto wrong=MAKELPARAM(reset.x-25,reset.y-37);
+            auto button=[&](UINT message,WPARAM keys,LPARAM position,LPARAM expected){
+                REQUIRE(PostMessageW(w,message,keys,position));
+                const auto events=drain();
+                REQUIRE(!events.empty() && events.back().message==message && events.back().lParam==expected);
+            };
+            auto pointAt=[&](POINT screen,POINT expected){
+                CURSORINFO os{sizeof(CURSORINFO),CURSOR_SHOWING,nullptr,screen};
+                POINT selected{};
+                const bool found=pointing(w,os,selected);
+                if(!found || selected.x!=expected.x || selected.y!=expected.y)
+                    std::fprintf(stderr,"Expected %ld %ld, got %ld %ld, registered %d, click %d.\n",
+                        expected.x,expected.y,selected.x,selected.y,int(hand.engaged()),int(clickAnchor.load().released));
+                REQUIRE(found && selected.x==expected.x && selected.y==expected.y);
+            };
+            for(unsigned mode=0;mode<32;++mode) {
+                clearField();physicalButtons=pressKeys=0;manualDrag=hide=physicalRight=false;
+                turnUntil=retainUntil=lastOrbitEnd=0;
+                ui->time=GetTickCount64();
+                auto visible=request;
+                visible.original.field.sourceX=640.5f/1280;
+                visible.original.field.sourceY=371.5f/743;
+                visible.travel=hand.travel.load();
+                submitPointer(visible,ui);
+                if(mode&16)clearField(true); // late source before down
+                physicalLeft=true;
+                cursorPos=real;
+                if(mode&1) {
+                    button(WM_LBUTTONDOWN,MK_LBUTTON,pos,pos);
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                } else {
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                    cursorPos=reset;
+                    pointAt(reset,real);
+                    button(WM_LBUTTONDOWN,MK_LBUTTON,wrong,pos);
+                }
+                cursorPos=reset;
+                if(mode&2)deliver(0,1,-1);
+                if(mode&4)clearField(true); // missed projection deadline
+                if(mode&8)deliver(ULONG(tag),0,0);
+                REQUIRE(hand.engaged() && restorePosition(reset.x,reset.y));
+                REQUIRE(PostMessageW(w,WM_MOUSEMOVE,MK_LBUTTON,wrong));
+                drain();
+                REQUIRE(!manualDrag);
+                pointAt(reset,real);
+                physicalLeft=false;
+                deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
+                button(WM_LBUTTONUP,0,wrong,pos);
+                submitPointer(visible,ui);
+                if(mode&16){
+                    // A fast second click at that UI position is still
+                    // the same control. A camera warp is not a drag.
+                    physicalLeft=true;
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                    button(WM_LBUTTONDBLCLK,MK_LBUTTON,wrong,pos);
+                    physicalLeft=false;
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
+                    button(WM_LBUTTONUP,0,wrong,pos);
+                }
+                pointAt(reset,real);
+                switch(mode%8) {
+                case 0:
+                    cursorPos={real.x+2,real.y};
+                    deliver(0,1,0);
+                    pointAt(cursorPos,cursorPos);
+                    break;
+                case 1:
+                    deliver(0,0,0,0,0,MOUSE_MOVE_ABSOLUTE);
+                    pointAt(reset,reset);
+                    break;
+                case 2:
+                    ++visible.epoch;submitPointer(visible);
+                    pointAt(reset,reset);
+                    break;
+                case 3:
+                    ++visible.generation;submitPointer(visible);
+                    pointAt(reset,reset);
+                    break;
+                case 4:
+                    focus=nullptr;
+                    REQUIRE(!restorePosition(reset.x,reset.y));
+                    REQUIRE(PostMessageW(w,WM_KILLFOCUS,0,0));
+                    drain();focus=w;
+                    pointAt(reset,reset);
+                    break;
+                case 5:
+                    physicalLeft=true;
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                    button(WM_LBUTTONDOWN,MK_LBUTTON,wrong,pos);
+                    hide=true;
+                    for(int i=0;i<4;++i)deliver(0,1,0);
+                    REQUIRE(manualDrag && !hand.engaged());
+                    physicalLeft=hide=false;
+                    deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
+                    button(WM_LBUTTONUP,0,wrong,wrong);
+                    break;
+                case 6:
+                    deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+                    REQUIRE(!hand.engaged());
+                    break;
+                case 7:
+                    clearField();
+                    REQUIRE(!restorePosition(reset.x,reset.y));
+                    pointAt(reset,reset);
+                    break;
+                }
+                REQUIRE(!hand.engaged());
+            }
+            // Only complete right taps may retain their original menu
+            // position. A right drag still belongs to the grip.
+            for(bool rawFirst:{true,false}) {
+                clearField();turnUntil=manualUntil=aimUntil=0;
+                physicalButtons=0;physicalLeft=physicalRight=hide=manualDrag=false;
+                enableFor(w);cursorPos=real;
+                submitPointer(request,ui);
+                grip.allow(true);physicalRight=true;
+                if(rawFirst)deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+                REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,pos));
+                REQUIRE(drain().empty() && grip.owns(w));
+                if(!rawFirst)deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+                cursorPos=reset;physicalRight=false;
+                deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_UP);
+                REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,wrong));
+                const auto menu=drain();
+                REQUIRE(menu.size()==2 && menu[0].message==WM_RBUTTONDOWN &&
+                        menu[1].message==WM_RBUTTONUP && menu[0].lParam==pos && menu[1].lParam==pos);
+                REQUIRE(!grip.owns(w) && hand.engaged());
+                pointAt(reset,real);
+                grip.allow(false);
+            }
+            clearField();cursorPos=saved;passedThrough=pass;keptPoints=kept;
+            std::puts("PASS: both orders of raw right taps preserved the menu point.");
+            std::puts("PASS: 32 press sequences with recentering, lost frames, repeats, first motion and drag takeover.");
         }
         // A jump from the skill bar to the ground has a depth
         // measurement in flight. Update the hover before the original

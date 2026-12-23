@@ -39,6 +39,7 @@ Settings Settings::read(const std::filesystem::path& path) {
     std::ifstream in(path);
     in.imbue(std::locale::classic());
     int version = 0;
+    unsigned layoutRevision=0;
     if (!(in >> version) || (version < 1 || version > 3) ||
         !(in >> s.width >> s.distance >> s.height >> s.cursor >> s.stereo >> s.strength >> s.focus))
         return {};
@@ -83,7 +84,10 @@ Settings Settings::read(const std::filesystem::path& path) {
                                         if(in >> names) {
                                             s.nameSize=names;
                                             bool adaptive;
-                                            if(in >> adaptive)s.adaptiveWorld=adaptive;
+                                            if(in >> adaptive) {
+                                                s.adaptiveWorld=adaptive;
+                                                in >> layoutRevision;
+                                            }
                                         }
                                     }
                                 }
@@ -93,6 +97,12 @@ Settings Settings::read(const std::filesystem::path& path) {
                 }
             }
         }
+    }
+    // Only migrate the unchanged widescreen preset. A trailing field
+    // keeps v3 readable on rollback and allows choosing the old values.
+    if(!layoutRevision && s.hudSize==100.f && s.skillDrop==58.5f && s.hudCurve==100.f) {
+        s.skillDrop=HudPlacement::defaultDrop;
+        s.hudCurve=HudPlacement::defaultCurve;
     }
     s.clamp();
     return s;
@@ -111,7 +121,7 @@ bool Settings::write(const std::filesystem::path& path) const {
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
         << ' ' << wheelZoom << ' ' << eyePixels << '\n'
-        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << '\n';
+        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << " 1\n";
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }

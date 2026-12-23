@@ -382,8 +382,8 @@ void headsetFit() {
     const auto high=wide.aim(8.45f,1.27f,70*rad,16.f/9.f,15.24f);
     const float raised=.68f;
     for(float yaw : {-1.f,0.f,1.f}) {
-        const auto a=high.cover(yaw,raised,.12f);
-        const auto capture=raised+a.pitch;
+        const auto advanced=high.cover(yaw,raised,.12f);
+        const auto capture=raised+advanced.pitch;
         require(capture>18*rad && capture<25*rad && raised-capture<=20.01f*rad,
                 "Upward head turn lost the river horizon or overhead target");
         for(float v : {raised,.80f,.90f,1.f,1.2f}) {
@@ -510,6 +510,81 @@ void headsetFit() {
     fit.reset();
     require(fit.aim(orig,70*rad).budget==0.f,"another map inherited the lens correction");
     std::printf("Frame seat %.3f m back, %.3f m up. 720 pivots, no shift at fixed zoom.\n",back,height);
+}
+
+void deskSetback() {
+    const auto& eye=vr::audit::frameLenses;
+    const float rad=StereoFraming::rad;
+    const auto optics=StereoFraming::from(std::atan(eye[0].down),std::atan(eye[0].up),
+        std::atan(eye[1].down),std::atan(eye[1].up),std::atan(eye[0].left),std::atan(eye[1].right));
+    auto narrow=optics;
+    narrow.left=narrow.right=0;
+    WalkAvatar a{{4,9,3},true};
+    WalkAnchor anchor;
+    auto sample=[&](const good_render::Camera& c,SeatFit& fit,OrbitSample z,StereoFraming f) {
+        auto o=anchor.measure(c,a,15.3f,9.2f,0,0);
+        require(o.valid && fit.apply(c,o,z,f),"Invalid horizontal framing");
+        return o;
+    };
+    const auto metres=[&](const WalkObserver& o) {
+        return std::hypot(a.position[2]-o.pos[2],a.position[0]-o.pos[0]);
+    };
+    // The former joint fit remains the height reference. Exercise the
+    // approach to first person, compact windows and wide views.
+    unsigned steps=0;
+    for(float aspect:{.8f,1.f,4.f/3,16.f/9,21.f/9})for(float pivot:{1.65f,4.f,6.35f,9.f}) {
+        float last=0;
+        SeatFit oldFit,newFit;
+        for(int i=1;i<=230;++i){
+            const float reach=.1f*i;
+            auto c=camera(a,0,0,reach);
+            c.aspect=aspect;c.position[1]+=pivot-1.9f;
+            const OrbitSample z{reach,pivot,0,true};
+            const auto base=sample(c,oldFit,z,narrow);
+            const auto seat=sample(c,newFit,z,optics);
+            const float back=metres(seat),prior=metres(base);
+            require(std::abs(seat.pos[1]-base.pos[1])<.00001f,"Pullback altered height");
+            require(back>=prior-.0001f && back<=prior+1.1001f && back>=last-.0001f,
+                    "Wheel reversed with horizontal pullback");
+            if(prior<=2.5f || aspect<=1.f)require(std::abs(back-prior)<.0001f,"Changed tight framing");
+            last=back;++steps;
+        }
+    }
+    // Reconstruct a 16:9 zoom that yielded 7.802 m back and 7.826 m
+    // above the feet. Sweep the entire orbit without moving the desk.
+    constexpr OrbitSample z{14.189f,6.35f,0,true};
+    SeatFit oldFit,newFit;
+    unsigned views=0;
+    float minimumSide=100,minimumVertical=100,peakNear=0;
+    WalkObserver ref{};
+    for(int yaw=-180;yaw<180;yaw+=2)for(int pitch=-88;pitch<=88;pitch+=2) {
+        auto c=camera(a,-pitch*rad,-yaw*rad,z.reach);
+        c.fov=70.015f*rad;c.position[1]+=z.rise-1.9f;
+        const auto seat=sample(c,newFit,z,optics);
+        if(!views) {
+            ref=seat;
+            const auto was=sample(c,oldFit,z,narrow);
+            const float h=seat.pos[1]-a.position[1],back=metres(seat);
+            require(std::abs(metres(was)-7.802f)<.002f && std::abs(h-7.826f)<.002f &&
+                    back>8.55f && back<8.65f && std::atan2(h,back)<42.5f*rad,
+                    "Long zoom did not clear the skill row");
+            std::printf("Fixed seat %.3f -> %.3f back, %.3f high, feet %.2f -> %.2f deg down.\n",
+                        metres(was),back,h,std::atan2(h,metres(was))/rad,std::atan2(h,back)/rad);
+        }
+        same(vec(ref.pos),vec(seat.pos),"Head rotation moved the desk");
+        const float v=std::tan(.5f*c.fov),h=v*c.aspect;
+        const auto& t=seat.local.translation;
+        const float side=(t[2]*h-std::abs(t[0]))/std::hypot(1.f,h);
+        const float vertical=((t[2]+2.f)*v-std::abs(t[1]))/std::hypot(1.f,v);
+        minimumSide=std::min(minimumSide,side);
+        minimumVertical=std::min(minimumVertical,vertical);
+        peakNear=std::max(peakNear,std::abs(t[1])/v-t[2]);
+        if(std::abs(pitch)<=18)require(seat.margin>=SeatFit::reserve-.001f,"Exposed near horizon");
+        ++views;
+    }
+    require(minimumSide>=SeatFit::reserve && minimumVertical>=SeatFit::reserve,"Pullback lost clearance");
+    std::printf("Fixed seat %u wheel samples, %u views, side %.3f m, vertical at 2 m %.3f m, "
+                "worst near gap along capture axis %.3f m.\n",steps,views,minimumSide,minimumVertical,peakNear);
 }
 
 void cameraModes() {
@@ -1099,7 +1174,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }
