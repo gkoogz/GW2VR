@@ -78,10 +78,11 @@ void timing(Device& eyes,bool warp) {
     check(eyes.gpu->CreateTexture2D(&desc,nullptr,&target),"Timing target");
     check(eyes.gpu->CreateRenderTargetView(target.Get(),nullptr,&view),"Timing RT");
     unsigned valid=0;
+    uint64_t previous=0;
     for(unsigned i=1;i<=70;++i) {
-        // One disjoint query interval per seven pairs. Old-session
-        // results must be discarded when the capture generation changes.
-        meter.start(ctx,i<=7?1:2);
+        // The timestamp describes its submitting pair, even when collected
+        // on a different pair. Change generation just after the first query.
+        meter.start(ctx,i<=4?1:2,500+i);
         float rgba[]={.12f,.4f,float(i)/70,1.f};
         ctx->ClearRenderTargetView(view.Get(),rgba);
         meter.finish(ctx);
@@ -89,11 +90,14 @@ void timing(Device& eyes,bool warp) {
         expect(std::isfinite(span) && span>=0 && meter.take()==0,"Invalid or duplicate GPU duration");
         if(span>0) {
             ++valid;
-            expect(i%7==0 && i>14,"Timing leaked across refresh or generation");
+            const auto tag=meter.tag();
+            expect(tag>=508 && tag%4==0 && tag<500+i && tag>previous,
+                   "GPU time came from another generation, a duplicate or the collecting pair");
+            previous=tag;
         }
-        if(i%7==0) {ctx->Flush();Sleep(3);}
+        if(i%4==0) {ctx->Flush();Sleep(3);}
     }
-    expect(valid<=8 && (warp || valid>0),"Expected hardware timestamp samples");
+    expect(valid<=16 && (warp || valid>0),"Expected at most 16 valid timing samples after restart");
     std::printf("PASS: asynchronous GPU timing, %u usable results over 70 draws.\n",valid);
 }
 void verifyNeutral(Device& device,ID3D11ShaderResourceView* view,UINT w,UINT h,int expected=38) {
