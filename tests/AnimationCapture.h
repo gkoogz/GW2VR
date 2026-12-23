@@ -6,6 +6,13 @@
 #include <unordered_map>
 
 namespace vr {
+#ifdef GW2VR_TEST_DELAY
+namespace test {
+// Simulate pending queries in WorldTransitionTests only. No CPU sleep,
+// GPU work or command-line timing override in the add-on.
+inline unsigned sceneDelayMs{},poseDelayMs{};
+}
+#endif
 // On intervening frames refresh vertex constants and a bounded set of
 // player vertex streams. Keep references on the producer for one full scene
 // so the driver cannot recycle a buffer address under a live match.
@@ -82,7 +89,13 @@ class AnimationCapture {
         Ptr<ID3D11Buffer> geometry;
         UINT vertexBytes{},indexBytes{};
     };
+    static constexpr size_t regularSlots=3;
+    // Busy readbacks should not force the next game tick to miss the
+    // player. Two smaller slots can carry the body and a limited set
+    // of independent camera witnesses. They never wait on an older slot.
     struct Pending {
+        enum Need : uint8_t { Optional, Body, Witness };
+        static constexpr unsigned bodyRows=96,bodyBytes=2u<<20,viewRows=48;
         StagePool pool{AnimationFrame::maxBytes};
         ConstantReadback constants;
         std::shared_ptr<AnimationFeed> feed;
@@ -95,7 +108,10 @@ class AnimationCapture {
         float opaqueFov{},opaqueAspect{};
         bool filtered{};
         unsigned vertexBytes{},reservedRows{},reservedBytes{};
-        std::array<uint8_t,AnimationFrame::maxSlots+1> protectedSlot{};
+        std::array<Need,AnimationFrame::maxSlots+1> need{};
+        bool compact{};
+        unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
+        unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
         good_render::Camera camera{};
@@ -106,7 +122,7 @@ class AnimationCapture {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
             nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
-            seen.fill(0);hits.fill(0);protectedSlot.fill(0);
+            seen.fill(0);hits.fill(0);need.fill(Optional);compact=false;
             vertexBytes=reservedRows=reservedBytes=0;
         }
         void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();constants.clear();}
@@ -115,7 +131,7 @@ class AnimationCapture {
     std::unordered_map<Mesh,Binding,Hash> entries_,previous_;
     std::shared_ptr<AnimationFeed> previousFeed_;
     std::shared_ptr<AnimationFeed> source_;
-    std::array<Pending,3> ring_;
+    std::array<Pending,regularSlots+2> ring_;
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11DeviceContext1> ctx1_;
     Pending* writing_{};
@@ -166,6 +182,7 @@ class AnimationCapture {
         if(!p.partial) {
             p.partial=std::make_shared<AnimationFrame>();
             p.partial->camera=p.camera;p.partial->player=p.player;
+            p.partial->compact=p.compact;
             p.partial->time=p.time;p.partial->ordinal=p.ordinal;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
@@ -263,7 +280,7 @@ class AnimationCapture {
             it=entries_.find(mesh.streamKey());
         if(it==entries_.end() || it->second.ambiguous) return;
         const auto& entry=it->second;
-        if(p.seen[entry.slot]==2) return;
+        if(p.seen[entry.slot]==2 || (p.compact && p.need[entry.slot]==Pending::Optional)) return;
         const PlayerGeometry::Piece* part=nullptr;
         if(!it->first.vb) {
             part=p.feed->piece(entry.slot);
@@ -319,11 +336,11 @@ class AnimationCapture {
         if(p.seen[slot]) {p.seen[slot]=2;return;}
         p.seen[slot]=1;
         const auto rounded=AnimationFrame::rounded(entry.bytes);
-        if(p.protectedSlot[slot]) {
+        if(p.need[slot]==Pending::Body) {
             --p.reservedRows;p.reservedBytes-=rounded;
         }
-        if(p.copies.size()+p.reservedRows>=AnimationFrame::maxRows ||
-           p.bytes+rounded+p.reservedBytes>AnimationFrame::maxBytes) return;
+        if(p.copies.size()+p.reservedRows>=p.rowLimit() ||
+           p.bytes+rounded+p.reservedBytes>p.byteLimit()) return;
         Copy row{slot,entry.bytes,{},entry.members.count>1};
         if(part && !capturePiece(c,p,row,mesh,*part)) return;
         if(!p.constants.copy(device_.Get(),c,constants.Get(),entry.bytes,row.constants))return;
@@ -417,6 +434,10 @@ private:
         if(!ctx) return;
         for(auto& p:ring_) if(p.waiting) {
             auto hr=ctx->GetData(p.early()?p.opaqueReady.Get():p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+#ifdef GW2VR_TEST_DELAY
+            if(hr==S_OK && test::poseDelayMs && p.sequence>3 &&
+               GetTickCount64()-p.time<test::poseDelayMs)continue;
+#endif
             if(hr==S_FALSE) continue;
             const auto expiry=p.animated && p.vertexBytes ? AnimationFrame::lastChance:AnimationFrame::lifetime;
             if(hr==S_OK && GetTickCount64()-p.time<=expiry) {
@@ -443,18 +464,24 @@ public:
         if(!c || !available() || writing_) return;
         poll(c);
         if(!ctx1_ && FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx1_)))) return;
-        for(auto& p:ring_) if(!p.waiting) {
+        for(size_t index=0;index<ring_.size();++index) {
+            auto& p=ring_[index];
+            if(p.waiting)continue;
+            const bool compact=index>=regularSlots;
+            if(compact && source_->pieces.empty() &&
+               (source_->origin || !previousFeed_ || previousFeed_->pieces.empty())) return;
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.constants.reset();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
+            p.compact=compact;
             filtered_=source_->ready.load(std::memory_order_acquire);
             arguments_={};
+            unsigned witnesses=0;
             // Hold space until each player binding arrives. A repeated
             // mesh needs all candidates for the identity check.
             for(const auto& pair:entries_) {
                 const auto& item=pair.second;
                 if(item.ambiguous || (filtered_ && !item.wanted(*source_))) continue;
-                arguments_.add(pair.first);
                 const auto& m=item.members;
                 bool protect=false;
                 for(unsigned j=0;j<m.count && !protect;++j) {
@@ -462,12 +489,24 @@ public:
                     protect=source_->priority[k] || (!source_->origin && previousFeed_ &&
                         previousFeed_->priority[source_->toPrevious[k]]);
                 }
-                if(!protect || p.reservedRows+m.count>AnimationFrame::maxRows ||
-                   p.reservedBytes+m.count*AnimationFrame::rounded(item.bytes)>AnimationFrame::maxBytes) continue;
-                for(unsigned j=0;j<m.count;++j) p.protectedSlot[m.slot[j]]=1;
+                if(compact && !protect) {
+                    if(witnesses>=Pending::viewRows || !item.immutable || m.count!=1 ||
+                       !source_->witness[item.slot].binding) continue;
+                    p.need[item.slot]=Pending::Witness;
+                    ++witnesses;
+                }
+                arguments_.add(pair.first);
+                if(!protect)continue;
+                if(p.reservedRows+m.count>p.rowLimit() ||
+                   p.reservedBytes+m.count*AnimationFrame::rounded(item.bytes)>p.byteLimit()) {
+                    if(compact){p.clear();return;}
+                    continue;
+                }
+                for(unsigned j=0;j<m.count;++j)p.need[m.slot[j]]=Pending::Body;
                 p.reservedRows+=m.count;
                 p.reservedBytes+=m.count*AnimationFrame::rounded(item.bytes);
             }
+            if(compact && !p.reservedRows){p.clear();return;}
 #ifdef GW2VR_FRAME_AUDIT
             for(auto& item:entries_) if(!item.second.ambiguous) {
                 const auto n=item.second.members.count;

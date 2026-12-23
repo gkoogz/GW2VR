@@ -50,7 +50,9 @@ def draw_sample(sample, packed):
     gap = ((packed >> 16) & 255) - 1
     scene, ordinal = sample[8] - ((packed >> 24) & 1), packed >> 25
     when = sample[9] - gap
-    if (not packed & 1 or not 0 <= gap <= 120 or not sample[1] <= when <= sample[0] or
+    # The captured body may advance on the same mesh for longer.
+    # Only the retained row gap is encoded here (AnimationFrame.bodySpan).
+    if (not packed & 1 or not 0 <= gap <= 240 or not sample[1] <= when <= sample[0] or
             scene < sample[2] or not 1 <= ordinal <= 0xffffffff or
             (scene, ordinal) >= (sample[8], sample[4])):
         raise ValueError("Invalid retained animation binding")

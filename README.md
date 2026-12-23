@@ -1,10 +1,10 @@
 # GW2VR
 
-**0.9.50.9** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.50.10** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
 
-**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions 0.9.50.4 through 0.9.50.9 omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
+**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions 0.9.50.4 through 0.9.50.10 omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
-[Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.9 changes](docs/Release509.md) · [0.9.50.8 checks and limits](docs/Release508.md) · [0.9.50.7 changes](docs/Release507.md) · [Rendering tests](docs/Review49.md)
+[Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.10 character motion](docs/Release5010.md) · [0.9.50.9 GPU timing](docs/Release509.md) · [Earlier measurements](docs/Release508.md) · [Rendering tests](docs/Review49.md)
 
 In **True VR Mode**, glance down for health and skills. The rest of the HUD sits around the edges of your view. Names and damage numbers with a reliable depth estimate appear in stereo near their subject. The add-on keeps supported health bars and names together, groups combat digits into hits and separates GW2's own lettering before later panels cover it. During head turns the add-on can use the same corrected camera for the moving character, its label and short particle effects. Each supported name and bar sits on an upright plane in the world. The game still decides which labels to show. See [how the interface works](docs/Interface.md) for controls, tests and limitations.
 

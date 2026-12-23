@@ -140,6 +140,9 @@ public:
                     row.slot=slot;
                 }
             }
+            // A live body can refresh beyond two capture intervals. An
+            // omitted piece must never inherit that additional lifetime.
+            if(row.time>next.time || next.time-row.time>AnimationFrame::bodySpan)continue;
             const auto bytes=AnimationFrame::rounded(row.slice.bytes);
             const auto position=next.data.size()+payload;
             const auto vertexPosition=next.vertices.size()+vertices;

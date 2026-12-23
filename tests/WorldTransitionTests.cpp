@@ -9,6 +9,7 @@
 #include "DrawFixture.h"
 #include <dxgi1_2.h>
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 using namespace vr;
@@ -1060,6 +1061,8 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
                         report.evidence.poses.earlyFence);
             std::printf("Complete, verified player poses accepted on first late check %u.\n",
                         report.evidence.poses.lastChance);
+            std::printf("Player recovery. Compact %u, same scene beyond 240 ms %u, first poll after readback %u.\n",
+                        travel.compact,travel.ownSpan,travel.afterRead);
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
             if(!warmup && report.serial) {
                 warmup=report.serial;
@@ -1070,6 +1073,10 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
                 continue;
             }
             expect(warmup && report.serial!=warmup && registered,"Missing camera-verified steady actor samples");
+            if(vr::test::sceneDelayMs==190 && vr::test::poseDelayMs==120) {
+                expect(travel.lastChance && a.animated && report.poseChanges>report.fresh,
+                       "A delayed world forced the actor to the scenery refresh rate");
+            }
             if(strafe!=StrafeCase::Off) {
                 expect(h.shifted && travel.moving,"Missing strafe or displaced camera samples");
                 if(strafe==StrafeCase::MatchingOpaque)
@@ -1112,9 +1119,24 @@ int main(int argc,char** argv) try {
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
     const bool withHud=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-hud");
     StrafeCase strafe=StrafeCase::Off;
-    if(argc==3 && !std::strcmp(argv[1],"--warp")) {
+    if(argc==5 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--strafe-delayed")) {
+        const auto delay=[](const char* token) {
+            char* end=nullptr;
+            const auto ms=std::strtoul(token,&end,10);
+            expect(end!=token && !*end && ms<=500,"Expected query delay in milliseconds (0 to 500)");
+            return unsigned(ms);
+        };
+        strafe=StrafeCase::MatchingOpaque;
+        vr::test::sceneDelayMs=delay(argv[3]);
+        vr::test::poseDelayMs=delay(argv[4]);
+    } else if(argc==3 && !std::strcmp(argv[1],"--warp")) {
         if(!std::strcmp(argv[2],"--strafe")) strafe=StrafeCase::MatchingOpaque;
         if(!std::strcmp(argv[2],"--strafe-control")) strafe=StrafeCase::Conflicting;
+        if(!std::strcmp(argv[2],"--strafe-delayed")) {
+            strafe=StrafeCase::MatchingOpaque;
+            vr::test::sceneDelayMs=190;
+            vr::test::poseDelayMs=120;
+        }
     }
     const bool player=withHud || strafe!=StrafeCase::Off ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));

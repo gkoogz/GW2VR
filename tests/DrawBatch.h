@@ -2020,6 +2020,9 @@ public:
             // Live capture has a time deadline. A separate poll cutoff
             // could permanently ignore a fence once the GPU catches up.
             ++polls_;
+#ifdef GW2VR_TEST_DELAY
+            if(test::sceneDelayMs && sequence_>3 && monotonicMs()-sealedAt_<test::sceneDelayMs)return;
+#endif
             fenceStatus_=ctx->GetData(fence_.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if(fenceStatus_==S_OK) launch(ctx,ctx);
         }

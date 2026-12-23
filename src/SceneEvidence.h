@@ -26,12 +26,14 @@ struct PlayerEvidence {
 struct TravelEvidence {
     unsigned moving{},measured{},aligned{},translated{},rejected{},freshOnOlderScene{},continued{};
     unsigned segment{},previous{},withheld{},recovered{},opaque{},earlyFence{},rescued{},bridged{},lastChance{};
+    unsigned compact{},ownSpan{},afterRead{};
     void add(const TravelEvidence& e) noexcept {
         moving+=e.moving;measured+=e.measured;aligned+=e.aligned;
         translated+=e.translated;rejected+=e.rejected;
         freshOnOlderScene+=e.freshOnOlderScene;continued+=e.continued;
         opaque+=e.opaque;earlyFence+=e.earlyFence;rescued+=e.rescued;bridged+=e.bridged;
         lastChance+=e.lastChance;
+        compact+=e.compact;ownSpan+=e.ownSpan;afterRead+=e.afterRead;
         segment+=e.segment;previous+=e.previous;withheld+=e.withheld;recovered+=e.recovered;
     }
 };

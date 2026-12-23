@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from MeasureAnimation import report
+from MeasureAnimation import draw_sample, report
 
 
 class MotionCadence(unittest.TestCase):
@@ -18,6 +18,13 @@ class MotionCadence(unittest.TestCase):
             for eye in (0, 1):
                 lines.append(" ".join(str(n) for n in row[:3] + (eye,) + row[3:]))
         self.eyes.write_text("\n".join(lines) + "\n", encoding="ascii")
+
+    def test_retained_gap_is_limited_to_two_intervals(self):
+        held = 5 + (241 << 16) + (2 << 25)
+        sample = (500, 30, 9, 0, 6, 2, 2, 1, 9, 390)
+        self.assertEqual(draw_sample(sample, held), (2, (9, 2), 150, True))
+        with self.assertRaises(ValueError):
+            draw_sample(sample, held + (1 << 16))
 
     def test_early_adoption_and_missing_part(self):
         self.pairs((100, 80, 6, 2, 2, 2, 2, 6, 90, 3, 5),

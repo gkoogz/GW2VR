@@ -30,6 +30,9 @@ DELIVERY = re.compile(
     r"Pose delivery (\d+)\. Early copies (\d+), preserved player updates (\d+), "
     r"opaque camera matches (\d+), joined updates on older meshes (\d+), single late polls (\d+)\.")
 DELIVERY_KEYS = ("early_copies", "preserved_player", "opaque_matches", "bridged", "single_late")
+RECOVERY = re.compile(
+    r"Player recovery (\d+)\. Compact (\d+), same scene beyond 240 ms (\d+), first poll after readback (\d+)\.")
+RECOVERY_KEYS = ("compact", "own_span", "after_read")
 ACTOR = re.compile(
     r"Actor (\d+)\. Pairs (\d+)\. Near draws / fresh (\d+)/(\d+)\. "
     r"Joined pairs (\d+)\. Parts / streamed / animated / retained (\d+)/(\d+)/(\d+)/(\d+)\. "
@@ -120,6 +123,11 @@ def _reports(lines):
             if m and int(m[1]) == pending[0] and "early_copies" not in evidence:
                 evidence.update(zip(DELIVERY_KEYS, map(int, m.groups()[1:])))
             continue
+        if text.startswith("Player recovery "):
+            m = RECOVERY.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "compact" not in evidence:
+                evidence.update(zip(RECOVERY_KEYS, map(int, m.groups()[1:])))
+            continue
         if text.startswith("Player cadence "):
             m = CADENCE.fullmatch(text)
             if m and int(m[1]) == pending[0] and "continuous" not in evidence:
@@ -207,7 +215,8 @@ def summarize(rows):
         count = repair[eye + "_updates"]
         repair[eye + "_fraction"] = repair[eye + "_tagged"] / count if count else None
     inputs = {}
-    for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS)):
+    for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS),
+                        ("delivery", DELIVERY_KEYS), ("recovery", RECOVERY_KEYS)):
         observed = [r for r in rows if keys[0] in r]
         if observed:
             inputs[group] = dict(reporting_windows=len(observed),
@@ -220,10 +229,6 @@ def summarize(rows):
         cadence["windows"] = len(measured)
         cadence["longest_ms"] = max((r["longest_ms"] for r in measured if r["continuous"]), default=None)
         cadence["peak_launch_ms"] = max((r["peak_launch_ms"] for r in measured if r["early_builds"]), default=None)
-    delivered = [row for row in rows if "early_copies" in row]
-    if delivered:
-        inputs["delivery"] = dict(reporting_windows=len(delivered),
-                                  **{k: sum(row[k] for row in delivered) for k in DELIVERY_KEYS})
     targets = {}
     motion = {}
     for row in rows:

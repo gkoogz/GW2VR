@@ -1779,6 +1779,63 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     }
     std::puts("PASS: first eligible late player poll matched both rebuilt eyes. Six invalid deliveries kept the base.");
 
+    // Readback can complete after the last poll, and the first display of
+    // a new scene can be the first opportunity to show its own actor.
+    // Compare actual pixels in each eye against a complete rebuild.
+    auto roster=[&](unsigned id) {
+        auto channel=std::make_shared<AnimationFeed>();
+        channel->scene=id;channel->origin=1000;channel->reference=source;channel->streamed[3]=1;
+        channel->sourceImage[2]=channel->sourceImage[3]=1;
+        channel->prioritize(actors,camera,feet,inputs);
+        channel->select(actors,mesh,{});
+        return channel;
+    };
+    for(unsigned check=0;check<15;++check) {
+        auto outgoing=roster(40);
+        feed=roster(41);
+        monitor={};evidence={};
+        if(check<2) {
+            xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,outgoing);
+            xr.native.animate(xr.ctx.Get(),camera,feet,950,1180);
+            NativeStereo previous=std::move(xr.native);
+            if(!check)feed->prior=outgoing;
+            xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+            xr.native.inheritAnimation(previous);
+        } else {
+            xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+            xr.native.animate(xr.ctx.Get(),camera,feet,1000,check==2?1325:1492);
+        }
+        auto sample=std::make_shared<AnimationFrame>();
+        sample->time=check<2?1094:check==2?1241:check==5?1361:1360;
+        sample->offeredAt=check<2?1210:check==2?1379:check==4?1491:check==11?1521:1510;
+        sample->scene=feed->scene;sample->ordinal=2;sample->camera=camera;sample->player=feet;
+        sample->player.position[0]+=.166f;
+        sample->compact=check!=13;sample->conflict=check==7;sample->registered=check!=8;
+        if(check==9)sample->camera.fov+=.1f;
+        if(check==10)sample->player.position[0]+=7;
+        if(check==14)feed->origin=999;
+        auto torso=panel(2,-.8f+.166f,0),fabric=panel(3,.56f+.166f,0);
+        expect(sample->place(2,torso.cb.data(),UINT(torso.cb.size())),"Compact torso");
+        if(check!=12)expect(sample->place(3,fabric.cb.data(),UINT(fabric.cb.size()),fabric.vb.data(),UINT(fabric.vb.size())),
+                            "Compact clothing");
+        feed->accept(sample);
+        if(check==7 || check==8 || check==12)
+            expect(!std::atomic_load(&feed->latest),"Partial compact capture displaced normal updates");
+        now=check<2?1250:check==2?1397:check==6?1521:1520;
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+        const bool allowed=!check || check==2 || check==3 || check==13;
+        const auto& travel=xr.native.poseTravel();
+        expect(travel.lastChance==unsigned(allowed) && travel.compact==unsigned(allowed && sample->compact) &&
+               travel.ownSpan==unsigned(allowed && check>=2) && travel.afterRead==unsigned(check==3 || check==13),
+               "Wrong actor recovery on handoff or late readback");
+        compare(allowed?.166f:0.f,true,check%2?.05f:-.056f);
+        expect(evidence.animated==(allowed?2u:0u) && !evidence.reversed && !evidence.unequal && !evidence.mixed,
+               "Recovery split or rewound an actor");
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,now+1);
+        expect(!xr.native.poseTravel().lastChance,"Recovery refreshed a pose twice");
+    }
+    std::puts("PASS: late actor handoffs, bounded scene and readback times, coherent stereo endpoints.");
+
     // The desktop and headset now have different aspect ratios. Put
     // solid geometry behind the original actor instead of clear depth.
     auto wall=panel(0,0,0);

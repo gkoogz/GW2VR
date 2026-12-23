@@ -90,6 +90,14 @@ class MeasurePlayer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(windows([WORLD, bad, PLAYER]))
 
+    def test_recovery_windows_are_distinct_and_optional(self):
+        r = TAG + ("Player recovery 1. Compact 12, same scene beyond 240 ms 17, "
+                   "first poll after readback 9.")
+        rows = list(windows([WORLD, r, r, PLAYER, WORLD, r.replace("recovery 1", "recovery 9"), PLAYER]))
+        self.assertEqual(summarize(rows)["inputs"]["recovery"],
+                         dict(reporting_windows=1, compact=12, own_span=17, after_read=9))
+        self.assertNotIn("compact", rows[-1])
+
     def test_player_holds(self):
         report = TAG + ("Player cadence 1. Continuous intervals / changes 389/254. "
                         "Holds reaching 100 / 200 ms 0/1. Longest 380.25 ms. "

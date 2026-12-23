@@ -32,8 +32,13 @@ public:
     // have shown an update from the incoming scene. Carry only that
     // scene's own sample, never a mesh or pose from the preceding world.
     void inherit(const AnimationPair& old) noexcept {
-        if(feed_ && old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene &&
-           old.feed_ && old.feed_==feed_->prior.lock()) {
+        if(!feed_ || !old.feed_ || old.feed_->scene+1!=feed_->scene ||
+           old.feed_!=feed_->prior.lock())return;
+        // A new scene must not erase the previous display check. Its
+        // first complete pose can have finished readback during that pair,
+        // even if no animation was eligible on the outgoing scene.
+        checked_=old.checked_;
+        if(old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene) {
             carried_=old.frame_;
             incoming_=old.kept_;
         }
@@ -77,9 +82,12 @@ public:
         const auto checked=std::exchange(checked_,now);
         const auto relative=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform,bool shown) {
             const bool late=now>f->time && now-f->time>AnimationFrame::lifetime;
-            const bool bridge=f->registered && f->time>start &&
-                (f->time-start>AnimationFrame::lifetime || late) && feed_->joined(*f);
-            return f->relative(base,player,start,now,transform,shown,bridge,checked);
+            using Proof=AnimationFrame::Proof;
+            auto proof=Proof::Ordinary;
+            if(f->registered && f->time>start && (f->time-start>AnimationFrame::lifetime || late) &&
+               feed_->joined(*f))
+                proof=f->scene==feed_->scene && feed_->origin==start ? Proof::Own : Proof::Linked;
+            return f->relative(base,player,start,now,transform,shown,proof,checked);
         };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
             return f && (!frame_ || f->newerThan(*frame_)) &&
@@ -170,6 +178,10 @@ public:
             travel_.rescued=rescued;
             travel_.bridged=candidate->time-start>AnimationFrame::lifetime;
             travel_.lastChance=now-candidate->time>AnimationFrame::lifetime;
+            travel_.compact=candidate->compact;
+            travel_.ownSpan=candidate->time-start>AnimationFrame::bodySpan;
+            travel_.afterRead=travel_.lastChance && checked>candidate->time &&
+                checked-candidate->time>AnimationFrame::lifetime && candidate->offeredAt>checked;
             travel_.recovered=candidate->retried;
             travel_.earlyFence=candidate->earlyFence;
             travel_.continued=kept_ ? kept_->count() : 0;

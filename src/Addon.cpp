@@ -464,6 +464,11 @@ struct Addon {
                     windowStats.serial,e.poses.earlyFence,e.poses.rescued,e.poses.opaque,e.poses.bridged,e.poses.lastChance);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(e.poses.compact || e.poses.ownSpan || e.poses.afterRead) {
+                std::snprintf(line,sizeof line,"Player recovery %u. Compact %u, same scene beyond 240 ms %u, first poll after readback %u.",
+                    windowStats.serial,e.poses.compact,e.poses.ownSpan,e.poses.afterRead);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& p=e.actor;p.pairs) {
                 std::snprintf(line,sizeof line,"Actor %u. Pairs %u. Near draws / fresh %u/%u. Joined pairs %u. Parts / streamed / animated / retained %u/%u/%u/%u. Changes / backward / mixed / eye mismatch %u/%u/%u/%u. Oldest %u ms. Repair tags / updates L %u/%u R %u/%u.",
                     windowStats.serial,p.pairs,p.nearby,p.fresh,p.joined,p.parts,p.streamed,p.animated,p.retained,
@@ -1508,11 +1513,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 9}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 10}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 9}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 10}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -16,6 +16,10 @@ struct AnimationFrame {
     // Only the mesh reference may be older. No extra age or movement
     // is allowed for the actual pose, camera or particle data.
     static constexpr uint64_t bodySpan=2*lifetime;
+    // A complete body on its own binding table needs no correspondence
+    // across captures. Keep the shorter limit for any transferred binding.
+    static constexpr uint64_t ownSpan=3*lifetime;
+    enum class Proof { Ordinary, Linked, Own };
     // A single missed presentation can leave an otherwise complete body
     // just past its deadline. Never extend an incomplete pose or re-age it.
     static constexpr uint64_t lastChance=lifetime+40;
@@ -36,10 +40,10 @@ struct AnimationFrame {
     std::vector<uint8_t> data,vertices;
     good_render::Camera camera{};
     WalkAvatar player{};
-    uint64_t time{};
+    uint64_t time{},offeredAt{};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
-    bool registered{},conflict{},retried{},earlyFence{};
+    bool registered{},conflict{},retried{},earlyFence{},compact{};
     WalkAvatar::View opaque{};
     // A live scene may still be drawing while its direct successor is
     // being prepared. The only cross-scene matches allowed are verified
@@ -100,26 +104,32 @@ struct AnimationFrame {
     // with the same bounds as the original stereo pair.
     static bool locate(const good_render::Camera& source,const WalkAvatar& actor,uint64_t captured,
                        const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
-                       uint64_t now,CameraDelta& toBase,bool joined=false) noexcept {
-        if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>(joined?bodySpan:lifetime) ||
+                       uint64_t now,CameraDelta& toBase,Proof proof=Proof::Ordinary) noexcept {
+        const auto span=proof==Proof::Own ? ownSpan : proof==Proof::Linked ? bodySpan : lifetime;
+        if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>span ||
            !(std::abs(source.fov-base.fov)<.0001f) || !(std::abs(source.aspect-base.aspect)<.0001f) ||
            !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(actor.position),
                                 1.f+.04f*float(std::min(captured-start,lifetime)))) return false;
         return relativeCamera(source,base,toBase) && toBase.rotation[8]>.7f;
     }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
-                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false,bool joined=false,
+                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false,Proof proof=Proof::Ordinary,
                   uint64_t checked=0) const noexcept {
-        const bool oneLate=joined && registered && time>start && checked && checked>=start && checked<now &&
-            (checked<=time || checked-time<=lifetime) && now>=time && now-time<=lastChance &&
-            now-start<=bodySpan;
+        if(!registered)proof=Proof::Ordinary;
+        // The previous poll can be on time yet precede the GPU readback.
+        // A fresh arrival only earns the first poll, never a renewed age.
+        const bool own=proof==Proof::Own;
+        const bool arrived=own && offeredAt>=time && offeredAt>checked && offeredAt<=now;
+        const bool oneLate=proof!=Proof::Ordinary && time>start && checked && checked>=start && checked<now &&
+            (checked<=time || checked-time<=lifetime || arrived) && now>=time && now-time<=lastChance &&
+            (own || now-start<=bodySpan);
         // A newly captured actor can have a much younger timestamp than
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
         return !conflict && count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
                (alreadyShown || now-start<=lifetime || oneLate || (registered && now-time<=lifetime)) &&
-               locate(camera,player,time,base,feet,start,now,toBase,joined && registered);
+               locate(camera,player,time,base,feet,start,now,toBase,proof);
     }
 };
 struct AnimationFeed {
@@ -309,6 +319,12 @@ struct AnimationFeed {
     }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
         if(!frame || frame->conflict) return;
+        // The pressure slots intentionally skip unrelated draws. A failed
+        // body match must not displace the ordinary animation inbox.
+        const auto span=frame->scene==scene ? AnimationFrame::ownSpan : AnimationFrame::bodySpan;
+        const bool complete=frame->registered && joined(*frame) &&
+                            frame->time>=origin && frame->time-origin<=span;
+        if(frame->compact && !complete)return;
         auto offer=[&](std::shared_ptr<const AnimationFrame>& inbox) {
             auto old=std::atomic_load(&inbox);
             while(!old || frame->newerThan(*old))
@@ -316,8 +332,7 @@ struct AnimationFeed {
         };
         // Keep the entire immutable packet. Never combine parts from
         // two camera ticks to fabricate a complete set of clothing.
-        if(frame->registered && joined(*frame) && frame->time>=origin &&
-           frame->time-origin<=AnimationFrame::bodySpan) offer(completePlayer);
+        if(complete) offer(completePlayer);
         offer(latest);
     }
     // Producer only. Both an early handoff and a pose-only tick can
@@ -408,6 +423,9 @@ struct AnimationFeed {
             withheld.fetch_add(1,std::memory_order_relaxed);
             return; // Leave both mailboxes and any latched pair intact.
         }
+        // One immutable timestamp shared by both inboxes. The measured
+        // age and motion still use the time of the original game draw.
+        frame->offeredAt=GetTickCount64();
         if(frame->ordinal>1) accept(frame);
         if(front && front->scene+1==scene) front->accept(frame);
     }
