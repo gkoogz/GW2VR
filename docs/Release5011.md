@@ -8,7 +8,7 @@ The headset can keep showing the world from a new angle while the character seem
 
 ## Against the build used in the last Steam Frame session
 
-The earlier [0.9.50.6 source](https://github.com/gkoogz/GW2VR/commit/057e747495ab0dd69ad80b992d7da33c3b762219) and 0.9.50.11 ran the same simulated head motion and linked character. With 68 ms added to scene availability and 31 ms to pose availability the 11-part character went from **4.97 to 20.36 pose changes per second**. With more draws in front of the player it went from **4.61 to 17.32**. With a deliberately slow 400 ms scene delay and a 60 ms pose delay it went from 1.97 to 25.00. These figures measure whole builds, including previous changes to view registration, lighting and timing.
+The earlier [0.9.50.6 source](https://github.com/gkoogz/GW2VR/commit/057e747495ab0dd69ad80b992d7da33c3b762219) and 0.9.50.11 ran the same simulated head motion and linked character. With 68 ms added to scene availability and 31 ms to pose availability the 11-part character went from **4.97 to 20.36 pose changes per second**. With more draws in front of the player it went from **4.61 to 17.32**. With a deliberately slow 400 ms scene delay and a 60 ms pose delay it went from 1.97 to 25.00. These figures measure whole builds, including previous changes to view registration, lighting and timing. The second comparison isolates the change after 0.9.50.10.
 
 Numbers below run from **0.9.50.6 → 0.9.50.11**. Each row has four runs per build, about 20 seconds measured per build after warmup.
 
@@ -47,9 +47,44 @@ The 68 / 31 test combines those independent measurements. The 20 / 31 test repre
 
 In 27 of the 50 movement intervals, the average linked group rounded to 11 parts including four streamed parts. The upper end reached 18 and five. These are player-near draw counts. Another nearby object can contribute to a group. The benchmark uses these counts with original, simplified shapes.
 
+## Comparing the change from 0.9.50.10
+
+Each number runs from **0.9.50.10 → 0.9.50.11**. The first two columns give total part count and added scene / pose delay in milliseconds. The two builds used the same simulated post sequence, rotating head and strafing character. Delay injection applies to GPU query availability only in the test executable. The harness runs two WARP devices at 268 × 240 per eye. It draws independent camera references and one of three test characters. The smallest has a skinned torso and one streamed attachment. The larger two have seven skinned parts with four streamed pieces or thirteen skinned parts with five streamed pieces. Each attachment uses changing dynamic vertex and index buffers. No GW2 assets are used for these fixtures. Waiting for a scene can free time for rendering extra views in this fixture. Compare the builds within a row.
+
+| Parts | Delay (ms) | Character/s | Stereo pairs/s | Scenes/s | Holds ≥100 ms | Holds ≥200 ms | Longest hold (ms) |
+|---|---|---|---|---|---|---|---|
+| 11 | 0 / 0 | 22.68 → 23.02 | 23.72 → 23.72 | 8.14 → 8.12 | 1 → 0 | 0 → 0 | 117 → 96 |
+| 11 | 68 / 31 | 15.08 → 20.10 | 26.14 → 25.83 | 5.73 → 5.77 | 103 → 3 | 0 → 0 | 128 → 105 |
+| 11 | 190 / 120 | 11.77 → 24.09 | 28.53 → 28.57 | 3.34 → 3.33 | 75 → 1 | 7 → 0 | 222 → 118 |
+| 11 | 400 / 60 | 2.14 → 24.48 | 29.71 → 29.80 | 2.14 → 1.99 | 43 → 2 | 41 → 0 | 560 → 124 |
+| 18 | 0 / 0 | 21.32 → 21.70 | 24.16 → 24.28 | 7.57 → 7.56 | 3 → 0 | 0 → 0 | 120 → 98 |
+| 18 | 68 / 31 | 14.40 → 19.23 | 25.82 → 25.90 | 5.83 → 5.68 | 84 → 5 | 0 → 0 | 158 → 124 |
+| 18 | 190 / 120 | 10.58 → 19.64 | 28.56 → 28.46 | 3.43 → 3.24 | 82 → 9 | 9 → 0 | 353 → 157 |
+| 18 | 400 / 60 | 2.14 → 20.57 | 29.36 → 29.11 | 2.04 → 1.85 | 40 → 7 | 40 → 0 | 563 → 153 |
+| 2 | 0 / 0 | 21.21 → 20.43 | 22.51 → 22.37 | 9.41 → 9.42 | 0 → 0 | 0 → 0 | 96 → 96 |
+| 2 | 20 / 31 | 22.08 → 21.66 | 22.63 → 22.50 | 9.28 → 9.36 | 0 → 0 | 0 → 0 | 94 → 93 |
+| 2 | 68 / 31 | 16.17 → 20.16 | 26.25 → 25.77 | 5.74 → 5.56 | 83 → 8 | 0 → 1 | 157 → 458 |
+| 2 | 70 / 48 | 16.26 → 19.77 | 26.12 → 26.24 | 5.70 → 5.63 | 27 → 4 | 0 → 0 | 170 → 122 |
+| 2 | 130 / 80 | 15.08 → 22.46 | 27.63 → 27.63 | 4.23 → 4.17 | 57 → 3 | 0 → 0 | 188 → 139 |
+| 2 | 190 / 120 | 12.76 → 24.03 | 28.42 → 28.42 | 3.39 → 3.39 | 81 → 1 | 3 → 0 | 253 → 115 |
+| 2 | 400 / 60 | 2.19 → 25.42 | 29.91 → 29.80 | 2.09 → 1.99 | 44 → 0 | 42 → 0 | 512 → 96 |
+| 2 | 450 / 120 | 1.85 → 27.31 | 30.07 → 30.10 | 1.85 → 1.79 | 39 → 0 | 36 → 0 | 574 → 95 |
+
+Four runs per setting and build alternate their execution order. Each starts with about five seconds of warmup, then measures about five seconds. Rates use total counts divided by total time. Each uninterrupted hold contributes once per threshold reached. The table lists the longest hold after warmup. The maximum startup hold for the new build was 737 ms. Its longest measured hold was 458 ms. Small speed differences, including at zero added delay, may reflect ordinary scheduling variation.
+
+All 64 new-build trials passed. Across 8,606 measured pairs, all parts were present in both eyes, with zero mixed poses, eye disagreements or backward updates. 2 baseline trials failed the movement check after measurement. One recorded no independent animation. Another showed ordinary movement but missed every shifted camera sample. Both remain in the results. The [complete data](PlayerTiming5011.csv) distinguish them with the `stalled` and `missed_shift` columns.
+
+The early path supplied 2,132 displayed poses in these 64 new-build windows. The dedicated copy on a scene boundary supplied 856. The counts come from presentation, so a copy that failed to reach either eye cannot improve them.
+
+### Long pauses
+
+63 of the 64 new runs stayed below 200 ms after warmup. The longest hold was 457.52 ms in the two-part test. It included 3 repeated stereo pairs and a 369.14 ms gap between submissions. The longest submission in that run took 321.24 ms. The software display reads the finished eye images back synchronously, which can include waiting for outstanding rendering. A separate follow-up used per-frame timings to distinguish that wait from delays in supplying poses.
+
+One timed run in a separate crowded HUD probe recorded a median 31.59 ms in the simulated submission, of which a median 31.40 ms elapsed inside the two staging texture maps. This includes the time waiting for pending GPU work. A follow-up alternated the two versions in both orders, using the original 68 / 31 timing and briefly holding back new animation on selected fresh scenes. The first switch from a moving pose to the original scene's pose took 364 and 377 ms when switching the shader inputs on and off. One of those fell in warmup. Keeping matching inputs bound, but leaving the repair disabled when the pose is unchanged, reduced those first transitions to 73 and 82 ms. All four tests still had two large startup gaps. This isolates a software-renderer timing effect. It does not establish the same delay on SteamVR.
+
 ## What is covered
 
-* The Windows x64 Release build passed 84 selected CTest checks and 112 Python checks. The C++ checks use offline data or the D3D11 software device. Hardware stress tests were excluded.
+* The Windows x64 Release build passed 84 selected CTest checks and 113 Python checks. The C++ checks use offline data or the D3D11 software device. Hardware stress tests were excluded.
 * In 16 additional moving HUD runs, the label marker appeared in both eyes in all 3,089 measured pairs. The confirmation marker appeared in both eyes in 1,340 pairs with 346 transitions. The first pairs after 28 injected 260 ms delays retained the marker. These tests check presentation of synthetic markers. They do not exercise live WvW or inventory hit tests. In the separate crowded HUD profile, one 365 ms pause spanned an entire stereo submission with no repeated pose. This hitch is still under investigation.
 * [MaterialTests](../tests/MaterialTests.cpp) compares eye images against independent rebuilds. Six cases specifically cover a new arrival during a repeated clock tick, including if the renderer has already rejected it. They test the 160 ms limit, a non-live frame, and invalid travel. A stale or previously rejected pose gets no extra chance from matching a timestamp.
 * Short indexed draws can reference the far end of a dynamic vertex buffer. After detecting missing pieces in this case the renderer now inspects the rest of a small binding when it fits. The sparse fixtures cover both 11-part and 18-part groups. The extra inspection budget across the whole scene is 768 KiB within the existing 12 MiB limit. See [PlayerGeometry](../tests/PlayerGeometry.h).

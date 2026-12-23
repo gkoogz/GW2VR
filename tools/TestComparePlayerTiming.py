@@ -105,3 +105,18 @@ class ComparePlayerTimingTest(unittest.TestCase):
             plan = list(bench.plan(2, name))
             self.assertEqual(len(plan), 4 * len(bench.OUTFIT_PROFILES))
             self.assertEqual(bench.arguments(0, 0, name), ["--warp", "--strafe-" + name, "0", "0"])
+
+    def test_baseline_missed_shift_with_other_poses(self):
+        line = "Strafe. Shifted 85 of 127 posts. Motion 1, previous 0, opaque 0, withheld 0.\n"
+        failed = log(False).replace("Actor pipeline", line + "Actor pipeline").replace(
+            bench.SUCCESS, "FAIL: Verified pose dropped on a camera change").replace("status=0", "status=1")
+        record = bench.parse(failed, 3, 450, 120, "old")
+        self.assertEqual((record["stalled"], record["missed_shift"], record["animated"]), (0, 1, 170))
+        for bad in (failed.replace("opaque 0", "opaque 1"), failed.replace("Motion 1", "Motion 0"),
+                    failed.replace("withheld 0", "withheld 1"), failed.replace("Shifted 85", "Shifted 0"),
+                    failed.replace("joined 90", "joined 89"), failed.replace("camera change", "camera change!"),
+                    failed.replace(line, "", 1), failed.replace("unequal 0", "unequal 1")):
+            with self.assertRaises(ValueError):
+                bench.parse(bad, 3, 450, 120, "old")
+        with self.assertRaises(ValueError):
+            bench.parse(failed.replace("Continuous", TRANSFER + "Continuous"), 3, 450, 120, "new")

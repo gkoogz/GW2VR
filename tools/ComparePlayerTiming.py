@@ -71,20 +71,21 @@ def parse(text, run, scene, pose, label, outfit="simple"):
             raise ValueError("Unexpected character geometry")
     actors, holds = ACTOR.findall(text), HOLDS.findall(text)
     transfers, repair = TRANSFERS.findall(text), REPAIR.findall(text)
-    # A baseline can finish both timing intervals with no animation
-    # samples at all. Keep this measured failure explicit. Never accept
-    # it in the candidate or treat a missing/failed render as a timing.
-    stalled = (label == "old" and text.endswith("\nstatus=1") and
-               text.count("FAIL:") == 1 and
-               "FAIL: Missing strafe or displaced camera samples" in text)
-    if not stalled and (not text.endswith("\nstatus=0") or SUCCESS not in text or "FAIL:" in text):
+    # A measured baseline may stall completely or only show animation
+    # on unshifted camera frames. Keep each failure visible. A candidate
+    # must always pass, as must all render and stereo consistency checks.
+    failure = (label == "old" and text.endswith("\nstatus=1") and
+               text.count("FAIL:") == 1 and SUCCESS not in text)
+    stalled = failure and "FAIL: Missing strafe or displaced camera samples" in text.splitlines()
+    missed = failure and "FAIL: Verified pose dropped on a camera change" in text.splitlines()
+    if not (stalled or missed) and (not text.endswith("\nstatus=0") or SUCCESS not in text or "FAIL:" in text):
         raise ValueError("Test failed or did not finish")
     if len(actors) != 2 or len(holds) != 2 or len(repair) != 2:
         raise ValueError("Expected a warmup and a complete measurement")
     if len(transfers) not in (0, 2) or (label == "new" and not transfers):
         raise ValueError("Missing player transfer counters")
     row = dict(version=label, run=run + 1, scene_ms=scene, pose_ms=pose, stalled=int(stalled),
-               startup_ms=float(holds[0][2]), elapsed_ms=float(actors[1][-1]))
+               missed_shift=int(missed), startup_ms=float(holds[0][2]), elapsed_ms=float(actors[1][-1]))
     row.update(zip(KEYS, map(int, actors[1][:-1])))
     row.update(longest_ms=float(holds[1][2]), h100=int(holds[1][3]), h200=int(holds[1][4]))
     row.update(zip(("boundary", "early", "live"), map(int, transfers[-1]) if transfers else ("", "", "")))
@@ -94,6 +95,15 @@ def parse(text, run, scene, pose, label, outfit="simple"):
             raise ValueError("The baseline failure is not an isolated animation stall")
     elif not row["animated"]:
         raise ValueError("Missing animation")
+    if missed:
+        reports = [line for line in text.splitlines() if line.startswith("Strafe.")]
+        motion = re.fullmatch(r"Strafe\. Shifted (\d+) of (\d+) posts\. Motion (\d+), "
+                              r"previous 0, opaque 0, withheld 0\.", reports[-1] if len(reports) == 2 else "")
+        if not motion:
+            raise ValueError("The failed baseline needs a measured camera miss without rejected poses")
+        shifted, posts, moving = map(int, motion.groups())
+        if not 0 < shifted < posts <= row["posts"] or not 0 < moving <= row["pairs"]:
+            raise ValueError("Missing shifted and unshifted baseline measurements")
     if not all(math.isfinite(row[k]) and row[k] >= 0 for k in ("startup_ms", "elapsed_ms", "longest_ms")):
         raise ValueError("Invalid duration")
     if row["elapsed_ms"] < 4900 or not 0 < row["changes"] <= row["pairs"]:
@@ -170,6 +180,9 @@ def main():
     stalled = sum(r["stalled"] for r in rows)
     if stalled:
         print(f"Included {stalled} measured baseline failures with zero animation updates", file=sys.stderr)
+    missed = sum(r["missed_shift"] for r in rows)
+    if missed:
+        print(f"Included {missed} measured baseline failures with no shifted camera match", file=sys.stderr)
     if args.csv:
         sys.stdout.write(to_csv(rows))
         return
