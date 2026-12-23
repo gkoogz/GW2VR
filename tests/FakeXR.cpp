@@ -230,11 +230,12 @@ uint64_t readEye(XrSwapchain chain, const XrFovf* lens, float& lit, Grid& grid) 
 
 bool measure(fake::Frame& result, XrSwapchain left, XrSwapchain right) {
     auto& cached = runtime.samples[int(result.layer)];
-    if (cached.left && cached.token == result.token) {
+    const bool projection = result.layer == fake::Layer::Projection;
+    const auto observer=projection ? probeProjection.load() : nullptr;
+    if (!observer && cached.left && cached.token == result.token) {
         result = cached;
         return true;
     }
-    const bool projection = result.layer == fake::Layer::Projection;
     float a = 0, b = 0;
     Grid l{}, r{};
     result.left = readEye(left, projection ? &fovs[0] : nullptr, a, l);
@@ -243,7 +244,8 @@ bool measure(fake::Frame& result, XrSwapchain left, XrSwapchain right) {
     if (right) {
         result.right = readEye(right, projection ? &fovs[1] : nullptr, b, r);
         if (!result.right) return false;
-        if(projection)if(auto observer=probeProjection.load())observer(l.data(),r.data(),cols*rows);
+        if(observer) observer({l.data(),left->width,left->height},
+                              {r.data(),right->width,right->height},cols*rows);
         result.lit = (a+b) * .5f;
         float sum = 0;
         int changed = 0;
@@ -663,6 +665,9 @@ XrResult XRAPI_CALL xrCreateSwapchain(XrSession session, const XrSwapchainCreate
 
 XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain chain) {
     REQUIRE(active(chain) && chain->phase == XrSwapchain_T::Free);
+    // Recreating a swapchain can preserve the tracking token. No sample
+    // of the retired images may satisfy a request on the replacement.
+    for(auto& frame:runtime.samples)frame={};
     *chain = {};
     --live;
     return XR_SUCCESS;

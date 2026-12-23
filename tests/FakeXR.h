@@ -40,8 +40,10 @@ float currentYaw();
 float currentPitch();
 int currentToken(); // Frame thread only after xrWaitFrame
 Frame lastFrame();
-// Optional software-test reader of the already sampled stereo RGB grids.
-using ProjectionProbe=void(*)(const float*,const float*,unsigned) noexcept;
+// A probe asks for a fresh read of BOTH eyes on every projection, even
+// if the tracking token did not change. RGB grids live until it returns.
+struct EyeSample {const float* rgb; unsigned width,height;};
+using ProjectionProbe=void(*)(EyeSample,EyeSample,unsigned) noexcept;
 void observeProjection(ProjectionProbe observer) noexcept;
 #ifdef GW2VR_TEST_HANDOFF
 // Test-only rendezvous after both swapchain images have been submitted.

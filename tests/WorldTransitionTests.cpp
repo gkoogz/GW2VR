@@ -155,7 +155,7 @@ struct PlayerHud {
     unsigned published{};
     struct Counts {unsigned seen,labels,dialogs,unequal,missing,transitions,resumed,lost;bool open;};
     static inline Counts counts{};
-    static void probe(const float* l,const float* r,unsigned pixels) noexcept {
+    static void probe(fake::EyeSample l,fake::EyeSample r,unsigned pixels) noexcept {
         auto test=[&](const float* values) {
             unsigned word=0,panel=0;
             for(unsigned i=0;i<3*pixels;i+=3) {
@@ -166,7 +166,7 @@ struct PlayerHud {
             return (word>=2?1u:0u) | (panel>=4?2u:0u);
         };
         auto& s=counts;
-        const auto left=test(l),right=test(r);
+        const auto left=test(l.rgb),right=test(r.rgb);
         // Ignore startup until the first labeled frame after calibration.
         if(!s.seen && !((left|right)&1u))return;
         ++s.seen;
@@ -221,6 +221,7 @@ struct PlayerHud {
     }
 };
 
+enum class StrafeCase { Off, MatchingOpaque, Conflicting };
 struct Host {
     drawfixture::Fixture scene;
     AddonAPI_t api{};
@@ -239,6 +240,8 @@ struct Host {
     alignas(uint32_t) unsigned char data[5460]{};
     uint32_t serial{},map=50,shard=9,instance=2,process=GetCurrentProcessId(),ui=8;
     unsigned visits{},panelDraws=3;
+    StrafeCase strafe=StrafeCase::Off;
+    unsigned strafeStart{},poseFrames{},shifted{};
     bool customZoom{};
     uint64_t wheel{};
     void reach(float metres) {
@@ -353,6 +356,13 @@ struct Host {
         linkData.IsGameplay=frame!=Frame::Loading && frame!=Frame::NoHeartbeat;
         put(4,++serial);put(1136,map);put(1144,shard);put(1148,instance);
         put(1156,mapUI?(ui|1u):ui);put(1188,process);
+        if(strafe!=StrafeCase::Off) {
+            // The avatar and camera travel together. Keep the changing
+            // clothing stream independent of this lateral movement.
+            const float x=18.f+1.1f*std::sin(.065f*(serial-strafeStart));
+            scene.camera.position[0]=x;
+            std::memcpy(data+8,&x,sizeof x);
+        }
         auto* ctx=scene.ctx.Get();
         const float rgb[]{mapUI||frame==Frame::Covered ? .7f : .08f,frame==Frame::Loading ? .9f : .2f,
                           map%2 ? .85f : .35f,1.f};
@@ -362,6 +372,7 @@ struct Host {
         if(sceneVisible) for(unsigned i=0;i<2;++i) ctx->DrawIndexed(fixtureCount,3+i*fixtureCount,1);
         if(frame!=Frame::Covered && frame!=Frame::Loading) {
             auto m=scene.moment;
+            auto finish=scene.camera;
             good_render::Map overlay{};
             overlay.transition=frame==Frame::Opening ? good_render::MAP_OPENING : good_render::MAP_CLOSING;
             if(mapUI && frame!=Frame::MapBit) m.map=&overlay;
@@ -375,6 +386,15 @@ struct Host {
                 if(!between) drawsurvey::batch.animation().poll(ctx);
                 if(between && control.waiting) ++actor->overlap;
                 actor->draw(scene,!between,.18f*std::sin(.054f*serial));
+                // On two of three pose-only posts the final camera report
+                // moves up 8 cm after the torso was drawn. The control
+                // supplies the displaced report at BOTH callbacks. Only
+                // the positive case has a camera matching the draw data.
+                if(between && strafe!=StrafeCase::Off && ++poseFrames%3) {
+                    ++shifted;
+                    finish.position[1]+=.08f;
+                    if(strafe==StrafeCase::Conflicting) m.camera=&finish;
+                }
                 control.observe(m);
                 m.moment=good_render::MOMENT_AFTER_DECALS;
                 control.observe(m);
@@ -417,6 +437,7 @@ struct Host {
                 }
             }
             m.moment=good_render::MOMENT_WORLD_FINISHED;
+            if(strafe!=StrafeCase::Off) m.camera=&finish;
             control.observe(m);
             xr.bridge.onWorld(m);
         }
@@ -892,7 +913,16 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
            c.sceneryDelay==lab::WorldArrival::settleMs && !lab::failed,
            "Lobby did not return to full Geometry automatically");
     std::puts("PASS: map 24 to 350, animated arrival lens and two incompatible refresh sequences. Stereo resumed automatically.");
-    // Resize both actual projection swapchains while replaying the same world.
+    // The offscreen runtime has no compositor to retire images. Sample
+    // every pair during a resize so the simulated display cannot enqueue
+    // unbounded work while the head is stationary. Require the measured
+    // swapchain dimensions as well as the configuration acknowledgment.
+    static std::atomic<uint64_t> measuredSize{};
+    measuredSize=0;
+    fake::observeProjection([](fake::EyeSample l,fake::EyeSample r,unsigned) noexcept {
+        measuredSize=l.width==r.width && l.height==r.height ? (uint64_t(l.width)<<32)|l.height : 0;
+    });
+    const auto measured=[](unsigned w,unsigned h){return measuredSize==((uint64_t(w)<<32)|h);};
     const auto count=h.visits;
     for(const unsigned percent : {42u,65u,200u,105u,42u}) {
         const auto changed=GetTickCount64(),pairs=h.xr.status().projectionPairs;
@@ -901,7 +931,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.until(Frame::World,[&]{
             const auto state=h.xr.status();
             return c.currentPair() && state.projected && state.width==448*percent/100 &&
-                   state.height==400*percent/100;
+                   state.height==400*percent/100 && measured(state.width,state.height);
         },"The projection did not adopt the selected resolution");
         h.play(2);
         std::printf("Stereo resize %u%% in %llu ms, %llu pairs, scene %u, age %u ms.\n",percent,
@@ -912,15 +942,16 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.xr.configure(h.settings);
     h.until(Frame::World,[&] {
         const auto state=h.xr.status();
-        return c.currentPair() && state.projected && state.width==387 && state.height==387 &&
+        return c.currentPair() && state.projected && state.width==387 && state.height==387 && measured(387,387) &&
                state.submitted.eye[0]==state.submitted.eye[1];
     },"True VR did not switch both eyes to the exact custom square");
     h.play(2);
     expect(h.visits==count && c.currentPair(),"Manual resolution restarted the active scene");
     h.settings.eyePixels=0;
     h.xr.configure(h.settings);
-    h.until(Frame::World,[&]{return h.xr.status().width==188 && c.currentPair();},
+    h.until(Frame::World,[&]{return h.xr.status().width==188 && measured(188,168) && c.currentPair();},
             "Returning from a custom size lost the selected scale");
+    fake::observeProjection(nullptr);
     std::puts("PASS: live geometry from 42% to 200% and an exact square, preserving the active scene.");
     h.customZoom=true;
     h.reach(2.8f);
@@ -973,9 +1004,11 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
-void exerciseActorPipeline(ID3D11Device* gpu,bool withHud) {
+void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
     auto host=std::make_unique<Host>(gpu,true);
     host->play();
+    host->strafeStart=host->serial;
+    host->strafe=strafe;
     if(withHud) {
         host->playerHud=std::make_unique<PlayerHud>(gpu);
         fake::observeProjection(PlayerHud::probe);
@@ -1007,6 +1040,11 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud) {
         const auto report=h.xr.status().pacing;
         if(report.serial!=warmup || GetTickCount64()-started>16000) {
             const auto& a=report.evidence.actor;
+            const auto& travel=report.evidence.poses;
+            if(strafe!=StrafeCase::Off) {
+                std::printf("Strafe. Shifted %u of %u posts. Motion %u, previous %u, opaque %u, withheld %u.\n",
+                            h.shifted,h.poseFrames,travel.moving,travel.previous,travel.opaque,travel.withheld);
+            }
             std::printf("Actor pipeline posts %u ready %u recognized %u both %u updated %u. "
                 "Pairs %u joined %u, parts %u streamed %u animated %u, changes %u, mixed %u unequal %u, "
                 "backward %u, full scenes %u, duration %.1f ms.\n",
@@ -1026,11 +1064,19 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud) {
             if(!warmup && report.serial) {
                 warmup=report.serial;
                 postBase=h.serial;
+                h.poseFrames=h.shifted=0;
                 armed=recognized=both=animated=registered=0;
                 h.actor->updates=h.actor->overlap=h.actor->active=h.actor->calibrated=0;
                 continue;
             }
             expect(warmup && report.serial!=warmup && registered,"Missing camera-verified steady actor samples");
+            if(strafe!=StrafeCase::Off) {
+                expect(h.shifted && travel.moving,"Missing strafe or displaced camera samples");
+                if(strafe==StrafeCase::MatchingOpaque)
+                    expect(travel.opaque && !travel.withheld,"Verified pose dropped on a camera change");
+                else
+                    expect(!travel.opaque && travel.withheld,"Contradictory camera passed the opaque check");
+            }
             for(auto& eye:a.repair) expect(eye.moved && eye.moved==a.animated && eye.moved==eye.tagged,
                                            "An animated part bypassed pose-aware repair");
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
@@ -1065,7 +1111,13 @@ int main(int argc,char** argv) try {
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
     const bool withHud=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-hud");
-    const bool player=withHud || (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
+    StrafeCase strafe=StrafeCase::Off;
+    if(argc==3 && !std::strcmp(argv[1],"--warp")) {
+        if(!std::strcmp(argv[2],"--strafe")) strafe=StrafeCase::MatchingOpaque;
+        if(!std::strcmp(argv[2],"--strafe-control")) strafe=StrafeCase::Conflicting;
+    }
+    const bool player=withHud || strafe!=StrafeCase::Off ||
+                      (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
     const bool native=argc==2 && !std::strcmp(argv[1],"--player-hardware");
     const bool actor=player || native;
     const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
@@ -1082,7 +1134,7 @@ int main(int argc,char** argv) try {
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(actor) exerciseActorPipeline(gpu.Get(),withHud);
+    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe);
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());
