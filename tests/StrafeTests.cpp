@@ -54,6 +54,7 @@ static SHORT key(int k) {
         (k==VK_CONTROL && io.KeyCtrl) || (k==VK_SHIFT && io.KeyShift) || (k==VK_LEFT && g.physicalArrow);
     return down?SHORT(-32768):SHORT(0);
 }
+static HWND capture() {return nullptr;}
 static BOOL cursor(PCURSORINFO info) {
     info->flags=g.hidden?0:CURSOR_SHOWING;info->ptScreenPos={500,400};return TRUE;
 }
@@ -98,7 +99,7 @@ namespace ImGui {static replay::Gui& rehearsalIO() {return replay::io;}}
 #define GetAsyncKeyState replay::key
 #define GetKeyState replay::key
 #define GetSystemMetrics(...) 0
-#define GetCapture() nullptr
+#define GetCapture replay::capture
 #define GetClientRect replay::rect
 #define ClientToScreen replay::convert
 #define ScreenToClient replay::convert
@@ -375,6 +376,7 @@ struct Rig {
             check(!ax::grip.owns(window) || (!m.lLastX && !m.lLastY),"mouse and headset mixed");
             event(WM_MOUSEMOVE,MK_RBUTTON);
         }
+        ax::actions.frame(g.time);
         control.heading(desk.yaw);
         const auto sample=[&] {control.tick(&api,blocked,{.78f,.74f},unsigned(c.age),delivered);};
         sample();
@@ -900,7 +902,61 @@ static void preview() {
     view.sample(61+.016*41,-.22f*rad,0);
     expect(std::abs(view.bias()+.22f*rad)<1e-6f,"New movement inherited old mouse counts");
 }
+// Exercise the real queue, the private left capture, split steering
+// and the head controller together. No Windows or game input is sent.
+static void castDuringStrafe() {
+    unsigned total=0,worst=0;
+    for(int hz:{30,60,80}) {
+        Rig r({"instant",hz,80});
+        ax::clearField();ax::actions.gameplay=true;
+        const auto initial=ax::actions.starts.load(),initialMismatch=ax::actions.mismatch.load();
+        unsigned casts=0;
+        int releasedAt=-1;
+        for(int i=0;i<9*hz;++i) {
+            const bool hold=i>hz/2;
+            r.step(gaze,hold,hold?((i/hz)%2?4:-4):0,(i/hz)%2?-1:1);
+            if(!hold)continue;
+            if(releasedAt>=0 && g.look && g.hidden) {
+                worst=std::max(worst,unsigned(r.previousTime-releasedAt));
+                releasedAt=-1;
+            }
+            check(ax::grip.owns(window),"Lost right grip between E presses");
+            const float feet[]{r.x,0,r.z},seat[]{r.x,8.35f,r.z-9.54f};
+            auto camera=vr::PointerView::direction(0,-.39f).head;
+            camera.position[0]=r.x;camera.position[1]=7.08f;camera.position[2]=r.z-13.49f;
+            vr::HeadPoseSample pose{true,g.time,3};
+            auto h=vr::PointerRig::locate(pose,{}, {},0,seat,feet,false,4);
+            vr::pointerRig.store(h);
+            const auto p=h.projection(camera,{1.12f,.63f},.060f);
+            auto request=vr::PointerInput::bind({{0,0,500.5f/2560,400.5f/1440},p},camera,h);
+            request.travel=ax::hand.travel.load();
+            ax::submitPointer(request);
+            if(i%(hz/2)!=0 || i>=8*hz)continue;
+            check(releasedAt<0 && g.look && g.hidden,"Head camera failed to resume between E presses");
+            const auto hover=p.contact(500.5f/2560,400.5f/1440);
+            const auto down=event(WM_KEYDOWN,'E');
+            drain();
+            check(down.message==WM_LBUTTONUP && !g.look && !g.hidden && !g.key,
+                  "Active turn survived instant-cast handoff");
+            const auto pixel=ax::lastHover.load();
+            check(pixel.x==int(hover.x*2560) && pixel.y==int(hover.y*1440),"Skill target missed projected point");
+            event(WM_KEYUP,'E');drain();
+            check(ax::grip.owns(window) && g.right && g.d!=g.a && vr::headSample.enabled(),
+                  "Release dropped grip, strafe or head pose");
+            releasedAt=r.previousTime;
+            ++casts;
+        }
+        check(casts==14 && casts==ax::actions.starts.load()-initial &&
+              ax::actions.mismatch==initialMismatch && releasedAt<0 && g.downs>0,
+              "Missing E, stale target or no independent steering");
+        total+=casts;
+        r.finish();ax::clearField();ax::actions.gameplay=false;vr::pointerRig.store({});
+    }
+    check(worst<=40,"Unnecessary camera backoff after action");
+    std::printf("PASS: %u instant casts during right pan, A/D and headset sway, 30/60/80 Hz. Longest private camera restart %u ms.\n",total,worst);
+}
 static void run() {
+    castDuringStrafe();
     firstStroke();
     preview();
     guardCases();

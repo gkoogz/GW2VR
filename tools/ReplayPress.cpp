@@ -244,7 +244,7 @@ template<class Aim> struct Probe {
 struct Foreground {
     unsigned supported{},miss15{},miss100{},close{},closeMiss{};
     unsigned largeDepth{},reversals{},sourceSteps{};
-    void check(const Plane& scene,const PointerProjection& map,float u,float v,const PointerSample& hover) {
+    void check(const Plane& scene,const PointerProjection& map,float u,float v,const PointerSample& hover,double* error=nullptr) {
         const auto ray=map.direction(u,v);
         if(!(ray.v[2]>.07 && scene.w>2 && scene.h>2)) return;
         const auto* t=map.seat.translation;
@@ -290,6 +290,7 @@ struct Foreground {
             offset=std::hypot(px-hover.u*w,py-hover.v*h);
         }
         if(!best) return;
+        if(error)*error=offset;
         ++supported;miss15+=offset>15;miss100+=offset>100;
         if((best-t[2])*ray.length/ray.v[2]<20) {++close;closeMiss+=offset>15;}
     }
@@ -301,6 +302,50 @@ struct Foreground {
     }
 };
 Foreground foreground;
+// Between two game frames, displace the hand by 24 client pixels in
+// each direction. Compare the previous constant range and the fitted
+// tangent against the same independent, current, full-depth scan.
+// Report only the picks for which the game would receive a different
+// pixel. Identical pixels cannot improve or regress.
+struct LateAim {
+    unsigned trials{},changed{},compared{},better{},worse{},lost{},won{},overThree{},savedThree{};
+    double sum{},adjusted{},worst{};
+    void check(const Plane& scene,const PointerMap& input,int x,int y,int w,int h) {
+        auto baseline=input;
+        baseline.surface={};
+        for(int k=0;k<4;++k) {
+            const int dx=x+(k==0?-24:k==1?24:0),dy=y+(k==2?-24:k==3?24:0);
+            if(dx<0 || dy<0 || dx>=w || dy>=h)continue;
+            ++trials;
+            const auto p=baseline.pixel(dx,dy,w,h),q=input.pixel(dx,dy,w,h);
+            if(p.x==q.x && p.y==q.y)continue;
+            ++changed;
+            auto error=[&](PointerMap::Pixel at) {
+                double e=-1;
+                PointerSample pick{};
+                pick.u=(at.x+.5f)/w;pick.v=(at.y+.5f)/h;
+                Foreground{}.check(scene,input.projection,(dx+.5f)/w,(dy+.5f)/h,pick,&e);
+                return e;
+            };
+            const double old=error(p),now=error(q);
+            if(old<0 || now<0)continue;
+            ++compared;
+            better+=old>now;worse+=old<now;
+            overThree+=now-old>3;savedThree+=old-now>3;
+            lost+=old<=15 && now>15;won+=old>15 && now<=15;
+            sum+=old;adjusted+=now;
+            worst=std::max(worst,now-old);
+        }
+    }
+    void print() const {
+        const double n=std::max(compared,1u);
+        std::printf("Over three texels difference: %u better, %u worse.\n",savedThree,overThree);
+        std::printf("Late 24 px: %u trials, %u changed, %u supported. Mean error %.3f to %.3f texels, "
+                    "%u improved, %u worse, largest increase %.2f, 15 texel crossings %u recovered / %u lost.\n",
+                    trials,changed,compared,sum/n,adjusted/n,better,worse,worst,won,lost);
+    }
+};
+LateAim lateAim;
 struct SweepResult {
     unsigned count{},missing{},outside{},step5{},step8{},miss1{},miss5{},lostDepth{};
     double peak{};
@@ -370,6 +415,7 @@ template<class Aim> struct Sweep {
             const double change=angle-vergence;
             if(valid && s.serial>31) {
                 foreground.check(current,map,(x+.5f)/s.width,(y+.5f)/s.height,hover);
+                lateAim.check(current,track.aim.mapping(),x,y,s.width,s.height);
                 foreground.largeDepth+=std::abs(change)>.1;
                 foreground.reversals+=change*lastChange<0 && std::min(std::abs(change),std::abs(lastChange))>.1;
                 foreground.sourceSteps+=std::hypot(hover.u-lastX,hover.v-lastY)>.1f;
@@ -551,7 +597,7 @@ int main(int argc,char** argv) try {
         std::puts(early?"Sweep assumes same-frame depth is ready":"Sweep uses recorded readback timing");
         std::puts("hand\tcompared\tmissing tip\toutside\tstep>5\tstep>8\tpeak\tsurface>1\tsurface>5\tno current depth");
         scores[0].report("still");scores[1].report("fine");scores[2].report("wide");
-        if(!reference) foreground.print();
+        if(!reference) {foreground.print();lateAim.print();}
     }
     return 0;
 } catch(const std::exception& e) {

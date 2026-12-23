@@ -2,6 +2,7 @@
 #include "Observer.h"
 #include "HudPlacement.h"
 #include "PointerField.h"
+#include "PointerPatch.h"
 
 namespace vr {
 struct PointerFrustum {
@@ -237,15 +238,87 @@ struct PointerProjection {
     }
 };
 
+// A measured, locally planar patch supports small pointer motion between
+// two presents. Perspective makes inverse axial depth affine in pixel
+// coordinates. Fit that plane at the actual contact and reject any patch
+// crossing a depth edge. Only these coefficients reach the input thread.
+struct PointerSurface {
+    float n[3]{};
+    float centreX{},centreY{},radiusX{},radiusY{};
+    explicit operator bool() const noexcept {return radiusX>0 && radiusY>0;}
+
+    static PointerSurface fit(const PointerPatch& patch,Lens oldLens,Lens lens,
+                              const CameraDelta& old,PointerContact hit) noexcept {
+        const auto& box=patch.box;
+        if(!patch.pixels || patch.stride<box.cols || box.width<=0 || box.height<=0 ||
+           box.cols<13 || box.rows<13 || !oldLens.valid() || !lens.valid() ||
+           !(hit.z>.3f && hit.z<150))return {};
+        const auto* r=old.rotation;
+        const float x=(2*hit.x-1)*lens.tanX,y=(1-2*hit.y)*lens.tanY;
+        auto component=[&](int k){
+            return (r[k]*x+r[3+k]*y+r[6+k])*hit.z+old.translation[k];
+        };
+        const float z=component(2);
+        if(!(z>.3f))return {};
+        const float u=.5f+.5f*component(0)/(z*oldLens.tanX);
+        const float v=.5f-.5f*component(1)/(z*oldLens.tanY);
+        if(!(u>0 && u<1 && v>0 && v<1))return {};
+        const int px=int(u*box.width),py=int(v*box.height);
+        const int ax=std::min({box.width/40,px-box.left,box.left+box.cols-1-px});
+        const int ay=std::min({box.height/24,py-box.top,box.top+box.rows-1-py});
+        if(ax<6 || ay<6)return {};
+        auto sample=[&](int a,int b){
+            return patch.read((px+a+.5f)/box.width,(py+b+.5f)/box.height);
+        };
+        const float c=sample(0,0),dx=(sample(ax,0)-sample(-ax,0))/(2*ax),
+                    dy=(sample(0,ay)-sample(0,-ay))/(2*ay);
+        if(!(c>0 && std::abs(z*c-1)<.01f))return {};
+        for(int j=-4;j<=4;++j) for(int i=-4;i<=4;++i) {
+            const int a=i*ax/4,b=j*ay/4;
+            const float value=sample(a,b);
+            if(!(value>0 && std::abs(value-(c+a*dx+b*dy))<.0018f*c))return {};
+        }
+        // Express the normal in the CURRENT game camera, never in the
+        // axes of the frame which happened to finish the GPU readback.
+        const float nx=dx*.5f*box.width/oldLens.tanX,ny=-dy*.5f*box.height/oldLens.tanY;
+        const float nz=c+dx*(.5f*box.width-px-.5f)+dy*(.5f*box.height-py-.5f);
+        PointerSurface surface{};
+        for(int k=0;k<3;++k)
+            surface.n[k]=r[3*k]*nx+r[3*k+1]*ny+r[3*k+2]*nz;
+        surface.centreX=hit.x;surface.centreY=hit.y;
+        surface.radiusX=float(ax)/box.width;surface.radiusY=float(ay)/box.height;
+        return surface;
+    }
+
+    PointerContact move(const PointerProjection& p,const PointerField& from,float u,float v) const noexcept {
+        // Anchor the new ray to the depth actually shown in the headset.
+        // This never changes the displayed point of a stationary hand.
+        if(!*this || (u==from.sourceX && v==from.sourceY) || !(p.inverseMetres>0) ||
+           std::abs(u-from.sourceX)>.05f || std::abs(v-from.sourceY)>.06f)return {};
+        const auto slope=[&](PointerProjection::Ray ray){
+            return (n[0]*ray.v[0]+n[1]*ray.v[1]+n[2]*ray.v[2])/ray.length;
+        };
+        const float a=slope(p.direction(from.sourceX,from.sourceY)),b=slope(p.direction(u,v));
+        if(!(a>0 && b>.8f*a && b<1.2f*a))return {};
+        auto local=p;
+        local.inverseMetres*=b/a;
+        const auto hit=local.contact(u,v);
+        if(!(hit.z>0 && std::abs(hit.x-centreX)<=radiusX && std::abs(hit.y-centreY)<=radiusY))return {};
+        return hit;
+    }
+};
+
 struct PointerMap {
     PointerField field{};
     PointerProjection projection{};
+    PointerSurface surface{};
     struct Pixel { int x{},y{}; };
     Pixel pixel(int x,int y,int width,int height) const noexcept {
         if(x<0 || y<0 || x>=width || y>=height) return {x,y};
         const float u=(x+.5f)/width,v=(y+.5f)/height;
         if(projection) {
-            const auto hit=projection.contact(u,v);
+            auto hit=surface.move(projection,field,u,v);
+            if(!hit.z)hit=projection.contact(u,v);
             if(hit.z) return {std::min(width-1,int(hit.x*width)),std::min(height-1,int(hit.y*height))};
         }
         const auto at=field.at(u,v);

@@ -551,6 +551,7 @@ struct Addon {
         }
         // The XR reader can have a valid depth source before it has a
         // native pair. Drive capture from readiness and input from display.
+        axis::actions.frame(GetTickCount64());
         labControl.tick(api,inWorld || (xr.capturing() && labControl.walking()),inWorld && display.worldReady);
         xr.selectGeometry(labControl.wantsGeometry());
         auto& head=labControl.headInput;
@@ -587,6 +588,8 @@ struct Addon {
             !ImGui::GetIO().WantCaptureMouse;
         axis::level=settings.horizontal;
         axis::enableFor(axisWindow);
+        const bool canAim=axis::worldPointer && labControl.worldId.gameInput;
+        if(axis::actions.gameplay.exchange(canAim) && !canAim)axis::actions.clear();
         axis::pickFrame(axisWindow,GetTickCount64());
         const bool zoomInput=projected && !ImGui::GetIO().WantCaptureMouse &&
             !ImGui::GetIO().WantTextInput && axis::active(axisWindow);
@@ -682,6 +685,14 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Pointer hand. Guarded presses %u, right taps %u, camera restores blocked %u, queued position corrections %u, physical motion recoveries %u.",
                         axis::hand.presses.load(),axis::hand.rightTaps.load(),axis::hand.restores.load(),axis::hand.corrections.load(),axis::hand.recoveries.load());
                     api->Log(LOGL_INFO,title,msg);
+                    const auto& a=axis::actions;
+                    if(a.starts || a.unavailable) {
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u.",
+                            a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
+                            a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
+                            a.polls.load(),a.corrected.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     const auto press=lab::pointerPresses.load();
                     if(pick.depth.prefetched) {
                         snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u.",
@@ -855,7 +866,9 @@ struct Addon {
                         const auto map=pick.aim.mapping();
                         motion.grid=map.projection.grid(contact,map.field.sourceX,map.field.sourceY,
                                                        rc.right,rc.bottom);
-                        motion.grid.presses=axis::worldClicks.load();
+                        // Examine the rendered pair across keyboard targeting as
+                        // well as left clicks. Never store an actual key or label.
+                        motion.grid.presses=axis::worldClicks.load()+axis::actions.starts.load();
                         motion.grid.travel=travel;
                         motion.grid.epoch=pick.aim.epoch();
                         motion.grid.inverseMetres=map.projection.inverseMetres;
@@ -1562,11 +1575,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 17}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 18}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 17}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 18}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

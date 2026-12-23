@@ -184,6 +184,7 @@ class PointerAim {
     float feet_[3]{},arm_[3]{};
     PointerField field_{};
     PointerContact contact_{};
+    PointerSurface surface_{};
     uint64_t time_{},lastVisible_{},hidden_{};
 
     static bool sameLens(Lens a,Lens b) noexcept {
@@ -213,7 +214,7 @@ public:
         project(now,camera,lens,avatar,field_.sourceX,field_.sourceY,inverseDepth,true,read,arm,serial,patch,headset);
         hidden(now);
     }
-    PointerMap mapping() const noexcept {return {field_,pointer_.map};}
+    PointerMap mapping() const noexcept {return {field_,pointer_.map,surface_};}
     uint64_t epoch() const noexcept {return pointer_.epoch;}
     // Predict only where to copy depth from. This never advances hand
     // history, consumes a depth reading or publishes an input mapping.
@@ -264,11 +265,20 @@ private:
         }
         if(!retained) pointer_.first=serial;
         auto close=[&](float x,float y){return std::abs(u-x)<.08f && std::abs(v-y)<.10f;};
-        if(retained && close(field_.sourceX,field_.sourceY) && observation && observation->avatar &&
+        const bool usable=retained && close(field_.sourceX,field_.sourceY) && observation && observation->avatar &&
            observation->serial<=serial && sameLens(lens,observation->lens) &&
-           close(observation->mouseX,observation->mouseY) && distance(avatar,observation->feet)<=.6f)
+           close(observation->mouseX,observation->mouseY) && distance(avatar,observation->feet)<=.6f;
+        if(usable)
             pointer_.measure(u,v,*headset,arm,avatar,inverseDepth,*observation,patch);
         contact_=pointer_.map.contact(u,v);
+        surface_={};
+        if(usable && patch && inverseDepth>=0 && observation->serial && observation->serial>=pointer_.first) {
+            auto frame=camera;
+            for(int i=0;i<3;++i)frame.position[i]-=observation->feet[i];
+            CameraDelta old{};
+            if(relativeCamera(frame,observation->relative,old))
+                surface_=PointerSurface::fit(*patch,observation->lens,lens,old,contact_);
+        }
         field_={0,0,u,v};
         previous_=current;time_=now;
         std::copy_n(avatar,3,feet_);

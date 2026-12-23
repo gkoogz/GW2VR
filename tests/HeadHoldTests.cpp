@@ -64,7 +64,8 @@ struct World {
     uint8_t type{5},mount{};
     bool held{},hidden{},focus{true},capture{},dropBeforeSend{},reject{},keep{},latched{};
     bool orbiting{},acceptMask{},pointing{};
-    bool right{},allowSplit{},shift{};
+    bool right{},allowSplit{},shift{},aiming{};
+    unsigned actions{};
     int rawX{},arrow{},keyPresses{};
     unsigned orbitMoves{},starts{};
     unsigned droppedStarts{},silentStarts{};
@@ -115,6 +116,8 @@ struct Fake {
         w.arrow=step;
     }
     static bool idleButtons() {return !w.held;}
+    static bool targeting(bool window) {return window && w.aiming;}
+    static unsigned pointerSequence() {return w.actions;}
     static bool window(AddonAPI_t* host) {return host!=nullptr;}
     static bool game(bool window) {return window && w.focus;}
     static bool focused(bool window) {return window && w.focus;}
@@ -126,7 +129,7 @@ struct Fake {
     static bool shiftOnly(bool) {return w.shift && !w.right;}
     static bool hidden() {return w.hidden;}
     static bool visible() {return !w.hidden;}
-    static bool ready(bool window) {return game(window) && !w.held;}
+    static bool ready(bool window) {return game(window) && !w.held && !w.aiming;}
     static bool owns(bool) {return w.orbiting;}
     static bool repeatMove(bool window,unsigned id,uint64_t through) {
         require(ready(window) && w.right==bool(id) && !w.capture && owns(window) && visible() &&
@@ -806,6 +809,39 @@ void clickThrough() {
     require(!headSample.enabled() && !w.orbiting,"Held input kept the pose feed after lost focus");
     std::puts("PASS: point vs drag, stale head travel ignored on click and live pose during mouse handoff.");
 }
+void castSteering() {
+    for(bool right:{false,true}) for(int pause:{0,1,3}) {
+        Run r;
+        r.input.automaticAim();
+        r.input.splitSteering(true);
+        r.input.heading(0);
+        w.right=right;w.nexus.IsMoving=true;
+        auto frame=[&](float yaw) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(yaw);
+        };
+        for(int i=0;i<18;++i)frame(39);
+        require(w.orbiting && r.input.tracking(),"No camera before instant cast");
+        w.orbiting=w.hidden=false; // input queue closes the private camera
+        ++w.actions;
+        const auto before=w.orbitMoves;
+        w.aiming=true;
+        if(right)w.rawX=12;
+        for(int i=0;i<pause;++i) {
+            frame(48);
+            require(!w.orbiting && headSample.enabled() && r.input.holdsHeading() &&
+                    w.orbitMoves==before && w.arrow==0 && (!right || w.allowSplit),
+                    "Casting lost the desk, revoked the grip or moved the camera");
+            require(!right || w.rawX==12,"Mouse delta spent during instant cast");
+        }
+        w.aiming=false;
+        for(int i=0;i<3;++i)frame(52);
+        require(w.orbitMoves>=before+2 && w.orbiting && r.input.holdsHeading(),
+                "Instant cast triggered lost-focus camera backoff");
+        if(right)require(!w.rawX && w.keyPresses,"Held right lost first steering motion after cast");
+    }
+    std::puts("PASS: input release during movement, including right grip, missed render tick and first steering count.");
+}
 void pressLatency() {
     Run r;
     r.input.automaticAim();
@@ -954,7 +990,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");

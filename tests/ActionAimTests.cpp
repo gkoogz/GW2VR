@@ -1,0 +1,254 @@
+#include "MouseWindow.h"
+#include "GroundAim.inl"
+
+static BOOL WINAPI sampleOS(POINT* p) { *p=cursorPos; return TRUE; }
+static bool same(POINT a,POINT b) {return a.x==b.x && a.y==b.y;}
+
+int main(){
+    using namespace vr::axis;
+    const HWND w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline instant skill",WS_POPUP,
+        25,37,1280,743,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    REQUIRE(w);
+
+    using namespace vr;
+    first=0;limit=UINTPTR_MAX;original=mockRead;previousPosition=mockPosition;
+    target=reinterpret_cast<void*>(uintptr_t(1));
+    focus=w;enableFor(w);
+    REQUIRE(messages && hookThread==GetCurrentThreadId());
+    actions.gameplay=true;
+    previousRead=sampleOS;
+    worldPointer=true;
+    auto drain=[&]() {
+        MSG m{};std::vector<MSG> result;
+        while(PeekMessageW(&m,w,0,0,PM_REMOVE)) {
+            REQUIRE(result.size()<40);
+            if(m.message==WM_LBUTTONUP)hide=false;
+            if(m.message!=WM_NULL)result.push_back(m);
+        }
+        return result;
+    };
+    const auto place=[&](POINT pt) {REQUIRE(ClientToScreen(w,&pt));return pt;};
+    const auto coords=[](POINT pt) {return MAKELPARAM(pt.x,pt.y);};
+    const auto key=[&](WPARAM code,bool up=false) {
+        const auto data=LPARAM((up?0xc0000000u:0u)|(0x12u<<16)|1u);
+        REQUIRE(PostMessageW(w,up?WM_KEYUP:WM_KEYDOWN,code,data));
+    };
+    const POINT other{139,111};
+    const auto aim=[&](POINT handPixel,bool behind,bool panel=false) {
+        const auto tick=GetTickCount64();
+        const float feet[]{0,0,0},seat[]{0,6,-10};
+        auto camera=PointerView::direction(0,-.33f).head;
+        camera.position[0]=behind?.8f:-.5f;
+        camera.position[1]=4;camera.position[2]=-6;
+        HeadPoseSample pose{true,tick,5};
+        pose.orientation[3]=1;
+        auto rig=PointerRig::locate(pose,{}, {},0,seat,feet,false,29);
+        auto projection=rig.projection(camera,{1,.65f},.061f);
+        const float u=(handPixel.x+.5f)/1280,v=(handPixel.y+.5f)/743;
+        auto request=PointerInput::bind({{0,0,u,v},projection},camera,rig);
+        request.travel=hand.travel.load();
+        pointerRig.store(rig);
+        std::shared_ptr<HudFrame> ui;
+        if(panel) {
+            ui=std::make_shared<HudFrame>();
+            ui->width=1280;ui->height=743;ui->generation=29;ui->time=tick;ui->lens={1,.65f};
+            ui->coverage.resize(320*186,16);ui->skills=SkillArea::fallback(1280,743);
+        }
+        submitPointer(request,ui);
+        const auto contact=projection.contact(u,v);
+        REQUIRE(contact.z>0);
+        return panel ? handPixel:POINT{LONG(contact.x*1280),LONG(contact.y*743)};
+    };
+    auto reset=[&]{
+        physicalRight=physicalLeft=hide=shiftDown=false;
+        grip.clear(w);grip.allow(false);
+        endOrbit();drain();clearField();
+        manualDrag=false;physicalButtons=pressKeys=0;
+        manualUntil=aimUntil=lastOrbitEnd=turnUntil=retainUntil=0;
+        lastHover=other;
+        focus=w;worldPointer=true;
+        enableFor(w);
+    };
+    auto camera=[&] {
+        REQUIRE(orbit(w,5,0,true));
+        auto start=drain();
+        REQUIRE(start.size()==2 && start[0].message==WM_LBUTTONDOWN && start[1].message==WM_MOUSEMOVE);
+        hide=true;
+        REQUIRE(orbit(w,3,2,false));
+    };
+    unsigned hiddenKeys=0,badHover=0,badQuery=0,displaced=0,badOrder=0,native=0;
+    constexpr unsigned total=256;
+    for(unsigned i=0;i!=total;++i) {
+        reset();
+        const POINT client{LONG(616+i%17*12),LONG(360+i%13*8)};
+        const auto real=place(client),warp=place(other);
+        cursorPos=real;
+        const auto expected=aim(client,(i&16)!=0);
+        REQUIRE(!same(expected,client));
+        const bool automatic=i&1,right=i&2,preWarp=i&4;
+        if(automatic)camera();
+        if(right) {
+            grip.allow(true);physicalRight=true;
+            REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,coords(client)));
+            REQUIRE(drain().empty() && grip.owns(w));
+            grip.since=GetTickCount64()-170;
+        }
+        if(i&8)lastHover=expected;
+        if(preWarp)cursorPos=warp;
+        if(automatic && (i&32))endOrbit();
+        key('E');
+        if(i&64)key('E',true); // the complete press is already waiting
+        unsigned count=0;
+        bool captured=automatic;
+        MSG msg{};
+        while(PeekMessageW(&msg,w,0,0,PM_REMOVE)) {
+            if(msg.message==WM_LBUTTONUP) {captured=false;hide=false;}
+            if(msg.message!=WM_KEYDOWN && msg.message!=WM_KEYUP)continue;
+            if(msg.wParam!='E' || msg.message!=UINT(count?WM_KEYUP:WM_KEYDOWN) ||
+               msg.lParam!=LPARAM((count?0xc0000000u:0u)|(0x12u<<16)|1u))++badOrder;
+            if(count++==0) {
+                if(captured || orbitWindow)++hiddenKeys;
+                if(!same(lastHover.load(),expected))++badHover;
+                POINT query{};
+                REQUIRE(gameCursor(&query));
+                if(!same(query,place(expected)))++badQuery;
+                // Simulate the late GW2 cursor restore and an independent
+                // Windows poll that can already see the displaced point.
+                if(!restorePosition(warp.x,warp.y))++native;
+                cursorPos=warp;
+                CURSORINFO ci{sizeof(ci),CURSOR_SHOWING,nullptr,warp};
+                POINT heldPoint{};
+                if(!pointing(w,ci,heldPoint) || !same(heldPoint,real))++displaced;
+            }
+        }
+        if(count!=((i&64)?2u:1u))++badOrder;
+        if(!(i&64)){key('E',true);drain();}
+        if(right) {
+            REQUIRE(grip.owns(w));
+            physicalRight=false;
+            REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,coords(client)));
+            drain();
+        }
+    }
+    std::printf("%u E presses. Camera owned %u, mismatched hover %u, mismatched Windows query %u, moved hand %u, "
+                "restores accepted %u, key order errors %u.\n",total,hiddenKeys,badHover,badQuery,displaced,native,badOrder);
+    REQUIRE(!hiddenKeys && !badHover && !badQuery && !displaced && !native && !badOrder);
+    REQUIRE(actions.starts==total && actions.mismatch==0);
+    // Keyboard input and the mouse arrive on different clocks. Keep
+    // movement and physical controls in order, including queued key up.
+    for(const bool panel:{false,true}) {
+        reset();
+        const POINT p{791,410};
+        cursorPos=place(p);
+        const auto pick=aim(p,false,panel);
+        REQUIRE(same(p,pick)==panel);
+        camera();
+        REQUIRE(restorePosition(place(other).x,place(other).y));
+        key('E');key('W');key('E',true);key('W',true);
+        auto messagesOut=drain();
+        REQUIRE(messagesOut.size()==6 && messagesOut[0].message==WM_LBUTTONUP &&
+                messagesOut[1].message==WM_MOUSEMOVE && messagesOut[1].lParam==coords(pick));
+        for(int n=0;n<4;++n) {
+            const auto& m=messagesOut[n+2];
+            REQUIRE(m.message==UINT(n<2?WM_KEYDOWN:WM_KEYUP) && m.wParam==WPARAM(n%2?'W':'E'));
+            if(!(n%2))REQUIRE(same(m.pt,place(pick)));
+        }
+        POINT q{};
+        REQUIRE(gameCursor(&q) && same(q,place(pick)));
+        REQUIRE(same(cursorPos,place(p)));
+        focus=nullptr;
+        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+        focus=w;
+        limit=0; // another add-on must always see the desktop
+        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+        limit=UINTPTR_MAX;
+        auto outdated=actions.target.load();
+        outdated.until=GetTickCount64()-1;actions.target=outdated;
+        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+    }
+    // Start moving again before the next render and use the next
+    // physical position, even if a restore follows immediately.
+    {
+        reset();
+        const POINT p{703,408},shifted{712,406};
+        cursorPos=place(p);
+        aim(p,false);
+        const auto latest=pointerField.load().updated(pointerRig.load(),GetTickCount64());
+        const auto desired=latest.pixel(shifted.x,shifted.y,1280,743);
+        key('E');drain();
+        POINT q{};
+        auto move=[&](LONG dx,LONG dy) {
+            RAWINPUT raw{};
+            raw.header.dwType=RIM_TYPEMOUSE;raw.header.dwSize=sizeof(raw);raw.header.wParam=RIM_INPUT;
+            raw.data.mouse.lLastX=dx;raw.data.mouse.lLastY=dy;
+            UINT bytes=sizeof(raw);
+            REQUIRE(readMouse(nullptr,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==sizeof(raw));
+        };
+        cursorPos=place(shifted);
+        move(9,-2);
+        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+        key('E',true);
+        drain();
+        REQUIRE(gameCursor(&q) && same(q,place({desired.x,desired.y})));
+        REQUIRE(restorePosition(place(other).x,place(other).y));
+        cursorPos=place(other);
+        CURSORINFO ci{sizeof(ci),CURSOR_SHOWING,nullptr,cursorPos};
+        REQUIRE(pointing(w,ci,q) && same(q,place(shifted)));
+        cursorPos.x+=2;
+        move(2,0);
+        ci.ptScreenPos=cursorPos;
+        REQUIRE(pointing(w,ci,q) && same(q,place({shifted.x+2,shifted.y})));
+        clearField();
+        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+    }
+    // No late target may leak to chat, movement, a native drag,
+    // stale tracking, an inactive session or another application.
+    for(int reason=0;reason<10;++reason) {
+        reset();actions.gameplay=true;
+        const POINT p{812,381};
+        cursorPos=place(p);
+        aim(p,true);
+        WPARAM code='E';
+        switch(reason) {
+        case 0: actions.gameplay=false;break;
+        case 1: worldPointer=false;break;
+        case 2: focus=nullptr;break;
+        case 3: fieldThrough=GetTickCount64()-1;break;
+        case 4: pointerRig.store({});break;
+        case 5: physicalLeft=true;break;
+        case 6: physicalRight=true;break;
+        case 7: manualDrag=true;break;
+        case 8: code='D';break;
+        case 9: code=VK_SHIFT;break;
+        }
+        key(code);key(code,true);
+        const auto keys=drain();
+        if(keys.size()!=2)std::fprintf(stderr,"Inactive context %d reported %zu events.\n",reason,keys.size());
+        REQUIRE(keys.size()==2 && keys[0].message==WM_KEYDOWN && keys[1].message==WM_KEYUP &&
+                keys[0].wParam==code && keys[1].wParam==code);
+        POINT q{};
+        REQUIRE(!actions.current(w,GetTickCount64()) && gameCursor(&q) && same(q,cursorPos));
+    }
+    for(WPARAM k:{WPARAM('E'),WPARAM('1'),WPARAM('Q'),WPARAM(VK_F4),WPARAM(VK_NUMPAD6)}) {
+        reset();
+        const POINT p{721,458};
+        cursorPos=place(p);
+        const auto goal=aim(p,false);
+        key(k);
+        const auto keys=drain();
+        REQUIRE(keys.size()==2 && keys[0].message==WM_MOUSEMOVE && keys[0].lParam==coords(goal));
+        REQUIRE(keys[1].message==WM_KEYDOWN && keys[1].wParam==k);
+        const auto totalStarts=actions.starts.load();
+        REQUIRE(PostMessageW(w,WM_KEYDOWN,k,0x40120001));
+        const auto repeat=drain();
+        REQUIRE(repeat.size()==1 && repeat.front().message==WM_KEYDOWN &&
+                repeat.front().lParam==0x40120001 && totalStarts==actions.starts);
+        key(k,true);drain();
+    }
+    std::puts("PASS: unchanged keys, moving hand, control pixels, game-only reads and inactive contexts.");
+    reset();worldPointer=false;enableFor(nullptr);
+    checkGround();
+    if(messages)UnhookWindowsHookEx(messages);
+    DestroyWindow(w);
+    return 0;
+}

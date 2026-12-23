@@ -68,6 +68,27 @@ public:
         const auto& field=input.original.field;
         grid_=Grid{input.generation,input.epoch,input.travel,field.sourceX,field.sourceY,input.orbit};
     }
+    // A gameplay action can arrive with no mouse button message at all.
+    // Recover the exact physical pixel which produced the last ray, even
+    // if Windows is already reporting the camera's return point. Never
+    // reach across new mouse travel for an older rendered coordinate.
+    bool anchor(HWND w) noexcept {
+        if(current(w).window)return true;
+        const auto input=grid_.load();
+        if(!input.generation || !input.epoch || input.travel!=travel.load() ||
+           !(input.x>0 && input.x<1 && input.y>0 && input.y<1))return false;
+        RECT box{};
+        if(!bounds(w,box))return false;
+        acquire(w,input,{box.left+LONG(input.x*(box.right-box.left)),
+                         box.top+LONG(input.y*(box.bottom-box.top))});
+        return engaged();
+    }
+    // A split right grip controls steering. Its hardware deltas belong
+    // to the camera, while the hand remains at the grip's original pixel.
+    bool hold(HWND w,POINT p) noexcept {
+        if(!current(w).window)acquire(w,grid_.load(),p);
+        return engaged();
+    }
     // A raw press can precede the window down, or arrive just after it.
     // Re-use the rendered hand only if no physical travel has occurred
     // since the cursor poll for that exact projection.
@@ -76,12 +97,7 @@ public:
         if(engaged())return;
         const auto input=grid_.load();
         if(pending)acquire(w,input,*pending);
-        else if(!moved && input.generation && input.travel==travel.load()) {
-            RECT box{};
-            if(input.x>0 && input.x<1 && input.y>0 && input.y<1 && bounds(w,box))
-                acquire(w,input,{box.left+LONG(input.x*(box.right-box.left)),
-                                 box.top+LONG(input.y*(box.bottom-box.top))});
-        }
+        else if(!moved)anchor(w);
     }
     void press(HWND w,ULONGLONG now,POINT screen) noexcept {
         const auto stamp=downAt_.exchange(0);

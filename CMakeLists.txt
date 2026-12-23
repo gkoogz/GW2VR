@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.17 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.18 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -126,6 +126,14 @@ if(BUILD_TESTING)
     target_compile_options(MouseHandoffTests PRIVATE /W4)
     add_test(NAME MouseHandoff COMMAND MouseHandoffTests)
     set_tests_properties(MouseHandoff PROPERTIES TIMEOUT 15)
+
+    add_executable(ActionAimTests tests/ActionAimTests.cpp)
+    target_link_libraries(ActionAimTests PRIVATE video)
+    target_include_directories(ActionAimTests PRIVATE src third_party/nexus)
+    target_compile_definitions(ActionAimTests PRIVATE GW2VR_LAB)
+    target_compile_options(ActionAimTests PRIVATE /W4)
+    add_test(NAME ActionAim COMMAND ActionAimTests)
+    set_tests_properties(ActionAim PROPERTIES TIMEOUT 15)
 
     add_executable(CameraDriveTests tests/CameraDriveTests.cpp)
     target_link_libraries(CameraDriveTests PRIVATE video)
@@ -281,7 +289,7 @@ if(BUILD_TESTING)
     set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
-    set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
+    set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff ActionAim CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
         PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware PROPERTIES TIMEOUT 40)
     set_tests_properties(DrawBatch PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 90)

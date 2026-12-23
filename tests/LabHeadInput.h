@@ -50,6 +50,8 @@ struct HeadInputWindows {
     static int pendingMotion(HWND window,unsigned id) {return axis::grip.pendingMotion(window,id);}
     static bool canTurn(HWND w,unsigned id) {return axis::grip.canTurn(w,id);}
     static void turn(int direction,unsigned id=0) {axis::grip.turn(axis::gameWindow.load(),direction,id);}
+    static unsigned pointerSequence() {return axis::actions.refreshes.load();}
+    static bool targeting(HWND w) {return axis::actions.current(w,now());}
     static bool idleButtons() {
         if(axis::grip.claimed(axis::gameWindow) || axis::grip.arriving(axis::gameWindow)) return true;
         if(axis::manualRecent() || axis::aiming() || axis::turning()) return false;
@@ -161,6 +163,7 @@ class HeadInputFor {
     } request;
     unsigned manualYields{},resumed{};
     bool manualTurn{},splitEnabled{},bodyTurning{},wasGripping{},waitingTick{};
+    unsigned lastPointerSequence{};
     ConeOverlap::Activity activity_{};
     SplitTurn split{};
     GripAlignment alignment{};
@@ -433,6 +436,10 @@ public:
         const auto now=Platform::now();
         Reading r;
         const bool mouse=!Platform::idleButtons();
+        const bool picking=Platform::targeting(window);
+        const auto pointerSequence=Platform::pointerSequence();
+        const bool handedOff=lastPointerSequence!=pointerSequence;
+        lastPointerSequence=pointerSequence;
         const bool shiftWait=!mouse && splitEnabled && window && Platform::shiftOnly(window);
         const bool allowed=clearPatch;
         clearPatch=needPatch=false;
@@ -454,7 +461,7 @@ public:
         } else if(!mouse && !shiftWait && !Platform::game(window)) {
             pause="Modifier key.";
             activity_=Activity::Modifier;
-        } else if(!mouse && !shiftWait && !Platform::ready(window)) {
+        } else if(!mouse && !shiftWait && !picking && !Platform::ready(window)) {
             pause="Waiting for game window.";
             activity_=Activity::Inactive;
         } else activity_=mouse ? Activity::Manual : Activity::Resuming;
@@ -571,6 +578,17 @@ public:
             return;
         }
         Platform::permit(splitEnabled);
+        // A keyboard pick returns only our synthetic left capture. It
+        // must not trigger focus-loss backoff or discard the player's
+        // right grip. The whole handoff can fit between two frames.
+        if((handedOff || picking) && !Platform::owns(window) && (starting || active)) {
+            Platform::turn(0);
+            drive={};calibration={};
+            active=starting=responding=false;
+            quietSince=sentAt=requestedAt=earliest=nextPatch=0;
+            manualTurn=true;
+            settleUntil=now+125;
+        }
         // Shift pressed before right must not revoke grip admission.
         // Do not start a synthetic Shift-click. A confirmed right grip
         // still uses its own verified, in-game free-look path.
@@ -666,6 +684,11 @@ public:
             if(freeCamera && !step.following) unsteered.put(r.x,r.z,r.body,h.yaw,r.yaw,deskAxis,false);
             else if(unsteered.count) finishQuiet(host);
         } else if(!gripping && trace.count) finishTrace(host);
+        if(picking) {
+            needPatch=true;
+            status="Aiming.";
+            return;
+        }
         if(now<earliest) return;
         auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
         // Keep both the confirmed heading and its smoothly presented

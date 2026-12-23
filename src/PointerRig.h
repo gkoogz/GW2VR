@@ -88,7 +88,7 @@ struct PointerInput {
         std::copy_n(front,3,camera.front);
         std::copy_n(up,3,camera.up);
         const auto p=rig.projection(camera,original.projection.game,original.projection.inverseMetres);
-        return p ? PointerMap{original.field,p}:PointerMap{};
+        return p ? PointerMap{original.field,p,original.surface}:PointerMap{};
     }
 };
 
