@@ -593,9 +593,9 @@ int main(int argc,char** argv) try {
             D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT};
             ComPtr<ID3D11Query> done;
             check(game.gpu->CreateQuery(&qd,&done),"HUD transfer event");
-            auto send=[&](unsigned sequence,bool latest) {
+            auto send=[&](unsigned sequence,bool latest,unsigned age=0u) {
                 auto h=std::make_shared<HudFrame>(*hud);
-                h->time=GetTickCount64();h->sequence=sequence;
+                h->time=GetTickCount64()-age;h->sequence=sequence;
                 h->labels[0].metres=latest?18.f:8.f;
                 ViewMotion motion=ui;
                 motion.hud={latest?second.Get():ink.Get(),h};
@@ -622,7 +622,18 @@ int main(int argc,char** argv) try {
             }
             expect(cameraFeed.hudQueued==8 && cameraFeed.hudAdvanced==8 && !cameraFeed.hudFallback,
                    "Failed to advance to newest complete HUD");
-            expect(send(25,false) && send(26,true),"Could not queue both layouts before mode switch");
+            // Both slots are full and their useful lifetimes overlap. Keep
+            // receiving fresh frames without allocating a third backing store.
+            expect(send(25,false,130) && send(26,true,110) && send(27,false,95) && send(28,true) &&
+                   !send(29,false),"Expired backlog did not advance or wasted a third copy");
+            game.ctx->End(done.Get());game.ctx->Flush();
+            waitFor([&] {return game.ctx->GetData(done.Get(),nullptr,0,0)==S_OK;},"Finish rolling HUD writes");
+            take();
+            expect(xr.frame.hud && xr.frame.hud->sequence==28 && xr.frame.hudColor==firstView &&
+                   other.read(firstView.Get(),222,100)==0xAA3311CC && xr.frame.depth &&
+                   other.read(xr.frame.depth.Get(),64,22)==witness,
+                   "Headset resumed on the stale end of the HUD backlog");
+            expect(send(29,false) && send(30,true),"Could not queue both layouts before mode switch");
             expect(!xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,false) &&
                    !xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,true) && !xr.frame.hud,
                    "Discarded HUD packets survived a mode switch");

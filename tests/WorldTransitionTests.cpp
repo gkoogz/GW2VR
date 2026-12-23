@@ -153,7 +153,7 @@ enum class Frame { World, Opening, MapBit, Covered, NoCamera, NoDepth, Loading, 
 struct PlayerHud {
     ComPtr<ID3D11Texture2D> normal,dialog;
     unsigned published{};
-    struct Counts {unsigned seen,labels,dialogs,unequal,missing,transitions;bool open;};
+    struct Counts {unsigned seen,labels,dialogs,unequal,missing,transitions,resumed,lost;bool open;};
     static inline Counts counts{};
     static void probe(const float* l,const float* r,unsigned pixels) noexcept {
         auto test=[&](const float* values) {
@@ -176,6 +176,13 @@ struct PlayerHud {
         const bool both=left&right&2u;
         s.dialogs+=both;
         s.transitions+=s.open!=both;s.open=both;
+        // Intentionally stall only the fake headset. A faster game can
+        // complete many layouts before the next pair, filling both slots.
+        if(s.seen>19 && s.seen%19==1) {
+            ++s.resumed;
+            s.lost+=!(left&right&1u);
+        }
+        if(s.seen%19==0) Sleep(260);
     }
     explicit PlayerHud(ID3D11Device* gpu) {
         for(unsigned i=0;i<2;++i) {
@@ -208,7 +215,8 @@ struct PlayerHud {
         const auto& s=counts;
         std::printf("HUD stereo probes %u, label both %u, dialog both %u, transitions %u, disagreements %u, missing %u. Sent %u.\n",
                     s.seen,s.labels,s.dialogs,s.transitions,s.unequal,s.missing,published);
-        expect(s.seen>=15 && 20*s.missing<=s.seen && s.dialogs && s.transitions>=4 && !s.unequal,
+        std::printf("First pairs after 260 ms delay %u, labels absent %u.\n",s.resumed,s.lost);
+        expect(s.resumed && !s.lost && 20*s.missing<=s.seen && s.dialogs && s.transitions>=4 && !s.unequal,
                "Moving player lost synchronized name or confirmation");
     }
 };

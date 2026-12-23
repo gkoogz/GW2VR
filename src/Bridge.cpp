@@ -305,7 +305,12 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     if(pending && (!motion.nativePair || !hadWorld_ || panel!=GamePanel::Ordinary ||
         !slot_->info.cameraOnly || slot_->info.generation!=generation_.load() ||
         !slot_->hud || !motion.hud.layout || motion.hud.layout->sequence<=slot_->hud->sequence ||
-        (standby_ && standby_->ready) || now<retryStandby_)) { ++skipped; return false; }
+        now<retryStandby_)) { ++skipped; return false; }
+    // A slow or paused headset can leave both transfers undelivered.
+    // Keep the newer one as fallback until its successor is fully written.
+    // Limit redundant copies while the newest still has 90 ms before expiry.
+    if(pending && standby_ && standby_->ready &&
+       slot_->hud->current(now+90,generation_.load())) { ++skipped; return false; }
     auto d = descriptor(game);
     d.Format = sdr(d.Format);
     if (!simple(d) || d.Format == DXGI_FORMAT_UNKNOWN)
