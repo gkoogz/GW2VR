@@ -1447,7 +1447,8 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
 inline bool actionTarget(HWND w,PointerAction::Target& t) noexcept {
     const auto now=GetTickCount64();
     return worldPointer && actions.current(w,now) && active(w) && !turning() &&
-           now<=fieldThrough && actions.matches(w,pointerField.load(),hand.travel.load(),now,t);
+           now<=fieldThrough && actions.matches(w,pointerField.load(),hand.travel.load(),now,t) &&
+           pointerRig.load().current(now,t.orbit,t.generation,t.epoch);
 }
 using CursorRead=decltype(&GetCursorPos);
 inline CursorRead previousRead{};
@@ -1503,7 +1504,10 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     if(!GetCursorInfo(&ci) || (ci.flags!=CURSOR_SHOWING && (ci.flags || (!owned &&
        !grip.owns(w) && now-lastOrbitEnd.load()>120))))return false;
     const auto input=pointerField.load();
-    if(!input.generation || !input.epoch || now>fieldThrough)return actions.miss(actions.noField);
+    if(!input.generation || !input.epoch || now>fieldThrough) {
+        if(!input.generation || !input.epoch)++actions.emptyField;
+        return actions.miss(actions.noField);
+    }
     if(!hand.engaged() && (splitHand==w ? hand.hold(w,splitOrigin.load()) : hand.anchor(w)))
         ++actions.handGuards;
     POINT screen{};

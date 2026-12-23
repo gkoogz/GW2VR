@@ -48,11 +48,11 @@ POINT poll() {
     if(!pointing(w,ci,p))return {-100,-100};
     return client(p);
 }
-void publish(POINT p) {
+void publish(POINT p,uint64_t epoch=7) {
     const float feet[]{0,0,0},seat[]{0,8.35f,-9.54f};
     auto camera=PointerView::direction(0,-.39f).head;
     camera.position[1]=7.08f;camera.position[2]=-13.49f;
-    HeadPoseSample pose{true,GetTickCount64(),7};
+    HeadPoseSample pose{true,GetTickCount64(),epoch};
     pose.orientation[3]=1;
     auto rig=PointerRig::locate(pose,{}, {},0,seat,feet,false,21);
     const auto projection=rig.projection(camera,{1.12f,.63f},.065f);
@@ -141,6 +141,88 @@ void repeat(Stats& out,int variation,bool frameGap) {
         }
         publish(poll());
     }
+}
+// A fresh headset registration must invalidate the old world pick.
+// A relative mouse still belongs to the same focused client rectangle.
+// Check the second render as well as the first. A reset on submit used
+// to leave one good pair, then fall through to the system edge.
+void rebindTracking() {
+    unsigned firstMiss{},second{},lost{},badKey{},wrongStep{},stale{};
+    for(int variant=0;variant<128;++variant) {
+        const bool releaseFirst=variant&1,clearFirst=variant&2;
+        const int sign=variant&4?1:-1;
+        const POINT p{493+(variant*31)%196,287+(variant*17)%94};
+        reset(p);
+        physicalRight=true;
+        packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+        send(WM_RBUTTONDOWN,MK_RBUTTON);
+        cursorPos=screen({sign>0?width-1:0,p.y});
+        for(int i=0;i<8;++i)packet(96*sign,0);
+        REQUIRE(grip.takeMotion()==768*sign && hand.relative());
+        auto release=[&] {
+            physicalRight=false;
+            packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP);
+            send(WM_RBUTTONUP);
+        };
+        if(releaseFirst)release();
+        if(clearFirst)clearField(true);
+        // A new epoch can appear before or after the next right up.
+        auto rig=pointerRig.load();
+        rig.epoch+=1+variant;
+        pointerRig.store(rig);
+        const auto old=pointerField.load();
+        if(old.generation && old.updated(rig,GetTickCount64()).projection)++stale;
+        if(!same(poll(),p))++firstMiss;
+        publish(poll(),rig.epoch);
+        if(!releaseFirst)release();
+        if(!hand.relative())++lost;
+        if(!same(poll(),p))++second;
+        publish(poll(),rig.epoch);
+        const auto aim=pointerField.load().updated(pointerRig.load(),GetTickCount64()).pixel(p.x,p.y,width,height);
+        REQUIRE(PostMessageW(w,WM_KEYDOWN,'E',0x120001));drain();
+        POINT cursor{};
+        if(!gameCursor(&cursor) || !same(cursor,screen({aim.x,aim.y})))++badKey;
+        if(variant&8) {
+            // The XR worker saw a second reset before the next Present.
+            // A direct game poll cannot keep the previous world pick.
+            auto next=pointerRig.load();
+            ++next.epoch;
+            pointerRig.store(next);
+            PointerAction::Target targetPoint{};
+            if(actionTarget(w,targetPoint))++stale;
+            pointerRig.store(rig);
+        }
+        REQUIRE(PostMessageW(w,WM_KEYUP,'E',0xc0120001));drain();
+        cursorPos.x-=sign;
+        packet(-sign,0);send(WM_MOUSEMOVE);
+        if(!same(poll(),{p.x-sign,p.y}))++wrongStep;
+    }
+    std::printf("Tracking returns 128. First %u, second %u, lost registrations %u, "
+                "wrong key %u, wrong next motion %u, stale projections %u.\n",
+                firstMiss,second,lost,badKey,wrongStep,stale);
+    REQUIRE(!firstMiss && !second && !lost && !badKey && !wrongStep && !stale);
+}
+// Only the registered hand survives a pose reset. The next camera
+// and its new generation must still provide a valid world contact.
+void registrationLimits() {
+    const POINT p{494,316};
+    for(int i=0;i<6;++i) {
+        reset(p);
+        REQUIRE(hand.track(w));
+        auto input=pointerField.load();
+        if(i==0)++input.generation;
+        if(i==1)input.orbit=!input.orbit;
+        if(i==2)input.epoch=0;
+        if(i<=2)submitPointer(input);
+        if(i==3)send(WM_KILLFOCUS);
+        if(i==4)packet(0,0,0,MOUSE_MOVE_ABSOLUTE);
+        if(i==5)clearField();
+        REQUIRE(!hand.engaged());
+    }
+    reset(p);
+    REQUIRE(hand.anchor(w) && !hand.relative());
+    publish(p,8);
+    REQUIRE(!hand.engaged());
 }
 // After steering at the edge, the next interaction must use the
 // logical hand even if Windows is still against the edge. Exercise
@@ -325,6 +407,8 @@ int main(int argc,char** argv){
         gap.report("Registration gap.");
         REQUIRE(normal.ok() && gap.ok());
         afterDrag();
+        rebindTracking();
+        registrationLimits();
     }
     enableFor(nullptr);
     if(messages)UnhookWindowsHookEx(messages);

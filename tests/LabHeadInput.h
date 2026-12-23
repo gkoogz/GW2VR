@@ -345,13 +345,14 @@ class HeadInputFor {
     // A failed pointer capture is recoverable while the headset is
     // stationary. Recheck a fresh pose, world pixels, camera feedback
     // and focus on every attempt. Confirmed body coupling stays disabled.
-    void recoverCamera(const char* why,uint64_t now,bool missed) {
+    void recoverCamera(const char* why,uint64_t now,bool missed,bool handoff=false) {
         Platform::turn(0);
         if(missed) misses=std::min(6u,misses+1);
         // A fresh intentional grip needs prompt acquisition even when the
         // previous free cursor did not capture. Bound retries on a truly
         // unresponsive client exactly as before.
-        const unsigned backoff=wasGripping && misses<4 ? 48u :
+        const unsigned backoff=handoff && misses<3 ? 32u :
+            wasGripping && misses<4 ? 48u :
             missed ? std::min(2400u,90u<<(misses-1)) : 48u;
         if(sentAt && !manualTurn) settleUntil=now+150;
         Platform::cancel();
@@ -362,7 +363,10 @@ class HeadInputFor {
         nextPatch=earliest;
         retryStroke=Platform::stroke();
         retryAfter=now+48;
-        if(wasGripping) Platform::motion();
+        // A rejected handoff never acquired a free camera. The physical
+        // stroke stays with its own grip until capture, release or the
+        // existing 88 ms expiry in RightGrip.
+        if(wasGripping && !handoff) Platform::motion();
         status=why;
     }
     void measure(const Reading& r,uint64_t now) {
@@ -447,6 +451,7 @@ public:
         // mouse X and the existing free-look capture keeps the camera.
         // A native drag or another mouse button still preempts both.
         using Activity=ConeOverlap::Activity;
+        bool cameraWaiting=false;
         const char* pause=blocked;
         if(blocked) activity_=Activity::World;
         else if(!window || !Platform::focused(window)) {
@@ -462,7 +467,10 @@ public:
             pause="Modifier key.";
             activity_=Activity::Modifier;
         } else if(!mouse && !shiftWait && !picking && !Platform::ready(window)) {
-            pause="Waiting for game window.";
+            // A queued release can briefly own the camera after a cast.
+            // Still validate the world, focus and pose on every tick.
+            if(armed)cameraWaiting=true;
+            else pause="Waiting for game window.";
             activity_=Activity::Inactive;
         } else activity_=mouse ? Activity::Manual : Activity::Resuming;
         sampleMap=r.map;
@@ -588,6 +596,11 @@ public:
             quietSince=sentAt=requestedAt=earliest=nextPatch=0;
             manualTurn=true;
             settleUntil=now+125;
+        }
+        if(cameraWaiting) {
+            if(starting || active)recoverCamera("Waiting for game window.",now,false,true);
+            else {Platform::turn(0);status="Waiting for game window.";}
+            return;
         }
         // Shift pressed before right must not revoke grip admission.
         // Do not start a synthetic Shift-click. A confirmed right grip
@@ -722,7 +735,12 @@ public:
             const int dx=std::abs(turn)>(rapidYaw?.008:.01) ? (turn>0?-5:5) : 0;
             const int dy=dx ? 0 : ((lift>0)!=invert?-5:5);
             if(!Platform::visible() || !Platform::orbit(window,dx,dy,true)) {
-                disengage("Waiting for camera input.");earliest=now+300;return;
+                // Ownership can change between ready() and orbit(). The
+                // pointer still needs live pose samples while GW2 returns
+                // its cursor. A true focus loss ends both paths.
+                if(!Platform::focused(window) || Platform::captured())disengage("Focus or text input.");
+                else recoverCamera("Waiting for camera input.",now,true,true);
+                return;
             }
             drive.origin=origin;
             requestedAt=now;
@@ -863,7 +881,9 @@ public:
         quietSince=0;
         if(!Platform::game(window) || !Platform::idleButtons() || Platform::captured() ||
            !Platform::orbit(window,motion.dx,motion.dy,false)) {
-            disengage("Camera yielded to mouse.");earliest=now+32;return;
+            if(!Platform::focused(window) || Platform::captured())disengage("Focus or text input.");
+            else recoverCamera("Camera yielded to mouse.",now,false,true);
+            return;
         }
         if(!sentAt) sentAt=now;
         if(motion.dx) facing.sentYaw(now,calibration.yaw);

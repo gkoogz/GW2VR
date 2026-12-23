@@ -16,7 +16,7 @@ struct PointerPress {
         unsigned panels{},changedSurface{},afterJump{},afterMove{},resumed{};
         unsigned withoutMotion{},firstMotionJump{},delayed{};
         unsigned turnEdges{},turnPairs{},turnShifts{},turnReleaseShifts{},freeShifts{};
-        float turnPeak{};
+        float turnPeak{},freePeak{};
     };
 private:
     struct Sample {
@@ -116,7 +116,11 @@ public:
                         if(edge && !(g.steering&1))++report.turnReleaseShifts;
                     }
                     updated=true;
-                } else if(px>3.01f) {++report.freeShifts;updated=true;}
+                } else if(px>3.01f) {
+                    ++report.freeShifts;
+                    report.freePeak=std::max(report.freePeak,px);
+                    updated=true;
+                }
             }
         }
         if(press)hand_=current;

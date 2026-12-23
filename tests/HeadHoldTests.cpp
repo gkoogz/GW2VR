@@ -65,6 +65,8 @@ struct World {
     bool held{},hidden{},focus{true},capture{},dropBeforeSend{},reject{},keep{},latched{};
     bool orbiting{},acceptMask{},pointing{};
     bool right{},allowSplit{},shift{},aiming{};
+    bool rejectStart{},rejectMove{},releasing{};
+    unsigned denied{};
     unsigned actions{};
     int rawX{},arrow{},keyPresses{};
     unsigned orbitMoves{},starts{};
@@ -129,7 +131,7 @@ struct Fake {
     static bool shiftOnly(bool) {return w.shift && !w.right;}
     static bool hidden() {return w.hidden;}
     static bool visible() {return !w.hidden;}
-    static bool ready(bool window) {return game(window) && !w.held && !w.aiming;}
+    static bool ready(bool window) {return game(window) && !w.held && !w.aiming && !w.releasing;}
     static bool owns(bool) {return w.orbiting;}
     static bool repeatMove(bool window,unsigned id,uint64_t through) {
         require(ready(window) && w.right==bool(id) && !w.capture && owns(window) && visible() &&
@@ -139,6 +141,7 @@ struct Fake {
     static void cancel() {if(w.orbiting) w.hidden=false;w.orbiting=false;}
     static bool orbit(bool window,int x,int y,bool begin) {
         require(ready(window) && !w.capture && !w.held,"Automatic motion outside gameplay");
+        if(begin?w.rejectStart:w.rejectMove) {++w.denied;return false;}
         ++w.orbitMoves;
         if(begin) {
             ++w.starts;
@@ -842,6 +845,70 @@ void castSteering() {
     }
     std::puts("PASS: input release during movement, including right grip, missed render tick and first steering count.");
 }
+// A single key can end the add-on's free look between the initial
+// readiness check and the attempt to capture or move. The game cursor
+// may still be hidden when we go to acquire the next camera drag.
+void cameraHandoff() {
+    unsigned lost{},disabled{},late{},wrong{},samples{},denied{},stops{};
+    for(bool right:{false,true})for(int kind=0;kind<4;++kind)for(int gap:{1,2,3,5}) {
+        Run r;
+        r.input.automaticAim();
+        r.input.splitSteering(true);
+        r.input.heading(0);
+        w.right=right;w.nexus.IsMoving=true;
+        auto frame=[&](float yaw) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(yaw);
+        };
+        for(int i=0;i<18;++i)frame(39);
+        require(w.orbiting && r.input.tracking(),"No capture before simulated camera handoff");
+        const auto token=headSample.ticket();
+        const auto epoch=headSample.read().epoch;
+        if(kind!=2) {
+            // A successful first cast returned its hover. The button
+            // can have been consumed before the cursor is visible again.
+            w.orbiting=w.hidden=false;
+            ++w.actions;w.aiming=true;frame(42);w.aiming=false;
+        }
+        if(kind==0)w.hidden=true;
+        if(kind==1)w.rejectStart=true;
+        if(kind==2)w.rejectMove=true;
+        if(kind==3)w.releasing=true;
+        const auto before=w.denied;
+        for(int i=0;i<gap;++i) {
+            frame(60.f+float(i));
+            ++samples;
+            const auto h=headSample.read();
+            lost+=headSample.ticket()!=token || h.epoch!=epoch || !h.valid || h.stamp!=w.ms-2;
+            disabled+=right && !w.allowSplit;
+            wrong+=w.arrow!=0 || (kind!=2 && w.orbiting);
+        }
+        denied+=w.denied>before;
+        w.hidden=w.orbiting;
+        w.releasing=w.rejectStart=w.rejectMove=false;
+        // An immediate follow-up action must keep its pose and stop
+        // camera output, even when re-gripping on the same game tick.
+        if(w.orbiting)Fake::cancel();
+        ++w.actions;w.aiming=true;
+        if(right)w.rawX=12;
+        const auto moves=w.orbitMoves;
+        frame(62);
+        const auto h=headSample.read();
+        ++samples;
+        lost+=headSample.ticket()!=token || h.epoch!=epoch || !h.valid || h.stamp!=w.ms-2;
+        wrong+=w.orbitMoves!=moves || w.orbiting || w.arrow || (right && w.rawX!=12);
+        w.aiming=false;
+        for(int i=0;i<6;++i)frame(63);
+        late+=!w.orbiting || !w.hidden || (right && (w.rawX || !w.keyPresses));
+        w.focus=false;frame(70);
+        stops+=!headSample.enabled() && !w.orbiting && !w.arrow && !w.allowSplit;
+    }
+    std::printf("Camera handoff. Pose gaps %u/%u, lost grips %u, late recoveries %u/32, "
+                "incorrect outputs %u, refused calls %u, clean focus stops %u.\n",
+                lost,samples,disabled,late,wrong,denied,stops);
+    require(!lost && !disabled && !late && !wrong && denied==16 && stops==32,
+            "Camera handoff dropped tracking, consumed a stroke, or issued a stale command");
+}
 void pressLatency() {
     Run r;
     r.input.automaticAim();
@@ -990,7 +1057,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");

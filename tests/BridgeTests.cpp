@@ -218,6 +218,12 @@ void pressPairs() {
     expect(pair(1930,15) && report.turnShifts==held,"Real movement became a camera jump");
     ++f.grid.epoch;f.grid.x=.4f;
     expect(!pair(1950,15) && report.turnShifts==held,"Recenter counted as a right turn");
+    f.grid.steering=4;
+    pair(1960,15);
+    const auto moved=report.freeShifts;
+    f.grid.x=.99f;
+    expect(pair(1970,15) && report.freeShifts==moved+1 && report.freePeak>=755,
+           "Missed a free hand warp after release");
 }
 
 void latePress() {

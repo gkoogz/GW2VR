@@ -694,8 +694,8 @@ struct Addon {
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer gaps. Expired field %u, missing hand %u, projection %u, queue %u.",
-                            a.noField.load(),a.noHand.load(),a.noProjection.load(),a.noQueue.load());
+                        snprintf(msg,sizeof msg,"Pointer gaps. Invalid field %u (empty %u), missing hand %u, projection %u, queue %u.",
+                            a.noField.load(),a.emptyField.load(),a.noHand.load(),a.noProjection.load(),a.noQueue.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     const auto press=lab::pointerPresses.load();
@@ -705,8 +705,8 @@ struct Addon {
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(press.turnPairs || press.turnEdges || press.freeShifts) {
-                        snprintf(msg,sizeof msg,"Pointer steering. Observed edges %u, stationary pairs %u, over 3 px %u, at release %u, peak %.2f px, free shifts %u.",
-                            press.turnEdges,press.turnPairs,press.turnShifts,press.turnReleaseShifts,press.turnPeak,press.freeShifts);
+                        snprintf(msg,sizeof msg,"Pointer steering. Observed edges %u, stationary pairs %u, over 3 px %u, at release %u, peak %.2f px, free shifts %u, free peak %.2f px.",
+                            press.turnEdges,press.turnPairs,press.turnShifts,press.turnReleaseShifts,press.turnPeak,press.freeShifts,press.freePeak);
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(press.still || press.moved || press.changedSurface) {
@@ -1586,11 +1586,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 20}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 21}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 20}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 21}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

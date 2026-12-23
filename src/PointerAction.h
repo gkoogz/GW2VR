@@ -20,7 +20,7 @@ struct PointerAction {
     std::atomic<bool> gameplay{},armed{};
     std::atomic<unsigned> starts{},releases{},refreshes{},unavailable{},panels{},
                           polls{},corrected{},arrived{},mismatch{},handGuards{};
-    std::atomic<unsigned> noField{},noHand{},noProjection{},noQueue{};
+    std::atomic<unsigned> noField{},emptyField{},noHand{},noProjection{},noQueue{};
     bool miss(std::atomic<unsigned>& reason) noexcept {
         ++reason;++unavailable;return false;
     }

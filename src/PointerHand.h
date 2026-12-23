@@ -28,7 +28,14 @@ class PointerHand {
             return p.x>=box.left && p.x<box.right && p.y>=box.top && p.y<box.bottom;
         }
         bool matches(const PointerInput& input) const noexcept {
-            return generation==input.generation && epoch==input.epoch && orbit==input.orbit;
+            // A tracking restart changes the projection, never the
+            // coordinates of a registered relative mouse. Invalidating
+            // that hand on submit causes one good pair followed by a
+            // fallback to the desktop edge. Keep the epoch requirement
+            // for temporary absolute anchors. The actual pick still
+            // needs a matching pose through PointerInput::updated.
+            return generation==input.generation && orbit==input.orbit &&
+                   input.epoch && (relative || epoch==input.epoch);
         }
     };
     std::atomic<State> state_{};
