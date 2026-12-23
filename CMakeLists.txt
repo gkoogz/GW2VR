@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.7 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.8 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -258,6 +258,8 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
     add_test(NAME ShorelineSoftware COMMAND LitStereoTests --shore)
+    add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
+    set_tests_properties(SkyTilesSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
         PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
@@ -272,7 +274,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/LitStereo.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
+        DEPENDS BakeStereo tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)

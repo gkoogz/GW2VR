@@ -12,6 +12,9 @@
 #include "PoseCoverage.h"
 #include "EyeResolution.h"
 #include "LensBands.h"
+#include "SkyTiles.h"
+#include <memory>
+#include <new>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -96,7 +99,8 @@ private:
         ComPtr<ID3D11UnorderedAccessView> base,timeBase;
         ComPtr<ID3D11ShaderResourceView> view;
         ComPtr<ID3D11UnorderedAccessView> output,counters;
-        ComPtr<ID3D11Buffer> stats,readback;
+        ComPtr<ID3D11Buffer> stats,readback,commands;
+        std::unique_ptr<SkyTiles> tiles;
         SkyEvidence evidence{};
         FrameInfo info{};
         uint64_t nextPoll{};
@@ -800,6 +804,11 @@ bool coveredByEffect(int2 p,float background) {
 }
 RWBuffer<uint> skyStats:register(u1);
 static const uint faceSize=1024;
+// Each entry names the origin of a 32 x 32 block in the original atlas.
+// Bit 31 means only retained observations and expiry are possible.
+cbuffer SkyBlocks:register(b4) { uint4 skyBlocks[1536]; }
+uint skyBlock(uint i) { return skyBlocks[i>>2][i&3]; }
+uint2 blockCorner(uint t) { return uint2(t&65535u,(t>>16)&32767u); }
 bool clearSky(int2 p) {
     if(any(p<0) || any(p>=int2(sourceSize))) return false;
     if(!farSample(sourceDepth.Load(int3(p,0)))) return false;
@@ -808,7 +817,8 @@ bool clearSky(int2 p) {
 }
 [numthreads(16,16,1)]
 void paintSky(uint3 tid:SV_DispatchThreadID) {
-    uint2 pixel=tid.xy;
+    uint command=(flags&131072u)!=0 ? skyBlock(tid.z) : 0u;
+    uint2 pixel=blockCorner(command)+tid.xy;
     uint old=candidates[pixel];
     uint tick=uint(axisX.w);
     uint then=old>>24;
@@ -816,6 +826,7 @@ void paintSky(uint3 tid:SV_DispatchThreadID) {
     if(!retained && old!=0) candidates[pixel]=0;
     bool measure=((pixel.x|pixel.y)&15u)==0;
     if(measure && retained) InterlockedAdd(skyStats[3],1);
+    if(command&0x80000000u) return;
     float2 a=(float2(pixel%faceSize)+.5)*(2.0/faceSize)-1;
     uint axis=pixel.x/faceSize;
     float signAxis=pixel.y<faceSize?1:-1;
@@ -858,11 +869,24 @@ float skySupport(uint v,float exposed) {
 [numthreads(8,8,1)]
 void reduceSky(uint3 id:SV_DispatchThreadID) {
     uint f=id.z;
-    uint2 p=id.xy;
-    uint2 rev=faceSize/4-1-p;
-    uint2 from=f==0?rev.yx:f==1?uint2(rev.y,p.x):
-               f==2?p:f==3 || f==4?uint2(p.x,rev.y):rev;
-    uint2 origin=uint2(f/2,f%2)*faceSize+4*from;
+    uint2 from,origin;
+    if(flags&131072u) {
+        origin=blockCorner(skyBlock(id.z))+4*id.xy;
+        f=(origin.x/faceSize)*2+origin.y/faceSize;
+        from=(origin%faceSize)/4;
+        // Invert the dense cube mapping. Keep the sixteen additions
+        // for every texel in exactly the same order as the full pass.
+        uint2 rev=faceSize/4-1-from;
+        uint2 p=f==0?rev.yx:f==1?uint2(from.y,rev.x):
+                f==2?from:f==3 || f==4?uint2(from.x,rev.y):rev;
+        id=uint3(p,f);
+    } else {
+        uint2 p=id.xy;
+        uint2 rev=faceSize/4-1-p;
+        from=f==0?rev.yx:f==1?uint2(rev.y,p.x):
+             f==2?p:f==3 || f==4?uint2(p.x,rev.y):rev;
+        origin=uint2(f/2,f%2)*faceSize+4*from;
+    }
     // A sky direction outside the current lens should stay stable as
     // the player turns. Only decorrelate observations now hidden within
     // that lens. Use angular distance to avoid a rectangular transition.
@@ -3273,6 +3297,11 @@ public:
             check(device_->CreateUnorderedAccessView(dome_.stats.Get(),&u,&dome_.counters),"Sky counters");
             b.BindFlags=0;b.Usage=D3D11_USAGE_STAGING;b.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             check(device_->CreateBuffer(&b,nullptr,&dome_.readback),"Sky evidence");
+            // Allocation failure keeps the original full-face dispatch.
+            D3D11_BUFFER_DESC blocks{};
+            blocks.ByteWidth=UINT(sizeof(SkyTiles::Commands));blocks.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(SUCCEEDED(device_->CreateBuffer(&blocks,nullptr,&dome_.commands)))
+                dome_.tiles.reset(new(std::nothrow) SkyTiles{});
             prepareSkyFilter();
         } catch(...) {return false;}
         return true;
@@ -3338,15 +3367,36 @@ public:
         constexpr UINT zero[4]{};
         const auto& p=f.camera.position;
         const auto& old=dome_.info.camera.position;
-        if(!dome_.info.capturedMs || f.sequence<=dome_.info.sequence || f.capturedMs<dome_.info.capturedMs ||
-           f.capturedMs-dome_.info.capturedMs>=12000 || std::hypot(p[0]-old[0],p[1]-old[1],p[2]-old[2])>35.f) {
+        const bool reset=!dome_.info.capturedMs || f.generation!=dome_.info.generation ||
+            f.sequence<=dome_.info.sequence || f.capturedMs<dome_.info.capturedMs ||
+            f.capturedMs-dome_.info.capturedMs>=12000 || std::hypot(p[0]-old[0],p[1]-old[1],p[2]-old[2])>35.f;
+        if(reset) {
             ctx->ClearUnorderedAccessViewUint(dome_.output.Get(),zero);
             dome_.evidence={};dome_.nextPoll=0;dome_.pending=false;
+        }
+        unsigned blocks=0;
+        if(auto* plan=dome_.tiles.get()) {
+            if(reset) plan->clear();
+            plan->plan(data.axisX,data.axisY,data.axisZ,data.lens,f.capturedMs);
+            blocks=plan->count();
+            if(blocks) {
+                ctx->UpdateSubresource(dome_.commands.Get(),0,nullptr,plan->commands().data(),0,0);
+                ctx->CSSetConstantBuffers(4,1,dome_.commands.GetAddressOf());
+                data.flags|=131072u;
+                // Never leave unobserved pixels from a different scene
+                // or from a prior period with filtering turned off.
+                if(filtered && (reset || !dome_.filtered)) {
+                    constexpr float clear[4]{};
+                    ctx->ClearUnorderedAccessViewFloat(dome_.base.Get(),clear);
+                    ctx->ClearUnorderedAccessViewFloat(dome_.timeBase.Get(),clear);
+                }
+            }
         }
         dome_.info=f;
         dome_.filtered=filtered;
         if(!frame.separated && frame.effectDepth) data.flags|=128u;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+        data.flags&=~131072u;
         ctx->ClearUnorderedAccessViewUint(dome_.counters.Get(),zero);
         ID3D11ShaderResourceView* input[]={frame.world.Get(),frame.depth.Get()};
         ID3D11UnorderedAccessView* output[]={dome_.output.Get(),dome_.counters.Get()};
@@ -3355,7 +3405,8 @@ public:
         ctx->CSSetShaderResources(0,2,input);
         ctx->CSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,2,output,nullptr);
-        ctx->Dispatch(3072/16,2048/16,1);
+        if(blocks)ctx->Dispatch(2,2,blocks);
+        else ctx->Dispatch(3072/16,2048/16,1);
         ID3D11UnorderedAccessView* noUav[2]{};
         ID3D11ShaderResourceView* empty[2]{};
         ID3D11Buffer* noCB=nullptr;
@@ -3367,7 +3418,8 @@ public:
             ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
             ctx->CSSetUnorderedAccessViews(0,1,dome_.base.GetAddressOf(),nullptr);
             ctx->CSSetUnorderedAccessViews(6,1,dome_.timeBase.GetAddressOf(),nullptr);
-            ctx->Dispatch(256/8,256/8,6);
+            if(blocks)ctx->Dispatch(1,1,blocks);
+            else ctx->Dispatch(256/8,256/8,6);
             ctx->CSSetUnorderedAccessViews(0,1,noUav,nullptr);
             ctx->CSSetShaderResources(6,1,empty);
             ctx->CSSetUnorderedAccessViews(6,1,noUav,nullptr);
@@ -3375,12 +3427,32 @@ public:
             ctx->GenerateMips(dome_.moments.Get());
         }
         ctx->CSSetConstantBuffers(0,1,&noCB);
+        if(blocks)ctx->CSSetConstantBuffers(4,1,&noCB);
         ctx->CSSetShader(nullptr,nullptr,0);
         if(!dome_.pending && f.capturedMs>=dome_.nextPoll) {
             ctx->CopyResource(dome_.readback.Get(),dome_.stats.Get());
             dome_.pending=true;dome_.nextPoll=f.capturedMs+1500;
         }
     }
+#ifdef GW2VR_TEST_MIRROR_INPUTS
+    struct SkyCheck {
+        ID3D11ShaderResourceView *atlas{},*radiance{},*moments{};
+        ID3D11Buffer* stats{};
+        unsigned blocks{};
+    };
+    SkyCheck inspectDome(ID3D11DeviceContext* ctx,const Sample& frame,bool dense) {
+        if(!prepareDome())return {};
+        if(dense)dome_.tiles.reset();
+        Constants data{};
+        data.mode=1;
+        data.sourceW=frame.info.width;data.sourceH=frame.info.height;
+        data.lens[0]=frame.info.lens.tanX;data.lens[1]=frame.info.lens.tanY;
+        updateDome(ctx,frame,data);
+        return {dome_.view.Get(),dome_.filtered?dome_.radiance.Get():nullptr,
+                dome_.filtered?dome_.moments.Get():nullptr,dome_.stats.Get(),
+                dome_.tiles?dome_.tiles->count():0};
+    }
+#endif
     bool domeActive() const noexcept {return dome_.active;}
     SkyEvidence skyEvidence() const noexcept {return dome_.evidence;}
 #ifdef GW2VR_FRAME_AUDIT

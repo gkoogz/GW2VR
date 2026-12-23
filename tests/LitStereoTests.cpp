@@ -332,6 +332,109 @@ void effectDepth(Fixture& f) {
     std::fill(f.rgb.begin(),f.rgb.end(),blue);
     f.frame.effectColor.Reset();f.frame.effectDepth.Reset();
 }
+// Confirm the sparse dispatch against the complete surface on the
+// same device. Read all pixels and mip levels, including the parts of
+// the cube that neither eye happens to see during this frame.
+void skyTiles(Fixture& f) {
+    auto dense=std::make_unique<LitStereo>();
+    dense->init(f.device.Get());
+    auto* c=f.ctx.Get();
+    uint64_t compared=0;
+    auto same=[&](ID3D11ShaderResourceView* a,ID3D11ShaderResourceView* b) {
+        expect(a && b,"Missing sky view");
+        ComPtr<ID3D11Resource> original[2];
+        a->GetResource(&original[0]);b->GetResource(&original[1]);
+        D3D11_TEXTURE2D_DESC desc{};
+        ComPtr<ID3D11Texture2D> scratch[2];
+        for(unsigned i=0;i<2;++i) {
+            ComPtr<ID3D11Texture2D> texture;
+            check(original[i].As(&texture),"Sky must be a 2D resource");
+            D3D11_TEXTURE2D_DESC d{};
+            texture->GetDesc(&d);
+            expect(!i || (d.Width==desc.Width && d.Height==desc.Height && d.MipLevels==desc.MipLevels &&
+                           d.ArraySize==desc.ArraySize && d.Format==desc.Format),"Mismatched sky faces");
+            desc=d;
+            d.BindFlags=d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            check(f.device->CreateTexture2D(&d,nullptr,&scratch[i]),"Create sky comparison");
+            c->CopyResource(scratch[i].Get(),texture.Get());
+        }
+        const unsigned stride=desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u;
+        for(unsigned index=0;index<desc.ArraySize*desc.MipLevels;++index) {
+            const unsigned mip=index%desc.MipLevels;
+            const unsigned rows=std::max(1u,desc.Height>>mip),w=std::max(1u,desc.Width>>mip);
+            D3D11_MAPPED_SUBRESOURCE left{},right{};
+            check(c->Map(scratch[0].Get(),index,D3D11_MAP_READ,0,&left),"Read sparse sky");
+            check(c->Map(scratch[1].Get(),index,D3D11_MAP_READ,0,&right),"Read dense sky");
+            unsigned different=rows;
+            for(unsigned j=0;j<rows;++j) {
+                auto* p=static_cast<const unsigned char*>(left.pData)+size_t(j)*left.RowPitch;
+                auto* q=static_cast<const unsigned char*>(right.pData)+size_t(j)*right.RowPitch;
+                if(std::memcmp(p,q,size_t(w)*stride)) {different=j;break;}
+            }
+            c->Unmap(scratch[1].Get(),index);c->Unmap(scratch[0].Get(),index);
+            if(different!=rows)
+                std::fprintf(stderr,"Sky disagreement in capture %u, format %u, subresource %u, row %u.\n",
+                             unsigned(f.frame.info.sequence),unsigned(desc.Format),index,different);
+            expect(different==rows,"Sky tile changed a texel");
+            compared+=uint64_t(w)*rows;
+        }
+    };
+    auto read=[&](ID3D11Buffer* buffer) {
+        D3D11_BUFFER_DESC desc{};
+        desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        desc.ByteWidth=sizeof(LitStereo::SkyEvidence);
+        ComPtr<ID3D11Buffer> scratch;
+        check(f.device->CreateBuffer(&desc,nullptr,&scratch),"Create sky counter comparison");
+        c->CopyResource(scratch.Get(),buffer);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(scratch.Get(),0,D3D11_MAP_READ,0,&data),"Read sky counters");
+        LitStereo::SkyEvidence result{};
+        std::memcpy(&result,data.pData,sizeof result);
+        c->Unmap(scratch.Get(),0);
+        return result;
+    };
+    struct Look {unsigned time;float yaw,pitch;bool filtered;};
+    const Look views[]={
+        {24600,0.f,0.f,true},{24900,1.571f,.19f,true},{25490,3.14159f,-.54f,true},
+        {25510,-1.571f,0.f,true},{25730,.34f,1.53f,true},{25900,.85f,-1.52f,true},
+        {36000,0,0,false},{36599,.03f,.14f,true},{36600,.03f,.14f,true},
+        {37001,.72f,.82f,false},{48000,-.15f,.11f,true},{48500,-.15f,.11f,true},
+        {48600,-1.5f,-.09f,true},{62000,2.3f,-.2f,true},{62100,2.7f,.73f,true}
+    };
+    auto& v=f.frame.info;
+    v.sequence=0;v.generation=1;
+    unsigned previous=0;
+    for(const auto& test:views) {
+        v.capturedMs=test.time;++v.sequence;
+        if(v.sequence==13) ++v.generation;
+        auto& cam=v.camera;
+        const float s=std::sin(test.yaw),co=std::cos(test.yaw),u=std::sin(test.pitch),t=std::cos(test.pitch);
+        cam.front[0]=s*t;cam.front[1]=u;cam.front[2]=co*t;
+        cam.up[0]=-s*u;cam.up[1]=t;cam.up[2]=-co*u;
+        v.lens={v.sequence%3==1 ? .763f : 1.34f,v.sequence%3==2 ? .93f : .51f};
+        f.frame.separated=test.filtered;
+        for(unsigned j=0;j<H;++j)for(unsigned i=0;i<W;++i) {
+            const unsigned k=i+j*W;
+            f.rgb[k]=0xff000000u|((i*139+j*533+v.sequence*257)&0x00ffffffu);
+            f.depth[k]=((i+j*2+v.sequence)%97)<17 || v.sequence==11 ? .17f : 1.f;
+        }
+        f.upload();
+        const auto a=f.lit.inspectDome(c,f.frame,false),b=dense->inspectDome(c,f.frame,true);
+        expect(a.blocks && a.blocks<=SkyTiles::capacity && !b.blocks,"Wrong sky scheduling path");
+        if(v.sequence==1 || v.sequence==13 || v.sequence==14)
+            expect(a.blocks<SkyTiles::capacity/2,"Fresh sky unnecessarily touched the other faces");
+        if(v.sequence==6)previous=a.blocks;
+        if(v.sequence==12)expect(a.blocks<previous,"Unused faces survived their last clearing pass");
+        same(a.atlas,b.atlas);
+        if(test.filtered) {same(a.radiance,b.radiance);same(a.moments,b.moments);}
+        const auto sa=read(a.stats),sb=read(b.stats);
+        expect(sa.sampled && !std::memcmp(&sa,&sb,sizeof sa),"Sky coverage or history counts differ");
+        if(v.sequence==1 || v.sequence==13 || v.sequence==14)expect(!sa.remembered,"Stale map history");
+        if(v.sequence==4)expect(sa.remembered,"Lost remembered sky at timestamp wrap");
+    }
+    std::printf("PASS: %llu identical sky texels including mips, turns, empty view, wrap, expiry and new map.\n",
+                static_cast<unsigned long long>(compared));
+}
 void paintedSky(Fixture& f) {
     const auto original=f.frame.info;
     std::vector<float> eye(W*H);
@@ -3871,6 +3974,7 @@ int main(int argc,char** argv) try {
     if(command=="--lower-sky") {lowerSky(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
     if(command=="--edge-projection") {edgeProjection(f);return 0;}
+    if(command=="--sky-tiles"){skyTiles(f);return 0;}
     if(command=="--shore") {
         shoreline(f);
         waterOcclusion(f);
