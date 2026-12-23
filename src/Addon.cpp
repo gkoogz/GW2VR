@@ -693,10 +693,20 @@ struct Addon {
                             a.polls.load(),a.corrected.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
+                    if(a.unavailable) {
+                        snprintf(msg,sizeof msg,"Pointer gaps. Expired field %u, missing hand %u, projection %u, queue %u.",
+                            a.noField.load(),a.noHand.load(),a.noProjection.load(),a.noQueue.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     const auto press=lab::pointerPresses.load();
                     if(pick.depth.prefetched) {
                         snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u.",
                                  pick.depth.prefetched,pick.depth.early,pick.depth.retargeted);
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(press.turnPairs || press.turnEdges || press.freeShifts) {
+                        snprintf(msg,sizeof msg,"Pointer steering. Observed edges %u, stationary pairs %u, over 3 px %u, at release %u, peak %.2f px, free shifts %u.",
+                            press.turnEdges,press.turnPairs,press.turnShifts,press.turnReleaseShifts,press.turnPeak,press.freeShifts);
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(press.still || press.moved || press.changedSurface) {
@@ -870,6 +880,7 @@ struct Addon {
                         // well as left clicks. Never store an actual key or label.
                         motion.grid.presses=axis::worldClicks.load()+axis::actions.starts.load();
                         motion.grid.travel=travel;
+                        motion.grid.steering=axis::steeringStamp();
                         motion.grid.epoch=pick.aim.epoch();
                         motion.grid.inverseMetres=map.projection.inverseMetres;
                         motion.grid.orbit=settings.cameraOrigin==2;
@@ -905,7 +916,7 @@ struct Addon {
                 // Let a queued tap finish on its original pixel. Never
                 // extend or renew an invisible pointer's input deadline.
                 const auto now=GetTickCount64();
-                if(!axis::worldPointer || axis::turning())axis::clearField();
+                if(!axis::worldPointer || axis::turning())axis::clearField(axis::hand.relative());
                 else if(now>axis::fieldThrough)axis::clearField(true);
                 const auto rig=currentRig(now);
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
@@ -1575,11 +1586,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 18}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 19}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 18}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 19}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -15,6 +15,8 @@ struct PointerPress {
         float peak{};
         unsigned panels{},changedSurface{},afterJump{},afterMove{},resumed{};
         unsigned withoutMotion{},firstMotionJump{},delayed{};
+        unsigned turnEdges{},turnPairs{},turnShifts{},turnReleaseShifts{},freeShifts{};
+        float turnPeak{};
     };
 private:
     struct Sample {
@@ -23,7 +25,7 @@ private:
         int width{},height{};
         float x{},y{},dir[3]{};
         bool panel{};
-        uint64_t travel{};
+        uint64_t travel{},steering{};
     } last_{},watch_{},hand_{};
     bool gap_{};
     static float difference(const Sample& a,const Sample& b) noexcept {
@@ -52,6 +54,7 @@ public:
         const auto& p=f->cursorContact;
         Sample current{now,f->generation,g.epoch,g.presses,g.width,g.height,g.x,g.y};
         current.travel=g.travel;
+        current.steering=g.steering;
         const auto previous=last_;
         // Exclude unpaired presses, map changes, tracking resets and
         // stale observations. Still seed the next comparison.
@@ -95,6 +98,27 @@ public:
         // Keep a separate check on the actual client grid through a
         // slow capture/release, even across a temporary missing ray.
         bool updated=false;
+        // The head, desk and game cameras can all turn while the
+        // controlling hand stays at the same normalized pixel. Inspect
+        // that hand across every observed right edge, including a brief
+        // missing pair and the first pair after the turn.
+        if(matches(previous,500)) {
+            const bool edge=current.steering!=previous.steering;
+            const bool turn=edge || (g.steering&1);
+            if(edge){++report.turnEdges;updated=true;}
+            if(previous.travel==current.travel) {
+                const float px=std::max(std::abs(g.x-previous.x)*g.width,std::abs(g.y-previous.y)*g.height);
+                if(turn) {
+                    ++report.turnPairs;
+                    report.turnPeak=std::max(report.turnPeak,px);
+                    if(px>3.01f) {
+                        ++report.turnShifts;
+                        if(edge && !(g.steering&1))++report.turnReleaseShifts;
+                    }
+                    updated=true;
+                } else if(px>3.01f) {++report.freeShifts;updated=true;}
+            }
+        }
         if(press)hand_=current;
         else if(!matches(hand_,1000) || hand_.presses!=g.presses)hand_={};
         else {

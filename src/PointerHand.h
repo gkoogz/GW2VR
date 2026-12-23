@@ -6,10 +6,9 @@
 #include <cstdint>
 
 namespace vr::axis {
-// Unprojected pointer in screen pixels. Only an observed, relative
-// hardware press in a registered game view can claim the hand. A camera
-// release, a missing frame and a fresh headset turn are not hand motion.
-// Window-only devices continue to use the regular click path.
+// The game, the add-on's camera and Windows may all have different
+// coordinates. One unprojected hand belongs to both eyes and to picks.
+// A camera stroke never contributes to this hand's physical travel.
 class PointerHand {
     // An expired depth map is no longer safe for hover projection.
     // A short gap can still retain this independent 2D registration.
@@ -24,7 +23,7 @@ class PointerHand {
         RECT box{};
         POINT point{};
         uint64_t generation{},epoch{};
-        bool orbit{},detached{};
+        bool orbit{},detached{},relative{};
         bool contains(POINT p) const noexcept {
             return p.x>=box.left && p.x<box.right && p.y>=box.top && p.y<box.bottom;
         }
@@ -89,6 +88,36 @@ public:
         if(!current(w).window)acquire(w,grid_.load(),p);
         return engaged();
     }
+    // A split grip can drive Windows hundreds of pixels away while the
+    // hand stays still. Once a real relative packet confirms that input
+    // path, use its counts for aim until the registration actually ends.
+    // Reaching the same pixel by coincidence must not change ownership.
+    bool track(HWND w) noexcept {
+        if(!anchor(w))return false;
+        auto prior=state_.load();
+        if(!prior.window || prior.window!=w)return false;
+        if(prior.relative)return true;
+        auto next=prior;
+        next.relative=true;
+        return state_.compare_exchange_strong(prior,next);
+    }
+    bool relative() const noexcept {return state_.load().relative;}
+    // Normal camera capture, unlike loss of focus or a new device,
+    // must not drop a live relative hand. Let GW2 handle the native
+    // drag, then resume at its original unprojected click.
+    void releaseTap() noexcept {
+        downAt_=0;
+        auto old=state_.load();
+        if(old.window && !old.relative)state_.compare_exchange_strong(old,State{});
+    }
+    void park(HWND w,LPARAM client) noexcept {
+        auto old=state_.load();
+        if(!old.relative || old.window!=w)return;
+        auto next=old;
+        next.point={old.box.left+short(LOWORD(client)),old.box.top+short(HIWORD(client))};
+        if(old.contains(next.point) && (next.point.x!=old.point.x || next.point.y!=old.point.y))
+            state_.compare_exchange_strong(old,next);
+    }
     // A raw press can precede the window down, or arrive just after it.
     // Re-use the rendered hand only if no physical travel has occurred
     // since the cursor poll for that exact projection.
@@ -109,7 +138,7 @@ public:
     void rightTap(HWND w,const MSG& original,MSG& up) noexcept {
         POINT p{short(LOWORD(original.lParam)),short(HIWORD(original.lParam))};
         if(!ClientToScreen(w,&p))return;
-        acquire(w,grid_.load(),p);
+        if(!relative())acquire(w,grid_.load(),p);
         if(engaged()) {
             ++rightTaps;
             message(w,up);
@@ -140,9 +169,14 @@ public:
     void message(HWND w,MSG& msg) noexcept {
         auto hand=current(w);
         if(!hand.window)return;
-        const LPARAM key=MAKELPARAM(hand.point.x-hand.box.left,hand.point.y-hand.box.top);
-        if(msg.lParam==key)return;
-        const POINT p{hand.box.left+short(LOWORD(msg.lParam)),hand.box.top+short(HIWORD(msg.lParam))};
+        const bool wheel=msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL;
+        const LONG left=wheel?0:hand.box.left,top=wheel?0:hand.box.top;
+        const LPARAM key=MAKELPARAM(hand.point.x-left,hand.point.y-top);
+        if(msg.lParam==key) {
+            if(hand.relative)msg.pt=hand.point;
+            return;
+        }
+        const POINT p{left+short(LOWORD(msg.lParam)),top+short(HIWORD(msg.lParam))};
         if(!hand.contains(p)) {state_.compare_exchange_strong(hand,State{});return;}
         msg.lParam=key;msg.pt=hand.point;
         ++corrections;
@@ -155,13 +189,13 @@ public:
             state_.compare_exchange_strong(hand,State{});
             return;
         }
-        // Normal motion immediately resumes Windows speed and ballistics.
-        // Only integrate relative input if a position change could not
-        // plausibly belong to this packet (e.g. 500 px on a single count).
+        // Devices without a registered relative stream can resume
+        // Windows ballistics. A confirmed stream never compares hand
+        // motion with the unrelated distance to the desktop edge.
         const auto plausible=[](LONG from,LONG to,LONG delta) {
             return std::abs(int64_t(to)-from)<=12+8*std::abs(int64_t(delta));
         };
-        if(!hand.detached && plausible(hand.point.x,ci.ptScreenPos.x,dx) &&
+        if(!hand.relative && !hand.detached && plausible(hand.point.x,ci.ptScreenPos.x,dx) &&
                              plausible(hand.point.y,ci.ptScreenPos.y,dy)) {
             state_.compare_exchange_strong(hand,State{});
             return;
@@ -173,8 +207,8 @@ public:
         next.point={shift(hand.point.x,dx,hand.box.left,hand.box.right),
                     shift(hand.point.y,dy,hand.box.top,hand.box.bottom)};
         next.detached=true;
-        if(next.point.x==ci.ptScreenPos.x && next.point.y==ci.ptScreenPos.y)next={};
-        if(state_.compare_exchange_strong(hand,next) && !hand.detached)++recoveries;
+        if(!next.relative && next.point.x==ci.ptScreenPos.x && next.point.y==ci.ptScreenPos.y)next={};
+        if(state_.compare_exchange_strong(hand,next) && !hand.detached && !hand.relative)++recoveries;
     }
 };
 } // namespace vr::axis

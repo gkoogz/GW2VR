@@ -369,27 +369,53 @@ inline bool handAllowed(HWND w) noexcept {
     return worldPointer && !manualDrag && w && w==gameWindow && active(w) &&
            (!held(VK_RBUTTON) || splitHand==w) && !held(VK_MBUTTON);
 }
-inline void handPacket(HWND w,const RAWMOUSE& m) noexcept {
+inline void handPacket(HWND w,const RAWMOUSE& m,bool steering=false) noexcept {
     const bool down=(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)!=0;
     const bool travel=m.lLastX || m.lLastY;
-    if(splitHand==w && !(m.usFlags&MOUSE_MOVE_ABSOLUTE) &&
-       !(m.usButtonFlags&~RI_MOUSE_RIGHT_BUTTON_UP))return;
-    if(travel || (m.usFlags&MOUSE_MOVE_ABSOLUTE))++hand.travel;
+    // Decide who owns the packet before counting *any* movement.
+    // The down can lead or trail the window message. A button-up
+    // packet can likewise trail the release and carry the last delta.
+    if(!(m.usFlags&MOUSE_MOVE_ABSOLUTE) &&
+       !(m.usButtonFlags&~(RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_UP|
+                            RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL))) {
+        const bool tail=(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_UP) && hand.relative();
+        if(splitHand==w || (steering && worldPointer && actions.gameplay) || tail) {
+            if(m.usButtonFlags)actions.clear();
+            if(!tail && worldPointer && actions.gameplay && !hand.relative())hand.track(w);
+            return;
+        }
+    }
     if((travel || m.usButtonFlags || (m.usFlags&MOUSE_MOVE_ABSOLUTE)) && actions.armed)actions.clear();
-    if(!worldPointer || manualDrag || (m.usFlags&MOUSE_MOVE_ABSOLUTE) ||
+    if(m.usFlags&MOUSE_MOVE_ABSOLUTE) {++hand.travel;hand.clear();return;}
+    if(!worldPointer) {hand.releaseTap();return;}
+    // A confirmed foreground relative stream owns hand translation.
+    // A game restore, absolute WM_MOUSEMOVE or head packet never does.
+    if(actions.gameplay && !manualDrag && !hand.relative() && !physicalButtons &&
+       (travel || down) && !(m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_DOWN))hand.track(w);
+    if(hand.relative() && physicalButtons && !orbitWindow && hidden()) {
+        hand.park(w,pressClient);
+        return;
+    }
+    if(travel)++hand.travel;
+    if((manualDrag && !hand.relative()) ||
        (m.usButtonFlags&(RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_MIDDLE_BUTTON_DOWN|
                           RI_MOUSE_BUTTON_4_DOWN|RI_MOUSE_BUTTON_5_DOWN))) {
-        hand.clear();
+        hand.releaseTap();
         return;
     }
     if(travel && hand.engaged()) {
-        if(physicalButtons==MK_LBUTTON && !(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP)) {
+        if(physicalButtons==MK_LBUTTON && !manualDrag && !(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP)) {
             // Keep switch chatter inside the click tolerance. Yield on
             // cumulative travel even before GW2 hides its cursor.
             constexpr LONG radius=ClickAnchor::radius,span=2*radius+1;
             switchMotion.x+=std::clamp(m.lLastX,-span,span);
             switchMotion.y+=std::clamp(m.lLastY,-span,span);
-            if(std::abs(switchMotion.x)>radius || std::abs(switchMotion.y)>radius)hand.clear();
+            if(std::abs(switchMotion.x)>radius || std::abs(switchMotion.y)>radius) {
+                if(hand.relative()) {
+                    clickAnchor=ClickAnchor{};
+                    hand.move(w,m.lLastX,m.lLastY);
+                } else hand.clear();
+            }
         } else hand.move(w,m.lLastX,m.lLastY);
     }
     if(down) {
@@ -423,7 +449,7 @@ inline void beginClick(HWND window,const MSG& msg) noexcept {
     if(ClickAnchor::accepts(msg) && handAllowed(window)) {
         POINT client{short(LOWORD(pressClient)),short(HIWORD(pressClient))};
         if(ClientToScreen(window,&client))hand.press(window,now,client);
-    } else hand.clear();
+    } else hand.releaseTap();
     // A return to the prior orbit's origin stays stale even if this
     // click becomes a drag. Allow it if the new click began there too.
     const auto old=orbitCursor.load();
@@ -447,7 +473,7 @@ inline void endClick(HWND window,const MSG& msg) noexcept {
     } else clickAnchor=ClickAnchor{};
 }
 inline void dragMotion() noexcept {
-    if(!manualDrag) {clickAnchor=ClickAnchor{};hand.clear();}
+    if(!manualDrag) {clickAnchor=ClickAnchor{};hand.releaseTap();}
     manualDrag=true;
     lastDragMotion=GetTickCount64();
     if(!worldPointer || physicalButtons!=MK_LBUTTON) retainUntil=0;
@@ -465,7 +491,8 @@ inline void rawMotion(LONG dx,LONG dy) noexcept {
     dragMotion();
 }
 inline bool turning() noexcept {
-    return GetTickCount64()<turnUntil || (manualDrag && (held(VK_LBUTTON) || held(VK_RBUTTON)));
+    return GetTickCount64()<turnUntil || (manualDrag && (held(VK_LBUTTON) || held(VK_RBUTTON)) &&
+           (!hand.relative() || hidden()));
 }
 using Position=decltype(&SetCursorPos);
 inline Position previousPosition{};
@@ -480,6 +507,8 @@ inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
     const bool left=held(VK_LBUTTON);
     const bool eligible=worldPointer && !manualDrag && active(window) &&
         !held(VK_RBUTTON) && !held(VK_MBUTTON);
+    if(worldPointer && active(window) && hand.relative() && ci.flags==CURSOR_SHOWING &&
+       hand.sample(window,ci.ptScreenPos,screen))return true;
     if(worldPointer && !manualDrag && active(window) && splitHand==window &&
        !left && !held(VK_MBUTTON) && (ci.flags==0 || ci.flags==CURSOR_SHOWING)) {
         // The button can precede the first usable depth or outlast a
@@ -488,6 +517,12 @@ inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
         screen=splitOrigin.load();
         return true;
     }
+    // The asynchronous button may already be down while the raw and
+    // window streams are queued. Do not render the desktop edge in the
+    // interval before the split grip claims its first packet.
+    if(worldPointer && actions.gameplay && !manualDrag && active(window) &&
+       !left && held(VK_RBUTTON) && !held(VK_MBUTTON) && (ci.flags==0 || ci.flags==CURSOR_SHOWING) &&
+       hand.sample(window,ci.ptScreenPos,screen))return true;
     const bool picking=left && eligible;
     if(eligible && (left || click.generation) && click.through && now<=click.through &&
        (ci.flags==0 || ci.flags==CURSOR_SHOWING) && click.live(pointerField.load(),now)) {
@@ -917,11 +952,16 @@ struct RightGrip {
             ++rawMoves;
         }
         if(worldPointer && actions.gameplay) {
-            POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
+            // The OS down coordinates can be the previous turn's end.
+            // A valid logical hand wins, even on a second or third turn.
+            if(!hand.engaged())hand.anchor(w);
+            if(hand.engaged())hand.message(w,original);
+            POINT p{short(LOWORD(original.lParam)),short(HIWORD(original.lParam))};
             RECT rc{};
             if(GetClientRect(w,&rc) && PtInRect(&rc,p) && ClientToScreen(w,&p)) {
                 splitOrigin=p;
-                if(GetTickCount64()<=fieldThrough)hand.hold(w,p);
+                hand.hold(w,p);
+                if(relativeDown)hand.track(w);
                 splitHand=w;
             }
         }
@@ -957,6 +997,10 @@ struct RightGrip {
     }
 };
 inline RightGrip grip;
+inline uint64_t steeringStamp() noexcept {
+    const uint64_t id=grip.starts.load();
+    return (id<<1) | unsigned(splitHand.load()!=nullptr);
+}
 // The raw left button and its first physical deltas can reach GW2
 // before the window gets its down. Observe these counts on the input
 // thread only. They cannot turn the desk until GW2 has captured a
@@ -1135,9 +1179,11 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         if(code!=WM_LBUTTONDOWN && code!=WM_LBUTTONDBLCLK)leftStart={};
     }
     if(code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) {
-        hand.clear();
         clickAnchor=ClickAnchor{};
-        if(!grip.begin(w,msg)) {grip.native=true;return false;}
+        if(!grip.begin(w,msg)) {
+            if(worldPointer && active(w) && hand.relative())hand.message(w,msg);
+            hand.releaseTap();grip.native=true;return false;
+        }
         ++rightPresses;
         manualUntil=aimUntil=turnUntil=0;
         return eat();
@@ -1149,7 +1195,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
             grip.receiving(w) && !pendingMouse.first.hwnd;
         grip.clear(w);
         if(!click) return eat();
-        if(grip.relativeDown && handAllowed(w))hand.rightTap(w,grip.original,msg);
+        if((grip.relativeDown || hand.relative()) && handAllowed(w))hand.rightTap(w,grip.original,msg);
         // If the free-look button is down, send its up first.
         manualUntil=GetTickCount64()+32;
         ++grip.taps;
@@ -1424,6 +1470,11 @@ inline BOOL WINAPI gameCursor(LPPOINT point) {
             if(point->x!=mapped.x || point->y!=mapped.y)++actions.corrected;
             *point=mapped;
         }
+    } else if(w && hand.relative() && handAllowed(w) && !orbitWindow && !hidden()) {
+        // A visible control can poll the cursor between window events.
+        // Match the logical click origin, not Windows' last camera site.
+        POINT screen{};
+        if(hand.sample(w,*point,screen))*point=screen;
     }
     SetLastError(error);
     return result;
@@ -1452,11 +1503,11 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     if(!GetCursorInfo(&ci) || (ci.flags!=CURSOR_SHOWING && (ci.flags || (!owned &&
        !grip.owns(w) && now-lastOrbitEnd.load()>120))))return false;
     const auto input=pointerField.load();
-    if(!input.generation || !input.epoch || now>fieldThrough) {++actions.unavailable;return false;}
+    if(!input.generation || !input.epoch || now>fieldThrough)return actions.miss(actions.noField);
     if(!hand.engaged() && (splitHand==w ? hand.hold(w,splitOrigin.load()) : hand.anchor(w)))
         ++actions.handGuards;
     POINT screen{};
-    if(!pointing(w,ci,screen)) {++actions.unavailable;return false;}
+    if(!pointing(w,ci,screen))return actions.miss(actions.noHand);
     auto client=screen;
     if(!ScreenToClient(w,&client))return false;
     MSG hover=event;
@@ -1465,7 +1516,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     hover.lParam=MAKELPARAM(client.x,client.y);
     hover.pt=screen;
     PickSpace world{};
-    if(!mapHover(w,hover,&world)) {++actions.unavailable;return false;}
+    if(!mapHover(w,hover,&world))return actions.miss(actions.noProjection);
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
     if(!ClientToScreen(w,&game))return false;
@@ -1475,11 +1526,10 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     const auto previous=lastHover.load();
     const bool refresh=returning || owned || previous.x!=pixel.x || previous.y!=pixel.y;
     if(returning)pendingMouse.first=event;
-    else if(refresh && (!gazeMessage || !pendingMouse.reserve(w,event))) {++actions.unavailable;return false;}
+    else if(refresh && (!gazeMessage || !pendingMouse.reserve(w,event)))return actions.miss(actions.noQueue);
     if(owned && !pendingMouse.reserve(w,hover)) {
         pendingMouse.clear();
-        ++actions.unavailable;
-        return false;
+        return actions.miss(actions.noQueue);
     }
     // Keep this only through a short client input tick. New physical
     // movement can immediately replace the hand. A press that reaches
@@ -1581,8 +1631,13 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             }
             // Normalize once, before drag classification or queueing.
             // Camera commands and already compensated hovers bypass this.
-            if((msg.message==WM_MOUSEMOVE || msg.message==WM_LBUTTONUP || ClickAnchor::accepts(msg)) &&
-               hand.engaged() && handAllowed(window))hand.message(window,msg);
+            const bool mouseWheel=msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL;
+            const bool logical=hand.relative() && worldPointer && active(window) &&
+                               (!manualDrag || !hidden());
+            if(logical && (mouseWheel || (msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST)))
+                hand.message(window,msg);
+            else if((msg.message==WM_MOUSEMOVE || msg.message==WM_LBUTTONUP || ClickAnchor::accepts(msg)) &&
+                    hand.engaged() && handAllowed(window))hand.message(window,msg);
             const bool down=press(msg.message);
             const bool wasDragging=manualDrag.load();
 #ifdef GW2VR_EYE_AUDIT
@@ -1763,7 +1818,13 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
             if(m.lLastX || m.lLastY || m.usButtonFlags) watchPointer("raw",m.lLastX,m.lLastY,m.usFlags,m.usButtonFlags);
         }
 #endif
-        if(foreground && !fromHead)handPacket(window,m);
+        // Both consumers must agree on the packet's owner. In
+        // particular, the hand must never adopt the desktop coordinate
+        // of a packet the camera is about to consume.
+        const bool steering=foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
+            ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
+             !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)));
+        if(foreground && !fromHead)handPacket(window,m,steering);
         if(foreground && !fromHead && ((m.usFlags&MOUSE_MOVE_ABSOLUTE) || m.lLastX || m.lLastY ||
            (m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_UP)) &&
            clickAnchor.load().released)
@@ -1773,9 +1834,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         // A raw right down can precede the window press. Keep it out of
         // the free-look chord. The corresponding window event still
         // decides tap vs hold. Never mix physical X with tagged XR counts.
-        if(foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
-           ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
-            !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)))) {
+        if(steering) {
             if(!grip.owns(window)) grip.precede(window,header.hDevice,m);
             else if(!(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 if(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)grip.relativeDown=true;

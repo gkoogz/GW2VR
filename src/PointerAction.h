@@ -20,6 +20,10 @@ struct PointerAction {
     std::atomic<bool> gameplay{},armed{};
     std::atomic<unsigned> starts{},releases{},refreshes{},unavailable{},panels{},
                           polls{},corrected{},arrived{},mismatch{},handGuards{};
+    std::atomic<unsigned> noField{},noHand{},noProjection{},noQueue{};
+    bool miss(std::atomic<unsigned>& reason) noexcept {
+        ++reason;++unavailable;return false;
+    }
     void clear() noexcept {armed=false;target=Target{};}
     static constexpr ULONGLONG lifetime=40;
     // A normal game frame consumes the input earlier than the backup

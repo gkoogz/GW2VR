@@ -104,7 +104,7 @@ bool locatePointer(Frame& f,const PointerRig& rig,uint64_t now) noexcept {
     if(!contact.z) return false;
     auto next=p.grid(contact,g.x,g.y,g.width,g.height);
     if(!next) return false;
-    next.presses=g.presses;next.epoch=g.epoch;next.travel=g.travel;
+    next.presses=g.presses;next.epoch=g.epoch;next.travel=g.travel;next.steering=g.steering;
     next.inverseMetres=g.inverseMetres;next.orbit=g.orbit;next.route=g.route;
     f.grid=next;f.cursorContact=contact;
     f.cursorX=(int(contact.x*g.width)+.5f)/g.width;

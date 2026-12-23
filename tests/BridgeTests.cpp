@@ -203,6 +203,21 @@ void pressPairs() {
     expect(desk(1500,15),"Last click missing");
     f.grid.x+=.4f;++f.grid.epoch;
     expect(!desk(1820,15) && report.delayed==2,"Recenter looked like a delayed warp");
+    f.grid.steering=3;
+    expect(desk(1830,15) && desk(1840,15) && report.turnEdges==1 &&
+           report.turnPairs==2 && !report.turnShifts,"Right grip did not start an independent check");
+    f.grid.x=.01f;
+    expect(desk(1850,15) && report.turnShifts==1 && report.turnPeak>800,"Lost a grip warp");
+    f.grid.steering=2;
+    f.grid.x=.9f;
+    expect(pair(1910,15) && report.turnReleaseShifts==1 && report.turnEdges==2,
+           "Release on another surface lost a hand jump");
+    ++f.grid.travel;f.grid.x=.2f;
+    const auto held=report.turnShifts;
+    f.grid.steering=5;
+    expect(pair(1930,15) && report.turnShifts==held,"Real movement became a camera jump");
+    ++f.grid.epoch;f.grid.x=.4f;
+    expect(!pair(1950,15) && report.turnShifts==held,"Recenter counted as a right turn");
 }
 
 void latePress() {
@@ -237,8 +252,8 @@ void latePress() {
         float lateFeet[]{after[0],feet[1],feet[2]};
         const auto current=PointerRig::locate(pose,l,r,0,after,lateFeet,orbit,18);
         auto paired=old;
-        ++paired.grid.presses;
-        expect(locatePointer(paired,current,800) && paired.grid.presses==1,
+        ++paired.grid.presses;paired.grid.steering=7;
+        expect(locatePointer(paired,current,800) && paired.grid.presses==1 && paired.grid.steering==7,
                "Did not locate the cursor for the submitted pair");
         const auto aimed=input.updated(current,800).pixel(w/2,h/2,w,h);
         expect(aimed.x==int(paired.cursorX*w) && aimed.y==int(paired.cursorY*h) &&
