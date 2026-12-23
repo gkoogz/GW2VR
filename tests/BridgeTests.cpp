@@ -168,6 +168,26 @@ void pressPairs() {
     expect(!pair(150,5) && !pair(400,6) && !pair(415,8),"Compared across a missing pair or world");
     expect(!probe.eye(0,{},f.camera,&f,430,report) && !probe.eye(1,{},f.camera,nullptr,430,report) &&
            !pair(440,9),"Compared a one-eyed marker");
+    const auto panel=HudPlacement::fit(16.f/9,100,58.5f);
+    auto desk=[&](unsigned tick,unsigned clicks) {
+        f.grid.presses=clicks;Eye left{},right{};
+        expect(!probe.eye(0,left,f.camera,&f,tick,report,&panel),"HUD half pair");
+        return probe.eye(1,right,f.camera,&f,tick,report,&panel);
+    };
+    ++f.grid.epoch;
+    expect(!desk(460,9),"Different tracking origin");
+    f.cursorContact={.02f,.03f,1};
+    const auto old=report.overTwo;
+    expect(desk(480,10) && report.panels==1 && report.overTwo==old,"World target counted on HUD");
+    expect(!probe.eye(0,{},f.camera,nullptr,490,report) && !probe.eye(1,{},f.camera,nullptr,490,report),
+           "Empty frame became a click");
+    f.grid.x=.1f;
+    expect(desk(530,10) && report.afterMove==1 && report.resumed==1,"Lost a jump after cursor returned");
+    expect(!desk(551,10) && desk(570,11) && pair(592,11) &&
+           report.changedSurface==1 && report.overTwo==old,"Mixed panel and world coordinates");
+    expect(pair(610,12),"Missed world tap");
+    f.cursorContact.x=.5f;
+    expect(pair(645,12) && report.afterJump==1 && !pair(665,12),"Release motion not counted once");
 }
 
 void latePress() {

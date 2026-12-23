@@ -54,8 +54,13 @@ public:
         const HudPlacement* control(const FrameInfo& f) const noexcept {
             // A world ray can be clamped to the bottom of the desktop
             // as the player looks up. That is not a visit to the XP bar.
-            return f.mapped && f.grid && f.cursorX>=0 && f.cursorY>=0 ?
-                over(f.grid.x,f.grid.y):nullptr;
+            if(!f.mapped || !f.grid || !(f.cursorX>=0 && f.cursorY>=0) || displayOnly)return nullptr;
+            // The game thread may have tested a newer inventory or a
+            // pressed control. Never reclassify that same physical
+            // pixel using coverage from a different stereo transfer.
+            if(f.grid.route==PointerRoute::Panel)return panel.halfWidth>0 ? &panel:nullptr;
+            if(f.grid.route==PointerRoute::World)return nullptr;
+            return over(f.grid.x,f.grid.y);
         }
         bool onControl(FrameInfo& f) const noexcept {
             if(!control(f))return false;

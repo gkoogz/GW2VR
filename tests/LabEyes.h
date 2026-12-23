@@ -1291,17 +1291,20 @@ public:
         // A long scene build must not blink an otherwise current HUD.
         const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset);
-        const auto* control=displayed && pointer ?
-            overlay->control(pointer->info):nullptr;
+        const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
+        // A missing panel transfer cannot turn a HUD pick into a
+        // terrain ray. Preserve the registered physical sheet.
+        const bool hasSurface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
+            !pointer || pointer->info.grid.route!=PointerRoute::Panel;
         // A producer transition may still send a perfectly valid desktop
         // cursor for Depth Mode. It has no registered pick in this world.
-        const bool pointed=observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
+        const bool pointed=hasSurface && observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
             pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
             lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
-                         control?overlay->scale:worldScale,
+                         control && overlay->scale>0 ? overlay->scale:worldScale,
                          overlay?overlay->emitter:HudPlacement::neutralEmitter);
         auto counts=pointerPresses.load();
-        if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts))
+        if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts,control))
             pointerPresses.store(counts);
 #ifdef GW2VR_EYE_AUDIT
         if(index) audit_.observe(sequence_,liveTime_,pairDeskYaw_,observer_,anchor_,

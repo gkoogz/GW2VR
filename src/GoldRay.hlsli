@@ -9,7 +9,7 @@ cbuffer PointerParams:register(b1) {
     float farPlane, radius;
     float eyeOffset, pointerPhase; float2 focal;
     float2 optical; float2 targetUV;
-    float heldDepth,unitsToMetres; float2 spare;
+    float heldDepth,unitsToMetres,registeredRay,spare;
     float4 pointerPulse;
     float3 across; float handX;
     float3 down; float handY;
@@ -34,19 +34,25 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     bool ui=mouseUV.x==-2;
     float z=1;
     bool supported=false;
+    // A registered pick already solved the binocular ray. Its signed
+    // depth may also specify a sky direction. A displaced desktop
+    // camera can warn about a mismatch but cannot move either contact.
+    bool registered=registeredRay>0 && heldDepth!=0;
     [branch] if(mouseUV.x>=0){
         int2 p=min(int2(mouseUV*desktopSize),int2(desktopSize)-1);
         z=sourceDepth.Load(int3(p,0));
-        // A continuous surface can take precedence over a filtered
-        // estimate from a previous game frame. An isolated foreground
-        // pixel, the sky and an incomplete crop cannot pull a ray off
-        // its intended surface.
-        float4 n=float4(sourceDepth.Load(int3(p+int2(-1,0),0)),
-                        sourceDepth.Load(int3(p+int2( 1,0),0)),
-                        sourceDepth.Load(int3(p+int2(0,-1),0)),
-                        sourceDepth.Load(int3(p+int2(0, 1),0)));
-        float4 agree=abs(n-z)<max(.015/farPlane,.025*z);
-        supported=dot(agree,float4(1,1,1,1))>=3;
+        [branch] if(!registered && heldDepth!=0){
+            // A continuous surface can take precedence over a filtered
+            // estimate from a previous game frame. An isolated foreground
+            // pixel, the sky and an incomplete crop cannot pull a ray off
+            // its intended surface.
+            float4 n=float4(sourceDepth.Load(int3(p+int2(-1,0),0)),
+                            sourceDepth.Load(int3(p+int2( 1,0),0)),
+                            sourceDepth.Load(int3(p+int2(0,-1),0)),
+                            sourceDepth.Load(int3(p+int2(0, 1),0)));
+            float4 agree=abs(n-z)<max(.015/farPlane,.025*z);
+            supported=dot(agree,float4(1,1,1,1))>=3;
+        }
     }
     bool measured=z>0 && z<.998 && z*farPlane>.08;
     bool useDepth=measured && (heldDepth==0 || supported);
@@ -127,7 +133,7 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         v.offset=lerp(-span,span,corner);
         pixel=from+v.offset;
     }
-    v.position=clip.w>.08 && z>=0 && z<=1.01 ?
+    v.position=clip.w>.08 && (registered || (z>=0 && z<=1.01)) ?
         float4((pixel/renderSize-.5)*float2(2,-2),0,1) : float4(2,2,0,1);
     return v;
 }

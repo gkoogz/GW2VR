@@ -39,7 +39,7 @@ class CameraTrack {
     // then brake to the known target if a new packet never comes.
     struct Pan {
         float start{},distance{},initial{},peak{},rise{},brake{};
-        float velocity{},lead{};
+        float velocity{},lead{},silence{};
         struct Sample {float angle,speed;};
         Sample at(float t) const noexcept {
             auto value=segment(t);
@@ -67,35 +67,51 @@ class CameraTrack {
             distance=std::remainder(to-from,6.28318530718f);
             rise=float(period);
             lead=0;
-            if(!steering || !warm) velocity=0;
+            if(!steering || !warm) velocity=silence=0;
             if(!warm) {
                 // No earlier velocity exists on the first segment.
                 initial=peak=distance/rise;
                 brake=0;
                 return;
             }
-            // Only a recently moving, captured right drag may compensate
-            // for the presentation delay. Estimate from consecutive desk
-            // samples, never headset yaw, and turn off lead on reversal.
-            // A missing game packet unwinds it during the braking segment.
+            // Both captured drags use the same desk trajectory. Clear
+            // the velocity estimate on reversal and never extrapolate
+            // headset rotation. The lead returns to zero on a lost packet.
+            constexpr float brakeRatio=1.6f;
             if(steering) {
                 constexpr float degree=.01745329252f;
                 const auto rate=delta/float(dt);
-                velocity+=float(dt/(dt+45.))*(rate-velocity);
-                velocity=std::clamp(velocity,-.16f*degree,.16f*degree);
-                if(rate*velocity>0 && warm)
-                    lead=std::clamp(velocity*std::min(30.f,rise*1.15f),-2.6f*degree,2.6f*degree);
+                if(rate*velocity<0)velocity=0;
+                silence=delta!=0 ? 0.f : silence+float(dt);
+                velocity+=float(dt/(dt+26.))*(rate-velocity);
+                velocity=std::clamp(velocity,-0.24f*degree,0.24f*degree);
+                rise=std::clamp(rise*1.3f,12.f,37.f);
+                // A single mouse count should move the next eye image
+                // even at low frame rates. Limit the faster start to
+                // short strokes from rest. Longer turns keep their ramp.
+                if(!speed && delta!=0) {
+                    const float initialTime=std::abs(delta)*16.f/degree;
+                    rise=std::min(rise,std::max(4.f,initialTime));
+                }
+                // At uniform speed the ramp covers rise + brake/2.
+                // Keep 7 ms of that interval in reserve for a correction
+                // and never forecast further than a game movement tick.
+                const float horizon=std::min(40.f,rise*(1.f+.5f*brakeRatio)-7.f);
+                if(silence<30.f)lead=std::clamp(velocity*horizon,-5.3f*degree,5.3f*degree);
                 distance+=lead;
-                rise*=1.17f;
             }
             if(speed*distance<=0) speed=0;
-            rise=std::max(10.f,rise);
-            brake=rise*(steering?1.5f:.75f);
+            if(!steering)rise=std::max(10.f,rise);
+            brake=rise*(steering?brakeRatio:.75f);
             // Give the first packet and counter-steers immediate weight.
             // With constant speed this is just uniform travel. The two
             // trapezoid areas must sum to exactly the observed turn.
             const float rate=distance/(rise+.5f*brake);
-            const float blend=steering?.7f*speed+.3f*rate:.4f*speed+.6f*rate;
+            float blend=.4f*speed+.6f*rate;
+            if(steering) {
+                const float first=rise<12.f ? distance/rise:rate;
+                blend=speed ? .92f*speed+.08f*rate : first;
+            }
             initial=std::copysign(std::min(std::abs(blend),2*std::abs(distance)/rise),distance);
             peak=(2*distance-initial*rise)/(rise+brake);
         }
@@ -138,7 +154,7 @@ public:
         return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     void record(uint64_t generation,double ms,const float* p,float desk,float x,float y,
-                const float* feet=nullptr,uint64_t tick=0,const float* front=nullptr,bool rightPan=false) noexcept {
+                const float* feet=nullptr,uint64_t tick=0,const float* front=nullptr,bool mousePan=false) noexcept {
         if(!generation || !p || !std::isfinite(ms) || !std::isfinite(p[0]) ||
            !std::isfinite(p[1]) || !std::isfinite(p[2])) { *this={};return; }
         const auto& old=current_.view;
@@ -161,7 +177,7 @@ public:
         previous_=adjacent ? Key{current_.time,at(generation,ms)} : Key{};
         interval_=adjacent ? (interval_?interval_+.12*(dt-interval_):dt) : 0;
         if(adjacent) pan_.begin(previous_.view.desk,desk,dt,std::min(interval_,34.),warm,
-                                std::remainder(desk-old.desk,6.28318530718f),rightPan);
+                                std::remainder(desk-old.desk,6.28318530718f),mousePan);
         else pan_={};
         footsteps(ms,p,feet,adjacent);
         current_={ms,{{p[0],p[1],p[2]},desk,x,y,true}};

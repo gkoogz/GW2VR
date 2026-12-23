@@ -683,9 +683,12 @@ struct Addon {
                                  pick.depth.prefetched,pick.depth.early,pick.depth.retargeted);
                         api->Log(LOGL_INFO,title,msg);
                     }
-                    if(press.still || press.moved) {
+                    if(press.still || press.moved || press.changedSurface) {
                         snprintf(msg,sizeof msg,"3D pointer pairs across press. Stationary %u, over 2 degrees %u, peak %.3f degrees, moved %u, over quarter window %u.",
                                  press.still,press.overTwo,press.peak,press.moved,press.largeMove);
+                        api->Log(LOGL_INFO,title,msg);
+                        snprintf(msg,sizeof msg,"Pointer checks. HUD presses %u, surface changes %u, after press over 2 degrees %u, quarter window %u, resumed %u.",
+                                 press.panels,press.changedSurface,press.afterJump,press.afterMove,press.resumed);
                         api->Log(LOGL_INFO,title,msg);
                     }
                 }
@@ -845,6 +848,10 @@ struct Addon {
                         motion.grid.epoch=pick.aim.epoch();
                         motion.grid.inverseMetres=map.projection.inverseMetres;
                         motion.grid.orbit=settings.cameraOrigin==2;
+                        if(settings.gameHud)
+                            motion.grid.route=axis::pointerRoute(axis::pointerField.load(),
+                                motion.grid.x,motion.grid.y,rc.right,rc.bottom,GetTickCount64(),
+                                axis::clickAnchor.load());
                     }
                     // A free pick belongs to one camera, one compensated
                     // pixel and its depth. During a handoff an uncorrected
@@ -918,7 +925,7 @@ struct Addon {
                 motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
             if(drag==DeskDrag::FreeLook) {
                 motion.turn=head.turnOffset();
-                motion.rightPan=head.rightPan();
+                motion.mousePan=head.mousePan();
             }
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
@@ -1542,11 +1549,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 15}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 16}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 15}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 16}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

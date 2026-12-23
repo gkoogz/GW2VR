@@ -197,7 +197,7 @@ private:
         float farPlane,radius;
         float eyeOffset,phase,focal[2];
         float optical[2],tipUV[2];
-        float contact,unitsToMetres,spare[2],pulse[4];
+        float contact,unitsToMetres,registeredRay,spare,pulse[4];
         float across[3],handX,down[3],handY;
         float emitter[4];
     };
@@ -3682,7 +3682,8 @@ public:
         PointerParams data{{},{f.cursorX,f.cursorY},{float(w),float(h)},dw,dh,
                            control?1.f:f.zFar,size,std::isfinite(eyeOffset)?eyeOffset*scale:0.f,
                            f.pointerPhase,{fx,fy},{-eye.left*fx,eye.up*fy},
-                           {f.cursorX,f.cursorY},f.cursorContact.z,control?1.f:scale,{},
+                           {f.cursorX,f.cursorY},f.cursorContact.z,control?1.f:scale,
+                           !control && f.mapped && f.grid?1.f:0.f,0,
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
                            {},0,{},0,{emitter.x,emitter.y,emitter.z,0}};
         if(f.cameraOnly) {

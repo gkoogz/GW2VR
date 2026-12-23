@@ -8,7 +8,7 @@ namespace vr {
 // between the steps, from the horizontal mouse travel that caused them.
 class PresentedTurn {
     static constexpr float deg=.01745329252f;
-    float offset_{},rate_{};
+    float offset_{},rate_{},requested_{},acknowledged_{};
     double began_{},response_{},moved_{},last_{};
     bool active_{};
 public:
@@ -30,6 +30,7 @@ public:
         last_=ms;
         if(amount) {
             if(!active_) began_=ms;
+            if(ms-moved_>85.)requested_=offset_;
             active_=true;moved_=ms;
         }
         if(!active_) return;
@@ -37,19 +38,36 @@ public:
         // Before the first body response show at most one coarse
         // movement tick. Let a confirmed drag span uneven key updates.
         // Lose the extra range gradually if the game stops answering.
-        if(confirmed) response_=ms;
+        if(confirmed) {
+            response_=ms;
+            acknowledged_+=std::abs(confirmed);
+        }
         const auto age=ms-response_;
-        const float recent=response_>0 ? std::clamp(float((195.-age)/108.),0.f,1.f) : 0.f;
+        const float recent=response_>0 ? std::clamp(float((237.-age)/108.),0.f,1.f) : 0.f;
         // The first few steps of a fast flick often outrun the turn
         // keys. Expand only for a sustained drag, never on its first tick.
         const float sustained=std::clamp(float((ms-began_-120.)/100.),0.f,1.f);
-        const float bound=(4.8f+3.6f*recent*sustained)*deg;
-        // A confirmed long pan should follow the mouse, without pulling
-        // toward every keyboard step. Still enforce the per-grip bounds.
-        offset_=std::clamp((offset_+amount-confirmed)*float(std::exp(-dt/3000.)),-bound,bound);
-        if(ms-moved_>42.) {
-            offset_*=float(std::exp(-dt/55.));
-            if(std::abs(offset_)<.02f*deg || ms-moved_>230.) {offset_=0;active_=false;response_=0;}
+        const float travel=std::clamp((acknowledged_/deg-9.f)/8.f,0.f,1.f);
+        const float bound=(4.8f+3.6f*recent*sustained+3.7f*travel*recent)*deg;
+        // Don't discard the mouse counts between two body samples
+        // when the visible preview reaches its travel limit. Keep this
+        // balance for presentation only. Counter-steering wins immediately.
+        if(amount*(requested_-offset_)<0) requested_=offset_;
+        constexpr float inFlight=(15.f+2*4.8f)*deg;
+        requested_=std::clamp(requested_+amount-confirmed,-inFlight,inFlight);
+        const float direct=before+amount-confirmed;
+        // Limit reconciliation of temporarily clipped input to 23 deg/s.
+        const float catchUp=float(dt)*.023f*deg;
+        offset_=std::clamp(direct+std::clamp(requested_-direct,-catchUp,catchUp),-bound,bound);
+        if(ms-moved_>50.) {
+            // Blend out the final sub-tick difference while the game
+            // finishes the turn. Do not wait and then snap back at rest.
+            const float t=std::clamp(float((ms-moved_-50.)/87.),0.f,1.f);
+            offset_*=1-t*t*(3-2*t);
+            if(t==1.f) {
+                active_=false;
+                response_=acknowledged_=requested_=0;
+            }
         }
         if(dt>=2.0) {
             const float velocity=std::clamp(float((offset_-before+confirmed)*1000/dt),-3.2f,3.2f);

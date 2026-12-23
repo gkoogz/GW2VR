@@ -227,6 +227,13 @@ inline std::atomic<POINT> lastHover{POINT{-1,-1}};
 struct ClickAnchor {
     POINT screen{};
     ULONGLONG through{};
+    uint64_t generation{},epoch{};
+    POINT client{};
+    bool orbit{},panel{},released{};
+    bool live(const PointerInput& input,ULONGLONG now) const noexcept {
+        return through && now<=through && generation==input.generation &&
+               epoch==input.epoch && orbit==input.orbit;
+    }
     static constexpr int radius=3;
     // Modifier keys and a double-click's second down can still pick
     // the world. A mouse chord belongs to the movement controls.
@@ -260,6 +267,19 @@ inline void submitPointer(PointerInput input,std::shared_ptr<const HudFrame> hud
 inline void submitField(PointerField field,PointerProjection projection={}) noexcept {
     submitPointer(PointerInput{{field,projection}});
 }
+// Route both eyes and the game's free hover at the physical client
+// pixel. The world contact can be hundreds of pixels away on a desktop
+// camera with a different origin. Keep a pressed control through its
+// own highlight/coverage change, even if the next HUD read misses it.
+inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int width,int height,
+                                 ULONGLONG now,const ClickAnchor& click) noexcept {
+    if(click.panel && click.live(input,now) &&
+       std::abs(u*width-click.client.x-.5f)<=ClickAnchor::radius &&
+       std::abs(v*height-click.client.y-.5f)<=ClickAnchor::radius)return PointerRoute::Panel;
+    const auto hud=std::atomic_load(&pointerHud);
+    if(!hud || !hud->current(now,input.generation))return PointerRoute::FromOverlay;
+    return hud->over(u,v)==HudPlane::None ? PointerRoute::World:PointerRoute::Panel;
+}
 // GW2 picks from the last free pointer move. Button events are used
 // separately for travel/capture. Rewriting either button (even when both
 // are rewritten identically) can turn a valid click into a rejected drag.
@@ -281,9 +301,8 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr) noexcept {
     const auto now=GetTickCount64();
     // A visible desktop control owns its original pixel. Compensating
     // for the game camera here would shift the click during a head turn.
-    const auto hud=std::atomic_load(&pointerHud);
-    if(hud && hud->current(now,input.generation) &&
-       hud->over((p.x+.5f)/r.right,(p.y+.5f)/r.bottom)!=HudPlane::None)
+    if(pointerRoute(input,(p.x+.5f)/r.right,(p.y+.5f)/r.bottom,r.right,r.bottom,
+                    now,clickAnchor.load())==PointerRoute::Panel)
         return true;
     const auto map=input.updated(pointerRig.load(),now);
     if(input.generation && !map.projection) return false;
@@ -341,8 +360,14 @@ inline void beginClick(HWND window,const MSG& msg) noexcept {
        !manualDrag && active(window) && now<=fieldThrough) {
         POINT p{short(LOWORD(pressClient)),short(HIWORD(pressClient))};
         RECT rc{};
-        if(GetClientRect(window,&rc) && PtInRect(&rc,p) && ClientToScreen(window,&p))
-            click={p,now+180};
+        if(GetClientRect(window,&rc) && PtInRect(&rc,p)) {
+            const auto input=pointerField.load();
+            const bool ui=pointerRoute(input,(p.x+.5f)/rc.right,(p.y+.5f)/rc.bottom,
+                                       rc.right,rc.bottom,now,{})==PointerRoute::Panel;
+            const auto client=p;
+            if(ClientToScreen(window,&p))
+                click={p,now+180,input.generation,input.epoch,client,input.orbit,ui};
+        }
     }
     clickAnchor=click;
     if(click.through) ++worldClicks;
@@ -352,6 +377,21 @@ inline void beginClick(HWND window,const MSG& msg) noexcept {
     const auto where=click.through?click.screen:msg.pt;
     if((!movedWhileHidden && !click.through) || (old.x==where.x && old.y==where.y))
         retainUntil=0;
+}
+inline void endClick(HWND window,const MSG& msg) noexcept {
+    auto click=clickAnchor.load();
+    const auto now=GetTickCount64();
+    // The hardware button poll, queued up, and camera restore are three
+    // distinct events. Bridge the last restore only for a registered tap.
+    // The next real count, drag, or new press takes ownership immediately.
+    if(msg.message==WM_LBUTTONUP && click.generation && worldPointer &&
+       physicalButtons==MK_LBUTTON && !(msg.wParam&(MK_RBUTTON|MK_MBUTTON)) &&
+       !manualDrag && active(window) && ClickAnchor::close(pressClient,msg.lParam) &&
+       click.live(pointerField.load(),now)) {
+        click.released=true;
+        click.through=now+100;
+        clickAnchor=click;
+    } else clickAnchor=ClickAnchor{};
 }
 inline void dragMotion() noexcept {
     if(!manualDrag) clickAnchor=ClickAnchor{};
@@ -385,9 +425,11 @@ inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
     const auto click=clickAnchor.load();
     const auto now=GetTickCount64();
     const bool left=held(VK_LBUTTON);
-    const bool picking=left && worldPointer && !manualDrag && active(window) &&
+    const bool eligible=worldPointer && !manualDrag && active(window) &&
         !held(VK_RBUTTON) && !held(VK_MBUTTON);
-    if(picking && click.through && now<=click.through && (ci.flags==0 || ci.flags==CURSOR_SHOWING)) {
+    const bool picking=left && eligible;
+    if(eligible && (left || click.generation) && click.through && now<=click.through &&
+       (ci.flags==0 || ci.flags==CURSOR_SHOWING) && click.live(pointerField.load(),now)) {
         screen=click.screen;
         return true;
     }
@@ -439,6 +481,11 @@ inline bool staleRestore(HWND w,int x,int y) noexcept {
     RECT r{};
     if(!GetCursorInfo(&ci) || (ci.ptScreenPos.x==x && ci.ptScreenPos.y==y) ||
        !GetClientRect(w,&r) || !ScreenToClient(w,&ci.ptScreenPos) || !PtInRect(&r,ci.ptScreenPos)) return false;
+    // GW2 may request the same stale pixel more than once while
+    // relinquishing camera capture. Never filter unrelated destinations.
+    const auto click=clickAnchor.load();
+    if(worldPointer && click.generation && click.live(pointerField.load(),GetTickCount64()) &&
+       (click.screen.x!=x || click.screen.y!=y) && !manualDrag)return true;
     return retainUntil.exchange(0)==until;
 }
 inline BOOL WINAPI restorePosition(int x,int y) {
@@ -481,6 +528,8 @@ struct Handoff {
         if(!beforeButton) {
             CURSORINFO ci{sizeof(ci)};
             if(!GetCursorInfo(&ci)) return;
+            POINT heldPoint{};
+            if(pointing(w,ci,heldPoint))ci.ptScreenPos=heldPoint;
             point.pt=ci.ptScreenPos;
             if(!ScreenToClient(w,&ci.ptScreenPos)) return;
             point.lParam=MAKELPARAM(ci.ptScreenPos.x,ci.ptScreenPos.y);
@@ -818,6 +867,34 @@ struct RightGrip {
     }
 };
 inline RightGrip grip;
+// The raw left button and its first physical deltas can reach GW2
+// before the window gets its down. Observe these counts on the input
+// thread only. They cannot turn the desk until GW2 has captured a
+// confirmed drag. Neither button records nor X are replayed to GW2.
+struct LeftStart {
+    HWND owner{};
+    HANDLE device{};
+    ULONGLONG when{};
+    int x{};
+    void observe(HWND w,HANDLE source,const RAWMOUSE& m) noexcept {
+        const auto now=GetTickCount64();
+        if(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)*this={w,source,now};
+        if(!owner)return;
+        if(owner!=w || device!=source || now-when>50 || (m.usFlags&MOUSE_MOVE_ABSOLUTE) ||
+           (m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_DOWN) || m.lLastX>4096 || m.lLastX< -4096 ||
+           held(VK_RBUTTON) || held(VK_CONTROL) || held(VK_MENU) || physicalButtons) {
+            *this={};
+            return;
+        }
+        x=std::clamp(x+int(m.lLastX),-4096,4096);
+    }
+    int take(HWND w) noexcept {
+        const int dx=owner==w && GetTickCount64()-when<=50 ? x:0;
+        *this={};
+        return dx;
+    }
+};
+inline thread_local LeftStart leftStart{};
 // Observe X on a native left drag. GW2 owns both button edges and all
 // original movement. Only a current, hidden game capture may accept the
 // extra headset contribution and only for the matching physical press.
@@ -835,6 +912,7 @@ struct LeftOrbit {
         clear();
         ++id;
         window=w;
+        record(w,leftStart.take(w));
     }
     bool alone(HWND w) const noexcept {
         return w && w==window && active(w) && gameWindow.load()==w &&
@@ -958,11 +1036,15 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     const auto code=msg.message;
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
     if(code==WM_CANCELMODE || code==WM_KILLFOCUS || (code==WM_KEYDOWN && msg.wParam==VK_ESCAPE)) {
-        leftOrbit.clear();
+        leftStart={};leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(w);return false;
     }
-    if(press(code) || code==WM_LBUTTONUP) leftOrbit.clear();
+    if(press(code) || code==WM_LBUTTONUP) {
+        leftOrbit.clear();
+        if(code!=WM_LBUTTONDOWN && code!=WM_LBUTTONDBLCLK)leftStart={};
+    }
     if(code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) {
+        clickAnchor=ClickAnchor{};
         if(!grip.begin(w,msg)) {grip.native=true;return false;}
         ++rightPresses;
         manualUntil=aimUntil=turnUntil=0;
@@ -1111,7 +1193,7 @@ inline void refreshHover(HWND w,MSG& msg) noexcept {
     if(owner){
         if(owner!=w || (capture && capture!=w) || ci.flags ||
            !pointing(w,ci,screen))return;
-    } else if(capture || ci.flags!=CURSOR_SHOWING)return;
+    } else if(capture || ci.flags!=CURSOR_SHOWING || !pointing(w,ci,screen))return;
     POINT p=screen;
     if(!ScreenToClient(w,&p))return;
     MSG point=msg;
@@ -1305,7 +1387,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                       !ClickAnchor::close(pressClient,msg.lParam)) {
                 dragMotion();
             } else if(msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP) {
-                clickAnchor=ClickAnchor{};
+                endClick(window,msg);
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
                 if(!physicalButtons && manualDrag.exchange(false)) {
                     // GW2 can still have horizontal camera smoothing in
@@ -1315,8 +1397,19 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                     turnUntil=trackedRelease ? 0 : last && last<=now ? last+64 : now+64;
                 }
             }
-            if(msg.message==WM_MOUSEMOVE && !orbitWindow && !wasDragging && !manualDrag)
+            if(msg.message==WM_MOUSEMOVE && !orbitWindow && !wasDragging && !manualDrag) {
+                // Absolute devices can provide a free move without a raw
+                // delta. A repeated camera restore is not physical travel.
+                const auto click=clickAnchor.load();
+                if(click.released && !physicalButtons && msg.lParam!=MAKELPARAM(click.client.x,click.client.y)) {
+                    const auto old=orbitCursor.load();
+                    if(GetTickCount64()<=retainUntil && msg.pt.x==old.x && msg.pt.y==old.y &&
+                       click.live(pointerField.load(),GetTickCount64()))
+                        msg.lParam=MAKELPARAM(click.client.x,click.client.y);
+                    else clickAnchor=ClickAnchor{};
+                }
                 mapHover(window,msg);
+            }
 #ifdef GW2VR_EYE_AUDIT
             if(down && active(window) && worldPointer) {
                 auto p=lastHover.load();
@@ -1438,6 +1531,11 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
             if(m.lLastX || m.lLastY || m.usButtonFlags) watchPointer("raw",m.lLastX,m.lLastY,m.usFlags,m.usButtonFlags);
         }
 #endif
+        if(foreground && !fromHead && (m.lLastX || m.lLastY || (m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_UP)) &&
+           clickAnchor.load().released)
+            clickAnchor=ClickAnchor{};
+        if(foreground && !fromHead && (leftStart.owner || (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)))
+            leftStart.observe(window,header.hDevice,m);
         // A raw right down can precede the window press. Keep it out of
         // the free-look chord. The corresponding window event still
         // decides tap vs hold. Never mix physical X with tagged XR counts.
@@ -1504,7 +1602,8 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                 else if(!releaseQueued) {++pointerYields;endOrbit();}
             } else if(!pointingOnly && queuedMotion) invalidateOrbit();
         } else if(foreground && (right || left) && (m.lLastX || m.lLastY)) {
-            if(left && !right && !m.usButtonFlags && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
+            if(left && !right && !(m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_DOWN) &&
+               !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
                 leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
             if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
@@ -1520,7 +1619,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
 }
 inline void enableFor(HWND window) noexcept {
     if(window!=gameWindow.load()) {
-        leftOrbit.clear();
+        leftStart={};leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(gameWindow.load());
         hoverPending=nullptr;
         clearField();endOrbit(true);releaseLook();

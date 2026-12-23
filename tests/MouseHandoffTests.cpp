@@ -394,6 +394,65 @@ int main(){
         REQUIRE(clicked.size()==3 && clicked[0].message==WM_MOUSEMOVE && clicked[0].lParam==pos);
         REQUIRE(clicked[1].message==WM_LBUTTONDOWN && clicked[1].lParam==pos &&
                 clicked[2].message==WM_LBUTTONUP && clicked[2].lParam==pos);
+        // While an input button is in the Windows queue the physical
+        // button poll may already say up. The game's camera-origin
+        // cursor is neither a new click nor user motion. Simulate a
+        // press, polling gap, button up, then fresh physical motion.
+        {
+            const POINT saved=cursorPos;
+            const auto keep=orbitCursor.load();
+            const auto last=lastHover.load();
+            const auto pass=passedThrough,kept=keptPoints.load();
+            lastOrbitEnd=0;manualDrag=false;physicalButtons=0;
+            hide=false;physicalRight=false;
+            previousPosition=mockPosition;
+            unsigned displaced=0,restores=0;
+            for(unsigned i=0;i!=64;++i) {
+                const auto originPixel=i&1?POINT{91,88}:POINT{1188,696};
+                physicalLeft=true;
+                cursorPos={665,408};
+                orbitCursor=originPixel;
+                retainUntil=GetTickCount64()+90;
+                ui->time=GetTickCount64();
+                submitPointer(request,ui);
+                REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+                const auto before=drain();
+                REQUIRE(!before.empty() && before.back().message==WM_LBUTTONDOWN &&
+                        before.back().lParam==pos);
+                CURSORINFO wrongCursor{sizeof(CURSORINFO),i&2?CURSOR_SHOWING:0u,nullptr,originPixel};
+                auto here=[&]{
+                    POINT where{};
+                    return pointing(w,wrongCursor,where) && where.x==cursorPos.x && where.y==cursorPos.y;
+                };
+                if(!here())++displaced;
+                if(i&4) {
+                    submitPointer(request);
+                    MSG same{w,WM_MOUSEMOVE,0,pos},other{w,WM_MOUSEMOVE,0,MAKELPARAM(652,371)};
+                    REQUIRE(mapHover(w,same) && same.lParam==pos);
+                    REQUIRE(mapHover(w,other) && other.lParam!=MAKELPARAM(652,371));
+                    REQUIRE(pointerRoute(request,640.5f/1280,.5f,1280,743,GetTickCount64(),
+                                         clickAnchor.load())==PointerRoute::Panel);
+                }
+                physicalLeft=false; // up pending, not delivered yet
+                if(!here())++displaced;
+                for(int retry=0;retry<2;retry++)
+                    if(restorePosition(originPixel.x,originPixel.y))++restores;
+                REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+                auto after=drain();
+                REQUIRE(!after.empty() && after.back().message==WM_LBUTTONUP && after.back().lParam==pos);
+                if(!here())++displaced;
+                // A single real count, a new target or a loss of focus
+                // always ends protection. Do not add a mouse dead zone.
+                deliver(0,i&1?1:-1,0);
+                CURSORINFO fresh{sizeof(CURSORINFO),CURSOR_SHOWING,nullptr,{cursorPos.x+1,cursorPos.y}};
+                POINT where{};
+                REQUIRE(pointing(w,fresh,where) && where.x==fresh.ptScreenPos.x && where.y==fresh.ptScreenPos.y);
+            }
+            std::printf("64 panel clicks, %u/192 displaced samples, %u/128 stale restores caught.\n",displaced,restores);
+            REQUIRE(!displaced && restores==128);
+            cursorPos=saved;orbitCursor=keep;lastHover=last;
+            passedThrough=pass;keptPoints=kept;retainUntil=0;
+        }
         // A jump from the skill bar to the ground has a depth
         // measurement in flight. Update the hover before the original
         // press reaches the game. Never follow an unrelated pixel,
@@ -629,6 +688,50 @@ int main(){
         REQUIRE(back[1].message==WM_LBUTTONDOWN && back[1].lParam==pos &&
                 back[2].message==WM_LBUTTONUP && back[2].lParam==pos);
         clearField();
+    }
+    // The first X movement may be packaged with the raw left button,
+    // before its queued window down. Mirror it into the shared desk
+    // turn once, only after genuine drag + capture, never into a tap.
+    {
+        const auto oldLevel=level.load();
+        level=true;worldPointer=true;physicalButtons=0;
+        int dropped=0;
+        for(unsigned n=0;n<64;++n) {
+            physicalLeft=true;physicalRight=hide=false;
+            const int dx=(n&1)?-9:9;
+            const int early=(n&2)?0:dx;
+            if(early) {
+                const auto down=deliver(0,early,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                REQUIRE(down.lLastX==early && down.usButtonFlags==RI_MOUSE_LEFT_BUTTON_DOWN);
+                REQUIRE(deliver(0,dx,0).lLastX==dx);
+            }
+            const auto pos=MAKELPARAM(446,319);
+            REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,pos));
+            drain();
+            if(!early) {
+                const auto down=deliver(0,dx,0,RI_MOUSE_LEFT_BUTTON_DOWN);
+                REQUIRE(down.lLastX==dx && down.usButtonFlags==RI_MOUSE_LEFT_BUTTON_DOWN);
+                REQUIRE(deliver(0,dx,0).lLastX==dx);
+            }
+            int stroke=0;
+            REQUIRE(!leftOrbit.read(w,stroke)); // no game capture yet
+            if(n&4) {
+                hide=true;
+                REQUIRE(deliver(0,dx,0).lLastX==dx);
+                const auto id=leftOrbit.read(w,stroke);
+                if(!id || stroke!=3*dx)++dropped;
+                REQUIRE(leftOrbit.read(w,stroke)==id && !stroke);
+            }
+            physicalLeft=hide=false;
+            deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
+            REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
+            drain();
+            REQUIRE(!leftOrbit.read(w,stroke) && !leftOrbit.horizontal && !physicalButtons);
+            manualUntil=turnUntil=0;
+        }
+        level=oldLevel;
+        std::printf("32 fast left drags, %d short first strokes. 32 unclaimed taps.\n",dropped);
+        REQUIRE(dropped==0);
     }
     HoverOpportunity interval{};
     REQUIRE(interval.begin(5000,true));

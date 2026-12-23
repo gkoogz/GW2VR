@@ -383,7 +383,7 @@ struct Rig {
         desk.sample(mode,-std::sin(source*rad),std::cos(source*rad));
         const float position[]{x,0,z};
         const float preview=mode==vr::DeskDrag::FreeLook ? control.turnOffset():0.f;
-        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time,nullptr,control.rightPan());
+        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time,nullptr,control.mousePan());
         seenDesk=tracker.at(1,time).desk/rad;
         scenes.push_back({time,source,pitch,x,z});
         while(scenes.size()>1 && scenes[1].ms<=time-c.age) scenes.pop_front();
@@ -887,6 +887,15 @@ static void preview() {
     expect(view.bias()<=4.801f*rad,"No response restored the unconfirmed limit");
     view.sample(59.22,.8f*rad,0);
     expect(!view.bias(),"A reversed clock replayed a turn");
+
+    // A brief interruption must not resurrect the clipped part of
+    // a stroke when a smaller movement arrives after the brake.
+    for(int i=0;i<30;++i)
+        view.sample(61+.016*i,3.5f*rad,i%3?0:4.8f*rad);
+    for(int i=30;i<=40;++i) view.sample(61+.016*i,0,0);
+    expect(!view.bias() && !view.speed(1.f),"Clipped drag left a visible tail");
+    view.sample(61+.016*41,-.22f*rad,0);
+    expect(std::abs(view.bias()+.22f*rad)<1e-6f,"New movement inherited old mouse counts");
 }
 static void run() {
     firstStroke();
@@ -922,7 +931,12 @@ static void run() {
 
 #include "DragRecoveryTests.inl"
 #include "LeftDragTests.inl"
+#include "MouseResponse.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--response") {
+        replay::dragResponse();
+        return replay::failures?1:0;
+    }
     if(argc==2 && (std::string(argv[1])=="--left" || std::string(argv[1])=="--left-trace")) {
         replay::leftMatrix(std::string(argv[1])=="--left-trace");
         return replay::failures?1:0;

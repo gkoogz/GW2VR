@@ -31,7 +31,7 @@ struct ViewMotion {
     bool nativePair{};
     PointerGrid grid{};
     HudSource hud{};
-    bool rightPan{};
+    bool mousePan{};
 };
 
 struct FrameInfo {

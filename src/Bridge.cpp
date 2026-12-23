@@ -294,7 +294,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         hand_=hand;
         handEdge_=hand?pointer_.at(now):PointerFlash{};
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
-                      deskYaw,x,y,motion.feet,now,pendingCamera_.front,motion.rightPan);
+                      deskYaw,x,y,motion.feet,now,pendingCamera_.front,motion.mousePan);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);

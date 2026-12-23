@@ -18,6 +18,7 @@ struct PointerContact {
 // at the edge of the physical client, which can be in the middle of
 // the game image after a turn. The axes are source clip increments
 // per unit of normalized hand travel, divided by the contact's w.
+enum class PointerRoute : unsigned char { FromOverlay,World,Panel };
 struct PointerGrid {
     float x{-1},y{-1};
     float across[3]{2,0,0},down[3]{0,-2,0};
@@ -26,6 +27,7 @@ struct PointerGrid {
     uint64_t epoch{};
     float inverseMetres{};
     bool orbit{};
+    PointerRoute route{};
     explicit operator bool() const noexcept {
         return x>=0 && x<1 && y>=0 && y<1 && width>0 && height>0;
     }

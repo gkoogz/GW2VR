@@ -382,7 +382,7 @@ public:
         const float angle=presented_.bias();
         return pendingTurn_ ? std::clamp(angle+pendingTurn_,-4.8f*SplitTurn::rad,4.8f*SplitTurn::rad) : angle;
     }
-    bool rightPan() const noexcept {return rightPan_;}
+    bool mousePan() const noexcept {return rightPan_ || sharingLeft;}
     float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
     OrbitSites& orbitSites() noexcept {return sites;}
     bool needsPatch() const {return automatic && needPatch;}
@@ -601,6 +601,7 @@ public:
                 split={};
                 finishTrace(host);
             }
+            presented_={};
             gripId=id;
             misses=0;
             earliest=nextPatch=0;
@@ -646,7 +647,8 @@ public:
         rightPan_=permitted && !split.failed && split.motionAt && now-split.motionAt<=130;
         // The preview itself leads the body. Avoid predicting the
         // same turn twice when approaching a stop or reversal.
-        deskRate=.90f*presented_.speed(deskRate);
+        const bool saturated=split.limited && split.down && split.down*turnOffset()>0;
+        deskRate=saturated?deskRate:.85f*presented_.speed(deskRate);
         moveDesk(step.desk);
         // A late key-up tick can arrive with the next press. Apply it
         // before measuring any pre-existing body/desk misalignment.
@@ -668,7 +670,13 @@ public:
         auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
         // Keep both the confirmed heading and its smoothly presented
         // counterpart in the culling cone while a turn is in flight.
-        footprint.yaw+=.4f*turnOffset();
+        // During an in-phase head turn the headset sweep already
+        // leads the scene. Reduce the mouse contribution to the
+        // culling camera only. The displayed eye turn stays one-to-one.
+        const float weight=rightPan_?std::clamp((135.f-float(now-split.motionAt))/80.f,0.f,1.f):0.f;
+        const float bias=turnOffset();
+        const float combined=h.rateValid && h.yawRate*bias>0 ? std::min(std::abs(h.yawRate)*.4f,1.f):0.f;
+        footprint.yaw+=weight*(saturated?1.f:.72f-.34f*combined)*bias;
         const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
         if(!starting && !active) {
             if(now-started<((manualTurn || gripping)?1u:80u)) return;

@@ -447,7 +447,9 @@ struct Runtime {
                 // The original hand owns GUI pixels. A panel can be
                 // clickable even when the projected terrain is behind
                 // the eye or no longer has a valid depth sample.
-                if(overlay.onControl(pointer.info) || locatePointer(pointer.info,rig,GetTickCount64())) {
+                if(!settings.gameHud)pointer.info.grid.route=PointerRoute::FromOverlay;
+                if(overlay.onControl(pointer.info) ||
+                   (pointer.info.grid.route!=PointerRoute::Panel && locatePointer(pointer.info,rig,GetTickCount64()))) {
                     pointer.depth=frame.depth;
                 } else pointer.info.mapped=false;
             }

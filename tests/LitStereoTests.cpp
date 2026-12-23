@@ -2321,6 +2321,54 @@ void pointerStereo(bool hardware=false) {
     m.cursorX=-1;
     const auto hidden=f.render(pose(),eyeDepth);
     expect(hidden.at(250)==blue && hidden.at(254,146)==blue,"Hidden drag cursor retained");
+    // The game camera is 1.8 metres to the right of the observer.
+    // A coherent foreground patch under the desktop pixel can still
+    // lie 180 eye pixels away from the ray that chose the pick.
+    // Swap the patch without changing the binocular solution or hand.
+    {
+        const auto saved=m;
+        const auto oldDepth=mouse.depth;
+        m.grid={.61f,.4f,{2,0,0},{0,-2,0},W,H};
+        m.cursorX=250.5f/W; m.cursorY=150.5f/H;
+        m.mapped=true;m.cameraOnly=true;
+        m.pointerTile=PointerRect::tile(W,H,250,150);
+        m.camera.position[0]=1.8f;
+        m.cursorContact={m.cursorX,m.cursorY,10};
+        int worst=0;
+        for(const float depth:{10.f,2.f,4.f,0.f,m.zFar,10.f}) {
+            if(depth==2)++m.grid.presses;
+            std::vector<float> ink(128*128,depth/m.zFar);
+            mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,ink.data(),128,128);
+            for(const float side:{-.032f,.032f}){
+                f.baseline=side;
+                const auto im=f.render(pose(side),eyeDepth);
+                const int expected=int(std::round(250.f+250.f*(1.8f-side)/10.f));
+                unsigned peak=0;int at=-1;
+                for(int i=0;i<int(W);++i){
+                    const auto p=im.at(i);
+                    const unsigned brightness=(p&255)+((p>>8)&255)+((p>>16)&255);
+                    if(brightness>peak){at=i;peak=brightness;}
+                }
+                expect(peak>=515,"Missing contact at a depth change");
+                worst=std::max(worst,std::abs(at-expected));
+            }
+        }
+        std::printf("Depth switch with a stationary registered hand, max ring shift %d px.\n",worst);
+        expect(worst<=1,"Desktop depth pulled the registered ray off its target");
+        // A registered sky direction uses negative depth. Even a
+        // whole patch of terrain cannot supply a different aim point.
+        m.cursorContact.z=-1;
+        for(const float side:{-.032f,.032f}) {
+            f.baseline=side;
+            for(const float depth:{0.f,2.f,10.f}) {
+                std::vector<float> ink(128*128,depth/m.zFar);
+                mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,ink.data(),128,128);
+                const auto im=f.render(pose(side),eyeDepth);
+                expect(tipAt(im,250),"Nearby surface moved a registered sky direction");
+            }
+        }
+        m=saved;mouse.depth=oldDepth;
+    }
     // Look down at a bar button, then change both the underlying camera
     // and the depth underneath it. Neither is allowed to move this pick.
     const auto skill=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);

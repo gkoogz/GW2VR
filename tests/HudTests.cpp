@@ -248,7 +248,7 @@ void continuousDesk() {
                     const auto step=distance(point,last);
                     const auto nearStep=distance(a,apex);
                     expect(step>0 && step<.004f,"Discontinuous HUD motion");
-                    const auto err=std::abs(nearStep/step-P::emitterScale);
+                    const auto err=std::abs(nearStep/step-pair.panel.handScale());
                     worstRatio=std::max(worstRatio,err);
                     largest=std::max(largest,step);
                     expect(err<.0004f,"Near emitter did not travel in parallel");
@@ -272,9 +272,28 @@ void continuousDesk() {
         frame->modal=false;
     }
     expect(seams==216,"Incorrect number of panel/skill crossings");
+    // Pressed buttons can change coverage before the headset texture
+    // arrives. The registration for the current hand wins in both directions.
+    mouse.grid.route=PointerRoute::World;
+    expect(!pair.onControl(mouse),"Older panel intercepted a current world hover");
+    mouse.grid.route=PointerRoute::Panel;
+    frame->coverage.clear();
+    mouse.cursorX=.1f;mouse.cursorY=.9f;
+    expect(pair.onControl(mouse) && mouse.cursorX==mouse.grid.x && mouse.cursorY==mouse.grid.y,
+           "Missing pressed-state ink moved a panel contact");
+    pair.hud=false;pair.image=nullptr;
+    expect(pair.control(mouse)==&pair.panel,"A missed texture sent the pressed control onto terrain");
+    pair.displayOnly=true;
+    expect(!pair.control(mouse),"A stale display packet became interactive");
     const auto defaultView=P::fit(16.f/9,100,P::defaultDrop);
+    expect(defaultView.handScale()==P::emitterScale,"Default travel reduced");
     const auto middle=defaultView.point(.5f,P::skillCenter);
-    expect(std::abs(depression(middle)-55.16f)<.1f,"Default skills moved");
+    expect(std::abs(depression(middle)-53.6325f)<.01f &&
+           std::abs(depression(defaultView.point(.5f,1))-58.5f)<.001f,"Default skill bar height");
+    expect(std::abs(depression(defaultView.point(.5f,0))+30.f)<.01f &&
+           std::abs(depression(defaultView.point(.5f,.5f))-14.25f)<.01f,"Top or centre of HUD");
+    auto originalSize=defaultView;
+    originalSize.angleY=.53f;originalSize.angleX=.53f*16.f/9;
     const auto head=pose();
     const auto neutral=defaultView.emitter(.5f,.5f,head,head);
     expect(distance(neutral,P::neutralEmitter)<.00001f,"Moving the hand centre moved the neutral origin");
@@ -288,36 +307,49 @@ void continuousDesk() {
         const P::Point prior{P::distance*std::sin(a)/std::cosh(b),
             P::distance*(y*std::cos(tilt)-z*std::sin(tilt)),
             P::distance*(z*std::cos(tilt)+y*std::sin(tilt))};
-        drift=std::max(drift,2*std::asin(distance(prior,defaultView.point(u,v))/(2*P::distance))/P::rad);
+        drift=std::max(drift,2*std::asin(distance(prior,originalSize.point(u,v))/(2*P::distance))/P::rad);
     }
     expect(drift<.55f,"Skill row changed apparent size or location");
     // Check the whole grid against the observed asymmetric frusta. A
     // conformal mapping can still put side controls far beyond both eyes.
-    for(float pitch:{0.f,-30.f}){
+    constexpr unsigned total=201*101;
+    std::array<bool,total> reached{};
+    for(bool enlarged:{false,true})for(float yaw:{0.f,-30.f,30.f})for(float pitch:{0.f,-20.f,-30.f}){
+        if(!enlarged && yaw)continue;
         float m[2][16]{};
         for(int i=0;i!=2;++i){
-            auto eye=pose(i?.032f:-.032f,0,pitch);
+            auto eye=pose(i?.032f:-.032f,yaw,pitch);
             eye.left=i?-1.21580529f:-1.70475388f;eye.right=i?1.667855f:1.1867528f;
             eye.down=i?-1.724025f:-1.74230444f;eye.up=i?1.17566f:1.16351247f;
             expect(defaultView.matrix(eye,1,m[i]),"Invalid desk frustum");
         }
         unsigned either=0,both=0;
-        constexpr unsigned total=201*101;
         for(unsigned j=0;j<=100;++j)for(unsigned i=0;i<=200;++i){
-            const auto p=defaultView.point(i/200.f,j/100.f);
+            const auto p=(enlarged?defaultView:originalSize).point(i/200.f,j/100.f);
             unsigned visible=0;
             for(const auto& mat:m){
                 auto clip=[&](int k){return p.x*mat[k]+p.y*mat[k+4]+mat[k+8]+p.z*mat[k+12];};
                 if(std::max(std::abs(clip(0)),std::abs(clip(1)))<clip(3))++visible;
             }
-            if(i>=64 && i<=136 && j>=90 && j<=97)
+            if(enlarged && visible==2)reached[j*201+i]=true;
+            if(!yaw && i>=64 && i<=136 && j>=90 && j<=97)
                 expect(visible==2,"Skill row lost in one eye");
             either+=visible>=1;both+=visible==2;
         }
-        expect(either>=total*.99f && both>=total*(pitch==0?.89f:.985f),
-               "Outer controls no longer fit the expected field of view");
-        std::printf("HUD coverage at %.0f deg: %u/%u both, %u either.\n",pitch,both,total,either);
+        if(yaw)continue;
+        if(enlarged) {
+            // At +30 above level the outer controls take a glance to
+            // the side. Verify binocular reach across the whole sheet.
+            expect(either>=total*(pitch==0?.86f:pitch==-20?.87f:.775f) &&
+                   both>=total*(pitch==0?.649f:pitch==-20?.66f:.585f),"Extended HUD beyond intended reach");
+        } else if(pitch!=-20)
+            expect(either>=total*.99f && both>=total*(pitch==0?.89f:.985f),
+                   "Outer controls at the former scale");
+        std::printf("HUD %s at %.0f deg: %u/%u both, %u either.\n",
+                    enlarged?"expanded":"original",pitch,both,total,either);
     }
+    expect(std::all_of(reached.begin(),reached.end(),[](bool q){return q;}),
+           "HUD pixels outside binocular reach through 30-degree turns");
     std::printf("Paired surface sweep %u steps, %u crossings, largest step %.3f mm, scale error %.6f, "
                 "skill drift %.3f degrees.\n",checks,seams,1000*largest,worstRatio,drift);
 }
@@ -326,7 +358,7 @@ void placement(){
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
            s.hudCurve==P::defaultCurve,"HUD defaults");
     auto panel=P::fit(16.f/9,s.hudSize,s.skillDrop);
-    expect(depression(panel.point(.5f,.895f))>51.4f && depression(panel.point(.5f,1))<59,
+    expect(depression(panel.point(.5f,.895f))>49.f && depression(panel.point(.5f,1))<59,
            "Skills cover the avatar or sit outside the bottom of the measured view");
     for(bool left:{true,false}){
         auto e=pose(left?-.016f:.016f);
@@ -334,6 +366,7 @@ void placement(){
         e.down=left?-1.74230444f:-1.724025f;e.up=left?1.16351247f:1.17566f;
         for(float curve:{0.f,40.f,100.f}){
             const auto main=P::fit(16.f/9,s.hudSize,s.skillDrop,curve);
+            expect(std::abs(depression(main.point(.5f,0))+30.f)<.001f,"Upper edge moved with curvature");
             for(float u:{0.f,.15f,.5f,.85f,1.f})for(float v:{0.f,.72f,1.f})
                 verifyPoint(main,e,u,v,2,u==.5f && v<1);
             for(float u:{.32f,.5f,.68f})verifyPoint(main,e,u,.93f,2);

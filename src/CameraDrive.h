@@ -562,8 +562,10 @@ struct CameraDrive {
         // Faster correction is available only after positive feedback.
         // The one-step and total unacknowledged count limits still apply.
         const bool advancing=h.rateValid && h.yawRate*target.yawError>0 && std::abs(h.yawRate)>1.;
+        const bool aligned=advancing && deskRate*target.yawError>0 && x.responded;
         const double rate=filtered && std::abs(target.yawError)>6*rad &&
-            (x.responded || (x.calibrated && advancing)) ? 460.:250.;
+            (x.responded || (x.calibrated && advancing)) ?
+            (aligned && std::abs(target.yawError)>15*rad ? 570.:460.):250.;
         const int mx=x.command(dx,target.yawError,dt*rate*rad,13.9*rad,filtered,sourceDt);
         const int my=y.command(dy,tilt,dt*150*rad,11.9*rad,filtered,sourceDt);
         if(stalled())
