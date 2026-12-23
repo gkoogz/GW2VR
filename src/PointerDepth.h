@@ -7,8 +7,7 @@
 #include <new>
 namespace vr {
 // Read a bounded patch for desk pointing, one texel otherwise. Never wait or
-// flush here. The final pass also samples the current depth to confirm
-// contact. Each result belongs to a specific pick and camera, even if
+// flush here. Each result belongs to a specific pick and camera, even if
 // multiple reads happen within one coarse Windows clock tick.
 class PointerDepth {
     struct Read {
@@ -17,7 +16,11 @@ class PointerDepth {
         PointerSample pick;
         float farMetres{};
         PointerRect box;
-    } slots_[3];
+        DrawCamera::Ticket view;
+        void retire() noexcept {when=0;view.reset();}
+    };
+    static constexpr unsigned capacity=3;
+    Read slots_[capacity];
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
     // Keep the newest completed patch across a brief missed read. No
@@ -28,12 +31,12 @@ class PointerDepth {
     uint64_t last_{};
 public:
     uint64_t submitted{},received{};
-    unsigned prefetched{},early{},retargeted{};
+    unsigned prefetched{},early{},retargeted{},matched{},corrected{},fallback{};
     PointerSample sample;
     const PointerPatch* patch() const noexcept {return patch_.pixels ? &patch_:nullptr;}
     float measured() const noexcept {return inverse_;}
     void clear() noexcept {
-        for(auto& r:slots_) r.when=0;
+        for(auto& r:slots_) r.retire();
         last_=0;
         received=0;
         sample={};patch_={};
@@ -49,18 +52,30 @@ public:
         });
         for(auto* ready:reads) if(ready->when) {
             auto& r=*ready;
+            if(r.serial<=received || now<r.when || now-r.when>90) {r.retire();continue;}
+            // A depth copy and its matrix votes can finish in either order.
+            // Keep their common frame ticket while the staging ring has room.
+            // Never stall the producer, delay input, or borrow a nearby view.
+            good_render::Camera draw{};
+            const auto state=r.view ? r.view->apply(draw):DrawCamera::Result::Unavailable;
+            if(r.view && state==DrawCamera::Result::Unavailable &&
+               submitted-r.serial<capacity-1 && now-r.when<60)continue;
             D3D11_MAPPED_SUBRESOURCE map{};
             HRESULT hr=ctx_->Map(r.stage.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map);
             if(hr==DXGI_ERROR_WAS_STILL_DRAWING) continue;
             if(SUCCEEDED(hr)) {
-                if(r.serial>received && now>=r.when && now-r.when<=90 &&
-                   map.RowPitch%sizeof(float)==0 && map.RowPitch>=r.box.cols*sizeof(float)) {
+                if(map.RowPitch%sizeof(float)==0 && map.RowPitch>=r.box.cols*sizeof(float)) {
                     PointerPatch mapped{r.box,static_cast<const float*>(map.pData),
                                         int(map.RowPitch/sizeof(float)),r.farMetres};
                     const float inverse=mapped.read(r.pick.u,r.pick.v);
                     if(inverse>=0) {
                         received=r.serial;
                         sample=r.pick;
+                        if(state!=DrawCamera::Result::Unavailable) {
+                            sample.fromDraw(draw);
+                            ++matched;
+                            corrected+=state==DrawCamera::Result::Corrected;
+                        } else if(r.view)++fallback;
                         last_=r.when;
                         inverse_=inverse;
                         for(int j=0;j<r.box.rows;++j)
@@ -70,7 +85,7 @@ public:
                 }
                 ctx_->Unmap(r.stage.Get(),0);
             }
-            r.when=0;
+            r.retire();
         }
         return last_ && now>=last_ && now-last_<=90 && std::abs(u-sample.u)<.12f &&
                std::abs(v-sample.v)<.14f ? inverse_:-1;
@@ -80,15 +95,15 @@ public:
     void newWorld() noexcept {
         // A repeated world callback can supersede a frame that never
         // reached Present. Do not re-label its depth with a later pose.
-        for(auto& r:slots_) if(r.serial>submitted) r.when=0;
+        for(auto& r:slots_) if(r.serial>submitted) r.retire();
     }
     void begin(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,
-               const PointerSample& pick,float farMetres) {
+               const PointerSample& pick,float farMetres,const DrawCamera::Ticket& view={}) {
         if(!pick.serial || pick.serial!=submitted+1) return;
         for(const auto& r:slots_) if(r.when && r.serial==pick.serial) return;
-        if(copy(device,buffer,now,pick,farMetres,pick.serial)) ++prefetched;
+        if(copy(device,buffer,now,pick,farMetres,pick.serial,view)) ++prefetched;
     }
-    void submit(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,const PointerSample& pick,float farMetres) {
+    void submit(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,const PointerSample& pick,float farMetres,const DrawCamera::Ticket& view={}) {
         if(!(pick.u>=0 && pick.u<1 && pick.v>=0 && pick.v<1)) return;
         if(submitted && received==submitted) {++early;return;}
         // If the GPU is still busy, use the final pick inside the same
@@ -96,18 +111,18 @@ public:
         // Only that case has to replace the speculative copy.
         for(auto& r:slots_) if(r.when && r.serial==submitted) {
             const int x=int(pick.u*r.box.width)-r.box.left,y=int(pick.v*r.box.height)-r.box.top;
-            if(device==device_.Get() && x>=0 && x<r.box.cols && y>=0 && y<r.box.rows) {
+            if(r.view==view && device==device_.Get() && x>=0 && x<r.box.cols && y>=0 && y<r.box.rows) {
                 r.pick=pick;
                 ++retargeted;
                 return;
             }
-            r.when=0;
+            r.retire();
         }
-        copy(device,buffer,now,pick,farMetres,submitted);
+        copy(device,buffer,now,pick,farMetres,submitted,view);
     }
 private:
     bool copy(ID3D11Device* device,ID3D11Texture2D* buffer,uint64_t now,const PointerSample& pick,
-              float farMetres,uint64_t serial) {
+              float farMetres,uint64_t serial,const DrawCamera::Ticket& view) {
         const float u=pick.u,v=pick.v;
         if(!buffer || !device || !(u>=0 && u<1 && v>=0 && v<1 && farMetres>.08f)) return false;
         if(device!=device_.Get()) {
@@ -138,7 +153,7 @@ private:
             const D3D11_BOX box{UINT(r.box.left),UINT(r.box.top),0,UINT(r.box.left+r.box.cols),
                                 UINT(r.box.top+r.box.rows),1};
             ctx_->CopySubresourceRegion(r.stage.Get(),0,0,0,0,buffer,0,&box);
-            r.serial=serial;r.pick=pick;
+            r.serial=serial;r.pick=pick;r.view=view;
             r.when=now;r.farMetres=farMetres;
             return true;
         }
@@ -167,7 +182,7 @@ template<class Aim> struct PointerPicker {
             (y+.5f)/last.height,(pixel.x+.5f)/last.width,(pixel.y+.5f)/last.height,depth.submitted+1,arm);
         ComPtr<ID3D11Device> owner;
         world.depth->GetDevice(&owner);
-        depth.begin(owner.Get(),world.depth,now,ray,world.farMetres);
+        depth.begin(owner.Get(),world.depth,now,ray,world.farMetres,world.registration);
     }
     void hidden(ID3D11Device* device,const Bridge::PendingRay& world,uint64_t now,const float* avatar,
                 const float* arm,bool orbit,const PointerView& headset) noexcept {
@@ -217,7 +232,7 @@ private:
         if(!contact.at(px,py,width,height)) contact={};
         const auto ray=PointerSample::capture(world.camera,world.lens,avatar,u,v,
                                               (px+.5f)/width,(py+.5f)/height,depth.submitted,arm);
-        depth.submit(device,world.depth,now,ray,world.farMetres);
+        depth.submit(device,world.depth,now,ray,world.farMetres,world.registration);
         return mapping.field;
     }
 };

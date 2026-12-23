@@ -1,6 +1,7 @@
 #include "MouseWindow.h"
 #include "GroundAim.inl"
 #include "GroundPan.inl"
+#include "PresentedPick.inl"
 
 static BOOL WINAPI sampleOS(POINT* p) { *p=cursorPos; return TRUE; }
 static bool same(POINT a,POINT b) {return a.x==b.x && a.y==b.y;}
@@ -202,6 +203,51 @@ int main(){
         clearField();
         REQUIRE(gameCursor(&q) && same(q,cursorPos));
     }
+    // E arrives after GW2 moved its camera laterally and before the next
+    // submitted pair. The same physical hand still owns the old point.
+    for(bool ui:{false,true})for(bool hidden:{false,true})for(bool right:{false,true}) {
+        reset();
+        const POINT p{764,393};
+        cursorPos=place(p);
+        aim(p,false);
+        const auto prior=pointerField.load();
+        const auto& map=prior.original;
+        const float u=map.field.sourceX,v=map.field.sourceY;
+        const auto hit=map.projection.contact(u,v);
+        pick_test::Frame f{};
+        f.camera=prior.source.camera();f.lens=map.projection.game;
+        f.grid=map.projection.grid(hit,u,v,1280,743);
+        f.grid.travel=prior.travel;f.grid.epoch=prior.epoch;
+        f.cursorContact=hit;f.cursorX=(int(hit.x*1280)+.5f)/1280;f.cursorY=(int(hit.y*743)+.5f)/743;
+        const auto future=aim(p,true,ui);
+        const auto tick=GetTickCount64();
+        PointerPresentation pair{};
+        pair.observe(0,&f,tick);pair.observe(1,&f,tick);
+        presentedPick.store(pair.take(true));
+        const POINT pixel=ui?p:POINT{LONG((f.cursorX-.65f/hit.z)*1280),LONG(f.cursorY*743)};
+        if(!ui)REQUIRE(!same(future,pixel));
+        if(hidden)camera();
+        if(right) {
+            grip.allow(true);physicalRight=true;
+            REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,coords(p)));
+            REQUIRE(drain().empty() && grip.owns(w));
+            grip.since=GetTickCount64()-170;
+        }
+        const auto count=actions.presented.load();
+        key('E');
+        const auto received=drain();
+        REQUIRE(received.back().message==WM_KEYDOWN && received.back().wParam=='E');
+        REQUIRE(actions.presented==count+unsigned(!ui));
+        REQUIRE(same(lastHover.load(),pixel));
+        POINT q{};
+        REQUIRE(gameCursor(&q) && same(q,place(pixel)));
+        key('E',true);drain();
+        if(right) {
+            physicalRight=false;
+            REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,coords(p)));
+            drain();
+        }
+    }
     // No late target may leak to chat, movement, a native drag,
     // stale tracking, an inactive session or another application.
     for(int reason=0;reason<10;++reason) {
@@ -250,6 +296,7 @@ int main(){
     reset();worldPointer=false;enableFor(nullptr);
     checkGround();
     checkPan();
+    pick_test::run();
     if(messages)UnhookWindowsHookEx(messages);
     DestroyWindow(w);
     return 0;

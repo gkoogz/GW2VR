@@ -35,14 +35,21 @@ struct PointerSample {
             .5f*width*(right/lens.tanX-(2*u-1)*front),
             .5f*height*(up/lens.tanY-(1-2*v)*front));
     }
+    // Only the image basis changes. Its pixel, lens and the translation
+    // reference used by measure() must remain those of the original copy.
+    // In particular, never subtract the avatar's *current* position here.
+    void fromDraw(good_render::Camera c) noexcept {
+        if(avatar)for(int i=0;i<3;++i)c.position[i]-=feet[i];
+        relative=c;
+    }
     static PointerSample capture(good_render::Camera c,Lens lens,const float* position,
                                  float x,float y,float u,float v,
                                  uint64_t serial=0,const float* arm=nullptr) noexcept {
-        if(position) for(int i=0;i<3;++i) c.position[i]-=position[i];
-        PointerSample s{c,lens,x,y,u,v,position!=nullptr};
+        PointerSample s{{},lens,x,y,u,v,position!=nullptr};
+        if(position)std::copy_n(position,3,s.feet);
+        s.fromDraw(c);
         if(position && arm) {
             s.serial=serial;
-            std::copy_n(position,3,s.feet);
             std::copy_n(arm,3,s.arm);
         }
         return s;

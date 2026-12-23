@@ -102,6 +102,29 @@ struct PointerPatch {
         if(!(span>=0 && span<=PointerRect::maxSide+1)) return fallback;
         const auto range=[&](float q){return q*front/(1-t[2]*q);};
 
+        // The inverse depth of a plane is affine in image space. At a
+        // supported hit solve for the crossing within its pixel instead
+        // of following the stair steps of that pixel's centre. A silhouette
+        // or grazing angle cannot turn this into an unbounded correction.
+        auto surface=[&](float q) {
+            const float u=u0+du*q,v=v0+dv*q;
+            if(!(u>=0 && u<1 && v>=0 && v<1))return range(q);
+            const float c=read(u,v);
+            if(!(c>0 && std::abs(c-q)*scale<1))return range(q);
+            const float dx=.5f*(read(u+sx,v)-read(u-sx,v));
+            const float dy=.5f*(read(u,v+sy)-read(u,v-sy));
+            const float den=1-dx*du*box.width-dy*dv*box.height;
+            if(!(den>.25f && std::max(std::abs(dx),std::abs(dy))<.04f*c))return range(q);
+            for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i) {
+                const float d=read(u+sx*i,v+sy*j);
+                if(!(std::abs(d-(c+i*dx+j*dy))<.0018f*c))return range(q);
+            }
+            const float ex=u*box.width-int(u*box.width)-.5f;
+            const float ey=v*box.height-int(v*box.height)-.5f;
+            const float exact=q+(c-q+ex*dx+ey*dy)/den;
+            return exact>=lo && exact<=hi && std::abs(exact-q)*scale<.75f ? range(exact):range(q);
+        };
+
         // Walk front to back. The true contact projects back onto
         // the same texel, with neighbours on the same surface. A wall
         // behind a character can also satisfy that test. Visit it last.
@@ -109,7 +132,7 @@ struct PointerPatch {
         float hit=-1,quality=2.f;
         for(int i=0;i<=steps;++i) {
             const float q=hi-i*((hi-lo)/steps);
-            if(hit>=0 && (hit-q)*scale>2) return range(hit);
+            if(hit>=0 && (hit-q)*scale>2) return surface(hit);
             const float u=u0+du*q,v=v0+dv*q;
             const float depth=read(u,v);
             if(!(depth>0 && t[2]*depth<=.85f && scale*std::abs(q-depth)<=2)) continue;
@@ -125,7 +148,7 @@ struct PointerPatch {
             const float residual=ex*ex+ey*ey+(9-support)*.05f;
             if(residual<quality) {quality=residual;hit=depth;}
         }
-        if(hit>=0) return range(hit);
+        if(hit>=0) return surface(hit);
 
         // At an occlusion gap there may be no exact hit. Compare the
         // depth disagreement in the observer's projection. Penalize

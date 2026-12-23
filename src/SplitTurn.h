@@ -98,14 +98,17 @@ struct SplitTurn {
             failed=true;failedAt=now;denied=down ? down : waitingFor;reversal=0;
             waitingFor=0;
         }
-        if(!motionAt || now-motionAt>(down?88u:140u)) {remaining=0;intent=waitingFor=0;}
-        // A blocked character must stop turning. Retry only on a fresh
-        // physical stroke after a pause or a clear reversal, never on a timer or
-        // from accumulated movement during a failed turn.
+        // New mouse counts on a slow frame are still part of this stroke.
+        // Without counts a held turn retains the shorter stop deadline.
+        if(!motionAt || now-motionAt>(down && !x ? 88u:140u)) {remaining=0;intent=waitingFor=0;}
+        // A blocked character must stop turning. Demand fresh physical
+        // motion plus a pause, deliberate reversal, or proof the previous
+        // turn completed late in that direction. Never replay a backlog.
         const float amount=strokeAngle(x,degreesPerCount);
         if(failed && grip && x) {
             reversal=amount*denied<0 ? reversal+std::abs(amount) : 0.f;
-            if(!down && ((motionAt && now-motionAt>=160) ||
+            const bool late=now-failedAt<=125 && desk*denied>.05f*rad && amount*denied>0;
+            if(!down && (late || (motionAt && now-motionAt>=160) ||
                          (now-failedAt>=80 && reversal>=1.25f*rad))) failed=false;
             remaining=0;intent=0;motionAt=now;
         }

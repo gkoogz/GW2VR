@@ -381,14 +381,12 @@ struct Rig {
         const auto sample=[&] {control.tick(&api,blocked,{.78f,.74f},unsigned(c.age),delivered);};
         sample();
         if(control.needsPatch() && control.patch(clear)) sample();
-        const auto mode=(ax::grip.holding(window) || control.handlesLeft()) ? vr::DeskDrag::FreeLook :
-            ax::turning()?vr::DeskDrag::Relative :
-            control.holdsHeading()?vr::DeskDrag::FreeLook:vr::DeskDrag::Relative;
-        desk.steer(control.takeDeskMotion());
-        desk.sample(mode,-std::sin(source*rad),std::cos(source*rad));
+        const auto mode=vr::DeskTurn::mode(true,ax::grip.holding(window) || control.handlesLeft(),
+                                             ax::turning(),control.holdsHeading());
+        const float front[]{-std::sin(source*rad),0,std::cos(source*rad)};
+        const auto shown=desk.present(mode,front,control.takeDeskMotion(),control.turnOffset(),control.mousePan());
         const float position[]{x,0,z};
-        const float preview=mode==vr::DeskDrag::FreeLook ? control.turnOffset():0.f;
-        tracker.record(1,time,position,desk.yaw+preview,-1,-1,position,time,nullptr,control.mousePan());
+        tracker.record(1,time,position,shown.angle,-1,-1,position,time,nullptr,shown.pan);
         seenDesk=tracker.at(1,time).desk/rad;
         scenes.push_back({time,source,pitch,x,z});
         while(scenes.size()>1 && scenes[1].ms<=time-c.age) scenes.pop_front();
@@ -996,7 +994,12 @@ static void run() {
 #include "DragRecoveryTests.inl"
 #include "LeftDragTests.inl"
 #include "MouseResponse.inl"
+#include "MovingPanTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && (std::string(argv[1])=="--moving" || std::string(argv[1])=="--moving-trace")) {
+        replay::movingPan(std::string(argv[1])=="--moving-trace");
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--response") {
         replay::dragResponse();
         return replay::failures?1:0;

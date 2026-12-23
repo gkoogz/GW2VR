@@ -7,6 +7,7 @@
 #include <cstdint>
 #include "View.h"
 #include "DeskTurn.h"
+#include "DrawCamera.h"
 #include "TravelScreen.h"
 #include "CameraTrack.h"
 #include "PointerBounds.h"
@@ -32,6 +33,7 @@ struct ViewMotion {
     PointerGrid grid{};
     HudSource hud{};
     bool mousePan{};
+    float confirmed{};
 };
 
 struct FrameInfo {
@@ -91,8 +93,8 @@ public:
     };
 
     // Only the producer calls these. No references to GW2 targets survive a call.
-    void onWorld(const good_render::Moment&);
-    void discardWorld() { pending_ = 0; }
+    void onWorld(const good_render::Moment&,const DrawCamera::Ticket& registration={});
+    void discardWorld() { pending_ = 0; pendingView_.reset(); }
     ID3D11Texture2D* pendingWorld() const noexcept {return pending_>0 ? world_.Get() : nullptr;}
     // Borrowed only on the producer, until the next publish/discard.
     struct PendingRay {
@@ -100,14 +102,21 @@ public:
         Lens lens;
         ID3D11Texture2D* depth;
         float farMetres;
+        // Independent matrix evidence for these pixels only. The live
+        // camera above remains the reference for current input.
+        DrawCamera::Ticket registration{};
     };
     PendingRay pickSource() const noexcept {
-        return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_};
+        return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_,pending_>0?pendingView_:nullptr};
     }
     bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
                  bool mapped=false,PointerContact contact={},ViewMotion motion={},
                  GamePanel panel=GamePanel::Ordinary);
-    void steerDesk(float delta) noexcept {desk_.steer(delta);}
+    // Only a validated in-world opaque callback may submit movement.
+    bool earlyStep(const float* position,const float* feet,double ms) {
+        std::lock_guard lock(poseLock_);
+        return track_.earlyStep(generation_.load(),ms,position,feet);
+    }
     void recenterDesk() noexcept {desk_.reset();}
     void suspendDesk() noexcept {desk_.suspend();}
     // Called on the stereo thread once per eye pair. The producer never
@@ -124,6 +133,7 @@ private:
     ComPtr<ID3D11Texture2D> world_, depth_;
     ComPtr<ID3D11Texture2D> orbitBefore_,orbitAfter_;
     float pending_ = 0;
+    DrawCamera::Ticket pendingView_;
     Lens pendingLens_;
     good_render::Camera pendingCamera_{};
     std::atomic<uint64_t> generation_{1};

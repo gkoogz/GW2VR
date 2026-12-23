@@ -13,7 +13,7 @@
 #include "CasterLayer.h"
 #include "ConeOverlap.h"
 #include "PointerPress.h"
-#include "PointerRig.h"
+#include "PointerPresentation.h"
 #include "HudDraw.h"
 #include "WorldSurface.h"
 #include "WorldObserver.h"
@@ -173,6 +173,7 @@ class Eyes {
     WalkAvatar player_{},nextPlayer_{};
     WalkAnchor walkAnchor_;
     WalkFollow walkFollow_;
+    SeatPose seatPose_;
     BoomProbe boom_;
     ZoomSmoothing zoomSmoothing_;
     bool boomContact_{};
@@ -180,6 +181,7 @@ class Eyes {
     StereoFraming optics_{};
     WalkObserver observer_{};
     PointerPress pointerPress_{};
+    PointerPresentation presentation_{};
     OrbitSample pairOrbit_{};
     float pairDeskYaw_=DeskTurn::unset;
     ULONGLONG menuThrough_{};
@@ -214,6 +216,7 @@ class Eyes {
     static void releaseHeading() {
         avatarActive=false;
         pointerRig.store({});
+        presentedPick.store({});
         coneReading.store(ConeOverlap::Reading{});
         observerYaw=std::numeric_limits<float>::quiet_NaN();
     }
@@ -412,6 +415,9 @@ class Eyes {
         return true;
     }
 public:
+    void submitted(bool projected) noexcept {
+        presentedPick.store(presentation_.take(projected));
+    }
     bool orbiting() const noexcept {return pairOrbit_.valid && observer_.valid;}
     void locateOrbit(const Eye& left,const Eye& right) noexcept {
         if(!orbiting()) return;
@@ -468,7 +474,7 @@ public:
     }
     // With heading lock disabled the current stereo pair is still valid.
     // Acquire a new heading only at the next pair boundary.
-    void unlockHeading() {pairOrbit_={};heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
+    void unlockHeading() {pairOrbit_={};heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatPose_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
     void recenter() {continuity_.reset();releaseHeading();unlockHeading();}
     // A temporary Screen view can drop the source frame. Retain only the
     // neutral heading and wait for a new walking pair on the way back.
@@ -536,8 +542,9 @@ public:
         beginImport(device,ctx,true);
         return importedThisFrame_;
     }
-    bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& fresh,bool lockHeading=true,
-                 unsigned cameraOrigin=0,TrackedView tracked={},bool preferSubmission=false) {
+    bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
+                 unsigned cameraOrigin=0,bool preferSubmission=false) {
+        presentation_.begin();
         importedThisFrame_=false;
         if(discard.load()) {
             retireIfClosed();
@@ -769,6 +776,9 @@ public:
         combined_=history_ && scenes_.count()>(lighting_.world && lighting_.depth?1u:0u);
         overlays_=captureOverlays.load();
         level_=history_ && levelHorizon.load();
+        // Resource adoption can stall for a frame. Read the hand, heading
+        // and walking position together AFTER that work, once per pair.
+        const auto tracked=bridge.latest(fresh);
         const auto now=GetTickCount64();
         const auto age=now-liveTime_;
         if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
@@ -784,26 +794,33 @@ public:
         delayed_=continuity_.bridge(active,fresh.generation,late,liveTime_,stats_.adoptedAt,now);
         const bool stale=continuous && !manual && (blocked || (late && !delayed_));
         if(!chase || !lockHeading || !player_.valid) walkAnchor_.reset();
-        // Never acquire a new locked heading from an expired geometry packet.
-        const bool aligned=tracked.valid && std::isfinite(tracked.desk);
-        pairDeskYaw_=chase && lockHeading ? (aligned?tracked.desk:fresh.deskYaw) : DeskTurn::unset;
 #ifdef GW2VR_EYE_AUDIT
         cameraOrigin=audit_.cameraMode(cameraOrigin);
 #endif
+        // The last displayed seat can outlive a dropped camera packet,
+        // but a held pose never reauthorizes input or changes the world.
+        const bool followSeat=chase && lockHeading && player_.valid && !stale && !blocked;
+        seatPose_.sample(followSeat,fresh.generation,cameraOrigin,fresh.capturedMs,tracked);
+        const bool aligned=std::isfinite(seatPose_.desk);
+        pairDeskYaw_=followSeat ? (aligned?seatPose_.desk:fresh.deskYaw) : DeskTurn::unset;
         const bool fixed=chase && !cameraOrigin;
         const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
         const bool orbit=chase && cameraOrigin==2 && std::isfinite(pairDeskYaw_);
-        const bool lateFeet=(fixed || orbit) && !stale && !delayed_ && lockHeading;
+        const bool lateFeet=(fixed || orbit) && followSeat;
         if(!lateFeet) walkFollow_.reset();
         const auto seat=lateFeet ? walkFollow_.sample(player_,liveTime_,fresh.generation,tracked) : player_;
+#ifdef GW2VR_FRAME_AUDIT
+        if(lateFeet) audit::MotionSources::pair(CameraTrack::now(),now,fresh.generation,liveTime_,
+                                               sequence_,tracked,player_,seat,pairDeskYaw_);
+#endif
         observer_=chase && !stale ? walkAnchor_.measure(anchor_,seat,2.8f,1.9f,
-            pairDeskYaw_,cameraOrigin,aligned?tracked.position:nullptr) : WalkObserver{};
+            pairDeskYaw_,cameraOrigin,aligned?seatPose_.position:nullptr) : WalkObserver{};
         // Sample the arm from a single game frame. Never measure it
         // between an old scene camera and newer avatar coordinates.
         pairOrbit_={};
         if(orbit && lateFeet && observer_.valid) {
-            if(aligned && tracked.hasFeet && tracked.arm.valid && tracked.sourceTick>=liveTime_)
-                pairOrbit_=tracked.arm;
+            if(aligned && seatPose_.arm.valid && seatPose_.tick>=liveTime_)
+                pairOrbit_=seatPose_.arm;
             else pairOrbit_=OrbitSample::read(anchor_.position,anchor_.front,player_.position);
         }
         // A missed packet or loss of focus cannot change the chosen zoom.
@@ -820,7 +837,7 @@ public:
         else if(!fixed || !live_ || !show || failed || !player_.valid ||
                 menuActive_ || age>1000 || oldWorld)
             boom_.reset();
-        pointerReady_=lateFeet && observer_.valid && (fixed || orbiting());
+        pointerReady_=lateFeet && !delayed_ && tracked.valid && observer_.valid && (fixed || orbiting());
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;
@@ -1303,6 +1320,7 @@ public:
             lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
                          control && overlay->scale>0 ? overlay->scale:worldScale,
                          overlay?overlay->emitter:HudPlacement::neutralEmitter);
+        presentation_.observe(index,pointed && !control?&pointer->info:nullptr,pairTime_);
         auto counts=pointerPresses.load();
         if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts,control))
             pointerPresses.store(counts);

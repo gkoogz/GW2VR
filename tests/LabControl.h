@@ -60,6 +60,15 @@ struct Control {
             changes.fetch_or(overlayOpen);
         return false;
     }
+    // Accept translation before world finish only from an established
+    // producer and the same map, instance and mount. This callback must
+    // never advance world identity, hand tracking or the scene queue.
+    WalkAvatar earlyAvatar(const good_render::Moment& m) const noexcept {
+        if(m.moment!=good_render::MOMENT_AFTER_OPAQUE || m.map || !m.camera ||
+           !walking() || !currentPair() || changes.load() || overlayThisPost)return {};
+        const auto id=MapIdentity::read(m);
+        return !id.mapOpen && id.same(worldId) && id.mount==worldId.mount ? WalkAvatar::read(m):WalkAvatar{};
+    }
     bool overlayThisPost{},worldThisPost{},mapInterface{};
     GamePanel gamePanel(bool gameplay) noexcept {
         // The first fully covered map frame may have no callback of its

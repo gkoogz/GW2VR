@@ -657,14 +657,21 @@ public:
         Platform::turn(step.direction,id);
         float deskRate=step.rate;
         auto stroke=step;
+        const auto* driveTurn=&split;
+        auto driveTime=now;
+        bool panning=permitted;
 #ifdef GW2VR_EYE_AUDIT
         // Test-only view motion is applied after the real key output.
         // Give actual grips precedence and never publish a virtual key.
         if(!gripping && audit::motionCheck.observerOnly.load()) {
-            const auto sample=audit::motionCheck.pan.advance(audit::motionCheck.ms.load());
+            auto& replay=audit::motionCheck.pan;
+            const auto sample=replay.advance(audit::motionCheck.ms.load(),seconds);
             stroke=sample;
             moveDesk(sample.desk);
             deskRate=sample.rate;
+            driveTurn=&replay.turn;
+            driveTime=1000+replay.previous;
+            panning=true;
         }
 #endif
         bodyTurning=step.following;
@@ -675,10 +682,11 @@ public:
         // directly. Do not integrate it or send keys until capture succeeds.
         if(gripping && !freeCamera && (allowed || starting))
             pendingTurn_=SplitTurn::strokeAngle(Platform::pendingMotion(window,id),gain);
-        rightPan_=permitted && !split.failed && split.motionAt && now-split.motionAt<=130;
+        const auto sinceTurn=driveTime-driveTurn->motionAt;
+        rightPan_=panning && !driveTurn->failed && driveTurn->motionAt && sinceTurn<=130;
         // The preview itself leads the body. Avoid predicting the
         // same turn twice when approaching a stop or reversal.
-        const bool saturated=split.limited && split.down && split.down*turnOffset()>0;
+        const bool saturated=driveTurn->limited && driveTurn->down && driveTurn->down*turnOffset()>0;
         deskRate=saturated?deskRate:.85f*presented_.speed(deskRate);
         moveDesk(step.desk);
         // A late key-up tick can arrive with the next press. Apply it
@@ -709,7 +717,7 @@ public:
         // During an in-phase head turn the headset sweep already
         // leads the scene. Reduce the mouse contribution to the
         // culling camera only. The displayed eye turn stays one-to-one.
-        const float weight=rightPan_?std::clamp((135.f-float(now-split.motionAt))/80.f,0.f,1.f):0.f;
+        const float weight=rightPan_?std::clamp((135.f-float(sinceTurn))/80.f,0.f,1.f):0.f;
         const float bias=turnOffset();
         const float combined=h.rateValid && h.yawRate*bias>0 ? std::min(std::abs(h.yawRate)*.4f,1.f):0.f;
         footprint.yaw+=weight*(saturated?1.f:.72f-.34f*combined)*bias;

@@ -375,9 +375,8 @@ struct Runtime {
 #ifdef GW2VR_EYE_AUDIT
         lab::EyeTiming::Scope trace(timing,ctx.Get());
 #endif
-        const auto tracked=bridge.latest(frame.info);
-        const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,
-                                                  settings.cameraOrigin,tracked,geometrySelected);
+        const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
+                                                  settings.cameraOrigin,geometrySelected);
         if(!inspecting)hud.interrupt();
         auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
         lab::eyeMark(2);
@@ -873,6 +872,7 @@ void Session::run(LUID adapter) {
             r.timing.submitFrame();
 #endif
 #ifdef GW2VR_LAB
+            r.materialEyes.submitted(projected && geometrySelected);
             if(!projected) lab::shown=0;
             StereoPacing::Report window{};
             const auto submitted=CameraTrack::now();

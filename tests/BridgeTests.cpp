@@ -139,6 +139,33 @@ void cursorReadback(Device& game) {
                "Retargeted depth read the wrong texel");
         now+=22;
     }
+    // Equal clock ticks do not imply equal images. The first read must
+    // use its own matrix evidence, even if the camera reports newer feet.
+    depth.clear();
+    const float pivot[]{13,8,-20};
+    auto sample=PointerSample::capture(camera,{1,.6f},pivot,.5f,.5f,.5f,.5f,depth.submitted+1,arm);
+    const auto ticket=DrawCamera::begin();
+    expect(bool(ticket),"Missing depth view ticket");
+    depth.begin(game.gpu.Get(),raw.Get(),now,sample,100,ticket);
+    game.ctx->Flush();
+    expect(depth.collect(now,.5f,.5f)<0,"Consumed an unregistered depth copy too early");
+    depth.submit(game.gpu.Get(),raw.Get(),now,sample,100,ticket);
+    auto draw=camera;
+    draw.position[0]=.35f;draw.position[2]=-.4f;
+    ticket->publish(draw,true);
+    ticket->publish(camera,false);
+    waitFor([&]{return depth.collect(now,.5f,.5f)>0;},"Late draw evidence missed");
+    expect(depth.corrected==1 && depth.matched==1 && depth.sample.serial==sample.serial &&
+           std::abs(depth.sample.relative.position[0]+12.65f)<.00001f &&
+           std::abs(depth.sample.relative.position[2]-19.6f)<.00001f &&
+           sample.relative.position[0]==-13,"Rebased the wrong pose or changed the original pick");
+    depth.clear();
+    sample.serial=depth.submitted+1;
+    depth.begin(game.gpu.Get(),raw.Get(),now,sample,100,DrawCamera::begin());
+    game.ctx->Flush();
+    waitFor([&]{return depth.collect(now+70,.5f,.5f)>0;},"Missing registration blocked input");
+    expect(depth.fallback==1 && depth.sample.relative.position[0]==-13,
+           "Unregistered image inherited the previous camera");
 }
 
 void pressPairs() {

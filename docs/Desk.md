@@ -36,6 +36,8 @@ When a relative mouse is active, True VR Mode keeps a single hand position throu
 
 For an instant ground-targeted skill, put the gold ring on a reachable spot and press the normal skill key. With the independent right grip held, moving the mouse steers the character. The grip remembers where the hand started. Release right to move the hand to a different spot. For a placement check, try open, level ground without a selected enemy. The add-on leaves GW2's own ground targeting, range and snap options alone. [Ground targeting tests](Release5018.md) cover keyboard actions with and without right held. The [fast turn test](Release5020.md) checks the distance to the ground while the camera swings behind a moving character.
 
+When you keep the hand still during a turn or strafe, the add-on tries to keep your shot on the world point shown by the last gold ring. It projects that point into the latest game camera. The point expires after 100 ms. Moving your hand, switching views or moving over a control can change the pick immediately. [Movement and aim](Release5022.md) covers the tests and known limits.
+
 GW2 chooses what the click hits. Something passing in front can take the click, even while the ring stays steady. The Windows cursor can be elsewhere on the monitor. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 
 ## Depth Mode

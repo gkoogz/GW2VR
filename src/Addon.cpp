@@ -22,6 +22,8 @@
 #include "AuditRun.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "PointerAudit.h"
+#include "MotionSources.h"
+#include "ViewTiming.h"
 #endif
 #endif
 #endif
@@ -79,6 +81,7 @@ struct Addon {
     PresentBudget presentBudget;
 #ifdef GW2VR_FRAME_AUDIT
     audit::PointerAudit pointerAudit;
+    audit::ViewTiming viewTiming;
 #endif
     WalkAvatar aimAvatar{};
     HWND lastAimWindow{};
@@ -221,13 +224,9 @@ struct Addon {
         }
     }
     DeskDrag steering() const {
-        if(!settings.immersive || !settings.desk || !settings.lockHeading) return DeskDrag::Disabled;
-        // Observing the game camera is passive. Input safeguards belong to
-        // HeadInput. Only suppress yaw that it is actively driving from XR.
-        if(!labControl.walking()) return DeskDrag::Disabled;
-        if(axis::grip.holding(axis::gameWindow) || labControl.headInput.handlesLeft()) return DeskDrag::FreeLook;
-        if(axis::turning()) return DeskDrag::Relative;
-        return labControl.headInput.holdsHeading() ? DeskDrag::FreeLook : DeskDrag::Relative;
+        const auto& head=labControl.headInput;
+        return DeskTurn::mode(settings.immersive && settings.desk && settings.lockHeading && labControl.walking(),
+            axis::grip.holding(axis::gameWindow) || head.handlesLeft(),axis::turning(),head.holdsHeading());
     }
     void applyTurning() {
         auto& head=labControl.headInput;
@@ -687,10 +686,10 @@ struct Addon {
                     api->Log(LOGL_INFO,title,msg);
                     const auto& a=axis::actions;
                     if(a.starts || a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u.",
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u.",
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
-                            a.polls.load(),a.corrected.load());
+                            a.polls.load(),a.corrected.load(),a.presented.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(a.unavailable) {
@@ -700,8 +699,9 @@ struct Addon {
                     }
                     const auto press=lab::pointerPresses.load();
                     if(pick.depth.prefetched) {
-                        snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u.",
-                                 pick.depth.prefetched,pick.depth.early,pick.depth.retargeted);
+                        snprintf(msg,sizeof msg,"3D pointer depth. Started early %u, available this frame %u, reused for next frame %u. Matched %u, corrected %u, fallback %u.",
+                                 pick.depth.prefetched,pick.depth.early,pick.depth.retargeted,
+                                 pick.depth.matched,pick.depth.corrected,pick.depth.fallback);
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(press.turnPairs || press.turnEdges || press.freeShifts) {
@@ -955,20 +955,28 @@ struct Addon {
         }
         if(labControl.pendingStart) xr.bridge.recenterDesk();
         const float before=xr.bridge.sourceHeading(),deskBefore=xr.bridge.deskHeading();
-        xr.bridge.steerDesk(head.takeDeskMotion());
+        motion.confirmed=head.takeDeskMotion();
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
             if(motion.nativePair && wantsHud())
                 motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
-            if(drag==DeskDrag::FreeLook) {
-                motion.turn=head.turnOffset();
-                motion.mousePan=head.mousePan();
-            }
+            motion.turn=head.turnOffset();
+            motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
         if(hideWorld || !settings.immersive || (!settings.gameHud && !settings.worldLabels)) hud.reset();
 #endif
+#ifdef GW2VR_FRAME_AUDIT
+        const double sourceMs=CameraTrack::now();
+        const auto sourceTick=GetTickCount64();
+        const auto packet=xr.bridge.pickSource();
+#endif
         xr.bridge.publish(back.Get(), x, y,drag,registered,contact,motion,panel);
+#ifdef GW2VR_FRAME_AUDIT
+        if(packet.depth && motion.nativePair)
+            audit::MotionSources::source(sourceMs,sourceTick,xr.bridge.generation(),packet.camera,
+                motion.feet,xr.bridge.deskHeading(),motion.turn,motion.mousePan);
+#endif
 #ifdef GW2VR_LAB
         if(!hideWorld) labControl.afterBridge();
 #ifdef GW2VR_EYE_AUDIT
@@ -1368,8 +1376,21 @@ void world(const good_render::Moment* moment) {
     try {
         if (a.survey.armed()) a.survey.observe(*moment);
 #ifdef GW2VR_LAB
+        if(moment->moment==good_render::MOMENT_AFTER_OPAQUE && a.xr.capturing()) {
+            const auto actor=a.labControl.earlyAvatar(*moment);
+            if(actor.valid) {
+                const auto now=CameraTrack::now();
+                [[maybe_unused]] const bool accepted=a.xr.bridge.earlyStep(moment->camera->position,actor.position,now);
+#ifdef GW2VR_FRAME_AUDIT
+                if(accepted)audit::MotionSources::early(now,a.xr.bridge.generation(),actor.position);
+#endif
+            }
+        }
         const auto view=moment->moment==good_render::MOMENT_WORLD_FINISHED && !moment->map &&
             moment->camera && a.labControl.walking() ? DrawCamera::begin():DrawCamera::Ticket{};
+#ifdef GW2VR_FRAME_AUDIT
+        if(audit::MotionSources::enabled())a.viewTiming.sample(*moment,a.xr.bridge.generation(),view);
+#endif
         a.labControl.observe(*moment,view);
         a.measureDrag(*moment);
         if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.aimAvatar=WalkAvatar::read(*moment);
@@ -1377,9 +1398,11 @@ void world(const good_render::Moment* moment) {
         if (a.watch.active()) a.watch.observe(*moment);
         if (moment->moment == good_render::MOMENT_WORLD_FINISHED &&
             a.settings.wantsDepth() && a.xr.capturing()) {
-            a.xr.bridge.onWorld(*moment);
 #ifdef GW2VR_LAB
+            a.xr.bridge.onWorld(*moment,view);
             a.preparePointer();
+#else
+            a.xr.bridge.onWorld(*moment);
 #endif
         }
 #ifdef GW2VR_LAB
@@ -1530,6 +1553,10 @@ void load(AddonAPI_t* api) {
     else if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/fixed")!=INVALID_FILE_ATTRIBUTES) a.settings.cameraOrigin=0;
 #endif
     a.settings.renderScale=1.f;
+#ifdef GW2VR_FRAME_AUDIT
+    // Explicit lab scale, never written to the user's headset configuration.
+    if(GetFileAttributesA(GW2VR_AUDIT_DIR "scale-60")!=INVALID_FILE_ATTRIBUTES) a.settings.renderScale=.60f;
+#endif
     a.settings.eyePixels=0;
     a.settings.hud=a.settings.cursor=false;
     a.settings.effects=true;
@@ -1586,11 +1613,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 21}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 22}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 21}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 22}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -1,6 +1,6 @@
 #pragma once
 #include <windows.h>
-#include "PointerRig.h"
+#include "PointerPresentation.h"
 #include "PointerHand.h"
 #include "PointerAction.h"
 #include "HudFrame.h"
@@ -263,6 +263,7 @@ inline std::atomic<unsigned> mappedMoves{},hoverPresses{};
 // can still know where the device is. Focus and world loss clear both.
 inline void clearField(bool keepHand=false) noexcept {
     actions.clear();
+    presentedPick.store({});
     if(!keepHand) {hand.reset();splitHand=nullptr;}
     clickAnchor=ClickAnchor{};
     fieldThrough=0;
@@ -301,8 +302,10 @@ inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int w
 struct PickSpace {
     uint64_t generation{},epoch{};
     bool atHand{};
+    AimSource source{};
 };
-inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr) noexcept {
+inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
+                     const PointerInput* sampled=nullptr) noexcept {
     if(world)*world={};
     if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
        !window || window!=msg.hwnd || !worldPointer || window!=gameWindow.load() ||
@@ -310,22 +313,23 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr) noexcept {
     RECT r{};
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
-    const auto input=pointerField.load();
+    const auto input=sampled ? *sampled:pointerField.load();
     const auto now=GetTickCount64();
     // A visible desktop control owns its original pixel. Compensating
     // for the game camera here would shift the click during a head turn.
     if(pointerRoute(input,(p.x+.5f)/r.right,(p.y+.5f)/r.bottom,r.right,r.bottom,
                     now,clickAnchor.load())==PointerRoute::Panel)
         return true;
-    const auto map=input.updated(pointerRig.load(),now);
-    if(input.generation && !map.projection) return false;
+    PointerMap::Pixel pixel{};
+    const auto source=resolveWorld(input,pointerRig.load(),presentedPick.load(),now,hand.travel.load(),
+                                   p.x,p.y,r.right,r.bottom,pixel);
+    if(source==AimSource::None)return false;
     if(world && input.generation) {
         const auto& field=input.original.field;
         *world={input.generation,input.epoch,
                 std::abs(field.sourceX*r.right-p.x-.5f)<=ClickAnchor::radius &&
-                std::abs(field.sourceY*r.bottom-p.y-.5f)<=ClickAnchor::radius};
+                std::abs(field.sourceY*r.bottom-p.y-.5f)<=ClickAnchor::radius,source};
     }
-    const auto pixel=map.pixel(p.x,p.y,r.right,r.bottom);
     msg.lParam=MAKELPARAM(pixel.x,pixel.y);
 #ifdef GW2VR_EYE_AUDIT
     ++mappedMoves;
@@ -1520,7 +1524,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     hover.lParam=MAKELPARAM(client.x,client.y);
     hover.pt=screen;
     PickSpace world{};
-    if(!mapHover(w,hover,&world))return actions.miss(actions.noProjection);
+    if(!mapHover(w,hover,&world,&input))return actions.miss(actions.noProjection);
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
     if(!ClientToScreen(w,&game))return false;
@@ -1543,6 +1547,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     actions.armed=true;
     if(event.message==WM_KEYDOWN)++actions.starts;
     if(!world.generation)++actions.panels;
+    if(world.source==AimSource::Presented)++actions.presented;
     if(queuedMotion && !owned)invalidateOrbit();
     if(!refresh)return false;
     ++actions.refreshes;

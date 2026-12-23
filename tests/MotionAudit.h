@@ -46,17 +46,36 @@ struct MotionCheck {
         return {rad*(5.f*wave(s-1.5f,2.f,4.f)+10.f*wave(s-6.f,3.f,3.f)+
                      18.f*wave(s-9.5f,1.f,3.f)),-.18f};
     }
+    // Pure rotation for comparing the same headset path at rest, under
+    // a desk turn and while strafing. No synthetic translation of the seat.
+    static fake::Head circles(unsigned at) noexcept {
+        const float s=.001f*std::min(at,duration);
+        const float blend=std::clamp(std::min(s-.4f,12.8f-s)/.9f,0.f,1.f);
+        const float k=blend*blend*(3.f-2.f*blend);
+        return {k*.175f*std::sin(3.14f*s),-.14f+k*.122f*std::cos(3.14f*s)};
+    }
     struct Pan {
         SplitTurn turn;
         int requested{},previous{},lastCount{},lastTick{};
         float body{},rate{};
-        SplitTurn::Step advance(unsigned at) noexcept {
+        double base{};
+        SplitTurn::Step advance(unsigned at,double seconds=0) noexcept {
+            // Once the recorder starts, sample on each real game frame.
+            // A temporarily hovered audit button cannot inject the mouse
+            // counts accumulated over the entire off-camera interval.
+            if(seconds>0 && at && at<duration) {
+                if(!previous || std::abs((seconds-base)*1000.-at)>120.)base=seconds-at*.001;
+                at=unsigned(std::clamp((seconds-base)*1000.,0.,double(duration))+.5);
+            }
             if(!at || at<=unsigned(previous) || at>duration) return {0,0,false,rate};
             const float t=.001f*float(at);
             const int tick=int(at/40);
             const bool holding=t>=1.f && t<12.5f;
             const float a=std::clamp((t-1.3f)*1.25f,0.f,1.f)*std::clamp((12.f-t)*1.25f,0.f,1.f);
             const int position=int(std::round(a*(76*std::sin(4.1f*t)+15*std::sin(7.6f*t))));
+            if(at>unsigned(previous)+120) {
+                turn={};requested=0;rate=0;lastCount=position;lastTick=tick;
+            }
             // Same 40 ms step model as the paired CPU trial. This local
             // angle stands in for the game-facing input only in this rig.
             body+=requested*std::min(2,tick-lastTick)*(4.8f*SplitTurn::rad);

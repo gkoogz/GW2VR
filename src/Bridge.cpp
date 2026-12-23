@@ -150,8 +150,8 @@ struct ReadState {
     std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
 };
 
-void Bridge::onWorld(const good_render::Moment& m) {
-    pending_ = 0;
+void Bridge::onWorld(const good_render::Moment& m,const DrawCamera::Ticket& registration) {
+    discardWorld();
     if (m.moment != good_render::MOMENT_WORLD_FINISHED || m.map || !m.camera ||
         !m.linear_depth || !m.context || !std::isfinite(m.z_far) || m.z_far <= 0) return;
     ComPtr<ID3D11RenderTargetView> target;
@@ -175,6 +175,7 @@ void Bridge::onWorld(const good_render::Moment& m) {
     m.context->CopyResource(depth_.Get(), depth.Get());
     pendingLens_ = Lens::perspective(m.camera->fov, m.camera->aspect);
     pendingCamera_ = *m.camera;
+    pendingView_ = registration;
     pending_ = m.z_far;
 }
 
@@ -278,14 +279,9 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         ++generation_;
     previousMs_=now;
     hadWorld_=farPlane>0;
-    // Keep the latest camera axis if free look starts during a skipped upload.
-    auto deskYaw=hadWorld_ ? desk_.sample(drag,pendingCamera_.front[0],pendingCamera_.front[2])
-                                 : DeskTurn::unset;
-    // The preview belongs to presentation only. Never feed it into
-    // steerDesk, which only knows confirmed character turns.
-    if(drag==DeskDrag::FreeLook && std::isfinite(deskYaw) && std::isfinite(motion.turn) && motion.turn)
-        deskYaw=std::remainder(deskYaw+motion.turn,6.28318530718f);
-    if(!hadWorld_ && drag==DeskDrag::Disabled) desk_.reset();
+    const auto display=desk_.present(drag,hadWorld_?pendingCamera_.front:nullptr,
+                                     motion.confirmed,motion.turn,motion.mousePan);
+    const auto deskYaw=display.angle;
     const auto hand=hadWorld_ && mapped && contact.z && x>=0 && x<1 && y>=0 && y<1
                     ? motion.grid:PointerGrid{};
     if(hand) pointer_.sample(now,generation_.load(),hand.x,hand.y,hand.width,hand.height);
@@ -294,7 +290,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         hand_=hand;
         handEdge_=hand?pointer_.at(now):PointerFlash{};
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
-                      deskYaw,x,y,motion.feet,now,pendingCamera_.front,motion.mousePan);
+                      deskYaw,x,y,motion.feet,now,pendingCamera_.front,display.pan);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     std::unique_lock guard(lock_, std::try_to_lock);
@@ -545,7 +541,7 @@ void Bridge::reset() {
     world_.Reset();
     depth_.Reset();
     orbitBefore_.Reset();orbitAfter_.Reset();
-    pending_ = 0;
+    discardWorld();
     pendingLens_ = {};
     pendingCamera_ = {};
     ++generation_;

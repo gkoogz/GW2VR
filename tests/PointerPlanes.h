@@ -33,6 +33,7 @@ class PointerPlanes {
         device=dev;
         device->GetImmediateContext(ctx.GetAddressOf());
         if(!ctx) return false;
+        if(GetFileAttributesA(GW2VR_AUDIT_DIR "pointer-compact")!=INVALID_FILE_ATTRIBUTES)step=4;
         while((width/step)*(height/step)>1024u*1024u) ++step;
         d.BindFlags=d.MiscFlags=0;
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;

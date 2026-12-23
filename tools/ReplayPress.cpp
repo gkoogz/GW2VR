@@ -3,7 +3,7 @@
 // physical hand are simulated. Use one Fixed Mode series per recording
 // for depth tests. --motion takes individual Fixed or Orbit series.
 #include "PointerAim.h"
-#include "PointerRig.h"
+#include "PointerPresentation.h"
 #include "Bridge.h"
 #include "ReferenceAim.h"
 #include <type_traits>
@@ -85,7 +85,7 @@ std::vector<Pose> poses(const Path& root,bool direct=false) {
 // original readback. Lost or retired reads stay missing.
 constexpr unsigned capacity=16;
 struct Plane {
-    unsigned id{},w{},h{};
+    unsigned id{},w{},h{},step{};
     float farZ{};
     std::vector<float> buffer;
     bool next(std::ifstream& file) {
@@ -94,7 +94,7 @@ struct Plane {
         if(file.eof() && !file.gcount()) return false;
         require(file && h5[0]==0x31525047u && h5[1] && h5[1]<=4000 &&
                 h5[2]<=4096 && h5[3]<=3072 && h5[4]>=2,"Invalid plane header");
-        id=h5[1];w=h5[2]/h5[4];h=h5[3]/h5[4];
+        id=h5[1];step=h5[4];w=h5[2]/step;h=h5[3]/step;
         require(w && h && w*h<=1024*1024,"Invalid plane extent");
         buffer.resize(w*h);
         file.read(reinterpret_cast<char*>(&farZ),sizeof farZ);
@@ -102,9 +102,32 @@ struct Plane {
         require(file && std::isfinite(farZ) && farZ>.08f,"Truncated or invalid depth plane");
         return true;
     }
+    // Audit files sample the top left pixel of each step x step block,
+    // not the block centre. Convert only continuous neighbourhoods into
+    // centred inverse-depth samples for the simulated late GPU patch.
+    // Key scoring uses the independent original samples below.
+    std::vector<float> centred;
+    float value(float x,float y) const {
+        const auto nearest=buffer[std::clamp(int(y+.5f),0,int(h)-1)*w+std::clamp(int(x+.5f),0,int(w)-1)];
+        if(!(x>=0 && x<w-1 && y>=0 && y<h-1))return nearest;
+        const auto* a=buffer.data()+int(y)*w+int(x);
+        const auto* b=a+w;
+        const auto hi=std::max({a[0],a[1],b[0],b[1]});
+        const auto lo=std::min({a[0],a[1],b[0],b[1]});
+        if(!(hi<.998f && lo>0 && hi<=1.04f*lo))return nearest;
+        const float s=x-int(x),t=y-int(y);
+        return 1.f/((1-t)*((1-s)/a[0]+s/a[1])+t*((1-s)/b[0]+s/b[1]));
+    }
+    void centre() {
+        centred.resize(w*h);
+        const float phase=.5f-.5f/step;
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+            centred[y*w+x]=value(x+phase,y+phase);
+    }
     PointerPatch patch(const PointerSample& read) const {
         const auto crop=read.area(int(w),int(h));
-        return {crop,buffer.data()+crop.top*w+crop.left,int(w),farZ};
+        const auto& data=centred.empty()?buffer:centred;
+        return {crop,data.data()+crop.top*w+crop.left,int(w),farZ};
     }
 };
 struct Sample {
@@ -557,7 +580,15 @@ void motion(const Path& path,MotionScore& old,MotionScore& fresh) {
 }
 } // namespace
 
+#include "ReplayCasts.inl"
 int main(int argc,char** argv) try {
+    if(argc>1 && std::string(argv[1])=="--casts") {
+        const bool early=argc>2 && std::string(argv[2])=="--early";
+        const int root=early?3:2;
+        require(argc>=root+2,"Usage: ReplayPress --casts [--early] <audit-root> <take> [<take> ...]");
+        cast_replay::run(argv[root],std::vector<std::string>(argv+root+1,argv+argc),early);
+        return 0;
+    }
     if(argc>1 && std::string(argv[1])=="--motion") {
         require(argc>2,"Usage: ReplayPress --motion <series-directory> [<series-directory> ...]");
         MotionScore old{},current{};

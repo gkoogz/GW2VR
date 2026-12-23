@@ -48,7 +48,7 @@ class EyeAudit {
 #endif
     const bool skyline=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "skyline")!=INVALID_FILE_ATTRIBUTES;
     const bool shoreSweep=skyline && GetFileAttributesA(GW2VR_AUDIT_DIR "shore-sweep")!=INVALID_FILE_ATTRIBUTES;
-    bool surveyStop{},handTest{};
+    bool surveyStop{},handTest{},circles{};
     const bool canopy=skyline && GetFileAttributesA(GW2VR_AUDIT_DIR "canopy")!=INVALID_FILE_ATTRIBUTES;
     // A separate bounded take compares every measured desktop depth
     // point with both reprojected eyes. Exclude the startup pose and
@@ -230,6 +230,7 @@ class EyeAudit {
 #ifdef GW2VR_FRAME_AUDIT
             surveyStop=landscape_ && GetFileAttributesA((directory+"vista").c_str())!=INVALID_FILE_ATTRIBUTES;
             passTrace_=landscape_ && GetFileAttributesA((directory+"pass-trace").c_str())!=INVALID_FILE_ATTRIBUTES;
+            circles=GetFileAttributesA((directory+"circles").c_str())!=INVALID_FILE_ATTRIBUTES;
             handTest=GetFileAttributesA((directory+"hand").c_str())!=INVALID_FILE_ATTRIBUTES;
             closeups=handTest && GetFileAttributesA((directory+"torso").c_str())!=INVALID_FILE_ATTRIBUTES;
             lightTest_=landscape_ && !surveyStop && !channels_ &&
@@ -594,7 +595,8 @@ public:
                 const auto at=unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now()-poseStart).count());
                 audit::motionCheck.ms=std::min(at,Check::duration);
-                auto head=fixedHead?fake::Head{}:handTest?Check::gentle(at*3/5):shoreSweep?Check::shoreSweep(at):
+                auto head=fixedHead?fake::Head{}:circles?Check::circles(at):
+                          handTest?Check::gentle(at*3/5):shoreSweep?Check::shoreSweep(at):
                           canopy?Check::canopy(at):gentle?Check::gentle(at):revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);

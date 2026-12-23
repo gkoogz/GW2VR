@@ -1,5 +1,8 @@
 #pragma once
 #include "BoomClearance.h"
+#ifdef GW2VR_FRAME_AUDIT
+#include "MotionSources.h"
+#endif
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -15,6 +18,9 @@ class BoomProbe {
     BoomLimit limit_;
     BoomContact contact_;
     BoomField field_;
+#ifdef GW2VR_FRAME_AUDIT
+    audit::MotionSources::Depth evidence_;
+#endif
     uint64_t last_{};
     unsigned scene_{};
     bool pending_{},failed_{};
@@ -58,7 +64,13 @@ public:
                         D3D11_MAPPED_SUBRESOURCE m{};
                         if(SUCCEEDED(ctx->Map(staging_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) {
                             field_.read(previous_,m.pData,m.RowPitch,last_);
+#ifdef GW2VR_FRAME_AUDIT
+                            evidence_.read(previous_,last_,m.pData,m.RowPitch);
+#endif
                             ctx->Unmap(staging_.Get(),0);
+#ifdef GW2VR_FRAME_AUDIT
+                            evidence_.save();
+#endif
                         }
                     }
                 } else if(FAILED(ready)) {failed_=true;return false;}
@@ -66,6 +78,9 @@ public:
             const float reach=field_.distance(ray,now);
             limit_.measured(contact_.observe(ray,reach,field_.stamp(),now),now);
             const float length=limit_.distance(ray.length,now);
+#ifdef GW2VR_FRAME_AUDIT
+            audit::MotionSources::path(now,ray,field_.stamp(),reach,length);
+#endif
             const bool changed=!previous_.matches(ray);
             if(!pending_ && (changed || (sequence!=scene_ && now-last_>=72))) {
 #ifdef GW2VR_FRAME_AUDIT

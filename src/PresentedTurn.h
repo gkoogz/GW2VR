@@ -22,7 +22,8 @@ public:
         if(dt<0 || !std::isfinite(amount) || !std::isfinite(confirmed)) {
             *this={};last_=ms;return;
         }
-        if(dt>85) {
+        if(dt>100) {
+            // Keep continuity through the same 100 ms as CameraTrack.
             // Discard a pre-hitch estimate. A new stroke has already
             // passed capture checks and still deserves its first frame.
             *this={};dt=0;confirmed=0;
@@ -30,25 +31,26 @@ public:
         last_=ms;
         if(amount) {
             if(!active_) began_=ms;
-            if(ms-moved_>85.)requested_=offset_;
+            if(ms-moved_>100.)requested_=offset_;
             active_=true;moved_=ms;
         }
         if(!active_) return;
         const float before=offset_;
         // Before the first body response show at most one coarse
         // movement tick. Let a confirmed drag span uneven key updates.
-        // Lose the extra range gradually if the game stops answering.
+        // Keep the reserve over two slow acknowledgement intervals.
+        // Lose it gradually and restore the one-tick limit by 237 ms.
         if(confirmed) {
             response_=ms;
             acknowledged_+=std::abs(confirmed);
         }
         const auto age=ms-response_;
-        const float recent=response_>0 ? std::clamp(float((237.-age)/108.),0.f,1.f) : 0.f;
+        const float recent=response_>0 ? std::clamp(float((237.-age)/68.),0.f,1.f) : 0.f;
         // The first few steps of a fast flick often outrun the turn
         // keys. Expand only for a sustained drag, never on its first tick.
         const float sustained=std::clamp(float((ms-began_-120.)/100.),0.f,1.f);
         const float travel=std::clamp((acknowledged_/deg-9.f)/8.f,0.f,1.f);
-        const float bound=(4.8f+3.6f*recent*sustained+3.7f*travel*recent)*deg;
+        const float bound=(4.8f+3.6f*recent*sustained+5.8f*travel*recent)*deg;
         // Don't discard the mouse counts between two body samples
         // when the visible preview reaches its travel limit. Keep this
         // balance for presentation only. Counter-steering wins immediately.

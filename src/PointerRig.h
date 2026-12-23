@@ -64,30 +64,47 @@ struct PointerRig {
 };
 inline std::atomic<PointerRig> pointerRig{};
 
+// The pick transform only needs the view basis. Do not carry three
+// 4x4 render matrices per input event.
+struct PointerCamera {
+    float position[3]{},front[3]{},up[3]{};
+    static PointerCamera capture(const good_render::Camera& c) noexcept {
+        PointerCamera a{};
+        std::copy_n(c.position,3,a.position);
+        std::copy_n(c.front,3,a.front);
+        std::copy_n(c.up,3,a.up);
+        return a;
+    }
+    good_render::Camera camera() const noexcept {
+        good_render::Camera c{};
+        std::copy_n(position,3,c.position);
+        std::copy_n(front,3,c.front);
+        std::copy_n(up,3,c.up);
+        return c;
+    }
+    bool operator==(const PointerCamera& b) const noexcept {
+        return std::equal(position,position+3,b.position) &&
+               std::equal(front,front+3,b.front) && std::equal(up,up+3,b.up);
+    }
+};
+
 // Compact camera record for the message queue. No D3D pointer, lock on
 // the renderer, or button event ever crosses the XR/game boundary.
 struct PointerInput {
     PointerMap original{};
-    float position[3]{},front[3]{},up[3]{};
+    PointerCamera source{};
     uint64_t generation{},epoch{};
     bool orbit{};
     uint64_t travel{};
     static PointerInput bind(PointerMap map,const good_render::Camera& camera,const PointerRig& rig) noexcept {
-        PointerInput input{map};
-        std::copy_n(camera.position,3,input.position);
-        std::copy_n(camera.front,3,input.front);
-        std::copy_n(camera.up,3,input.up);
+        PointerInput input{map,PointerCamera::capture(camera)};
         input.generation=rig.generation;input.epoch=rig.epoch;input.orbit=rig.orbit;
         return input;
     }
     PointerMap updated(const PointerRig& rig,uint64_t now) const noexcept {
         if(!generation) return original;
         if(!rig.current(now,orbit,generation,epoch)) return {};
-        good_render::Camera camera{};
-        std::copy_n(position,3,camera.position);
-        std::copy_n(front,3,camera.front);
-        std::copy_n(up,3,camera.up);
-        const auto p=rig.projection(camera,original.projection.game,original.projection.inverseMetres);
+        const auto p=rig.projection(source.camera(),original.projection.game,original.projection.inverseMetres);
         return p ? PointerMap{original.field,p,original.surface}:PointerMap{};
     }
 };
