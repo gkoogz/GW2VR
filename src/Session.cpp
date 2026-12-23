@@ -379,7 +379,7 @@ struct Runtime {
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,
                                                   settings.cameraOrigin,tracked,geometrySelected);
         if(!inspecting)hud.interrupt();
-        const auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
+        auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
         lab::eyeMark(2);
         locateAt=CameraTrack::now();
 #else
@@ -430,10 +430,16 @@ struct Runtime {
             auto rig=materialEyes.locateHand(left,right,frame.info.generation);
             // Use the same transform on the game, input and stereo paths.
             // A missed HUD capture must not change the angular mouse field.
-            if(rig.time && settings.gameHud && settings.worldCursor && frame.info.height){
-                const float aspect=float(frame.info.width)/frame.info.height;
-                const auto panel=HudPlacement::frame(aspect,settings.hudSize,settings.hudCurve);
-                rig.ui=PointerPanel::locate(panel,left,right,settings.worldScale);
+            if(settings.worldCursor && frame.info.height) {
+                // Keep the near surface through a missed HUD frame, menu
+                // transition or world hit. Physical hand coordinates are
+                // independent of the projected pixel used by the game.
+                if(!overlay.panel.halfWidth)
+                    overlay.panel=HudPlacement::fit(float(frame.info.width)/frame.info.height,
+                        settings.hudSize,settings.skillDrop,settings.hudCurve);
+                overlay.aim(frame.info,left,right);
+                if(rig.time && settings.gameHud)
+                    rig.ui=PointerPanel::locate(overlay.panel,left,right,settings.worldScale);
             }
             pointerRig.store(rig);
             if(settings.worldCursor) {

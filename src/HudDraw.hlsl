@@ -2,8 +2,7 @@ cbuffer Placement:register(b0) {
     row_major float4x4 desk;
     row_major float4x4 projection;
     float4 panelFlat,panelArc; // half extents, sine and cosine of the tilt
-    float4 skillFlat,skillArc;
-    float4 shape; // two vertical pivots, radius, curvature fraction
+    float4 shape; // flat and curved pivots, radius, curvature fraction
     float4 grid;  // columns, reciprocal, source lens tangents
     float4 atlas; // native height ratio, tail offset, half texel UV
     float4 name;  // name scale, world up in source camera axes
@@ -22,24 +21,22 @@ struct Vertex {
 float3 tilt(float3 p,float2 sc) {
     return float3(p.x,p.y*sc.y-p.z*sc.x,p.y*sc.x+p.z*sc.y);
 }
-float3 deskPoint(float2 uv,bool skill) {
-    float4 plane=skill?skillFlat:panelFlat;
-    float4 arc=skill?skillArc:panelArc;
-    float2 xy=float2(uv.x-.5,(skill?shape.y:shape.x)-uv.y)*2;
-    float3 flatPoint=tilt(float3(xy*plane.xy,1),plane.zw);
-    if(shape.w==0)return flatPoint*shape.z;
-
-    // Same conformal sphere as HudPlacement::pivot. Interpolate clipped
-    // endpoints along the shared column edge. A hole left by a name can
-    // then start halfway through a strip without opening a seam.
+float3 deskPoint(float2 uv) {
+    float2 xy=float2(uv.x-.5,shape.x-uv.y)*2;
+    float3 plane=tilt(float3(xy*panelFlat.xy,1),panelFlat.zw);
+    if(shape.w==0)return plane*shape.z;
+    // Match HudPlacement::point. Evaluate both ends of the global
+    // column segment so a clipped label never opens a vertical seam.
     float col=uv.x*grid.x;
-    float2 longitude=((floor(col)+float2(0,1))*grid.y*2-1)*arc.x;
-    float2 s,c;
-    sincos(longitude,s,c);
-    float2 meridian=lerp(float2(s.x,c.x),float2(s.y,c.y),frac(col));
-    float e=exp(xy.y*arc.y);
-    float3 shell=float3(2*e*meridian.x,e*e-1,2*e*meridian.y)/(e*e+1);
-    return lerp(flatPoint,tilt(shell,arc.zw),shape.w)*shape.z;
+    float2 x=((floor(col)+float2(0,1))*grid.y*2-1)*panelArc.x;
+    float2 ex=exp(x);
+    float2 inv=rcp(ex*ex+1);
+    float2 horizontal=(ex*ex-1)*inv;
+    float2 radius=2*ex*inv;
+    float2 sc;
+    sincos(2*(shape.y-uv.y)*panelArc.y,sc.x,sc.y);
+    float3 shell=float3(lerp(horizontal.x,horizontal.y,frac(col)),sc*lerp(radius.x,radius.y,frac(col)));
+    return lerp(plane,tilt(shell,panelArc.zw),shape.w)*shape.z;
 }
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
           float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5) {
@@ -71,7 +68,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         pivot+=shift.x*across+shift.y*up;
         o.p=mul(float4(pivot.xy/grid.zw,1,pivot.z),projection);
     } else {
-        float3 p=deskPoint(o.uv,z==-1);
+        float3 p=deskPoint(o.uv);
         o.p=mul(float4(p.xy,1,p.z),desk);
     }
     float offset=nameLayer>0 ? atlas.x+atlas.y:(z==-2 ? atlas.y:0);

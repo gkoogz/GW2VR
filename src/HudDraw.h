@@ -15,7 +15,7 @@ class HudDraw {
     };
     struct Params {
         float desk[16],world[16];
-        struct Patch {float flat[4],arc[4];} panel,skills;
+        struct Patch {float flat[4],arc[4];} panel;
         float shape[4],grid[4],atlas[4],name[4],observer[4];
     };
     ComPtr<ID3D11Device> device_;
@@ -40,11 +40,15 @@ class HudDraw {
 public:
     struct Pair {
         const Sample* image{};
-        HudPlacement panel{},skills{};
+        HudPlacement panel{};
         float scale{};
         bool hud{},names{};
         float nameScale=1;
         bool displayOnly{};
+        HudPlacement::Point emitter=HudPlacement::neutralEmitter;
+        void aim(const FrameInfo& f,const Eye& left,const Eye& right) noexcept {
+            emitter=f.grid ? panel.emitter(f.grid.x,f.grid.y,left,right) : HudPlacement::neutralEmitter;
+        }
         // Match mapHover. The grid always holds the original physical
         // hand sample, even after locating a newer 3D world ray.
         const HudPlacement* control(const FrameInfo& f) const noexcept {
@@ -61,11 +65,7 @@ public:
         }
         const HudPlacement* over(float x,float y) const noexcept {
             if(displayOnly || !hud || !image || !image->hud)return nullptr;
-            switch(image->hud->over(x,y)) {
-                case HudPlane::Skills:return &skills;
-                case HudPlane::Panel:return &panel;
-                default:return nullptr;
-            }
+            return image->hud->over(x,y)==HudPlane::None ? nullptr:&panel;
         }
     };
     // Submitted area of the HUD mesh relative to one native layer.

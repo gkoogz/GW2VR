@@ -47,13 +47,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
     float panelArea=0;
-    const auto bar=frame->skills;
-    bool separate=bar.left<bar.right && bar.right<=w && bar.top<bar.line && bar.line<=h;
     std::vector<unsigned> rows{0,h};
-    if(separate){
-        rows.push_back(bar.top);rows.push_back(bar.line);
-        if(bar.paintRight && bar.paintTop>bar.top && bar.paintTop<bar.line)rows.push_back(bar.paintTop);
-    }
     std::vector<const WorldCaption*> labels;
     for(const auto& c:frame->labels) {
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
@@ -122,22 +116,14 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
             top=bottom;
         }
     };
-    auto surface=[&](unsigned l,unsigned t,unsigned r,unsigned b){
-        if(!separate || t<bar.top || r<=l)return rect(l,t,r,b,0);
-        if(t>=bar.line)return rect(l,t,r,b,-1);
-        const unsigned left=bar.start(t),right=bar.end(t);
-        rect(l,t,std::min(r,left),b,0);
-        rect(std::max(l,left),t,std::min(r,right),b,-1);
-        rect(std::max(l,right),t,r,b,0);
-    };
     for(size_t k=1;k<rows.size();k++){
         const unsigned t=rows[k-1],b=rows[k];
         unsigned cursor=0;
         for(const auto* c:labels) if(!c->isolated && t>=c->top && t<c->bottom){
-            surface(cursor,t,c->left,b);
+            rect(cursor,t,c->left,b,0);
             cursor=std::max(cursor,c->right);
         }
-        surface(cursor,t,w,b);
+        rect(cursor,t,w,b,0);
     }
     if(frame->lowerWindow && frame->extraRows && frame->extraRows<=h){
         const auto a=frame->windowArea();
@@ -236,8 +222,7 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     } catch(...) {return {};}
     if(fresh)lastFreshPair_=now;
     const float aspect=float(hud->width)/hud->height;
-    return {&sample,HudPlacement::frame(aspect,s.hudSize,s.hudCurve),
-            HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
+    return {&sample,HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
             s.worldScale,s.gameHud,s.worldLabels,
             std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f,!fresh};
 }
@@ -251,13 +236,13 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     p.atlas[0]=frame_->height/rows;
     p.atlas[1]=frame_->extraRows/rows;
     p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
-    bool panel=pair.hud && panels_ && pair.panel.matrix(desk,pair.scale,p.desk) && pair.skills.halfWidth>0;
+    bool panel=pair.hud && panels_ && pair.panel.matrix(desk,pair.scale,p.desk);
     const auto patch=[](const HudPlacement& q) {
         return Params::Patch{{q.halfWidth,q.halfHeight,q.sine,q.cosine},
                              {q.angleX,q.angleY,q.arcSine,q.arcCosine}};
     };
-    p.panel=patch(pair.panel);p.skills=patch(pair.skills);
-    p.shape[0]=pair.panel.pivot;p.shape[1]=pair.skills.pivot;
+    p.panel=patch(pair.panel);
+    p.shape[0]=HudPlacement::flatPivot;p.shape[1]=HudPlacement::arcPivot;
     p.shape[2]=HudPlacement::distance;p.shape[3]=pair.panel.curve;
     p.grid[0]=float(columns.back());p.grid[1]=1.f/p.grid[0];
     CameraDelta delta{};

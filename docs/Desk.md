@@ -13,7 +13,7 @@ When you steer with the right button, the view follows the horizontal mouse move
 
 ## Health, skills and names
 
-Face your desk and press **Ctrl+Alt+C**. Glance below your character for the skill bar. To move it up, lower **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. The edges of both panels bend toward your seat. Reduce **HUD curvature** for a gentler bend or set it to 0% for flat panels. [HUD controls and limitations](Interface.md) explains which labels can appear in 3D. Press **Ctrl+Alt+B** for the full game screen and again to return.
+Face your desk and press **Ctrl+Alt+C**. Glance below your character for the skill bar. To raise the entire interface, lower **Skill bar angle** in **Ctrl+Alt+V → Settings → True VR interface**. The skill bar and the rest of the HUD form one surface. Reduce **HUD curvature** for a gentler bend or set it to 0% for a flat HUD. [HUD controls and limitations](Interface.md) explains which labels can appear in 3D. Press **Ctrl+Alt+B** for the full game screen and again to return.
 
 ## Camera position and pointer
 
@@ -24,7 +24,7 @@ Press **Ctrl+Alt+V**. The two large buttons start or switch between **Depth Mode
 
 In Fixed Mode, **Settings** shows the actual distance and height during play. The game receives your wheel input as usual. Looking up, turning your head and switching windows should keep the last position. A solid obstacle on the path between you and your character can temporarily bring you closer. At GW2’s first-person limit, the add-on keeps a short third-person view.
 
-The **3D mouse pointer and gold beam** appear in True VR Mode while GW2 has focus and the mouse is free. Close VR settings to use them. The familiar wedge sits below the midpoint of your eyes with its tip pointing away from you. The beam fades before reaching the ring. Move the mouse to point the beam at a target. Aim with the **center of the gold ring**. The wedge turns around its fixed tip as you aim. Touch an edge of the mouse area to reveal the boundary. The glow fades in 1.5 seconds.
+The **3D mouse pointer and gold beam** appear in True VR Mode while GW2 has focus and the mouse is free. Close VR settings to use them. The familiar wedge moves across a small curved surface below eye level as you move the mouse. Its travel follows the same curve as the full HUD. The beam fades before reaching the ring. Move the mouse to point the beam at a target. Aim with the **center of the gold ring**. The wedge points at the ring even as the ring changes depth. Touch an edge of the mouse area to reveal the boundary. The glow fades in 1.5 seconds.
 
 In **Fixed Mode** the pointer aims from the floating seat behind your character. In **Orbit mode** it uses the position calculated for the two eyes as they orbit. Both modes include leaning in the headset. Small head turns leave the center of the pointing area facing your desk. During larger turns the area rotates as a whole to keep the pointer in reach. Near the limits of GW2’s own view you can run out of targets before you reach the edge of the mouse area.
 

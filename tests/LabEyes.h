@@ -1298,7 +1298,8 @@ public:
         const bool pointed=observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
             pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
             lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
-                         control?overlay->scale:worldScale);
+                         control?overlay->scale:worldScale,
+                         overlay?overlay->emitter:HudPlacement::neutralEmitter);
         auto counts=pointerPresses.load();
         if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts))
             pointerPresses.store(counts);

@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "HudDraw.h"
 #include "WorldSurface.h"
 #include "AvatarTrace.h"
 #include "NativeStereo.h"
@@ -200,6 +201,7 @@ struct Fixture {
 };
 
 #include "ReflectionMotionTests.inl"
+#include "HudSweep.inl"
 
 void screenInputs(Fixture& f) {
     constexpr auto color=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -1992,13 +1994,13 @@ void pointerScale(Fixture& f) {
             eye.left+=side<0?-.15f:.15f;
             eye.right+=side<0?-.15f:.15f;
             m.cursorX=u;
-            m.cursorY=depth?.43f:skill.pivot;
+            m.cursorY=depth?.43f:HudPlacement::skillCenter;
             m.camera.position[0]=.08f/scale;
             if(depth){
                 std::vector<float> scene(W*H,depth/(scale*m.zFar));
                 mouse.depth=f.input(DXGI_FORMAT_R32_FLOAT,scene.data());
             } else {
-                const float angle=-.5f*std::atan2(skill.sine,skill.cosine);
+                const float angle=.5f*std::atan2(skill.point(.5f,HudPlacement::skillCenter).y,skill.point(.5f,HudPlacement::skillCenter).z);
                 eye.orientation[0]=std::sin(angle);
                 eye.orientation[3]=std::cos(angle);
                 mouse.depth.Reset();
@@ -2016,10 +2018,13 @@ void pointerScale(Fixture& f) {
                 };
                 const float cx=-eye.left*250,cy=eye.up*250;
                 expect(ink(cx-250*side/.76f,cy+250*.34f/.76f),"Missing emitter apex");
-                const auto panel=skill.point(u,skill.pivot);
-                const float x=depth ? 2*u-1+(.08f-side)/depth :
-                    (panel.x-side)/std::hypot(panel.y,panel.z);
-                expect(ink(cx+250*x,depth?H*m.cursorY:cy),"Missing beam contact");
+                const auto panel=skill.point(u,HudPlacement::skillCenter);
+                const auto center=skill.point(.5f,HudPlacement::skillCenter);
+                const float a=std::atan2(center.y,center.z);
+                const float z=panel.y*std::sin(a)+panel.z*std::cos(a);
+                const float y=panel.y*std::cos(a)-panel.z*std::sin(a);
+                const float x=depth ? 2*u-1+(.08f-side)/depth : (panel.x-side)/z;
+                expect(ink(cx+250*x,depth?H*m.cursorY:cy-250*y/z),"Missing beam contact");
             } else {
                 expect(view.rgb==expected.rgb,"Changing world scale displaced a physical pointer");
                 ++cases;
@@ -2320,9 +2325,9 @@ void pointerStereo(bool hardware=false) {
     // and the depth underneath it. Neither is allowed to move this pick.
     const auto skill=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);
     f.control=&skill;
-    m.cursorX=.5f;m.cursorY=skill.pivot;
+    m.cursorX=.5f;m.cursorY=HudPlacement::skillCenter;
     m.cursorContact={.67f,.1f,8.f};
-    const float angle=-.5f*std::atan2(skill.sine,skill.cosine);
+    const float angle=.5f*std::atan2(skill.point(.5f,HudPlacement::skillCenter).y,skill.point(.5f,HudPlacement::skillCenter).z);
     for(float x:{-.032f,.032f}){
         auto eye=pose(x);
         eye.orientation[0]=std::sin(angle);eye.orientation[3]=std::cos(angle);
@@ -3995,6 +4000,10 @@ int main(int argc,char** argv) try {
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
+    if(command=="--hud-sweep") {
+        expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
+        hudSweep(gpu,argc==3?argv[2]:"");return 0;
+    }
     const bool withReaders=command=="--study-witness";
     const bool rays=command=="--study-sky";
     const bool pair=command=="--study-pair" || rays;

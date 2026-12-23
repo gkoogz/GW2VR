@@ -4,10 +4,10 @@
 #include <cmath>
 
 namespace vr {
-// Fixed relative to the recentered seat. The curved surface is a sphere
-// about the viewer. Inverse Mercator preserves the shape of small icons
-// along both axes. Rotate the whole lower patch around the eyes, so its
-// outer buttons also face the user when looking down.
+// One seat-relative sheet for panels, skill icons, XP and overlays.
+// The lower centre is pinned to the user-selected angle at every size.
+// A transverse Mercator grid uses vertical angle as its long axis.
+// This keeps the outer columns close without squeezing square icons.
 struct HudPlacement {
     static constexpr float rad=.017453292519943295f;
     static constexpr float distance=2.2f;
@@ -15,43 +15,64 @@ struct HudPlacement {
     static constexpr float minSize=70.f,maxSize=130.f;
     static constexpr float defaultDrop=58.5f;
     static constexpr float defaultCurve=100.f;
-    float halfWidth{},halfHeight{},sine{},cosine{},pivot=.5f;
+    static constexpr float skillCenter=.945f;
+    static constexpr float flatPivot=.5f,arcPivot=1.f;
+    float halfWidth{},halfHeight{},sine{},cosine{};
     float angleX{},angleY{},arcSine{},arcCosine{},curve{};
 
-    static HudPlacement frame(float aspect,float size,float curvature=defaultCurve) noexcept {
-        if(!(aspect>=.25f && aspect<=6.f && std::isfinite(size) && std::isfinite(curvature)))return {};
-        const float half=std::min(.78f,1.055f/aspect)*std::clamp(size,minSize,maxSize)*.01f;
-        // Keep the original horizontal field at the centre row. The
-        // curved corners now have the same radius as the centre.
-        const float span=std::atan(half*aspect);
-        return {half*aspect,half,0,1,.45f,span,span/aspect,0,1,std::clamp(curvature,0.f,100.f)*.01f};
-    }
     static HudPlacement fit(float aspect,float size,float drop,float curvature=defaultCurve) noexcept {
         if(!(aspect>=.25f && aspect<=6.f && std::isfinite(size) && std::isfinite(drop) &&
              std::isfinite(curvature)))return {};
-        constexpr float center=.945f;
-        const float half=.53f*std::clamp(size,minSize,maxSize)*.01f;
+        const float scale=std::clamp(size,minSize,maxSize)*.01f;
         const float bottom=std::clamp(drop,minDrop,maxDrop)*rad;
-        const float tilt=bottom-std::atan(2*(1-center)*half);
-        // Preserve the size of the skill icons and avoid wrapping an
-        // ultrawide XP strip around the back of the head.
-        const float arc=std::min(half,1.19f/aspect);
-        const float curvedTilt=bottom-std::atan(std::sinh(2*(1-center)*arc));
-        return {half*aspect,half,std::sin(tilt),std::cos(tilt),center,
+        const float half=std::min(.64f*scale,1.9f/aspect);
+        const float tilt=bottom-std::atan(2*(1-flatPivot)*half);
+        // Preserve the skill row's original centre scale. At the
+        // standard size, .945 is 3.34 degrees above the lower edge.
+        const float arc=std::min(.53f*scale,1.9f/aspect);
+        const float curvedTilt=bottom;
+        return {half*aspect,half,std::sin(tilt),std::cos(tilt),
                 arc*aspect,arc,std::sin(curvedTilt),std::cos(curvedTilt),std::clamp(curvature,0.f,100.f)*.01f};
     }
     struct Point { float x,y,z; };
     Point point(float u,float v) const noexcept {
-        const float x=2*u-1,y=2*(pivot-v);
-        const float up=y*halfHeight;
+        const float x=2*u-1,up=2*(flatPivot-v)*halfHeight;
         const Point plane{x*halfWidth,up*cosine-sine,cosine+up*sine};
-        const float horizontal=x*angleX,vertical=y*angleY;
-        const float equator=1/std::cosh(vertical);
-        const float z=equator*std::cos(horizontal),s=std::tanh(vertical);
-        const Point sphere{equator*std::sin(horizontal),s*arcCosine-z*arcSine,
-                           z*arcCosine+s*arcSine};
-        auto mix=[&](float a,float b){return distance*(a+curve*(b-a));};
+        const float t=x*angleX,angle=2*(arcPivot-v)*angleY;
+        const float r=1/std::cosh(t),y=std::sin(angle)*r,z=std::cos(angle)*r;
+        const Point sphere{std::tanh(t),y*arcCosine-z*arcSine,z*arcCosine+y*arcSine};
+        auto mix=[&](float l,float r){return distance*(l+curve*(r-l));};
         return {mix(plane.x,sphere.x),mix(plane.y,sphere.y),mix(plane.z,sphere.z)};
+    }
+    // The gold wedge rides a uniformly reduced copy of this same
+    // surface. Its midpoint stays low in view. Only the displacement
+    // from the centre rotates, keeping each tangent parallel to the
+    // desktop HUD even when looking down. Use the physical client UV,
+    // never the terrain sample or the projected desktop click.
+    static constexpr Point neutralEmitter{0,.34f,.76f}; // right, down, forward in metres
+    static constexpr float emitterScale=.082f;
+    Point emitter(float u,float v,const Eye& left,const Eye& right) const noexcept {
+        if(!(halfWidth>0 && u>=0 && u<=1 && v>=0 && v<=1))return neutralEmitter;
+        // Use one head basis for both eyes, including canted displays.
+        // Opposite quaternion signs can represent the same rotation.
+        Eye head{};
+        head.left=head.down=-1;head.right=head.up=1;
+        float dot=0,sum=0;
+        for(int i=0;i<4;++i)dot+=left.orientation[i]*right.orientation[i];
+        for(int i=0;i<4;++i){
+            const float a=left.orientation[i]+(dot<0?-1:1)*right.orientation[i];
+            head.orientation[i]=a;sum+=a*a;
+        }
+        if(!(sum>.01f && std::isfinite(sum)))return neutralEmitter;
+        const float norm=1/std::sqrt(sum);
+        for(auto& a:head.orientation)a*=norm;
+        float m[16]{};
+        if(!eyePointMatrix({{1,1},1,0,.08f},head,m))return neutralEmitter;
+        const auto p=point(u,v),c=point(.5f,.5f);
+        auto delta=[&](int i) {
+            return emitterScale*((p.x-c.x)*m[i]+(p.y-c.y)*m[i+4]+(p.z-c.z)*m[i+12]);
+        };
+        return {neutralEmitter.x+delta(0),neutralEmitter.y-delta(1),neutralEmitter.z+delta(3)};
     }
     // Only the eye offset is scaled back out of GW2's world-scale setting.
     bool matrix(const Eye& input,float scale,float out[16]) const noexcept {
@@ -60,8 +81,7 @@ struct HudPlacement {
         for(auto& p:eye.position)p*=scale;
         return eyePointMatrix({{1,1},1,0,.08f},eye,out);
     }
-    // Project the exact button centre before building a tangent frame
-    // for the wedge's heel. The tangent never sets the tip position.
+    // Project the exact contact. The near emitter is positioned separately.
     bool pointer(const Eye& input,float scale,float u,float v,float out[16]) const noexcept {
         float m[16]{};
         if(!(u>=0 && u<=1 && v>=0 && v<=1) || !matrix(input,scale,m))return false;

@@ -67,48 +67,69 @@ void panelTransition() {
     // Independently project the game-space contact back to the physical
     // visor midpoint. Its line must run through the same visible desktop
     // pixel at every range, even as head orientation changes.
-    unsigned samples=0;
+    unsigned samples=0,reachable=0,buttons=0;
     float peak=0,original=0;
     const int w=2560,h=1440;
     const Lens lens{1.47f,.89f};
     for(bool orbit:{false,true})for(float scale:{.5f,1.f,2.f})
     for(float curve:{0.f,55.f,100.f})for(float size:{80.f,100.f,120.f})
-    for(float turn:{-12.f,0.f,12.f}) {
-        const float angle=.41f;
-        auto camera=PointerView::direction(angle,0).head;
+    for(float turn:{-12.f,0.f,12.f})for(float pitch:{0.f,-25.f,-42.f}) {
+        const float angle=.41f,tilt=pitch*P::rad;
+        auto camera=PointerView::direction(angle,tilt).head;
         const float seat[]{2,5,-8},feet[]{-1,0,0};
         for(int i=0;i<3;++i)camera.position[i]=seat[i];
         camera.position[1]+=.12f;
-        auto le=pose(-.032f/scale,turn,-5),re=pose(.032f/scale,turn,-5);
+        auto le=pose(-.032f/scale,turn,pitch-5),re=pose(.032f/scale,turn,pitch-5);
         for(auto* item:{&le,&re}){
             item->position[0]+=.08f/scale;item->position[1]=.04f/scale;
             item->position[2]=-.063f/scale;
         }
         HeadPoseSample head{true,810,9};
-        head.yaw=turn*P::rad;head.pitch=-5*P::rad;
+        head.yaw=turn*P::rad;head.pitch=(pitch-5)*P::rad;
         std::copy_n(le.orientation,4,head.orientation);
         auto rig=PointerRig::locate(head,le,re,angle,seat,feet,orbit,3);
-        const auto layout=P::frame(float(w)/h,size,curve);
+        const auto layout=P::fit(float(w)/h,size,P::defaultDrop,curve);
         auto legacy=rig;
         rig.ui=PointerPanel::locate(layout,le,re,scale);
         for(float range:{4.f,17.f,85.f}) {
             const auto projection=rig.projection(camera,lens,1/range);
             const auto old=legacy.projection(camera,lens,1/range);
             const auto input=PointerInput::bind({{},projection},camera,rig);
-            for(int x:{580,581,1260,1824,1825})for(int y:{363,704,1032}) {
+            for(int x:{580,581,1260,1824,1825})for(int y:{363,704,1032,1194,1195,1358}) {
                 const float u=(x+.5f)/w,v=(y+.5f)/h;
                 const auto p=layout.point(u,v);
                 const float dx=p.x-.08f,dy=p.y-.04f,dz=p.z-.063f;
                 const auto error=[&](PointerContact hit){
                     expect(hit.z>0,"Missing panel continuation");
                     const float a=(2*hit.x-1)*lens.tanX*hit.z-.08f/scale;
-                    const float b=(1-2*hit.y)*lens.tanY*hit.z+.12f-.04f/scale;
-                    const float c=hit.z-.063f/scale;
+                    const float yCamera=(1-2*hit.y)*lens.tanY*hit.z;
+                    const float b=yCamera*std::cos(tilt)+hit.z*std::sin(tilt)+.12f-.04f/scale;
+                    const float c=hit.z*std::cos(tilt)-yCamera*std::sin(tilt)-.063f/scale;
                     return 1000.f*std::hypot(a/c-dx/dz,b/c-dy/dz);
                 };
                 const auto contact=projection.contact(u,v);
-                peak=std::max(peak,error(contact));
-                original=std::max(original,error(old.contact(u,v)));
+                // A downwards panel can extend outside the original
+                // game frustum. Check the client pixel in every case.
+                // Test exact angular continuation independently where
+                // the physical ray intersects both views at this range.
+                const float d=range/std::hypot(dx,dy,dz);
+                const float X=d*dx+.08f/scale,Y=d*dy+.04f/scale-.12f,Z=d*dz+.063f/scale;
+                const float depth=Y*std::sin(tilt)+Z*std::cos(tilt);
+                const float rise=Y*std::cos(tilt)-Z*std::sin(tilt);
+                const float yaw=turn*P::rad,look=(pitch-5)*P::rad;
+                const float forward=dz*std::cos(yaw)-dx*std::sin(yaw);
+                const float ahead=forward*std::cos(look)+dy*std::sin(look);
+                const float side=dx*std::cos(yaw)+dz*std::sin(yaw);
+                const float high=dy*std::cos(look)-forward*std::sin(look);
+                if(std::abs(X)<depth*lens.tanX && std::abs(rise)<depth*lens.tanY &&
+                   std::max(std::abs(side),std::abs(high))<1.5f*ahead) {
+                    ++reachable;
+                    if(y>=1195)++buttons;
+                    peak=std::max(peak,error(contact));
+                    original=std::max(original,error(old.contact(u,v)));
+                }
+                expect(contact.z!=0 && contact.x>=0 && contact.y>=0 && contact.x<1 && contact.y<1,
+                       "Unreachable ray escaped the desktop");
                 const auto hover=input.updated(rig,820).pixel(x,y,w,h);
                 expect(hover.x==int(contact.x*w) && hover.y==int(contact.y*h),
                        "Hover and visible contact used different panel transforms");
@@ -118,7 +139,8 @@ void panelTransition() {
     }
     std::printf("Inventory transitions %u, max tangent offset at 1000 px focal %.4f, previous %.1f.\n",
                 samples,peak,original);
-    expect(peak<.03f && original>30.f,"Panel edge changes aim");
+    std::printf("Reachable panel rays %u including %u near the skill row.\n",reachable,buttons);
+    expect(reachable>10000 && buttons>2500 && peak<.03f && original>30.f,"Panel edge changes aim");
 }
 // Follow a continuous mouse sweep, including the part outside the current
 // field of view. Check the mapping before the game's depth lookup.
@@ -138,7 +160,7 @@ void sweepPanel() {
         head.yaw=P::rad*yaw;head.pitch=P::rad*pitch;
         std::copy_n(l.orientation,4,head.orientation);
         auto rig=PointerRig::locate(head,l,r,0,seat,feet,false,1);
-        const auto layout=P::frame(16.f/9,size,curve);
+        const auto layout=P::fit(16.f/9,size,P::defaultDrop,curve);
         rig.ui=PointerPanel::locate(layout,l,r,1);
         auto camera=rig.view(feet).head;
         std::copy_n(seat,3,camera.position);
@@ -182,6 +204,123 @@ void sweepPanel() {
     std::printf("Panel sweep %u rays, %u checked against visible HUD positions.\n",samples,matched);
 }
 
+// Cross every edge of the old detached patch one client pixel at a time.
+// The pointer origin depends only on hand UV. An identical ray at a
+// menu transition or a different terrain depth must keep the same origin.
+void continuousDesk() {
+    auto distance=[](P::Point a,P::Point b){return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);};
+    constexpr unsigned w=2560,h=1440;
+    const auto skills=SkillArea::fallback(w,h);
+    auto frame=std::make_shared<HudFrame>();
+    frame->width=w;frame->height=h;frame->skills=skills;
+    frame->coverage.assign(w*h/16,16);
+    Sample sample{};
+    sample.hud=frame;
+    HudDraw::Pair pair{};
+    pair.image=&sample;pair.hud=true;
+    FrameInfo mouse{};
+    mouse.mapped=true;mouse.grid.width=w;mouse.grid.height=h;
+    unsigned checks=0,seams=0;
+    float worstRatio=0,largest=0;
+    for(float curve:{0.f,50.f,100.f}) for(float size:{70.f,100.f,130.f})
+    for(float drop:{32.f,P::defaultDrop,67.f}) for(float pitch:{0.f,-45.f}){
+        pair.panel=P::fit(float(w)/h,size,drop,curve);
+        auto left=pose(-.032f,17,pitch),right=pose(.032f,17,pitch);
+        if(pitch) for(auto& q:right.orientation)q=-q;
+        auto sweep=[&](unsigned x,unsigned y,unsigned dx,unsigned dy,unsigned count){
+            P::Point last{},apex{};
+            auto area=HudPlane::None;
+            for(unsigned i=0;i<count;++i,x+=dx,y+=dy){
+                const float u=(x+.5f)/w,v=(y+.5f)/h;
+                mouse.grid.x=u;mouse.grid.y=v;
+                mouse.cursorX=1-u;mouse.cursorY=1-v;
+                pair.aim(mouse,left,right);
+                const auto a=pair.emitter;
+                expect(a.z>.38f && a.z<1.16f && std::abs(a.x)<.38f && a.y>0,
+                       "Emitter outside its physical range");
+                expect(pair.onControl(mouse) && mouse.cursorX==u && mouse.cursorY==v,
+                       "Class change shifted client coordinate");
+                const auto* panel=pair.control(mouse);
+                expect(panel==&pair.panel,"Control changed sheets");
+                const auto point=panel->point(u,v);
+                const auto next=frame->over(u,v);
+                if(i){
+                    const auto step=distance(point,last);
+                    const auto nearStep=distance(a,apex);
+                    expect(step>0 && step<.004f,"Discontinuous HUD motion");
+                    const auto err=std::abs(nearStep/step-P::emitterScale);
+                    worstRatio=std::max(worstRatio,err);
+                    largest=std::max(largest,step);
+                    expect(err<.0004f,"Near emitter did not travel in parallel");
+                    if(next!=area)++seams;
+                    ++checks;
+                }
+                area=next;last=point;apex=a;
+            }
+        };
+        sweep(w/2,0,0,1,h);
+        sweep(0,skills.top+8,1,0,w);
+        sweep(w/12,skills.line-4,0,1,8);
+        // A modal window takes over every pixel including a skill
+        // underneath it, without changing contact or near surface.
+        frame->modal=true;
+        const auto fixed=pair.emitter;
+        mouse.cursorX=.77f;mouse.cursorY=.18f;
+        pair.aim(mouse,right,left);
+        expect(distance(fixed,pair.emitter)<.00001f && pair.control(mouse)==&pair.panel,
+               "A dialog moved the pointer");
+        frame->modal=false;
+    }
+    expect(seams==216,"Incorrect number of panel/skill crossings");
+    const auto defaultView=P::fit(16.f/9,100,P::defaultDrop);
+    const auto middle=defaultView.point(.5f,P::skillCenter);
+    expect(std::abs(depression(middle)-55.16f)<.1f,"Default skills moved");
+    const auto head=pose();
+    const auto neutral=defaultView.emitter(.5f,.5f,head,head);
+    expect(distance(neutral,P::neutralEmitter)<.00001f,"Moving the hand centre moved the neutral origin");
+    // The old scale and tilt define an independent reference for the
+    // actual button row. Compare the full width in angular units.
+    float drift=0;
+    for(int i=-18;i<=18;++i)for(float v:{.895f,.945f,.97f}){
+        const float u=.5f+i*.01f,tilt=P::defaultDrop*P::rad-std::atan(std::sinh(.11f*.53f));
+        const float a=2*(u-.5f)*.53f*(16.f/9),b=2*(.945f-v)*.53f;
+        const float y=std::tanh(b),z=std::cos(a)/std::cosh(b);
+        const P::Point prior{P::distance*std::sin(a)/std::cosh(b),
+            P::distance*(y*std::cos(tilt)-z*std::sin(tilt)),
+            P::distance*(z*std::cos(tilt)+y*std::sin(tilt))};
+        drift=std::max(drift,2*std::asin(distance(prior,defaultView.point(u,v))/(2*P::distance))/P::rad);
+    }
+    expect(drift<.55f,"Skill row changed apparent size or location");
+    // Check the whole grid against the observed asymmetric frusta. A
+    // conformal mapping can still put side controls far beyond both eyes.
+    for(float pitch:{0.f,-30.f}){
+        float m[2][16]{};
+        for(int i=0;i!=2;++i){
+            auto eye=pose(i?.032f:-.032f,0,pitch);
+            eye.left=i?-1.21580529f:-1.70475388f;eye.right=i?1.667855f:1.1867528f;
+            eye.down=i?-1.724025f:-1.74230444f;eye.up=i?1.17566f:1.16351247f;
+            expect(defaultView.matrix(eye,1,m[i]),"Invalid desk frustum");
+        }
+        unsigned either=0,both=0;
+        constexpr unsigned total=201*101;
+        for(unsigned j=0;j<=100;++j)for(unsigned i=0;i<=200;++i){
+            const auto p=defaultView.point(i/200.f,j/100.f);
+            unsigned visible=0;
+            for(const auto& mat:m){
+                auto clip=[&](int k){return p.x*mat[k]+p.y*mat[k+4]+mat[k+8]+p.z*mat[k+12];};
+                if(std::max(std::abs(clip(0)),std::abs(clip(1)))<clip(3))++visible;
+            }
+            if(i>=64 && i<=136 && j>=90 && j<=97)
+                expect(visible==2,"Skill row lost in one eye");
+            either+=visible>=1;both+=visible==2;
+        }
+        expect(either>=total*.99f && both>=total*(pitch==0?.89f:.985f),
+               "Outer controls no longer fit the expected field of view");
+        std::printf("HUD coverage at %.0f deg: %u/%u both, %u either.\n",pitch,both,total,either);
+    }
+    std::printf("Paired surface sweep %u steps, %u crossings, largest step %.3f mm, scale error %.6f, "
+                "skill drift %.3f degrees.\n",checks,seams,1000*largest,worstRatio,drift);
+}
 void placement(){
     Settings s;
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
@@ -194,25 +333,25 @@ void placement(){
         e.left=left?-1.70475388f:-1.21580529f;e.right=left?1.1867528f:1.667855f;
         e.down=left?-1.74230444f:-1.724025f;e.up=left?1.16351247f:1.17566f;
         for(float curve:{0.f,40.f,100.f}){
-            const auto main=P::frame(16.f/9,s.hudSize,curve);
-            const auto bar=P::fit(16.f/9,s.hudSize,s.skillDrop,curve);
+            const auto main=P::fit(16.f/9,s.hudSize,s.skillDrop,curve);
             for(float u:{0.f,.15f,.5f,.85f,1.f})for(float v:{0.f,.72f,1.f})
-                verifyPoint(main,e,u,v,2,true);
-            for(float u:{.32f,.5f,.68f})verifyPoint(bar,e,u,.93f,2);
+                verifyPoint(main,e,u,v,2,u==.5f && v<1);
+            for(float u:{.32f,.5f,.68f})verifyPoint(main,e,u,.93f,2);
         }
     }
     for(float aspect:{1.f,4.f/3,16.f/9,21.f/9,32.f/9})
         for(float size:{P::minSize,s.hudSize,P::maxSize})
             for(float curve:{0.f,36.f,100.f}){
                 const auto fit=P::fit(aspect,size,s.skillDrop,curve);
-                const auto main=P::frame(aspect,size,curve);
+                const auto& main=fit;
                 expect(std::abs(depression(fit.point(.5f,1))-s.skillDrop)<.001f,"Resize or curve moved the bar");
                 expect(std::abs(fit.halfWidth/fit.halfHeight-aspect)<.001f,"HUD artwork stretched");
                 if(curve==0) {
                     const auto a=main.point(.91f,.76f);
-                    expect(std::abs(a.z-P::distance)<.0001f &&
+                    const float localY=2*(P::flatPivot-.76f)*P::distance*main.halfHeight;
+                    expect(std::abs(a.z*main.cosine-a.y*main.sine-P::distance)<.0001f &&
                            std::abs(a.x-P::distance*.82f*main.halfWidth)<.0001f &&
-                           std::abs(a.y+P::distance*.62f*main.halfHeight)<.0001f,"Flat mode changed");
+                           std::abs(a.y*main.cosine+a.z*main.sine-localY)<.0001f,"Flat mode bent");
                 }
                 for(float u:{0.f,.21f,.5f,.8f,1.f})if(curve==100){
                     for(float v:{0.f,.45f,1.f})facing(main,u,v);
@@ -1073,7 +1212,7 @@ struct Fixture {
         pointer.grid.x=960.5f/1920;pointer.grid.y=1000.5f/1080;
         pointer.cursorX=.023f;pointer.cursorY=.27f;
         expect(pair.onControl(pointer) && pointer.cursorX==pointer.grid.x &&
-               pointer.cursorY==pointer.grid.y && pair.over(pointer.cursorX,pointer.cursorY)==&pair.skills,
+               pointer.cursorY==pointer.grid.y && pair.over(pointer.cursorX,pointer.cursorY)==&pair.panel,
                "Looking down pulled the click away from its button");
         pointer.cursorX=-1;
         expect(!pair.onControl(pointer),"Hidden cursor resurfaced over skills after a drag");
@@ -1768,7 +1907,7 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    panelTransition();sweepPanel();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
+    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());

@@ -199,8 +199,9 @@ private:
         float optical[2],tipUV[2];
         float contact,unitsToMetres,spare[2],pulse[4];
         float across[3],handX,down[3],handY;
+        float emitter[4];
     };
-    static_assert(sizeof(PointerParams)==192);
+    static_assert(sizeof(PointerParams)==208);
     ComPtr<ID3D11ComputeShader> linearDepthCS_,mirrorCS_,projectMirrorCS_,closeMirrorCS_;
     struct MirrorGuide {
         ComPtr<ID3D11ShaderResourceView> view,source;
@@ -3657,7 +3658,8 @@ public:
     }
     bool pointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,
-                 const HudPlacement* control=nullptr,float scale=1) {
+                 const HudPlacement* control=nullptr,float scale=1,
+                 HudPlacement::Point emitter=HudPlacement::neutralEmitter) {
         const auto& f=live.info;
         // The normalized client ray is shared, but render sampling and
         // window resizing can give depth a different grid from the HUD.
@@ -3682,7 +3684,7 @@ public:
                            f.pointerPhase,{fx,fy},{-eye.left*fx,eye.up*fy},
                            {f.cursorX,f.cursorY},f.cursorContact.z,control?1.f:scale,{},
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
-                           {},0,{},0};
+                           {},0,{},0,{emitter.x,emitter.y,emitter.z,0}};
         if(f.cameraOnly) {
             const auto& tile=f.pointerTile;
             if(tile.cols!=int(dw) || tile.rows!=int(dh) || !tile.local(data.uv[0],data.uv[1]))

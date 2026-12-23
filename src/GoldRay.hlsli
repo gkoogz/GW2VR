@@ -1,6 +1,6 @@
 R"hlsl(
-// The emitter is a small solid at one physical distance from the
-// headset. Its ray ends on the exact GW2 client pixel. Use the original
+// The emitter sweeps a smaller copy of the HUD. Its ray ends on
+// the exact GW2 client pixel. Use the original
 // chiseled wedge at the near end of the beam, after both the scene and curved HUD.
 cbuffer PointerParams:register(b1) {
     row_major float4x4 clickToEye;
@@ -13,6 +13,7 @@ cbuffer PointerParams:register(b1) {
     float4 pointerPulse;
     float3 across; float handX;
     float3 down; float handY;
+    float3 emitter; float reservedEmitter;
 };
 struct PointerVertex {
     float4 position:SV_Position;
@@ -79,7 +80,6 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     float4 clip=mul(tip,clickToEye);
     // View axes are right, down and forward. The same physical
     // midpoint is used for both eyes, even with scaled game units.
-    const float3 emitter=float3(0,.34,.76);
     float3 binocular=emitter/emitter.z;
     v.contactRay=binocular-float3(eyeOffset/emitter.z,0,0);
     float2 from=optical+focal*v.contactRay.xy;
@@ -97,7 +97,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         pixel=from+along*(corner.x*max(0,len-r*.8))+
               float2(-along.y,along.x)*halfWidth*v.offset.y;
         v.border=-1;
-    } else if(part==1){
+    } else if(part==2){
+        // Draw the contact last, including when looking along the beam.
         v.offset=(2*corner-1)*(r+2.5);
         pixel=to+v.offset;
         v.unit=r;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.14 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.15 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -276,7 +276,8 @@ if(BUILD_TESTING)
     add_test(NAME ReflectionVisibilitySoftware COMMAND LitStereoTests --visibility)
     add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
     add_test(NAME OccludedSkySoftware COMMAND LitStereoTests --lower-sky)
-    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HistoryBounds ReflectionVisibilitySoftware
+    add_test(NAME HudRaySoftware COMMAND LitStereoTests --hud-sweep)
+    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
