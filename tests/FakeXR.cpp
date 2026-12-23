@@ -184,6 +184,7 @@ bool validImage(const XrSwapchainSubImage& image) {
 // Both grids are local to the worker and never leave this sampling call.
 constexpr UINT cols = 48, rows = 32;
 using Grid = std::array<float, cols * rows * 3>;
+std::atomic<fake::ProjectionProbe> probeProjection{};
 uint64_t readEye(XrSwapchain chain, const XrFovf* lens, float& lit, Grid& grid) {
     auto* texture = chain->images[(chain->nextImage - 1) % 2].Get();
     D3D11_TEXTURE2D_DESC d{};
@@ -242,6 +243,7 @@ bool measure(fake::Frame& result, XrSwapchain left, XrSwapchain right) {
     if (right) {
         result.right = readEye(right, projection ? &fovs[1] : nullptr, b, r);
         if (!result.right) return false;
+        if(projection)if(auto observer=probeProjection.load())observer(l.data(),r.data(),cols*rows);
         result.lit = (a+b) * .5f;
         float sum = 0;
         int changed = 0;
@@ -300,6 +302,7 @@ int setHead(Head head) {
     pending.head = head;
     return ++pending.token;
 }
+void observeProjection(ProjectionProbe observer) noexcept {probeProjection.store(observer);}
 Frame lastFrame() {
     std::lock_guard guard(trackingLock);
     return submitted;

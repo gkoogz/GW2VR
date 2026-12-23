@@ -31,6 +31,33 @@ class MeasurePlayer(unittest.TestCase):
         self.assertEqual(data["suspect_windows"], [2])
         self.assertEqual(summarize(list(windows([WORLD, good])))["inputs"], {})
 
+    def test_budget_and_player_rate(self):
+        work = TAG + ("Stereo work 1. Worker peak ms prepare 2.05 eyes 3.02 submission 27.00. "
+                      "Over period 21, with fresh 5. GPU eye spans 10, mean 28.10 peak 52.92 ms, "
+                      "over period 4. Imports 80.")
+        target = TAG + ("Stereo targets 1. World 1275 x 1275, display 1821 x 1821, adaptive 1. "
+                        "Lighting coverage 88.9%.")
+        delivery = TAG + ("Pose delivery 1. Early copies 70, preserved player updates 12, "
+                          "opaque camera matches 4, joined updates on older meshes 40, single late polls 17.")
+        partial = PLAYER.replace("pairs 390", "pairs 200").replace("255/1", "155/1")
+        rows = list(windows([WORLD, work, delivery, target, PLAYER,
+                             WORLD, target, work.replace("10, mean 28.10", "20, mean 12.50"), partial,
+                             WORLD, target.replace("targets 1", "targets 3"), PLAYER]))
+        self.assertEqual(len(rows), 3)
+        data = summarize(rows)
+        a = data["by_target"]["1275x1275 world / 1821x1821 eye / auto"]
+        self.assertEqual((a["windows"], a["gpu_samples"], a["joined_windows"]), (2, 30, 1))
+        self.assertEqual(a["gpu_mean_ms"], 17.7)
+        self.assertEqual(a["pose_changes_per_s"], 51)
+        self.assertEqual(data["performance"]["slow_tenth_per_s"], 51)
+        self.assertEqual(data["inputs"]["delivery"]["single_late"], 17)
+        self.assertNotIn("target", rows[-1])
+        self.assertIsNone(summarize([rows[1]])["performance"]["pose_changes_per_s"])
+        for bad in [work.replace("over period 4", "over period 11"),
+                    target.replace("1275 x", "2500 x"), target.replace("88.9%", "101.0%")]:
+            with self.assertRaises(ValueError):
+                list(windows([WORLD, bad, PLAYER]))
+
     def test_player_holds(self):
         report = TAG + ("Player cadence 1. Continuous intervals / changes 389/254. "
                         "Holds reaching 100 / 200 ms 0/1. Longest 380.25 ms. "

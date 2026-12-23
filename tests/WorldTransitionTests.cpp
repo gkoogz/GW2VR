@@ -147,6 +147,72 @@ struct TestActor {
 };
 
 enum class Frame { World, Opening, MapBit, Covered, NoCamera, NoDepth, Loading, Closing, NoHeartbeat };
+// Artificial post-extraction input, sent over the same two-device bridge as
+// live UI. A green name above the character must survive repeated opening
+// and closing of a separate, dimmed magenta confirmation in the lower half.
+struct PlayerHud {
+    ComPtr<ID3D11Texture2D> normal,dialog;
+    unsigned published{};
+    struct Counts {unsigned seen,labels,dialogs,unequal,missing,transitions;bool open;};
+    static inline Counts counts{};
+    static void probe(const float* l,const float* r,unsigned pixels) noexcept {
+        auto test=[&](const float* values) {
+            unsigned word=0,panel=0;
+            for(unsigned i=0;i<3*pixels;i+=3) {
+                const float a=values[i],b=values[i+1],c=values[i+2];
+                word+=(a<30 && b>230 && c<30);
+                panel+=(a>230 && b<30 && c>230);
+            }
+            return (word>=2?1u:0u) | (panel>=4?2u:0u);
+        };
+        auto& s=counts;
+        const auto left=test(l),right=test(r);
+        // Ignore startup until the first labeled frame after calibration.
+        if(!s.seen && !((left|right)&1u))return;
+        ++s.seen;
+        s.unequal+=left!=right;
+        s.labels+=bool(left&right&1u);
+        s.missing+=!(left&right&1u);
+        const bool both=left&right&2u;
+        s.dialogs+=both;
+        s.transitions+=s.open!=both;s.open=both;
+    }
+    explicit PlayerHud(ID3D11Device* gpu) {
+        for(unsigned i=0;i<2;++i) {
+            std::vector<unsigned> art(width*height,i?0x70000000u:0u);
+            for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+                if(y>=59 && y<80 && x>=117 && x<203)art[y*width+x]=0xff00ff00;
+                if(y>=202 && y<224 && x>=82 && x<238)art[y*width+x]=0xffaa6655;
+                if(i && y>=140 && y<191 && x>=109 && x<211)art[y*width+x]=0xffff00ff;
+            }
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=width;d.Height=height;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA data{art.data(),width*4u};
+            check(gpu->CreateTexture2D(&d,&data,i?&dialog:&normal),"Player HUD test image");
+        }
+    }
+    HudSource next(const good_render::Camera& camera,uint64_t generation) {
+        auto f=std::make_shared<HudFrame>();
+        f->time=f->decodedMs=GetTickCount64();f->sequence=++published;f->generation=generation;
+        f->width=width;f->height=height;f->camera=camera;
+        f->lens=Lens::perspective(camera.fov,camera.aspect);
+        f->labels.push_back({117,59,203,80,5.4f});
+        f->modal=(published/12)%2!=0;f->sparse=true;
+        for(unsigned y=0;y<height;y+=4)for(unsigned x=0;x<width;x+=4)
+            if(f->modal || (y>=56 && y<80 && x>=116 && x<203) || (y>=200 && y<224 && x>=80 && x<238))
+                f->artwork.mark(x/4,y/4);
+        return {f->modal?dialog.Get():normal.Get(),f};
+    }
+    void verify() const {
+        const auto& s=counts;
+        std::printf("HUD stereo probes %u, label both %u, dialog both %u, transitions %u, disagreements %u, missing %u. Sent %u.\n",
+                    s.seen,s.labels,s.dialogs,s.transitions,s.unequal,s.missing,published);
+        expect(s.seen>=15 && 20*s.missing<=s.seen && s.dialogs && s.transitions>=4 && !s.unequal,
+               "Moving player lost synchronized name or confirmation");
+    }
+};
+
 struct Host {
     drawfixture::Fixture scene;
     AddonAPI_t api{};
@@ -175,6 +241,7 @@ struct Host {
     void put(size_t at,uint32_t value) {std::memcpy(data+at,&value,4);}
 
     std::unique_ptr<TestActor> actor;
+    std::unique_ptr<PlayerHud> playerHud;
     explicit Host(ID3D11Device* gpu,bool withActor=false):scene(gpu) {
         ComPtr<IDXGIDevice> dev;
         ComPtr<IDXGIAdapter> adapter;
@@ -357,8 +424,13 @@ struct Host {
             xr.bridge.suspendDesk();
         }
         if(control.pendingStart) xr.bridge.recenterDesk();
+        ViewMotion motion{};
+        if(playerHud && control.currentPair() && display.projected) {
+            motion.nativePair=true;
+            motion.hud=playerHud->next(scene.camera,xr.bridge.generation());
+        }
         xr.bridge.publish(color.Get(),-1,-1,control.walking()?DeskDrag::Relative:DeskDrag::Disabled,
-                          false,{},{},control.gamePanel(linkData.IsGameplay));
+                          false,{},motion,control.gamePanel(linkData.IsGameplay));
         if(!control.withholdWorld(linkData.IsGameplay)) control.afterBridge();
         if(ledger::observer)
             ledger::observer->post(control.walking() && !control.mapPaused && !control.parked && !control.changes);
@@ -893,9 +965,13 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
-void exerciseActorPipeline(ID3D11Device* gpu) {
+void exerciseActorPipeline(ID3D11Device* gpu,bool withHud) {
     auto host=std::make_unique<Host>(gpu,true);
     host->play();
+    if(withHud) {
+        host->playerHud=std::make_unique<PlayerHud>(gpu);
+        fake::observeProjection(PlayerHud::probe);
+    }
     const auto started=GetTickCount64();
     unsigned armed{},recognized{},both{},animated{},registered{},warmup{},postBase{};
     for(;;) {
@@ -952,6 +1028,11 @@ void exerciseActorPipeline(ID3D11Device* gpu) {
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
                    a.parts==2*a.joined && a.streamed==a.joined && !a.mixed && !a.unequal,
                    "The full actor path lost a draw or used mismatched poses");
+            if(withHud) {
+                h.xr.requestStop();h.xr.join();
+                fake::observeProjection(nullptr);
+                h.playerHud->verify();
+            }
             std::puts("PASS: dynamic attachment and torso through capture, worker and stereo presentation.");
             return;
         }
@@ -975,7 +1056,8 @@ int main(int argc,char** argv) try {
     }
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
-    const bool player=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player");
+    const bool withHud=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-hud");
+    const bool player=withHud || (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
     const bool native=argc==2 && !std::strcmp(argv[1],"--player-hardware");
     const bool actor=player || native;
     const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
@@ -992,7 +1074,7 @@ int main(int argc,char** argv) try {
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(actor) exerciseActorPipeline(gpu.Get());
+    if(actor) exerciseActorPipeline(gpu.Get(),withHud);
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());

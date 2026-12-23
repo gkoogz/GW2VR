@@ -7,6 +7,11 @@ import math
 import re
 from pathlib import Path
 
+if __package__:
+    from .MeasurePacing import WORK
+else:
+    from MeasurePacing import WORK
+
 
 WINDOW = re.compile(
     r"Stereo window (\d+)\. Intervals (\d+), fresh (\d+), period [^,]+, "
@@ -17,6 +22,13 @@ CADENCE = re.compile(
     r"Early builds (\d+), peak launch ([\d.]+) ms\.")
 CADENCE_KEYS = ("continuous", "advances", "holds_100", "holds_200", "longest_ms",
                 "early_builds", "peak_launch_ms")
+TARGET = re.compile(
+    r"Stereo targets (\d+)\. World (\d+) x (\d+), display (\d+) x (\d+), adaptive ([01])\. "
+    r"Lighting coverage ([\d.]+)%\.")
+DELIVERY = re.compile(
+    r"Pose delivery (\d+)\. Early copies (\d+), preserved player updates (\d+), "
+    r"opaque camera matches (\d+), joined updates on older meshes (\d+), single late polls (\d+)\.")
+DELIVERY_KEYS = ("early_copies", "preserved_player", "opaque_matches", "bridged", "single_late")
 ACTOR = re.compile(
     r"Actor (\d+)\. Pairs (\d+)\. Near draws / fresh (\d+)/(\d+)\. "
     r"Joined pairs (\d+)\. Parts / streamed / animated / retained (\d+)/(\d+)/(\d+)/(\d+)\. "
@@ -56,6 +68,29 @@ def windows(lines):
                 pending = int(i), int(pairs), int(complete), float(ms)
             continue
         if pending is None:
+            continue
+        if text.startswith("Stereo work "):
+            m = WORK.match(text)
+            if m and int(m[1]) == pending[0] and "gpu_samples" not in evidence:
+                samples, ms, over = int(m[6]), float(m[7]), int(m[9])
+                if over > samples or not math.isfinite(ms):
+                    raise ValueError(f"Inconsistent GPU spans at line {number}")
+                evidence.update(gpu_samples=samples, gpu_mean_ms=ms)
+            continue
+        if text.startswith("Stereo targets "):
+            m = TARGET.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "target" not in evidence:
+                w, h, dw, dh, adaptive = map(int, m.groups()[1:6])
+                coverage = float(m[7])
+                if not (0 < w <= dw and 0 < h <= dh and 0 <= coverage <= 100):
+                    raise ValueError(f"Inconsistent stereo target at line {number}")
+                evidence.update(target=f"{w}x{h}", display=f"{dw}x{dh}",
+                                adaptive=bool(adaptive), shaded_percent=coverage)
+            continue
+        if text.startswith("Pose delivery "):
+            m = DELIVERY.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "early_copies" not in evidence:
+                evidence.update(zip(DELIVERY_KEYS, map(int, m.groups()[1:])))
             continue
         if text.startswith("Player cadence "):
             m = CADENCE.fullmatch(text)
@@ -106,6 +141,27 @@ def windows(lines):
         yield dict(d, intervals=intervals, scenes=scenes, elapsed_ms=ms, **evidence)
 
 
+def performance(rows):
+    # The reported target is sampled on the game thread. A scale change
+    # during a window can make this differ from the first submitted frame.
+    ms = math.fsum(row["elapsed_ms"] for row in rows)
+    def hz(key):
+        return round(sum(row[key] for row in rows) * 1000 / ms, 2)
+
+    gpu = sum(row.get("gpu_samples", 0) for row in rows)
+    gpu_ms = math.fsum(row["gpu_mean_ms"] * row["gpu_samples"] for row in rows if row.get("gpu_samples"))
+    measured = [row for row in rows if row["joined"] >= .9 * row["pairs"] and row["pairs"]]
+    rates = sorted(row["changes"] * 1000 / row["elapsed_ms"] for row in measured)
+    measured_ms = math.fsum(row["elapsed_ms"] for row in measured)
+    pose_hz = round(sum(row["changes"] for row in measured) * 1000 / measured_ms, 2) if measured else None
+    holds = [row["longest_ms"] for row in rows if row.get("continuous")]
+    return dict(windows=len(rows), stereo_per_s=hz("intervals"), scenes_per_s=hz("scenes"),
+                joined_windows=len(measured), pose_changes_per_s=pose_hz,
+                slow_tenth_per_s=round(rates[math.ceil(len(rates) * .1) - 1], 2) if rates else None,
+                longest_hold_ms=max(holds, default=None),
+                gpu_samples=gpu, gpu_mean_ms=round(gpu_ms / gpu, 2) if gpu else None)
+
+
 def summarize(rows):
     if not rows:
         return {"windows": 0, "status": "No complete paired GW2 VR actor and stereo reports"}
@@ -133,7 +189,17 @@ def summarize(rows):
         cadence["windows"] = len(measured)
         cadence["longest_ms"] = max((r["longest_ms"] for r in measured if r["continuous"]), default=None)
         cadence["peak_launch_ms"] = max((r["peak_launch_ms"] for r in measured if r["early_builds"]), default=None)
+    delivered = [row for row in rows if "early_copies" in row]
+    if delivered:
+        inputs["delivery"] = dict(reporting_windows=len(delivered),
+                                  **{k: sum(row[k] for row in delivered) for k in DELIVERY_KEYS})
+    targets = {}
+    for row in rows:
+        if "target" in row:
+            name = f"{row['target']} world / {row['display']} eye / {'auto' if row['adaptive'] else 'fixed'}"
+            targets.setdefault(name, []).append(row)
     return dict(windows=len(rows), cadence=cadence, elapsed_ms=round(ms, 2), totals=totals,
+                performance=performance(rows), by_target={k: performance(v) for k, v in targets.items()},
                 stereo_pairs_per_s=rates["intervals"], full_scenes_per_s=rates["scenes"],
                 joined_coverage=round(joined / totals["pairs"], 4),
                 observed_pose_changes_per_s=rates["changes"] if joined else None,
