@@ -17,6 +17,27 @@ struct PlayerGeometry {
     static constexpr unsigned maxBytes=768u<<10;
     static constexpr unsigned maxInputs=48;
 
+    // A small indexed draw can address the last vertex of a private
+    // buffer. Only extend its prefix for a complete binding, within
+    // both the normal inspection budget and the remaining scene space.
+    // Sharing one allowance across the entire scene bounds extra copies
+    // even if none of the candidates turn out to be the player.
+    struct Inspection {
+        static constexpr UINT limit=12u<<20;
+        UINT count{},bytes{},extra{};
+        constexpr bool reserve(UINT& prefix,UINT whole,size_t spare) noexcept {
+            if(!prefix || count>=maxInputs || prefix>limit-bytes)return false;
+            if(whole>prefix && whole<=maxPiece && whole<=limit-bytes &&
+               whole-prefix<=spare && whole-prefix<=maxBytes-extra) {
+                extra+=whole-prefix;
+                prefix=whole;
+            }
+            ++count;
+            bytes+=prefix;
+            return true;
+        }
+    };
+
     using Point=scenery::Point;
     struct Local {
         scenery::Rigid model;

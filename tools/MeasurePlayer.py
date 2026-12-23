@@ -20,12 +20,16 @@ WINDOW = re.compile(
 CADENCE = re.compile(
     r"Player cadence (\d+)\. Continuous intervals / changes (\d+)/(\d+)\. "
     r"Holds reaching 100 / 200 ms (\d+)/(\d+)\. Longest ([\d.]+) ms\. "
-    r"Early builds (\d+), peak launch ([\d.]+) ms\.")
+    r"Early builds (\d+), peak launch ([\d.]+) ms\."
+    r"(?: In longest hold, repeated pairs (\d+), peak pair gap ([\d.]+) ms\.)?")
 CADENCE_KEYS = ("continuous", "advances", "holds_100", "holds_200", "longest_ms",
                 "early_builds", "peak_launch_ms")
 TARGET = re.compile(
     r"Stereo targets (\d+)\. World (\d+) x (\d+), display (\d+) x (\d+), adaptive ([01])\. "
     r"Lighting coverage ([\d.]+)%\.")
+GAME_POSTS = re.compile(
+    r"Game posts (\d+)\. Intervals (\d+) in ([\d.]+) ms\. Longest ([\d.]+) ms\. "
+    r"Gaps reaching 100 / 200 ms (\d+)/(\d+)\.")
 DELIVERY = re.compile(
     r"Pose delivery (\d+)\. Early copies (\d+), preserved player updates (\d+), "
     r"opaque camera matches (\d+), joined updates on older meshes (\d+), single late polls (\d+)\.")
@@ -33,6 +37,9 @@ DELIVERY_KEYS = ("early_copies", "preserved_player", "opaque_matches", "bridged"
 RECOVERY = re.compile(
     r"Player recovery (\d+)\. Compact (\d+), same scene beyond 240 ms (\d+), first poll after readback (\d+)\.")
 RECOVERY_KEYS = ("compact", "own_span", "after_read")
+TRANSFERS = re.compile(
+    r"Player transfers (\d+)\. Boundary (\d+), early (\d+), live beyond ordinary table (\d+)\.")
+TRANSFER_KEYS = ("boundary_pose", "early_pose", "live_pose")
 ACTOR = re.compile(
     r"Actor (\d+)\. Pairs (\d+)\. Near draws / fresh (\d+)/(\d+)\. "
     r"Joined pairs (\d+)\. Parts / streamed / animated / retained (\d+)/(\d+)/(\d+)/(\d+)\. "
@@ -100,6 +107,18 @@ def _reports(lines):
             continue
         if pending is None:
             continue
+        if text.startswith("Game posts "):
+            m = GAME_POSTS.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "post_intervals" not in evidence:
+                count, duration, longest = int(m[2]), float(m[3]), float(m[4])
+                gaps, severe = int(m[5]), int(m[6])
+                if not (0 < count and 0 < longest <= duration and math.isfinite(duration) and
+                        severe <= gaps <= count and 100 * (gaps + severe) <= duration and
+                        (not severe or longest >= 200) and (not gaps or longest >= 100)):
+                    raise ValueError(f"Inconsistent game timing at line {number}")
+                evidence.update(post_intervals=count, post_ms=duration, post_longest_ms=longest,
+                                post_gaps_100=gaps, post_gaps_200=severe)
+            continue
         if text.startswith("Stereo work "):
             m = WORK.match(text)
             if m and int(m[1]) == pending[0] and "gpu_samples" not in evidence:
@@ -128,6 +147,11 @@ def _reports(lines):
             if m and int(m[1]) == pending[0] and "compact" not in evidence:
                 evidence.update(zip(RECOVERY_KEYS, map(int, m.groups()[1:])))
             continue
+        if text.startswith("Player transfers "):
+            m = TRANSFERS.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "boundary_pose" not in evidence:
+                evidence.update(zip(TRANSFER_KEYS, map(int, m.groups()[1:])))
+            continue
         if text.startswith("Player cadence "):
             m = CADENCE.fullmatch(text)
             if m and int(m[1]) == pending[0] and "continuous" not in evidence:
@@ -139,6 +163,13 @@ def _reports(lines):
                         c["continuous"] <= pending[1] and c["early_builds"] <= pending[1] and
                         math.isfinite(c["longest_ms"]) and math.isfinite(c["peak_launch_ms"])):
                     raise ValueError(f"Inconsistent player timing at line {number}")
+                if m[9] is not None:
+                    repeats, gap = int(m[9]), float(m[10])
+                    if not 0 <= gap <= min(c["longest_ms"], 1000.) or (not c["continuous"] and repeats):
+                        raise ValueError(f"Inconsistent display interval at line {number}")
+                    # A single hold can start before this window. Repeated pairs
+                    # in that hold can therefore exceed this window's count.
+                    c.update(repeated_pairs=repeats, pair_gap_ms=gap)
                 evidence.update(c)
             continue
         if text.startswith(("Geometry inputs ", "GPU readback ")):
@@ -192,12 +223,27 @@ def performance(rows):
     rates = sorted(row["changes"] * 1000 / row["elapsed_ms"] for row in measured)
     measured_ms = math.fsum(row["elapsed_ms"] for row in measured)
     pose_hz = round(sum(row["changes"] for row in measured) * 1000 / measured_ms, 2) if measured else None
-    holds = [row["longest_ms"] for row in rows if row.get("continuous")]
-    return dict(windows=len(rows), stereo_per_s=hz("intervals"), scenes_per_s=hz("scenes"),
+    longest = max((r for r in rows if r.get("continuous")), key=lambda r: r["longest_ms"], default=None)
+    hold = None
+    if longest and "pair_gap_ms" in longest:
+        hold = dict(serial=longest["serial"], repeated_pairs=longest["repeated_pairs"],
+                    peak_pair_gap_ms=longest["pair_gap_ms"])
+    # A Nexus callback can follow the XR boundary by part of a frame.
+    # Never divide game callbacks by the elapsed time on the XR thread.
+    game = [r for r in rows if "post_intervals" in r]
+    posts = None
+    if game:
+        seconds = math.fsum(r["post_ms"] for r in game) / 1000
+        posts = dict(windows=len(game),
+                     per_s=round(sum(r["post_intervals"] for r in game) / seconds, 2),
+                     longest_ms=max(r["post_longest_ms"] for r in game),
+                     gaps_100=sum(r["post_gaps_100"] for r in game),
+                     gaps_200=sum(r["post_gaps_200"] for r in game))
+    return dict(windows=len(rows), game_posts=posts, stereo_per_s=hz("intervals"), scenes_per_s=hz("scenes"),
                 joined_windows=len(measured), pose_changes_per_s=pose_hz,
                 median_changes_per_s=round(statistics.median(rates), 2) if rates else None,
                 slow_tenth_per_s=round(rates[math.ceil(len(rates) * .1) - 1], 2) if rates else None,
-                longest_hold_ms=max(holds, default=None),
+                longest_hold_ms=longest["longest_ms"] if longest else None, longest_hold_detail=hold,
                 gpu_samples=gpu, gpu_mean_ms=round(gpu_ms / gpu, 2) if gpu else None)
 
 
@@ -216,7 +262,8 @@ def summarize(rows):
         repair[eye + "_fraction"] = repair[eye + "_tagged"] / count if count else None
     inputs = {}
     for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS),
-                        ("delivery", DELIVERY_KEYS), ("recovery", RECOVERY_KEYS)):
+                        ("delivery", DELIVERY_KEYS), ("recovery", RECOVERY_KEYS),
+                        ("transfers", TRANSFER_KEYS)):
         observed = [r for r in rows if keys[0] in r]
         if observed:
             inputs[group] = dict(reporting_windows=len(observed),

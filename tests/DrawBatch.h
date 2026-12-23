@@ -1730,8 +1730,8 @@ public:
         const uint64_t startI=io+uint64_t(first)*indexSize;
         const auto ibSize=n*indexSize;
         if(startV>=v.ByteWidth || startI+ibSize>i.ByteWidth) return;
-        // Keep a bounded prefix, checking every index before accepting it.
-        // Sparse streams addressing vertices outside the prefix are skipped.
+        // Begin with a bounded prefix. A private dynamic player buffer
+        // can qualify for a larger copy below. Check every index either way.
         if(shape.direct && (startV+uint64_t(n)*stride>v.ByteWidth || n*stride>2097152u)) return;
         auto vbSize=shape.direct ? n*stride :
             std::min({v.ByteWidth-UINT(startV),stride*std::max(2048u,std::min(n+512u,65536u)),2097152u});
@@ -1804,6 +1804,19 @@ public:
             p.draw.shadowId=shadows_.match(vb.Get(),ib.Get(),UINT(startV),UINT(startI),stride,n,indexSize);
 #endif
         ledger::mark(ledger::Ceiling);
+        bool inspectVertices=false;
+#ifdef GW2VR_LAB
+        if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None && !shape.shift &&
+           !shape.direct && !shape.strip && v.Usage==D3D11_USAGE_DYNAMIC && i.Usage==D3D11_USAGE_DYNAMIC &&
+           n<=PlayerGeometry::maxIndices && vbSize<=PlayerGeometry::maxPrefix && b.ByteWidth<=4096 &&
+           !scenery::skinned(p.draw) && PlayerGeometry::position(p.draw)!=UINT_MAX) {
+            // A subrange of a ring must keep its ordinary prefix. Never
+            // increase that read just because other vertices follow it.
+            const bool whole=!base && !startV && !startI && ibSize==i.ByteWidth && !(v.ByteWidth%stride);
+            const size_t spare=192u*1024*1024-inputUsed-ibSize-b.ByteWidth-vbSize;
+            inspectVertices=animation_.reserveInspection(vbSize,whole?v.ByteWidth:0,spare);
+        }
+#endif
         const size_t inputBytes=size_t(vbSize)+ibSize+b.ByteWidth+instanceBytes;
 #ifdef GW2VR_EYE_AUDIT
         if(surfaceOnly) { --charge.badStreams; ++charge.capacity; }
@@ -1818,13 +1831,7 @@ public:
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
-        bool inspectVertices=false;
 #ifdef GW2VR_LAB
-        if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None && !shape.shift &&
-           !shape.direct && !shape.strip && v.Usage==D3D11_USAGE_DYNAMIC && i.Usage==D3D11_USAGE_DYNAMIC &&
-           n<=PlayerGeometry::maxIndices && vbSize<=PlayerGeometry::maxPrefix && b.ByteWidth<=4096 &&
-           !scenery::skinned(p.draw) && PlayerGeometry::position(p.draw)!=UINT_MAX)
-            inspectVertices=animation_.canInspect(vbSize);
         if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
             residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n);
 #endif
@@ -1886,7 +1893,7 @@ public:
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
            p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
-                                !inspectVertices,inspectVertices);
+                                !inspectVertices,inspectVertices,time_);
 #endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {
             ++overlays_.staged;

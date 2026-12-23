@@ -40,10 +40,41 @@ void postInterval() {
     } else Sleep(5);
 }
 
-// Submit a synthetic character through the same capture and worker as
-// a world. The torso uses immutable geometry and a changing transform.
-// The attachment rewrites two dynamic buffers in the game context.
-// No input, file capture or real game process is needed.
+// Synthetic timing only. Never record game frames or user input.
+struct PairTrace {
+    struct Sample {double elapsed{};unsigned changed{},parts{},animated{};bool fresh{};};
+    static constexpr unsigned limit=4096;
+    std::array<Sample,limit> rows{};
+    unsigned count{};
+    void exportTiming(unsigned expected) const {
+        expect(count && count==expected && count<=rows.size(),"Incomplete movement trace");
+        for(unsigned i=0;i<count;++i) {
+            const auto& entry=rows[i];
+            std::printf("Pose sample %.3f %u %u %u %u\n",entry.elapsed,entry.changed,
+                        unsigned(entry.fresh),entry.parts,entry.animated);
+        }
+    }
+};
+PairTrace trace;
+void observePair(unsigned interval,double elapsed,bool fresh,const scenery::PlayerEvidence& value) noexcept {
+    // The single stereo writer records the second full interval. The
+    // test reads only after join, with no disk access during the run.
+    if(interval!=1)return;
+    if(trace.count<trace.rows.size())
+        trace.rows[trace.count]={elapsed,value.changed,value.parts,value.animated,fresh};
+    ++trace.count;
+}
+
+// Submit a synthetic character through the same capture and worker
+// as a world. Immutable body meshes and independently rewritten
+// attachments have to arrive together. No game process is needed.
+struct Outfit {
+    UINT skins{},streamed{};
+    bool sparse{};
+    UINT backgroundSkins{},backgroundProps{};
+    unsigned parts() const {return skins+streamed;}
+};
+
 struct TestActor {
     unsigned updates{},active{},calibrated{},overlap{};
     ComPtr<ID3D11InputLayout> skin;
@@ -51,11 +82,21 @@ struct TestActor {
     // Rigid world transforms in sixteen distinct draw bindings give
     // the production camera verifier an independent world-space basis.
     std::array<ComPtr<ID3D11Buffer>,16> witnesses;
-    ComPtr<ID3D11Buffer> torso,faces,bodyCB,partCB,part,triangles;
-    static constexpr UINT count=6,vertices=666,step=56;
-    const std::array<uint16_t,count> indices{{0,1,2,2,1,vertices-1}};
+    struct Stream {
+        ComPtr<ID3D11Buffer> part,triangles;
+        UINT vertices{};
+        std::vector<uint16_t> indices;
+    };
+    std::vector<ComPtr<ID3D11Buffer>> torso,bystanders,props;
+    std::vector<Stream> streams;
+    ComPtr<ID3D11Buffer> faces,bodyCB,partCB;
+    static constexpr UINT count=6,step=56;
+    UINT streamBytes{};
+    bool strips{};
 
-    explicit TestActor(drawfixture::Fixture& f) {
+    TestActor(drawfixture::Fixture& f,Outfit outfit)
+        :torso(outfit.skins),bystanders(outfit.backgroundSkins),props(outfit.backgroundProps),
+         streams(outfit.streamed),strips(outfit.parts()>2 && !outfit.sparse) {
         D3D11_INPUT_ELEMENT_DESC layout[]{drawfixture::element,
             {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
         expect(SUCCEEDED(f.device->CreateInputLayout(layout,2,f.code->GetBufferPointer(),
@@ -78,12 +119,33 @@ struct TestActor {
             "Second actor shader");
         drawsurvey::batch.program(second.Get(),code->GetBufferPointer(),code->GetBufferSize());
         for(auto& vb:witnesses) vb=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
-        torso=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
+        for(auto* set:{&torso,&bystanders,&props}) for(auto& piece:*set)
+            piece=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         faces=make(D3D11_BIND_INDEX_BUFFER,sizeof ids,D3D11_USAGE_IMMUTABLE,ids);
         bodyCB=make(D3D11_BIND_CONSTANT_BUFFER,16656,D3D11_USAGE_DEFAULT);
         partCB=make(D3D11_BIND_CONSTANT_BUFFER,400,D3D11_USAGE_DEFAULT);
-        part=make(D3D11_BIND_VERTEX_BUFFER,vertices*step,D3D11_USAGE_DYNAMIC);
-        triangles=make(D3D11_BIND_INDEX_BUFFER,sizeof indices,D3D11_USAGE_DYNAMIC);
+        // Different draw ranges and live indices give every attachment
+        // its own stream key. The number of parts comes from the log.
+        // Vertex counts and shapes are synthetic. Each uses fresh data.
+        for(UINT j=0;j<outfit.streamed;++j) {
+            auto& row=streams[j];
+            row.vertices=666+j*555;
+            if(strips) {
+                // An indexed ribbon with a fresh position at every vertex.
+                row.indices.reserve(3*(row.vertices-2));
+                for(UINT k=0;k+2<row.vertices;++k)
+                    row.indices.insert(row.indices.end(),{uint16_t(k+(k%2)),uint16_t(k+1-(k%2)),uint16_t(k+2)});
+            } else {
+                // A short draw can legally reach the tail of a much
+                // larger buffer. Do not infer the last index from count.
+                row.indices={0,1,2,2,1,uint16_t(row.vertices-1)};
+                for(UINT k=1;k<=j;++k)
+                    row.indices.insert(row.indices.end(),{uint16_t(k+2),uint16_t(k+3),uint16_t(k+4)});
+            }
+            row.part=make(D3D11_BIND_VERTEX_BUFFER,row.vertices*step,D3D11_USAGE_DYNAMIC);
+            row.triangles=make(D3D11_BIND_INDEX_BUFFER,UINT(row.indices.size()*sizeof(uint16_t)),D3D11_USAGE_DYNAMIC);
+            streamBytes+=row.vertices*step;
+        }
     }
     void draw(drawfixture::Fixture& f,bool full,float x) {
         using namespace DirectX;
@@ -98,49 +160,73 @@ struct TestActor {
                 if(pose.feed()->ready.load(std::memory_order_acquire)) ++calibrated;
             }
         }
-        auto upload=[&](ID3D11Buffer* cb,float dx,float dy=0.f) {
+        auto upload=[&](ID3D11Buffer* cb,float dx,float dy=0.f,float shift=0.f) {
             std::array<uint8_t,16656> raw{};
             XMFLOAT4X4 projection;
             XMStoreFloat4x4(&projection,XMMatrixTranslation(dx,dy,0)*
                 XMMatrixPerspectiveFovLH(XM_PIDIV2,drawfixture::aspect,.1f,drawfixture::farZ));
             std::memcpy(raw.data(),&projection,sizeof projection);
-            const float transform[]={1,0,0,0,0,1,0,0,0,0,1,2.8f};
+            const float transform[]={1,0,0,shift,0,1,0,0,0,0,1,2.8f};
             std::memcpy(raw.data()+19*16,transform,sizeof transform);
             c->UpdateSubresource(cb,0,nullptr,raw.data(),0,0);
             c->VSSetConstantBuffers(0,1,&cb);
         };
         auto* shader=f.vs.Get();
-        auto draw=[&](ID3D11InputLayout* layout,ID3D11Buffer* vb,UINT stride,ID3D11Buffer* ib) {
+        auto draw=[&](ID3D11InputLayout* layout,ID3D11Buffer* vb,UINT stride,ID3D11Buffer* ib,UINT n) {
             const UINT zero=0;
             c->IASetInputLayout(layout);
             c->IASetVertexBuffers(0,1,&vb,&stride,&zero);
             c->IASetIndexBuffer(ib,DXGI_FORMAT_R16_UINT,0);
-            if(full) batch.sample(c,shader,count,0,0);
-            else if(pose.active()) pose.observe(c,count,0,0);
-            c->DrawIndexed(count,0,0);
+            if(full) batch.sample(c,shader,n,0,0);
+            else if(pose.active()) pose.observe(c,n,0,0);
+            c->DrawIndexed(n,0,0);
         };
         upload(bodyCB.Get(),-f.camera.position[0],-f.camera.position[1]);
         for(unsigned i=0;i<witnesses.size();++i) {
             shader=i%2?second.Get():f.vs.Get();
             c->VSSetShader(shader,nullptr,0);
-            draw(skin.Get(),witnesses[i].Get(),16,faces.Get());
+            draw(skin.Get(),witnesses[i].Get(),16,faces.Get(),count);
         }
         shader=f.vs.Get();
         c->VSSetShader(shader,nullptr,0);
-        upload(bodyCB.Get(),x);
-        draw(skin.Get(),torso.Get(),16,faces.Get());
-        D3D11_MAPPED_SUBRESOURCE map{};
-        expect(SUCCEEDED(c->Map(part.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Vertex stream");
-        for(unsigned i=0;i<vertices;++i) {
-            float v[step/sizeof(float)]={x+(i%2?.15f:-.15f),i<2?.21f:0,2.8f};
-            std::memcpy(static_cast<uint8_t*>(map.pData)+i*step,v,sizeof v);
+        // Keep the player last. A full stream of other draw bindings
+        // must not consume the part of the constant pool reserved for it.
+        // Draws use separate meshes, the current camera and a changing
+        // palette on the skinned rows. They are not nameplate samples.
+        for(UINT j=0;j<bystanders.size();++j) {
+            upload(bodyCB.Get(),-f.camera.position[0],-f.camera.position[1],x+.01f*(j%37));
+            draw(skin.Get(),bystanders[j].Get(),16,faces.Get(),count);
         }
-        c->Unmap(part.Get(),0);
-        expect(SUCCEEDED(c->Map(triangles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Index stream");
-        std::memcpy(map.pData,indices.data(),sizeof indices);
-        c->Unmap(triangles.Get(),0);
-        upload(partCB.Get(),0);
-        draw(f.layout.Get(),part.Get(),step,triangles.Get());
+        if(!props.empty()) {
+            upload(partCB.Get(),-f.camera.position[0],-f.camera.position[1]);
+            for(const auto& prop:props)
+                draw(f.layout.Get(),prop.Get(),16,faces.Get(),count);
+        }
+        for(UINT j=0;j<torso.size();++j) {
+            upload(bodyCB.Get(),x+float(j%3)*.035f,-float(j/3)*.025f);
+            draw(skin.Get(),torso[j].Get(),16,faces.Get(),count);
+        }
+        for(UINT j=0;j<streams.size();++j) {
+            const auto& row=streams[j];
+            auto* part=row.part.Get();
+            auto* triangles=row.triangles.Get();
+            D3D11_MAPPED_SUBRESOURCE map{};
+            expect(SUCCEEDED(c->Map(part,0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Vertex stream");
+            for(unsigned i=0;i<row.vertices;++i) {
+                float v[step/sizeof(float)]={x+(i%2?.15f:-.15f)-.04f*j,i<2?.21f:0,2.8f};
+                if(strips) {
+                    v[0]=x-.15f-.04f*j+.30f*(i/2)/(row.vertices/2);
+                    v[1]=(i%2?.21f:0)+.02f*j;
+                }
+                std::memcpy(static_cast<uint8_t*>(map.pData)+i*step,v,sizeof v);
+            }
+            c->Unmap(part,0);
+            expect(SUCCEEDED(c->Map(triangles,0,D3D11_MAP_WRITE_DISCARD,0,&map)),"Index stream");
+            std::memcpy(map.pData,row.indices.data(),row.indices.size()*sizeof(uint16_t));
+            c->Unmap(triangles,0);
+            upload(partCB.Get(),0);
+            draw(f.layout.Get(),part,step,triangles,UINT(row.indices.size()));
+        }
         c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&drawfixture::stride,&drawfixture::stride);
         c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
         c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
@@ -156,6 +242,7 @@ struct PlayerHud {
     unsigned published{};
     struct Counts {unsigned seen,labels,dialogs,unequal,missing,transitions,resumed,lost;bool open;};
     static inline Counts counts{};
+    template<bool Interrupt>
     static void probe(fake::EyeSample l,fake::EyeSample r,unsigned pixels) noexcept {
         auto test=[&](const float* values) {
             unsigned word=0,panel=0;
@@ -179,11 +266,13 @@ struct PlayerHud {
         s.transitions+=s.open!=both;s.open=both;
         // Intentionally stall only the fake headset. A faster game can
         // complete many layouts before the next pair, filling both slots.
-        if(s.seen>19 && s.seen%19==1) {
-            ++s.resumed;
-            s.lost+=!(left&right&1u);
+        if constexpr(Interrupt) {
+            if(s.seen>19 && s.seen%19==1) {
+                ++s.resumed;
+                s.lost+=!(left&right&1u);
+            }
+            if(s.seen%19==0) Sleep(260);
         }
-        if(s.seen%19==0) Sleep(260);
     }
     explicit PlayerHud(ID3D11Device* gpu) {
         for(unsigned i=0;i<2;++i) {
@@ -212,12 +301,17 @@ struct PlayerHud {
                 f->artwork.mark(x/4,y/4);
         return {f->modal?dialog.Get():normal.Get(),f};
     }
-    void verify() const {
+    void verify(bool interrupted) const {
         const auto& s=counts;
         std::printf("HUD stereo probes %u, label both %u, dialog both %u, transitions %u, disagreements %u, missing %u. Sent %u.\n",
                     s.seen,s.labels,s.dialogs,s.transitions,s.unequal,s.missing,published);
-        std::printf("First pairs after 260 ms delay %u, labels absent %u.\n",s.resumed,s.lost);
-        expect(s.resumed && !s.lost && 20*s.missing<=s.seen && s.dialogs && s.transitions>=4 && !s.unequal,
+        if(interrupted) {
+            std::printf("First pairs after 260 ms delay %u, labels absent %u.\n",s.resumed,s.lost);
+            expect(s.resumed && !s.lost && 20*s.missing<=s.seen,"Name vanished on resuming the interface");
+        } else {
+            expect(!s.missing && s.seen>=40 && s.labels==s.seen,"Name flashed during strafing");
+        }
+        expect(s.dialogs && s.transitions>=4 && !s.unequal,
                "Moving player lost synchronized name or confirmation");
     }
 };
@@ -254,7 +348,8 @@ struct Host {
 
     std::unique_ptr<TestActor> actor;
     std::unique_ptr<PlayerHud> playerHud;
-    explicit Host(ID3D11Device* gpu,bool withActor=false):scene(gpu) {
+    explicit Host(ID3D11Device* gpu,Outfit outfit={}):scene(gpu) {
+        const bool withActor=outfit.parts()!=0;
         ComPtr<IDXGIDevice> dev;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
@@ -327,7 +422,7 @@ struct Host {
         drawsurvey::watching=gpu;
         drawsurvey::installed=true;
         scene.registerInputs(drawsurvey::batch);
-        if(withActor) actor=std::make_unique<TestActor>(scene);
+        if(withActor) actor=std::make_unique<TestActor>(scene,outfit);
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
         settings.stereo=true;
@@ -1005,17 +1100,23 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
-void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
-    auto host=std::make_unique<Host>(gpu,true);
+void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outfit outfit) {
+    auto host=std::make_unique<Host>(gpu,outfit);
+    std::printf("Character fixture. Parts %u, streamed %u, vertex bytes %u.\n",
+                outfit.parts(),outfit.streamed,host->actor->streamBytes);
     host->play();
     host->strafeStart=host->serial;
     host->strafe=strafe;
     if(withHud) {
         host->playerHud=std::make_unique<PlayerHud>(gpu);
-        fake::observeProjection(PlayerHud::probe);
+        // The moving case reads both eyes without adding artificial
+        // stalls to the display. The interrupted case tests recovery.
+        if(strafe==StrafeCase::Off)fake::observeProjection(PlayerHud::probe<true>);
+        else fake::observeProjection(PlayerHud::probe<false>);
     }
     const auto started=GetTickCount64();
     unsigned armed{},recognized{},both{},animated{},registered{},warmup{},postBase{};
+    unsigned peakRows{},peakBytes{};
     for(;;) {
         auto& h=*host;
         const float phase=.054f*h.serial;
@@ -1026,15 +1127,17 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
         h.post(Frame::World);
         if(live && live->ready.load(std::memory_order_acquire)) {
             ++armed;
-            if(live->pieces.size()==1 && live->vertexBudget==TestActor::vertices*TestActor::step) {
+            if(live->pieces.size()==outfit.streamed && live->vertexBudget==h.actor->streamBytes) {
                 ++recognized;
                 unsigned used{};
                 for(unsigned i=1;i<live->cohort.size();++i) if(live->cohort[i] && live->selected[i]) ++used;
-                both+=used==2;
+                both+=used==outfit.parts();
                 const auto frame=std::atomic_load(&live->latest);
-                if(frame && frame->count && frame->vertices.size()==TestActor::vertices*TestActor::step) {
+                if(frame && frame->count && frame->vertices.size()==h.actor->streamBytes) {
                     ++animated;
                     registered+=frame->registered;
+                    peakRows=std::max(peakRows,frame->count);
+                    peakBytes=std::max(peakBytes,unsigned(frame->data.size()));
                 }
             }
         }
@@ -1063,19 +1166,45 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
                         report.evidence.poses.lastChance);
             std::printf("Player recovery. Compact %u, same scene beyond 240 ms %u, first poll after readback %u.\n",
                         travel.compact,travel.ownSpan,travel.afterRead);
+            std::printf("Player transfers. Boundary %u, early %u, live beyond ordinary table %u.\n",
+                        travel.boundaryPose,travel.earlyPose,travel.livePose);
+            std::printf("First observed during a clock tie %u.\n",travel.clockTie);
+            std::printf("Peak complete pose. Rows %u, constant bytes %u. Longest hold repeats %u, peak gap %.2f ms. "
+                        "Window peaks stereo %.2f, scenes %.2f, eyes %.2f, submit %.2f ms.\n",
+                        peakRows,peakBytes,report.repeatsInHold,report.gapInHold,report.peak,
+                        report.maxSceneGap,report.maxEyes,report.maxSubmit);
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
             if(!warmup && report.serial) {
                 warmup=report.serial;
                 postBase=h.serial;
                 h.poseFrames=h.shifted=0;
-                armed=recognized=both=animated=registered=0;
+                armed=recognized=both=animated=registered=peakRows=peakBytes=0;
                 h.actor->updates=h.actor->overlap=h.actor->active=h.actor->calibrated=0;
                 continue;
             }
+            if(vr::test::observePlayerTiming) {
+                h.xr.requestStop();h.xr.join();
+                trace.exportTiming(a.pairs);
+            }
             expect(warmup && report.serial!=warmup && registered,"Missing camera-verified steady actor samples");
+            if(outfit.backgroundSkins) {
+                // A compact packet alone would miss the intended load.
+                // Require a normal transfer as well as complete animation.
+                const UINT needed=std::min(350u,outfit.backgroundSkins);
+                expect(peakRows>=needed && peakBytes>=needed*16656u && peakRows<=AnimationFrame::maxRows &&
+                       peakBytes<=AnimationFrame::maxBytes && a.animated && report.poseChanges>report.fresh,
+                       "Large pose workload missing or the player stalled");
+            }
             if(vr::test::sceneDelayMs==190 && vr::test::poseDelayMs==120) {
                 expect(travel.lastChance && a.animated && report.poseChanges>report.fresh,
                        "A delayed world forced the actor to the scenery refresh rate");
+            }
+            if(vr::test::sceneDelayMs==400 && vr::test::poseDelayMs==60) {
+                // The actor must keep moving during the full scene
+                // readback. Test relative progress instead of host FPS.
+                expect(travel.earlyPose && travel.livePose && a.animated &&
+                       report.fresh && report.poseChanges>2*report.fresh,
+                       "Player stalled behind the outstanding world query");
             }
             if(strafe!=StrafeCase::Off) {
                 expect(h.shifted && travel.moving,"Missing strafe or displaced camera samples");
@@ -1087,12 +1216,13 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe) {
             for(auto& eye:a.repair) expect(eye.moved && eye.moved==a.animated && eye.moved==eye.tagged,
                                            "An animated part bypassed pose-aware repair");
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
-                   a.parts==2*a.joined && a.streamed==a.joined && !a.mixed && !a.unequal,
+                   a.joined==a.pairs && a.parts==outfit.parts()*a.joined &&
+                   a.streamed==outfit.streamed*a.joined && !a.mixed && !a.unequal,
                    "The full actor path lost a draw or used mismatched poses");
             if(withHud) {
-                h.xr.requestStop();h.xr.join();
+                if(!vr::test::observePlayerTiming){h.xr.requestStop();h.xr.join();}
                 fake::observeProjection(nullptr);
-                h.playerHud->verify();
+                h.playerHud->verify(strafe==StrafeCase::Off);
             }
             std::puts("PASS: dynamic attachment and torso through capture, worker and stereo presentation.");
             return;
@@ -1115,11 +1245,30 @@ int main(int argc,char** argv) try {
         captureOverlays=true;
         argc-=2;
     }
+    if(argc==6 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[5],"--timeline")) {
+        vr::test::observePlayerTiming=&observePair;
+        --argc;
+    }
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
-    const bool withHud=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-hud");
+    // Median and highest rounded part counts from movement intervals.
+    Outfit outfit{1,1};
+    if(argc==5 && !std::strcmp(argv[1],"--warp")) {
+        if(!std::strcmp(argv[2],"--strafe-layered")) outfit={7,4};
+        if(!std::strcmp(argv[2],"--strafe-heavy")) outfit={13,5};
+        if(!std::strcmp(argv[2],"--strafe-sparse")) outfit={13,5,true};
+        if(!std::strcmp(argv[2],"--strafe-sparse-layered")) outfit={7,4,true};
+        // Including the 16 witnesses, busy offers 339 bindings and
+        // 150 skinned rows. Saturated exceeds both regular slot limits.
+        if(!std::strcmp(argv[2],"--strafe-busy") || !std::strcmp(argv[2],"--strafe-busy-hud"))
+            outfit={7,4,false,127,185};
+        if(!std::strcmp(argv[2],"--strafe-saturated")) outfit={7,4,false,400,0};
+    }
+    const bool movingHud=argc==5 && !std::strcmp(argv[1],"--warp") &&
+                         (!std::strcmp(argv[2],"--strafe-hud") || !std::strcmp(argv[2],"--strafe-busy-hud"));
+    const bool withHud=movingHud || (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-hud"));
     StrafeCase strafe=StrafeCase::Off;
-    if(argc==5 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--strafe-delayed")) {
+    if(outfit.parts()>2 || movingHud || (argc==5 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--strafe-delayed"))) {
         const auto delay=[](const char* token) {
             char* end=nullptr;
             const auto ms=std::strtoul(token,&end,10);
@@ -1156,7 +1305,7 @@ int main(int argc,char** argv) try {
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe);
+    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit);
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());

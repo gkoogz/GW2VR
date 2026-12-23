@@ -21,12 +21,12 @@ class AnimationPair {
     CameraDelta delta_{};
     std::shared_ptr<const PoseContinuity> kept_,incoming_;
     bool enabled_{};
-    uint64_t checked_{};
+    uint64_t checked_{},observed_{};
     scenery::TravelEvidence travel_{};
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
-        kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=0;
+        kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=observed_=0;
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
@@ -38,7 +38,8 @@ public:
         // first complete pose can have finished readback during that pair,
         // even if no animation was eligible on the outgoing scene.
         checked_=old.checked_;
-        if(old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene) {
+        observed_=old.observed_;
+        if(old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene && feed_->confirmed(*old.frame_)) {
             carried_=old.frame_;
             incoming_=old.kept_;
         }
@@ -72,7 +73,7 @@ public:
                 uint64_t start,uint64_t now) noexcept {
         travel_={};
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
-            carried_.reset();kept_.reset();incoming_.reset();enabled_=false;checked_=0;return;
+            carried_.reset();kept_.reset();incoming_.reset();enabled_=false;checked_=observed_=0;return;
         }
         // Expiry closes admission. An already latched pose lasts exactly
         // as long as its scene. Returning to the base pose would rewind it.
@@ -80,14 +81,21 @@ public:
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
         const auto checked=std::exchange(checked_,now);
+        const auto priorPacket=observed_;
         const auto relative=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform,bool shown) {
             const bool late=now>f->time && now-f->time>AnimationFrame::lifetime;
             using Proof=AnimationFrame::Proof;
             auto proof=Proof::Ordinary;
             if(f->registered && f->time>start && (f->time-start>AnimationFrame::lifetime || late) &&
                feed_->joined(*f))
-                proof=f->scene==feed_->scene && feed_->origin==start ? Proof::Own : Proof::Linked;
-            return f->relative(base,player,start,now,transform,shown,proof,checked);
+                proof=feed_->origin==start && feed_->live(*f) ? Proof::Live :
+                    f->scene==feed_->scene && feed_->origin==start ? Proof::Own : Proof::Linked;
+            // Record attempted packets as well as successful ones. Both
+            // inboxes are ordered by scene and then draw ordinal. A
+            // second look at the same packet cannot earn another poll.
+            const uint64_t packet=(uint64_t(f->scene)<<32)|f->ordinal;
+            if(!shown)observed_=std::max(observed_,packet);
+            return f->relative(base,player,start,now,transform,shown,proof,checked,!shown && packet>priorPacket);
         };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
             return f && (!frame_ || f->newerThan(*frame_)) &&
@@ -179,9 +187,14 @@ public:
             travel_.bridged=candidate->time-start>AnimationFrame::lifetime;
             travel_.lastChance=now-candidate->time>AnimationFrame::lifetime;
             travel_.compact=candidate->compact;
-            travel_.ownSpan=candidate->time-start>AnimationFrame::bodySpan;
+            travel_.ownSpan=candidate->scene==feed_->scene && candidate->time-start>AnimationFrame::bodySpan;
+            travel_.boundaryPose=candidate->capture==AnimationFrame::Capture::Boundary;
+            travel_.earlyPose=candidate->capture==AnimationFrame::Capture::Early;
+            travel_.livePose=candidate->time-start>(candidate->scene==feed_->scene ?
+                AnimationFrame::ownSpan : AnimationFrame::bodySpan);
             travel_.afterRead=travel_.lastChance && checked>candidate->time &&
-                checked-candidate->time>AnimationFrame::lifetime && candidate->offeredAt>checked;
+                checked-candidate->time>AnimationFrame::lifetime && candidate->offeredAt>=checked;
+            travel_.clockTie=travel_.afterRead && candidate->offeredAt==checked;
             travel_.recovered=candidate->retried;
             travel_.earlyFence=candidate->earlyFence;
             travel_.continued=kept_ ? kept_->count() : 0;

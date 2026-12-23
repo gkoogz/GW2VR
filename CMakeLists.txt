@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.10 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.11 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -246,8 +246,19 @@ if(BUILD_TESTING)
     add_test(NAME PlayerStrafeSoftware COMMAND WorldTransitionTests --warp --strafe)
     add_test(NAME PlayerStrafeControlSoftware COMMAND WorldTransitionTests --warp --strafe-control)
     add_test(NAME PlayerStrafeDelayedSoftware COMMAND WorldTransitionTests --warp --strafe-delayed)
+    add_test(NAME PlayerMotionHudSoftware COMMAND WorldTransitionTests --warp --strafe-hud 68 31)
+    add_test(NAME PlayerPendingHudSoftware COMMAND WorldTransitionTests --warp --strafe-hud 400 60)
+    add_test(NAME PlayerPendingSceneSoftware COMMAND WorldTransitionTests --warp --strafe-delayed 400 60)
+    add_test(NAME PlayerLayeredOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-layered 68 31)
+    add_test(NAME PlayerHeavyOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-heavy 400 60)
+    add_test(NAME PlayerSparseOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-sparse 400 60)
+    add_test(NAME PlayerBusySceneSoftware COMMAND WorldTransitionTests --warp --strafe-busy 68 31)
+    add_test(NAME PlayerSaturatedSceneSoftware COMMAND WorldTransitionTests --warp --strafe-saturated 400 60)
+    add_test(NAME PlayerBusyHudSoftware COMMAND WorldTransitionTests --warp --strafe-busy-hud 68 31 --timeline)
     set_tests_properties(PlayerPipelineSoftware PlayerHudSoftware PlayerStrafeSoftware PlayerStrafeControlSoftware
-        PlayerStrafeDelayedSoftware
+        PlayerStrafeDelayedSoftware PlayerPendingSceneSoftware PlayerMotionHudSoftware PlayerPendingHudSoftware
+        PlayerLayeredOutfitSoftware PlayerHeavyOutfitSoftware PlayerSparseOutfitSoftware
+        PlayerBusySceneSoftware PlayerSaturatedSceneSoftware PlayerBusyHudSoftware
         PROPERTIES SKIP_RETURN_CODE 77 LABELS "offline-vr" TIMEOUT 50 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
     set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)

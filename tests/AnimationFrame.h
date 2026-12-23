@@ -16,10 +16,16 @@ struct AnimationFrame {
     // Only the mesh reference may be older. No extra age or movement
     // is allowed for the actual pose, camera or particle data.
     static constexpr uint64_t bodySpan=2*lifetime;
-    // A complete body on its own binding table needs no correspondence
-    // across captures. Keep the shorter limit for any transferred binding.
+    // Without a current readback, a complete group on its original table
+    // can use the longer span. A transferred binding keeps the short one.
     static constexpr uint64_t ownSpan=3*lifetime;
-    enum class Proof { Ordinary, Linked, Own };
+    // An independently checked live draw can still update a resident
+    // mesh while its immediate successor waits for textures and depth.
+    // The time limit below applies only to the table. The pose retains
+    // its own 120/160 ms deadline and the original camera/travel limits.
+    static constexpr uint64_t earlyAfter=96,liveSpan=1000;
+    enum class Capture { Base, Update, Boundary, Early };
+    enum class Proof { Ordinary, Linked, Own, Live };
     // A single missed presentation can leave an otherwise complete body
     // just past its deadline. Never extend an incomplete pose or re-age it.
     static constexpr uint64_t lastChance=lifetime+40;
@@ -40,7 +46,8 @@ struct AnimationFrame {
     std::vector<uint8_t> data,vertices;
     good_render::Camera camera{};
     WalkAvatar player{};
-    uint64_t time{},offeredAt{};
+    uint64_t time{},offeredAt{},liveOrigin{};
+    Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
     bool registered{},conflict{},retried{},earlyFence{},compact{};
@@ -105,7 +112,7 @@ struct AnimationFrame {
     static bool locate(const good_render::Camera& source,const WalkAvatar& actor,uint64_t captured,
                        const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
                        uint64_t now,CameraDelta& toBase,Proof proof=Proof::Ordinary) noexcept {
-        const auto span=proof==Proof::Own ? ownSpan : proof==Proof::Linked ? bodySpan : lifetime;
+        const auto span=proof==Proof::Live ? liveSpan : proof==Proof::Own ? ownSpan : proof==Proof::Linked ? bodySpan : lifetime;
         if(!actor.valid || !feet.valid || !start || captured<start || captured>now || captured-start>span ||
            !(std::abs(source.fov-base.fov)<.0001f) || !(std::abs(source.aspect-base.aspect)<.0001f) ||
            !scenery::nearPoint(scenery::Point::read(feet.position),scenery::Point::read(actor.position),
@@ -114,13 +121,16 @@ struct AnimationFrame {
     }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
                   uint64_t now,CameraDelta& toBase,bool alreadyShown=false,Proof proof=Proof::Ordinary,
-                  uint64_t checked=0) const noexcept {
+                  uint64_t checked=0,bool firstObservation=false) const noexcept {
         if(!registered)proof=Proof::Ordinary;
         // The previous poll can be on time yet precede the GPU readback.
         // A fresh arrival only earns the first poll, never a renewed age.
-        const bool own=proof==Proof::Own;
-        const bool arrived=own && offeredAt>=time && offeredAt>checked && offeredAt<=now;
-        const bool oneLate=proof!=Proof::Ordinary && time>start && checked && checked>=start && checked<now &&
+        const bool own=proof==Proof::Own || proof==Proof::Live;
+        // The publisher and reader may execute in the same coarse
+        // clock tick. Only a newly observed live draw can resolve a tie.
+        const bool tie=proof==Proof::Live && firstObservation && offeredAt==checked && checked<=now;
+        const bool arrived=own && offeredAt>=time && (offeredAt>checked || tie) && offeredAt<=now;
+        const bool oneLate=proof!=Proof::Ordinary && time>start && checked && checked>=start && (checked<now || tie) &&
             (checked<=time || checked-time<=lifetime || arrived) && now>=time && now-time<=lastChance &&
             (own || now-start<=bodySpan);
         // A newly captured actor can have a much younger timestamp than
@@ -233,7 +243,10 @@ struct AnimationFeed {
     // also needed when a single visible mob becomes part of a group.
     std::vector<PoseGroup> repeated;
     std::vector<PoseLandmarks> roots;
-    uint64_t origin{};
+    uint64_t origin{},began{};
+    // The one latest verified early transfer can also serve the
+    // incoming scene, but only after its own roster and links agree.
+    std::shared_ptr<const AnimationFrame> standby;
     void locate(const std::vector<Snapshot>& draws,uint64_t time,const AnimationFeed* front) {
         if(!time || origin) return;
         unsigned top=0;
@@ -317,14 +330,40 @@ struct AnimationFeed {
         }
         return skin && stream;
     }
+    using Capture=AnimationFrame::Capture;
+    bool confirmed(const AnimationFrame& f) const noexcept {
+        if(f.capture!=Capture::Early)return true;
+        if(f.scene!=scene || !origin || f.time<origin || !joined(f))return false;
+        const auto front=prior.lock();
+        if(!front || front->scene+1!=scene || front->origin!=f.liveOrigin)return false;
+        // The pending table can revoke a link when it sees the actual
+        // geometry. Never carry those vertices into the new scene.
+        for(unsigned j=1;j<f.fromPrevious.size();++j) {
+            if(f.fromPrevious[j] && f.fromPrevious[j]!=fromPrevious[j])return false;
+            const auto old=toPrevious[j];
+            if(f.rows[j].bytes && (!old || f.fromPrevious[old]!=j ||
+               !front->priority[old]))return false;
+        }
+        return true;
+    }
+    bool live(const AnimationFrame& f) const noexcept {
+        if(!origin || !f.registered || f.conflict || f.capture==Capture::Base ||
+           f.offeredAt<f.time || f.offeredAt-f.time>AnimationFrame::lastChance)return false;
+        if(f.scene==scene)return confirmed(f);
+        return f.scene==scene+1 && f.liveOrigin==origin && f.capture!=Capture::Boundary;
+    }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
-        if(!frame || frame->conflict) return;
-        // The pressure slots intentionally skip unrelated draws. A failed
-        // body match must not displace the ordinary animation inbox.
-        const auto span=frame->scene==scene ? AnimationFrame::ownSpan : AnimationFrame::bodySpan;
+        if(!frame || frame->conflict)return;
+        const bool current=live(*frame);
+        if(!current && (frame->capture==Capture::Early || frame->capture==Capture::Boundary))return;
+        const auto span=current ? AnimationFrame::liveSpan :
+            frame->scene==scene ? AnimationFrame::ownSpan : AnimationFrame::bodySpan;
         const bool complete=frame->registered && joined(*frame) &&
                             frame->time>=origin && frame->time-origin<=span;
-        if(frame->compact && !complete)return;
+        // A failed fast-path match cannot evict a normal pose or the
+        // newest complete player packet from either inbox.
+        if((frame->compact || frame->capture==Capture::Early ||
+            frame->capture==Capture::Boundary) && !complete)return;
         auto offer=[&](std::shared_ptr<const AnimationFrame>& inbox) {
             auto old=std::atomic_load(&inbox);
             while(!old || frame->newerThan(*old))
@@ -404,7 +443,7 @@ struct AnimationFeed {
         if(front && front->scene+1==scene) front->cohere(*frame,true);
         if(!frame->count) return;
         const auto stats=registerView(*frame);
-        if(view && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
+        if(view && frame->capture!=Capture::Early && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
         frame->travel=stats.travel;
 #ifdef GW2VR_FRAME_AUDIT
         if(scene<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
@@ -426,6 +465,36 @@ struct AnimationFeed {
         // One immutable timestamp shared by both inboxes. The measured
         // age and motion still use the time of the original game draw.
         frame->offeredAt=GetTickCount64();
+        if(frame->capture==Capture::Early) {
+            if(!front || front->scene+1!=scene || !frame->registered || !front->joined(*frame))return;
+            // Only independently identified nearby parts can cross
+            // before the roster arrives. The other draws have already
+            // served as camera witnesses. No speculative draw survives.
+            for(unsigned slot=1;slot<frame->rows.size();++slot) {
+                const unsigned old=toPrevious[slot];
+                if(old && frame->fromPrevious[old]==slot &&
+                   front->selected[old] && front->priority[old])continue;
+                if(old)frame->fromPrevious[old]=0;
+                if(frame->rows[slot].bytes){frame->rows[slot]={};--frame->count;}
+            }
+            if(!frame->count || !front->joined(*frame))return;
+            frame->repack();
+            frame->liveOrigin=front->origin;
+            front->accept(frame);
+            const auto saved=std::atomic_load(&standby);
+            if(!saved || frame->newerThan(*saved)) {
+                std::shared_ptr<const AnimationFrame> packet=frame;
+                std::atomic_store(&standby,std::move(packet));
+            }
+            return;
+        }
+        if(frame->capture==Capture::Boundary) {
+            // The copy was taken on behalf of this exact resident table.
+            // It may never travel another generation back.
+            accept(frame);return;
+        }
+        if(frame->capture==Capture::Update && frame->registered && front &&
+           front->scene+1==scene && front->joined(*frame))frame->liveOrigin=front->origin;
         if(frame->ordinal>1) accept(frame);
         if(front && front->scene+1==scene) front->accept(frame);
     }
@@ -475,6 +544,8 @@ struct AnimationFeed {
             if(eligible(d,stable.tag(part.draw))) selected[d.animationSlot]=1;
         }
         ready.store(true,std::memory_order_release);
+        const auto incoming=std::atomic_exchange(&standby,std::shared_ptr<const AnimationFrame>{});
+        if(incoming)accept(incoming);
     }
 };
 } // namespace vr

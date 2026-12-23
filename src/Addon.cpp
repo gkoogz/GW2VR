@@ -15,6 +15,8 @@
 #include "PointerDepth.h"
 #include "PresentBudget.h"
 #include "SessionResources.h"
+#include "GamePostTiming.h"
+#include "CameraTrack.h"
 #include "WalkAnchor.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
@@ -138,6 +140,7 @@ struct Addon {
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
+    GamePostTiming gamePostTiming;
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
     struct {
@@ -409,6 +412,8 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
         }
         const auto& windowStats=display.pacing;
+        const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
+                                                projected?CameraTrack::now():0.);
         if(!projected || !windowStats.serial) lastStereoWindow=0;
         else if(api->Log && windowStats.serial!=lastStereoWindow) {
             lastStereoWindow=windowStats.serial;
@@ -424,10 +429,16 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
-            std::snprintf(line,sizeof line,"Player cadence %u. Continuous intervals / changes %u/%u. Holds reaching 100 / 200 ms %u/%u. Longest %.2f ms. Early builds %u, peak launch %.2f ms.",
+            std::snprintf(line,sizeof line,"Player cadence %u. Continuous intervals / changes %u/%u. Holds reaching 100 / 200 ms %u/%u. Longest %.2f ms. Early builds %u, peak launch %.2f ms. In longest hold, repeated pairs %u, peak pair gap %.2f ms.",
                 windowStats.serial,windowStats.poseIntervals,windowStats.poseChanges,windowStats.held100,
-                windowStats.held200,windowStats.maxHold,windowStats.launched,windowStats.maxLaunch);
+                windowStats.held200,windowStats.maxHold,windowStats.launched,windowStats.maxLaunch,
+                windowStats.repeatsInHold,windowStats.gapInHold);
             api->Log(LOGL_INFO,title,line);
+            if(posts.intervals) {
+                std::snprintf(line,sizeof line,"Game posts %u. Intervals %u in %.2f ms. Longest %.2f ms. Gaps reaching 100 / 200 ms %u/%u.",
+                    windowStats.serial,posts.intervals,posts.elapsed,posts.longest,posts.gaps100,posts.gaps200);
+                api->Log(LOGL_INFO,title,line);
+            }
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;
             std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
@@ -467,6 +478,11 @@ struct Addon {
             if(e.poses.compact || e.poses.ownSpan || e.poses.afterRead) {
                 std::snprintf(line,sizeof line,"Player recovery %u. Compact %u, same scene beyond 240 ms %u, first poll after readback %u.",
                     windowStats.serial,e.poses.compact,e.poses.ownSpan,e.poses.afterRead);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(e.actor.pairs) {
+                std::snprintf(line,sizeof line,"Player transfers %u. Boundary %u, early %u, live beyond ordinary table %u.",
+                    windowStats.serial,e.poses.boundaryPose,e.poses.earlyPose,e.poses.livePose);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& p=e.actor;p.pairs) {
@@ -1513,11 +1529,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 10}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 11}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 10}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 11}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

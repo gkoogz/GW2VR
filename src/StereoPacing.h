@@ -6,6 +6,12 @@
 #include "SceneEvidence.h"
 
 namespace vr {
+#ifdef GW2VR_TEST_DELAY
+// WARP test executable only. No per-pair logging in the add-on.
+namespace test {
+inline void (*observePlayerTiming)(unsigned,double,bool,const scenery::PlayerEvidence&) noexcept{};
+}
+#endif
 // Observe successful stereo submissions only. Wall time is independent
 // of the OpenXR prediction clock. A wide gap is not proof that the
 // compositor dropped an image. Never retain a pose or a pointer sample.
@@ -28,7 +34,8 @@ public:
         unsigned periodChanges{};
         unsigned reuses{};
         unsigned launched{},poseIntervals{},poseChanges{},held100{},held200{};
-        float maxLaunch{},maxHold{};
+        float maxLaunch{},maxHold{},gapInHold{};
+        unsigned repeatsInHold{};
         unsigned serial{},predictionGaps{},workOver{},workOverFresh{},imports{},gpuSamples{},gpuOver{};
         float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
         float averageAge{},maxAge{},maxSceneGap{};
@@ -41,7 +48,8 @@ private:
     Report sample_{};
     double start_{},last_{},prediction_{},lastFresh_{};
     uint64_t pose_{};
-    double poseStart_{};
+    double poseStart_{},widestGap_{};
+    unsigned repeats_{};
     unsigned serial_{};
     uint64_t generation_{};
     unsigned scene_{},reuses_{};
@@ -104,6 +112,10 @@ public:
             sample_.maxSceneGap=std::max(sample_.maxSceneGap,float(ms-lastFresh_));
             if(fresh) lastFresh_=ms;
             sample_.evidence.add(work.packet.evidence);
+#ifdef GW2VR_TEST_DELAY
+            if(test::observePlayerTiming)
+                test::observePlayerTiming(serial_,ms-start_,fresh,work.packet.evidence.actor);
+#endif
             if(work.packet.upload>0) {
                 ++sample_.imports;
                 auto& avg=sample_.averageImport;
@@ -133,9 +145,20 @@ public:
             sample_.poseChanges+=pose!=pose_;
             sample_.held100+=was<100 && hold>=100;
             sample_.held200+=was<200 && hold>=200;
-            sample_.maxHold=std::max(sample_.maxHold,float(hold));
+            // The same 400 ms hold can be a single missed presentation
+            // or many successful presents showing an unchanged actor.
+            // Keep evidence for this exact hold, across reporting windows.
+            widestGap_=std::max(widestGap_,ms-last_);
+            repeats_+=pose==pose_;
+            if(float(hold)>sample_.maxHold) {
+                sample_.maxHold=float(hold);
+                sample_.gapInHold=float(widestGap_);
+                sample_.repeatsInHold=repeats_;
+            }
         }
-        if(!contiguous || !pose || pose!=pose_)poseStart_=ms;
+        if(!contiguous || !pose || pose!=pose_) {
+            poseStart_=ms;widestGap_=0;repeats_=0;
+        }
         pose_=pose;
         scene_=scene;generation_=generation;last_=ms;prediction_=work.prediction;
         fixed_=fixed;back_=back;height_=height;previousPeriod_=period;

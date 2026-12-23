@@ -109,7 +109,7 @@ class AnimationCapture {
         bool filtered{};
         unsigned vertexBytes{},reservedRows{},reservedBytes{};
         std::array<Need,AnimationFrame::maxSlots+1> need{};
-        bool compact{};
+        bool compact{},opening{},preview{};
         unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
@@ -122,7 +122,7 @@ class AnimationCapture {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
             nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
-            seen.fill(0);hits.fill(0);need.fill(Optional);compact=false;
+            seen.fill(0);hits.fill(0);need.fill(Optional);compact=opening=preview=false;
             vertexBytes=reservedRows=reservedBytes=0;
         }
         void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();constants.clear();}
@@ -135,8 +135,10 @@ class AnimationCapture {
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11DeviceContext1> ctx1_;
     Pending* writing_{};
-    unsigned sequence_{},ordinal_{},slots_{},inspected_{},inspectBytes_{};
-    bool streamKeys_{};
+    unsigned sequence_{},ordinal_{},slots_{};
+    PlayerGeometry::Inspection inspection_;
+    bool streamKeys_{},triedOpening_{};
+    unsigned priorOrdinal_{};
     bool building_{};
     void finishGroups() noexcept {
         if(!source_ || !building_) return;
@@ -183,6 +185,8 @@ class AnimationCapture {
             p.partial=std::make_shared<AnimationFrame>();
             p.partial->camera=p.camera;p.partial->player=p.player;
             p.partial->compact=p.compact;
+            using Capture=AnimationFrame::Capture;
+            p.partial->capture=p.opening ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
             p.partial->time=p.time;p.partial->ordinal=p.ordinal;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
@@ -190,6 +194,11 @@ class AnimationCapture {
             p.partial->vertices.reserve(p.vertexBytes);
             p.filtered=p.feed->ready.load(std::memory_order_acquire);
         }
+        // The new table only contains unambiguous direct links until
+        // its own anchors arrive. Read a streamed piece against the last
+        // complete scene, including the live indices and player bounds.
+        const auto front=p.preview ? p.feed->prior.lock() : nullptr;
+        if(p.preview && !front) return S_FALSE;
         auto& fresh=p.partial;
         fresh->retried=p.retried;
         fresh->earlyFence=p.early();
@@ -205,7 +214,8 @@ class AnimationCapture {
                 auto result=input.get(row.constants,cb);
                 if(result!=S_OK) return result;
                 if(!row.geometry) fresh->place(row.slot,cb,row.bytes);
-                else if(const auto* part=p.feed->piece(row.slot);part && part->vertexBytes==row.vertexBytes) {
+                else if(const auto* part=front ? front->piece(p.feed->toPrevious[row.slot]) : p.feed->piece(row.slot);
+                        part && part->vertexBytes==row.vertexBytes) {
                     D3D11_MAPPED_SUBRESOURCE stream{};
                     result=ctx->Map(row.geometry.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream);
                     if(result==S_OK) {
@@ -234,7 +244,7 @@ class AnimationCapture {
             std::fclose(file);
         }
 #endif
-        p.feed->publish(std::move(fresh),p.view);
+        p.feed->publish(std::move(fresh),p.opening ? DrawCamera::Ticket{} : p.view);
         return S_OK;
     }
     // The two extra copies come from this exact draw, before the game
@@ -264,7 +274,6 @@ class AnimationCapture {
     }
     void copy(ID3D11DeviceContext* c,UINT count,UINT first,INT base) {
         if(!writing_ || count<6 || !arguments_.possible(count,first,base)) return;
-        auto& p=*writing_;
         Ptr<ID3D11VertexShader> vs;
         Ptr<ID3D11Buffer> vb,ib;
         Ptr<ID3D11InputLayout> layout;
@@ -275,10 +284,15 @@ class AnimationCapture {
         c->IAGetInputLayout(&layout);
         mesh.vb=vb.Get();mesh.ib=ib.Get();mesh.vs=vs.Get();mesh.layout=layout.Get();
         mesh.first=first;mesh.base=base;mesh.count=count;
-        auto it=entries_.find(mesh);
-        if(it==entries_.end() && streamKeys_ && count<=PlayerGeometry::maxIndices)
-            it=entries_.find(mesh.streamKey());
-        if(it==entries_.end() || it->second.ambiguous) return;
+        stage(c,mesh);
+    }
+    void stage(ID3D11DeviceContext* c,const Mesh& mesh) {
+        auto& p=*writing_;
+        const auto& table=p.opening?previous_:entries_;
+        auto it=table.find(mesh);
+        if(it==table.end() && (p.opening || streamKeys_) && mesh.count<=PlayerGeometry::maxIndices)
+            it=table.find(mesh.streamKey());
+        if(it==table.end() || it->second.ambiguous) return;
         const auto& entry=it->second;
         if(p.seen[entry.slot]==2 || (p.compact && p.need[entry.slot]==Pending::Optional)) return;
         const PlayerGeometry::Piece* part=nullptr;
@@ -362,12 +376,13 @@ public:
         if(writing_) {writing_->clear();writing_=nullptr;}
         armed_=false;
         previous_.clear();previousFeed_.reset();
+        triedOpening_=false;priorOrdinal_=ordinal_;
         if(sequence_+1==sequence) {
             entries_.swap(previous_);
             previousFeed_=std::move(source_);
         }
         entries_.clear();source_.reset();sequence_=sequence;ordinal_=1;slots_=0;building_=true;
-        inspected_=inspectBytes_=0;streamKeys_=false;
+        inspection_={};streamKeys_=false;
         try {
             source_=std::make_shared<AnimationFeed>();
             source_->scene=sequence_;
@@ -377,19 +392,29 @@ public:
         } catch(...) {}
     }
     const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
-    bool canInspect(UINT bytes) noexcept {
-        if(!source_ || !bytes || inspected_>=PlayerGeometry::maxInputs ||
-           bytes>(12u<<20)-inspectBytes_) return false;
-        ++inspected_;inspectBytes_+=bytes;return true;
+    bool reserveInspection(UINT& prefix,UINT whole,size_t spare) noexcept {
+        return source_ && inspection_.reserve(prefix,whole,spare);
     }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
-                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false) noexcept {
+                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0) noexcept {
         if(!source_ || !vb || !ib || !vs || !input || !bytes || bytes%16 || bytes>65536 ||
            s.transientGeometry!=streamed || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
            s.overlay!=OverlayBlend::None || !s.stride) return;
         try {
             Mesh mesh{vb,ib,vs,input,s.stride,vo,io,count,first,base,fmt};
+            // The full-scene frame would otherwise have no independent
+            // pose. Reuse its already observed draw arguments. The old
+            // table stays alive through this draw interval only.
+            if(began && !triedOpening_) {
+                triedOpening_=true;
+                source_->began=began;
+                begin(c,began);
+            }
+            if(writing_ && writing_->opening && arguments_.possible(count,first,base)) {
+                try {stage(c,mesh);}
+                catch(...) {writing_->clear();writing_=nullptr;}
+            }
             if(streamed) {mesh=mesh.streamKey();streamKeys_=true;}
             if(auto it=entries_.find(mesh);it!=entries_.end()) {
                 auto& e=it->second;
@@ -441,11 +466,22 @@ private:
             if(hr==S_FALSE) continue;
             const auto expiry=p.animated && p.vertexBytes ? AnimationFrame::lastChance:AnimationFrame::lifetime;
             if(hr==S_OK && GetTickCount64()-p.time<=expiry) {
-                // The query can complete earlier than the full scene's
-                // depth readback. Leave it in the ring until the producer
-                // has read that scene's anchors. Never wait for the GPU.
+                // Use the normal table for short transfers. If scenery
+                // is still pending, a complete actor can take the direct
+                // links on the preceding table instead.
                 if(p.feed && p.feed==source_ && !p.feed->origin &&
-                   (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) continue;
+                   (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) {
+                    if(!p.vertexBytes || !p.animated || !previousFeed_ || !p.feed->began ||
+                       GetTickCount64()-p.feed->began<AnimationFrame::earlyAfter ||
+                       !previousFeed_->ready.load(std::memory_order_acquire) ||
+                       previousFeed_->pieces.empty())continue;
+                    p.preview=true;
+                } else if(p.preview) {
+                    // A retry straddled scene completion. The staged
+                    // copies still belong to this poll, so recheck the
+                    // entire packet against the now authoritative table.
+                    p.preview=false;p.partial.reset();p.nextCopy=0;
+                }
                 // A nonblocking read can be busy even after the event.
                 // Keep this packet intact for the next normal poll, with
                 // its original expiry and sequence. Newer frames can win.
@@ -460,38 +496,49 @@ public:
     void poll(ID3D11DeviceContext* ctx) noexcept {collect(ctx);}
     bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
     bool active() const noexcept {return writing_!=nullptr;}
-    void start(ID3D11DeviceContext* c) noexcept {
-        if(!c || !available() || writing_) return;
-        poll(c);
+private:
+    void begin(ID3D11DeviceContext* c,uint64_t opening=0) noexcept {
+        const auto& table=opening?previous_:entries_;
+        const auto& owner=opening?previousFeed_:source_;
+        if(!c || !owner || table.empty() || writing_) return;
+        // A separate compact transfer only helps if the last scene has
+        // lasted beyond a normal pose interval. Keep the ring bounded.
+        if(opening && (!owner->origin || opening<=owner->origin ||
+           opening-owner->origin<=AnimationFrame::lifetime ||
+           opening-owner->origin>AnimationFrame::liveSpan ||
+           !owner->ready.load(std::memory_order_acquire) || owner->pieces.empty()))return;
         if(!ctx1_ && FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx1_)))) return;
         for(size_t index=0;index<ring_.size();++index) {
             auto& p=ring_[index];
             if(p.waiting)continue;
-            const bool compact=index>=regularSlots;
-            if(compact && source_->pieces.empty() &&
-               (source_->origin || !previousFeed_ || previousFeed_->pieces.empty())) return;
+            const bool compact=opening!=0 || index>=regularSlots;
+            if(compact && owner->pieces.empty() &&
+               (owner->origin || !previousFeed_ || previousFeed_->pieces.empty())) return;
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
-            p.clear();p.constants.reset();p.feed=source_;p.time=GetTickCount64();p.sequence=sequence_;p.ordinal=++ordinal_;
+            p.clear();p.constants.reset();p.feed=owner;p.time=opening?opening:GetTickCount64();
+            p.sequence=owner->scene;
+            p.ordinal=opening ? priorOrdinal_+1 : ++ordinal_;
+            p.opening=opening!=0;
             p.compact=compact;
-            filtered_=source_->ready.load(std::memory_order_acquire);
+            filtered_=owner->ready.load(std::memory_order_acquire);
             arguments_={};
             unsigned witnesses=0;
             // Hold space until each player binding arrives. A repeated
             // mesh needs all candidates for the identity check.
-            for(const auto& pair:entries_) {
+            for(const auto& pair:table) {
                 const auto& item=pair.second;
-                if(item.ambiguous || (filtered_ && !item.wanted(*source_))) continue;
+                if(item.ambiguous || (filtered_ && !item.wanted(*owner))) continue;
                 const auto& m=item.members;
                 bool protect=false;
                 for(unsigned j=0;j<m.count && !protect;++j) {
                     const auto k=m.slot[j];
-                    protect=source_->priority[k] || (!source_->origin && previousFeed_ &&
-                        previousFeed_->priority[source_->toPrevious[k]]);
+                    protect=owner->priority[k] || (!owner->origin && previousFeed_ &&
+                        previousFeed_->priority[owner->toPrevious[k]]);
                 }
                 if(compact && !protect) {
                     if(witnesses>=Pending::viewRows || !item.immutable || m.count!=1 ||
-                       !source_->witness[item.slot].binding) continue;
+                       !owner->witness[item.slot].binding) continue;
                     p.need[item.slot]=Pending::Witness;
                     ++witnesses;
                 }
@@ -508,13 +555,19 @@ public:
             }
             if(compact && !p.reservedRows){p.clear();return;}
 #ifdef GW2VR_FRAME_AUDIT
-            for(auto& item:entries_) if(!item.second.ambiguous) {
+            for(auto& item:table) if(!item.second.ambiguous) {
                 const auto n=item.second.members.count;
                 p.requested+=n;p.skinned+=item.second.skin*n;p.immutable+=item.second.immutable*n;
             }
 #endif
             writing_=&p;return;
         }
+    }
+public:
+    void start(ID3D11DeviceContext* c) noexcept {
+        if(!c || !available() || writing_) return;
+        poll(c);
+        begin(c);
     }
     void observe(ID3D11DeviceContext* c,UINT count,UINT first,INT base) noexcept {
         try {copy(c,count,first,base);}

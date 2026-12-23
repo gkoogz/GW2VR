@@ -75,6 +75,30 @@ struct PoseReadbackTest {
 namespace {
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
+static_assert([]{
+    using Bounds=vr::PlayerGeometry;
+    using Budget=Bounds::Inspection;
+    Budget input{};
+    constexpr UINT prefix=2048*56,whole=2331*56,more=whole-prefix;
+    UINT n=prefix;
+    if(!input.reserve(n,whole,more) || n!=whole || input.extra!=more || input.bytes!=whole)return false;
+    n=prefix;
+    if(!input.reserve(n,whole,more-1) || n!=prefix || input.extra!=more)return false;
+    if(!input.reserve(n,0,UINT_MAX) || n!=prefix)return false;
+    if(!input.reserve(n,Bounds::maxPiece+1,UINT_MAX) || n!=prefix)return false;
+    input.extra=Bounds::maxBytes-more+1;
+    if(!input.reserve(n,whole,UINT_MAX) || n!=prefix)return false;
+    input.extra=0;
+    input.bytes=Budget::limit-whole+1;
+    if(!input.reserve(n,whole,UINT_MAX) || n!=prefix || input.extra)return false;
+    if(input.reserve(n,whole,UINT_MAX))return false;
+    input={};
+    input.count=Bounds::maxInputs;
+    if(input.reserve(n,whole,UINT_MAX))return false;
+    n=0;
+    input={};
+    return !input.reserve(n,whole,UINT_MAX);
+}(),"Failed to bound the additional per-scene copy for sparse vertex streams");
 static_assert(vr::DrawBatch::programFits(2048,16u<<20,256));
 static_assert(vr::DrawBatch::programFits(8191,(24u<<20)-256,256));
 static_assert(!vr::DrawBatch::programFits(8192,0,256));

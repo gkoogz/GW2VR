@@ -1,9 +1,26 @@
 #include "Pacing.h"
 #include "ImportWindow.h"
 #include "StereoPacing.h"
+#include "GamePostTiming.h"
 #include "OrbitCapture.h"
 #include <iostream>
 namespace {
+bool gamePostTiming() {
+    vr::GamePostTiming timer;
+    if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
+       timer.observe(1,199).intervals || timer.observe(1,299).intervals)return false;
+    auto a=timer.observe(2,499);
+    if(a.intervals!=3 || a.elapsed!=399 || a.longest!=200 || a.gaps100!=2 || a.gaps200!=1)return false;
+    // A gap in delivery or a paused runtime must not join two worlds.
+    if(timer.observe(4,5000).intervals || timer.observe(0,5200).intervals ||
+       timer.observe(5,5600).intervals || timer.observe(5,5500).intervals)return false;
+    a=timer.observe(6,5520);
+    if(a.intervals!=1 || a.longest!=20 || a.elapsed!=20 || a.gaps100 || a.gaps200)return false;
+    if(timer.observe(6,NAN).intervals || timer.observe(7,7000).intervals)return false;
+    for(unsigned i=1;i<100;++i)timer.observe(7,7000+50*i);
+    a=timer.observe(8,12000);
+    return a.intervals==100 && a.elapsed==5000 && a.longest==50 && !a.gaps100;
+}
 bool importTiming() {
     vr::ImportWindow q;
     double ms=1;
@@ -26,6 +43,23 @@ bool importTiming() {
     if(!opportunity(2,2) || opportunity())return false;
     return !q.open(0,ms,12.5f,1,1) && !q.open(4,ms,0,1,1);
 }
+bool holdDetails() {
+    // A 400 ms absence from the display and eight short repeated pairs
+    // have the same total duration but different causes.
+    for(bool stillDrawing:{false,true}) {
+        vr::StereoPacing clock;
+        vr::StereoPacing::Report report;
+        for(unsigned i=0;i<=100;i++) {
+            if(!stillDrawing && i>12 && i<20)continue;
+            vr::StereoPacing::Work work{};
+            work.packet.evidence.actor.presented=(i>=12 && i<20 ? 12 : i)+1;
+            if(clock.pair(report,4000+50*i,12.5f,1,2,0,0,false,0,work)!=(i==100))return false;
+        }
+        if(report.maxHold!=400 || report.held200!=1 || report.gapInHold!=(stillDrawing?50:400) ||
+           report.repeatsInHold!=(stillDrawing?7u:0u))return false;
+    }
+    return true;
+}
 bool cadence() {
     vr::StereoPacing p;
     vr::StereoPacing::Report r;
@@ -38,9 +72,9 @@ bool cadence() {
         w.launch=i==38?2.5f:0.f;
         if(!p.pair(r,1000+i*100.,12.5f,1,1,0,0,false,0,w))continue;
         if(i==50) {
-            if(r.held200!=3 || r.maxHold!=500 || r.launched!=1 || r.maxLaunch!=2.5f)return false;
+            if(r.held200!=3 || r.maxHold!=500 || r.gapInHold!=100 || r.repeatsInHold!=4 || r.launched!=1 || r.maxLaunch!=2.5f)return false;
         } else if(i==100) {
-            return r.held100==46 && !r.held200 && r.maxHold==600 && !r.launched &&
+            return r.held100==46 && !r.held200 && r.maxHold==600 && r.gapInHold==100 && r.repeatsInHold==5 && !r.launched &&
                    r.poseChanges==47 && r.poseIntervals==50;
         } else return false;
     }
@@ -50,6 +84,8 @@ bool cadence() {
 int main() {
     if(!importTiming())return 31;
     if(!cadence())return 32;
+    if(!holdDetails())return 33;
+    if(!gamePostTiming())return 34;
     vr::StereoPacing pace;
     vr::StereoPacing::Report result;
     const auto frame=[&](double ms,unsigned scene,float period=12.5f,uint64_t generation=4) {

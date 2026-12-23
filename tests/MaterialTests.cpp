@@ -1790,7 +1790,7 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
         channel->select(actors,mesh,{});
         return channel;
     };
-    for(unsigned check=0;check<15;++check) {
+    for(unsigned check=0;check<21;++check) {
         auto outgoing=roster(40);
         feed=roster(41);
         monitor={};evidence={};
@@ -1808,25 +1808,37 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
         auto sample=std::make_shared<AnimationFrame>();
         sample->time=check<2?1094:check==2?1241:check==5?1361:1360;
         sample->offeredAt=check<2?1210:check==2?1379:check==4?1491:check==11?1521:1510;
+        if(check>=15) {
+            sample->offeredAt=1492;
+            if(check!=19)sample->capture=AnimationFrame::Capture::Update;
+        }
         sample->scene=feed->scene;sample->ordinal=2;sample->camera=camera;sample->player=feet;
         sample->player.position[0]+=.166f;
         sample->compact=check!=13;sample->conflict=check==7;sample->registered=check!=8;
         if(check==9)sample->camera.fov+=.1f;
-        if(check==10)sample->player.position[0]+=7;
+        if(check==10 || check==20)sample->player.position[0]+=7;
         if(check==14)feed->origin=999;
         auto torso=panel(2,-.8f+.166f,0),fabric=panel(3,.56f+.166f,0);
         expect(sample->place(2,torso.cb.data(),UINT(torso.cb.size())),"Compact torso");
         if(check!=12)expect(sample->place(3,fabric.cb.data(),UINT(fabric.cb.size()),fabric.vb.data(),UINT(fabric.vb.size())),
                             "Compact clothing");
         feed->accept(sample);
+        if(check==17) {
+            // Reject this packet once, then retry within its age limit.
+            // A second look cannot acquire a new first-poll exemption.
+            auto wrong=camera;wrong.fov+=.1f;
+            xr.native.animate(xr.ctx.Get(),wrong,feet,1000,1492);
+        }
         if(check==7 || check==8 || check==12)
             expect(!std::atomic_load(&feed->latest),"Partial compact capture displaced normal updates");
-        now=check<2?1250:check==2?1397:check==6?1521:1520;
+        now=check<2?1250:check==2?1397:check==16?1492:(check==6 || check==18)?1521:1520;
         xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
-        const bool allowed=!check || check==2 || check==3 || check==13;
+        const bool tied=check==15 || check==16;
+        const bool allowed=!check || check==2 || check==3 || check==13 || tied;
         const auto& travel=xr.native.poseTravel();
         expect(travel.lastChance==unsigned(allowed) && travel.compact==unsigned(allowed && sample->compact) &&
-               travel.ownSpan==unsigned(allowed && check>=2) && travel.afterRead==unsigned(check==3 || check==13),
+               travel.ownSpan==unsigned(allowed && check>=2) && travel.afterRead==unsigned(check==3 || check==13 || tied) &&
+               travel.clockTie==unsigned(tied),
                "Wrong actor recovery on handoff or late readback");
         compare(allowed?.166f:0.f,true,check%2?.05f:-.056f);
         expect(evidence.animated==(allowed?2u:0u) && !evidence.reversed && !evidence.unequal && !evidence.mixed,
@@ -1835,6 +1847,83 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
         expect(!xr.native.poseTravel().lastChance,"Recovery refreshed a pose twice");
     }
     std::puts("PASS: late actor handoffs, bounded scene and readback times, coherent stereo endpoints.");
+
+    // The slow scene is still being prepared. Verify both eye images
+    // against an independent rebuild, including broken correspondences.
+    using CaptureKind=AnimationFrame::Capture;
+    auto livePacket=[&](CaptureKind kind,uint64_t time) {
+        auto sample=std::make_shared<AnimationFrame>();
+        sample->time=time;sample->offeredAt=time+62;
+        sample->scene=kind==CaptureKind::Boundary?40:41;
+        sample->ordinal=2;sample->camera=camera;sample->player=feet;
+        sample->player.position[0]+=.166f;
+        sample->capture=kind;sample->registered=true;
+        sample->liveOrigin=1000;
+        sample->fromPrevious[2]=2;sample->fromPrevious[3]=3;
+        auto torso=panel(2,-.8f+.166f,0),fabric=panel(3,.56f+.166f,0);
+        expect(sample->place(2,torso.cb.data(),UINT(torso.cb.size())),"Live torso");
+        expect(sample->place(3,fabric.cb.data(),UINT(fabric.cb.size()),fabric.vb.data(),UINT(fabric.vb.size())),
+               "Live attachment");
+        return sample;
+    };
+    for(unsigned check=0;check<17;++check) {
+        feed=roster(40);
+        monitor={};evidence={};
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+        const auto kind=check==1?CaptureKind::Boundary:check==2?CaptureKind::Update:
+                        check==3?CaptureKind::Base:CaptureKind::Early;
+        auto sample=livePacket(kind,check==4?2001:check==5?2000:1650);
+        now=sample->time+78;
+        if(check==6)sample->fromPrevious[3]=0;
+        if(check==7)sample->fromPrevious[2]=0;
+        if(check==8)sample->scene+=1;
+        if(check==9)sample->liveOrigin=999;
+        if(check==10)sample->registered=false;
+        if(check==11)sample->conflict=true;
+        if(check==12)sample->offeredAt=sample->time-1;
+        if(check==13)sample->player.position[0]+=7;
+        if(check==14)sample->camera.fov+=.01f;
+        if(check==15)now=sample->time+161;
+        if(check==16)sample->rows[3].vertexBytes-=4;
+        feed->accept(sample);
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
+        const bool allowed=check<3 || check==5;
+        compare(allowed?.166f:0.f,true,check%2?.036f:-.056f);
+        expect(evidence.animated==(allowed?2u:0u) && !evidence.reversed && !evidence.mixed && !evidence.unequal,
+               "Live pose was incomplete or used the wrong scene");
+    }
+    // Nothing from the preceding scene is visible in this table until
+    // the actual new body and all links have been checked. A revoked
+    // attachment invalidates both the saved pose and an inherited one.
+    for(unsigned check=0;check<7;++check) {
+        auto outgoing=roster(40);
+        auto sample=livePacket(CaptureKind::Early,1650);
+        outgoing->accept(sample);
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,outgoing);
+        xr.native.animate(xr.ctx.Get(),camera,feet,1000,1720);
+        NativeStereo previous=std::move(xr.native);
+        feed=roster(41);
+        feed->ready.store(false);feed->prior=outgoing;feed->origin=1500;
+        feed->link(2,2);feed->link(3,3);
+        if(check==2)feed->unlink(3);
+        if(check==3)feed->unlink(2);
+        if(check==4)feed->origin=1651;
+        if(check==5)feed->prior.reset();
+        if(check==6)feed->toPrevious[3]=0;
+        feed->standby=sample;
+        feed->select(actors,mesh,{});
+        const bool confirmed=check<2;
+        expect(!feed->standby && bool(std::atomic_load(&feed->latest))==confirmed,
+               "New roster reused a revoked or unverified pose");
+        monitor={};evidence={};now=1730;
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+        if(check!=1)xr.native.inheritAnimation(previous);
+        xr.native.animate(xr.ctx.Get(),camera,feet,feed->origin,now);
+        compare(confirmed?.166f:0.f,true,-.054f);
+        expect(evidence.animated==(confirmed?2u:0u) && !evidence.mixed && !evidence.unequal,
+               "A revoked player link crossed a scene transition");
+    }
+    std::puts("PASS: independent poses through slow scene transfers and revoked body links in both eyes.");
 
     // The desktop and headset now have different aspect ratios. Put
     // solid geometry behind the original actor instead of clear depth.

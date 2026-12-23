@@ -16,6 +16,27 @@ TRAVEL = TAG + ("Travel 1. Moving / measured / aligned / step corrections / decl
 
 
 class MeasurePlayer(unittest.TestCase):
+    def test_desktop_posts_have_their_own_clock(self):
+        post = TAG + ("Game posts 1. Intervals 131 in 5240.00 ms. Longest 299.40 ms. "
+                      "Gaps reaching 100 / 200 ms 3/1.")
+        data = summarize(list(windows([WORLD, post, PLAYER, TRAVEL, WORLD, PLAYER])))
+        self.assertEqual(data["performance"]["game_posts"], {
+            "windows": 1, "per_s": 25.0, "longest_ms": 299.4, "gaps_100": 3, "gaps_200": 1})
+        self.assertEqual(data["by_motion"]["movement"]["game_posts"]["per_s"], 25)
+        self.assertEqual(data["performance"]["stereo_per_s"], 80)
+        wrong = post.replace("posts 1.", "posts 2.")
+        empty = summarize(list(windows([WORLD, wrong, PLAYER])))
+        self.assertIsNone(empty["performance"]["game_posts"])
+
+    def test_invalid_desktop_clock(self):
+        post = TAG + ("Game posts 1. Intervals 32 in 2300.00 ms. Longest 270.30 ms. "
+                      "Gaps reaching 100 / 200 ms 6/3.")
+        for bad in ["3/4", "33/0", "20/18"]:
+            with self.assertRaisesRegex(ValueError, "game timing"):
+                list(windows([WORLD, post.replace("6/3", bad), PLAYER]))
+        with self.assertRaisesRegex(ValueError, "game timing"):
+            list(windows([WORLD, post.replace("270.30", "2700.30"), PLAYER]))
+
     def test_late_travel_and_idle(self):
         delivered = TAG + ("Pose delivery 1. Early copies 70, preserved player updates 12, "
                            "opaque camera matches 4, joined updates on older meshes 40, single late polls 17.")
@@ -90,6 +111,14 @@ class MeasurePlayer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(windows([WORLD, bad, PLAYER]))
 
+    def test_independent_actor_transfers(self):
+        entry = TAG + "Player transfers 1. Boundary 7, early 48, live beyond ordinary table 51."
+        rows = list(windows([WORLD, entry, entry, PLAYER, WORLD, entry.replace("transfers 1", "transfers 2"),
+                            PLAYER, WORLD, entry.replace(" 7,", " 0,").replace(" 48,", " 0,").replace(" 51.", " 0."), PLAYER]))
+        self.assertEqual(summarize(rows)["inputs"]["transfers"],
+                         dict(reporting_windows=2, boundary_pose=7, early_pose=48, live_pose=51))
+        self.assertNotIn("transfers", summarize(list(windows([WORLD, PLAYER])))["inputs"])
+
     def test_recovery_windows_are_distinct_and_optional(self):
         r = TAG + ("Player recovery 1. Compact 12, same scene beyond 240 ms 17, "
                    "first poll after readback 9.")
@@ -111,6 +140,23 @@ class MeasurePlayer(unittest.TestCase):
         self.assertEqual(summarize(list(windows([WORLD, PLAYER])))["cadence"], {})
         with self.assertRaises(ValueError):
             list(windows([WORLD, report.replace("389", "410"), PLAYER]))
+
+    def test_pause_with_and_without_display_progress(self):
+        timing = TAG + ("Player cadence 1. Continuous intervals / changes 389/254. "
+                        "Holds reaching 100 / 200 ms 1/1. Longest 400.00 ms. "
+                        "Early builds 10, peak launch 1.15 ms.")
+        extra = " In longest hold, repeated pairs 7, peak pair gap 50.00 ms."
+        displayed = timing + extra
+        no_pairs = timing + " In longest hold, repeated pairs 0, peak pair gap 400.00 ms."
+        group = summarize(list(windows([WORLD, no_pairs, PLAYER, WORLD, displayed, PLAYER, TRAVEL])))
+        self.assertEqual(group["by_motion"]["movement"]["longest_hold_detail"],
+                         dict(serial=1, repeated_pairs=7, peak_pair_gap_ms=50.))
+        self.assertEqual(group["performance"]["longest_hold_detail"],
+                         dict(serial=1, repeated_pairs=0, peak_pair_gap_ms=400.))
+        legacy = summarize(list(windows([WORLD, timing, PLAYER])))
+        self.assertIsNone(legacy["performance"]["longest_hold_detail"])
+        with self.assertRaises(ValueError):
+            list(windows([WORLD, displayed.replace("50.00 ms.", "500.00 ms."), PLAYER]))
 
     def test_separate_clocks(self):
         data = summarize(list(windows([WORLD, TAG + "Travel 1.", PLAYER] * 2)))
