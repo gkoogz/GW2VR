@@ -418,7 +418,8 @@ private:
         for(auto& p:ring_) if(p.waiting) {
             auto hr=ctx->GetData(p.early()?p.opaqueReady.Get():p.ready.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if(hr==S_FALSE) continue;
-            if(hr==S_OK && GetTickCount64()-p.time<=AnimationFrame::lifetime) {
+            const auto expiry=p.animated && p.vertexBytes ? AnimationFrame::lastChance:AnimationFrame::lifetime;
+            if(hr==S_OK && GetTickCount64()-p.time<=expiry) {
                 // The query can complete earlier than the full scene's
                 // depth readback. Leave it in the ring until the producer
                 // has read that scene's anchors. Never wait for the GPU.

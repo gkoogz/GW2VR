@@ -16,6 +16,9 @@ struct AnimationFrame {
     // Only the mesh reference may be older. No extra age or movement
     // is allowed for the actual pose, camera or particle data.
     static constexpr uint64_t bodySpan=2*lifetime;
+    // A single missed presentation can leave an otherwise complete body
+    // just past its deadline. Never extend an incomplete pose or re-age it.
+    static constexpr uint64_t lastChance=lifetime+40;
     static_assert(bodySpan<255); // Packed frame audit gap.
     struct Slice {
         UINT first{},bytes{},vertexOffset{},vertexBytes{};
@@ -105,13 +108,17 @@ struct AnimationFrame {
         return relativeCamera(source,base,toBase) && toBase.rotation[8]>.7f;
     }
     bool relative(const good_render::Camera& base,const WalkAvatar& feet,uint64_t start,
-                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false,bool joined=false) const noexcept {
+                  uint64_t now,CameraDelta& toBase,bool alreadyShown=false,bool joined=false,
+                  uint64_t checked=0) const noexcept {
+        const bool oneLate=joined && registered && time>start && checked && checked>=start && checked<now &&
+            (checked<=time || checked-time<=lifetime) && now>=time && now-time<=lastChance &&
+            now-start<=bodySpan;
         // A newly captured actor can have a much younger timestamp than
         // the scene carrying its meshes. In that case require the pose's
         // own verified projection. Bound both intervals separately. Never
         // stretch the allowed source-to-pose travel or admit an old pose.
         return !conflict && count && ordinal && vertices.size()<=PlayerGeometry::maxBytes && !data.empty() && data.size()<=maxBytes && !(data.size()%256) &&
-               (alreadyShown || now-start<=lifetime || (registered && now-time<=lifetime)) &&
+               (alreadyShown || now-start<=lifetime || oneLate || (registered && now-time<=lifetime)) &&
                locate(camera,player,time,base,feet,start,now,toBase,joined && registered);
     }
 };

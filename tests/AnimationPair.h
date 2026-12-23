@@ -1,6 +1,7 @@
 #pragma once
 #include "PoseContinuity.h"
 #include <d3d11_1.h>
+#include <utility>
 #include <wrl/client.h>
 
 namespace vr {
@@ -20,11 +21,12 @@ class AnimationPair {
     CameraDelta delta_{};
     std::shared_ptr<const PoseContinuity> kept_,incoming_;
     bool enabled_{};
+    uint64_t checked_{};
     scenery::TravelEvidence travel_{};
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
-        kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;
+        kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=0;
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
@@ -65,17 +67,19 @@ public:
                 uint64_t start,uint64_t now) noexcept {
         travel_={};
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
-            carried_.reset();kept_.reset();incoming_.reset();enabled_=false;return;
+            carried_.reset();kept_.reset();incoming_.reset();enabled_=false;checked_=0;return;
         }
         // Expiry closes admission. An already latched pose lasts exactly
         // as long as its scene. Returning to the base pose would rewind it.
         travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
+        const auto checked=std::exchange(checked_,now);
         const auto relative=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform,bool shown) {
-            const bool bridge=f->registered && f->time>start && f->time-start>AnimationFrame::lifetime &&
-                feed_->joined(*f);
-            return f->relative(base,player,start,now,transform,shown,bridge);
+            const bool late=now>f->time && now-f->time>AnimationFrame::lifetime;
+            const bool bridge=f->registered && f->time>start &&
+                (f->time-start>AnimationFrame::lifetime || late) && feed_->joined(*f);
+            return f->relative(base,player,start,now,transform,shown,bridge,checked);
         };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
             return f && (!frame_ || f->newerThan(*frame_)) &&
@@ -165,6 +169,7 @@ public:
             travel_.add(candidate->travel);
             travel_.rescued=rescued;
             travel_.bridged=candidate->time-start>AnimationFrame::lifetime;
+            travel_.lastChance=now-candidate->time>AnimationFrame::lifetime;
             travel_.recovered=candidate->retried;
             travel_.earlyFence=candidate->earlyFence;
             travel_.continued=kept_ ? kept_->count() : 0;

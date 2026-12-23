@@ -936,6 +936,8 @@ void exerciseActorPipeline(ID3D11Device* gpu) {
             std::printf("Continuous %u changes %u longest %.2f ms. Holds reaching 100/200 ms %u/%u. Early copies %u.\n",
                         report.poseIntervals,report.poseChanges,report.maxHold,report.held100,report.held200,
                         report.evidence.poses.earlyFence);
+            std::printf("Complete, verified player poses accepted on first late check %u.\n",
+                        report.evidence.poses.lastChance);
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
             if(!warmup && report.serial) {
                 warmup=report.serial;

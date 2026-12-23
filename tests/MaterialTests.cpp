@@ -1720,7 +1720,7 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     std::puts("PASS: complete pose survived a newer bystander sample without rewind.");
     // Simulate a terrain update taking 320 ms to reach the eyes. Only
     // independently registered, complete bodies cross the second interval.
-    const auto deliver=[&](unsigned serial,uint64_t t,float dx,unsigned reject=0) {
+    const auto deliver=[&](unsigned serial,uint64_t t,float dx,unsigned reject=0,unsigned delay=80) {
         auto packet=std::make_shared<AnimationFrame>();
         packet->time=t;packet->ordinal=serial;packet->scene=feed->scene+1;
         packet->camera=camera;packet->player=feet;packet->player.position[0]+=dx;
@@ -1733,7 +1733,7 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
                packet->place(6,b.cb.data(),UINT(b.cb.size()),b.vb.data(),UINT(b.vb.size())),
                "Slow terrain packet");
         feed->accept(packet);
-        now=t+80;
+        now=t+delay;
         xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
     };
     float lastDx=rescuedDx;
@@ -1755,6 +1755,30 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     expect(evidence.changed-prior==5 && !evidence.reversed && !evidence.mixed && !evidence.unequal,
            "Mixed, lost or reversed verified late poses");
     std::puts("PASS: five independent complete poses on 220-320 ms terrain matched full rebuilds in stereo.");
+    // An eye pair can land just after a deadline. Show a more recent,
+    // complete character only on the first poll across that boundary.
+    // A previous poll that already missed its chance closes the window.
+    for(unsigned check=0;check<8;++check) {
+        feed=std::make_shared<AnimationFeed>();
+        feed->scene=20+check;feed->reference=source;feed->streamed[3]=1;feed->origin=1000;
+        feed->sourceImage[2]=feed->sourceImage[3]=1;
+        feed->prioritize(actors,camera,feet,inputs);
+        feed->select(actors,mesh,{});
+        xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+        monitor={};evidence={};
+        if(check!=5)xr.native.animate(xr.ctx.Get(),camera,feet,1000,check==4?1152:1075);
+        const auto delay=check==0?125u:check==1?160u:check==2?161u:155u;
+        const auto sample=check==7?1100ull:1031ull;
+        // Cases 3 and 6 are missing a verified camera or streamed part.
+        deliver(2,sample,.166f,check==3?1:check==6?2:0,delay);
+        const bool accepted=check<2;
+        expect(xr.native.poseTravel().lastChance==unsigned(accepted),"Late pose accounting");
+        compare(accepted?.166f:0.f,true,-.05f);
+        expect(evidence.animated==(accepted?2u:0u) && !evidence.mixed && !evidence.unequal,
+               "Late sample bypassed the deadline or player group");
+    }
+    std::puts("PASS: first eligible late player poll matched both rebuilt eyes. Six invalid deliveries kept the base.");
+
     // The desktop and headset now have different aspect ratios. Put
     // solid geometry behind the original actor instead of clear depth.
     auto wall=panel(0,0,0);
