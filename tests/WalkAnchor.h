@@ -16,6 +16,9 @@ namespace vr {
 struct WalkAvatar {
     float position[3]{};
     bool valid{};
+    // A slow frame can still prove walking without providing a usable
+    // one-tick camera correction. Never use this flag as a displacement.
+    bool moving{};
     float step[3]{};
     // A second, independent witness when the game publishes the camera
     // one tick ahead of its draw constants. Never used as a seat.
@@ -49,17 +52,27 @@ public:
     WalkAvatar sample(WalkAvatar current,double ms) const noexcept {
         for(float& v:current.step) v=0;
         current.previous={};
+        current.moving=false;
         const double dt=ms-time_;
-        if(!current.valid || !previous_.valid || !(dt>0 && dt<=85.)) return current;
+        if(!current.valid || !previous_.valid || !(dt>0 && dt<=500.)) return current;
         const auto* p=previous_.position;
         const auto* q=current.position;
         const float x=q[0]-p[0],y=q[1]-p[1],z=q[2]-p[2];
         const float horizontal=std::hypot(x,z);
+        const auto distance=std::hypot(horizontal,y);
+        const bool lateral=horizontal>=.004f && std::abs(y)<=horizontal+.025f;
+        // Hold a known world scale when the source is slow. Retain the
+        // stricter 85 ms / 60 cm limit for matching the previous camera.
+        if(dt>85.) {
+            current.moving=lateral && distance<=std::min(8.,.04+.020*dt);
+            return current;
+        }
         // Reject discontinuities, vertical-only travel and implausible
         // speeds. Tiny position noise is already covered by the static fit.
-        if(std::hypot(horizontal,y)<=std::min(.60,.04+.020*dt)) {
+        if(distance<=std::min(.60,.04+.020*dt)) {
             current.previous=view_;
-            if(horizontal>=.004f && std::abs(y)<=horizontal+.025f) {
+            if(lateral) {
+                current.moving=true;
                 current.step[0]=x;current.step[1]=y;current.step[2]=z;
             }
         }

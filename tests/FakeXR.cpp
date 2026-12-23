@@ -185,7 +185,8 @@ bool validImage(const XrSwapchainSubImage& image) {
 constexpr UINT cols = 48, rows = 32;
 using Grid = std::array<float, cols * rows * 3>;
 std::atomic<fake::ProjectionProbe> probeProjection{};
-uint64_t readEye(XrSwapchain chain, const XrFovf* lens, float& lit, Grid& grid) {
+std::atomic<fake::PixelProbe> probePixels{};
+uint64_t readEye(XrSwapchain chain, const XrFovf* lens, float& lit, Grid& grid, fake::PixelProbe probe,unsigned eye) {
     auto* texture = chain->images[(chain->nextImage - 1) % 2].Get();
     D3D11_TEXTURE2D_DESC d{};
     texture->GetDesc(&d);
@@ -199,6 +200,7 @@ uint64_t readEye(XrSwapchain chain, const XrFovf* lens, float& lit, Grid& grid) 
     ctx->CopyResource(staging.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE data{};
     if (FAILED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &data))) return 0;
+    if(probe) probe(eye,static_cast<const uint8_t*>(data.pData),d.Width,d.Height,data.RowPitch);
     uint64_t hash = 14695981039346656037ull;
     // The fake views share vertical limits but differ horizontally. Match
     // rays over the common tangent interval before comparing corresponding
@@ -232,17 +234,18 @@ bool measure(fake::Frame& result, XrSwapchain left, XrSwapchain right) {
     auto& cached = runtime.samples[int(result.layer)];
     const bool projection = result.layer == fake::Layer::Projection;
     const auto observer=projection ? probeProjection.load() : nullptr;
-    if (!observer && cached.left && cached.token == result.token) {
+    const auto pixels=projection ? probePixels.load() : nullptr;
+    if (!observer && !pixels && cached.left && cached.token == result.token) {
         result = cached;
         return true;
     }
     float a = 0, b = 0;
     Grid l{}, r{};
-    result.left = readEye(left, projection ? &fovs[0] : nullptr, a, l);
+    result.left = readEye(left, projection ? &fovs[0] : nullptr, a, l,pixels,0);
     if (!result.left) return false;
     result.lit = a;
     if (right) {
-        result.right = readEye(right, projection ? &fovs[1] : nullptr, b, r);
+        result.right = readEye(right, projection ? &fovs[1] : nullptr, b, r,pixels,1);
         if (!result.right) return false;
         if(observer) observer({l.data(),left->width,left->height},
                               {r.data(),right->width,right->height},cols*rows);
@@ -305,6 +308,7 @@ int setHead(Head head) {
     return ++pending.token;
 }
 void observeProjection(ProjectionProbe observer) noexcept {probeProjection.store(observer);}
+void observePixels(PixelProbe observer) noexcept {probePixels.store(observer);}
 Frame lastFrame() {
     std::lock_guard guard(trackingLock);
     return submitted;

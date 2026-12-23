@@ -70,8 +70,12 @@ The log's **Repair tags / updates** counts show how many updated parts in verifi
 The regular add-on writes one `Actor` line per stereo reporting window when the renderer receives both eyes. To inspect an existing Nexus log, run the following from the source directory.
 
 ```powershell
-python tools/MeasurePlayer.py "path/to/addons/Nexus/Nexus.log" --windows
+python tools/MeasurePlayer.py "path/to/addons/Nexus/Nexus.log" --windows --stalls
 ```
+
+Use `--stalls` to compare the slowest movement window with the longest individual hold. They can happen at different times. The report uses windows that record movement, contain an assembled actor in at least 90% of measured pairs and have no split, reversed or mismatched poses. A five-second average can hide a 200 ms hold. Older logs without hold measurements show `null`. The window number counts completed reports in this file, while the serial can restart with a new session.
+
+During a hold, repeated pairs mean the headset received additional submissions with the same pose. A long gap between submissions can occur in that same hold. The desktop post rate uses its own clock. A slow game post in the same window may have happened before or after the hold. The timing report cannot establish which component caused it.
 
 The tool reports stereo pairs, full scenes and observed changes in the newest grouped pose timestamp per second. Coverage shows the fraction of measured pairs that included both types of part. If no group qualified, the player rate is unknown. A repeated pose can serve multiple stereo pairs. The draw counters count submitted pieces in one eye after comparing both eyes. A fresh binding uses the latest packet, which may already have been used for a previous pair. Retained draws use an older sample.
 

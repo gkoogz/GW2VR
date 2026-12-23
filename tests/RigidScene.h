@@ -434,8 +434,8 @@ public:
         const bool matched=consensus(relative_,false,relative,b);
         const auto orbit=OrbitSample::read(camera.position,camera.front,avatar.position);
         const auto step=Point::read(avatar.step);
-        stats.travel.moving=step.norm2()>0;
-        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits,step.norm2()>0);
+        stats.travel.moving=avatar.moving || step.norm2()>0;
+        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits,stats.travel.moving!=0);
         if((direct || (matched && corrected_<3)) && orbit.valid && orbit.reach>1.f &&
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;

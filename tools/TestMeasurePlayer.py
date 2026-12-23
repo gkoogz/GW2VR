@@ -1,6 +1,6 @@
 import unittest
 
-from MeasurePlayer import windows, summarize
+from MeasurePlayer import windows, summarize, movement_limits
 
 
 TAG = "2026-01-01 [GW2 VR] [INFO] "
@@ -16,6 +16,42 @@ TRAVEL = TAG + ("Travel 1. Moving / measured / aligned / step corrections / decl
 
 
 class MeasurePlayer(unittest.TestCase):
+    def test_movement_limits(self):
+        body = PLAYER.replace("255/1/2/3", "25/0/0/0")
+        posts = TAG + ("Game posts 1. Intervals 131 in 5240.00 ms. Longest 299.40 ms. "
+                       "Gaps reaching 100 / 200 ms 3/1.")
+        cadence = TAG + ("Player cadence 1. Continuous intervals / changes 389/100. "
+                         "Holds reaching 100 / 200 ms 1/1. Longest 302.00 ms. "
+                         "Early builds 2, peak launch 1.50 ms. "
+                         "In longest hold, repeated pairs 4, peak pair gap 145.00 ms.")
+        idle = TRAVEL.replace("poses 4/4/1/3/0", "poses 0/0/0/0/0")
+        rows = list(windows([WORLD, body, idle, WORLD, posts, body, TRAVEL, WORLD, cadence,
+                             body.replace("25/0/0/0", "100/0/0/0"), TRAVEL, WORLD, PLAYER, TRAVEL]))
+        limits = movement_limits(rows)
+        self.assertEqual(limits["movement_windows"], 3)
+        self.assertEqual(limits["comparable_windows"], 2)
+        self.assertEqual(limits["at_most_five_changes_per_s"], 1)
+        self.assertEqual(limits["of_those_stereo_above_five"], 1)
+        slow = limits["slowest"]
+        self.assertEqual((slow["window"], slow["serial"], slow["pose_per_s"]), (2, 1, 5))
+        self.assertEqual((slow["stereo_per_s"], slow["game_posts_per_s"]), (80, 25))
+        self.assertIsNone(slow["longest_hold_ms"])
+        self.assertEqual(limits["holds_reaching_200_ms"], 1)
+        self.assertEqual(limits["longest"]["window"], 3)
+        self.assertEqual(limits["longest"]["repeated_pairs"], 4)
+        self.assertEqual(limits["longest"]["peak_pair_gap_ms"], 145)
+        self.assertIsNone(limits["longest"]["game_posts_per_s"])
+
+    def test_limits_do_not_invent_measurements(self):
+        body = PLAYER.replace("255/1/2/3", "25/0/0/0")
+        missing = movement_limits(list(windows([WORLD, body, WORLD, PLAYER, TRAVEL])))
+        self.assertIsNone(missing["slowest"])
+        self.assertIsNone(missing["longest"])
+        self.assertIsNone(missing["holds_reaching_200_ms"])
+        self.assertEqual(missing["movement_windows"], 1)
+        self.assertEqual(missing["comparable_windows"], 0)
+        self.assertIsNone(movement_limits([])["slowest"])
+
     def test_desktop_posts_have_their_own_clock(self):
         post = TAG + ("Game posts 1. Intervals 131 in 5240.00 ms. Longest 299.40 ms. "
                       "Gaps reaching 100 / 200 ms 3/1.")

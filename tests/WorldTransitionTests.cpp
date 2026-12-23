@@ -8,6 +8,7 @@
 #include "LabControl.h"
 #include "DrawFixture.h"
 #include <dxgi1_2.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 
@@ -27,18 +28,20 @@ void logLine(ELogLevel,const char*,const char* line) {std::puts(line);}
 // tick. Each synthetic frame polls asynchronous work, so coarse sleeps
 // multiply across several polls and starve the independent XR worker of
 // recent test scenes. Use a local timer without changing system timing.
-void postInterval() {
+void postInterval(unsigned micros=5000) {
     struct Timer {
         HANDLE handle=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_MODIFY_STATE|SYNCHRONIZE);
         ~Timer() { if(handle) CloseHandle(handle); }
     };
     thread_local Timer interval;
     LARGE_INTEGER due{};
-    due.QuadPart=-50000;
+    due.QuadPart=-10LL*micros;
     if(interval.handle && SetWaitableTimer(interval.handle,&due,0,nullptr,nullptr,FALSE)) {
-        WaitForSingleObject(interval.handle,30);
-    } else Sleep(5);
+        WaitForSingleObject(interval.handle,micros/1000+25);
+    } else Sleep((micros+999)/1000);
 }
+
+#include "VisiblePlayer.inl"
 
 // Synthetic timing only. Never record game frames or user input.
 struct PairTrace {
@@ -60,6 +63,7 @@ void observePair(unsigned interval,double elapsed,bool fresh,const scenery::Play
     // The single stereo writer records the second full interval. The
     // test reads only after join, with no disk access during the run.
     if(interval!=1)return;
+    if(visible.enabled)visible.sample(value);
     if(trace.count<trace.rows.size())
         trace.rows[trace.count]={elapsed,value.changed,value.parts,value.animated,fresh};
     ++trace.count;
@@ -481,7 +485,7 @@ struct Host {
                 const bool between=drawsurvey::phase==drawsurvey::Phase::Off;
                 if(!between) drawsurvey::batch.animation().poll(ctx);
                 if(between && control.waiting) ++actor->overlap;
-                actor->draw(scene,!between,.18f*std::sin(.054f*serial));
+                actor->draw(scene,!between,visible.enabled ? visible.motion(serial) : .18f*std::sin(.054f*serial));
                 // On two of three pose-only posts the final camera report
                 // moves up 8 cm after the torso was drawn. The control
                 // supplies the displaced report at BOTH callbacks. Only
@@ -1100,7 +1104,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
-void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outfit outfit) {
+void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outfit outfit,unsigned postHz) {
     auto host=std::make_unique<Host>(gpu,outfit);
     std::printf("Character fixture. Parts %u, streamed %u, vertex bytes %u.\n",
                 outfit.parts(),outfit.streamed,host->actor->streamBytes);
@@ -1117,10 +1121,22 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
     const auto started=GetTickCount64();
     unsigned armed{},recognized{},both{},animated{},registered{},warmup{},postBase{};
     unsigned peakRows{},peakBytes{};
+    // Bound the simulated game cadence independently of the XR worker.
+    // Include the producer's own work. Late frames never bank time for
+    // back-to-back posts. The original unrestricted fixture is unchanged.
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point next{};
+    if(postHz)std::printf("Source post ceiling %u Hz.\n",postHz);
     for(;;) {
+        if(postHz) {
+            const auto remaining=std::chrono::duration_cast<std::chrono::microseconds>(next-Clock::now()).count();
+            if(remaining>0)postInterval(unsigned(remaining));
+            next=Clock::now()+std::chrono::microseconds((1000000+postHz-1)/postHz);
+        }
         auto& h=*host;
         const float phase=.054f*h.serial;
-        fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
+        if(visible.enabled)fake::setHead({});
+        else fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
         // A post can publish its last pose and switch to a new scene.
         // Follow the producer that issued the draw across that handoff.
         const auto live=drawsurvey::batch.animation().feed();
@@ -1184,6 +1200,10 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
             }
             if(vr::test::observePlayerTiming) {
                 h.xr.requestStop();h.xr.join();
+                if(visible.enabled) {
+                    fake::observePixels(nullptr);
+                    visible.verify(a.pairs);
+                }
                 trace.exportTiming(a.pairs);
             }
             expect(warmup && report.serial!=warmup && registered,"Missing camera-verified steady actor samples");
@@ -1245,9 +1265,17 @@ int main(int argc,char** argv) try {
         captureOverlays=true;
         argc-=2;
     }
-    if(argc==6 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[5],"--timeline")) {
+    if((argc==6 || argc==8) && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[argc-1],"--timeline")) {
         vr::test::observePlayerTiming=&observePair;
         --argc;
+    }
+    unsigned postHz=0;
+    if(argc==7 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[5],"--game-hz")) {
+        char* end=nullptr;
+        const auto hz=std::strtoul(argv[6],&end,10);
+        expect(end && !*end && hz>=5 && hz<=60,"Expected source rate in Hz (5 to 60)");
+        postHz=unsigned(hz);
+        argc-=2;
     }
     const bool soak=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--soak");
     const bool idle=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--idle");
@@ -1287,10 +1315,22 @@ int main(int argc,char** argv) try {
             vr::test::poseDelayMs=120;
         }
     }
-    const bool player=withHud || strafe!=StrafeCase::Off ||
+    if(argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--visible-player")) {
+        vr::test::sceneDelayMs=400;
+        vr::test::poseDelayMs=60;
+        vr::test::observePlayerTiming=&observePair;
+        visible.enabled=true;
+        outfit={7,4};
+        postHz=15;
+        fake::observePixels([](unsigned eye,const uint8_t* bytes,unsigned w,unsigned h,unsigned pitch) noexcept {
+            visible.eye(eye,bytes,w,h,pitch);
+        });
+    }
+    const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
     const bool native=argc==2 && !std::strcmp(argv[1],"--player-hardware");
     const bool actor=player || native;
+    expect(!postHz || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
     const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
     const auto sample=[](const char* phase) {
         char line[320];
@@ -1305,7 +1345,7 @@ int main(int argc,char** argv) try {
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit);
+    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit,postHz);
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());

@@ -45,6 +45,10 @@ Frame lastFrame();
 struct EyeSample {const float* rgb; unsigned width,height;};
 using ProjectionProbe=void(*)(EyeSample,EyeSample,unsigned) noexcept;
 void observeProjection(ProjectionProbe observer) noexcept;
+// Optional, test-only read of the original eye before grid filtering.
+// The mapped RGBA8 bytes are valid only for this callback.
+using PixelProbe=void(*)(unsigned eye,const uint8_t*,unsigned width,unsigned height,unsigned pitch) noexcept;
+void observePixels(PixelProbe observer) noexcept;
 #ifdef GW2VR_TEST_HANDOFF
 // Test-only rendezvous after both swapchain images have been submitted.
 void onNextPair(void (*deliver)());

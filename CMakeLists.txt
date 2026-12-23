@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.11 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.12 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -255,10 +255,12 @@ if(BUILD_TESTING)
     add_test(NAME PlayerBusySceneSoftware COMMAND WorldTransitionTests --warp --strafe-busy 68 31)
     add_test(NAME PlayerSaturatedSceneSoftware COMMAND WorldTransitionTests --warp --strafe-saturated 400 60)
     add_test(NAME PlayerBusyHudSoftware COMMAND WorldTransitionTests --warp --strafe-busy-hud 68 31 --timeline)
+    add_test(NAME PlayerSlowGameSoftware COMMAND WorldTransitionTests --warp --strafe-layered 400 60 --game-hz 10 --timeline)
+    add_test(NAME PlayerVisibleSoftware COMMAND WorldTransitionTests --warp --visible-player)
     set_tests_properties(PlayerPipelineSoftware PlayerHudSoftware PlayerStrafeSoftware PlayerStrafeControlSoftware
         PlayerStrafeDelayedSoftware PlayerPendingSceneSoftware PlayerMotionHudSoftware PlayerPendingHudSoftware
         PlayerLayeredOutfitSoftware PlayerHeavyOutfitSoftware PlayerSparseOutfitSoftware
-        PlayerBusySceneSoftware PlayerSaturatedSceneSoftware PlayerBusyHudSoftware
+        PlayerBusySceneSoftware PlayerSaturatedSceneSoftware PlayerBusyHudSoftware PlayerSlowGameSoftware PlayerVisibleSoftware
         PROPERTIES SKIP_RETURN_CODE 77 LABELS "offline-vr" TIMEOUT 50 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
     set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)

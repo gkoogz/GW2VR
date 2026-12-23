@@ -389,7 +389,7 @@ struct AnimationFeed {
         scenery::Registration stats;
         f.registered=f.conflict=false;
         const auto step=scenery::Point::read(f.player.step);
-        stats.travel.moving=step.norm2()>0;
+        stats.travel.moving=f.player.moving || step.norm2()>0;
         if(!f.player.valid || !reference.valid() || f.count<4) return stats;
         const auto reported=scenery::Rigid::from(f.camera);
         const auto orbit=OrbitSample::read(f.camera.position,f.camera.front,f.player.position);
@@ -410,7 +410,7 @@ struct AnimationFeed {
         stats.absolute=unsigned(views.size());
         scenery::Rigid pose;
         if(Match::consensus(views,true,pose,stats.inliers)) {
-            metric.adjust(pose,reported,orbit,reference.unitsPerMeter,step.norm2()>0);
+            metric.adjust(pose,reported,orbit,reference.unitsPerMeter,stats.travel.moving!=0);
             const bool calibrated=metric.known(reference.unitsPerMeter);
             Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
             // End-of-world camera reports can have moved during effects.

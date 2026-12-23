@@ -109,6 +109,44 @@ void poseRecovery(Replay& xr,const good_render::Camera& camera,float travel) {
     // the previous labels, even when the lens and the frame number agree.
     const auto poses=xr.native.poseCoverage();
     expect(lit.poseRepair() && poses.moved.any(),"Missing repair witness");
+    // Once the next full scene catches up there is no pose correction.
+    // Its tag views are still valid. Binding them must be indistinguishable
+    // from passing no tags, including pixels that were previously repaired.
+    for(int side:{-1,1}) for(unsigned path=0;path<3;++path) {
+        Eye still;
+        still.position[0]=side*.032f;still.down=-lens.tanY;still.up=lens.tanY;
+        std::vector<uint32_t> baseline(size_t(w)*h);
+        for(unsigned trial=0;trial<2;++trial) {
+            xr.native.draw(ctx,target.Get(),w,h,still);
+            auto coverage=trial?xr.native.poseCoverage():PoseCoverage{};
+            expect(!coverage.moved.any() && (!trial || (coverage.depth && coverage.labels)),
+                   "Expected an unchanged actor with a measured reference");
+            expect(lit.draw(ctx,target.Get(),w,h,still,frame,xr.native.depthView(),
+                true,false,false,false,true,path==2?nullptr:xr.native.walkingDepth(),path==0,side>0,
+                LitStereo::Layer::Combined,coverage) && !lit.poseRepair() && !lit.poseLighting(),
+                "Unchanged pose ran motion repair");
+            ComPtr<ID3D11ShaderResourceView> bound;
+            for(UINT slot:{28u,29u}) {
+                ctx->PSGetShaderResources(slot,1,bound.GetAddressOf());
+                expect(!bound,"Pose pixel input leaked");
+                ctx->CSGetShaderResources(slot,1,bound.GetAddressOf());
+                expect(!bound,"Pose compute input leaked");
+            }
+            ctx->CopyResource(stage.Get(),output.Get());
+            D3D11_MAPPED_SUBRESOURCE read{};
+            expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&read)),"Unchanged pose readback");
+            bool same=true;
+            for(UINT y=0;y<h;++y) {
+                auto* row=static_cast<const uint8_t*>(read.pData)+size_t(y)*read.RowPitch;
+                auto* saved=baseline.data()+size_t(y)*w;
+                if(!trial) std::memcpy(saved,row,w*4);
+                else if(std::memcmp(saved,row,w*4))same=false;
+            }
+            ctx->Unmap(stage.Get(),0);
+            expect(same,"Inactive pose inputs changed eye pixels");
+        }
+    }
+    std::printf("Unchanged pose. Both eyes and three paths matched all %u pixels.\n",w*h*6);
     ++frame.info.generation;
     Eye next;
     next.down=-lens.tanY;next.up=lens.tanY;

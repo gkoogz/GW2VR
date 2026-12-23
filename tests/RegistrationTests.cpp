@@ -375,6 +375,36 @@ void travelChecks() {
     const auto c=orbit(0,-.18f);
     const auto report=Rigid::from(c);
     const auto arm=OrbitSample::read(c.position,c.front,avatar.position);
+    // A throttled producer still shows walking. Do not let a displacement
+    // parallel to the vector from the world origin masquerade as zoom.
+    for(double delay:{86.,100.,160.,250.,500.}) {
+        WalkTravel slow;
+        WalkAvatar start{{0,0,0},true};
+        slow.finish(start,1,&c);
+        start.position[0]=float(.005*delay);
+        const auto sample=slow.sample(start,1+delay);
+        expect(sample.moving && !moved(sample) && !sample.previous.valid,
+               "A slow post lost motion or supplied a stale camera witness");
+        auto measured=report;
+        auto radial=report;
+        radial.p={100,0,0};
+        measured.p={100.10f,0,0};
+        ViewRegistration::Metric ordinary{},held{};
+        ordinary.units=held.units=1;
+        auto control=measured;
+        ordinary.adjust(control,radial,arm,1,false);
+        held.adjust(measured,radial,arm,1,sample.moving);
+        expect(std::abs(ordinary.units-1.f)>.0005f && held.units==1 &&
+               std::abs(measured.p.x-100.10f)<.0001f,
+               "Radial travel changed the calibrated world scale");
+        start.position[0]=0;
+        expect(!slow.sample(start,1+delay).moving,"Stationary low-rate frame counted as travel");
+        start.position[0]=10;
+        expect(!slow.sample(start,1+delay).moving,"A teleport counted as slow motion");
+        expect(!slow.sample(sample,502).moving,"Paused motion outlived the measurement interval");
+        slow.reset();
+        expect(!slow.sample(sample,1+delay).moving,"Old movement crossed a map change");
+    }
     for(int k=0;k<9;++k) {
         auto pose=report;
         pose.p.x+=.12f;

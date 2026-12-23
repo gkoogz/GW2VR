@@ -247,6 +247,44 @@ def performance(rows):
                 gpu_samples=gpu, gpu_mean_ms=round(gpu_ms / gpu, 2) if gpu else None)
 
 
+def movement_limits(rows):
+    """Find sustained low rates and short freezes without mixing in idle periods.
+
+    A slow stereo frame can occur *inside* a hold with other repeated pairs.
+    Record both facts. A desktop gap in the same reporting interval is
+    context, not proof that the two events overlapped.
+    """
+    moving = [(i, r) for i, r in enumerate(rows, 1)
+              if r.get("moving_scenes") or r.get("moving_poses")]
+    measured = [(i, r) for i, r in moving if r["pairs"] and 10*r["joined"] >= 9*r["pairs"]
+                and not (r["mixed"] or r["eye_mismatch"] or r["backward"])]
+    slow = [(i, r) for i, r in measured if 1000*r["changes"] <= 5*r["elapsed_ms"]]
+    holds = [(i, r) for i, r in measured if r.get("continuous")]
+
+    def details(item):
+        if not item:
+            return None
+        i, r = item
+        hz = 1000/r["elapsed_ms"]
+        post_hz = r["post_intervals"]*1000/r["post_ms"] if r.get("post_ms") else None
+        return dict(window=i, serial=r["serial"],
+                    pose_per_s=round(r["changes"]*hz, 2), stereo_per_s=round(r["intervals"]*hz, 2),
+                    scenes_per_s=round(r["scenes"]*hz, 2),
+                    game_posts_per_s=round(post_hz, 2) if post_hz is not None else None,
+                    game_peak_gap_ms=r.get("post_longest_ms"),
+                    gpu_mean_ms=r.get("gpu_mean_ms") if r.get("gpu_samples") else None,
+                    withheld=r.get("withheld"), longest_hold_ms=r.get("longest_ms"),
+                    repeated_pairs=r.get("repeated_pairs"), peak_pair_gap_ms=r.get("pair_gap_ms"))
+
+    return dict(movement_windows=len(moving), comparable_windows=len(measured),
+                at_most_five_changes_per_s=len(slow),
+                of_those_stereo_above_five=sum(1000*r["intervals"] > 5*r["elapsed_ms"] for _, r in slow),
+                slowest=details(min(measured, key=lambda t: t[1]["changes"]/t[1]["elapsed_ms"], default=None)),
+                windows_with_hold_timing=len(holds),
+                holds_reaching_200_ms=sum(r["holds_200"] for _, r in holds) if holds else None,
+                longest=details(max(holds, key=lambda t: t[1]["longest_ms"], default=None)))
+
+
 def summarize(rows):
     if not rows:
         return {"windows": 0, "status": "No complete paired GW2 VR actor and stereo reports"}
@@ -313,10 +351,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--windows", action="store_true", help="Include per-window counts")
+    parser.add_argument("--stalls", action="store_true", help="Compare game, stereo and player rates during movement")
     args = parser.parse_args()
     with args.log.open(encoding="utf-8-sig", errors="replace") as file:
         rows = list(windows(file))
     result = summarize(rows)
+    if args.stalls:
+        result["movement_limits"] = movement_limits(rows)
     if args.windows:
         result["measurements"] = rows
     print(json.dumps(result, indent=2, allow_nan=False))

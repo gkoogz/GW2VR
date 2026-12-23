@@ -3788,8 +3788,13 @@ public:
         } else archive_.invalidate();
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
-        const bool moved=holesOnly && actors.depth && actors.depth==reference_.taggedDepth.Get() &&
-            reference_.belongsTo(frame) && actors.moved.any() && format(actors.labels,w,h)==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+        // A fresh scene can briefly show its original pose. Keep the
+        // same valid depth and tag views bound across that transition.
+        // Swapping to null views can trigger expensive shader work on
+        // first use. Only the moved mask enables ownership or relighting.
+        const bool tagged=holesOnly && actors.depth && actors.depth==reference_.taggedDepth.Get() &&
+            reference_.belongsTo(frame) && format(actors.labels,w,h)==DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+        const bool moved=tagged && actors.moved.any();
         ID3D11ShaderResourceView* poses[]{actors.depth,actors.labels};
         if(moved) {data.flags|=32768u;data.moved=actors.moved;poseRepair_=true;}
         const bool neighbours=moved && carryLight && reference_.neutral;
@@ -3828,7 +3833,7 @@ public:
             if(data.sceneOrigin[3]>0) ctx->PSSetShaderResources(23,2,archive);
         }
         if(mask) ctx->PSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
-        if(moved) ctx->PSSetShaderResources(28,2,poses);
+        if(tagged) ctx->PSSetShaderResources(28,2,poses);
         if(scatter) {
             dense_=true;
             constexpr UINT clear[4]{};
@@ -3836,7 +3841,7 @@ public:
             ctx->CSSetShader(coverageCS_.Get(),nullptr,0);
             ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
             ctx->CSSetShaderResources(1,2,input+1);
-            if(moved) ctx->CSSetShaderResources(28,2,poses);
+            if(tagged) ctx->CSSetShaderResources(28,2,poses);
             if(mask) ctx->CSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
             ctx->CSSetUnorderedAccessViews(0,1,candidates_.GetAddressOf(),nullptr);
             ctx->Dispatch((f.width+15)/16,(f.height+15)/16,1);
@@ -3844,7 +3849,7 @@ public:
             ID3D11Buffer* noCB=nullptr;
             ctx->CSSetUnorderedAccessViews(0,1,&noUav,nullptr);
             ctx->CSSetShaderResources(1,2,none);
-            if(moved) ctx->CSSetShaderResources(28,2,none);
+            if(tagged) ctx->CSSetShaderResources(28,2,none);
             if(mask) ctx->CSSetShaderResources(7,1,none);
             ctx->CSSetConstantBuffers(0,1,&noCB);
             ctx->CSSetShader(nullptr,nullptr,0);
@@ -3961,7 +3966,7 @@ public:
             ctx->RSSetState(nullptr);
         }
         if(mask) ctx->PSSetShaderResources(7,1,none);
-        if(moved) ctx->PSSetShaderResources(28,2,none);
+        if(tagged) ctx->PSSetShaderResources(28,2,none);
         return true;
     }
 };

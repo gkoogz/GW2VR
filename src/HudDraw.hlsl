@@ -89,7 +89,7 @@ float4 readInk(float2 uv,Vertex v) {
     // game's per-pixel visibility test, including a partially hidden row.
     [branch] if(v.sheet.z>0){
         float4 glyph=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0);
-        return printed.a>0 ? glyph*v.sheet.z:0;
+        printed=printed.a>0 ? glyph*v.sheet.z:0;
     }
     return printed;
 }
@@ -109,7 +109,7 @@ float4 filteredInk(Vertex v) {
     return result;
 }
 float3 decode(float3 c) {
-    return lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c));
+    return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));
 }
 float4 ps(Vertex v):SV_Target {
     // Pixels hold premultiplied display RGB. Undo premultiplication
