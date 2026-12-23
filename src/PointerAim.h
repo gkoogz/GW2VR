@@ -181,7 +181,8 @@ struct DeskPointer {
 class PointerAim {
     DeskPointer pointer_{};
     good_render::Camera previous_{};
-    float feet_[3]{},arm_[3]{};
+    float feet_[3]{},arm_[3]{},deskYaw_{};
+    bool deskRegistered_{};
     PointerField field_{};
     PointerContact contact_{};
     PointerSurface surface_{};
@@ -192,6 +193,18 @@ class PointerAim {
     }
     static float distance(const float* a,const float* b) noexcept {
         return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+    }
+    // The seat follows the desk around the player. Compare boom
+    // offsets in a shared heading, or a normal fast turn on a long arm
+    // can look like a camera cut and reset the pick to twenty metres.
+    bool sameArm(const float* current,const PointerView& view) const noexcept {
+        if(view.recentered!=deskRegistered_)return false;
+        if(!view.recentered)return distance(current,arm_)<=.35f;
+        const float angle=view.deskYaw-deskYaw_;
+        const float c=std::cos(angle),s=std::sin(angle);
+        if(!(c>.85f))return false;
+        const float rotated[]{c*arm_[0]-s*arm_[2],arm_[1],s*arm_[0]+c*arm_[2]};
+        return distance(current,rotated)<=.35f;
     }
 public:
     void reset() noexcept {*this={};}
@@ -257,7 +270,7 @@ private:
         const bool retained=time_ && now>=time_ && now-lastVisible_<=500 &&
             pointer_.epoch==headset->epoch && pointer_.orbit==headset->orbit &&
             sameLens(lens,pointer_.map.game) && distance(avatar,feet_)<=2.5f &&
-            (headset->orbit || distance(arm,arm_)<=.35f) &&
+            (headset->orbit || sameArm(arm,*headset)) &&
             relativeCamera(previous_,current,step) && step.rotation[8]>.85f &&
             (resuming || now-time_<=180 || distance(previous_.position,current.position)<1.f);
         if(!pointer_.place(*headset,current,lens,arm,retained)) {
@@ -283,6 +296,7 @@ private:
         previous_=current;time_=now;
         std::copy_n(avatar,3,feet_);
         std::copy_n(arm,3,arm_);
+        deskRegistered_=headset->recentered;deskYaw_=headset->deskYaw;
         return field_;
     }
 };

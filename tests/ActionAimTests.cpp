@@ -1,5 +1,6 @@
 #include "MouseWindow.h"
 #include "GroundAim.inl"
+#include "GroundPan.inl"
 
 static BOOL WINAPI sampleOS(POINT* p) { *p=cursorPos; return TRUE; }
 static bool same(POINT a,POINT b) {return a.x==b.x && a.y==b.y;}
@@ -248,6 +249,7 @@ int main(){
     std::puts("PASS: unchanged keys, moving hand, control pixels, game-only reads and inactive contexts.");
     reset();worldPointer=false;enableFor(nullptr);
     checkGround();
+    checkPan();
     if(messages)UnhookWindowsHookEx(messages);
     DestroyWindow(w);
     return 0;
