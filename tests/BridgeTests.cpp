@@ -335,6 +335,18 @@ void settingsTest() {
 int main(int argc,char** argv) try {
     const bool warp=vr::test::software(argc,argv,true);
     {
+        using vr::detail::transferPlanes;
+        expect(transferPlanes(true,true,false,false).empty(),"Steering locked unchanged UI");
+        auto ui=transferPlanes(true,true,false,true);
+        auto cursor=transferPlanes(true,true,true,false);
+        auto both=transferPlanes(true,true,true,true);
+        auto depth=transferPlanes(false,true,false,false);
+        auto flat=transferPlanes(false,false,false,false);
+        expect(ui.first==1 && ui.last==2 && cursor.first==0 && cursor.last==1 &&
+               both.first==0 && both.last==2 && depth.first==0 && depth.last==3 &&
+               flat.first==0 && flat.last==1,"Wrong pointer, HUD, depth or flat transfer locks");
+    }
+    {
         struct Packet {bool ready=true,available=true;};
         Packet a{},b{};
         using P=vr::detail::Pickup;
@@ -557,6 +569,14 @@ int main(int argc,char** argv) try {
         expect(xr.frame.hud==hud && xr.frame.hudColor && !xr.frame.depth && !xr.frame.info.pointerTile.cols &&
                other.read(xr.frame.hudColor.Get(),222,100)==0xAA115577 &&
                other.read(xr.frame.hudColor.Get(),639,479)==0xAA115577,"HUD or its window strip depended on a visible cursor");
+        auto sequence=xr.frame.info.sequence;
+        auto cached=xr.frame.hudColor;
+        cameraFeed.onWorld(m);
+        expect(cameraFeed.publish(color.Get(),-1,-1,DeskDrag::Follow,false,{},ui),"Steer with unchanged HUD");
+        take();
+        expect(xr.frame.hud==hud && xr.frame.hudColor==cached && !xr.frame.depth &&
+               xr.frame.info.sequence==sequence+1 && other.read(cached.Get(),639,479)==0xAA115577,
+               "Steering without a copy froze the camera or lost the cached UI");
         cameraFeed.onWorld(m);
         expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Follow,true,{x,y,4.f},ui),"HUD and cursor");
         take();

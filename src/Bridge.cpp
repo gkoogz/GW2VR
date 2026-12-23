@@ -121,9 +121,10 @@ struct Surface {
 using Surfaces = std::array<Surface, 3>; // final, pre-HUD, linear depth
 struct Locks {
     Surfaces& planes;
-    size_t acquired = 0;
-    bool take(size_t count) {
-        while (acquired < count) {
+    size_t first=0,acquired=0;
+    bool take(detail::TransferPlanes range) {
+        first=acquired=range.first;
+        while (acquired < range.last) {
             HRESULT hr = planes[acquired].gate->AcquireSync(0, 0);
             if (hr == WAIT_TIMEOUT) return false;
             if (hr != S_OK) throw std::runtime_error("Lost shared GPU frame. Restart VR.");
@@ -131,7 +132,7 @@ struct Locks {
         }
         return true;
     }
-    ~Locks() { while (acquired) planes[--acquired].gate->ReleaseSync(0); }
+    ~Locks() { while (acquired>first) planes[--acquired].gate->ReleaseSync(0); }
 };
 } // namespace
 
@@ -381,11 +382,12 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
             return false;
         }
     }
-    ComPtr<ID3D11DeviceContext> ctx;
-    device->GetImmediateContext(&ctx);
+    const bool uploadHud=hud && out->hud!=overlay.layout;
+    const auto copies=detail::transferPlanes(camera,stereo,pointing,uploadHud);
     Locks locks{out->planes};
-    const size_t count=camera ? (hud ? 2 : size_t(pointing)) : stereo ? 3 : 1;
-    if (!locks.take(count)) { ++skipped; return false; }
+    if (!locks.take(copies)) { ++skipped; return false; }
+    ComPtr<ID3D11DeviceContext> ctx;
+    if(!copies.empty()) device->GetImmediateContext(&ctx);
     if(pointing) {
         const D3D11_BOX region{UINT(tile.left),UINT(tile.top),0,
                                UINT(tile.left+tile.cols),UINT(tile.top+tile.rows),1};
@@ -395,10 +397,10 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         ctx->CopyResource(out->planes[1].tex.Get(), world_.Get());
         ctx->CopyResource(out->planes[2].tex.Get(), depth_.Get());
     }
-    if(hud && out->hud!=overlay.layout)
+    if(uploadHud)
         copyHud(ctx.Get(),out->planes[1].tex.Get(),overlay.color,*overlay.layout);
     out->hud=hud ? overlay.layout:nullptr;
-    if(count) ctx->Flush();
+    if(!copies.empty()) ctx->Flush();
     out->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
@@ -491,23 +493,21 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
         source_->generation=packet;
     }
     const bool stereo = !camera && packet->info.zFar > 0;
-    const size_t count = stereo ? 3 : hud ? 2 : 1;
-    Locks locks{source_->input};
-    if (!locks.take(count)) return false;
     // A hidden mouse must not disable HUD updates or touch old pointer data.
     const bool pointer=camera && packet->info.pointerTile.cols>0;
-    bool transferred=false;
-    for (size_t i = (camera && !pointer) ? 1 : 0; i < count; ++i) {
+    const bool downloadHud=hud && source_->copiedHud.lock()!=packet->hud;
+    const auto copies=detail::transferPlanes(camera,stereo,pointer,downloadHud);
+    Locks locks{source_->input};
+    if (!locks.take(copies)) return false;
+    for (size_t i=copies.first;i<copies.last;++i) {
         auto* dst=source_->local[i].Get();
         auto* src=source_->input[i].tex.Get();
         if(hud && i==1){
-            if(source_->copiedHud.lock()==packet->hud)continue;
             copyHud(ctx,dst,src,*packet->hud);
             source_->copiedHud=packet->hud;
         } else ctx->CopyResource(dst,src);
-        transferred=true;
     }
-    if(transferred)ctx->Flush();
+    if(!copies.empty())ctx->Flush();
     frame.info = packet->info;
     frame.color = camera ? nullptr : source_->views[0].Get();
     frame.world = stereo ? source_->views[1].Get() : nullptr;

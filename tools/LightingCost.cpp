@@ -2,6 +2,7 @@
 // Default: wall time for a warmed WARP eye, excluding shader creation,
 // file reads, initial uploads, measurement and readback. With --gpu,
 // measure the shared lighting work and one eye separately with timestamps.
+// --gpu-spaced isolates successive eyes by two seconds, including warmup.
 // Neither mode measures a complete game frame or headset FPS.
 #include "LitStereo.h"
 #include <algorithm>
@@ -83,7 +84,7 @@ struct Cost {
             input[y*side+x]=input[j*w+i];
         }
     }
-    void run(unsigned id,unsigned count,unsigned world,unsigned display) {
+    void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced) {
         std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
         Sample scene{};
         scene.separated=true;
@@ -167,6 +168,9 @@ struct Cost {
         const auto layer=std::filesystem::exists(prefix+"refracted-depth.f32")
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         for(unsigned i=0;i<count+2;++i) {
+            // Outside the measured region. Never queue a run's worth of
+            // eyes or spin the CPU between individual offline samples.
+            if(spaced) Sleep(2000);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
             finish();
@@ -206,7 +210,8 @@ struct Cost {
 };
 }
 int main(int argc,char** argv) try {
-    const bool hardware=argc>1 && std::string(argv[1])=="--gpu";
+    const bool spaced=argc>1 && std::string(argv[1])=="--gpu-spaced";
+    const bool hardware=spaced || (argc>1 && std::string(argv[1])=="--gpu");
     int start=hardware?2:1;
     unsigned world=0,display=0;
     if(argc>=start+3 && std::string(argv[start])=="--scale") {
@@ -214,7 +219,7 @@ int main(int argc,char** argv) try {
         require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
         start+=3;
     }
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
@@ -223,7 +228,7 @@ int main(int argc,char** argv) try {
     std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
-        app.run(pose,repeats,world,display);
+        app.run(pose,repeats,world,display,spaced);
     }
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

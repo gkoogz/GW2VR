@@ -27,6 +27,7 @@ class HudDraw {
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11RasterizerState> raster_;
     std::shared_ptr<const HudFrame> frame_;
+    uint64_t lastFreshPair_{};
     // One strip per band. Shorter spans need fewer vertices. Keep the
     // window overlay last in the largest group.
     static constexpr std::array<unsigned,4> columns{12,32,64,96};
@@ -43,6 +44,7 @@ public:
         float scale{};
         bool hud{},names{};
         float nameScale=1;
+        bool displayOnly{};
         // Match mapHover. The grid always holds the original physical
         // hand sample, even after locating a newer 3D world ray.
         const HudPlacement* control(const FrameInfo& f) const noexcept {
@@ -58,7 +60,7 @@ public:
             return true;
         }
         const HudPlacement* over(float x,float y) const noexcept {
-            if(!hud || !image || !image->hud)return nullptr;
+            if(displayOnly || !hud || !image || !image->hud)return nullptr;
             switch(image->hud->over(x,y)) {
                 case HudPlane::Skills:return &skills;
                 case HudPlane::Panel:return &panel;
@@ -68,6 +70,7 @@ public:
     };
     // Submitted area of the HUD mesh relative to one native layer.
     float panelArea() const noexcept {return panelArea_;}
+    void interrupt() noexcept {lastFreshPair_=0;}
     Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&,

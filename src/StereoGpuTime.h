@@ -5,13 +5,28 @@
 #include <utility>
 
 namespace vr {
+// A four-pair interval is inexpensive on a healthy display but can
+// take seconds on a struggling one. Only one query set may be in flight.
+class StereoSampleInterval {
+    uint64_t last_{};
+    unsigned count_{};
+public:
+    bool begin(uint64_t now,bool busy) noexcept {
+        const bool regular=(++count_%4)==0;
+        const bool overdue=now && (!last_ || now<last_ || now-last_>=180);
+        if(busy || (!regular && !overdue))return false;
+        last_=now;
+        count_=0;
+        return true;
+    }
+};
 // One query set on the private headset device. Time only commands for
 // the two eye draws, including any GPU scheduling gap between them.
 // Skip a sample if the previous result isn't ready. Never wait or flush.
 class StereoGpuTime {
     Microsoft::WRL::ComPtr<ID3D11Query> clock_,start_,end_;
     uint64_t generation_{},tag_{},measuredTag_{};
-    unsigned count_{};
+    StereoSampleInterval interval_;
     bool unavailable_{},pending_{},active_{};
     float measured_{};
     bool init(ID3D11DeviceContext* ctx) noexcept {
@@ -37,11 +52,10 @@ class StereoGpuTime {
         measured_=float(1000.*double(last-first)/double(freq.Frequency));
     }
 public:
-    void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0) noexcept {
+    void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0,uint64_t adaptiveMs=0) noexcept {
         if(!ctx || !generation || active_ || unavailable_) return;
         if(pending_) collect(ctx,generation);
-        if(++count_%4)return;
-        if(pending_ || unavailable_) return;
+        if(!interval_.begin(adaptiveMs,pending_ || unavailable_))return;
         if(!clock_ && !init(ctx)) {unavailable_=true;return;}
         generation_=generation;tag_=tag;
         active_=true;

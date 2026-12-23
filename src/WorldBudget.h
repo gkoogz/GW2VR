@@ -8,12 +8,15 @@ namespace vr {
 class WorldBudget {
     EyeSizePair output_{},world_{};
     unsigned percent_=100,minimum_=100,high_{},low_{};
-    uint64_t generation_{},revision_{},lastSample_{},changed_{},quiet_{};
+    uint64_t generation_{},revision_{},lastPair_{},lastSample_{},changed_{},quiet_{};
+    unsigned unanswered_{};
     float period_=0;
     bool enabled_{};
     void clearVotes() noexcept { high_=low_=0; quiet_=0; }
     void select(unsigned percent,uint64_t now) noexcept {
         clearVotes();
+        lastPair_=lastSample_=0;
+        unanswered_=0;
         percent_=std::clamp(percent,minimum_,100u);
         changed_=now;
         world_=output_;
@@ -48,7 +51,6 @@ public:
             floor(output.eye[i].width,limits.recommended[i].width);
             floor(output.eye[i].height,limits.recommended[i].height);
         }
-        lastSample_=0;
         if(!resume) period_=0;
         select(resume ? percent_ : 100u,now);
     }
@@ -56,14 +58,28 @@ public:
     // active dimensions can vote. No timers, sleeps or CPU/GPU fences here.
     void sample(uint64_t now,float displayMs,float gpuMs,uint64_t tag) noexcept {
         if(!enabled_ || minimum_==100 || now<changed_)return;
+        // This is called on every projected pair, including the ones
+        // without a query result. Separate an actual gap in presentation
+        // from a timestamp which naturally spans several slow pairs.
+        if(lastPair_ && (now<lastPair_ || now-lastPair_>1200)) {
+            clearVotes();lastSample_=0;unanswered_=0;
+        }
+        lastPair_=now;
+        unanswered_=std::min(unanswered_+1,9u);
         if(displayMs>=4.f && displayMs<=22.3f)
             period_=period_ ? std::min(period_,displayMs) : displayMs;
         // An overloaded runtime may only report missed intervals for
         // several seconds at startup. Start conservatively at 60 Hz
         // until the runtime supplies a faster display period.
-        else if(!period_ && displayMs>22.3f && displayMs<=250.f)period_=1000.f/60;
+        else if(!period_ && displayMs>22.3f && displayMs<=1000.f)period_=1000.f/60;
         if(!period_ || tag!=revision_ || !(gpuMs>=.05f && gpuMs<=500.f))return;
-        if(lastSample_ && (now<lastSample_ || now-lastSample_>1200))clearVotes();
+        if(lastSample_ && now-lastSample_>1200) {
+            // Never raise resolution on sparse evidence. Keep at most
+            // one earlier overload vote for a bounded number of pairs.
+            low_=0;quiet_=0;
+            if(unanswered_>8 || now-lastSample_>4200)high_=0;
+        }
+        unanswered_=0;
         lastSample_=now;
         const float budget=.74f*period_;
         if(gpuMs>1.12f*budget) {

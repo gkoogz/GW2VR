@@ -2,6 +2,7 @@
 // real mouse or keyboard, game, headset or user preference file is involved.
 #include "EyeResolutionControl.h"
 #include "WorldBudget.h"
+#include "StereoGpuTime.h"
 #include "XrVisibility.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -60,6 +61,50 @@ void lensMask() {
     mask.invalidate(0);
     expect(mask.forEye(session,0,fov) && maskReads[0]==6,"Valid mask could not recover");
 }
+// Simulate the time between actual presented pairs. GPU answers can
+// arrive every fourth pair or later without a single gap in playback.
+void severeLoad() {
+    const auto limits=frameLimits();
+    StereoSampleInterval cadence;
+    expect(cadence.begin(1000,false) && !cadence.begin(1012,false) && !cadence.begin(1025,false) &&
+           !cadence.begin(1037,false) && cadence.begin(1050,false),"Unexpected sampling rate at 80 Hz");
+    expect(!cadence.begin(1550,true) && !cadence.begin(2050,true) && cadence.begin(2550,false) &&
+           cadence.begin(3050,false),"Slow sampling blocked the next available query");
+    unsigned missed=0;
+    for(unsigned rate=2;rate<=5;++rate)for(unsigned stride:{4u,7u}) {
+        for(unsigned display:{12u,1000u/rate}) {
+            WorldBudget b;
+            const auto output=limits.resolve(.6f);
+            b.configure(output,limits,true,11,0);
+            unsigned first=0;
+            for(unsigned i=1;i<=stride*4;++i) {
+                const auto now=uint64_t(i)*1000/rate;
+                b.sample(now,float(display),i%stride ? 0.f : 120.f,b.revision());
+                if(!first && b.percent()<100)first=i;
+            }
+            if(first!=stride*2 || b.percent()!=70 || b.world().eye[0]!=EyeExtent{1275,1275} ||
+               b.world().eye[1]!=b.world().eye[0]) ++missed;
+        }
+    }
+    std::printf("World load. 2 through 5 stereo pairs per second, slow responses missed %u of 16.\n",missed);
+    expect(!missed,"Repeated GPU overload ignored at low rates");
+    WorldBudget b;
+    b.configure(limits.resolve(1.f),limits,true,41,0);
+    const auto tag=b.revision();
+    // Lengthy CPU work or a missing timestamp does not implicate the GPU.
+    for(unsigned i=1;i<=32;++i)b.sample(500*i,500.f,i%4?0.f:3.f,tag);
+    expect(b.percent()==100,"Reduced quality on a CPU stall");
+    b.sample(16500,500.f,110.f,tag);
+    b.sample(18700,500.f,110.f,tag);
+    expect(b.percent()==100,"Votes survived a pause");
+    for(unsigned i=1;i<=12;++i)b.sample(18700+500*i,500.f,0.f,tag);
+    b.sample(25200,500.f,110.f,tag);
+    expect(b.percent()==100,"Votes survived an extended loss of timestamps");
+    b.sample(25700,500.f,110.f,tag);
+    expect(b.percent()==55,"No response to renewed GPU pressure");
+    for(unsigned i=1;i<=32;++i)b.sample(25700+500*i,500.f,100.f,tag);
+    expect(b.percent()==55,"Pressured a new size with delayed results");
+}
 void pressure() {
     auto limits=frameLimits();
     const auto output=limits.resolve(1.f);
@@ -103,10 +148,10 @@ void pressure() {
     expect(missed.percent()<100 && missed.period()<=16.67f,"Sluggish runtime disabled recovery at start");
     missed.sample(500,12.5f,0.f,0);
     expect(missed.period()==12.5f,"Retained startup period after recovery");
-    const auto small=limits.resolve(1,900);
-    b.configure(small,limits,true,13,40100);
+    const auto smallEye=limits.resolve(1,900);
+    b.configure(smallEye,limits,true,13,40100);
     for(unsigned i=402;i<500;++i)b.sample(i*100,12.5f,64.f,b.revision());
-    expect(b.world().sameSize(small),"downscaled a small custom size");
+    expect(b.world().sameSize(smallEye),"downscaled a small custom size");
     limits.recommended[1]={2400,1800};
     const auto unequal=limits.resolve(1);
     b.configure(unequal,limits,true,14,50100);
@@ -249,7 +294,7 @@ struct Menu {
 
 int main() try {
     persistence();
-    pressure();lensMask();
+    pressure();severeLoad();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

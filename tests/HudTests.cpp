@@ -1133,6 +1133,45 @@ struct Fixture {
                    "Labels vanished while the coherent HUD was still available");
         }
         expect(!prep(1466).image,"Retained labels beyond the handoff");
+        // Replay both observed startup gaps. One pair consumed an
+        // already-pending new layout, the other only had the last one.
+        f->decodedMs=f->time;
+        sample.info.capturedMs=f->time;
+        const auto resume=[&](uint64_t time) {
+            auto delayed=prep(time);
+            expect(delayed.displayOnly && delayed.image && delayed.names &&
+                   !delayed.over(960.5f/1920,1000.5f/1080) &&
+                   !sample.hud->current(time,sample.info.generation),"Expired HUD accepted input");
+            auto a=eye(le,le,f->camera,delayed),b=eye(re,re,f->camera,delayed);
+            expect(a.nearName.count==l.nearName.count && b.nearName.count==r.nearName.count &&
+                   a.skill.count==l.skill.count && b.skill.count==r.skill.count,
+                   "Missing name or skills on first pair after a stall");
+            expect(!prep(time+1).image && !prep(time+20).image,"Repeated stale interface");
+        };
+        expect(prep().image,"Missing initial UI");
+        resume(1575);
+        expect(prep().image,"Missing repeated UI");
+        auto newer=std::make_shared<HudFrame>(*f);
+        ++newer->sequence;
+        newer->decodedMs=newer->time=sample.info.capturedMs=1247;
+        sample.hud=newer;
+        resume(1575);
+        expect(prep(1248).image,"Missing fresh UI");
+        sample.hud=f;sample.info.capturedMs=f->time;
+        expect(!prep(1500).image,"Rewound the UI after a stall");
+        expect(prep().image && !prep(1601).image,"Unbounded stall");
+        expect(prep().image,"Missing UI before interrupt");
+        draw.interrupt();
+        expect(!prep(1500).image,"Interrupted view retained UI");
+        expect(prep().image,"Missing UI before map change");
+        ++sample.info.generation;
+        expect(!prep(1500).image,"Resumed across generation");
+        --sample.info.generation;
+        expect(prep().image,"Missing UI before game refresh");
+        sample.info.capturedMs=1480;
+        expect(!prep(1500).image,"Extended stale UI over a fresh game frame");
+        sample.info.capturedMs=0;
+        std::puts("PASS: Names and skills on one noninteractive pair after 328 and 375 ms gaps.");
         f->decodedMs=0;
         ++sample.info.generation;
         expect(!prep().image,"Different map drew previous labels");

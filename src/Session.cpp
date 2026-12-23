@@ -378,6 +378,7 @@ struct Runtime {
         const auto tracked=bridge.latest(frame.info);
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,settings.lockHeading,
                                                   settings.cameraOrigin,tracked,geometrySelected);
+        if(!inspecting)hud.interrupt();
         const auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
         lab::eyeMark(2);
         locateAt=CameraTrack::now();
@@ -473,7 +474,8 @@ struct Runtime {
         if(!adaptive || budget.percent()==100)sceneBuffer={};
         worldSize=scaled ? budget.world() : submitted;
 #ifndef GW2VR_EYE_AUDIT
-        if(inspecting && geometrySelected) gpuTime.start(ctx.Get(),frame.info.generation,budget.revision());
+        if(inspecting && geometrySelected)
+            gpuTime.start(ctx.Get(),frame.info.generation,budget.revision(),adaptive?GetTickCount64():0);
 #endif
 #endif
         for (unsigned i = 0; i < 2; ++i) {

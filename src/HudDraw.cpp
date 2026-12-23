@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace vr {
@@ -208,21 +209,37 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
 }
 
 HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const Settings& s,uint64_t now) noexcept {
+    const auto previous=std::exchange(lastFreshPair_,uint64_t{});
     const auto& hud=sample.hud;
     if(!c || (!s.gameHud && !s.worldLabels) || !hud || !sample.hudColor || !sample.info.cameraOnly ||
-       !hud->current(now,sample.info.generation) || hud->extraRows>hud->height || hud->width!=sample.info.width ||
+       hud->extraRows>hud->height || hud->width!=sample.info.width ||
        hud->height!=sample.info.height || !(s.worldScale>0.f) ||
        (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows) ||
        hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide))return {};
+    const bool fresh=hud->current(now,sample.info.generation);
+    // If both producers stop, the first stereo pair after a long stall
+    // can beat the next HUD decode by one frame. Display a complete
+    // packet once, at its own camera, without renewing its input lifetime.
+    // A continuing game with missing UI, a map change, and a second miss
+    // must all clear it. Never borrow a previous texture for a new layout.
+    if(!fresh) {
+        if(!previous || now<previous || now-previous<180 || now-previous>400 ||
+           !frame_ || !sample.info.capturedMs || sample.info.capturedMs>now ||
+           now-sample.info.capturedMs<180 || !hud->decodedMs || hud->decodedMs>sample.info.capturedMs ||
+           !hud->current(hud->decodedMs,sample.info.generation) || now-hud->time>400 ||
+           frame_->generation!=hud->generation || frame_->width!=hud->width || frame_->height!=hud->height ||
+           hud->time<frame_->time || hud->sequence<frame_->sequence) return {};
+    }
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if(!init(d.Get()) || !partition(c,hud,s.hudCurve>0)) return {};
+        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,s.hudCurve>0)) return {};
     } catch(...) {return {};}
+    if(fresh)lastFreshPair_=now;
     const float aspect=float(hud->width)/hud->height;
     return {&sample,HudPlacement::frame(aspect,s.hudSize,s.hudCurve),
             HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
             s.worldScale,s.gameHud,s.worldLabels,
-            std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f};
+            std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f,!fresh};
 }
 
 bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
