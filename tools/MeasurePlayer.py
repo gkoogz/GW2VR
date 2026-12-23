@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import re
+import statistics
 from pathlib import Path
 
 if __package__:
@@ -51,21 +52,48 @@ READBACK = re.compile(
     r"Recovered poses shown (\d+)\.")
 BUSY_KEYS = ("deferred_vertex", "deferred_pixel", "deferred_depth", "deferred_mesh",
              "deferred_texture", "recovered_poses")
+TRAVEL = re.compile(
+    r"Travel (\d+)\. Moving / measured / aligned / step corrections / declined\. "
+    r"Scenes (\d+)(?:/\d+){4}, poses (\d+)(?:/\d+){4}\. Fresh poses on older scenes \d+\. "
+    r"Partial updates kept \d+ bindings\. Fractional steps / previous camera\. "
+    r"Scenes \d+/\d+, poses \d+/\d+\. Withheld (\d+)\.")
 
 
 def windows(lines):
+    previous = None
+    for row in _reports(lines):
+        # Projection resumption can reprint the last completed interval
+        # with a new timestamp. A new session can legitimately start at 1.
+        if row["serial"] > 1 and row == previous:
+            continue
+        previous = row.copy()
+        yield row
+
+
+def _reports(lines):
     pending = None
+    complete = None
     for number, raw in enumerate(lines, 1):
         if "[GW2 VR]" not in raw or "[INFO]" not in raw:
             continue
         text = raw.split("[INFO]", 1)[1].strip()
         if text.startswith("Stereo window "):
+            if complete is not None:
+                yield complete
+                complete = None
             pending = None
             evidence = {}
             m = WINDOW.match(text)
             if m:
-                i, pairs, complete, ms = m.groups()
-                pending = int(i), int(pairs), int(complete), float(ms)
+                i, pairs, scenes, ms = m.groups()
+                pending = int(i), int(pairs), int(scenes), float(ms)
+            continue
+        # Travel follows Actor. Missing records can mean an older build,
+        # so classify only intervals with an explicit travel measurement.
+        if complete is not None and "withheld" not in complete and text.startswith("Travel "):
+            m = TRAVEL.fullmatch(text)
+            if m and int(m[1]) == complete["serial"]:
+                complete.update(moving_scenes=int(m[2]), moving_poses=int(m[3]), withheld=int(m[4]))
             continue
         if pending is None:
             continue
@@ -138,7 +166,9 @@ def windows(lines):
             d.update(zip(REPAIR, map(int, values[len(KEYS):])))
             if d["left_tagged"] > d["left_updates"] or d["right_tagged"] > d["right_updates"]:
                 raise ValueError(f"Inconsistent GW2 VR repair counters at line {number}")
-        yield dict(d, intervals=intervals, scenes=scenes, elapsed_ms=ms, **evidence)
+        complete = dict(d, intervals=intervals, scenes=scenes, elapsed_ms=ms, **evidence)
+    if complete is not None:
+        yield complete
 
 
 def performance(rows):
@@ -157,6 +187,7 @@ def performance(rows):
     holds = [row["longest_ms"] for row in rows if row.get("continuous")]
     return dict(windows=len(rows), stereo_per_s=hz("intervals"), scenes_per_s=hz("scenes"),
                 joined_windows=len(measured), pose_changes_per_s=pose_hz,
+                median_changes_per_s=round(statistics.median(rates), 2) if rates else None,
                 slow_tenth_per_s=round(rates[math.ceil(len(rates) * .1) - 1], 2) if rates else None,
                 longest_hold_ms=max(holds, default=None),
                 gpu_samples=gpu, gpu_mean_ms=round(gpu_ms / gpu, 2) if gpu else None)
@@ -194,11 +225,26 @@ def summarize(rows):
         inputs["delivery"] = dict(reporting_windows=len(delivered),
                                   **{k: sum(row[k] for row in delivered) for k in DELIVERY_KEYS})
     targets = {}
+    motion = {}
     for row in rows:
+        if "withheld" in row:
+            name = "movement" if row["moving_scenes"] or row["moving_poses"] else "no_movement_recorded"
+            motion.setdefault(name, []).append(row)
         if "target" in row:
             name = f"{row['target']} world / {row['display']} eye / {'auto' if row['adaptive'] else 'fixed'}"
             targets.setdefault(name, []).append(row)
+    by_motion = {}
+    for name, group in motion.items():
+        stats = performance(group)
+        stats["withheld"] = sum(row["withheld"] for row in group)
+        for key in ("opaque_matches", "holds_100", "holds_200"):
+            recorded = [row[key] for row in group if key in row]
+            if recorded:
+                stats[key] = sum(recorded)
+                stats[key + "_windows"] = len(recorded)
+        by_motion[name] = stats
     return dict(windows=len(rows), cadence=cadence, elapsed_ms=round(ms, 2), totals=totals,
+                by_motion=by_motion,
                 performance=performance(rows), by_target={k: performance(v) for k, v in targets.items()},
                 stereo_pairs_per_s=rates["intervals"], full_scenes_per_s=rates["scenes"],
                 joined_coverage=round(joined / totals["pairs"], 4),

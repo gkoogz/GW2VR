@@ -9,9 +9,41 @@ WORLD = TAG + ("Stereo window 1. Intervals 400, fresh 90, period 12.50 to 12.50 
 PLAYER = TAG + ("Actor 1. Pairs 400. Near draws / fresh 4000/3000. Joined pairs 390. "
                 "Parts / streamed / animated / retained 3900/1170/3100/100. "
                 "Changes / backward / mixed / eye mismatch 255/1/2/3. Oldest 78 ms.")
+TRAVEL = TAG + ("Travel 1. Moving / measured / aligned / step corrections / declined. "
+                "Scenes 0/0/0/0/0, poses 4/4/1/3/0. Fresh poses on older scenes 31. "
+                "Partial updates kept 20 bindings. Fractional steps / previous camera. "
+                "Scenes 0/0, poses 3/0. Withheld 8.")
 
 
 class MeasurePlayer(unittest.TestCase):
+    def test_late_travel_and_idle(self):
+        delivered = TAG + ("Pose delivery 1. Early copies 70, preserved player updates 12, "
+                           "opaque camera matches 4, joined updates on older meshes 40, single late polls 17.")
+        idle = TRAVEL.replace("poses 4/4/1/3/0", "poses 0/0/0/0/0").replace("Withheld 8", "Withheld 0")
+        movement = idle.replace("Scenes 0/0/0/0/0", "Scenes 3/0/0/0/0")
+        wrong = TRAVEL.replace("Travel 1", "Travel 2")
+        rows = list(windows([WORLD, delivered, PLAYER, TRAVEL, idle, WORLD, PLAYER, wrong,
+                             WORLD, PLAYER, idle, WORLD, PLAYER, movement]))
+        self.assertEqual(len(rows), 4)
+        self.assertNotIn("withheld", rows[1])
+        data = summarize(rows)["by_motion"]
+        self.assertEqual(data["movement"]["windows"], 2)
+        self.assertEqual(data["movement"]["opaque_matches"], 4)
+        self.assertEqual(data["movement"]["opaque_matches_windows"], 1)
+        self.assertEqual(data["movement"]["withheld"], 8)
+        self.assertEqual(data["movement"]["median_changes_per_s"], 51)
+        self.assertEqual(data["no_movement_recorded"]["windows"], 1)
+        self.assertNotIn("opaque_matches", data["no_movement_recorded"])
+        self.assertEqual(summarize(list(windows([WORLD, PLAYER])))["by_motion"], {})
+
+    def test_resume_repeats_the_last_completed_window(self):
+        group = [line.replace(" 1.", " 104.") for line in (WORLD, PLAYER, TRAVEL)]
+        repeat = [line.replace("2026-01-01", "2026-01-02") for line in group]
+        changed = [line.replace("Withheld 8", "Withheld 7") for line in group]
+        rows = list(windows(group + repeat + changed + [WORLD, PLAYER] + group))
+        self.assertEqual([r["serial"] for r in rows], [104, 104, 1, 104])
+        self.assertEqual(summarize(rows)["by_motion"]["movement"]["withheld"], 23)
+
     def test_geometry_readback(self):
         inputs = TAG + ("Geometry inputs 1. Missing layouts 2. Ordinary placement / missing stream / "
                         "varying stream / placed 9/3/4/2. Position textures requested / staged / ready "

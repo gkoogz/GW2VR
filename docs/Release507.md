@@ -48,6 +48,25 @@ The player changed pose on 86% of the candidate pairs. The full-scene rate was s
 
 A separate test compared both eyes against fresh full-scene renders pixel for pixel. Five verified player updates advanced on 220–320 ms old terrain. The first eligible 125 ms and 160 ms deliveries also matched. Invalid camera, movement, missing-part and expiry cases kept the prior character. These controls check one skinned and one streamed piece together. Real characters can have more complex or unidentified parts.
 
+### Strafing and camera disagreement
+
+The animation renderer can reject a pose when the view reported at the end of the frame disagrees with the transforms that drew the character. The new path also checks a copy of the camera from the opaque pass. It requires agreement with independently measured world transforms before using that camera.
+
+The [strafe checks](../tests/WorldTransitionTests.cpp) move the avatar sideways under a turning simulated headset. The final camera report rises 8 cm on two of every three animation posts between scene captures. In the control, the earlier report has the same error. In the second case, the earlier report matches the body draw.
+
+| Six warmed WARP runs per condition on 0.9.50.7 | Both reports displaced | Matching earlier report |
+| --- | ---: | ---: |
+| Time sampled | 30.34 s | 30.30 s |
+| Pose changes per second | 8.67 | 15.08 |
+| Stereo pairs per second | 16.02 | 16.83 |
+| Rejected animation packets | 221 | 0 |
+| Earlier camera matches used | 0 | 192 |
+| Holds reaching 100 ms | 176 | 178 |
+| Holds reaching 200 ms | 13 | 1 |
+| Longest unchanged pose | 303 ms | 241 ms |
+
+The earlier report reduced long freezes in this specific test. Short interruptions remained common. Both cases used the same renderer and test input pattern. Their timing and packet counts varied. In GW2, either report may be wrong and some poses still have to be withheld. Compare the movement group in a new headset recording before drawing conclusions about playability.
+
 ### Interface
 
 * A test paused the simulated headset for 260 ms every 19 measured pairs while the synthetic game kept sending frames. With two slots and no refresh, labels were missing on the first pair after all five pauses. With refresh, both eyes showed the label on all 15 such pairs in three repeats. Across those runs the label was present on 301 of 302 sampled pairs. On one startup frame the game had supplied no new UI for 328 ms and the label expired. An actual game stall can still cause a flash.
@@ -60,10 +79,12 @@ A separate test compared both eyes against fresh full-scene renders pixel for pi
 Use a Windows Release build with tests enabled. The following checks run without a game login or a connected headset.
 
 ```powershell
-ctest --test-dir build -C Release --output-on-failure -R '^(PlayerPipelineSoftware|PlayerHudSoftware|Material|BridgeSoftware|HudSoftware|EyeResolution|LitStereo)$'
+ctest --test-dir build -C Release --output-on-failure -R '^(PlayerPipelineSoftware|PlayerHudSoftware|PlayerStrafeSoftware|PlayerStrafeControlSoftware|Material|BridgeSoftware|HudSoftware|EyeResolution|LitStereo)$'
 python -B tools/MeasurePlayer.py "path/to/Nexus.log" --windows
 ```
 
 The log reader reports rates for each target size, measured GPU time, longest unchanged pose and holds reaching 100 and 200 ms. Player rates in each performance group use windows with a recognized group on at least 90% of measured pairs. The slow tenth is the tenth percentile of those window rates. The target size is sampled when the window is reported. It can change during a window. Older logs lack some fields. A blank measurement does not establish zero stalls.
+
+Look at `by_motion.movement` first when diagnosing a stuttering character. A window qualifies if the add-on recorded an avatar step in a scene or pose. A window with an explicit travel report and no step goes into `no_movement_recorded`. This can include an unfocused game. The reader leaves windows without a travel report out of both groups. It skips an adjacent exact repeat of a completed window after the first serial. The `withheld` field counts conflicting animation packets. Several packets may arrive during one stereo pair.
 
 Real headset motion, GPU time and driver stability on this build still need a live comparison. This version leaves hardware power and thermal settings alone.
