@@ -12,11 +12,17 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
+namespace vr {
+struct BridgeReaderTest {
+    static std::mutex& gate(Bridge& b) noexcept {return b.lock_;}
+};
+}
 using namespace vr;
 
 namespace {
@@ -557,6 +563,27 @@ int main(int argc,char** argv) try {
         expect(xr.frame.hud==hud && xr.frame.hudColor && xr.frame.depth &&
                other.read(xr.frame.depth.Get(),64,22)==witness && xr.frame.hud->labels.front().metres==7.5f,
                "Mixed pointer tile and HUD packet");
+        // A slow game flush must not delay the next eye pair. The writer
+        // holds its lock until explicitly released, with a timeout only to
+        // turn a regression into a test failure instead of a hang.
+        {
+            auto saved=xr.frame.hudColor;
+            std::promise<void> ready,release;
+            auto entered=ready.get_future();
+            auto leave=release.get_future();
+            auto writer=std::async(std::launch::async,[&] {
+                std::lock_guard guard(BridgeReaderTest::gate(cameraFeed));
+                ready.set_value();
+                return leave.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+            });
+            entered.wait();
+            const bool consumed=xr.update(cameraFeed,other.gpu.Get(),other.ctx.Get(),false,true);
+            release.set_value();
+            expect(writer.get() && !consumed && xr.frame.info.cameraOnly && xr.frame.hud==hud &&
+                   cameraFeed.busyWriter==1 && xr.frame.hudColor==saved && xr.frame.depth,
+                   "Active True VR blocked behind the game thread or discarded a current frame");
+            std::puts("PASS: stereo reader continued before the game GPU transfer lock was released.");
+        }
         // Simulate the game completing two different layouts before the XR
         // worker is scheduled. The HUD, pointer depth and press pixel must be
         // from the same packet, even when alternating shared input handles.

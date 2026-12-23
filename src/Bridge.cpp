@@ -412,7 +412,12 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
 
 bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceContext* ctx,
                             bool staticSource, bool keepFlat) {
-    std::lock_guard guard(bridge.lock_);
+    // A driver stall in the producer's Flush must not block head tracking.
+    // While True VR has a valid source, keep the last atomic transfer until
+    // the next pair. First startup, transitions and flat sources still wait.
+    std::unique_lock guard(bridge.lock_,std::defer_lock);
+    if(!keepFlat || !frame.info.cameraOnly || staticSource)guard.lock();
+    else if(!guard.try_lock())++bridge.busyWriter;
     const auto generation=bridge.generation_.load(), now=GetTickCount64();
     auto stale=[&](const FrameInfo& f) {
         return f.generation!=generation || (!staticSource && now-f.capturedMs>=maxFrameAgeMs);
@@ -424,6 +429,7 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
                      frame.info.generation==generation;
     if((frame.color && !panel && stale(frame.info)) ||
        (frame.info.cameraOnly && (!keepFlat || stale(frame.info)))) frame={};
+    if(!guard)return false;
     auto& packet = bridge.slot_;
     if (!packet || !packet->ready) return false;
     auto& older=bridge.standby_;
@@ -542,6 +548,6 @@ void Bridge::reset() {
     previousMs_=0;
     flatFrames_=0;
     copied = skipped = 0;
-    hudQueued=hudAdvanced=hudFallback=0;
+    hudQueued=hudAdvanced=hudFallback=busyWriter=0;
 }
 } // namespace vr
