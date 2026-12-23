@@ -40,6 +40,10 @@ RECOVERY_KEYS = ("compact", "own_span", "after_read")
 TRANSFERS = re.compile(
     r"Player transfers (\d+)\. Boundary (\d+), early (\d+), live beyond ordinary table (\d+)\.")
 TRANSFER_KEYS = ("boundary_pose", "early_pose", "live_pose")
+GPU_QUERIES = re.compile(
+    r"GPU query totals (\d+)\. Submitted (\d+), delivered (\d+), pending frequency / stamp polls (\d+)/(\d+), "
+    r"disjoint / old / invalid / failed (\d+)/(\d+)/(\d+)/(\d+)\.")
+QUERY_KEYS = ("submitted", "delivered", "waiting_clock", "waiting_stamp", "disjoint", "old", "invalid", "failed")
 SCENERY = re.compile(
     r"Retained scenery (\d+)\. Candidate / bounded / skipped draws L (\d+)/(\d+)/(\d+) "
     r"R (\d+)/(\d+)/(\d+)\. Skipped / candidate indices L (\d+)/(\d+) R (\d+)/(\d+)\.")
@@ -132,6 +136,17 @@ def _reports(lines):
                 if over > samples or not math.isfinite(ms):
                     raise ValueError(f"Inconsistent GPU spans at line {number}")
                 evidence.update(gpu_samples=samples, gpu_mean_ms=ms)
+            continue
+        if text.startswith("GPU query totals "):
+            m = GPU_QUERIES.fullmatch(text)
+            if m and int(m[1]) == pending[0] and "gpu_queries" not in evidence:
+                counts = dict(zip(QUERY_KEYS, map(int, m.groups()[1:])))
+                # Pending counters count polls. A creation error can occur
+                # before the first submission and one set may be in flight.
+                done = sum(counts[k] for k in ("delivered", "disjoint", "old", "invalid"))
+                if not done <= counts["submitted"] <= done + counts["failed"] + 1:
+                    raise ValueError(f"Inconsistent GPU query counters at line {number}")
+                evidence["gpu_queries"] = counts
             continue
         if text.startswith("Stereo targets "):
             m = TARGET.fullmatch(text)
@@ -316,6 +331,10 @@ def summarize(rows):
         count = repair[eye + "_updates"]
         repair[eye + "_fraction"] = repair[eye + "_tagged"] / count if count else None
     inputs = {}
+    # The meter is cumulative for one runtime. Adding these across rows
+    # overcounts every interval. Never borrow another session's counters.
+    if "gpu_queries" in rows[-1]:
+        inputs["latest_gpu_queries"] = rows[-1]["gpu_queries"]
     for group, keys in (("geometry", INPUT_KEYS[:-3]), ("split", INPUT_KEYS[-3:]), ("readback", BUSY_KEYS),
                         ("delivery", DELIVERY_KEYS), ("recovery", RECOVERY_KEYS),
                         ("transfers", TRANSFER_KEYS), ("scenery", SCENERY_KEYS)):

@@ -235,7 +235,11 @@ private:
     ComPtr<ID3D11BlendState> edgeBlend_;
     ComPtr<ID3D11RenderTargetView> bandsRT_;
     ComPtr<ID3D11ShaderResourceView> bands_;
-    static constexpr UINT bandWidth=64,bandHeight=24+bandWidth;
+    // The first half retains the original filter footprint (24 rows of
+    // directional bands and a 64-square sky field). Doubling the height
+    // makes the new normalized Y exactly half the old float. Only the
+    // rows used by the aperture search are drawn in the lower half.
+    static constexpr UINT bandWidth=64,bandHeight=2*(24+bandWidth),bandRows=24+bandWidth+40;
     ComPtr<ID3D11Buffer> constants_;
     LightingHistory history_;
     LightArchive archive_;
@@ -285,6 +289,9 @@ Texture2D<float> baselineDepth:register(t16);
 Texture2D<float> poseDepth:register(t28);
 Texture2D<uint2> poseTags:register(t29);
 static const int BAND_WIDTH=64;
+static const int APERTURE_ROW=24+BAND_WIDTH;
+static const int APERTURE_ROWS=40;
+static const int BAND_HEIGHT=2*APERTURE_ROW;
 cbuffer VisibleBounds:register(b3) { float4 lensRect[64]; }
 float4 lensVS(uint id:SV_VertexID):SV_Position {
     float4 r=lensRect[id/6];
@@ -957,14 +964,10 @@ bool skyBehindEdge(float3 ray,float2 map) {
     if(ray.z>=-.0001) return false;
     float2 slope=ray.xy/-ray.z;
     float2 base=.5+map*slope;
-    float z=-origin.z;
-    if(z>=.08) {
-        // For an eye within the source view, infinity and the projected
-        // eye bound the epipolar segment. Only the distant half is useful
-        // as evidence. All the rays meet at the projected eye itself.
-        if(!inside(.5+map*origin.xy/z)) z=0;
-        else z*=2;
-    } else z=0;
+    // Inside the desktop lens, the projection of the eye and infinity
+    // bound the line. Keep the precise test on the distant half first.
+    bool bounded=origin.z<=-.08 && inside(.5+map*origin.xy/max(-origin.z,.08));
+    float z=bounded ? -2*origin.z : 0;
     if(z==0) {
         float depth=readZ(base);
         if(!(depth>0 && depth<.998)) return false;
@@ -979,6 +982,28 @@ bool skyBehindEdge(float3 ray,float2 map) {
     [loop] for(int i=1;i<=8;++i) {
         int2 at=int2(floor((base+segment*(.125*i))*sourceSize));
         if(clearSky(at) && (clearSky(at+int2(1,0)) || clearSky(at+int2(0,1)))) return true;
+    }
+    if(!bounded) return false;
+    // A nearer obstruction can cover every distant probe. Search a
+    // narrow corridor along the complete epipolar line in this frame's
+    // coverage field. Never sample the convergence point itself: a
+    // single patch of sky there would open every ray in the image.
+    const float2 cells=float2(BAND_WIDTH,APERTURE_ROWS);
+    float2 span=2*segment;
+    float2 reach=abs(span)*cells;
+    float lengthCells=max(reach.x,reach.y);
+    // Stop short of the eye by the full support radius of a cell
+    // plus the bilinear filter. Zoom only changes the number of
+    // samples, never the footprint of a measurement.
+    float steps=clamp(ceil(lengthCells),1,32);
+    [loop] for(uint k=0;k<steps;++k) {
+        float t=(k+.5)/steps;
+        if((1-t)*lengthCells<=1.5) break;
+        float2 a=base+t*span;
+        if(!inside(a)) continue;
+        float row=clamp(a.y*APERTURE_ROWS,.5,APERTURE_ROWS-.5);
+        float2 uv=float2(a.x,(APERTURE_ROW+row)/BAND_HEIGHT);
+        if(skyBands.SampleLevel(skyLinear,uv,0).x>=.0625) return true;
     }
     return false;
 }
@@ -1016,9 +1041,8 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // not end at one of its four edges or at a foreground occluder.
         if(d.y>0) {
             float2 at=.5+.5*d.xz*rsqrt(1+d.y);
-            const float2 size=float2(BAND_WIDTH,BAND_WIDTH+24);
-            float4 sky=skyBands.SampleLevel(skyLinear,
-                float2(at.x,(max(.5,at.y*BAND_WIDTH)+24)/size.y),0);
+            float row=clamp(at.y*BAND_WIDTH,.5,BAND_WIDTH-.5);
+            float4 sky=skyBands.SampleLevel(skyLinear,float2(at.x,(row+24)/BAND_HEIGHT),0);
             float blend=sky.w/(sky.w+.056)*smoothstep(0,.16,d.y);
             result=lerp(result,float4(sky.rgb/max(sky.w,1e-6),1),blend);
         }
@@ -1345,6 +1369,20 @@ float4 skyField(float2 p) {
 }
 float4 gatherSky(float4 p:SV_Position):SV_Target {
     int edge=int(p.y);
+    if(edge>=APERTURE_ROW) {
+        // One shared depth-only visibility field per light sample. Never
+        // add inferred radiance, eye colour or a previous frame here.
+        if((flags&2052u)!=2052u) return 0;
+        float2 size=float2(BAND_WIDTH,APERTURE_ROWS);
+        float2 cell=floor(p-float2(0,APERTURE_ROW));
+        [loop] for(uint k=0;k<16;++k) {
+            float2 uv=(cell+(float2(k%4,k/4)+.5)*.25)/size;
+            int2 at=int2(uv*sourceSize);
+            if(clearSky(at) && clearSky(at-int2(1,0)) && clearSky(at+int2(1,0)) &&
+               clearSky(at-int2(0,1)) && clearSky(at+int2(0,1))) return 1;
+        }
+        return 0;
+    }
     if(edge>=24) {
         if((flags&2052u)!=2052u) return 0;
         return skyField(p.xy-float2(0,24));
@@ -3913,7 +3951,7 @@ public:
             const bool share=carryLight && measured(frame);
             const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u|8192u);
             if(!share || reference_.bandFlags!=bandFlags) {
-                const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandHeight),0,1};
+                const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandRows),0,1};
                 ctx->RSSetViewports(1,&bands);
                 ctx->OMSetRenderTargets(1,bandsRT_.GetAddressOf(),nullptr);
                 ctx->PSSetShader(skyPS_.Get(),nullptr,0);

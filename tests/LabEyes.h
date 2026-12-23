@@ -1251,6 +1251,9 @@ public:
         }
         passMark(12,index);
         if(scene.view) {
+            // Preserve the world-sized intermediate even if the submitted
+            // eye is larger. Arming the recorder must not change quality.
+            if(record_.active() && !index) record_.copy(ctx,rt,"composed");
             auto* curve=finish ? lighting_.displayCurve.Get() : nullptr;
             if(curve && ledger::observer) {
                 auto* log=ledger::observer;

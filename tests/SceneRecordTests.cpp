@@ -9,13 +9,14 @@ int main() try {
     ComPtr<ID3D11DeviceContext> ctx;
     expect(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
                                       &dev,nullptr,&ctx)),"Software D3D unavailable");
-    auto tex=[&](DXGI_FORMAT f,uint32_t value){
+    auto tex=[&](DXGI_FORMAT f,uint32_t value,unsigned columns=17){
+        expect(columns && columns<=17,"Test texture width");
         std::array<uint32_t,17*3> pixels;
         pixels.fill(value);
         D3D11_TEXTURE2D_DESC d{};
-        d.Width=17;d.Height=3;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Width=columns;d.Height=3;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.Format=f;
-        D3D11_SUBRESOURCE_DATA input{pixels.data(),17*4,0};
+        D3D11_SUBRESOURCE_DATA input{pixels.data(),columns*4,0};
         ComPtr<ID3D11Texture2D> t;ComPtr<ID3D11ShaderResourceView> out;
         expect(SUCCEEDED(dev->CreateTexture2D(&d,&input,&t)) &&
                SUCCEEDED(dev->CreateShaderResourceView(t.Get(),nullptr,&out)),"Test texture");
@@ -62,6 +63,8 @@ int main() try {
     begin(0,1010);
     expect(r.active(),"Failed to arm");
     r.copy(ctx.Get(),left.Get(),"native",true);
+    auto reduced=tex(DXGI_FORMAT_R8G8B8A8_UNORM,0xff00ff00u,9);
+    r.copy(ctx.Get(),reduced.Get(),"composed");
     r.end(ctx.Get(),left.Get(),0);
     begin(1,1010);r.end(ctx.Get(),right.Get(),1);
     ctx->Flush();
@@ -71,16 +74,17 @@ int main() try {
     expect(q->state.load()==study::State::Ready,"Pair did not drain");
     q->serve(3100);
     auto output=root/"pair-1000";
-    auto matches=[&](const char* file,unsigned a,unsigned b,unsigned c) {
+    auto matches=[&](const char* file,unsigned a,unsigned b,unsigned c,unsigned columns=17) {
         std::ifstream in(output/file,std::ios::binary);
         std::string line;
-        for(auto word:{"P6","17 3","255"}) if(!std::getline(in,line) || line!=word) return false;
-        for(int i=0;i<51;i++) if(in.get()!=int(a) || in.get()!=int(b) || in.get()!=int(c)) return false;
+        for(auto& word:std::array<std::string,3>{"P6",std::to_string(columns)+" 3","255"}) if(!std::getline(in,line) || line!=word) return false;
+        for(unsigned i=0;i<3*columns;i++) if(in.get()!=int(a) || in.get()!=int(b) || in.get()!=int(c)) return false;
         return in.get()==EOF;
     };
     expect(fs::exists(output/"complete") && !fs::exists(output/"00-0-color.ppm") &&
            fs::file_size(output/"00-0-depth.f32")==204 &&
            matches("00-0-world.ppm",0x12,0x34,0x56) && matches("00-0-clean.ppm",0x45,0x67,0x89) &&
+           matches("00-0-composed.ppm",0,255,0,9) &&
            matches("00-0-final.ppm",255,0,0) && matches("00-1-final.ppm",0,0,255),"Channel or surface mismatch");
     arm("pair",4000);
     light.info.capturedMs=4001;

@@ -4,6 +4,7 @@
 #include "HeadSample.h"
 #include "Settings.h"
 #include "StereoPacing.h"
+#include "StereoGpuTime.h"
 #include <string>
 #include <thread>
 
@@ -33,6 +34,7 @@ struct Status {
     // rectangles at their actual sizes, across resizes and screen changes.
     uint64_t projectionPairs = 0, projectionPixels = 0;
     StereoPacing::Report pacing{};
+    StereoGpuTime::Counts gpuQueries{};
 };
 
 class Session {

@@ -429,6 +429,11 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
+            const auto& times=display.gpuQueries;
+            std::snprintf(line,sizeof line,"GPU query totals %u. Submitted %u, delivered %u, pending frequency / stamp polls %u/%u, disjoint / old / invalid / failed %u/%u/%u/%u.",
+                windowStats.serial,times.submitted,times.delivered,times.waitingClock,times.waitingStamp,
+                times.disjoint,times.old,times.invalid,times.failed);
+            api->Log(LOGL_INFO,title,line);
             std::snprintf(line,sizeof line,"Player cadence %u. Continuous intervals / changes %u/%u. Holds reaching 100 / 200 ms %u/%u. Longest %.2f ms. Early builds %u, peak launch %.2f ms. In longest hold, repeated pairs %u, peak pair gap %.2f ms.",
                 windowStats.serial,windowStats.poseIntervals,windowStats.poseChanges,windowStats.held100,
                 windowStats.held200,windowStats.maxHold,windowStats.launched,windowStats.maxLaunch,
@@ -1537,11 +1542,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 13}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 14}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 13}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 14}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

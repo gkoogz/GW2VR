@@ -467,7 +467,7 @@ struct Runtime {
         // Select a *pair* before acquiring the first eye. Don't change
         // swapchains or the projected FOV to relieve fragment pressure.
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
-            materialEyes.canResolveWorld() && !(ledger::observer && ledger::observer->recording);
+            materialEyes.canResolveWorld();
         budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64());
         bool scaled=adaptive && budget.percent()<100 &&
             sceneBuffer.prepare(device.Get(),format,budget.world());
@@ -920,7 +920,12 @@ void Session::run(LUID adapter) {
                     (s.immersive ? "Screen fallback - waiting for world, camera and depth" :
                         (state_.stereo ? "Depth stereo active" : "Virtual screen active"));
 #ifdef GW2VR_LAB
-                if(report) state_.pacing=window;
+                if(report) {
+                    state_.pacing=window;
+#ifndef GW2VR_EYE_AUDIT
+                    state_.gpuQueries=r.gpuTime.counts();
+#endif
+                }
                 if(!geometrySelected || !projected) state_.pacing={};
                 if(geometrySelected && !projected) {
                     state_.message=worldReady ? "True VR Mode | Preparing both eyes" : "True VR Mode | Waiting for the world";

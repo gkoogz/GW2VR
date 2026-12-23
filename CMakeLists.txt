@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.13 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.14 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -275,7 +275,8 @@ if(BUILD_TESTING)
     add_test(NAME ShorelineSoftware COMMAND LitStereoTests --shore)
     add_test(NAME ReflectionVisibilitySoftware COMMAND LitStereoTests --visibility)
     add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
-    set_tests_properties(SkyTilesSoftware HistoryBounds ReflectionVisibilitySoftware
+    add_test(NAME OccludedSkySoftware COMMAND LitStereoTests --lower-sky)
+    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
@@ -377,6 +378,10 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
     set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    add_executable(GpuSamplesTests tests/GpuSamplesTests.cpp)
+    target_link_libraries(GpuSamplesTests PRIVATE video)
+    add_test(NAME GpuSamplesSoftware COMMAND GpuSamplesTests --warp)
+    set_tests_properties(GpuSamplesSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 20 RUN_SERIAL TRUE)
     add_executable(EyeResolutionTests tests/EyeResolutionTests.cpp)
     target_include_directories(EyeResolutionTests PRIVATE ${openxr_SOURCE_DIR}/include)
     target_link_libraries(EyeResolutionTests PRIVATE video imgui)

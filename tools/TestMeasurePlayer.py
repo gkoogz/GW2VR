@@ -32,6 +32,27 @@ class MeasurePlayer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(windows([WORLD, line.replace("7/5/2", change), good]))
 
+    def test_query_snapshot(self):
+        report = TAG + ("GPU query totals 1. Submitted 32, delivered 30, pending frequency / stamp polls 0/63, "
+                        "disjoint / old / invalid / failed 0/1/0/0.")
+        second = report.replace("totals 1.", "totals 2.").replace("delivered 30", "delivered 31")
+        rows = list(windows([WORLD, report, report, PLAYER, WORLD.replace("window 1", "window 2"), second,
+                             PLAYER.replace("Actor 1", "Actor 2")]))
+        self.assertEqual(summarize(rows)["inputs"]["latest_gpu_queries"],
+                         dict(submitted=32, delivered=31, waiting_clock=0, waiting_stamp=63,
+                              disjoint=0, old=1, invalid=0, failed=0))
+        self.assertNotIn("latest_gpu_queries", summarize(rows + list(windows([WORLD, second, PLAYER])))["inputs"])
+        self.assertEqual(summarize(rows[::-1])["inputs"]["latest_gpu_queries"]["delivered"], 30)
+
+    def test_query_errors(self):
+        report = TAG + ("GPU query totals 1. Submitted 0, delivered 0, pending frequency / stamp polls 0/0, "
+                        "disjoint / old / invalid / failed 0/0/0/1.")
+        rows = list(windows([WORLD, report, PLAYER]))
+        self.assertEqual(rows[0]["gpu_queries"]["failed"], 1)
+        for line in [report.replace("delivered 0", "delivered 1"), report.replace("Submitted 0", "Submitted 3")]:
+            with self.assertRaises(ValueError):
+                list(windows([WORLD, line, PLAYER]))
+
     def test_movement_limits(self):
         body = PLAYER.replace("255/1/2/3", "25/0/0/0")
         posts = TAG + ("Game posts 1. Intervals 131 in 5240.00 ms. Longest 299.40 ms. "

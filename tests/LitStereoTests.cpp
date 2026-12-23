@@ -2560,6 +2560,53 @@ void lowerSky(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: below-horizon sky behind a foreground edge and measured far-layer ownership.");
 }
+// A projected finite occluder sits behind the translated eye. The only
+// opening is visible between the halfway point of the projected ray and
+// the eye. Require this to work in both eyes without using the point
+// where every ray meets or borrowing old sky from another capture.
+void nearSky(Fixture& f) {
+    const auto saved=f.frame;
+    auto& v=f.frame.info;
+    f.frame.separated=true;
+    v.sequence=1800;v.capturedMs=950000;
+    v.camera={};v.camera.up[1]=v.camera.front[2]=1;
+    std::vector<float> native(W*H);
+    auto run=[&](bool nearOpening,bool convergence) {
+        ++v.sequence;v.capturedMs+=16000;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const bool clear=y<66 || (nearOpening && x>=290 && x<319 && y>=157 && y<174)
+                || (convergence && x>=247 && x<=253 && y>=147 && y<=153);
+            f.rgb[y*W+x]=clear?blue:red;
+            f.depth[y*W+x]=clear?1.f:.04f;
+        }
+        f.upload();
+        unsigned count=0;
+        for(float x:{-.032f,.032f}) {
+            auto view=pose(x);
+            view.position[2]=-10;
+            const auto eye=f.render(view,native,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+            for(unsigned row=185;row<=196;++row) for(unsigned col=410;col<=430;++col) {
+                if(eye.at(col,row)==blue) ++count;
+                else expect(eye.at(col,row)==cyan,"Source wall contaminated an empty eye");
+            }
+            expect(eye.at(65,191)==cyan && eye.at(420,272)==cyan,
+                   "A wall or floor was painted through an unrelated opening");
+        }
+        return count;
+    };
+    constexpr unsigned both=2u*12u*21u;
+    const unsigned restored=run(true,false);
+    native[191*W+420]=.016f;
+    const unsigned protectedCount=run(true,false);
+    native[191*W+420]=0;
+    const unsigned closed=run(false,false);
+    const unsigned shared=run(false,true);
+    std::printf("Sky behind closer objects: %u/%u clear, %u after stereo obstruction, %u closed, %u at convergence.\n",
+                restored,both,protectedCount,closed,shared);
+    expect(restored==both && protectedCount==both-2 && !closed && !shared,
+           "Wrong background support at an occlusion boundary");
+    f.frame=saved;
+}
 void skySilhouette(Fixture& f) {
     std::fill(f.depth.begin(),f.depth.end(),1.f);
     std::fill(f.rgb.begin(),f.rgb.end(),blue);
@@ -3640,6 +3687,8 @@ std::pair<size_t,size_t> bankDepth(Fixture& f,const Eye& eye,UINT w,UINT h,
     }
     return {checked,wrong};
 }
+#include "SkyRays.inl"
+
 // Replay the saved native eye, world and both depth buffers through the
 // actual baked lighting shader. This isolates the reconstruction pass. It
 // does not apply the subsequent particle pass or invent unsaved sky history.
@@ -3648,7 +3697,7 @@ std::pair<size_t,size_t> bankDepth(Fixture& f,const Eye& eye,UINT w,UINT h,
 void recheck(Fixture& f,const std::string& tag,const std::string& id,bool resplit,bool retain,
              bool opaqueOnly=false,bool arc=false,std::pair<size_t,size_t>* bank=nullptr,
              std::filesystem::path destination={},bool withReaders=false,bool pair=false,bool reflection=false,
-             bool responseOnly=false,bool withLight=false) {
+             bool responseOnly=false,bool withLight=false,bool rays=false) {
     expect(!tag.empty() && tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos,
            "Use an alphanumeric replay tag");
     expect(!id.empty() && id.size()<=2 && id.find_first_not_of("0123456789")==std::string::npos,"Bad pose number");
@@ -3712,6 +3761,12 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
             v.capturedMs+=retain ? 2000 : 15000;
     }
     f.frame.separated=true;
+    if(rays) {
+        for(int side=0;side<2;++side)
+            expect(!std::filesystem::exists(product+"-"+std::to_string(side)+".pgm"),"Sky mask already exists");
+        skyRays(f,prefix,product+"-",eye,right,pair);
+        return;
+    }
     auto pixels=[&](std::string name,unsigned& w,unsigned& h,unsigned side=0) {
         std::ifstream file(eyeFile(side)+name+".ppm",std::ios::binary);
         std::string magic;
@@ -3941,12 +3996,13 @@ int main(int argc,char** argv) try {
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
     const bool withReaders=command=="--study-witness";
-    const bool pair=command=="--study-pair";
+    const bool rays=command=="--study-sky";
+    const bool pair=command=="--study-pair" || rays;
     const bool reflection=command=="--study-mirror";
     const bool response=command=="--study-response";
     const bool withLight=command=="--study-light";
     if(command=="--study" || withLight || command=="--study-split" || command=="--study-sequence" || pair || withReaders || reflection || response) {
-        expect(argc>=5,"Usage: --study|--study-split|--study-sequence|--study-response OUT TAG pose [pose ...]");
+        expect(argc>=5,"Usage: --study|--study-split|--study-sequence|--study-response|--study-sky OUT TAG pose [pose ...]");
         DWORD_PTR process{},system{};
         if(!gpu) expect(GetProcessAffinityMask(GetCurrentProcess(),&process,&system) && process &&
                         SetProcessAffinityMask(GetCurrentProcess(),process&(~process+1)),"Limit software replay");
@@ -3958,7 +4014,7 @@ int main(int argc,char** argv) try {
         for(int i=4;i<argc;++i) {
             if(!sample || !sequence) sample=std::make_unique<Fixture>(gpu,!gpu);
             recheck(*sample,argv[3],argv[i],command=="--study-split" || withReaders || response,sequence,false,false,
-                    nullptr,out,withReaders,pair,reflection,response,withLight);
+                    nullptr,out,withReaders,pair,reflection,response,withLight,rays);
         }
         return 0;
     }
@@ -3971,7 +4027,7 @@ int main(int argc,char** argv) try {
         expect(total.first>0 && total.second==0,"Off-screen material failed to survive opaque lighting");
         return 0;
     }
-    if(command=="--lower-sky") {lowerSky(f);return 0;}
+    if(command=="--lower-sky") {lowerSky(f);nearSky(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
     if(command=="--edge-projection") {edgeProjection(f);return 0;}
     if(command=="--sky-tiles"){skyTiles(f);return 0;}
