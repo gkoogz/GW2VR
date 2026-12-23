@@ -25,11 +25,16 @@ Steam Frame has [2,160 × 2,160 physical pixels per eye](https://store.steampowe
 | Choice | Pixels per eye |
 | --- | --- |
 | 50% | 1,518 × 1,518 |
+| 60% | 1,821 × 1,821 |
 | 65% | 1,973 × 1,973 |
 | 70% | 2,125 × 2,125 |
 | Custom 2160 | 2,160 × 2,160 |
 | 100% | 3,036 × 3,036 |
 | 200% | 6,072 × 6,072 |
+
+**Adapt world resolution to GPU load** runs in True VR Mode. If both eyes repeatedly miss the GPU time budget, the renderer draws the 3D world at a smaller size and restores detail in steps once it sees consistent headroom. **World** and **Interface** show the two sizes in use. The HUD, nameplates and gold pointer still draw at your selected eye size. Turn the checkbox off to keep the selected size for the world too.
+
+For a 3,036 × 3,036 recommendation at 60%, the world can step down to 1,275 × 1,275 per eye while the interface stays at 1,821 × 1,821. This trades some fine detail in the distance for lower GPU work. The setting does not change GW2's desktop resolution, SteamVR settings or the headset's refresh rate.
 
 Going from 100% to 200% quadruples pixel count. Changing eye size does not change the field of view or the resolution of the desktop source. Start from a comfortable setting and check smoothness while turning before raising it.
 
