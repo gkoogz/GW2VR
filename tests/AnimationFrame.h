@@ -443,7 +443,9 @@ struct AnimationFeed {
             const auto front=prior.lock();
             // The links may have changed since it was drawn.
             late->fromPrevious=fromPrevious;
-            if(front && front->ready.load(std::memory_order_acquire) && cross(*late,*front)) wait(late);
+            // Straight in: the game thread writes the place where poses wait
+            // at the same time, and an older pose could replace a newer one there.
+            if(front && front->ready.load(std::memory_order_acquire) && cross(*late,*front)) accept(late);
         }
         const auto incoming=std::atomic_exchange(&standby,std::shared_ptr<const AnimationFrame>{});
         if(incoming)accept(incoming);

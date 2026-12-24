@@ -43,7 +43,8 @@ public:
         if(!resource || FAILED(resource.As(&texture))) return;
         D3D11_TEXTURE2D_DESC d{};
         texture->GetDesc(&d);
-        if(d.Usage!=D3D11_USAGE_IMMUTABLE || d.ArraySize!=1 || d.SampleDesc.Count!=1) return;
+        // A cube is kept as one stacked image of its six faces.
+        if(d.Usage!=D3D11_USAGE_IMMUTABLE || d.ArraySize!=(image->cubeMips?6u:1u) || d.SampleDesc.Count!=1) return;
         // Bound retained source images separately. Include all mip levels,
         // even when only one smaller level is used in the headset.
         const auto blocks=[](UINT w,UINT h){return size_t((w+3)/4)*((h+3)/4);};

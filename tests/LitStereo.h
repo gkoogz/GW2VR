@@ -105,6 +105,13 @@ private:
         ComPtr<ID3D11Buffer> stats,readback,commands,gains;
         ComPtr<ID3D11Texture2D> lastTint;
         ComPtr<ID3D11ShaderResourceView> lastTintView;
+        // What sparse sky added to the strips, averaged over time: of the
+        // capture before this one, which every draw of this capture reads
+        // alike, and of this capture. Two textures each.
+        ComPtr<ID3D11RenderTargetView> looseTargets[2][2];
+        ComPtr<ID3D11ShaderResourceView> looseViews[2][2];
+        uint64_t looseAt[2]{},captures{},looseOf{};
+        bool looseKnown[2]{};
         std::unique_ptr<SkyTiles> tiles;
         SkyEvidence evidence{};
         FrameInfo info{};
@@ -119,6 +126,7 @@ private:
         static constexpr uint64_t borrowMs=2000;
         // None within one capture, so both eyes get the same guess.
         float follow() const noexcept {return tinted?1.f-std::exp(-float(clock-tintAt)*.0005f):1.f;}
+        float followLoose() const noexcept {return looseKnown[0]?1.f-std::exp(-float(clock-looseAt[0])*.0005f):1.f;}
         float tick() const noexcept {return float(clock/100%SkyGain::cycle);}
     } dome_;
     ComPtr<ID3D11Device> device_;
@@ -138,7 +146,7 @@ private:
         ctx->VSSetConstantBuffers(3,1,&data);
         ctx->VSSetShader(vs_.Get(),nullptr,0);
     }
-    ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_;
+    ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_,solidPS_;
 #ifdef GW2VR_COMPARE_LIGHTING
 public:
     bool useGeneralLighting{},usedOpaqueLighting{};
@@ -249,8 +257,8 @@ private:
         int count{-1};
     } counters_[2],effectCounters_[2];
     ComPtr<ID3D11BlendState> edgeBlend_;
-    ComPtr<ID3D11RenderTargetView> bandsRT_;
-    ComPtr<ID3D11ShaderResourceView> bands_;
+    ComPtr<ID3D11RenderTargetView> bandsRT_,solidRT_;
+    ComPtr<ID3D11ShaderResourceView> bands_,solid_;
     // The first half retains the original filter footprint (24 rows of
     // directional bands and a 64-square sky field). Doubling the height
     // makes the new normalized Y exactly half the old float. Only the
@@ -1000,7 +1008,8 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
             // over-weighting a sparse, much older part of the hemisphere.
             // Counted from the middle of the range the squares stay small.
             // Otherwise their rounding alone looks like a mixture of ages.
-            float age=log2(1.+float(skyAge(v>>24)))-6;
+            // Never exactly zero, which stands for a device without ages.
+            float age=log2(1.+float(skyAge(v>>24)))-6.03;
             moments+=support*float2(age,age*age);
             sum+=float4(linearColor(skyColor(v)),1)*support;
         }
@@ -1121,7 +1130,19 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // useful neighbourhoods. Outside its lens keep a larger guard band
     // so a remembered cloud cannot spill across an unobserved direction.
     float enclosed=measuredAperture(float3(ray.xy,-ray.z));
-    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999) {
+    // A remembered piece of sky must never end in a line. Its detail fades
+    // out over the last degrees before what nobody has seen, and over the
+    // seconds after the game camera left it: the clouds move on, and two
+    // pieces of different times meet. Beyond that only soft sky is drawn,
+    // in which neither their edges nor their brightness can form a patch.
+    float4 wide=radiance.SampleLevel(skyLinear,d,5);
+    float sharp=lerp(smoothstep(.55,.97,wide.a),1,enclosed);
+    [branch] if(wide.a>.05) {
+        float2 m=skyTime.SampleLevel(skyLinear,d,5)/wide.a;
+        // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
+        if(m.y>0) sharp*=1-smoothstep(-2.57,-.86,m.x);
+    }
+    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999) {
         // The source lens is rectangular. Resolve the low frequencies
         // on an equal-area disk above the world horizon so clouds need
         // not end at one of its four edges or at a foreground occluder.
@@ -1132,21 +1153,20 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
             float blend=sky.w*smoothstep(0,.16,d.y);
             result=lerp(result,float4(sky.rgb/max(sky.w,1e-6),1),blend);
         }
-        float4 wide=radiance.SampleLevel(skyLinear,d,5);
         float4 broad=radiance.SampleLevel(skyLinear,d,6);
         float4 coarse=wide+.4*broad;
         float w=smoothstep(.37,.91,wide.a)*smoothstep(.3,.91,broad.a);
         result=lerp(result,float4(coarse.rgb/max(coarse.a,1e-6),1),w);
         w=smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
         result=lerp(result,float4(neighbourhood.rgb/max(neighbourhood.a,1e-6),1),w);
-        w=smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
+        w=sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
         result=lerp(result,float4(area.rgb/max(area.a,1e-6),1),w);
     }
-    float weight=smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
+    float weight=sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
     result=lerp(result,float4(local.rgb/max(local.a,1e-6),1),weight);
     if(local.a>.75) {
         float4 detail=radiance.SampleLevel(skyLinear,d,0);
-        float blend=smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
+        float blend=sharp*smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
         float2 at;int2 face;
         // In a clear, current opening the source has more detail
         // than a cube texel. Keep the original filtered stars and fine
@@ -1564,11 +1584,47 @@ bool estimateWater() {
 #endif
 }
 float4 airAt(float distanceM,bool bounds);
+// Sky between leaves and branches is hit by other samples in every capture,
+// and all the unseen sky that continues it would change colour with them.
+// What such sparse sky adds to a strip is first averaged over seconds, in
+// two textures per strip. Sky in one piece counts at once and in full, so
+// a sky that really changes is followed without delay.
+Texture2D<float4> lastLoose:register(t34);
+Texture2D<float4> lastMore:register(t35);
+static float4 looseNow,moreNow;
+float4 averaged(float4 now,float4 before) {
+    float share=lastTint.Load(int3(1,0,0)).y;
+    // Never nothing, or sparse sky seen first would have no colour at all.
+    return share<1 ? lerp(before,now,max(share,.0005)) : now;
+}
+// How much of a sample of the picture counts at once: all of it where the
+// samples around it are sky as well, nothing where most of them are not.
+float solidAt(float2 uv,float2 step) {
+    float sky=0,all=0;
+    [unroll] for(int i=0;i<9;++i) {
+        float2 at=uv+step*float2(i%3-1,i/3-1);
+        if(i==4 || !inside(at)) continue;
+        all+=1;
+        if(farSample(readZ(at))) sky+=1;
+    }
+    return smoothstep(.5,1,sky/all);
+}
+// The two loops below visit fixed points of the picture, 40 x 24 and 48 x 24,
+// for every pixel of their strips. Ask once per capture, side by side.
+float skySolidity(float4 p:SV_Position):SV_Target {
+    int2 at=int2(p.xy);
+    float2 n=at.x<40?float2(40,24):float2(48,24);
+    return solidAt((float2(at.x<40?at.x:at.x-40,at.y)+.5)/n,1/n);
+}
+Texture2D<float> solidity:register(t36);
+// The same for remembered sky, from the area that is known around it.
+float solidKnown(float area) { return smoothstep(.2,.6,area); }
 // Angular field of exterior sky colour. Gather once per scene on a
 // small Lambert azimuthal equal-area disk, shared by both eyes. Only
 // use measured radiance in the current aperture. An old observation
 // still supplies detail inside its own footprint via angularSky.
-float4 skyField(float2 p) {
+float4 skyField(float2 pixel) {
+    float2 p=pixel-float2(0,24);
     float2 disk=p*(2./BAND_WIDTH)-1;
     float radius=dot(disk,disk);
     if(radius>1.08) return 0;
@@ -1581,17 +1637,25 @@ float4 skyField(float2 p) {
     // Farther out carry the colour of the nearest known sky on, seen now
     // or before. Its share falls with the distance, so no edge is left
     // where the estimate from this scene ends.
-    float4 beyond=0;
-    float evidence=0;
+    float4 beyond=0,sparse=0;
+    float evidence=0,sparseEvidence=0;
     [loop] for(uint j=0;j<4*128+256;++j) {
         uint side=min(j/128,4);
         float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
         float4 known=radiance.SampleLevel(skyLinear,dir,4);
         float inverse=rsqrt(dot(dir,dir)); // cubed, the solid angle of the cell
-        evidence+=known.a;
-        beyond+=known*exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
+        float solid=solidKnown(known.a);
+        evidence+=known.a*solid;
+        sparseEvidence+=known.a*(1-solid);
+        known*=exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
+        beyond+=known*solid;
+        sparse+=known*(1-solid);
     }
+    // The strip of the elevations keeps the sparse evidence, alike for all.
+    evidence+=averaged(sparseEvidence,lastMore.Load(int3(0,20,0)).z).x;
+    moreNow=averaged(sparse,lastMore.Load(int3(pixel,0)));
+    beyond+=moreNow;
     // The sum itself tells the distance: about 4.3 inside the known sky
     // and 14 powers of two less per radian. A cell that just comes into
     // view adds its share smoothly instead of moving the nearest edge.
@@ -1601,6 +1665,7 @@ float4 skyField(float2 p) {
     const int nx=40,ny=24;
     const float falloff=64;
     float4 sum=0;
+    sparse=0;
     [loop] for(int i=0;i<nx*ny;++i) {
         float2 uv=(float2(i%nx,i/nx)+.5)/float2(nx,ny);
         float3 tap=float3((uv-.5)*float2(2,-2)*lens,1);
@@ -1613,14 +1678,32 @@ float4 skyField(float2 p) {
         float3 c=world.Load(int3(at,0)).rgb;
         if(!all(isfinite(c))) continue;
         float w=exp2(-2*falloff*(1-cosine));
-        float weight=(w+16*w*w*w*w)*inverse*inverse*inverse;
-        sum+=float4(linearColor(c),1)*weight;
+        float4 add=float4(linearColor(c),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
+        float solid=solidity.Load(int3(i%nx,i/nx,0));
+        sum+=add*solid;
+        sparse+=add*(1-solid);
     }
-    sum*=4*lens.x*lens.y*falloff*.69314718/(3.14159265*nx*ny);
+    float scale=4*lens.x*lens.y*falloff*.69314718/(3.14159265*nx*ny);
+    looseNow=averaged(sparse*scale,lastLoose.Load(int3(pixel,0)));
+    sum=sum*scale+looseNow;
     if(!(sum.w>0)) return beyond;
     return lerp(beyond,float4(sum.rgb/sum.w,1),sum.w/(sum.w+.056));
 }
-float4 gatherSky(float4 p:SV_Position):SV_Target {
+float4 gatherStrips(float4 p);
+struct Strips {
+    float4 now:SV_Target0;
+    float4 loose:SV_Target1;
+    float4 more:SV_Target2;
+};
+Strips gatherSky(float4 p:SV_Position) {
+    looseNow=moreNow=0;
+    Strips s;
+    s.now=gatherStrips(p);
+    s.loose=looseNow;
+    s.more=moreNow;
+    return s;
+}
+float4 gatherStrips(float4 p) {
     int edge=int(p.y);
     if(edge>=APERTURE_ROW) {
         // One shared depth-only visibility field per light sample. Never
@@ -1638,7 +1721,7 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
     }
     if(edge>=24) {
         if((flags&2052u)!=2052u) return 0;
-        return skyField(p.xy-float2(0,24));
+        return skyField(p.xy);
     }
     if(edge>=22) {
         if((flags&8192u)==0) return 0;
@@ -1650,12 +1733,13 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
         // at night even with a very bright horizon behind the player.
         if((flags&2048u)==0) return 0;
         float elevation=p.x/BAND_WIDTH;
-        float3 sum=0;
-        float weight=0;
         // Beyond the highest or lowest known sky the colour of that edge
         // goes on. An exponential weight does not depend on the distance.
-        float4 edges=0,known=0;
-        float evidence=0;
+        // Colour and weight, the weight of this capture near the elevation,
+        // the evidence, and that of the memory for the field of the sky.
+        float4 known=0,sparse=0;
+        float3 firm=0,loose=0;
+        float edges=0;
         [loop] for(uint k=0;k<48*24;k++) {
             float2 uv=(float2(k%48,k/48)+.5)/float2(48,24);
             if(!farSample(readZ(uv))) continue;
@@ -1664,10 +1748,14 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
             float w=exp2(-120*delta*delta);
             float3 c=world.Load(int3(int2(uv*sourceSize),0)).rgb;
             if(!all(isfinite(c))) continue;
-            sum+=linearColor(c)*w;
-            weight+=w;
-            edges+=float4(linearColor(c),1)*exp2(-30*abs(delta));
-            evidence+=1;
+            float rim=exp2(-30*abs(delta));
+            float4 add=float4(linearColor(c),1)*(w+.02*rim);
+            float solid=solidity.Load(int3(40+k%48,k/48,0));
+            known+=add*solid;
+            sparse+=add*(1-solid);
+            firm+=float3(w,1,0)*solid;
+            loose+=float3(w,1,0)*(1-solid);
+            edges+=rim;
         }
         [loop] for(uint j=0;j<5*128;j++) {
             // Remembered sky counts as well, over the upper half cube.
@@ -1676,20 +1764,29 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
             float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
             [loop] for(uint more=0;more<(side<4?1u:2u);++more) {
                 if(more) dir.z+=1;
-                float4 seen=.06*radiance.SampleLevel(skyLinear,dir,4);
+                float4 seen=radiance.SampleLevel(skyLinear,dir,4);
+                float solid=solidKnown(seen.a);
                 float delta=normalize(dir).y-elevation;
-                known+=seen*exp2(-120*delta*delta);
-                edges+=seen*exp2(-30*abs(delta));
-                evidence+=seen.a;
+                float rim=exp2(-30*abs(delta));
+                float4 add=.06*seen*(exp2(-120*delta*delta)+.02*rim);
+                known+=add*solid;
+                sparse+=add*(1-solid);
+                firm+=float3(0,.06,0)*seen.a*solid;
+                loose+=float3(0,.06,1)*seen.a*(1-solid);
+                edges+=seen.a*rim;
             }
         }
-        if(!(edges.a>0)) return 0;
-        known+=float4(sum,weight)+.02*edges;
+        if(!(edges>0)) return 0;
+        looseNow=averaged(sparse,lastLoose.Load(int3(p.xy,0)));
+        moreNow=averaged(float4(loose,0),lastMore.Load(int3(p.xy,0)));
+        known+=looseNow;
+        firm+=moreNow.xyz;
+        if(!(known.a>0)) return 0;
         // The last remains of a fading memory hand over to the last tint,
         // but the smallest patch of real sky is better than a guess.
         float4 last=lastTint.Load(int3(0,0,0));
-        float share=last.a!=0 && last.a>-1.001 ? smoothstep(0,1,evidence) : 1;
-        return float4(lerp(last.rgb,known.rgb/known.a,share),max(smoothstep(.01,2,weight),.001));
+        float share=last.a!=0 && last.a>-1.001 ? smoothstep(0,1,firm.y) : 1;
+        return float4(lerp(last.rgb,known.rgb/known.a,share),max(smoothstep(.01,2,firm.x),.001));
     }
     if(edge>=4 && edge<20) {
         // Sample the sea plane at half-octave intervals. A single mean
@@ -3548,6 +3645,8 @@ public:
         } catch(...) {lensVS_.Reset();}
         auto sky=compile("gatherSky","ps_5_0");
         check(device->CreatePixelShader(sky->GetBufferPointer(),sky->GetBufferSize(),nullptr,&skyPS_),"Sky PS");
+        auto solid=compile("skySolidity","ps_5_0");
+        check(device->CreatePixelShader(solid->GetBufferPointer(),solid->GetBufferSize(),nullptr,&solidPS_),"Sky solidity PS");
         auto gain=compile("measureGain","ps_5_0");
         check(device->CreatePixelShader(gain->GetBufferPointer(),gain->GetBufferSize(),nullptr,&gainPS_),"Illumination PS");
         auto response=compile("finishEye","ps_5_0");
@@ -3568,6 +3667,11 @@ public:
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky bands");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&bandsRT_),"Sky target");
         check(device->CreateShaderResourceView(texture.Get(),nullptr,&bands_),"Sky samples");
+        bands.Width=40+48;bands.Height=24;
+        bands.Format=DXGI_FORMAT_R16_UNORM;
+        check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky solidity");
+        check(device->CreateRenderTargetView(texture.Get(),nullptr,&solidRT_),"Sky solidity target");
+        check(device->CreateShaderResourceView(texture.Get(),nullptr,&solid_),"Sky solidity samples");
         D3D11_BLEND_DESC blends{};
         auto& blend=blends.RenderTarget[0];
         blend.BlendEnable=TRUE;
@@ -3834,6 +3938,13 @@ public:
             d.Width=2;d.Height=1;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             check(device_->CreateTexture2D(&d,nullptr,&dome_.lastTint),"Last sky tint");
             check(device_->CreateShaderResourceView(dome_.lastTint.Get(),nullptr,&dome_.lastTintView),"Last sky tint view");
+            d.Width=bandWidth;d.Height=bandHeight;d.BindFlags|=D3D11_BIND_RENDER_TARGET;
+            for(unsigned i=0;i<4;++i) {
+                ComPtr<ID3D11Texture2D> loose;
+                check(device_->CreateTexture2D(&d,nullptr,&loose),"Sparse sky");
+                check(device_->CreateRenderTargetView(loose.Get(),nullptr,&dome_.looseTargets[i/2][i%2]),"Sparse sky target");
+                check(device_->CreateShaderResourceView(loose.Get(),nullptr,&dome_.looseViews[i/2][i%2]),"Sparse sky view");
+            }
             D3D11_BUFFER_DESC g{};
             g.ByteWidth=UINT(sizeof(dome_.gain.table));g.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             check(device_->CreateBuffer(&g,nullptr,&dome_.gains),"Sky gains");
@@ -3933,13 +4044,14 @@ public:
             ctx->ClearUnorderedAccessViewUint(dome_.change.Get(),zero);
             dome_.evidence={};dome_.nextPoll=0;dome_.pending=false;
             dome_.clock=0;dome_.gain={};
-            dome_.tinted=dome_.bands=false;
+            dome_.tinted=dome_.bands=dome_.looseKnown[0]=dome_.looseKnown[1]=false;
         }
         if(elsewhere) {
             constexpr float none[8]{};
             ctx->UpdateSubresource(dome_.lastTint.Get(),0,nullptr,none,sizeof none,0);
         }
         dome_.clock+=std::min<uint64_t>(gap,2500);
+        ++dome_.captures;
         data.axisX[3]=dome_.tick();
         dome_.gain.advance(dome_.clock);
         ctx->UpdateSubresource(dome_.gains.Get(),0,nullptr,dome_.gain.table.data(),0,0);
@@ -4490,19 +4602,49 @@ public:
             const bool share=carryLight && measured(frame);
             const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u|8192u);
             if(!borrowed && (!share || reference_.bandFlags!=bandFlags)) {
-                const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandRows),0,1};
-                ctx->RSSetViewports(1,&bands);
-                ctx->OMSetRenderTargets(1,bandsRT_.GetAddressOf(),nullptr);
-                ctx->PSSetShader(skyPS_.Get(),nullptr,0);
-                if(dome_.active) {
-                    const float follow[4]{dome_.follow()};
-                    const D3D11_BOX beside{1,0,0,2,1,1};
-                    ctx->UpdateSubresource(dome_.lastTint.Get(),0,&beside,follow,sizeof follow,0);
-                    ctx->PSSetShaderResources(17,1,dome_.lastTintView.GetAddressOf());
-                }
+                // Which samples of the picture lie in sky of one piece: asked
+                // here once, not eight depths for each sample of each pixel.
+                const D3D11_VIEWPORT lattice{0,0,40+48,24,0,1};
+                ctx->RSSetViewports(1,&lattice);
+                ctx->OMSetRenderTargets(1,solidRT_.GetAddressOf(),nullptr);
+                ctx->PSSetShader(solidPS_.Get(),nullptr,0);
                 ctx->Draw(3,0);
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
-                if(dome_.active) ctx->PSSetShaderResources(17,1,none);
+                ctx->PSSetShaderResources(36,1,solid_.GetAddressOf());
+                const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandRows),0,1};
+                ctx->RSSetViewports(1,&bands);
+                ID3D11RenderTargetView* targets[3]{bandsRT_.Get()};
+                // Only a draw of all the strips for unseen sky may keep them.
+                const bool keep=dome_.active && (data.flags&2052u)==2052u;
+                ctx->PSSetShader(skyPS_.Get(),nullptr,0);
+                if(dome_.active) {
+                    if(dome_.looseKnown[1] && dome_.looseOf!=dome_.captures) {
+                        for(unsigned i=0;i<2;++i) {
+                            std::swap(dome_.looseTargets[0][i],dome_.looseTargets[1][i]);
+                            std::swap(dome_.looseViews[0][i],dome_.looseViews[1][i]);
+                        }
+                        dome_.looseAt[0]=dome_.looseAt[1];
+                        dome_.looseKnown[0]=true;dome_.looseKnown[1]=false;
+                    }
+                    const float follow[4]{dome_.follow(),dome_.followLoose()};
+                    const D3D11_BOX beside{1,0,0,2,1,1};
+                    ctx->UpdateSubresource(dome_.lastTint.Get(),0,&beside,follow,sizeof follow,0);
+                    ID3D11ShaderResourceView* before[]{dome_.looseViews[0][0].Get(),dome_.looseViews[0][1].Get()};
+                    ctx->PSSetShaderResources(17,1,dome_.lastTintView.GetAddressOf());
+                    ctx->PSSetShaderResources(34,2,before);
+                    if(keep) {
+                        targets[1]=dome_.looseTargets[1][0].Get();targets[2]=dome_.looseTargets[1][1].Get();
+                        dome_.looseAt[1]=dome_.clock;dome_.looseOf=dome_.captures;dome_.looseKnown[1]=true;
+                    }
+                }
+                ctx->OMSetRenderTargets(keep?3:1,targets,nullptr);
+                ctx->Draw(3,0);
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->PSSetShaderResources(36,1,none);
+                if(dome_.active) {
+                    ctx->PSSetShaderResources(17,1,none);
+                    ctx->PSSetShaderResources(34,2,none);
+                }
                 // An image with its effects is no source for a lasting tint,
                 // and a zero must not replace the known one.
                 if((data.flags&320u)==320u) {

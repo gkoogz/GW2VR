@@ -176,8 +176,9 @@ void fadingSky(SteadySky& s) {
         change=std::max(change,m.change);end=m.contrast;last=now;
     }
     std::printf("Clouds fading out: contrast %.2f to %.2f, largest step %.2f on average.\n",first,end,change);
-    expect(first>20 && end<first*.2,"Old clouds did not fade out");
-    expect(change<=2.5,"Old clouds fade out in steps");
+    // Old clouds are soft, and the half faded memory is averaged over time.
+    expect(first>3 && end<first*.2,"Old clouds did not fade out");
+    expect(change<=3.5,"Old clouds fade out in steps");
 }
 // No sky was ever seen on this map and its colour is only a guess from the
 // scenery. Every capture samples other pixels of it while the camera turns.
@@ -272,6 +273,78 @@ void unseparatedCapture(SteadySky& s) {
     expect(effects.at(260,120)==red,"The borrowed sky covered an effect");
     expect(steady,"The sky flashes in a capture without a separated scene");
 }
+// Real sky is seen only through small gaps between leaves, and every capture
+// hits other gaps. The sky nobody sees, beside and above the game picture,
+// must not change colour with them.
+void skyThroughLeaves(SteadySky& s,unsigned captures) {
+    auto& f=s.f;auto& v=f.frame.info;
+    const auto hash=[](int x,int y) {uint32_t n=uint32_t(x)*374761393u+uint32_t(y)*668265263u;n=(n^(n>>13))*1274126177u;return n^(n>>16);};
+    double most[2]{};
+    for(int view=0;view<2;++view) {
+        s.restart();
+        double last=-1,phase=0;
+        for(unsigned i=0;i<captures;++i) {
+            phase+=.075;
+            const float yaw=.4f*float(std::sin(phase)),S=std::sin(yaw),k=std::cos(yaw),u=std::sin(.2f),t=std::cos(.2f);
+            v.camera={};v.camera.front[0]=S*t;v.camera.front[1]=u;v.camera.front[2]=k*t;
+            v.camera.up[0]=-S*u;v.camera.up[1]=t;v.camera.up[2]=-k*u;
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+                float d[3]{S*t+a*k-b*S*u,u+b*t,k*t-a*S-b*k*u},c[3];
+                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);for(float& e:d) e/=n;
+                const float az=std::atan2(d[0],d[2]),el=std::asin(d[1]);
+                // Cells of 0.7 degrees, one hole of two by two cells in 500.
+                const int ca=int(std::floor(az/.012f)),cb=int(std::floor(el/.012f));
+                const bool sky=d[1]>0 && hash(ca/2+9000,cb/2)%10000<20;
+                if(sky) {
+                    const float m=std::sin(az*5)*std::cos(el*6)*40+std::sin(az*17)*std::sin(el*15)*15;
+                    c[0]=110+m;c[1]=145+m;c[2]=195+m*.5f;
+                } else {
+                    const float g=.5f+.005f*float(hash(ca,cb+500)%100);
+                    c[0]=(d[1]>0?50:90)*g+15;c[1]=(d[1]>0?85:75)*g+15;c[2]=(d[1]>0?35:60)*g+15;
+                }
+                f.depth[y*W+x]=sky?1.f:.05f+.3f*float(hash(ca/6,cb/6+77)%64)/64;
+                uint32_t p=0xff000000u;
+                for(int e=0;e<3;++e) p|=uint32_t(std::clamp(std::lround(c[e]),0l,255l))<<(8*e);
+                f.rgb[y*W+x]=p;
+            }
+            f.upload();
+            const double mean=s.measure(s.draw((view?0.f:2.2f)-yaw,view?1.f:.45f,16),nullptr).mean;
+            if(i>20) most[view]=std::max(most[view],std::abs(mean-last));
+            last=mean;
+        }
+    }
+    std::printf("Sky through leaves, 0.2 %% open: largest change of the unseen sky from capture to capture %.2f beside, %.2f above.\n",most[0],most[1]);
+    expect(most[0]<=2 && most[1]<=2,"The unseen sky flickers when real sky shows only between leaves");
+}
+// Two pieces of sky seen one after the other, the second a quarter darker,
+// as when the exposure or the clouds change. Seconds later the player looks
+// at where they meet and at their upper border: no line may show there.
+void rememberedPieces(SteadySky& s) {
+    float gain=1;
+    const SteadySky::Paint smooth=[&](const float* d,float* c) {
+        const float g=(.6f+.3f*d[0])*gain;
+        c[0]=150*g;c[1]=180*g;c[2]=230*g;
+    };
+    s.restart();
+    for(int i=0;i<10;++i) {s.look(-.5f,.3f,&smooth);s.draw(0,.35f,100);}
+    gain=.75f;
+    for(int i=0;i<10;++i) {s.look(.5f,.3f,&smooth);s.draw(0,.35f,100);}
+    constexpr float pi=3.14159f;
+    s.look(pi,0,nullptr);
+    int most[2]{};
+    for(int i=0;i<50;++i) {
+        const auto m=s.draw(-.285f-pi,.5f,100);
+        if(i!=9 && i!=49) continue;
+        int& top=most[i>9];
+        for(UINT y=0;y<H/2;++y) for(UINT x=0;x+1<W;++x) {
+            top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
+            if(y) top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x,y-1)));
+        }
+    }
+    std::printf("Two remembered pieces of sky, one a quarter darker: largest step between neighbouring pixels %d after 1 s, %d after 5 s.\n",most[0],most[1]);
+    expect(most[0]<=4 && most[1]<=4,"A remembered piece of sky ends in a line");
+}
 void steadySky(Fixture& f,bool full) {
     const auto saved=f.frame;
     SteadySky s(f);
@@ -283,6 +356,8 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyWhileTurning(s,full?360:70);});
     run([&]{skyBesideDriftingClouds(s,full?900:220);});
     run([&]{guessedSky(s,full?300:40);});
+    run([&]{skyThroughLeaves(s,full?160:90);});
+    run([&]{rememberedPieces(s);});
     run([&]{unseparatedCapture(s);});
     if(full) run([&]{fadingSky(s);});
     // Last, because it cannot be undone: a device that cannot filter ages.
