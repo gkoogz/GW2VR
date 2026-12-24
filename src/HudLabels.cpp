@@ -627,12 +627,27 @@ void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
 // tears a prompt apart.
 struct Cards {
     std::vector<int> id;          // cell to part, or -1
-    struct Part:Box {int cells{};bool solid{};};
+    struct Part:Box {int cells{},placed{};bool solid{};};
     std::vector<Part> parts;
-    Cards(const Grid& g):id(size_t(g.w)*g.h,-1) {
+    std::vector<uint8_t> words;   // cells under the native text of this frame
+    bool panes{};                 // windows have pixels of their own
+    // A window keeps a card where it is, unless its pixels are on another
+    // sheet. The same mark also means a control under text painted later. A
+    // bubble whose words are native text has it there, and is still whole.
+    bool shut(const Grid& g,int x,int y) const {
+        const auto a=g(x,y);
+        return coverage(a)>16 || ((a&window) && !panes && !words[size_t(y)*g.w+x]);
+    }
+    Cards(const HudFrame& f,const Grid& g):id(size_t(g.w)*g.h,-1),words(size_t(g.w)*g.h),panes(f.separateWindows) {
+        for(unsigned i=0;i<f.nativeLabels;++i) {
+            const auto& a=f.labels[i];
+            if(a.unseen || a.kind!=WorldCaption::Kind::Text)continue;
+            for(unsigned y=a.top/4;y<(a.bottom+3)/4;++y)
+                std::fill(words.begin()+size_t(y)*g.w+a.left/4,words.begin()+size_t(y)*g.w+(a.right+3)/4,uint8_t(1));
+        }
         const auto painted=[&](int x,int y) {
             const auto a=g(x,y);
-            return coverage(a)>=2 && coverage(a)<=16 && !(a&window) && !g.reserved(x,y);
+            return coverage(a)>=2 && coverage(a)<=16 && (!(a&window) || (!panes && words[size_t(y)*g.w+x]));
         };
         std::vector<std::pair<short,short>> stack;
         for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x) {
@@ -645,6 +660,7 @@ struct Cards {
                 const auto [i,j]=stack.back();
                 stack.pop_back();
                 ++p.cells;
+                p.placed+=g.reserved(i,j);
                 p.extend({i,j,i+1,j+1});
                 for(int v=std::max(0,j-1);v<=std::min(g.h-1,j+1);++v)for(int u=std::max(0,i-1);u<=std::min(g.w-1,i+1);++u) {
                     if(id[size_t(v)*g.w+u]>=0 || !painted(u,v))continue;
@@ -680,17 +696,19 @@ float backing(const Box& b,const Grid& g) {
     return std::clamp(*at,1.5f,30.f);
 }
 void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vector<Prediction>& tracks) {
-    const Cards map(g);
+    const Cards map(f,g);
     if(map.parts.size()>6000)return;
     const int wide=g.w*32/100,tall=g.h*32/100;
     // Text that is part of a larger panel stays with that panel.
     struct Unit:Box {bool solid{};};
     std::vector<Unit> units;
     const auto unit=[&](const Box& b,bool solid){Unit u;static_cast<Box&>(u)=b;u.solid=solid;units.push_back(u);};
+    const auto list=plates(f);
     std::vector<uint8_t> taken(map.parts.size());
     for(size_t i=0;i<map.parts.size();++i) {
         const auto& p=map.parts[i];
-        if(p.solid && p.width()>=10 && p.height()>=5 && p.width()<=wide && p.height()<=tall) {
+        // Not what is on its way already, such as an emblem or a number.
+        if(p.solid && 2*p.placed<p.cells && p.width()>=10 && p.height()>=5 && p.width()<=wide && p.height()<=tall) {
             unit(p,true);taken[i]=1;
         }
     }
@@ -720,7 +738,17 @@ void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vecto
         if((row || column || a.hits(b)) && all.width()<=wide && all.height()<=tall){static_cast<Box&>(a)=all;a.solid|=b.solid;b={};j=0;}
         else ++j;
     }
-    const auto list=plates(f);
+    // The tail of a bubble, a corner of its border or a small picture can
+    // stand apart from the background. None of it may stay behind.
+    for(size_t i=0;i<map.parts.size();++i) {
+        const auto& p=map.parts[i];
+        if(taken[i] || 2*p.placed>=p.cells)continue;
+        for(auto& u:units) {
+            if(!u.area() || !u.solid || p.width()>u.width() || p.height()>u.height() ||
+               distanceX(u,p)>2 || distanceY(u,p)>2)continue;
+            u.extend(p);break;
+        }
+    }
     std::vector<Card> cards;
     for(const auto& raw:units) {
         if(!raw.area() || fixed(raw,g) || f.skills.covers(4*raw.cx(),4*(raw.b-1)))continue;
@@ -732,7 +760,9 @@ void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vecto
             box=raw.grow(grow,g);
             clear=true;
             for(int y=box.t;y<box.b && clear;++y)for(int x=box.l;x<box.r;++x)
-                if((g(x,y)&window) || coverage(g(x,y))>16 || g.reserved(x,y)){clear=false;break;}
+                // A part that already has a place in the world, such as an
+                // emblem, a number or a word, cannot hold a bubble back.
+                if(map.shut(g,x,y) || (g.reserved(x,y) && !raw.solid)){clear=false;break;}
             if(clear)break;
         }
         if(!clear)continue;
@@ -741,8 +771,17 @@ void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vecto
         int best=std::max(10,g.h/14);
         for(const auto& p:list) {
             const int centre=(p.l+p.r)/2,below=p.t-raw.b;
-            if(centre<raw.l-2 || centre>raw.r+2 || below<-3)continue;
-            if(below<best){best=below;c.owner=&p;}
+            if(centre<raw.l-2 || centre>raw.r+2)continue;
+            if(raw.solid && p.l>=raw.l && p.r<=raw.r && p.t>=raw.t && p.b<=raw.b) {
+                // Native text inside. Its own words were painted over the
+                // background, a name behind it was painted before.
+                const auto& a=f.labels[p.lead];
+                if(!a.isolated || (!map.panes && (g(centre,(p.t+p.b)/2)&window))){c.owner=&p;break;}
+            }
+            // The lower edge and the tail of a bubble may lie over the name.
+            const int gap=below<0 ? -2*below:below;
+            if(below<(raw.solid?-std::max(3,raw.height()/3):-3) || gap>=best)continue;
+            best=gap;c.owner=&p;
         }
         if(c.owner)c.z=f.labels[c.owner->lead].metres;
         else {

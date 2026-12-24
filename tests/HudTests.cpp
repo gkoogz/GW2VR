@@ -1477,7 +1477,9 @@ struct Fixture {
         auto fill=[&](unsigned x,unsigned y,unsigned n,UINT shade){
             for(unsigned j=0;j<28;++j)std::fill_n(art.data()+(y+j)*960+x,n,shade);
         };
-        fill(432,774,96,0xff0000ffu);
+        // The game's picture shows both, letter beside letter.
+        const auto print=[&]{for(unsigned i=0;i<96;++i)fill(432+i,774,1,i&2?0xffff0000u:0xff00ff00u);};
+        print();
         fill(16,1100,90,0xffff0000u);
         fill(310,1100,90,0xff00ff00u);
         D3D11_TEXTURE2D_DESC desc{};
@@ -1506,9 +1508,31 @@ struct Fixture {
             expect(masked.nearName.count>both.nearName.count*.32 &&
                    masked.nearName.count<both.nearName.count*.7 &&
                    masked.farName.count<both.farName.count*.65,"Invisible name ink revealed");
-            fill(432,774,96,0xff0000ffu);
+            print();
             c->UpdateSubresource(tex.Get(),0,nullptr,art.data(),4*desc.Width,0);
         }
+        // A page without the colour of its text. The picture has the last word.
+        hud=std::make_shared<HudFrame>(*hud);
+        hud->labels.resize(1);hud->labels[0]={432,234,522,262,2.f};
+        hud->labels[0].isolated=true;hud->labels[0].contact={477,262};
+        hud->labels[0].ink={16,20,.7f};
+        const auto count=[&](UINT page,UINT picture) {
+            fill(16,1100,90,0);fill(432,774,96,0);
+            for(unsigned i=0;i<90;i+=6){fill(16+i,1100,3,page);fill(432+i,774,3,picture);}
+            c->UpdateSubresource(tex.Get(),0,nullptr,art.data(),4*desc.Width,0);
+            sample.hud=std::make_shared<HudFrame>(*hud);
+            const auto e=pose();
+            std::array<unsigned,2> n{};
+            for(const UINT v:look(e,hud->camera,draw.prepare(c.Get(),sample,s,hud->time+10))) {
+                const int r=v&255,g=(v>>8)&255,b=(v>>16)&255;
+                n[0]+=g>r+40 && g>b+40;n[1]+=g>90 && std::abs(g-r)<25 && std::abs(g-b)<25;
+            }
+            return n;
+        };
+        // Green of GW2's friendly names at 70% over a dark ground.
+        const auto good=count(0xff59f261u,0xa73ca743u),bad=count(0xffe0e0e0u,0xa73ca743u);
+        std::printf("Friendly name, green / grey pixels. Coloured page %u/%u, grey page %u/%u.\n",good[0],good[1],bad[0],bad[1]);
+        expect(good[0]>100 && !good[1] && !bad[1] && bad[0]*10>good[0]*9,"A name lost the game's colour");
     }
     // Exact pixels of one eye with a narrow lens, for small rectangles.
     std::vector<UINT> look(const Eye& e,const good_render::Camera& anchor,const HudDraw::Pair& pair,
@@ -2995,8 +3019,68 @@ struct Scene {
     }
 };
 }
+// A bubble as GW2 draws it: a background, then the words over it. Things that
+// already have a place in the world must not break it apart.
+void bubbles() {
+    constexpr unsigned w=320,h=180;
+    enum Case {Plain,Border,Emblem,Number,OwnWords,LaterWords,LowName,Pane,Cases};
+    for(unsigned kind=0;kind<Cases;++kind) {
+        std::vector<uint32_t> cells(w*h),names(w*h);
+        HudFrame f;
+        f.generation=2;f.time=150;f.lens={1,.5625f};f.width=4*w;f.height=4*h;
+        f.nameRows=f.height;f.namePass=true;f.camera.front[2]=f.camera.up[1]=1;f.camera.aspect=16/9.f;f.camera.fov=2*std::atan(.5625f);
+        f.separateWindows=kind==Pane;f.extraRows=f.height;
+        for(auto& c:cells)c=((131u-112u)<<10)|128; // 18 m
+        const auto block=[&](std::vector<uint32_t>& to,unsigned l,unsigned t,unsigned r,unsigned b,uint32_t v){
+            for(unsigned y=t;y<b;++y)for(unsigned x=l;x<r;++x)to[y*w+x]=v|(to[y*w+x]&0x2000ffffu);
+        };
+        const uint32_t back=16u<<16,letter=(16u<<16)|(6u<<21)|(5u<<26)|(1u<<31),pane=1u<<30;
+        const unsigned nameTop=kind==LowName?64u:70u;
+        std::vector<WorldCaption> quads;
+        WorldCaption q{400,4*nameTop,520,4*nameTop+16,12};
+        q.isolated=true;q.region=7;q.contact={460,4.f*nameTop+16};
+        block(names,100,nameTop,130,nameTop+4,0xffff);
+        quads.push_back(q);
+        block(cells,92,44,142,66,back);
+        for(unsigned y=47;y<62;y+=5)block(cells,97,y,136-(y-47),y+4,letter); // three lines
+        block(cells,113,67,117,69,back); // the tail, one row apart
+        if(kind==Border)for(unsigned y=43;y<66;y+=3)block(cells,144,y,145,y+2,back);
+        if(kind==Emblem) { // a word of its own reaches the name pass as loose art
+            block(names,120,58,124,62,0xffff);
+            block(cells,136,60,140,64,back);
+        }
+        if(kind==Number) {
+            WorldCaption n{480,200,500,228,0};
+            n.kind=WorldCaption::Kind::Digit;n.contact={490,214};
+            quads.push_back(n);
+        }
+        if(kind==OwnWords || kind==LaterWords) {
+            WorldCaption a{388,188,544,204,12.2f}; // the same speaker, measured at another height
+            a.region=9;a.contact={466,204};a.isolated=kind==OwnWords;
+            if(a.isolated){block(names,97,47,136,51,0xffff);block(cells,97,47,136,51,back|pane);}
+            quads.push_back(a);
+        }
+        if(kind==Pane)block(cells,130,50,142,60,back|pane);
+        expect(HudLabels::separate(f,cells.data(),w,nullptr,quads,names.data()),"Bubble scene rejected");
+        const WorldCaption* card=nullptr;
+        for(const auto& a:f.labels)if(!a.isolated && a.tone==8 && a.left<=4*92 && a.right>=4*142 && a.top<=4*44 && a.bottom>=4*66)card=&a;
+        if(!card)for(const auto& a:f.labels)std::printf("case %u label %u %u %u %u at %.2f\n",kind,a.left/4,a.top/4,a.right/4,a.bottom/4,a.metres);
+        expect(card,"A bubble stayed on the flat interface or lost a part");
+        if(std::abs(card->metres-12)>=.3f || card->band>=0)std::printf("case %u bubble at %.2f, band %.2f\n",kind,card->metres,card->band);
+        expect(std::abs(card->metres-12)<.3f && card->band<0,"A bubble left its speaker");
+        // All of it, with the tail, has left the interface for one distance.
+        for(unsigned y=44;y<69;++y)for(unsigned x=92;x<142;++x) {
+            if(y>=66 && (x<113 || x>=117))continue;
+            if(!(f.coverage[y*w+x]&0x80))throw std::runtime_error("A part of a bubble stayed on the interface");
+            if(kind==Number)continue; // a hit has a distance of its own
+            for(const auto& a:f.labels)if(!a.isolated && a.left<=4*x && a.right>4*x && a.top<=4*y && a.bottom>4*y)
+                expect(std::abs(a.metres-card->metres)<.3f,"Two distances in one bubble");
+        }
+    }
+    std::puts("Speech bubbles. Tail, border, emblem, number, own words, low name and window. Whole at the speaker.");
+}
 int main(int argc,char** argv) try {
-    panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);spriteChecks();
+    panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);bubbles();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
