@@ -107,7 +107,7 @@ void severeLoad() {
         Settings s;s.dynamicLevel=level;
         WorldBudget b;
         const auto output=limits.resolve(1.f);
-        b.configure(output,limits,true,11,0,s.leastWorld());
+        b.configure(output,limits,true,11,0,s.leastWorld(),budgetShare(s.level()));
         for(unsigned i=1;i<=60;++i)b.sample(i*500ull,12.f,120.f,b.revision());
         expect(b.percent()==(level==1?80u:level==2?60u:40u),"A dynamic resolution level left its range");
         // Another level counts at once, also when it asks for a larger world.
@@ -566,10 +566,99 @@ struct Menu {
 };
 }
 
+// The four choices of the menu: each gives up more than the one before,
+// and the grey note under the dropdown comes from the same table.
+void levels() {
+    const auto limits=frameLimits();
+    const auto output=limits.resolve(1.f);
+    // One load that the card just carries at 80 Hz: 9 of 12.5 ms per pair.
+    // Light waits, Medium shrinks the world, Strong shrinks it further.
+    unsigned settled[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        Settings s;s.adaptiveWorld=level!=0;if(level)s.dynamicLevel=level;
+        expect(&s.level()==&DynamicLevel::of(level),"The setting names another level");
+        WorldBudget b;
+        b.configure(output,limits,s.adaptiveWorld,11,0,s.leastWorld(),budgetShare(s.level()));
+        // A third of the pair does not depend on the size of the world.
+        for(unsigned i=1;i<=120;++i)
+            b.sample(i*13ull*4,12.5f,3.f+6.f*b.percent()*b.percent()/10000.f,b.revision());
+        settled[level]=b.percent();
+    }
+    std::printf("Levels under 9.0 of 12.5 ms: none %u%%, light %u%%, medium %u%%, strong %u%%.\n",
+                settled[0],settled[1],settled[2],settled[3]);
+    expect(settled[0]==100 && settled[1]==100 && settled[2]<100 && settled[2]>=85 && settled[3]<settled[2] && settled[3]>=70,
+           "The levels do not leave the game more of the card step by step");
+    // The rig can take that saving away: then every level waits like Light.
+    levelSwitch::share.set("level-share",false);
+    expect(budgetShare(DynamicLevel::of(3))==DynamicLevel::plainShare,"The share switch does nothing");
+    levelSwitch::share.set("level-share",true);
+    expect(budgetShare(DynamicLevel::of(3))==.5f,"The share switch stuck");
+    // The shaded part of an eye: whole, far corners, corners, a circle.
+    float kept[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        const auto& l=DynamicLevel::of(level);
+        expect(l.name && l.note && std::strlen(l.note)>40 && std::strlen(l.note)<100,"A level without its grey note");
+        for(unsigned other=0;other<level;++other)
+            expect(std::strcmp(l.note,DynamicLevel::of(other).note) && l.least<DynamicLevel::of(other).least &&
+                   l.share<=DynamicLevel::of(other).share,"Two levels give up the same");
+        LevelRim rim;
+        const auto* bands=rim.select(l,-1,1,-1,1,nullptr);
+        kept[level]=bands?bands->fraction:1;
+        if(!level) {expect(!bands,"No dynamic resolution must shade the whole eye");continue;}
+        expect(bands && bands->active(),"A level shades the whole eye");
+        // Rows are whole, so the cover is a little larger than the circle, never smaller.
+        expect(kept[level]>=l.kept() && kept[level]<l.kept()+.04f,"The cover is not the circle of the level");
+        // Every pixel inside the circle is drawn, and no pixel twice: the
+        // rectangles that carry the cover to the card neither overlap nor
+        // leave a hole in it.
+        unsigned lost=0,twice=0,holes=0,wide=0;
+        const float reach=l.rim;
+        for(unsigned y=0;y<512;++y) for(unsigned x=0;x<512;++x) {
+            const float u=(x+.5f)/512,v=(y+.5f)/512,tx=2*u-1,ty=1-2*v;
+            unsigned hits=0;
+            for(const auto& r:bands->rows) hits+=u>=r.l && u<r.r && v>=r.t && v<r.b;
+            const auto& row=rim.spans()[unsigned(v*LensBands::count)];
+            lost+=tx*tx+ty*ty<reach*reach && !hits;
+            holes+=u>=row.l && u<row.r && !hits;
+            twice+=hits>1;
+        }
+        for(const auto& r:bands->rows) wide+=r.r-r.l>.5f;
+        expect(!lost && !holes && !twice,"The cover cuts into its own circle or draws a pixel twice");
+        // Few rectangles are as wide as the eye: each costs a line of pixels shaded twice.
+        expect(wide<=28,"The cover is made of rows as wide as the eye again");
+        // The middle half of the picture is never touched.
+        for(unsigned i=LensBands::count/4;i<LensBands::count*3/4;++i)
+            expect(rim.spans()[i].l<=.25f && rim.spans()[i].r>=.75f,"A level cut into the middle of the eye");
+    }
+    std::printf("Levels shade %.1f / %.1f / %.1f / %.1f %% of a square eye.\n",100*kept[0],100*kept[1],100*kept[2],100*kept[3]);
+    expect(kept[0]==1 && kept[1]<.95f && kept[2]<kept[1]-.03f && kept[3]<kept[2]-.03f && kept[3]>.6f,
+           "The shaded part does not shrink step by step");
+    // An eye whose lens axis is off the middle: the circle follows the axis
+    // and reaches the farthest edge, so only far corners go.
+    LevelRim rim;
+    const auto* off=rim.select(DynamicLevel::of(2),-1.2f,.8f,-1,1,nullptr);
+    expect(off && rim.spans()[32].l==0 && rim.spans()[32].r==1 && rim.spans()[0].l>.05f && rim.spans()[0].r>rim.spans()[0].l,
+           "The circle is not around the lens axis");
+    // A cover the headset reported is never widened.
+    LensBands narrow;
+    for(unsigned i=0;i<LensBands::count;++i) narrow.rows[i]={.1f,float(i)/LensBands::count,.9f,float(i+1)/LensBands::count};
+    narrow.fraction=narrow.measured=.8f;
+    const auto* both=rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow);
+    expect(both && both!=&narrow && rim.spans()[32].l==.1f && rim.spans()[32].r==.9f && both->fraction<.8f,
+           "The headset's own cover was lost");
+    expect(rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)==&narrow,"Level 0 changed the headset's cover");
+    levelSwitch::rim.set("level-rim",false);
+    expect(rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow)==&narrow && !rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr),
+           "The rim switch does nothing");
+    levelSwitch::rim.set("level-rim",true);
+    // Edge smoothing ends at Strong only.
+    expect(DynamicLevel::of(0).smoothEdges && DynamicLevel::of(1).smoothEdges && DynamicLevel::of(2).smoothEdges &&
+           !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");
+}
 int main() try {
     persistence();
     keyedSettings();
-    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();
+    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();levels();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

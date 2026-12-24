@@ -416,6 +416,12 @@ void menu() {
     require(d.click("GW2 VR",{"##Tabs","Start","Stop VR"}).stop && d.click("GW2 VR",{"##Tabs","Start","Recenter"}).recenter,"Running VR");
     d.v.busy=false;
     d.tab("Picture");
+    // Every level of Dynamic resolution draws its page with its own note.
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        d.s.adaptiveWorld=level!=0;if(level)d.s.dynamicLevel=level;
+        d.frame();
+        require(&d.s.level()==&DynamicLevel::of(level),"The menu and the eye pass must mean the same level");
+    }
     d.tab("Interface");
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
     require(!d.s.focusNotice,"Focus notice");

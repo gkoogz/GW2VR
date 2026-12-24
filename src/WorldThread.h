@@ -369,7 +369,7 @@ private:
         } else if(!q.hold || !eyes.hold(q.seats[0],q.seats[1]))return false;
         const auto tick=GetTickCount64();
         const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
-        budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld());
+        budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
         images(device,pair,adaptive?budget.world():q.output,q.format);
         pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
         pair.held=!live;pair.started=now;pair.heading=false;
