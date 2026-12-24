@@ -155,7 +155,8 @@ class Eyes {
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
-    MatchedFrame::Imports imports_,fxImports_;
+    // Overlapping captures alternate between two sets of shared surfaces.
+    std::array<MatchedFrame::Imports,2> imports_,fxImports_;
     LightReader lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
@@ -313,10 +314,11 @@ class Eyes {
                 }
             }
 #endif
-            if(batch->matched.read(device,ctx,nextLight_,&imports_)) {
+            const auto lane=batch->lane&1;
+            if(batch->matched.read(device,ctx,nextLight_,&imports_[lane])) {
                 Sample effect;
                 if(batch->fx.color && batch->fx.info.sequence==batch->matched.info.sequence &&
-                   batch->fx.read(device,ctx,effect,&fxImports_)) {
+                   batch->fx.read(device,ctx,effect,&fxImports_[lane])) {
                     incomingStats_.fxRead=true;
                     if(batch->fx.colorPair) {
                         nextLight_.opaqueColor=std::move(effect.opaqueColor);

@@ -96,21 +96,27 @@ class DrawBatch {
         Ptr<ID3D11Buffer> b;
         ConstantReadback::Range vertex;
     };
-    std::mutex registry_;
-    std::unordered_map<ID3D11VertexShader*,ProgramEntry> programs_;
-    std::unordered_map<ID3D11VertexShader*,ProgramEntry> exactOnly_;
-    UINT exactBytes_{};
-    std::unordered_map<ID3D11InputLayout*,LayoutEntry> layouts_;
-    size_t layoutBytes_{};
+    // Everything that outlives a single scene. Normally one DrawBatch owns
+    // it alone. With overlapping captures two of them share it: the game
+    // thread records one scene at a time and the workers run in scene order.
+    struct Common;
+    std::shared_ptr<Common> common_=std::make_shared<Common>();
+    std::mutex& registry_=common_->registry;
+    std::unordered_map<ID3D11VertexShader*,ProgramEntry>& programs_=common_->programs;
+    std::unordered_map<ID3D11VertexShader*,ProgramEntry>& exactOnly_=common_->exactOnly;
+    UINT& exactBytes_=common_->exactBytes;
+    UINT& registered_=common_->registered;
+    std::unordered_map<ID3D11InputLayout*,LayoutEntry>& layouts_=common_->layouts;
+    size_t& layoutBytes_=common_->layoutBytes;
     std::vector<Pending> work_;
-    MaterialCapture materials_;
+    MaterialCapture materials_{common_->materials};
     OverlayCapture overlays_;
     StagePool pool_;
     ConstantReadback vertexReadback_,pixelReadback_;
     GeometryPages pages_;
     GeometryPages::Indices indices_;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
-    ShadowBridge shadows_;
+    ShadowBridge& shadows_=common_->shadows;
     bool shadowFrame_=true,expandedFrame_{};
     static bool wantsShadows() noexcept {
 #ifdef GW2VR_LAB
@@ -120,7 +126,7 @@ class DrawBatch {
 #endif
     }
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
-    ShadowRenewal renewal_;
+    ShadowRenewal& renewal_=common_->renewal;
 #endif
 #endif
     UINT constantBytes_{};
@@ -129,30 +135,41 @@ class DrawBatch {
     // Only the first camera establishes the refresh shader map. Appended
     // angles fit their own mesh independently and cannot evict that map.
     // No source pixels, camera pose or geometry are restored from it.
-    CalibrationCache primaryCalibration_;
-    scenery::CameraFit cameraFit_;
-    scenery::Catalog catalog_;
-    scenery::MotionHistory motion_;
-    scenery::InstanceHistory placements_;
+    CalibrationCache& primaryCalibration_=common_->primaryCalibration;
+    scenery::CameraFit& cameraFit_=common_->cameraFit;
+    scenery::Catalog& catalog_=common_->catalog;
+    scenery::MotionHistory& motion_=common_->motion;
+    scenery::InstanceHistory& placements_=common_->placements;
 #ifdef GW2VR_LAB
-    AnimationCapture animation_;
-    ParticleCapture particles_;
-    MeshResidency residency_;
+    AnimationCapture& animation_=common_->animation;
+    ParticleCapture& particles_=common_->particles;
+    MeshResidency& residency_=common_->residency;
 #endif
-    size_t primaryPrograms_{};
+    size_t& primaryPrograms_=common_->primaryPrograms;
     bool returningPrimary_{};
     good_render::Camera pose_{};
     DrawCamera::Ticket fullView_;
     WalkAvatar avatar_{};
-    WalkTravel travel_;
+    WalkTravel& travel_=common_->travel;
     bool recalibrate_=true;
     bool learning_{}, interrupted_{};
     unsigned unknownDraws_{};
     unsigned eligible_{};
-    std::atomic<unsigned> learnedShapes_{};
+    std::atomic<unsigned>& learnedShapes_=common_->learnedShapes;
     unsigned sequence_=1;
     ULONGLONG time_{};
     std::atomic<bool> completed_{};
+    // The worker has published and will not touch shared state again.
+    std::atomic<bool> finished_{true};
+    // The other capture lane, if there is one. Scenes are read strictly in
+    // order, so this lane waits while an older scene is still being read.
+    DrawBatch* peer_{};
+    unsigned lane_{};
+    bool busy() const noexcept {return enabled_ && (!completed_.load() || !finished_.load());}
+    bool reading() const noexcept {return delivered_ && !finished_.load();}
+    bool held() const noexcept {return peer_ && peer_->sequence_<sequence_ && peer_->busy();}
+    // One survey at a time owns the shared probe pages.
+    bool probing_{};
     // Read from the producer only after completed_ publishes the result.
     bool published_{},needCalibration_{},missingCalibration_{};
     HRESULT fenceStatus_{S_OK};
@@ -237,8 +254,9 @@ class DrawBatch {
             }
         }
     };
-    std::unique_ptr<BetweenFrames> historyGate_;
-    std::unique_ptr<Interval> gap_,sealedGap_,mappedGap_;
+    std::unique_ptr<BetweenFrames>& historyGate_=common_->historyGate;
+    std::unique_ptr<Interval>& gap_=common_->gap;
+    std::unique_ptr<Interval> sealedGap_,mappedGap_;
     bool completeBoundary_{};
     void discardBetween() noexcept {
         historyGate_.reset();gap_.reset();sealedGap_.reset();completeBoundary_=false;
@@ -271,7 +289,7 @@ class DrawBatch {
     CompletionSignal signal_;
     double retryAt_{};
     std::shared_ptr<Calibration> camera_;
-    UINT bytes_{}, totalIndices_{}, registered_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
+    UINT bytes_{}, totalIndices_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
     bool sealed_{}, enabled_{}, delivered_{};
     enum class Pickup : unsigned char { None, AfterBridge, NextDraw };
     Pickup pickup_{};
@@ -407,6 +425,7 @@ class DrawBatch {
             enabled=on;
             if(!on) {ignore=true;urgent=false;schedule={};}
         }
+        const DrawBatch* owner{};
         bool ready() const {
             return !task.valid() || task.wait_for(std::chrono::seconds(0))==std::future_status::ready;
         }
@@ -418,7 +437,7 @@ class DrawBatch {
             pages.reset();pending.clear();draws.clear();slices.clear();
             busy=false;added=0;schedule={};cursor=unfamiliar=0;
             visits.clear();round=0;anchored=priority=burst=false;
-            collect=copied=ignore=urgent=false;
+            collect=copied=ignore=urgent=false;owner=nullptr;
         }
         void begin(CalibrationCache& cache,bool full,unsigned missed) {
             if(full) {ignore=true;schedule={};visits.clear();}
@@ -547,7 +566,39 @@ class DrawBatch {
                 return Result{std::move(original),unsigned(n)};
             });
         }
-    } probe_;
+    };
+    Probe& probe_=common_->probe;
+    struct Common {
+        std::mutex registry;
+        std::unordered_map<ID3D11VertexShader*,ProgramEntry> programs,exactOnly;
+        UINT exactBytes{},registered{};
+        std::unordered_map<ID3D11InputLayout*,LayoutEntry> layouts;
+        size_t layoutBytes{};
+        std::shared_ptr<MaterialCapture::Directory> materials=std::make_shared<MaterialCapture::Directory>();
+#if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
+        ShadowBridge shadows;
+#if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
+        ShadowRenewal renewal;
+#endif
+#endif
+        CalibrationCache primaryCalibration;
+        scenery::CameraFit cameraFit;
+        scenery::Catalog catalog;
+        scenery::MotionHistory motion;
+        scenery::InstanceHistory placements;
+#ifdef GW2VR_LAB
+        AnimationCapture animation;
+        ParticleCapture particles;
+        MeshResidency residency;
+#endif
+        size_t primaryPrograms{};
+        WalkTravel travel;
+        std::atomic<unsigned> learnedShapes{};
+        std::unique_ptr<BetweenFrames> historyGate;
+        std::unique_ptr<Interval> gap;
+        Probe probe;
+        Common() {}
+    };
     template<class Context> void launch(ID3D11DeviceContext* ctx,Context* reader) {
         pickup_=Pickup::None;
         if(mappedContext_ && (ownerThread_!=GetCurrentThreadId() || mappedContext_.Get()!=ctx)) return;
@@ -570,6 +621,7 @@ class DrawBatch {
             if(!images) ++inputEvidence_.textureWait;
             if(!ready || !images) {fenceStatus_=S_FALSE;return;}
             readersDone_=false;
+            finished_=false;
             startCopy(ctx);
         }
         catch(...) {
@@ -577,7 +629,7 @@ class DrawBatch {
             releaseViews();
             drainReadback();
             delivered_=true;
-            completed_=true;
+            completed_=finished_=true;
             result_="Could not start independent readback";
         }
     }
@@ -650,8 +702,9 @@ class DrawBatch {
         frame->fxAdd=layer_.added;frame->fxSolid=layer_.solid;
         frame->time=time_;
         frame->sequence=sequence_;
+        frame->lane=lane_;
 #ifdef GW2VR_LAB
-        frame->animation=animation_.feed();
+        frame->animation=animation_.feed(sequence_);
 #endif
         frame->eligible=eligible_;
         frame->unknown=unknownDraws_;
@@ -680,7 +733,7 @@ class DrawBatch {
             try {mappedGap_->map(ctx);}
             catch(...) {mappedGap_->unmap(ctx);mappedGap_.reset();}
         }
-        if(probe_.copied && camera_) try {probe_.map(ctx,pool_,*camera_);}
+        if(probing_ && probe_.copied && camera_) try {probe_.map(ctx,pool_,*camera_);}
         catch(...) {probe_.draws.clear();}
         const auto textureMapMs=imageMs_+monotonicMs()-readStarted;
         batch.reserve(work_.size());
@@ -721,7 +774,7 @@ class DrawBatch {
                 const auto beforeStreams=monotonicMs();
                 textures=beforeStreams-beforeImages;
                 rejected_+=pages_.resolve(input.draws,slices,indices_);
-                try {probe_.resolve(primaryCalibration_);}
+                if(probing_) try {probe_.resolve(primaryCalibration_);}
                 catch(...) {probe_.busy=false;}
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
                 if(shadowFrame_) shadows_.resolve(input.shadows);
@@ -737,8 +790,9 @@ class DrawBatch {
             frame->readMs=monotonicMs()-frame->readAt;
         }
 #endif
-        renderer_=std::thread([this,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
+        renderer_=std::thread([this,inOrder=peer_!=nullptr,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
                                copy=std::move(copy),frame=std::move(frame),view=std::move(fullView_)]() mutable {
+            struct Last {std::atomic<bool>& flag;~Last() {flag=true;}} last{finished_};
             try {
                 if(!synchronous) copy(*frame,textureCopyMs,geometryCopyMs);
                 const auto geometry=pages_.stats;
@@ -896,7 +950,7 @@ class DrawBatch {
                 finishedParts_=unsigned(frame->mesh.parts.size());
                 completed_=true;
                 frame->publishedAt=monotonicMs();
-                if(publish) publishBatch(std::move(frame));
+                if(publish) publishBatch(std::move(frame),inOrder);
             }
             catch(...) {
                 releaseViews();
@@ -907,6 +961,47 @@ class DrawBatch {
     }
 public:
     DrawBatch()=default;
+protected:
+    explicit DrawBatch(std::shared_ptr<Common> shared):common_(std::move(shared)) {}
+    static std::unique_ptr<DrawBatch> openLane(DrawBatch& first) {
+        std::unique_ptr<DrawBatch> next(new DrawBatch(first.common_));
+        next->recalibrate_=false;
+        next->lane_=1;
+        next->peer_=&first;first.peer_=next.get();
+        return next;
+    }
+    static void closeLane(DrawBatch& first,std::unique_ptr<DrawBatch>& lane) {
+        if(!lane) return;
+        first.peer_=nullptr;
+        lane->join();
+        if(lane->probe_.owner==lane.get()) {lane->probe_.collect=lane->probe_.copied=false;lane->probe_.owner=nullptr;}
+        lane.reset();
+    }
+public:
+    // Start scene `sequence` in this lane, whatever it captured before.
+    bool capture(ID3D11Device* dev,unsigned sequence,bool recalibrate=false,bool learn=false) {
+        if(busy() || !dev) return false;
+        join();
+        result_.clear();
+        completed_=returningPrimary_=interrupted_=false;
+        sequence_=sequence;
+        return prepareRefresh(dev,recalibrate || learn,learn);
+    }
+    bool stopped() const noexcept {return !enabled_ && !(renderer_.joinable() && !completed_);}
+    // Nothing of the last scene is needed by the worker or the headset.
+    bool idle() const noexcept {
+        return !enabled_ || (!busy() && (!published_ || wasTaken(sequence_)));
+    }
+    bool sealedLive() const noexcept {return enabled_ && sealed_ && !recalibrate_ && !learning_ && !shadowFrame() && SUCCEEDED(fenceStatus_);}
+    bool shadowFrame() const noexcept {
+#if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
+        return shadowFrame_ || wantsShadows();
+#else
+        return false;
+#endif
+    }
+    bool working() const noexcept {return busy();}
+    unsigned sequence() const noexcept {return sequence_;}
 #ifdef GW2VR_SIM
     bool controlOnProducer{};
 #endif
@@ -920,7 +1015,7 @@ public:
         }
         const auto start=monotonicMs();
         pages_.unmap(mappedContext_.Get(),pool_);
-        probe_.unmap(mappedContext_.Get(),pool_);
+        if(probing_) probe_.unmap(mappedContext_.Get(),pool_);
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         shadows_.retire(mappedContext_.Get());
 #endif
@@ -973,7 +1068,7 @@ public:
         if(enabled_ || (renderer_.joinable() && !completed_)) return false;
         join();
         if(!probe_.ready()) return false;
-        takeBatch();
+        clearBatches();
         releaseExports();
 #if defined(GW2VR_LAB)
         renewal_.invalidate();
@@ -1084,9 +1179,11 @@ public:
         enabled_=SUCCEEDED(dev->CreateQuery(&q,&fence_));
         if(enabled_) scenePipeline.armed();
 #ifdef GW2VR_LAB
-        animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference());
+        animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference(),peer_!=nullptr);
         particles_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
-        residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled);
+        // With two captures under way scenes no longer measure time evenly.
+        residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled,
+                         peer_ ? unsigned(GetTickCount64()/115) : 0);
         materials_.shareComparison(enabled_ && !recalibrate_ && sequence_>1 && layer_.single);
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -1228,13 +1325,22 @@ private:
     bool prepareRefresh(ID3D11Device* dev,bool recalibrate,bool learn) {
         learning_=learn;
         if(learn) learnedShapes_=0;
-        probe_.begin(primaryCalibration_,recalibrate,unknownDraws_);
+        // Never touch what the worker of the other scene is reading, nor a
+        // survey it still carries. The next capture simply asks again.
+        const bool alone=!peer_ || !peer_->busy();
+        probing_=false;
+        if(alone || (!peer_->reading() && (probe_.owner!=peer_ || !peer_->busy()))) {
+            if(peer_ && probe_.owner==peer_ && peer_->mappedContext_) peer_->drainReadback();
+            probe_.begin(primaryCalibration_,recalibrate,unknownDraws_);
+            probing_=probe_.collect;
+            probe_.owner=probing_?this:nullptr;
+        }
         unknownDraws_=0;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         shadowFrame_=false;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
-        if(!wantsShadows() || renewal_.paused()) renewal_.invalidate();
-        shadowFrame_=!recalibrate && renewal_.available() && needsShadowFrame();
+        if(alone && (!wantsShadows() || renewal_.paused())) renewal_.invalidate();
+        shadowFrame_=alone && !recalibrate && renewal_.available() && needsShadowFrame();
 #endif
 #endif
         pose_={};fullView_.reset();
@@ -1681,7 +1787,7 @@ public:
                 ledger::mark(ledger::Learning);
                 ++unknownDraws_;
                 if(overlay==OverlayBlend::None) probe_.notice(a->second.program.get());
-                if(!probe_.collect || overlay!=OverlayBlend::None || probe_.pending.size()>=16 ||
+                if(!probing_ || !probe_.collect || overlay!=OverlayBlend::None || probe_.pending.size()>=16 ||
                    probe_.attempts>=24) return;
             }
             if(!interval && copies) ++instancedVS_;
@@ -1805,7 +1911,7 @@ public:
             }
             return bool(p.draw.vertexSample);
         };
-        if(!surfaceOnly && probe_.collect && overlay==OverlayBlend::None) try {
+        if(!surfaceOnly && probing_ && probe_.collect && overlay==OverlayBlend::None) try {
             probe_.stage(c,pool_,p.draw,!unfamiliar && primaryCalibration_.knownBinding(p.draw,b.ByteWidth),prepare,
                          UINT(expanded),cb.Get(),b.ByteWidth,{ib.Get(),UINT(startI),ibSize},indexSize,
                          {vb.Get(),UINT(startV),vbSize},{perInstance.Get(),instanceStart,instanceBytes},shape);
@@ -1974,7 +2080,7 @@ public:
         m.linear_depth->GetResource(&z);
         if(FAILED(resource.As(&color)) || FAILED(z.As(&depth))) return;
         fullView_=view;
-        probe_.depth(m.context,depth.Get(),*camera_);
+        if(probing_) probe_.depth(m.context,depth.Get(),*camera_);
         FrameInfo f;
         f.lens=camera_->lens; f.zFar=camera_->zFar;
         f.width=camera_->width;f.height=camera_->height;
@@ -2014,7 +2120,7 @@ public:
     // Cheap enough for every hooked draw. No driver call until the GPU
     // has really finished, then one ordinary poll in that same draw.
     bool ready() const noexcept {
-        if(!sealed_ || delivered_ || !signal_.ready()) return false;
+        if(!sealed_ || delivered_ || !signal_.ready() || held()) return false;
 #ifdef GW2VR_TEST_DELAY
         if(test::sceneDelayMs && sequence_>3 && monotonicMs()-sealedAt_<test::sceneDelayMs) return false;
 #endif
@@ -2029,7 +2135,7 @@ public:
         post(ctx);
         if(delivered_) scenePipeline.exact();
     }
-    unsigned inFlight() const noexcept {return enabled_ && !completed_.load() ? 1 : 0;}
+    unsigned inFlight() const noexcept {return busy()?1:0;}
     void post(ID3D11DeviceContext* ctx,bool live=false) {
         if(delivered_ && mappedContext_ && readersDone_) drainReadback();
         if(!enabled_ || delivered_) return;
@@ -2061,6 +2167,7 @@ public:
         } else {
             // Live capture has a time deadline. A separate poll cutoff
             // could permanently ignore a fence once the GPU catches up.
+            if(held()) return;
             ++polls_;
 #ifdef GW2VR_TEST_DELAY
             if(test::sceneDelayMs && sequence_>3 && monotonicMs()-sealedAt_<test::sceneDelayMs)return;

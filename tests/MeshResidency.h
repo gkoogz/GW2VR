@@ -75,6 +75,7 @@ class MeshResidency {
     Bank* seed_{};
     unsigned sequence_{};
     size_t misses_{};
+    bool timed_{};
 public:
     struct Report {
         unsigned draws{},reused{};
@@ -84,10 +85,13 @@ public:
         first_.clear();second_.clear();seed_=nullptr;
         sequence_=0;misses_=0;report={};
     }
-    void start(unsigned sequence,bool active) noexcept {
+    // `clock` replaces the scene count as the age of a bank when scenes
+    // overlap. Otherwise a higher rate would only refresh them sooner.
+    void start(unsigned sequence,bool active,unsigned clock=0) noexcept {
         if(!active || !sequence) {clear();return;}
-        if(sequence!=sequence_+1) clear();
-        sequence_=sequence;
+        if(sequence!=sequence_+1 || timed_!=(clock!=0)) clear();
+        sequence_=sequence;timed_=clock!=0;
+        if(timed_) sequence=clock;
         seed_=nullptr;
         if(!first_.sequence || sequence-first_.sequence>=48) {
             first_.clear(sequence);seed_=&first_;

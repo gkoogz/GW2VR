@@ -356,6 +356,7 @@ struct Addon {
         textureQuality=settings.detail;
         captureOverlays=settings.effects;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
@@ -512,7 +513,7 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
             const auto flow=scenePipeline.take();
             std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u.",
-                windowStats.serial,1u,flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
+                windowStats.serial,drawsurvey::batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
                 a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
                 a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions);
             api->Log(LOGL_INFO,title,line);
@@ -1678,6 +1679,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::sceneSlots=a.settings.sceneSlots;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT

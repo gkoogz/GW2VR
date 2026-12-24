@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DrawCensus.h"
-#include "DrawBatch.h"
+#include "CaptureRing.h"
 #include "Nexus.h"
 #include "VertexSignature.h"
 #ifdef GW2VR_LAB
@@ -37,7 +37,7 @@ inline void* pixelAddress{};
 using CreateLayout = HRESULT (STDMETHODCALLTYPE*)(ID3D11Device*,const D3D11_INPUT_ELEMENT_DESC*,UINT,const void*,SIZE_T,ID3D11InputLayout**);
 inline CreateLayout originalLayout{};
 inline void* layoutAddress{};
-inline vr::DrawBatch batch;
+inline vr::CaptureRing batch;
 inline std::atomic<unsigned> captureErrors{};
 inline void* drawAddress{};
 inline void* createAddress{};
@@ -506,7 +506,7 @@ inline void poll() {
     auto ctx=arming.load();
     if(ctx && GetCurrentThreadId()==renderThread) {
         batch.post(ctx);
-        vr::scenePipeline.sample(batch.inFlight());
+        batch.frame();
 #ifdef GW2VR_LAB
         batch.animation().poll(ctx);
         // Prepare outside the scene so no private OM target bind can

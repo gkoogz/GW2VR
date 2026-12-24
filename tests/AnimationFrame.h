@@ -151,6 +151,10 @@ struct AnimationFeed {
     unsigned scene{};
     std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
     std::weak_ptr<AnimationFeed> prior;
+    // Producer only. Another scene was captured before this one's
+    // predecessor reached the headset, so poses must travel two scenes back.
+    bool overlapped{};
+    unsigned lastOrdinal{};
     std::shared_ptr<const AnimationFrame> latest;
     // A newer update containing only bystanders must not evict the
     // newest complete actor before either eye has seen it.
@@ -443,6 +447,9 @@ struct AnimationFeed {
         const auto front=prior.lock();
         if(front && front->scene+1==scene) front->cohere(*frame,true);
         if(!frame->count) return;
+        // The metric was copied when this scene began, perhaps before the
+        // previous one had learned it.
+        if(overlapped && front && !metric.known(reference.unitsPerMeter)) metric=front->metric;
         const auto stats=registerView(*frame);
         if(view && frame->capture!=Capture::Early && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
         frame->travel=stats.travel;
@@ -467,6 +474,10 @@ struct AnimationFeed {
         // age and motion still use the time of the original game draw.
         frame->offeredAt=GetTickCount64();
         if(frame->capture==Capture::Early) {
+            if(overlapped && front && front->scene+1==scene && !front->ready.load(std::memory_order_acquire)) {
+                front->relay(*frame);
+                return;
+            }
             if(!front || front->scene+1!=scene || !frame->registered || !front->joined(*frame))return;
             // Only independently identified nearby parts can cross
             // before the roster arrives. The other draws have already
@@ -497,7 +508,57 @@ struct AnimationFeed {
         if(frame->capture==Capture::Update && frame->registered && front &&
            front->scene+1==scene && front->joined(*frame))frame->liveOrigin=front->origin;
         if(frame->ordinal>1) accept(frame);
-        if(front && front->scene+1==scene) front->accept(frame);
+        if(front && front->scene+1==scene) {
+            front->accept(frame);
+            if(overlapped) front->relay(*frame);
+        }
+    }
+    // The scene on display may be two captures behind the newest pose.
+    // Rewrite that pose into the numbering of the scene between them. The
+    // reader then sees an ordinary pose of its direct successor, checked
+    // against the same links, pieces and camera as any other. While this
+    // scene is itself unread the limits of an early pose apply.
+    void relay(const AnimationFrame& newer) {
+        const auto shown=prior.lock();
+        const bool early=newer.capture==Capture::Early;
+        if(!shown || shown->scene+1!=scene || (early ? !newer.registered : !origin) ||
+           !shown->ready.load(std::memory_order_acquire) || newer.conflict) return;
+        auto f=std::make_shared<AnimationFrame>();
+        f->camera=newer.camera;f->player=newer.player;f->time=newer.time;f->clock=newer.clock;
+        f->offeredAt=newer.offeredAt;f->capture=early?Capture::Early:Capture::Update;f->travel=newer.travel;
+        f->registered=newer.registered;f->retried=newer.retried;f->earlyFence=newer.earlyFence;
+        f->compact=newer.compact;f->opaque=newer.opaque;
+        // Continue the count of this scene's own poses.
+        f->scene=scene;f->ordinal=lastOrdinal+1+newer.ordinal;f->fromPrevious=fromPrevious;
+        size_t bytes{},vertices{};
+        const auto row=[&](unsigned slot)->const AnimationFrame::Slice* {
+            const unsigned here=shown->selected[slot] && (!early || shown->priority[slot])?fromPrevious[slot]:0;
+            const unsigned there=here?newer.fromPrevious[here]:0;
+            if(!there) return nullptr;
+            const auto& r=newer.rows[there];
+            return r.valid(newer.data.size(),r.bytes) && r.verticesFit(newer.vertices.size()) ? &r : nullptr;
+        };
+        for(unsigned slot=1;slot<shown->selected.size();++slot) if(const auto* r=row(slot)) {
+            bytes+=AnimationFrame::rounded(r->bytes);vertices+=r->vertexBytes;
+        }
+        if(!bytes) return;
+        f->data.reserve(bytes);f->vertices.reserve(vertices);
+        for(unsigned slot=1;slot<shown->selected.size();++slot) if(const auto* r=row(slot))
+            f->place(fromPrevious[slot],newer.data.data()+r->first,r->bytes,
+                     r->vertexBytes?newer.vertices.data()+r->vertexOffset:nullptr,r->vertexBytes);
+        if(!f->count) return;
+        shown->cohere(*f,true);
+        const bool whole=f->registered && shown->joined(*f);
+        if(whole) f->liveOrigin=shown->origin;
+        else if(early) return;
+        if(early) for(auto& slot:f->fromPrevious) if(!f->rows[slot].bytes) slot=0;
+        shown->accept(f);
+        if(!early) return;
+        const auto saved=std::atomic_load(&standby);
+        if(!saved || f->newerThan(*saved)) {
+            std::shared_ptr<const AnimationFrame> packet=f;
+            std::atomic_store(&standby,std::move(packet));
+        }
     }
     static bool eligible(const Snapshot& s,scenery::MotionPermits::Id stationary) noexcept {
         if(!s.animationSlot || s.animationSlot>AnimationFrame::maxSlots || stationary ||

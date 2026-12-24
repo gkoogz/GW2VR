@@ -3,6 +3,7 @@
 #include "DrawSurvey.h"
 #include "DrawFixture.h"
 #include "TestDevice.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -21,7 +22,7 @@ struct Game {
     ComPtr<ID3D11ShaderResourceView> view;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11PixelShader> pixel;
-    vr::DrawBatch& batch=drawsurvey::batch;
+    vr::CaptureRing& batch=drawsurvey::batch;
     Game() {
         expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&gpu,nullptr),"Software device");
         scene=std::make_unique<Fixture>(gpu.Get());
@@ -61,6 +62,8 @@ struct Game {
         vr::takeBatch();
         batch.resetCapture();
         batch.finish();
+        vr::lab::sceneSlots=false;
+        vr::test::sceneDelayMs=0;
     }
     void draws() {
         for(unsigned i=0;i<3;++i) batch.sample(scene->ctx.Get(),scene->vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
@@ -174,6 +177,230 @@ void withoutSignal() {
     }
     vr::CompletionSignal::refuse=false;
 }
+// The whole loop of a game with an attentive headset. One call is one game
+// frame: the control's PostRender decision, the poll, then the world.
+struct Loop {
+    Game& g;
+    std::vector<std::shared_ptr<vr::CapturedBatch>> scenes;
+    std::vector<float> cameras=std::vector<float>(4096,-1.f);
+    std::vector<double> costs;
+    unsigned next=2,frames{},overlapped{},peak{};
+    bool take=true,moving=true;
+    explicit Loop(Game& game):g(game) {}
+    void headset() {
+        if(!take) return;
+        if(auto got=vr::takeBatch()) {
+            vr::importedBatch=vr::consumedBatch=got->sequence;
+            scenes.push_back(std::move(got));
+        }
+    }
+    void frame(unsigned pause=6) {
+        ++frames;
+        headset();
+        const auto start=vr::monotonicMs();
+        auto& b=g.batch;
+        const bool plain=vr::canRecapture(next-1),overlap=!plain && b.canOverlap();
+        bool armed=false;
+        if((plain || overlap) && b.refresh(g.gpu.Get())) {armed=true;overlapped+=overlap;}
+        drawsurvey::poll();
+        if(armed) {
+            const float x=moving?.02f*float(next%50):.5f;
+            cameras[next++]=x;
+            g.record(x);
+        } else for(unsigned k=0;k<6;++k) g.draw();
+        costs.push_back(vr::monotonicMs()-start);
+        peak=std::max(peak,b.inFlight());
+        Sleep(pause);
+    }
+    void run(unsigned count) {for(unsigned i=0;i<count;++i) frame();}
+    void drain() {
+        const auto start=GetTickCount64();
+        while(scenes.empty() || scenes.back()->sequence+1!=next) {
+            expect(GetTickCount64()-start<8000,"The last scene never arrived");
+            headset();
+            drawsurvey::poll();
+            Sleep(1);
+        }
+    }
+    void ordered() const {
+        unsigned id=2;
+        for(const auto& s:scenes) {
+            expect(s->sequence==id && s->camera.position[0]==cameras[id],"A scene is missing, early or has another scene's camera");
+            expect(s->matched.color && s->matched.info.sequence==id && s->mesh.parts.size()==3,"Pictures and geometry of two scenes mixed");
+            ++id;
+        }
+    }
+};
+void compare(const vr::CapturedBatch& a,const vr::CapturedBatch& b) {
+    expect(a.draws.size()==b.draws.size() && a.mesh.parts.size()==b.mesh.parts.size() &&
+           a.mesh.vertices.size()==b.mesh.vertices.size(),"A static scene changed its contents with overlap");
+    for(size_t i=0;i<a.draws.size();++i) {
+        const auto& x=a.draws[i];const auto& y=b.draws[i];
+        expect(x.cb==y.cb && x.vb==y.vb && x.indices==y.indices && x.stride==y.stride && x.vs->code==y.vs->code &&
+               bool(x.material)==bool(y.material),"A static scene changed a draw with overlap");
+    }
+    expect(a.mesh.vertices.empty() || !std::memcmp(a.mesh.vertices.data(),b.mesh.vertices.data(),
+           a.mesh.vertices.size()*sizeof a.mesh.vertices[0]),"A static scene moved with overlap");
+    expect(!std::memcmp(&a.camera,&b.camera,sizeof a.camera),"A static scene changed its camera with overlap");
+}
+void overlap() {
+    std::shared_ptr<vr::CapturedBatch> still[2];
+    double rate[2]{};
+    for(unsigned mode=0;mode<2;++mode) {
+        Game g;
+        g.calibrate();
+        vr::lab::sceneSlots=mode!=0;
+        vr::test::sceneDelayMs=60;
+        vr::scenePipeline.take();
+        Loop loop(g);
+        while(loop.next<6) loop.frame();
+        const auto first=loop.next,started=loop.frames;
+        loop.run(120);
+        rate[mode]=double(loop.next-first)/(loop.frames-started);
+        loop.moving=false;
+        loop.run(40);
+        loop.drain();
+        loop.ordered();
+        still[mode]=loop.scenes.back();
+        for(size_t i=loop.scenes.size()-3;i<loop.scenes.size();++i) compare(*still[0],*loop.scenes[i]);
+        const auto flow=vr::scenePipeline.take();
+        expect(flow.armed==flow.published && !flow.replaced,"A finished scene was thrown away");
+        expect(loop.peak==mode+1 && g.batch.slots()==mode+1 && bool(loop.overlapped)==bool(mode),"Wrong number of scenes in flight");
+        // The simulated GPU needs 60 ms. A wait anywhere would show up here.
+        std::nth_element(loop.costs.begin(),loop.costs.begin()+loop.costs.size()/2,loop.costs.end());
+        expect(loop.costs[loop.costs.size()/2]<40,"The game thread waited for the GPU");
+        std::printf("%u slot(s). %zu scenes, %.2f per game frame, median producer cost %.2f ms.\n",
+                    g.batch.slots(),loop.scenes.size(),rate[mode],loop.costs[loop.costs.size()/2]);
+        if(mode) {
+            unsigned lanes[2]{};
+            for(auto& s:loop.scenes) ++lanes[s->lane];
+            expect(lanes[1]>5 && lanes[0]>5,"The second lane was not used");
+            // Turning it off returns to one lane and keeps the sequence.
+            vr::lab::sceneSlots=false;
+            const auto before=loop.scenes.size();
+            loop.run(30);loop.drain();loop.ordered();
+            expect(g.batch.slots()==1 && loop.scenes.size()>before+2 && loop.scenes.back()->lane==0,"Overlap did not end");
+        }
+    }
+    expect(rate[1]>1.25*rate[0],"Overlapping captures are not faster than single ones");
+}
+void stalledHeadset() {
+    // Nobody takes a scene. The game carries on, two scenes wait in order,
+    // and nothing is overwritten or recorded on top.
+    Game g;
+    g.calibrate();
+    vr::lab::sceneSlots=true;
+    Loop loop(g);
+    while(loop.next<8) loop.frame();
+    loop.take=false;
+    loop.run(40);
+    const auto last=loop.next;
+    loop.run(20);
+    expect(loop.next==last && g.batch.canOverlap()==false,"Captures piled up behind a stalled headset");
+    loop.take=true;
+    loop.run(20);
+    loop.drain();
+    loop.ordered();
+}
+unsigned references(ID3D11Device* device) {
+    device->AddRef();
+    return device->Release();
+}
+void shutdown() {
+    // Cancel, restart and tear down at every stage of two open captures.
+    ComPtr<ID3D11Device> kept[2];
+    for(unsigned mode=0;mode<2;++mode) {
+        Game g;
+        kept[mode]=g.gpu;
+        for(unsigned round=0;round<6;++round) {
+            vr::lab::sceneSlots=false;
+            g.calibrate();
+            vr::lab::sceneSlots=mode!=0;
+            vr::test::sceneDelayMs=round%2?40:5000;
+            Loop loop(g);
+            while(loop.next<4) loop.frame();
+            vr::test::sceneDelayMs=0;
+            while(loop.next<6) loop.frame();
+            vr::test::sceneDelayMs=round%2?20:5000;
+            loop.run(4+round);
+            if(mode && round%2==0) expect(g.batch.inFlight()==2,"Two captures should be open");
+            const auto start=vr::monotonicMs();
+            g.batch.cancelCapture();
+            expect(vr::monotonicMs()-start<2500,"Cancelling waited for the GPU");
+            g.batch.join();
+            expect(g.batch.resetCapture() && g.batch.slots()==1 && !vr::takeBatch() && !g.batch.inFlight(),
+                   "A cancelled capture survived the reset");
+        }
+        vr::test::sceneDelayMs=0;
+    }
+    const auto one=references(kept[0].Get()),two=references(kept[1].Get());
+    std::printf("Device references left after shutdown, one slot %u, two slots %u.\n",one,two);
+    expect(one==two,"The second lane left Direct3D objects behind");
+}
+void fullCard() {
+    Game g;
+    g.calibrate();
+    vr::lab::sceneSlots=true;
+    vr::test::sceneDelayMs=30;
+    vr::test::fullCard=true;
+    Loop loop(g);
+    loop.run(60);loop.drain();loop.ordered();
+    vr::test::fullCard=false;
+    expect(loop.scenes.size()>5 && !loop.overlapped && g.batch.slots()==1,"A second lane opened without free video memory");
+}
+void mailbox() {
+    vr::clearBatches();
+    const auto packet=[](unsigned id) {auto p=std::make_shared<vr::CapturedBatch>();p->sequence=id;return p;};
+    vr::publishBatch(packet(1),true);
+    vr::publishBatch(packet(2),true);
+    expect(vr::takeBatch()->sequence==1,"The older scene was replaced");
+    vr::publishBatch(packet(3),true);
+    expect(vr::takeBatch()->sequence==2 && vr::takeBatch()->sequence==3 && !vr::takeBatch(),"Scenes left out of order");
+    // Single captures keep the old rule. Only the newest one counts.
+    vr::publishBatch(packet(4));
+    vr::publishBatch(packet(5));
+    expect(vr::takeBatch()->sequence==5 && !vr::takeBatch(),"A single capture queued");
+    vr::publishBatch(packet(6),true);
+    vr::publishBatch(packet(7),true);
+    vr::clearBatches();
+    expect(!vr::takeBatch(),"A cleared scene came back");
+    vr::scenePipeline.take();
+}
+void relayedPose() {
+    // Three scenes. The first is on display, the second waits, the third
+    // receives the poses. The same object is slot 1, 2 and 3 in them.
+    using Feed=vr::AnimationFeed;
+    std::shared_ptr<Feed> feed[3];
+    for(unsigned i=0;i<3;++i) {
+        feed[i]=std::make_shared<Feed>();
+        feed[i]->scene=10+i;
+        if(i) feed[i]->prior=feed[i-1];
+        feed[i]->selected[i+1]=1;
+        feed[i]->origin=1000+100*i;
+    }
+    feed[0]->ready=true;
+    feed[1]->link(2,1);feed[2]->link(3,2);
+    feed[1]->lastOrdinal=4;
+    const auto send=[&](unsigned ordinal,uint8_t value,bool overlapped=true) {
+        feed[2]->overlapped=overlapped;
+        auto f=std::make_shared<vr::AnimationFrame>();
+        std::array<uint8_t,64> row;row.fill(value);
+        f->time=1200+ordinal;f->ordinal=ordinal;
+        f->place(3,row.data(),64);
+        f->place(7,row.data(),64); // unknown to the scene on display
+        feed[2]->publish(f);
+        return std::atomic_load(&feed[0]->latest);
+    };
+    expect(!send(2,1,false),"A single capture sent a pose two scenes back");
+    auto got=send(3,42);
+    expect(got && got->scene==11 && got->count==1 && got->rows[2].bytes==64 && got->fromPrevious[1]==2 &&
+           got->data[got->rows[2].first]==42,"The scene on display missed a pose of the newest one");
+    const auto next=send(4,43);
+    expect(next!=got && next->newerThan(*got) && next->ordinal>5 && next->data[next->rows[2].first]==43,"Poses arrived out of order");
+    expect(std::atomic_load(&feed[1]->latest)->scene==12,"The waiting scene missed its direct pose");
+    feed[1]->unlink(2);
+    expect(send(5,44)==next,"An object without a proven link was animated");
+}
 }
 int main(int argc,char** argv) try {
     vr::test::software(2,argc>1?argv:new char*[2]{argv[0],const_cast<char*>("--warp")},true);
@@ -181,6 +408,18 @@ int main(int argc,char** argv) try {
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
     withoutSignal();
     std::puts("PASS: without driver support the ordinary checks still deliver every scene.");
+    mailbox();
+    std::puts("PASS: with overlap a finished scene waits for the one before it.");
+    relayedPose();
+    std::puts("PASS: the scene on display keeps receiving poses two captures later.");
+    overlap();
+    std::puts("PASS: overlapping scenes arrive complete, in order, identical for a static view, and more often.");
+    fullCard();
+    std::puts("PASS: a full graphics card keeps the single capture.");
+    stalledHeadset();
+    std::puts("PASS: a stalled headset neither loses scenes nor holds the game.");
+    shutdown();
+    std::puts("PASS: cancel, restart and shutdown with two open captures leave nothing behind.");
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());
