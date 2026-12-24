@@ -18,6 +18,7 @@
 #include "InputSurvey.h"
 #include "StagePool.h"
 #include "GeometryPages.h"
+#include "CompletionSignal.h"
 #include "WarpReplay.h"
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
 #include "ShadowBridge.h"
@@ -267,6 +268,8 @@ class DrawBatch {
     size_t stagedRows_{};
     double inputMs_{},imageMs_{};
     Ptr<ID3D11Query> fence_;
+    CompletionSignal signal_;
+    double retryAt_{};
     std::shared_ptr<Calibration> camera_;
     UINT bytes_{}, totalIndices_{}, registered_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
     bool sealed_{}, enabled_{}, delivered_{};
@@ -630,6 +633,12 @@ class DrawBatch {
         // A deferred poll counts toward fence latency. Only the CPU time
         // actually spent collecting the rows belongs in the read cost.
         frame->sealedAt=sealedAt_; frame->readAt=readStarted-inputMs_-imageMs_;
+        if(signal_.armed()) {
+            // The query can answer just before the waiting thread wakes up.
+            const auto done=signal_.doneAt();
+            frame->gpuDoneAt=done>0 ? std::clamp(done,sealedAt_,std::max(sealedAt_,frame->readAt)) : frame->readAt;
+            signal_.forget();
+        }
         frame->stagingMs=stageMs_;
         frame->matched=matched_;
         frame->fx=fx_;
@@ -934,6 +943,7 @@ public:
 #endif
         discardBetween();
         pickup_=Pickup::None;
+        signal_.forget();
         enabled_=false;
         pages_.cancelGpu();
         materials_.cancelGpu();
@@ -951,6 +961,7 @@ public:
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
         renewal_.finish();
 #endif
+        signal_.reset();
         pages_.clearGpu();
         materials_.clearGpu();
         shared_={};layer_={};fx_={};surfaces_={};opaqueColor_.Reset();haveOpaque_=false;
@@ -1071,6 +1082,7 @@ public:
         overlays_.enabled=captureOverlays.load();
         D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
         enabled_=SUCCEEDED(dev->CreateQuery(&q,&fence_));
+        if(enabled_) scenePipeline.armed();
 #ifdef GW2VR_LAB
         animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference());
         particles_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
@@ -1999,6 +2011,25 @@ public:
         post(ctx);
         return true;
     }
+    // Cheap enough for every hooked draw. No driver call until the GPU
+    // has really finished, then one ordinary poll in that same draw.
+    bool ready() const noexcept {
+        if(!sealed_ || delivered_ || !signal_.ready()) return false;
+#ifdef GW2VR_TEST_DELAY
+        if(test::sceneDelayMs && sequence_>3 && monotonicMs()-sealedAt_<test::sceneDelayMs) return false;
+#endif
+        return true;
+    }
+    void pickup(ID3D11DeviceContext* ctx) {
+        if(!ctx || !enabled_ || !ready() || FAILED(fenceStatus_)) return;
+        // A page can stay busy shortly after the signal. Do not ask at every draw.
+        const auto now=monotonicMs();
+        if(now<retryAt_) return;
+        retryAt_=now+.5;
+        post(ctx);
+        if(delivered_) scenePipeline.exact();
+    }
+    unsigned inFlight() const noexcept {return enabled_ && !completed_.load() ? 1 : 0;}
     void post(ID3D11DeviceContext* ctx,bool live=false) {
         if(delivered_ && mappedContext_ && readersDone_) drainReadback();
         if(!enabled_ || delivered_) return;
@@ -2018,10 +2049,13 @@ public:
             stageMs_+=monotonicMs()-publishBegin;
             ctx->End(fence_.Get());
             sealedAt_=monotonicMs();
+            signal_.forget();retryAt_=0;
+            scenePipeline.sealed();
             if(live && !recalibrate_ && matched_.color && matched_.depth) {
                 // Submit once, only after the last shared copies and key
                 // releases. Earlier staging-only fences can race the scene.
                 pickup_=Pickup::AfterBridge;
+                signal_.arm(ctx);
                 ctx->Flush();
             }
         } else {

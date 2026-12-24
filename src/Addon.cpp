@@ -510,6 +510,12 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
+            const auto flow=scenePipeline.take();
+            std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u.",
+                windowStats.serial,1u,flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
+                a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
+                a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions);
+            api->Log(LOGL_INFO,title,line);
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)

@@ -26,6 +26,8 @@ public:
         struct Import {
             float fence{},decode{},queue{},upload{};
             scenery::Evidence evidence{};
+            // fence = gpu + pickup when the driver signals completion.
+            float draw{},gpu{},pickup{},adopt{};
         } packet;
     };
     struct Report {
@@ -40,6 +42,7 @@ public:
         float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
         float averageAge{},maxAge{},maxSceneGap{};
         Work::Import averageImport{},maxImport{};
+        unsigned timedImports{},adoptions{};
         scenery::Evidence evidence{};
     };
 private:
@@ -128,6 +131,17 @@ public:
                 duration(work.packet.decode,avg.decode,high.decode);
                 duration(work.packet.queue,avg.queue,high.queue);
                 duration(work.packet.upload,avg.upload,high.upload);
+                duration(work.packet.draw,avg.draw,high.draw);
+                if(work.packet.gpu>0) {
+                    ++sample_.timedImports;
+                    duration(work.packet.gpu,avg.gpu,high.gpu);
+                    duration(work.packet.pickup,avg.pickup,high.pickup);
+                }
+            }
+            if(work.packet.adopt>0) {
+                ++sample_.adoptions;
+                sample_.averageImport.adopt+=work.packet.adopt;
+                sample_.maxImport.adopt=std::max(sample_.maxImport.adopt,work.packet.adopt);
             }
             sample_.peak=std::max(sample_.peak,interval);
             if(fixed && fixed_) {
@@ -175,7 +189,13 @@ public:
             auto& avg=sample_.averageImport;
             avg.fence/=sample_.imports;avg.decode/=sample_.imports;
             avg.queue/=sample_.imports;avg.upload/=sample_.imports;
+            avg.draw/=sample_.imports;
         }
+        if(sample_.timedImports) {
+            sample_.averageImport.gpu/=sample_.timedImports;
+            sample_.averageImport.pickup/=sample_.timedImports;
+        }
+        if(sample_.adoptions) sample_.averageImport.adopt/=sample_.adoptions;
         sample_.elapsedMs=float(ms-start_);
         sample_.serial=++serial_;
         out=sample_;

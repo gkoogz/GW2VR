@@ -8,6 +8,7 @@
 #include "WalkAnchor.h"
 #include "SceneryCatalog.h"
 #include "AnimationFrame.h"
+#include "ScenePipeline.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -64,6 +65,7 @@ struct CapturedBatch {
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     double began{}, readMs{}, stagingMs{};
     double sealedAt{},readAt{},publishedAt{};
+    double gpuDoneAt{}; // zero when the driver offers no completion signal
 };
 // An atomic single-consumer handoff. No game objects are in this packet.
 inline std::shared_ptr<CapturedBatch> queuedBatch;
@@ -78,6 +80,8 @@ inline void publishBatch(std::shared_ptr<CapturedBatch> packet) {
         std::lock_guard lock(batchMutex);
         previous=std::atomic_exchange(&queuedBatch,std::move(packet));
     }
+    scenePipeline.published();
+    if(previous) scenePipeline.replaced();
     batchChanged.notify_all();
 }
 // importedBatch permits one more capture after every shared surface

@@ -238,6 +238,7 @@ class Eyes {
     }
     float advance_{};
     StereoPacing::Work::Import lastImport_{};
+    double receivedAt_{};
     bool refreshing_{},importedThisFrame_{},deferredToEnd_{};
     // Only the XR thread owns the immediate context. The producer has
     // completed its fence before publishing this single, immutable packet.
@@ -249,13 +250,18 @@ class Eyes {
         if(!batch) return;
         importedThisFrame_=true;
         building_=batch->sequence;
-        const auto received=monotonicMs();
+        const auto received=receivedAt_=monotonicMs();
         lastImport_.evidence=batch->evidence;
         if(batch->sealedAt>0 && batch->sealedAt<=batch->readAt &&
            batch->readAt<=batch->publishedAt && batch->publishedAt<=received) {
             lastImport_.fence=float(batch->readAt-batch->sealedAt);
             lastImport_.decode=float(batch->publishedAt-batch->readAt);
             lastImport_.queue=float(received-batch->publishedAt);
+            if(batch->began>0 && batch->began<=batch->sealedAt) lastImport_.draw=float(batch->sealedAt-batch->began);
+            if(batch->gpuDoneAt>=batch->sealedAt && batch->gpuDoneAt<=batch->readAt) {
+                lastImport_.gpu=float(batch->gpuDoneAt-batch->sealedAt);
+                lastImport_.pickup=float(batch->readAt-batch->gpuDoneAt);
+            }
         }
 #ifdef GW2VR_EYE_AUDIT
         eyeState(sequence_,2);
@@ -742,6 +748,7 @@ public:
                     if(adopted) {
                         sequence_=building_;stats_=incomingStats_;
                         stats_.adoptedAt=GetTickCount64();
+                        lastImport_.adopt=float(monotonicMs()-receivedAt_);
 #ifdef GW2VR_EYE_AUDIT
                         if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {
                             FILE* file=nullptr;
