@@ -571,7 +571,7 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
             }
             cape.cb.resize(sizeof view);std::memcpy(cape.cb.data(),&view,sizeof view);
             prop.cb=cape.cb;
-            auto body=f.buffer(D3D11_BIND_CONSTANT_BUFFER,UINT(suit.cb.size()),suit.cb.data());
+            auto suitView=f.buffer(D3D11_BIND_CONSTANT_BUFFER,UINT(suit.cb.size()),suit.cb.data());
             auto world=f.buffer(D3D11_BIND_CONSTANT_BUFFER,sizeof view,&view);
             const std::shared_ptr<Program> programs[]{std::make_shared<Program>(),std::make_shared<Program>()};
             auto placed=shape;
@@ -606,7 +606,7 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                 feed.metric.units=source.unitsPerMeter;
                 expect(feed.pieces.size()==1,"Small packet fixture");
                 feed.ready.store(true);
-                if(const auto early=std::atomic_exchange(&feed.standby,std::shared_ptr<const AnimationFrame>{})) feed.accept(early);
+                if(const auto waits=std::atomic_exchange(&feed.standby,std::shared_ptr<const AnimationFrame>{})) feed.accept(waits);
             };
             auto first=draw();
             finish(first,nullptr);
@@ -622,7 +622,7 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                 c->VSSetConstantBuffers(0,1,world.GetAddressOf());
                 for(unsigned i=0;i<props;++i) capture->observe(c,6,i*6,0);
                 c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
-                c->VSSetConstantBuffers(0,1,body.GetAddressOf());
+                c->VSSetConstantBuffers(0,1,suitView.GetAddressOf());
                 capture->observe(c,fixtureCount,3,1);
                 for(auto& p:worn) p.x+=.02f;
                 const UINT offset=24;
@@ -636,8 +636,8 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
             }
             f.waitHost();
             const auto kept=check.smallOnes(*capture);
-            const auto early=std::atomic_load(&shown->completePlayer);
-            expect(kept==unsigned(refused) && bool(early)==!refused && (refused || early->compact),"The small packet took the wrong way");
+            const auto ahead=std::atomic_load(&shown->completePlayer);
+            expect(kept==unsigned(refused) && bool(ahead)==!refused && (refused || ahead->compact),"The small packet took the wrong way");
             if(!refused) expect(check.spare(*capture)>=sizeof worn,"The buffers of a small packet were thrown away");
             finish(second,shown.get());
             check.advance(*capture);
