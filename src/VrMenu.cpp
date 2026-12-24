@@ -390,6 +390,9 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
     note("Click a key, then press the new one. Middle and side mouse buttons work too.");
     ImGui::Spacing();
     const auto now=GetTickCount64();
+    // The key of a feature that is off neither shows nor stands in the way.
+    const int rows=int(Hotkeys::count)-(s.panes?0:1);
+    static_assert(size_t(KeyAction::Windows)+1==Hotkeys::count);
     const auto put=[&](int action,const KeyChord& key) {
         s.keys[size_t(action)]=key;
         out.changed=true;
@@ -405,7 +408,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
                 keyNote_=Hotkeys::refused(got,s.arrowTurn);
                 if(!keyNote_) {
                     int other=-1;
-                    for(int i=0;i<int(Hotkeys::count);++i) if(i!=action && s.keys[size_t(i)]==got) other=i;
+                    for(int i=0;i<rows;++i) if(i!=action && s.keys[size_t(i)]==got) other=i;
                     if(other<0) put(action,got);
                     else {clash_=action;clashKey_=got;}
                 }
@@ -413,7 +416,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
         } else if(now>=waitUntil_ || !hot.listening()) {hot.ignore();waiting_=-1;}
     }
     const Settings defaults;
-    for(int i=0;i<int(Hotkeys::count);++i) {
+    for(int i=0;i<rows;++i) {
         auto& key=s.keys[size_t(i)];
         ImGui::PushID(i);
         ImGui::AlignTextToFramePadding();
@@ -435,7 +438,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
         if(ImGui::Button("Default") && key!=defaults.keys[size_t(i)]) {
             const auto wanted=defaults.keys[size_t(i)];
             int other=-1;
-            for(int n=0;n<int(Hotkeys::count);++n) if(n!=i && wanted && s.keys[size_t(n)]==wanted) other=n;
+            for(int n=0;n<rows;++n) if(n!=i && wanted && s.keys[size_t(n)]==wanted) other=n;
             if(other<0) put(i,wanted);
             else {clash_=i;clashKey_=wanted;keyNote_=nullptr;}
         }
@@ -445,7 +448,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
     }
     if(clash_>=0) {
         int other=-1;
-        for(int i=0;i<int(Hotkeys::count);++i) if(i!=clash_ && s.keys[size_t(i)]==clashKey_) other=i;
+        for(int i=0;i<rows;++i) if(i!=clash_ && s.keys[size_t(i)]==clashKey_) other=i;
         if(other<0) clash_=-1;
         else {
             note((Hotkeys::name(clashKey_)+" already belongs to \""+Hotkeys::title(KeyAction(other))+"\".").c_str(),amber);

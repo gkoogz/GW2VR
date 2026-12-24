@@ -27,6 +27,8 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("key.fullScreen",&s.keys[size_t(KeyAction::FullScreen)]);
     at("key.nextMode",&s.keys[size_t(KeyAction::NextMode)]);
     at("key.performance",&s.keys[size_t(KeyAction::Performance)]);
+    at("key.windows",&s.keys[size_t(KeyAction::Windows)]);
+    at("panes",&s.panes); at("paneAltTab",&s.paneAltTab); at("paneInput",&s.paneInput);
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
     at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
@@ -190,6 +192,9 @@ void Settings::clamp() {
     keyboardPlace.down=safe(keyboardPlace.down,.15f,1.f,.42f);
     keyboardPlace.width=safe(keyboardPlace.width,.25f,1.2f,.56f);
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
+    // Newer than the other actions. A profile may already use its key.
+    auto& windows=keys[size_t(KeyAction::Windows)];
+    for(size_t i=0;i<keys.size();++i) if(i!=size_t(KeyAction::Windows) && keys[i]==windows) windows={};
 }
 
 bool Settings::stored(const std::filesystem::path& folder) {

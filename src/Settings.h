@@ -22,7 +22,7 @@ struct KeyChord {
     std::string text() const; // "ctrl+alt+sc2f", "none"
     static bool parse(const std::string&,KeyChord&);
 };
-enum class KeyAction : unsigned { Menu, Recenter, StartStop, FullScreen, NextMode, Performance, Count };
+enum class KeyAction : unsigned { Menu, Recenter, StartStop, FullScreen, NextMode, Performance, Windows, Count };
 
 struct Settings {
     float width = 2.8f;    // metres
@@ -89,7 +89,10 @@ struct Settings {
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},
-        {0x30,KeyChord::ctrl|KeyChord::alt},{},{}}};
+        {0x30,KeyChord::ctrl|KeyChord::alt},{},{},{0x11,KeyChord::ctrl|KeyChord::alt}}};
+    bool panes = false;         // Windows of the desktop as floating windows in True VR.
+    bool paneAltTab = false;    // Alt+Tab opens them. Needs a keyboard hook.
+    bool paneInput = false;     // Click and type in them.
     std::vector<std::pair<std::string,std::string>> unknown; // Kept for newer builds.
 
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
