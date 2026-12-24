@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -29,14 +30,9 @@ void check(bool ok, const char* message) {
     }
 }
 
-struct Key {
-    INPUTBINDS_PROCESS callback;
-    std::string chord;
-};
-
 fs::path root;
 std::map<std::string, std::string> paths;
-std::map<std::string, Key> keys;
+std::set<WNDPROC_CALLBACK> windowProcs;
 std::map<ERenderType, GUI_RENDER> render;
 std::map<std::string, bool*> escape;
 std::map<std::string, GUI_RENDER> contextMenus;
@@ -68,10 +64,11 @@ AddonAPI_t makeApi() {
     };
     api.GUI_RegisterCloseOnEscape = [](const char* title, bool* open) { escape.emplace(title, open); };
     api.GUI_DeregisterCloseOnEscape = [](const char* title) { escape.erase(title); };
-    api.InputBinds_RegisterWithString = [](const char* id, INPUTBINDS_PROCESS cb, const char* chord) {
-        check(cb && keys.emplace(id, Key{cb, chord}).second, "missing or duplicate keybind");
-    };
-    api.InputBinds_Deregister = [](const char* id) { keys.erase(id); };
+    // Shortcuts are the add-on's own. A bind left in the host would fire twice.
+    api.InputBinds_RegisterWithString = [](const char*, INPUTBINDS_PROCESS, const char*) { check(false, "registered a host keybind"); };
+    api.InputBinds_Deregister = [](const char*) {};
+    api.WndProc_Register = [](WNDPROC_CALLBACK cb) { check(cb && windowProcs.insert(cb).second, "missing or duplicate window callback"); };
+    api.WndProc_Deregister = [](WNDPROC_CALLBACK cb) { check(windowProcs.erase(cb) == 1, "mismatched window callback"); };
     api.QuickAccess_AddContextMenu = [](const char* id, const char*, GUI_RENDER cb) { contextMenus.emplace(id, cb); };
     api.QuickAccess_RemoveContextMenu = [](const char* id) { contextMenus.erase(id); };
     api.Events_Subscribe = [](const char* id, EVENT_CONSUME cb) { events.emplace(id, cb); };
@@ -83,15 +80,25 @@ AddonAPI_t makeApi() {
     return api;
 }
 
-void key(const char* chord, bool released) {
-    for (const auto& [id, bind] : keys) {
-        if (bind.chord == chord) {
-            // Nexus dispatches key events off the render thread.
-            std::thread(bind.callback, id.c_str(), released).join();
-            return;
-        }
-    }
-    check(false, chord);
+// Ctrl+Alt and a letter, as the game window receives it. Returns whether the
+// add-on kept the message from the game.
+bool key(UINT vk, UINT scan, bool released) {
+    bool taken = false;
+    // The window has its own thread, with its own view of held modifiers.
+    std::thread([&] {
+        BYTE state[256]{};
+        state[VK_CONTROL] = state[VK_MENU] = 0x80;
+        check(SetKeyboardState(state) != FALSE, "cannot set the test thread's key state");
+        const LPARAM l = 1 | (scan << 16) | (1u << 29) | (released ? 3u << 30 : 0u);
+        for (auto cb : windowProcs)
+            if (!cb(nullptr, released ? WM_SYSKEYUP : WM_SYSKEYDOWN, vk, l)) { taken = true; break; }
+    }).join();
+    return taken;
+}
+
+bool menuOpen() {
+    const auto* window = ImGui::FindWindowByName("GW2 VR");
+    return window && window->Active;
 }
 
 int frame(bool options = false) {
@@ -111,12 +118,13 @@ int frame(bool options = false) {
     return ImGui::GetDrawData()->TotalVtxCount;
 }
 
-// Find the named widget in the shared ImGui context. Probe for hover before
-// clicking so that wrapped error text can move the button between attempts.
-void clickButton(const char* label, const char* neighbor = nullptr, float at = .5f) {
+// Find a mode button on the first page. Probe for hover before clicking so
+// that wrapped error text can move the button between attempts.
+void clickButton(const char* label, bool modes) {
     auto* window = ImGui::FindWindowByName("GW2 VR");
     check(window && window->Active, "missing VR panel");
-    const auto id = window->GetIDNoKeepAlive(label);
+    const auto page = ImHashStr("Start", 0, ImHashStr("##Tabs", 0, window->ID));
+    const auto id = ImHashStr(label, 0, page);
     auto& io = ImGui::GetIO();
     for (float y = 4; y < window->Size.y; y += 6) {
         auto hover = [&](float x) {
@@ -124,16 +132,18 @@ void clickButton(const char* label, const char* neighbor = nullptr, float at = .
             frame();
             return ImGui::GetCurrentContext()->HoveredId;
         };
-        if (neighbor) {
-            // Both mode buttons must be accessible on the same row before
-            // starting XR. Probe the other half without pressing it.
-            const auto left = hover(.25f);
-            const auto right = hover(.75f);
-            if (left != id && right != id) continue;
-            check((left == id ? right : left) == window->GetIDNoKeepAlive(neighbor),
-                  "True VR Mode and Depth Mode are not both available side by side");
-            if (left == id) check(hover(.25f) == id, "mode button moved before click");
-        } else if (hover(at) != id) continue;
+        float at = .5f;
+        if (modes) {
+            // All modes must be reachable on one row before XR starts.
+            const float columns[]{.18f, .5f, .82f};
+            const char* names[]{"Depth", "True VR Orbit", "True VR Fixed"};
+            if (hover(columns[0]) != ImHashStr(names[0], 0, page)) continue;
+            for (int i = 0; i < 3; ++i) {
+                check(hover(columns[i]) == ImHashStr(names[i], 0, page), "The modes are not side by side");
+                if (!std::strcmp(names[i], label)) at = columns[i];
+            }
+        }
+        if (hover(at) != id) continue;
         io.MouseDown[0] = true;
         frame();
         check(ImGui::GetCurrentContext()->ActiveId == id, "button did not accept mouse down");
@@ -151,7 +161,7 @@ void missingRuntimeLog(ELogLevel level, const char* channel, const char* msg) {
     if (level == LOGL_WARNING && std::strstr(msg, "No active OpenXR runtime")) ++missingReports;
 }
 
-void exerciseRetry(IDXGISwapChain* swap,bool lab) {
+void exerciseRetry(IDXGISwapChain* swap,bool lab,bool light) {
     check(!missingReports.load(), "attempted to start XR while idle");
     good_render::Link service{};
     for (int attempt = 1; attempt <= (lab?4:2); ++attempt) {
@@ -164,9 +174,9 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab) {
             service.block->newest_served=good_render::MOMENT_VERSION;
             frame();
         }
-        if (!lab) clickButton(attempt == 1 ? "Start VR" : "Try again");
-        else if (attempt < 4) clickButton("Depth Mode", "True VR Mode");
-        else clickButton("True VR Mode", "Depth Mode"); // Keep the True VR Mode preset for the unload check.
+        // The last start stays selected for the unload check.
+        if (!lab) clickButton("Start VR", false);
+        else clickButton(attempt < 4 ? "Depth" : light ? "True VR Fixed" : "True VR Orbit", true);
         const auto deadline = GetTickCount64() + 4000;
         while (missingReports.load() < attempt && GetTickCount64() < deadline) {
             Sleep(2);
@@ -214,7 +224,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     }
     def->Load(&api);
     if(inactive) {
-        check(render.empty() && keys.empty() && escape.empty() && contextMenus.empty() && events.empty(),
+        check(render.empty() && windowProcs.empty() && escape.empty() && contextMenus.empty() && events.empty(),
               "Recorder attached hooks without an unused launch request");
         def->Unload();
         check(FreeLibrary(module) != FALSE,"cannot unload inactive recorder");
@@ -222,30 +232,25 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     }
     check(render.count(RT_Render) && render.count(RT_OptionsRender), "missing menu or options registration");
     check(render.count(RT_PreRender) || render.count(RT_PostRender), "no capture callback");
-    check(frame() == 0 && frame() == 0, "menu should start closed");
-    key("CTRL+ALT+V", false);
+    check(windowProcs.size() == 1, "no window callback for the shortcuts");
+    frame(); frame();
+    check(!menuOpen(), "menu should start closed");
+    check(key('V', 0x2f, false), "the game also received the menu key");
     frame(); // ImGui may hide an auto-sized window for one frame to measure it.
-    check(frame() > 0, "menu did not open on key down");
-    key("CTRL+ALT+V", true);
-    check(frame() > 0, "key release toggled the menu");
-    key("CTRL+ALT+C", false);
-    key("CTRL+ALT+C", true);
-    check(frame() > 0, "recenter disturbed the idle menu");
-    if (labRetry) {
-        // Camera choices must be available before XR starts, with Settings closed.
-        // Round-trip the two offered cameras. A retired Steady zoom preset
-        // must map to the same Fixed Mode as a fresh user selection.
-        clickButton("Orbit mode",nullptr,.37f);
-        clickButton("Fixed Mode",nullptr,.08f);
-        if(!light) clickButton("Orbit mode",nullptr,.37f);
-        check(!missingReports.load(),"choosing a camera tried to launch OpenXR");
-    }
-    if (swap) exerciseRetry(swap, labRetry);
-    key("CTRL+ALT+V", false);
+    check(frame() > 0 && menuOpen(), "menu did not open on key down");
+    check(key('V', 0x2f, true), "the game received the release of a key it never saw pressed");
+    check(frame() > 0 && menuOpen(), "key release toggled the menu");
+    check(key('C', 0x2e, false) && key('C', 0x2e, true), "recenter key was not handled");
+    check(!key('K', 0x25, false) && !key('K', 0x25, true), "a key without a function was kept from the game");
+    check(frame() > 0 && menuOpen(), "recenter disturbed the idle menu");
+    if (swap) exerciseRetry(swap, labRetry, light);
+    key('V', 0x2f, false);
     frame();
-    check(frame() == 0, "menu did not close on second key down");
-    key("CTRL+ALT+V", true);
-    check(frame() == 0, "key release reopened the menu");
+    frame();
+    check(!menuOpen(), "menu did not close on second key down");
+    key('V', 0x2f, true);
+    frame();
+    check(!menuOpen(), "key release reopened the menu");
     check(frame(true) > 0, "options produced no draw data");
     def->Unload();
     if (labRetry) {
@@ -264,10 +269,11 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         check(value("lockHeading")==1 && value("desk")==1,
               "True VR Mode did not select headset steering with separate desk heading");
         check(value("cameraOrigin")==(light ? 0 : 2) && value("wheelZoom")==1, "Camera choice failed to migrate or lost legacy wheel flag");
+        check(value("mode")==(light ? 2 : 1), "The last mode was not remembered for the next start");
         if(light) check(value("behind")==15.3f && value("above")==9.2f && value("detail")==2 && value("arrowTurn")==1,"lost legacy camera preferences");
-        std::printf("PASS: Depth Mode and True VR Mode started XR independently. True VR Mode uses automatic steering at %.0f%%.\n",renderScale*100);
+        std::printf("PASS: Depth and True VR started XR independently. True VR uses automatic steering at %.0f%%.\n",renderScale*100);
     }
-    check(render.empty() && keys.empty() && escape.empty() && contextMenus.empty() && events.empty(),
+    check(render.empty() && windowProcs.empty() && escape.empty() && contextMenus.empty() && events.empty(),
           "unload left Nexus callbacks registered");
     check(FreeLibrary(module) != FALSE, "cannot unload addon DLL");
 }

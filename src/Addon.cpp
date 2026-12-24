@@ -4,7 +4,13 @@
 #include "ViewWatch.h"
 #include "Nexus.h"
 #include "imgui.h"
-#include "EyeResolutionControl.h"
+#include "VrMenu.h"
+#include "AutoStart.h"
+#include "GamePhase.h"
+#include "HeadsetWatch.h"
+#include "Hotkeys.h"
+#include "IconPlace.h"
+#include "PerfMonitor.h"
 #include "HudPlacement.h"
 #include "good_render.h"
 #ifdef GW2VR_LAB
@@ -38,18 +44,9 @@
 namespace {
 using namespace vr;
 constexpr char title[] = "GW2 VR";
-constexpr char menuKey[] = "GW2 VR: Toggle menu";
-constexpr char centerKey[] = "GW2 VR: Recenter screen";
-constexpr char modeKey[] = "GW2 VR: Switch immersive and screen";
-std::atomic<unsigned> commands{0};
-constexpr unsigned toggle = 1, center = 2, mode = 4;
-
-void key(const char* id, bool release) {
-    if (!id || release) return;
-    if (!std::strcmp(id, menuKey)) commands.fetch_xor(toggle);
-    if (!std::strcmp(id, centerKey)) commands.fetch_or(center);
-    if (!std::strcmp(id, modeKey)) commands.fetch_xor(mode);
-}
+// Fed on the thread of the game window, so it outlives the add-on object.
+Hotkeys hotkeys;
+UINT message(HWND,UINT msg,WPARAM w,LPARAM l) {return hotkeys.message(msg,w,l) ? 0 : msg;}
 
 struct Addon {
 #ifdef GW2VR_LAB
@@ -114,7 +111,7 @@ struct Addon {
         xr.menus.pointer(x,y);
         if(menuCapture.updates() && !loggedMenus) {
             loggedMenus=true;
-            if(api->Log) api->Log(LOGL_INFO,title,"Nexus windows are drawn in the headset.");
+            if(api->Log) api->Log(LOGL_INFO,title,"Add-on windows are drawn in the headset.");
         }
     }
     // Without a live world the headset shows the map or a loading picture
@@ -291,33 +288,6 @@ struct Addon {
     Survey survey;
     ViewWatch watch;
     Settings settings;
-    EyeResolutionControl resolution;
-    // Frame rate decides how head motion, the mouse and names feel. Say it
-    // in plain words where the player looks, with one button that fixes it.
-    uint64_t rateFrom{},ratePairs{};
-    float pairRate{};
-    void smoothness(const Status& state,const ImVec4& good,const ImVec4& bad,bool& changed) {
-        const auto now=GetTickCount64();
-        if(!rateFrom || now-rateFrom>2600 || state.projectionPairs<ratePairs) {
-            rateFrom=now;ratePairs=state.projectionPairs;pairRate=0;
-        } else if(now-rateFrom>=1200) {
-            pairRate=1000.f*float(state.projectionPairs-ratePairs)/float(now-rateFrom);
-            rateFrom=now;ratePairs=state.projectionPairs;
-        }
-        if(pairRate<=0)return;
-        const bool slow=pairRate<36;
-        ImGui::TextColored(slow?bad:good,"Headset   %.0f images per second%s",pairRate,slow?"  |  choppy":"");
-        const bool light=settings.adaptiveWorld && !settings.eyePixels && settings.renderScale<=.71f;
-        if(!slow || light)return;
-        if(ImGui::Button("Make it smooth",{-1,ImGui::GetFrameHeight()*1.4f})) {
-            settings.adaptiveWorld=true;settings.eyePixels=0;
-            settings.renderScale=std::min(settings.renderScale,.70f);
-            resolution.cancel();
-            rateFrom=0;
-            changed=true;
-        }
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Sets eye resolution to 70%% and lets the world resolution follow the graphics card.\nUndo it under Settings at any time.");
-    }
     std::filesystem::path file;
     good_render::Link link;
     good_render::Slot* slot = nullptr;
@@ -355,10 +325,12 @@ struct Addon {
 #ifdef GW2VR_LAB
         textureQuality=settings.detail;
         captureOverlays=settings.effects;
+        streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
+        hotkeys.bind(settings.keys,settings.arrowTurn);
         saveAfter = GetTickCount64() + 450;
     }
 
@@ -467,12 +439,6 @@ struct Addon {
             }
         }
 #endif
-        // Nexus still runs PostRender when Ctrl+H suppresses normal UI callbacks.
-        if ((commands.load() & center) && (commands.fetch_and(~center) & center)) recenter();
-        if ((commands.load() & mode) && (commands.fetch_and(~mode) & mode)) {
-            settings.immersive = !settings.immersive;
-            configure();
-        }
 #ifdef GW2VR_LAB
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
@@ -860,7 +826,8 @@ struct Addon {
             auto status = xr.status();
             if (status.error && api->Log) api->Log(LOGL_WARNING, title, status.message.c_str());
         }
-        if (!start && !xr.capturing()) {
+        // A new start waits here until the previous session has closed.
+        if ((!start || xr.active()) && !xr.capturing()) {
 #ifdef GW2VR_LAB
             presentBudget.clear();
             hud.reset();
@@ -1130,35 +1097,151 @@ struct Addon {
 #endif
     }
 
-    void show() {
-        const auto state = xr.status();
-        const bool busy = xr.active() || start;
-        const bool bad = !error.empty() || state.error;
-        const bool served = slot && good_render::served(*link.block);
-        const ImVec4 mint{.40f, .88f, .78f, 1.f}, amber{1.f, .71f, .39f, 1.f};
-        bool changed=false;
-        const float half=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
-#ifdef GW2VR_LAB
-        const bool wanted=labControl.wantsGeometry();
-        const bool active=busy && settings.immersive;
-        const bool geometry=active && state.projected && labControl.currentPair();
-        const auto modeButton=[&](const char* label,bool selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button,selected ? ImVec4(.025f,.39f,.33f,1.f) : ImVec4(.13f,.17f,.23f,1.f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(.07f,.44f,.39f,1.f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(.04f,.32f,.28f,1.f));
-            const bool clicked=ImGui::Button(label,{half,ImGui::GetFrameHeight()*1.9f});
-            ImGui::PopStyleColor(3);
-            return clicked;
+    // One place decides what the status line says.
+    void describe(MenuView& v,const Status& state) {
+        using Tone=MenuView::Tone;
+        const auto say=[&](Tone tone,std::string head,std::string more={}) {
+            v.tone=tone;v.title=std::move(head);v.text=std::move(more);
         };
-        const bool depthClick=modeButton("Depth Mode",active && !wanted);
-        ImGui::SameLine();
-        const bool geometryClick=modeButton("True VR Mode",active && wanted);
-        if(depthClick || geometryClick) {
+        const auto& flat=settings.keys[size_t(KeyAction::FullScreen)];
+        if(!v.busy && error.empty() && state.error && autoStart.mine() && state.end==SessionEnd::NoHeadset)
+            say(Tone::Plain,"No headset yet","VR starts by itself when it is connected.");
+        else if(!v.busy && (!error.empty() || state.error)) say(Tone::Warn,"VR stopped",error.empty()?state.message:error);
+        else if(v.countdown>0) say(Tone::Good,"Headset found",std::string(modeName(Mode(settings.mode)))+" starts in a moment.");
+        else if(!v.busy) say(Tone::Good,"Ready",settings.autoStart ?
+            "VR starts by itself when a headset is connected. You can also choose a mode now." : "Choose a mode to start VR.");
+        else if(v.stopping) say(Tone::Plain,"Stopping VR");
+        else if(state.asleep) say(Tone::Plain,"The headset is asleep","Put it on to continue.");
+        else if(!settings.immersive) say(Tone::Plain,"Flat game screen",
+            flat ? "Press "+Hotkeys::name(flat)+" to go back, or choose a mode." : "Choose a mode to go back.");
+#ifdef GW2VR_LAB
+        else {
+            const bool wanted=labControl.wantsGeometry();
+            const char* mode=modeName(Mode(settings.mode));
+            if(wanted && labControl.mapPaused && !labControl.feedGap) say(Tone::Good,"World map");
+            else if(!v.served) say(Tone::Warn,"World data is missing","Restart GW2. If this message stays, install GW2VR again.");
+            else if(wanted && !state.worldReady) say(Tone::Good,"Waiting for the world","Your view comes back by itself.");
+            else if(!state.worldReady) say(Tone::Plain,"Waiting for the headset and the game",state.message);
+            else if(wanted && state.projected && labControl.currentPair()) {
+                if(!lab::avatarActive) say(Tone::Plain,std::string(mode)+" is on","Your character was not found, so the view follows the game camera.");
+                else if(labControl.startup.basic) say(Tone::Warn,std::string(mode)+" is on","Some effects and parts of the sky are paused after a problem.");
+                else say(Tone::Good,std::string(mode)+" is on",flat ? "Right-drag to turn. "+Hotkeys::name(flat)+" shows the whole game screen." : "Right-drag to turn.");
+            } else if(wanted) {
+                if(labControl.sceneryDelay>lab::WorldArrival::settleMs) say(Tone::Good,"Waiting for scenery");
+                else say(Tone::Good,"Preparing the view","Hold still for a few seconds.");
+            } else if(labControl.closed && labControl.reason) say(Tone::Warn,"Depth is on",std::string(labControl.reason)+" Choose a True VR mode to try again.");
+            else say(Tone::Good,"Depth is on","The screen stays at your desk. Face forward and press Recenter to move it.");
+        }
+#else
+        else say(state.error ? Tone::Warn : Tone::Good,"VR is on",state.message);
+#endif
+    }
+    MenuView view() {
+        MenuView v;
+        v.state=current;
+        v.busy=xr.active() || start;
+        v.stopping=stopping;
+        v.served=slot && good_render::served(*link.block);
+        v.countdown=autoStart.countdown(GetTickCount64());
+        v.perf=perf.view();
+        v.saveError=saveError;
+        v.watching=watch.active();v.surveying=survey.armed();
+        v.cameraReport=watch.report().c_str();v.frameReport=survey.report().c_str();
+        v.copied=xr.bridge.copied.load();v.skipped=xr.bridge.skipped.load();
+#ifdef GW2VR_LAB
+        if(v.busy && settings.immersive) v.running=!labControl.wantsGeometry() ? 0 : settings.cameraOrigin==2 ? 1 : 2;
+        const bool live=v.running>0 && v.served && current.worldReady && !labControl.mapPaused && !labControl.pendingStart;
+        v.canRebuild=live && (labControl.captures || labControl.closed);
+        v.canLearn=live && labControl.walking() && lab::shown.load();
+        v.learning=labControl.learnNext || (labControl.scanSequence && labControl.scanSequence==labControl.captures &&
+                                            !canRecapture(labControl.captures));
+        v.mouseFilter=axis::target && (!axis::gameWindow.load() || axis::messages);
+        v.drift=lastDrift;
+#else
+        v.trueVr=false;
+#endif
+        describe(v,current);
+        return v;
+    }
+    void serve(const MenuWish& w) {
+        if(w.restore) {
+#ifdef GW2VR_LAB
+            labControl.headInput.stop();
+            applyTurning();
+#endif
+        }
+        if(w.changed) configure();
+        if(w.prefer>=0) choose(Mode(w.prefer),false);
+        if(w.mode>=0) choose(Mode(w.mode),true);
+        if(w.start) choose(Mode(settings.mode),true);
+        if(w.stop) stopVr();
+        if(w.recenter) recenter();
+        if(w.watch) watch.start(GetTickCount64());
+        if(w.survey) survey.arm();
+#ifdef GW2VR_LAB
+        if(w.learn) labControl.learnNext=true;
+        if(w.rebuild) {
+            labControl.fullGeometry();
+            if(!labControl.closed) labControl.end("Rebuilding the view.");
+            labControl.queueStart();
+        }
+#endif
+        if(w.toggle) visible=!visible;
+    }
+    // All of our windows. The icon, the quick menu and the numbers never
+    // set visible, because an open menu pauses the head-driven camera.
+    void paint() {
+        const auto& io=ImGui::GetIO();
+        MenuWish wish;
+        const auto v=view();
+        const auto where=phase.phase();
+        if(io.DisplaySize.x>0 && io.DisplaySize.y>0 && where!=Phase::Starting && (where!=Phase::Loading || v.countdown>0)) {
+            IconInput in;
+            in.width=io.DisplaySize.x;in.height=io.DisplaySize.y;
+            in.scale=settings.interfaceScale;
+            in.place=settings.iconPlace;in.slots=settings.iconSlots;
+            in.x=settings.iconX;in.y=settings.iconY;
+            const auto shared=VrMenu::sharedBar(in.bar);
+            if(shared==VrMenu::Bar::Unknown) {in.other=bars.present();in.bar=bars.bar();}
+            else in.other=shared==VrMenu::Bar::Shown;
+            auto at=placeIcon(in);
+            if(settings.showIcon) menu.icon(at,in.scale,visible,settings,v,wish);
+            else at.w=0;
+            if(v.countdown>0 || (settings.quickMenu && where==Phase::CharacterSelect && !visible)) menu.quick(at,settings,v,wish);
+            if(settings.performance && xr.capturing() && where!=Phase::CharacterSelect) menu.monitor(at,v.perf);
+        }
+        if(visible) menu.window(visible,settings,v,hotkeys,wish);
+        else menu.closed(hotkeys);
+#if defined(GW2VR_LAB) && defined(GW2VR_DEVELOPER)
+        if(visible) {
+            if(ImGui::Begin("GW2 VR developer")) labControl.panel(v.served && v.busy && current.worldReady,settings.lockHeading);
+            ImGui::End();
+        }
+#endif
+        serve(wish);
+    }
+
+    VrMenu menu;
+    GamePhase phase;
+    PerfMonitor perf;
+    AutoStart autoStart;
+    HeadsetWatch headset;
+    BarFinder bars;
+    Status current; // of this game frame
+    std::atomic<bool> sawWorld{},sawUi{};
+    bool stopping{};
+
+    // The only way into a mode. Buttons, keys and the automatic start use it.
+    void choose(Mode m,bool launch,bool automatic=false) {
+        const bool busy=xr.active() || start;
+        settings.mode=unsigned(m);
+        if(m!=Mode::Depth) settings.cameraOrigin=m==Mode::Orbit ? 2 : 0;
+        if(busy || launch) {
             error.clear();
             settings.immersive=true;
-            if(depthClick) {
-                selectLiveDepth();
-            } else if(!wanted) {
+#ifdef GW2VR_LAB
+            if(m==Mode::Depth) selectLiveDepth();
+            else if(!labControl.wantsGeometry()) {
                 closeOnReady=true;
                 applyTurning();
                 if(!busy || !labControl.captures) {
@@ -1169,323 +1252,94 @@ struct Addon {
                 labControl.selectGeometry();
                 reportedWalking=reportedFallback=false;
             }
-            if(!busy) start=true;
+#endif
+            if(launch && !automatic) autoStart.started();
+            // A session that still closes makes room first, see capture().
+            if(launch && (!busy || stopping)) start=true;
+        }
+        configure();
+    }
+    void stopVr() {
+        start=false;
+#ifdef GW2VR_LAB
+        closeOnReady=labControl.pendingStart=false;
+#endif
+        stopping=xr.active();
+        if(stopping) xr.requestStop();
+        autoStart.stopped();
+    }
+    // Once per finished game frame, whether or not VR runs.
+    void pulse() {
+        const auto now=GetTickCount64();
+        const bool active=xr.active() || start; // before the status, which is final once inactive
+        current=xr.status();
+        if(!xr.active()) stopping=false;
+        const auto game=GameLink::read(api->DataLink_Get ? api->DataLink_Get(DL_MUMBLE_LINK) : nullptr);
+        const bool served=slot && good_render::served(*link.block);
+        const bool world=sawWorld.exchange(false),ui=sawUi.exchange(false);
+        const auto before=phase.phase(),where=phase.update(now,game,GetCurrentProcessId(),world,ui,served);
+        if(where!=before) {
+            if(phase.playing()) menu.newWorld();
+            if(api->Log) {
+                CURSORINFO cursor{sizeof(CURSORINFO)};
+                GetCursorInfo(&cursor);
+                char line[224];
+                snprintf(line,sizeof line,"Game phase %s, was %s. Tick age %llu ms, own link %u, world drawn %u, interface drawn %u, map %u, cursor %u.",
+                         GamePhase::names[unsigned(where)],GamePhase::names[unsigned(before)],phase.tickAge(),
+                         unsigned(game.pid==GetCurrentProcessId()),unsigned(world),unsigned(ui),game.map,unsigned((cursor.flags&CURSOR_SHOWING)!=0));
+                api->Log(LOGL_INFO,title,line);
+            }
+        }
+        HWND window{};
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if(api->SwapChain && SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) window=desc.OutputWindow;
+        if(phase.playing() && game.scale>0) {
+            // Remembered for the character screen, where the game does not say.
+            const float scale=game.scale*monitorScale(window);
+            if(std::abs(scale-settings.interfaceScale)>.004f) {settings.interfaceScale=scale;saveAfter=now+450;}
+        }
+        try {bars.update(now,file.parent_path().parent_path());} catch(...) {}
+        hotkeys.typing(ImGui::GetIO().WantTextInput || (phase.playing() && (game.ui&MumbleUi::textEntry)));
+
+        const auto keys=hotkeys.take(~Hotkeys::bit(KeyAction::Menu));
+        const auto pressed=[&](KeyAction k) {return (keys&Hotkeys::bit(k))!=0;};
+        if(pressed(KeyAction::Recenter)) recenter();
+        if(pressed(KeyAction::FullScreen) && active) {settings.immersive=!settings.immersive;configure();}
+        if(pressed(KeyAction::NextMode)) choose(Mode((settings.mode+1)%3),false);
+        if(pressed(KeyAction::Performance)) {
+            settings.performance=!settings.performance;
+            if(settings.performance) settings.menus=true;
             configure();
         }
-        ImGui::Spacing();
-        if(bad && !busy) {
-            ImGui::TextColored(amber,"VR stopped");
-            ImGui::TextWrapped("%s",error.empty()?state.message.c_str():error.c_str());
-        } else if(!busy) {
-            ImGui::TextColored(mint,"Choose a mode to start VR");
-            ImGui::TextWrapped("Depth Mode keeps the game and HUD on a screen at your desk. True VR Mode lets you look around the world in 3D.");
-        } else if(!settings.immersive) {
-            ImGui::TextColored(amber,"Menu screen");
-            ImGui::TextWrapped("Press Ctrl+Alt+B to return or choose a mode above.");
-        } else if(wanted && labControl.mapPaused && !labControl.feedGap) {
-            ImGui::TextColored(mint,"True VR Mode  |  World map");
-        } else if(!served) {
-            ImGui::TextColored(amber,"Waiting for Good Render");
-            ImGui::TextWrapped("Enable Good Render in Nexus and restart GW2.");
-        } else if(wanted && !state.worldReady) {
-            ImGui::TextColored(mint,"True VR Mode  |  Waiting for the world");
-            ImGui::TextWrapped("Your view will resume automatically.");
-        } else if(!state.worldReady) {
-            ImGui::TextColored(amber,"Waiting for headset and game world");
-            ImGui::TextWrapped("%s",state.message.c_str());
-        } else if(geometry) {
-            ImGui::TextColored(mint,"True VR Mode  |  %s",!lab::avatarActive ? "Game camera" :
-                                   settings.cameraOrigin==2 ? "Orbit mode" : "Fixed Mode");
-            if(labControl.startup.basic) ImGui::TextColored(amber,"Recovery mode  |  Extra effects and sky extension paused");
-            ImGui::TextWrapped("Right-drag to turn. Press Ctrl+Alt+B for the full menu screen.");
-            smoothness(state,mint,amber,changed);
-        } else if(wanted) {
-            if(labControl.sceneryDelay>lab::WorldArrival::settleMs) {
-                ImGui::TextColored(mint,"True VR Mode  |  Waiting for scenery");
-                ImGui::TextWrapped("If this persists in a populated area, check that GW2 VR and Good Render loaded with GW2.");
-            } else {
-                ImGui::TextColored(mint,"True VR Mode  |  Preparing both eyes");
-                ImGui::TextWrapped(labControl.startup.basic ? "Retrying with extra effects and sky extension paused." :
-                    "Keep still for a few seconds. Select Depth Mode to cancel.");
-            }
-        } else {
-            ImGui::TextColored(mint,"Depth Mode active");
-            if(labControl.closed && labControl.reason) {
-                ImGui::TextWrapped("%s",labControl.reason);
-                ImGui::TextColored(amber,"Choose True VR Mode to try again.");
-            } else ImGui::TextWrapped("The screen stays at your desk. Face forward and press Ctrl+Alt+C to reposition it.");
+        if(pressed(KeyAction::StartStop)) {
+            if(active && !stopping) stopVr();
+            else choose(Mode(settings.mode),true);
         }
-        if(busy) {
-            ImGui::Spacing();
-            if(ImGui::Button("Recenter",{half,0})) recenter();
-            ImGui::SameLine();
-            if(ImGui::Button("Stop VR",{-1,0})) {
-                start=closeOnReady=labControl.pendingStart=false;
-                xr.requestStop();
-            }
-        }
-        // The top row selects the renderer. Only True VR Mode uses a
-        // character camera. Allow choosing it before launch as well.
-        const bool cameraChoices=!busy || (active && labControl.wantsGeometry());
-        if(cameraChoices) {
-            ImGui::Spacing();
-            ImGui::TextColored(mint,"True VR Mode camera");
-            const bool orbit=settings.cameraOrigin==2;
-            if(ImGui::RadioButton("Fixed Mode",!orbit) && orbit) {
-                settings.cameraOrigin=0;
-                configure();
-            }
-            ImGui::SameLine(0.f,ImGui::GetFontSize()*1.5f);
-            if(ImGui::RadioButton("Orbit mode",orbit) && !orbit) {
-                settings.cameraOrigin=2;
-                configure();
-            }
-            if(settings.cameraOrigin==2)
-                ImGui::TextWrapped("Use GW2's camera position and zoom. Looking around moves you around your character.");
-            else
-                ImGui::TextWrapped("Stay behind your character as you look around. Scroll to zoom. Height adjusts automatically.");
-        }
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-        if(!ImGui::CollapsingHeader("Settings")) return;
-        changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
-        changed|=ImGui::Checkbox("Adapt world resolution to GPU load",&settings.adaptiveWorld);
-        if(ImGui::IsItemHovered())
-            ImGui::SetTooltip("When rendering falls behind, lower the world resolution in both eyes.\nMenus, names and the pointer keep the selected resolution.");
-        changed|=ImGui::Checkbox("Smooth character motion",&settings.smoothMotion);
-        if(ImGui::IsItemHovered())
-            ImGui::SetTooltip("The game animates more slowly than the headset draws. Fills the time in between\nand keeps your character with the view while he runs.");
-        if(settings.adaptiveWorld && active && state.projected && state.worldSize.eye[0].valid()) {
-            const auto& world=state.worldSize.eye[0];
-            ImGui::TextDisabled("World   %u x %u     Interface   %u x %u",world.width,world.height,state.width,state.height);
-        }
-        if(active && state.projected && cameraChoices && !settings.cameraOrigin && lab::fittedBack.load()>0)
-            ImGui::TextDisabled("Camera   %.1f m back, %.1f m up",lab::fittedBack.load(),lab::fittedHeight.load());
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::TextColored(mint,"True VR interface");
-        changed|=ImGui::Checkbox("Show Nexus and add-on windows",&settings.menus);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Shows this menu, the Nexus bar and other add-on windows in the headset.\nThey share the size, curvature and angle of the game HUD.");
-        {
-            changed|=ImGui::Checkbox("Show my keyboard (experimental)",&settings.keyboard);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Opens a window below the skill bar to the headset's own cameras.\nYour keyboard and hands appear where they really are. Recenter with Ctrl+Alt+C while facing your desk.");
-            if(settings.keyboard && active && !state.passthrough)
-                ImGui::TextWrapped("The headset software does not offer its camera view to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
-            else if(settings.keyboard) {
-                auto& k=settings.keyboardPlace;
-                changed|=ImGui::SliderFloat("Keyboard distance",&k.forward,.1f,1.f,"%.2f m in front",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Keyboard height",&k.down,.15f,1.f,"%.2f m below eyes",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Keyboard sideways",&k.right,-.6f,.6f,"%.2f m",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Keyboard window",&k.width,.25f,1.2f,"%.2f m wide",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::SmallButton("Reset keyboard window")) {k={};changed=true;}
-            }
-        }
-        changed|=ImGui::Checkbox("Show game HUD",&settings.gameHud);
-        if(settings.gameHud) {
-            changed|=ImGui::SliderFloat("HUD size",&settings.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("HUD curvature",&settings.hudCurve,0.f,100.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("At 100%% the whole HUD curves toward your seat on both axes. Set to 0%% for a flat HUD.");
-            changed|=ImGui::SliderFloat("Skill bar angle",&settings.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Moves the whole HUD with the skill bar. Higher angles lower it. Recenter with Ctrl+Alt+C while facing your desk.");
-            if(ImGui::SmallButton("Reset HUD position")) {
-                settings.hudSize=Settings{}.hudSize;
-                settings.skillDrop=HudPlacement::defaultDrop;
-                settings.hudCurve=HudPlacement::defaultCurve;
-                changed=true;
-            }
-        }
-        changed|=ImGui::Checkbox("Names and combat text in 3D",&settings.worldLabels);
-        if(settings.worldLabels) {
-            changed|=ImGui::SliderFloat("Nameplate size",&settings.nameSize,75.f,200.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Resize supported names and their attached details together. 100%% matches the desktop camera's angular scale.");
-        }
-        ImGui::Separator();
-        changed|=ImGui::Checkbox("3D mouse pointer and gold beam",&settings.worldCursor);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Move the mouse to aim the ring at the end of the beam. A silver back edge means uncertain depth. Check the game highlight before clicking.");
-        if(settings.worldCursor) {
-            changed|=ImGui::SliderFloat("Pointer speed",&settings.cursorSpeed,50.f,300.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("How far the headset pointer travels. Fast strokes reach further, slow aim stays precise.");
-        }
-        changed|=ImGui::Checkbox("Strafe with independent head look",&settings.arrowTurn);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Requires Left/Right arrows bound to Turn Left/Right and A/D bound to Strafe.\nHold right and move the mouse to turn. Look around freely with the headset.");
-        if(settings.arrowTurn) {
-            changed|=ImGui::SliderFloat("Right-drag sensitivity",&settings.turnSensitivity,25.f,200.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Changes how far a horizontal mouse stroke turns your character.\n100%% is the default. Headset tracking is independent.");
-        }
-        changed|=ImGui::Checkbox("Keep left and right drags level",&settings.horizontal);
-        if(settings.horizontal) {
-            if(!axis::target) ImGui::TextColored(amber,"Raw mouse filter unavailable");
-            if(axis::gameWindow.load() && !axis::messages) ImGui::TextColored(amber,"Cursor filter unavailable");
-            ImGui::TextWrapped("Both buttons can overlap. Shift keeps drags level. Look up or down with your headset.");
-            if(lastDrift>=0) ImGui::TextColored(lastDrift>.5f?amber:mint,"Last drag tilt change   %.2f deg",lastDrift);
-        }
-        const char* qualities[]={"Low","Adaptive","High"};
-        int quality=int(settings.detail);
-        if(ImGui::Combo("Texture detail",&quality,qualities,3)) {
-            settings.detail=unsigned(quality);
-            changed=true;
-        }
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Prioritize sharper color textures when GPU space allows. Low restores the previous limit.");
-        changed|=ImGui::Checkbox("Transparent surfaces and effects",&settings.effects);
-        if(!state.headset.empty()) ImGui::TextDisabled("%s",state.headset.c_str());
-#else
-        ImGui::PushStyleColor(ImGuiCol_Text,bad?amber:mint);
-        ImGui::TextWrapped("%s",error.empty()?state.message.c_str():error.c_str());
-        ImGui::PopStyleColor();
-        if(busy && !state.headset.empty()) ImGui::TextWrapped("%s",state.headset.c_str());
-        else if(!busy && !bad) ImGui::TextWrapped("%s",settings.immersive ?
-            "Look and lean from the game camera. Use the mouse for wider turns." :
-            "Play on a virtual screen with your usual camera and controls.");
-        ImGui::Spacing();
-        if(!busy) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.07f,.39f,.35f,1.f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.08f,.49f,.43f,1.f));
-            if(ImGui::Button(bad ? "Try again" : "Start VR", {-1,ImGui::GetFrameHeight()*1.5f})) {
-                start=true;
-                error.clear();
-            }
-            ImGui::PopStyleColor(2);
-        } else {
-            if(ImGui::Button("Recenter",{half,ImGui::GetFrameHeight()*1.5f})) recenter();
-            ImGui::SameLine();
-            if(ImGui::Button("Stop VR",{-1,ImGui::GetFrameHeight()*1.5f})) {start=false;xr.requestStop();}
-        }
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-        if(ImGui::RadioButton("Immersive",settings.immersive)) {settings.immersive=true;changed=true;}
-        ImGui::SameLine();
-        if(ImGui::RadioButton("Screen",!settings.immersive)) {settings.immersive=false;changed=true;}
-        ImGui::SameLine();
-        ImGui::TextDisabled(" Ctrl+Alt+B");
-#endif
-        ImGui::Spacing();
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * .61f);
-        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        if (settings.immersive) {
+
+        PerfInput in;
+        in.active=xr.capturing() && !current.asleep;
+        in.pairs=current.presented;in.scenes=current.scenes;in.copied=xr.bridge.copied.load();
+        in.gpuMs=current.gpuMs;in.displayMs=current.displayMs;in.ageMs=current.sceneAge;
+        in.world=current.worldSize.eye[0].width;in.eye=current.width;
+        in.adaptive=settings.adaptiveWorld;
 #ifdef GW2VR_LAB
-            if(!labControl.pendingStart && ImGui::TreeNode("Advanced True VR Mode controls")) {
-                labControl.panel(served && busy && state.worldReady,settings.lockHeading);
-                ImGui::TreePop();
-            }
+        in.trueVr=settings.immersive && labControl.wantsGeometry();
 #endif
-            ImGui::TextColored(mint, "Head tracking");
-            if (!served) {
-                ImGui::TextColored(amber, "Waiting for GW2 Good Render");
-                ImGui::TextWrapped("Enable Good Render in Nexus for world depth. Until then, VR uses the screen.");
-            } else if (busy && state.projected
-#ifdef GW2VR_LAB
-                       && !lab::shown.load()
-#endif
-            ) {
-                char percent[64];
-                snprintf(percent, sizeof(percent), "%.0f%% live coverage", 100.f * state.coverage);
-                ImGui::ProgressBar(state.coverage, {-1,0}, percent);
-                ImGui::TextDisabled("Game field of view   %.0f x %.0f deg", state.horizontalFov, state.verticalFov);
-            }
-            changed |= ImGui::SliderFloat("World scale", &settings.worldScale, .5f, 2.f, "%.2fx", clamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("1.00x maps one metre of head movement to one metre in the world.");
-#ifndef GW2VR_LAB
-            changed|=resolution.draw(settings,state.eyeLimits,state.submitted,busy && state.projected,state.resizeFailed);
-#endif
-#ifdef GW2VR_LAB
-            if(labControl.walking()) ImGui::TextWrapped("Press Ctrl+Alt+B for the full menu screen.");
-            else {
-#endif
-            changed |= ImGui::Checkbox("Include HUD and menus", &settings.hud);
-            if (settings.hud) changed |= ImGui::Checkbox("Show mouse pointer", &settings.cursor);
-#ifdef GW2VR_LAB
-            }
-#endif
-#ifndef GW2VR_LAB
-            changed |= ImGui::Checkbox("Keep heading when the camera turns", &settings.lockHeading);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Your head controls direction. Ctrl+Alt+C lines you up with the game camera.");
-#endif
-            changed |= ImGui::Checkbox("Remember scenery for 12 seconds", &settings.surround);
-            if (settings.surround) {
-                ImGui::TextWrapped("Pan the camera to fill the sides. Tilt up and down to capture more sky and ground. Moving objects may leave trails.");
-                if (state.projected && state.remembered==1) ImGui::TextDisabled("1 view saved. Turn the game camera about 40 degrees.");
-                else if (state.projected) ImGui::TextDisabled("%u recent views",state.remembered);
-            }
-            if (settings.lockHeading && state.projected && !state.headingActive)
-                ImGui::TextColored(amber,"Waiting for a valid camera direction");
-            ImGui::Spacing();
-            ImGui::TextWrapped("Unseen areas fade to black. Ctrl+Alt+C recenters the view.");
-        } else {
-            ImGui::TextColored(mint, "Screen placement");
-            ImGui::SameLine();
-            ImGui::TextDisabled("  %.0f deg wide", std::atan(.5f * settings.width / settings.distance) * 114.59156f);
-            changed |= ImGui::SliderFloat("Width", &settings.width, 1.2f, 5.f, "%.2f m", clamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Widen the screen to fill more of your view.");
-            changed |= ImGui::SliderFloat("Distance", &settings.distance, 1.f, 4.f, "%.2f m", clamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move the screen back to see the corners more easily.");
-            changed |= ImGui::SliderFloat("Height", &settings.height, -1.f, 1.f, "%+.2f m", clamp);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zero places the center of the screen at eye level.");
-            changed |= ImGui::Checkbox("Show a ring around the mouse pointer", &settings.cursor);
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-            ImGui::TextColored(mint, "Third-person depth");
-            changed |= ImGui::Checkbox("Use experimental stereo", &settings.stereo);
-            if (settings.stereo) {
-                if (!served) {
-                    ImGui::TextColored(amber, "Virtual screen only");
-                    ImGui::TextWrapped("No depth signal. Enable GW2 Good Render in Nexus or stay in flat mode.");
-                } else {
-                    ImGui::TextWrapped("Start low. Set focus near your character. Maps may switch to flat.");
-                }
-                changed |= ImGui::SliderFloat("Strength", &settings.strength, 0.f, 1.f, "%.2f", clamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lower this if you see doubled edges. Zero turns off depth.");
-                changed |= ImGui::SliderFloat("Focus", &settings.focus, 1.f, 20.f, "%.1f m", clamp);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Objects at this in-game distance line up with the HUD.");
-            } else {
-                ImGui::TextDisabled("Optional. Requires GW2 Good Render.");
-            }
+        perf.sample(now,in);
+
+#ifndef GW2VR_EYE_AUDIT
+        AutoStart::Input status;
+        status.now=now;status.enabled=settings.autoStart;status.sign=headset.sign();
+        status.ready=where==Phase::CharacterSelect || phase.playing();
+        status.foreground=window && GetForegroundWindow()==window;
+        status.active=xr.active() || start;status.end=current.end;
+        // A session that ended since the status was read is judged next time.
+        if(status.active==active && autoStart.update(status)) {
+            if(api->Log) api->Log(LOGL_INFO,title,"A headset is connected. Starting VR in the last mode.");
+            choose(Mode(settings.mode),true,true);
         }
-        ImGui::PopItemWidth();
-        ImGui::Spacing();
-        if (ImGui::Button("Restore defaults")) {
-#ifdef GW2VR_LAB
-            labControl.headInput.stop();
+        headset.want(settings.autoStart && autoStart.wantsWatch(xr.active() || start));
 #endif
-            resolution.cancel();
-            settings = {}; settings.immersive = true; changed = true;
-#ifdef GW2VR_LAB
-            settings.renderScale=.65f;
-            applyTurning();
-#endif
-        }
-        if (changed) configure();
-        if (saveError) ImGui::TextColored(amber, "Could not save preferences.");
-        ImGui::Spacing();
-        if (ImGui::CollapsingHeader("Setup and diagnostics")) {
-            ImGui::TextWrapped("Connect your PC headset and start your OpenXR runtime. Sit facing forward, then start VR. Use a native-resolution SDR window.");
-            ImGui::TextWrapped("Default shortcuts: Ctrl+Alt+V for this window, Ctrl+Alt+C to recenter. Change them in Nexus.");
-            ImGui::TextWrapped("Ctrl+Alt+B switches views. Keep heading lets you face the same direction while the game camera turns.");
-            ImGui::Separator();
-            ImGui::Text("Good Render: %s", served ? "available" : "no depth service");
-            if (watch.active()) ImGui::TextWrapped("Watching for extra world views. Try a manual camera turn.");
-            else if (ImGui::Button("Watch camera for 15 seconds")) watch.start(GetTickCount64());
-            if (!watch.report().empty()) {
-                ImGui::TextWrapped("%s",watch.report().c_str());
-                if(ImGui::Button("Copy camera report")) ImGui::SetClipboardText(watch.report().c_str());
-            }
-            if (survey.armed()) ImGui::TextDisabled("Waiting for a game frame...");
-            else if (ImGui::Button("Survey one frame")) survey.arm();
-            if (!survey.armed() && !survey.report().empty()) {
-                ImGui::SameLine();
-                if (ImGui::Button("Copy report")) ImGui::SetClipboardText(survey.report().c_str());
-                ImGui::TextWrapped("%s", survey.report().c_str());
-            }
-            if (busy) {
-                ImGui::Text("XR image: %u x %u", state.width, state.height);
-                ImGui::Text("Game copies: %llu   Skipped: %llu",
-                    static_cast<unsigned long long>(xr.bridge.copied.load()),
-                    static_cast<unsigned long long>(xr.bridge.skipped.load()));
-                ImGui::Text("XR submissions: %llu", static_cast<unsigned long long>(state.presented));
-            }
-        }
     }
 };
 
@@ -1493,6 +1347,9 @@ Addon* addon = nullptr; // lifetime is explicitly bounded by Nexus Load and Unlo
 void world(const good_render::Moment* moment) {
     auto& a = *addon;
     if (!moment) return;
+    // Seen before any check of the world, for the game phase only.
+    if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;
+    else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;
 #ifdef GW2VR_LAB
     if(!a.labControl.acceptsWorld(*moment)) return;
     if(moment->map)
@@ -1542,6 +1399,8 @@ void post() {
     if(drawsurvey::inDraw) return;
     addon->hud.finish();
 #endif
+    // Runs even while the host hides all add-on windows.
+    addon->pulse();
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
@@ -1560,7 +1419,7 @@ void post() {
 void options() {
     ImGui::Checkbox("Show GW2 VR", &addon->visible);
     ImGui::TextWrapped("Open the panel to start or stop your headset and adjust the screen.");
-    ImGui::TextDisabled("Default menu key: Ctrl+Alt+V");
+    ImGui::TextDisabled("Menu key: %s",Hotkeys::name(addon->settings.keys[size_t(KeyAction::Menu)]).c_str());
 }
 #ifdef GW2VR_FRAME_AUDIT
 // Direct controls for a seated, mouse-only inspection of the live scene.
@@ -1613,15 +1472,8 @@ void draw() {
 #ifdef GW2VR_FRAME_AUDIT
     inspectionControls(a);
 #endif
-    if ((commands.load() & toggle) && (commands.fetch_and(~toggle) & toggle)) a.visible = !a.visible;
-    if (!a.visible) return;
-    // Preserve TexRip's once-per-session window placement and user resizing.
-    const float em = ImGui::GetFontSize();
-    ImGui::SetNextWindowPos({60.f, 60.f}, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize({em * 32.f, em * 37.f}, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints({em * 26.f, em * 20.f}, {FLT_MAX, FLT_MAX});
-    if (ImGui::Begin(title, &a.visible)) a.show();
-    ImGui::End();
+    if(hotkeys.take(Hotkeys::bit(KeyAction::Menu))) a.visible=!a.visible;
+    a.paint();
 }
 
 void load(AddonAPI_t* api) {
@@ -1633,13 +1485,13 @@ void load(AddonAPI_t* api) {
         return;
     }
 #endif
-    commands = 0;
+    hotkeys.reset();
     auto& a = *(addon = new Addon);
     a.api = api;
     a.settings.immersive = true;
 #ifdef GW2VR_LAB
     a.settings.lockHeading=a.settings.desk=false;
-    a.settings.renderScale=.65f;
+    a.settings.renderScale=.70f; // the Smooth preset
 #endif
     ImGui::SetCurrentContext(static_cast<ImGuiContext*>(api->ImguiContext));
     ImGui::SetAllocatorFunctions(reinterpret_cast<void*(*)(size_t,void*)>(api->ImguiMalloc),
@@ -1672,6 +1524,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT
@@ -1698,11 +1551,9 @@ void load(AddonAPI_t* api) {
     api->GUI_Register(RT_PostRender, post);
     if (api->GUI_RegisterCloseOnEscape && api->GUI_DeregisterCloseOnEscape)
         api->GUI_RegisterCloseOnEscape(title, &a.visible);
-    if (api->InputBinds_RegisterWithString && api->InputBinds_Deregister) {
-        api->InputBinds_RegisterWithString(menuKey, key, "CTRL+ALT+V");
-        api->InputBinds_RegisterWithString(centerKey, key, "CTRL+ALT+C");
-        api->InputBinds_RegisterWithString(modeKey, key, "CTRL+ALT+B");
-    }
+    hotkeys.bind(a.settings.keys,a.settings.arrowTurn);
+    if (api->WndProc_Register && api->WndProc_Deregister) api->WndProc_Register(message);
+    else if (api->Log) api->Log(LOGL_WARNING,title,"No keyboard access. Shortcuts are off, use the icon.");
 }
 void unload() {
     if (!addon) return;
@@ -1713,11 +1564,9 @@ void unload() {
     livePointer=nullptr;
     axis::detach(api);
 #endif
-    if (api->InputBinds_Deregister) {
-        api->InputBinds_Deregister(menuKey);
-        api->InputBinds_Deregister(centerKey);
-        api->InputBinds_Deregister(modeKey);
-    }
+    if (api->WndProc_Register && api->WndProc_Deregister) api->WndProc_Deregister(message);
+    hotkeys.reset();
+    a.headset.stop();
     api->GUI_Deregister(draw);
     api->GUI_Deregister(options);
     api->GUI_Deregister(post);

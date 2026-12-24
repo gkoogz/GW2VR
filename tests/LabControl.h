@@ -454,7 +454,7 @@ struct Control {
                 startMarkers=drawsurvey::markers;
                 startEligible=drawsurvey::eligible;
                 if(!drawsurvey::start(device.Get(),swap,autoRefresh && !merge && continuous)) {
-                    end("Could not start True VR Mode. Check Nexus and Good Render.");return;
+                    end("Could not start True VR. Restart GW2.");return;
                 }
             } else if(!drawsurvey::refresh(merge && !liveFront,learnNext && walking())) {
                 captureFailed("Refresh unavailable. Returning to Depth Mode.");return;
@@ -698,7 +698,7 @@ struct Control {
             if(!pendingStart && reason) ImGui::TextWrapped("%s Select True VR Mode to retry.",reason);
             return;
         }
-        if(!drawsurvey::installed) {ImGui::TextDisabled("Waiting for Nexus draw hooks");return;}
+        if(!drawsurvey::installed) {ImGui::TextDisabled("Waiting for the draw hooks");return;}
         if(!ready) {
             if(headInput.on()) headInput.panel(false);
             ImGui::TextWrapped("%s",captures ? "Waiting for the headset and world view." :
