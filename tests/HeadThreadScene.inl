@@ -1,0 +1,258 @@
+// The world on its own thread, with the real Session, both software devices
+// and a fake headset. Included by LabTests.cpp for its scene fixtures.
+namespace head {
+struct Shot {
+    int token{};
+    std::vector<uint8_t> eye[2];
+    unsigned width{},height{};
+};
+std::mutex shotLock;
+std::vector<Shot> firsts; // first picture of every head pose
+Shot last;
+void look(unsigned eye,const uint8_t* p,unsigned w,unsigned h,unsigned pitch) noexcept {
+    const int token=fake::currentToken();
+    std::vector<uint8_t> copy(size_t(w)*h*4);
+    for(unsigned y=0;y<h;++y)std::memcpy(&copy[size_t(y)*w*4],p+size_t(y)*pitch,size_t(w)*4);
+    std::lock_guard guard(shotLock);
+    if(!eye)last={};
+    last.token=token;last.width=w;last.height=h;last.eye[eye]=std::move(copy);
+    if(eye && (firsts.empty() || firsts.back().token!=token))firsts.push_back(last);
+}
+Shot at(int token,bool first) {
+    std::lock_guard guard(shotLock);
+    if(!first)return last.token==token?last:Shot{};
+    for(const auto& s:firsts)if(s.token==token)return s;
+    return {};
+}
+// Mean difference per channel over both eyes, in steps of 255.
+double difference(const Shot& a,const Shot& b) {
+    expect(a.width && a.width==b.width && a.height==b.height && a.eye[1].size()==b.eye[1].size(),"Missing picture");
+    double sum=0;size_t n=0;
+    // Stay clear of the outer border. The old picture ends there.
+    const unsigned mx=a.width/12,my=a.height/12;
+    for(int e=0;e<2;++e)for(unsigned y=my;y<a.height-my;++y)for(unsigned x=mx;x<a.width-mx;++x)
+        for(int c=0;c<3;++c) {const size_t i=(size_t(y)*a.width+x)*4+c;sum+=std::abs(int(a.eye[e][i])-b.eye[e][i]);++n;}
+    return sum/n;
+}
+struct World {
+    ID3D11DeviceContext* ctx;
+    ReferenceFrame& frame;
+    Lens lens;
+    unsigned next=1;
+    void publish(unsigned id) {
+        auto p=panel(lens,id,1.f);
+        p->camera.position[1]=1.65f;
+        p->avatar={{0.f,0.f,.85f},true};
+        publishBatch(std::move(p));
+    }
+    // What LabControl does between two visits.
+    void restart(Session& session,bool wait) {
+        if(wait) {
+            lab::retired=false;lab::discard=true;
+            waitFor(session,[]{return lab::retired.load();},"The world did not give its images back");
+        }
+        lab::mapThrough=consumedBatch=importedBatch=0;lab::mapPauseTime=0;
+        lab::failed=0;lab::shown=0;
+        lab::panorama=lab::liveFront=lab::followPosition=lab::shadowScenery=false;
+        lab::show=lab::continuous=lab::rememberTurns=lab::followAvatar=true;
+        lab::staleAfterMs=60000;
+        lab::retired=lab::discard=false;
+        next=1;
+    }
+    void scene(Session& session) {
+        const auto id=next++;
+        publish(id);
+        waitFor(session,[&]{return consumedBatch==id && lab::shown==id && session.status().projected;},"A scene was not shown");
+    }
+};
+const fake::Head poses[]{{},{.05f,0,0,0,0},{0,0,.03f,0,0},{0,0,-.02f,.03f,.02f},{-.04f,.03f,.02f,.01f,-.03f},{0,0,0,0,-.05f}};
+
+std::vector<Shot> visit(Session& session,bool first,unsigned settle) {
+    std::vector<Shot> out;
+    for(const auto& pose:poses) {
+        const int token=fake::setHead(pose);
+        waitFor(session,[&]{return at(token,true).token==token;},"No picture for a pose");
+        Sleep(settle);
+        Shot s;
+        waitFor(session,[&]{s=at(token,first);return s.token==token && !s.eye[1].empty();},"No settled picture for a pose");
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+void start(Session& session,LUID id,Settings& settings,World& world,bool threaded) {
+    settings.headThread=threaded;
+    session.start(id,settings);
+    session.selectGeometry(true);
+    waitFor(session,[&]{return session.capturing();},"Session did not start");
+    waitFor(session,[&]{return world.frame.submit(world.ctx,session.bridge);},"World was not received");
+    world.restart(session,false);
+    world.scene(session);world.scene(session);
+    Sleep(500); // the opening room fades away
+}
+void stop(Session& session) {
+    session.requestStop();session.join();
+    const auto s=session.status();
+    if(s.error)throw std::runtime_error(s.message);
+    expect(fake::valid() && fake::clean(),"The session did not stop cleanly");
+}
+
+void pace() {
+    HeadPace p;
+    double now=1000;
+    // 80 pictures and 27 worlds per second.
+    for(int i=0;i<2000;++i,now+=12.5)expect(p.shown(now,now,12.5f,i%3==0),"A useful thread was given up");
+    expect(!p.ease() && !p.missed(),"A steady display asked for room");
+    // Every world costs a refresh.
+    double display=now;
+    for(int i=0;i<400;++i,now+=12.5)p.shown(now,display+=i%3?12.5:25,12.5f,i%3==0);
+    expect(p.ease()==2 && p.missed()>50,"Missed refreshes were not answered");
+    HeadPace same;
+    bool useful=true;
+    for(int i=0;i<900 && useful;++i,now+=25)useful=same.shown(now,now,12.5f,true);
+    expect(!useful,"A thread without a gain was kept");
+}
+
+void step(const char* what) {
+    static const auto began=GetTickCount64();
+    std::printf("%6.1f s  %s\n",double(GetTickCount64()-began)*.001,what);
+    std::fflush(stdout);
+}
+void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    pace();
+    step("Pictures from the ordinary renderer");
+    const auto id=adapterId(device);
+    ReferenceFrame frame;
+    frame.init(device,ctx);
+    Settings settings;
+    settings.staticSource=settings.immersive=true;
+    settings.hud=settings.cursor=settings.worldCursor=settings.gameHud=settings.menus=false;
+    World world{ctx,frame,frame.sample().info.lens};
+    fake::observePixels(look);
+    fake::refreshEvery(12);
+    std::vector<Shot> truth;
+    {
+        fake::reset(id);
+        Session session;
+        start(session,id,settings,world,false);
+        expect(!session.status().head.active,"The thread started without its setting");
+        truth=visit(session,false,60);
+        stop(session);
+    }
+    step("The same poses with the thread");
+    fake::reset(id);
+    {std::lock_guard guard(shotLock);firsts.clear();}
+    Session session;
+    start(session,id,settings,world,true);
+    expect(session.status().head.active && !session.status().head.failed,"The thread did not start");
+    fake::setHead(poses[0]);
+    Sleep(300);
+    const auto settled=visit(session,false,500);
+    for(size_t i=0;i<settled.size();++i) {
+        const double e=difference(settled[i],truth[i]);
+        std::printf("Pose %zu at rest differs by %.2f from the direct picture.\n",i,e);
+        expect(e<4,"A settled picture is wrong");
+    }
+    // A slow world. The first picture of each new pose can only come from
+    // the pair of the pose before.
+    WorldThread::testDelayMs=250;
+    fake::setHead(poses[0]);
+    Sleep(900);
+    const auto moved=visit(session,true,900);
+    for(size_t i=1;i<moved.size();++i) {
+        const double e=difference(moved[i],truth[i]),old=difference(truth[i-1],truth[i]);
+        std::printf("Pose %zu one refresh later differs by %.2f, the old picture by %.2f.\n",i,e,old);
+        expect(e<.3*old && e<8,"The picture did not follow the head");
+    }
+    // Six times as many pictures as worlds.
+    WorldThread::testDelayMs=120;
+    const auto serial=session.status().head.serial;
+    waitFor(session,[&]{return session.status().head.serial>=serial+2;},"No rates were measured");
+    const auto rate=session.status().head;
+    std::printf("%.1f pictures, %.1f worlds per second, age %.0f ms.\n",rate.shown,rate.world,rate.ageMs);
+    expect(rate.world>1 && rate.shown>2.5f*rate.world,"The headset waits for the world");
+    WorldThread::testDelayMs=0;
+    step("Restarts");
+    // A new scene while running, then two complete restarts.
+    world.scene(session);
+    for(int i=0;i<2;++i) {
+        // Two scenes in, a slow world keeps an old pair on display across
+        // the restart. It must not count for the next visit.
+        WorldThread::testDelayMs=150;
+        world.restart(session,true);
+        world.publish(world.next++);
+        const auto until=GetTickCount64()+1500;
+        while(lab::shown!=1) {
+            expect(lab::shown<=1,"A scene of the last visit was taken for a new one");
+            expect(GetTickCount64()<until+20000,"The next visit never started");
+            YieldProcessor();
+        }
+        WorldThread::testDelayMs=0;
+        world.scene(session);
+    }
+    step("Screen, centre and sleep");
+    // Screen and back, a new centre, a sleeping headset.
+    settings.immersive=false;session.configure(settings);
+    waitFor(session,[]{return !lab::shown && fake::lastFrame().layer==fake::Layer::Mono;},"Screen mode kept the world");
+    settings.immersive=true;session.configure(settings);
+    Sleep(30);
+    world.scene(session);world.scene(session);
+    observe(session); // the same centre as before, so later pictures compare
+    session.recenter();
+    Sleep(100);
+    world.scene(session);
+    fake::display(fake::Display::Hidden);
+    Sleep(100);
+    world.restart(session,true); // answered although nothing is displayed
+    fake::display(fake::Display::Focused);
+    world.scene(session);world.scene(session);
+    step("A covered world");
+    // The world hides behind a map. The last picture stays and follows the head.
+    lab::mapThrough=consumedBatch.load();
+    waitFor(session,[&]{const auto s=session.status();return s.stage && !s.projected && !lab::shown;},"A covered world stayed live");
+    const auto covered=observe(session,{.03f,0,.02f});
+    expect(covered.lit>.05f && covered.left!=covered.right,"The held scene is gone");
+    world.scene(session);
+    step("Failure");
+    // Failure. The old renderer takes over within the same session.
+    WorldThread::testFailAt=1;
+    const auto end=GetTickCount64()+20000;
+    while(!session.status().head.failed) {
+        expect(GetTickCount64()<end && session.active() && !session.status().error,"The failure was not noticed");
+        Sleep(2);
+    }
+    WorldThread::testFailAt=0;
+    expect(lab::failed!=0 && session.status().head.reason && !session.status().head.active,"The producer was not told");
+    step("The ordinary renderer takes over");
+    lab::failed=0;
+    world.restart(session,true);
+    world.scene(session);
+    world.scene(session);
+    Sleep(500);
+    const auto after=visit(session,false,60);
+    for(size_t i=0;i<after.size();++i)expect(difference(after[i],truth[i])<1,"The old renderer is not itself after a failure");
+    stop(session);
+    step("Stops");
+    // Stop in the middle of a slow pair, and before the first one.
+    for(int i=0;i<3;++i) {
+        fake::reset(id);
+        step("Another session");
+        Session brief;
+        settings.headThread=true;
+        if(!i) {
+            start(brief,id,settings,world,true);
+            WorldThread::testDelayMs=200;
+            Sleep(300);
+            step("stopping");
+        } else {
+            brief.start(id,settings);
+            brief.selectGeometry(true);
+            Sleep(i*40);
+        }
+        stop(brief);
+        WorldThread::testDelayMs=0;
+    }
+    fake::observePixels(nullptr);
+    fake::refreshEvery(0);
+    std::puts("PASS: head thread.");
+}
+} // namespace head

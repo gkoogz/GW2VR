@@ -11,6 +11,11 @@ struct VisiblePlayer {
     unsigned count{},pairs{},reads{};
     Edges current{};
     bool enabled{};
+    // The head thread resamples a wider picture, so an edge can round to the
+    // next pixel on either side. A pose that lags by one step of this back
+    // and forth walk would spread the edges by four.
+    int rounding{};
+    bool within(int a,int b,int limit) const {return std::abs(a-b)<=limit;}
 
     // Producer thread. The ping-pong trajectory includes direction changes.
     float motion(unsigned serial) {
@@ -49,7 +54,7 @@ struct VisiblePlayer {
     // 66 ms post. Count ambiguous samples explicitly and bound their share.
     void verify(unsigned expected) const {
         expect(pairs==expected && pairs>1 && pairs<=samples.size(),"Missing visible player pairs");
-        Edges origin{};
+        Edges origin{},low{},high{};
         unsigned checked{},steps{},repeated{},skipped{};
         for(unsigned i=0;i<pairs;++i) {
             const auto& pair=samples[i];
@@ -65,7 +70,8 @@ struct VisiblePlayer {
                 for(unsigned k=0;k<origin.size();++k) {
                     const auto edge=pair.edges[k]-2*post->step;
                     if(!checked)origin[k]=edge;
-                    expect(edge==origin[k],"Eye image disagrees with source pose displacement");
+                    low[k]=checked?std::min(low[k],edge):edge;high[k]=checked?std::max(high[k],edge):edge;
+                    expect(within(high[k],low[k],2*rounding),"Eye image disagrees with source pose displacement");
                 }
                 ++checked;
             }
@@ -74,9 +80,9 @@ struct VisiblePlayer {
             expect(pair.tick>=prev.tick && pair.changed==(pair.tick!=prev.tick),"Incorrect pose timestamp");
             const int dx=pair.edges[0]-prev.edges[0];
             for(unsigned k=1;k<origin.size();++k)
-                expect(pair.edges[k]-prev.edges[k]==dx,"Eyes, body and attachment moved separately");
+                expect(within(pair.edges[k]-prev.edges[k],dx,2*rounding),"Eyes, body and attachment moved separately");
             if(!pair.changed) {
-                expect(!dx,"Visible movement on a repeated pose");
+                expect(std::abs(dx)<=rounding,"Visible movement on a repeated pose");
                 ++repeated;
             } else if(dx)++steps;
             else ++skipped; // two inputs may straddle a direction change

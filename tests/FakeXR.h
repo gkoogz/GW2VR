@@ -63,6 +63,8 @@ void rejectSecondEye(unsigned width);
 unsigned matchingCreations();
 #endif
 int frames();
+// Milliseconds per refresh, 0 for the usual fast display of the tests.
+void refreshEvery(unsigned ms);
 int stereoFrames();
 int monoFrames();
 int projectionFrames();

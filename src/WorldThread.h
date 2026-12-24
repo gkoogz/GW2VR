@@ -1,0 +1,357 @@
+#pragma once
+// The game world on its own thread and device. The headset thread asks for a
+// pair at a predicted head pose once per refresh and never waits for one. It
+// shows the newest finished pair, moved to the newest pose (see HeadView.h).
+// Makes no OpenXR call. Owns the only active lab::Eyes while it runs.
+#include "EyeWarp.h"
+#include "LabEyes.h"
+#include "PairExchange.h"
+#include "StereoGpuTime.h"
+#include "WorldBudget.h"
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace vr {
+// The recentred room a pose was measured in.
+struct HeadRoom {
+    float origin[3]{},yaw{},scale=1;
+};
+struct WorldRequest {
+    uint64_t tick{};      // one per refresh, 0 for none
+    bool prepare{};       // a live source exists, keep the scene moving
+    bool geometry{};      // True VR is selected
+    bool hold{};          // without a live scene, draw the last one again
+    FrameInfo info{};
+    Settings settings{};
+    Eye seats[2];         // predicted, in the room
+    HeadRoom room{};
+    float halfIpd{},periodMs{};
+    StereoFraming optics{};
+    EyeSizePair output{};
+    EyeLimits limits{};
+    DXGI_FORMAT format{};
+};
+struct WorldPair {
+    struct Image {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+        HANDLE shared{};
+    };
+    struct Side {Image color,depth,nearest;} eye[2];
+    EyeSizePair size{};
+    DXGI_FORMAT format{};
+    uint64_t images{};    // changes whenever the textures do
+    // What was drawn. Written before the pair is sent, constant afterwards.
+    Eye seats[2];         // poses in the room, with the wider lenses
+    HeadRoom room{};
+    lab::Eyes::Seat seat{};
+    uint64_t serial{},generation{};
+    uint64_t visit{};     // sequence numbers start again with each visit
+    unsigned sequence{};
+    bool held{},heading{};
+    double started{};
+    StereoPacing::Work::Import packet{}; // measurements of exactly this pair
+};
+
+class WorldThread {
+public:
+    using Pairs=PairExchange<WorldPair,3>;
+    struct Status {
+        bool live{},canHold{},materials=true,boom{};
+        uint64_t serial{};  // commands seen by the pair that set these
+        uint64_t visit{};
+        double at{};
+        float gpuMs{},latencyMs{},intervalMs{};
+        unsigned pairs{},reuses{};
+        GpuParts parts{};
+        StereoGpuTime::Counts queries{};
+        int priority{};
+    };
+    static constexpr float share=.5f;        // of the GPU at most, for a steady picture and the game
+    static constexpr float sideways=.035f,updown=.0175f; // spare view around the lens, radians
+
+    explicit WorldThread(ID3D11Device* neighbour,Bridge& bridge):bridge_(bridge) {
+        Microsoft::WRL::ComPtr<IDXGIDevice> dx;
+        check(neighbour->QueryInterface(IID_PPV_ARGS(&dx)),"Find headset adapter");
+        check(dx->GetAdapter(&adapter_),"Read headset adapter");
+        thread_=std::thread(&WorldThread::run,this);
+    }
+    ~WorldThread() {
+        stop_=true;
+        batchChanged.notify_all();
+        if(thread_.joinable())thread_.join();
+    }
+    WorldThread(const WorldThread&)=delete;
+    WorldThread& operator=(const WorldThread&)=delete;
+
+    void post(WorldRequest request) {
+        auto next=std::make_shared<const WorldRequest>(std::move(request));
+        {
+            std::lock_guard guard(lock_);
+            request_=std::move(next);
+        }
+        batchChanged.notify_all();
+    }
+    void recenter() {
+        std::lock_guard guard(lock_);
+        commands_.recenter=true;
+    }
+    // Pairs drawn before this moment are not live any more.
+    uint64_t missingProjection(bool screen,bool lockHeading) {
+        std::lock_guard guard(lock_);
+        commands_.missing=true;commands_.screen=screen;commands_.lock=lockHeading;
+        return ++serial_;
+    }
+    Status status() const {
+        std::lock_guard guard(lock_);
+        return status_;
+    }
+    // The pair is on display, or nothing is. A pair from before the game's
+    // images were given back must never look like one of the next visit.
+    void show(const WorldPair* pair) {
+        std::lock_guard guard(lock_);
+        lab::shown=pair && pair->visit==status_.visit?pair->sequence:0;
+    }
+    // GPU cost of the last measured pair, once.
+    float takeGpu() noexcept {return measured_.exchange(0.f);}
+    GpuParts takeParts() {
+        std::lock_guard guard(lock_);
+        return std::exchange(status_.parts,{});
+    }
+    // Leave more of the GPU to the headset thread, in refreshes per pair.
+    void ease(unsigned refreshes) noexcept {ease_=refreshes;}
+    // Stop early after a problem. ended() tells when nothing is held any more.
+    void fail(const char* why) {
+        {
+            std::lock_guard guard(lock_);
+            if(reason_.empty())reason_=why;
+        }
+        stop_=true;
+        batchChanged.notify_all();
+    }
+    bool failed() const {std::lock_guard guard(lock_);return !reason_.empty();}
+    std::string reason() const {std::lock_guard guard(lock_);return reason_;}
+    bool ended() const noexcept {return ended_;}
+    Pairs pairs;
+#ifdef GW2VR_TEST_HANDOFF
+    inline static std::atomic<unsigned> testDelayMs{},testFailAt{};
+#endif
+private:
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    struct Commands {bool recenter{},missing{},screen{},lock{};} commands_;
+    Bridge& bridge_;
+    Ptr<IDXGIAdapter> adapter_;
+    mutable std::mutex lock_;
+    std::shared_ptr<const WorldRequest> request_=std::make_shared<const WorldRequest>();
+    Status status_{};
+    std::string reason_;
+    uint64_t serial_{},revision_{};
+    std::atomic<float> measured_{};
+    std::atomic<unsigned> ease_{};
+    std::atomic<bool> stop_{},ended_{};
+    std::thread thread_;
+
+    void run() noexcept {
+        try {
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL);
+            work();
+        } catch(const std::exception& e) {
+            fail(e.what());
+        } catch(...) {
+            fail("Unexpected world failure");
+        }
+        StereoGpuTime::split(nullptr);
+        pairs.close();
+        ended_=true;
+    }
+    static void image(ID3D11Device* device,EyeExtent size,DXGI_FORMAT format,WorldPair::Image& out) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=size.width;d.Height=size.height;d.Format=format;
+        d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        d.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
+        Ptr<IDXGIResource> resource;
+        out={};
+        check(device->CreateTexture2D(&d,nullptr,&out.texture),"Create world image");
+        check(device->CreateRenderTargetView(out.texture.Get(),nullptr,&out.target),"Create world target");
+        check(out.texture.As(&resource),"Share world image");
+        check(resource->GetSharedHandle(&out.shared),"Get world image handle");
+    }
+    void images(ID3D11Device* device,WorldPair& pair,const EyeSizePair& size,DXGI_FORMAT format) {
+        if(pair.images && pair.size.sameSize(size) && pair.format==format)return;
+        pair.images=0;
+        for(unsigned i=0;i<2;++i) {
+            auto& e=pair.eye[i];
+            image(device,size.eye[i],format,e.color);
+            image(device,size.eye[i],DXGI_FORMAT_R16_FLOAT,e.depth);
+            image(device,EyeWarp::tiles(size.eye[i]),DXGI_FORMAT_R32_FLOAT,e.nearest);
+        }
+        pair.size=size;pair.format=format;
+        pair.images=++revision_;
+    }
+    static Eye wider(Eye eye) noexcept {
+        const auto open=[](float tangent,float by){return std::tan(std::clamp(std::atan(tangent)+by,-1.45f,1.45f));};
+        eye.left=open(eye.left,-sideways);eye.right=open(eye.right,sideways);
+        eye.down=open(eye.down,-updown);eye.up=open(eye.up,updown);
+        return eye;
+    }
+    void work() {
+        Ptr<ID3D11Device> device;
+        Ptr<ID3D11DeviceContext> ctx;
+        D3D_FEATURE_LEVEL level{};
+        const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
+        check(D3D11CreateDevice(adapter_.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                levels,2,D3D11_SDK_VERSION,&device,&level,&ctx),"Create world device");
+        // Above the game, well below the headset thread.
+        Ptr<IDXGIDevice> scheduler;
+        INT priority=0;
+        if(SUCCEEDED(device.As(&scheduler)) && SUCCEEDED(scheduler->SetGPUThreadPriority(2)))
+            scheduler->GetGPUThreadPriority(&priority);
+        EyeWarp warp;
+        if(!warp.init(device.Get()))throw std::runtime_error("Prepare world depth");
+        Ptr<ID3D11Query> done;
+        D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
+        check(device->CreateQuery(&event,&done),"Create world query");
+        lab::Eyes eyes;
+        eyes.displays=false;
+        WorldBudget budget;
+        StereoGpuTime gpu;
+        struct Finish {
+            ID3D11DeviceContext* c;
+            ~Finish(){StereoGpuTime::split(nullptr);c->ClearState();c->Flush();}
+        } finish{ctx.Get()};
+        int flying=-1;
+        double started=0,due=0;
+        uint64_t used=0;
+        float cost=0,latency=0,interval=0;
+        unsigned drawn=0;
+        while(!stop_) {
+            if(lab::discard.load()) {
+                if(!lab::retired) {
+                    std::lock_guard guard(lock_);
+                    ++status_.visit;status_.live=status_.canHold=false;
+                }
+                eyes.retireIfClosed();
+            }
+            std::shared_ptr<const WorldRequest> latest;
+            Commands commands;uint64_t serial;
+            {
+                std::lock_guard guard(lock_);
+                latest=request_;commands=std::exchange(commands_,{});serial=serial_;
+            }
+            const auto& q=*latest;
+            if(commands.recenter)eyes.recenter();
+            if(commands.missing)eyes.missingProjection(commands.screen,commands.lock);
+            auto now=CameraTrack::now();
+            if(flying>=0) {
+                BOOL yes{};
+                const auto hr=ctx->GetData(done.Get(),&yes,sizeof yes,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                if(FAILED(hr))check(hr,"Finish world pair");
+                if(hr==S_OK) {
+                    const float took=float(now-started);
+                    latency=latency?latency*.8f+took*.2f:took;
+                    pairs.ready(unsigned(flying));
+                    flying=-1;
+                } else if(now-started>2000)throw std::runtime_error("The graphics card did not finish the world");
+            }
+            const bool wanted=q.tick && (q.prepare || q.hold);
+            if(!wanted) {
+                std::lock_guard guard(lock_);
+                status_.live=false;status_.canHold=eyes.canHold();status_.serial=serial;status_.at=now;
+            }
+            if(wanted && q.tick!=used && flying<0 && now>=due) {
+                const int index=pairs.begin();
+                if(index>=0) {
+                    used=q.tick;
+                    if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
+#ifdef GW2VR_TEST_HANDOFF
+                        if(testFailAt && drawn+1>=testFailAt)throw std::runtime_error("Test failure");
+                        if(const unsigned ms=testDelayMs)std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+                        ctx->End(done.Get());
+                        ctx->Flush();
+                        pairs.sent(unsigned(index));
+                        if(started>0 && now-started<500)interval=interval?interval*.8f+float(now-started)*.2f:float(now-started);
+                        started=now;flying=index;++drawn;
+                        const float measured=gpu.take();
+                        if(measured>0) {
+                            cost=cost?cost*.7f+measured*.3f:measured;
+                            measured_=measured;
+                        }
+                        // One and a half refreshes for a pair. The size of
+                        // the world follows, as it does without this thread.
+                        budget.sample(GetTickCount64(),std::min(22.f,1.5f*q.periodMs),measured,gpu.tag());
+                        const float refresh=std::clamp(q.periodMs,4.f,25.f);
+                        due=started+std::max((2+ease_.load())*refresh-1.5f,std::min(cost/share,100.f));
+                        std::lock_guard guard(lock_);
+                        status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
+                        status_.queries=gpu.counts();status_.priority=priority;
+                        status_.reuses=eyes.lightReuses();status_.boom=eyes.boomContact();
+                        status_.materials=eyes.arrivalMaterialsReady();
+                        if(gpu.partCount()>=16)status_.parts=gpu.takeParts();
+                    } else {
+                        pairs.drop(unsigned(index));
+                        due=now+4;
+                    }
+                }
+            }
+            if(q.prepare && q.geometry && std::atomic_load(&queuedBatch) && eyes.acceptsEarlyPacket())
+                eyes.afterProjection(device.Get(),ctx.Get());
+            check(device->GetDeviceRemovedReason(),"World device");
+            now=CameraTrack::now();
+            const double nap=flying>=0?1.:std::clamp(due-now,1.,4.);
+            std::unique_lock guard(batchMutex);
+            if(!stop_)batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(nap));
+        }
+    }
+    // Records one pair, live or held. False if there is nothing to draw.
+    bool draw(ID3D11Device* device,ID3D11DeviceContext* ctx,lab::Eyes& eyes,WorldBudget& budget,StereoGpuTime& gpu,
+              EyeWarp& warp,const WorldRequest& q,uint64_t serial,WorldPair& pair,double now) {
+        FrameInfo info=q.info;
+        const auto& s=q.settings;
+        bool live=false;
+        if(q.prepare) {
+            live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry) && q.geometry;
+            eyes.optics(q.optics);
+        }
+        {
+            std::lock_guard guard(lock_);
+            status_.live=live;status_.canHold=eyes.canHold();status_.serial=serial;status_.at=now;
+            pair.visit=status_.visit;
+        }
+        if(live) {
+            if(eyes.orbiting())eyes.locateOrbit(q.seats[0],q.seats[1]);
+        } else if(!q.hold || !eyes.hold(q.seats[0],q.seats[1]))return false;
+        const auto tick=GetTickCount64();
+        const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
+        budget.configure(q.output,q.limits,adaptive,q.info.generation,tick);
+        images(device,pair,adaptive?budget.world():q.output,q.format);
+        pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
+        pair.held=!live;pair.started=now;pair.heading=false;
+        if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
+        StereoGpuTime::split(ctx);
+        for(unsigned i=0;i<2;++i) {
+            pair.seats[i]=wider(q.seats[i]);
+            auto eye=pair.seats[i];
+            if(s.lockHeading)pair.heading=eyes.align(eye);
+            else if(live)eyes.unlockHeading();
+            eyes.lensCover(i,nullptr);
+            auto& out=pair.eye[i];
+            const auto size=pair.size.eye[i];
+            eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,i?q.halfIpd:-q.halfIpd,
+                      nullptr,nullptr,nullptr,s.worldScale);
+            if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
+                throw std::runtime_error("Keep world depth");
+        }
+        StereoGpuTime::split(nullptr);
+        if(live)gpu.finish(ctx);
+        pair.seat=eyes.seat();
+        pair.sequence=consumedBatch.load();
+        pair.packet=eyes.takeImport();
+        return true;
+    }
+};
+} // namespace vr

@@ -123,6 +123,7 @@ struct Runtime {
 std::atomic<int> completed{}, mono{}, stereo{}, projected{}, emptyFramesCount{}, live{};
 std::atomic<uint64_t> submittedPixels{};
 std::atomic<bool> ok{true};
+std::atomic<unsigned> refreshMs{};
 #ifdef GW2VR_TEST_RESIZE
 std::atomic<unsigned> failWidth{},createCount{};
 #endif
@@ -352,6 +353,7 @@ void reset(LUID adapter) {
     submittedPixels = 0;
 }
 int frames() { return completed; }
+void refreshEvery(unsigned ms) { refreshMs = ms; }
 int monoFrames() { return mono; }
 int stereoFrames() { return stereo; }
 int projectionFrames() { return projected; }
@@ -611,7 +613,8 @@ XrResult XRAPI_CALL xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSp
 XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* info, XrViewState* state,
                                  uint32_t capacity, uint32_t* count, XrView* views) {
     REQUIRE(active(session) && runtime.running && runtime.phase == Runtime::Drawing);
-    REQUIRE(info && info->type == XR_TYPE_VIEW_LOCATE_INFO && info->displayTime == runtime.predicted &&
+    REQUIRE(info && info->type == XR_TYPE_VIEW_LOCATE_INFO && info->displayTime >= runtime.predicted &&
+            info->displayTime <= runtime.predicted + 1'000'000'000 &&
             info->viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO);
     REQUIRE(active(info->space) && info->space->type == XR_REFERENCE_SPACE_TYPE_LOCAL);
     REQUIRE(state && state->type == XR_TYPE_VIEW_STATE && count);
@@ -630,9 +633,10 @@ XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* inf
         views[i].pose = trackedPose(i ? .032f : -.032f);
 #endif
         views[i].fov = fovs[i];
-        runtime.expected[i] = views[i];
+        // A look ahead is allowed, but never counts as the pose of this frame.
+        if (info->displayTime == runtime.predicted) runtime.expected[i] = views[i];
     }
-    runtime.locatedViews = true;
+    if (info->displayTime == runtime.predicted) runtime.locatedViews = true;
     return XR_SUCCESS;
 }
 
@@ -740,7 +744,8 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
     REQUIRE(displayQueue.available());
 #endif
 #else
-    Sleep(DWORD(period / 1'000'000));
+    const auto slower=refreshMs.load();
+    Sleep(slower ? slower : DWORD(period / 1'000'000));
 #endif
     {
         std::lock_guard guard(trackingLock);
@@ -758,6 +763,7 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
 #ifdef GW2VR_TEST_HANDOFF
     if(fake::endPaced)out->predictedDisplayPeriod=20'000'000;
 #endif
+    if(const auto ms=refreshMs.load())out->predictedDisplayPeriod=XrDuration(ms)*1'000'000;
     runtime.predicted += out->predictedDisplayPeriod;
 #endif
     out->predictedDisplayTime = runtime.predicted;
