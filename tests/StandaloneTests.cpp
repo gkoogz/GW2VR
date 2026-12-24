@@ -229,6 +229,17 @@ void whole(const char* role) {
     SendMessageW(g.window,WM_LBUTTONUP,0,0);
     NEED(count(WM_LBUTTONDOWN)==1 && count(WM_LBUTTONUP)==1); // the menu's from press to release
     NEED(!GetCapture());
+    // A click that is over before the next frame still reaches the menu.
+    p->capture=true;
+    g.frames(2);
+    const auto clicks=p->clicks,releases=p->releases;
+    SendMessageW(g.window,WM_LBUTTONDOWN,0,0);
+    SendMessageW(g.window,WM_LBUTTONUP,0,0);
+    g.frame();
+    NEED(p->clicks==clicks+1 && p->buttonHeld);
+    p->capture=false;
+    g.frames(2);
+    NEED(p->clicks==clicks+1 && p->releases==releases+1 && !p->buttonHeld && !GetCapture());
 
     // A new graphics device starts the add-on again.
     g.swap.Reset();g.context.Reset();g.device.Reset();

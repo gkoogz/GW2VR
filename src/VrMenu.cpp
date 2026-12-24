@@ -466,6 +466,10 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         constexpr const char* restart="If nothing changes, stop VR and start it again.";
         out.changed|=check("Smooth head motion",s.headThread,restart);
         note("Turning your head can stay smooth when the world is slow. Edges may shimmer or show gaps.");
+        if(const auto& head=v.state.head;head.failed)
+            note(("Turned off until VR starts again. "+(head.reason?*head.reason:std::string())).c_str());
+        else if(head.active && head.serial)
+            ImGui::TextDisabled("Headset %.0f per second, world %.0f per second",head.shown,head.world);
         out.changed|=check("Faster world updates",s.sceneSlots,restart);
         note("Starts the next world before the last one is shown. Needs more video memory.");
         out.changed|=check("Keep scenery outside the view",s.keepScenery,restart);
@@ -509,6 +513,12 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         if(v.state.projected) ImGui::TextDisabled("Game camera %.0f x %.0f degrees",v.state.horizontalFov,v.state.verticalFov);
         if(s.horizontal && v.drift>=0) ImGui::TextDisabled("Tilt during the last mouse turn: %.2f degrees",v.drift);
         ImGui::TextDisabled("Reports for the developer");
+        if(v.trueVr) {
+            if(ImGui::Button(v.probing?"Cancel the background test":"Test the background camera")) out.probe=true;
+            tip("Finds out whether the view can still turn while another program is in front. Run the game in a window and stand somewhere safe. "
+                "Press this, click another program within two minutes, then leave the mouse alone for 15 seconds.");
+            if(v.probe && *v.probe) note(v.probe);
+        }
         if(v.watching) ImGui::TextUnformatted("Watching. Turn the camera with the mouse.");
         else if(ImGui::Button("Watch the camera for 15 seconds")) out.watch=true;
         if(v.cameraReport && *v.cameraReport) {

@@ -32,12 +32,14 @@ struct MenuView {
     bool watching{},surveying{};
     const char* cameraReport{};
     const char* frameReport{};
+    const char* probe{};     // the background camera test: its state or result
+    bool probing{};
     uint64_t copied{},skipped{};
 };
 struct MenuWish {
     int mode{-1};   // switch to this Mode and start VR
     int prefer{-1}; // only remember this Mode
-    bool start{},stop{},recenter{},changed{},rebuild{},learn{},watch{},survey{},restore{},toggle{};
+    bool start{},stop{},recenter{},changed{},rebuild{},learn{},watch{},survey{},restore{},toggle{},probe{};
 };
 
 class VrMenu {

@@ -4,6 +4,7 @@
 #include <windows.h>
 struct HostProbe {
     unsigned loads,unloads,render,post,saved;
+    unsigned clicks{},releases{}; bool buttonHeld{};
     unsigned outOfOrder;     // PostRender without Render, wrong thread or no menu picture
     unsigned drawing;        // how often the host marked its own drawing
     unsigned messages,swallowed,shortcutDown,shortcutUp;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.26 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.0 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -47,7 +47,7 @@ add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Projec
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
     src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
-    src/CurvedScreen.cpp src/MenuFeed.cpp src/EyeWarp.cpp
+    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32)
 add_library(vr STATIC src/Session.cpp)

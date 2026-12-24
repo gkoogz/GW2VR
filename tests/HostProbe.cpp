@@ -21,6 +21,9 @@ void render() {
     ++probe.render;
     probe.swap=api->SwapChain;
     if(probe.capture) ImGui::CaptureMouseFromApp(true);
+    if(ImGui::IsMouseClicked(0)) ++probe.clicks;
+    if(ImGui::IsMouseReleased(0)) ++probe.releases;
+    probe.buttonHeld=ImGui::IsMouseDown(0);
     ImGui::SetNextWindowPos({0,0});
     ImGui::SetNextWindowSize({120,90});
     ImGui::PushStyleColor(ImGuiCol_WindowBg,{1,0,0,1});

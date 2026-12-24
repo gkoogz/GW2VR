@@ -1239,7 +1239,7 @@ struct Addon {
             const bool wanted=labControl.wantsGeometry();
             const char* mode=modeName(Mode(settings.mode));
             if(wanted && labControl.mapPaused && !labControl.feedGap) say(Tone::Good,"World map");
-            else if(!v.served) say(Tone::Warn,"World data is missing","Restart GW2. If this message stays, install GW2VR again.");
+            else if(!v.served) say(Tone::Warn,"World data is missing",gw2vr::hostlink::worldHelp());
             else if(wanted && !state.worldReady) say(Tone::Good,"Waiting for the world","Your view comes back by itself.");
             else if(!state.worldReady) say(Tone::Plain,"Waiting for the headset and the game",state.message);
             else if(wanted && state.projected && labControl.currentPair()) {
@@ -1277,6 +1277,7 @@ struct Addon {
                                             !canRecapture(labControl.captures));
         v.mouseFilter=axis::target && (!axis::gameWindow.load() || axis::messages);
         v.drift=lastDrift;
+        v.probe=axis::probe.text();v.probing=axis::probe.busy();
 #else
         v.trueVr=false;
 #endif
@@ -1284,6 +1285,12 @@ struct Addon {
         return v;
     }
     void serve(const MenuWish& w) {
+#ifdef GW2VR_LAB
+        if(w.probe) {
+            if(axis::probe.busy()) axis::probe.cancel();
+            else {axis::probe.arm();visible=false;} // it refuses while the menu is open
+        }
+#endif
         if(w.restore) {
 #ifdef GW2VR_LAB
             labControl.headInput.stop();
@@ -1740,11 +1747,11 @@ extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
 #endif
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 26}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 51, 0}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 26}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 51, 0}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

@@ -25,6 +25,7 @@ std::atomic<WNDPROC> before{};
 WNDPROC game{};      // the game's own procedure
 bool unicode=true;
 unsigned gameButtons{},ourButtons{}; // who received the press
+unsigned unseen{},released{}; // presses no frame has read yet, and those already over
 bool gameKeys[256]{};
 bool escapeHeld{};
 std::atomic<int> calling{};
@@ -69,6 +70,7 @@ void focusLost() {
     std::memset(gameKeys,0,sizeof gameKeys);
     escapeHeld=false;
     std::lock_guard guard(inputs);
+    unseen=released=0;
     if(!ImGui::GetCurrentContext()) return;
     auto& io=ImGui::GetIO();
     std::fill(std::begin(io.KeysDown),std::end(io.KeysDown),false);
@@ -127,26 +129,30 @@ bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab) {
     const int b=button(m,wp,down);
     if(b>=0) {
         const unsigned bit=1u<<b;
+        // ImGui reads the buttons once per frame. A quick click is over
+        // before that, so its release waits until the press was read.
+        const auto press=[&]{io.MouseDown[b]=true;unseen|=bit;released&=~bit;};
+        const auto release=[&]{if(unseen&bit) released|=bit;else io.MouseDown[b]=false;};
         if(down) {
             if(io.WantCaptureMouse && !gameButtons) {
                 ourButtons|=bit;
-                io.MouseDown[b]=true;
+                press();
                 grab=1;
                 return true;
             }
             gameButtons|=bit;
-            io.MouseDown[b]=true;
+            press();
             return false;
         }
         // A release goes to whoever got the press.
         if(ourButtons&bit) {
             ourButtons&=~bit;
-            io.MouseDown[b]=false;
+            release();
             if(!ourButtons) grab=-1;
             return true;
         }
         gameButtons&=~bit;
-        io.MouseDown[b]=false;
+        release();
         return false;
     }
     const bool overMenu=io.WantCaptureMouse && !gameButtons;
@@ -218,6 +224,10 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
 }
 }
 std::mutex& inputLock() noexcept { return inputs; }
+void buttonsSeen() noexcept {
+    for(int b=0;b<5;++b) if(released&(1u<<b)) ImGui::GetIO().MouseDown[b]=false;
+    unseen=released=0;
+}
 HWND current() noexcept { return window; }
 void attach(HWND w) noexcept {
     if(!w || window==w) return;
