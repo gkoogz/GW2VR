@@ -1,0 +1,398 @@
+// Lost focus in the headset: detection, timing, placement, both eye images
+// and a complete run of the headset thread. Software devices only. No game,
+// headset, input or foreground change.
+#include "FocusNotice.h"
+#include "FakeXR.h"
+#include "Scene.h"
+#include "Session.h"
+#include "TestDevice.h"
+#include "VrStage.h"
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace vr;
+using Microsoft::WRL::ComPtr;
+namespace {
+constexpr float rad=.017453292519943295f;
+void expect(bool ok,const char* message) {if(!ok)throw std::runtime_error(message);}
+
+// ---------------------------------------------------------------- logic
+void testWatch() {
+    FocusWatch w;
+    const Foreground ours{true,true,false},other{true,false,false},icon{true,false,true},nobody{};
+    expect(!w.step(false,other,100).lost,"Without a game window nothing can be lost");
+    expect(!w.step(true,ours,110).lost,"The game itself counted as another app");
+    expect(!w.step(true,nobody,200).lost && !w.step(true,nobody,700).lost,"A switch between windows counted as lost");
+    expect(!w.step(true,ours,720).lost,"Another window of the game's process counted as lost");
+    w.step(true,nobody,1000);
+    expect(!w.step(true,nobody,2000).lost && w.step(true,nobody,2001).lost,"A locked desktop never counted as lost");
+    expect(!w.step(true,ours,2010).lost && w.step(true,other,2020).lost,"A real switch was missed");
+    expect(w.step(true,nobody,2100).lost,"The gap between two other apps returned focus");
+    expect(w.step(true,icon,2200).minimised,"A minimised game was not recognised");
+    expect(!w.step(true,{true,true,true},2300).minimised,"Minimised without lost focus");
+    expect(!w.step(false,other,2310).lost,"A closed game window kept its state");
+}
+void testTiming() {
+    FocusNotice n;
+    FocusNotice::Input in{true,true,false,false,1000};
+    const auto run=[&](uint64_t ms,uint64_t step=11) {
+        float o=n.picture().opacity;
+        for(const auto end=in.now+ms;in.now+step<=end;) {in.now+=step;o=n.step(in);}
+        return o;
+    };
+    run(110);
+    in.lost=true;
+    expect(run(500)==0,"A short look elsewhere showed the notice");
+    in.lost=false;run(110);
+    in.lost=true;
+    expect(run(890)==0,"The notice came before its delay");
+    const float started=run(110);
+    expect(started>0 && started<.5f,"The notice did not fade in after its delay");
+    expect(run(270)==1,"The notice was not complete 1.25 s after the loss");
+    in.lost=false;
+    expect(run(99)>0 && run(99)==0 && !n.visible(),"The notice did not leave within 0.2 s");
+    // One long frame is one ordinary step.
+    in.lost=true;run(890);
+    in.now+=2000;
+    expect(std::abs(n.step(in)-34/FocusNotice::inMs)<.001f,"A stalled headset frame made the notice jump");
+    for(int i=0;i<3;++i) {
+        n.reset();in={true,true,true,false,9000};
+        if(i==0)in.enabled=false;
+        if(i==1)in.eligible=false;
+        if(i==2)in.lost=false;
+        expect(run(4000)==0,"The notice ignored its setting, True VR or the focus");
+    }
+    n.reset();in={true,true,true,true,20000};
+    run(1500);
+    expect(n.picture().minimised,"Wrong wording for a minimised game");
+    in.lost=in.minimised=false;run(55);
+    expect(n.visible() && n.picture().minimised,"The wording changed while it faded away");
+}
+Eye look(float yaw,float pitch,float roll=0,float x=0) {
+    // yaw to the right, pitch up, roll clockwise, all in degrees
+    const float y=-yaw*rad/2,p=pitch*rad/2,r=-roll*rad/2;
+    const float a[]{std::sin(p)*std::cos(y),std::cos(p)*std::sin(y),-std::sin(p)*std::sin(y),std::cos(p)*std::cos(y)};
+    const float c=std::cos(r),s=std::sin(r);
+    Eye e;
+    e.orientation[0]=a[0]*c+a[1]*s;e.orientation[1]=a[1]*c-a[0]*s;
+    e.orientation[2]=a[2]*c+a[3]*s;e.orientation[3]=a[3]*c-a[2]*s;
+    e.position[0]=x*std::cos(yaw*rad);e.position[2]=x*std::sin(yaw*rad);
+    e.left=-1.25f;e.right=1.25f;e.up=1.1f;e.down=-1.2f;
+    return e;
+}
+void testFollow() {
+    uint64_t now=1000;
+    FocusNotice n;
+    const auto show=[&](const Eye& l,const Eye& r,uint64_t ms) {
+        for(const auto end=now+ms;now<end;) {
+            now+=11;
+            n.step({true,true,true,false,now});
+            n.follow(l,r,1,int64_t(now)*1000000,now);
+        }
+    };
+    const auto both=[&](float yaw,float pitch,uint64_t ms,float roll=0) {
+        show(look(yaw,pitch,roll,-.032f),look(yaw,pitch,roll,.032f),ms);
+    };
+    const auto away=[&](float yaw,float pitch) {
+        const float c=std::sin(pitch*rad)*std::sin(n.pitch())+
+            std::cos(pitch*rad)*std::cos(n.pitch())*std::cos(yaw*rad-n.yaw());
+        return std::acos(std::min(1.f,c))/rad;
+    };
+    both(25,-10,1300);
+    expect(n.visible() && away(25,-10)<.05f,"The notice did not start in the centre of view");
+    const float yaw=n.yaw(),pitch=n.pitch();
+    both(35,-10,1000);
+    expect(n.yaw()==yaw && n.pitch()==pitch,"A small head turn moved the notice");
+    both(55,-10,300);
+    expect(n.yaw()>yaw && away(55,-10)>2,"The notice jumped after a turn");
+    both(55,-10,1200);
+    expect(away(55,-10)<=2.05f,"The notice did not follow a large turn");
+    // Across straight behind, by the short way.
+    n.reset();both(170,0,1300);
+    float worst=0;
+    for(int i=0;i<140;++i) {both(-160,0,11);worst=std::max(worst,away(-175,0));}
+    expect(worst<25 && away(-160,0)<=2.05f,"The notice went the long way round");
+    n.reset();both(0,0,1300,50);
+    const auto& p=n.picture();
+    expect(std::abs(p.right[1])<.0001f && p.up[1]>.99f,"The notice tilted with the head");
+    n.reset();both(40,85,1300);
+    expect(std::abs(n.pitch()/rad-60)<.01f && std::abs(n.yaw()/rad-40)<1,"Looking up lost the heading or the pitch limit");
+    // Equal rotations can have opposite signs. Position follows the head.
+    n.reset();
+    auto l=look(12,5),r=l;
+    for(auto& q:r.orientation)q=-q;
+    l.position[1]=r.position[1]=.7f;
+    show(l,r,1300);
+    expect(away(12,5)<.05f && std::abs(p.centre[1]-.7f-1.6f*std::sin(5*rad))<.001f,"Opposite signs or a raised head misplaced it");
+    n.follow(l,r,1,FocusNotice::turnNs*7+FocusNotice::turnNs/4,now);
+    expect(std::abs(p.phase-1.5707963f)<.001f,"The spinner does not follow the display time");
+}
+void testStage() {
+    using P=GamePanel;
+    uint64_t now=1000;
+    VrStage s;
+    VrStage::Input in{P::Ordinary,true,1,false,true,true,now};
+    const auto run=[&](uint64_t ms) {
+        VrStage::View v{};
+        for(const auto end=now+ms;now<end;) {now+=11;in.now=now;v=s.step(in);}
+        return v;
+    };
+    run(100);in.live=false;in.background=true;
+    expect(!run(3000).covered() && !s.takesImage(),"The flat picture replaced the scene during a short absence");
+    expect(run(2600).pane==1,"A lasting gap never showed the game again");
+    in.live=true;run(500);in.live=false;in.minimised=true;
+    expect(!run(20000).covered(),"A minimised game lost its last scene");
+    in.minimised=false;in.color=false;
+    expect(!run(20000).covered(),"A silent game lost its last scene");
+    // The return gets the ordinary wait from the moment of the return.
+    in.background=false;in.color=true;
+    expect(!run(1300).covered(),"Returning to the game flashed the flat picture");
+    expect(run(600).pane==1,"The ordinary patience was not restored");
+    s.reset();in={P::Ordinary,true,1,false,true,true,now};run(100);in.live=false;
+    expect(!run(1400).covered() && run(500).pane==1,"The ordinary patience changed");
+}
+
+// ------------------------------------------------------------- pictures
+struct Gpu {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    Gpu() {expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");}
+};
+struct Image {
+    unsigned w,h;
+    std::vector<uint8_t> rgba;
+    const uint8_t* at(unsigned x,unsigned y) const {return &rgba[4*(size_t(y)*w+x)];}
+};
+struct Target {
+    Gpu& gpu;
+    unsigned w,h;
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> view;
+    Target(Gpu& g,unsigned width,unsigned height) : gpu(g),w(width),h(height) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        expect(SUCCEEDED(gpu.device->CreateTexture2D(&d,nullptr,&texture)) &&
+               SUCCEEDED(gpu.device->CreateRenderTargetView(texture.Get(),nullptr,&view)),"Eye target");
+    }
+    void clear(float r,float g,float b,float a=1) {
+        const float c[]{r,g,b,a};
+        gpu.ctx->ClearRenderTargetView(view.Get(),c);
+    }
+    Image read() {
+        D3D11_TEXTURE2D_DESC d{};texture->GetDesc(&d);
+        d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> copy;
+        expect(SUCCEEDED(gpu.device->CreateTexture2D(&d,nullptr,&copy)),"Readback");
+        gpu.ctx->CopyResource(copy.Get(),texture.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        expect(SUCCEEDED(gpu.ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)),"Map readback");
+        Image out{w,h,std::vector<uint8_t>(size_t(w)*h*4)};
+        for(unsigned y=0;y<h;++y)
+            std::memcpy(out.rgba.data()+size_t(y)*w*4,static_cast<uint8_t*>(m.pData)+size_t(y)*m.RowPitch,size_t(w)*4);
+        gpu.ctx->Unmap(copy.Get(),0);
+        return out;
+    }
+};
+FocusNotice::Picture shown(const Eye& l,const Eye& r,float scale,float opacity=1,float phase=.9f,bool minimised=false) {
+    FocusNotice n;
+    uint64_t now=1000;
+    for(int i=0;i<200;++i) {now+=11;n.step({true,true,true,minimised,now});}
+    n.follow(l,r,scale,0,now);
+    auto p=n.picture();
+    p.opacity=opacity;p.phase=phase;
+    return p;
+}
+// The sign is the only amber thing on black.
+struct Mark {double x{},y{},weight{};};
+Mark sign(const Image& i) {
+    Mark m;
+    for(unsigned y=0;y<i.h;++y)for(unsigned x=0;x<i.w;++x) {
+        const auto* p=i.at(x,y);
+        const double a=std::max(0,int(p[0])-int(p[2])-40);
+        m.x+=a*(x+.5);m.y+=a*(y+.5);m.weight+=a;
+    }
+    if(m.weight) {m.x/=m.weight;m.y/=m.weight;}
+    return m;
+}
+void testEyes() {
+    Gpu gpu;
+    FocusNoticePainter painter;
+    expect(painter.init(gpu.device.Get()),"The notice could not be prepared");
+    expect(painter.lettering(),"The letters are missing");
+    constexpr unsigned w=1500,h=1380;
+    Target target(gpu,w,h);
+    const auto draw=[&](const Eye& e,float scale,const FocusNotice::Picture& p) {
+        target.clear(0,0,0);
+        expect(painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,e,scale,p),"The notice was not drawn");
+        return target.read();
+    };
+    for(float scale:{1.f,2.5f,.4f}) {
+        // Seats arrive divided by the world scale, the notice is metric.
+        const auto l=look(8,-4,0,-.032f/scale),r=look(8,-4,0,.032f/scale);
+        const auto p=shown(l,r,scale);
+        const auto a=sign(draw(l,scale,p)),b=sign(draw(r,scale,p));
+        const double expected=.064/FocusNotice::distance/(l.right-l.left)*w;
+        expect(a.weight>1000 && b.weight>1000,"The sign is missing in one eye");
+        std::printf("World scale %.1f: disparity %.2f px, expected %.2f, vertical %.3f px.\n",
+                    scale,a.x-b.x,expected,a.y-b.y);
+        expect(std::abs(a.x-b.x-expected)<1 && std::abs(a.y-b.y)<.1,"The eyes disagree about the distance");
+    }
+    const auto l=look(0,0,0,-.032f),r=look(0,0,0,.032f);
+    // Moving the arc moves the sign's centre of light. One phase, one place.
+    const auto one=shown(l,r,1,1,0),two=shown(l,r,1,1,3.1415927f);
+    const auto a=sign(draw(l,1,one)),b=sign(draw(r,1,one)),c=sign(draw(l,1,two)),d=sign(draw(r,1,two));
+    expect(c.y-a.y>3 && std::abs((c.y-a.y)-(d.y-b.y))<.05,"The spinner stands still or differs between the eyes");
+    // A see-through opening elsewhere stays exactly as it was.
+    target.clear(0,0,0,0);
+    painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,l,1,one);
+    const auto open=target.read();
+    unsigned covered=0;
+    float edge[4][4];
+    for(int i=0;i<4;++i)FocusNoticePainter::corner(l,1,one,i&1?1.f:-1.f,i&2?-1.f:1.f,edge[i]);
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+        const float cx=2*(x+.5f)/w-1,cy=1-2*(y+.5f)/h;
+        const bool inside=cx>edge[0][0]/edge[0][3] && cx<edge[1][0]/edge[1][3] &&
+            cy<edge[0][1]/edge[0][3] && cy>edge[2][1]/edge[2][3];
+        const auto* p=open.at(x,y);
+        if(!inside)expect(!(p[0]|p[1]|p[2]|p[3]),"The notice touched pixels outside itself");
+        covered+=p[3]>100;
+    }
+    expect(covered>1000 && covered<w*h/12,"The notice is missing or much too large");
+    auto none=one;none.opacity=0;
+    expect(!painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,l,1,none),"An invisible notice was drawn");
+    // Gentle: nothing near full white, half way is really half way.
+    const auto full=draw(l,1,one);
+    auto part=one;part.opacity=.5f;
+    const auto half=draw(l,1,part);
+    int peak=0,halfPeak=0;
+    for(size_t i=0;i<full.rgba.size();++i)if(i%4!=3) {
+        peak=std::max(peak,int(full.rgba[i]));halfPeak=std::max(halfPeak,int(half.rgba[i]));
+    }
+    expect(peak>170 && peak<225 && halfPeak<peak-30,"Too bright, too dark or no fade");
+    auto words=one;words.minimised=true;
+    const auto other=draw(l,1,words);
+    expect(other.rgba!=full.rgba,"Both wordings look the same");
+    // Behind the viewer there is nothing to draw, and nothing breaks.
+    target.clear(0,0,0);
+    painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,look(180,0),1,one);
+    expect(!sign(target.read()).weight,"The notice appeared behind the head");
+    std::puts("PASS: one distance and one spinner angle in both eyes, soft edges, untouched alpha elsewhere.");
+}
+
+// For a person to look at. Both eyes over a test world, a bright sky and black.
+void picture(const char* path,unsigned size,bool minimised) {
+    Gpu gpu;
+    FocusNoticePainter painter;
+    expect(painter.init(gpu.device.Get()),"The notice could not be prepared");
+    Scene scene;scene.init(gpu.device.Get());
+    std::vector<Image> images;
+    const auto place=[](float x) {
+        auto e=look(0,-6,0,x);
+        e.position[1]=1.7f;e.position[2]=2.5f;
+        e.left=-1.4f;e.right=1.4f;e.up=1.4f;e.down=-1.4f;
+        return e;
+    };
+    for(int eye=0;eye<4;++eye) {
+        const auto l=place(-.032f),r=place(.032f);
+        const auto& e=eye==1?r:l;
+        Target t(gpu,size,size);
+        if(eye<2)scene.draw(gpu.ctx.Get(),t.view.Get(),size,size,e);
+        else if(eye==2)t.clear(.80f,.90f,1);
+        else t.clear(0,0,0);
+        painter.draw(gpu.ctx.Get(),t.view.Get(),size,size,e,1,shown(l,r,1,1,2.2f,minimised));
+        images.push_back(t.read());
+    }
+    std::ofstream out(path,std::ios::binary);
+    out<<"P6\n"<<size*4<<' '<<size<<"\n255\n";
+    for(unsigned y=0;y<size;++y)for(const auto& i:images)for(unsigned x=0;x<size;++x)
+        out.write(reinterpret_cast<const char*>(i.at(x,y)),3);
+}
+
+// ---------------------------------------------- the real headset thread
+std::atomic<unsigned> amber[2]{};
+void count(unsigned eye,const uint8_t* data,unsigned w,unsigned h,unsigned pitch) noexcept {
+    unsigned n=0;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+        const auto* p=data+size_t(y)*pitch+x*4;
+        n+=p[0]>p[2]+60;
+    }
+    amber[eye&1]=n;
+}
+void session() {
+    Gpu gpu;
+    ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;DXGI_ADAPTER_DESC about{};
+    check(gpu.device.As(&dx),"Software device");check(dx->GetAdapter(&adapter),"Software adapter");
+    check(adapter->GetDesc(&about),"Adapter");
+    // Stands in for the game window. Never shown, never in front.
+    const HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,nullptr,nullptr);
+    expect(window!=nullptr,"No test window");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=640;d.Height=360;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    std::vector<uint32_t> blue(640*360,0xff804020u);
+    const D3D11_SUBRESOURCE_DATA initial{blue.data(),640*4,0};
+    ComPtr<ID3D11Texture2D> picture;
+    check(gpu.device->CreateTexture2D(&d,&initial,&picture),"Game picture");
+    fake::reset(about.AdapterLuid);
+    fake::observePixels(count);
+    Session xr;
+    Settings s;s.immersive=true;s.eyePixels=1000; // enough to resolve the thin ring
+    xr.selectGeometry(true);
+    xr.start(about.AdapterLuid,s);
+    bool feeding=true;
+    const auto until=[&](auto ready,unsigned ms,const char* why) {
+        const auto end=GetTickCount64()+ms;
+        while(!ready()) {
+            const auto state=xr.status();
+            if(state.error)throw std::runtime_error(state.message);
+            expect(fake::valid() && GetTickCount64()<end,why);
+            if(feeding && xr.capturing()) {xr.bridge.publish(picture.Get(),-1,-1);gpu.ctx->Flush();}
+            Sleep(8);
+        }
+    };
+    until([&]{return xr.status().stagePairs>5;},8000,"True VR never showed the game");
+    expect(!amber[0] && !amber[1] && !xr.focus().lost,"A notice without a game window");
+    xr.gameWindow(window);
+    until([&]{return amber[0]>20 && amber[1]>20;},8000,"The notice never reached both eyes");
+    expect(xr.focus().lost,"Focus state and notice disagree");
+    // The game stops presenting. The notice belongs to the headset thread.
+    feeding=false;
+    const auto pairs=xr.status().stagePairs;
+    const auto stopped=GetTickCount64();
+    until([&]{return GetTickCount64()-stopped>1600;},4000,"Clock");
+    expect(xr.status().stagePairs>pairs+10 && amber[0]>20 && amber[1]>20,"The notice stopped with the game");
+    s.focusNotice=false;xr.configure(s);
+    until([&]{return !amber[0] && !amber[1];},4000,"The switch did not remove the notice");
+    s.focusNotice=true;xr.configure(s);
+    until([&]{return amber[0]>20 && amber[1]>20;},8000,"The switch did not bring the notice back");
+    xr.gameWindow(nullptr);
+    until([&]{return !amber[0] && !amber[1] && !xr.focus().lost;},4000,"The notice stayed after the return");
+    xr.requestStop();xr.join();
+    fake::observePixels(nullptr);
+    expect(!xr.status().error && fake::valid() && fake::clean(),"The session did not end cleanly");
+    DestroyWindow(window);
+    std::puts("PASS: notice in both eyes from the headset thread, also while the game is silent, and gone on return.");
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    if(argc>=3 && !std::strcmp(argv[1],"--picture")) {
+        picture(argv[2],argc>3?unsigned(std::stoul(argv[3])):1100u,argc>4);
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--session")) {session();return 0;}
+    testWatch();testTiming();testFollow();testStage();
+    std::puts("PASS: detection, timing, dead zone, wrap-around, level horizon and patience.");
+    testEyes();
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"FAIL: %s\n",e.what());
+    return 1;
+}

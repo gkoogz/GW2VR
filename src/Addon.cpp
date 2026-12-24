@@ -25,6 +25,7 @@
 #include "PresentBudget.h"
 #include "SessionResources.h"
 #include "GamePostTiming.h"
+#include "FocusReport.h"
 #include "CameraTrack.h"
 #include "WalkAnchor.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -203,6 +204,8 @@ struct Addon {
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
     GamePostTiming gamePostTiming;
+    FocusReport focusReport;
+    bool reportedMouse{};
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
     struct {
@@ -467,6 +470,19 @@ struct Addon {
             // submissions during map travel do not add projection pixels.
             std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s.",
                 lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered");
+            api->Log(LOGL_INFO,title,line);
+        }
+        // The headset thread watches this window's place in Windows.
+        HWND gameWindow=nullptr;
+        if(DXGI_SWAP_CHAIN_DESC desc{};api->SwapChain &&
+           SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc)))gameWindow=desc.OutputWindow;
+        xr.gameWindow(gameWindow);
+        axis::stepProbe(api,gameWindow,inWorld && labControl.walking() && !labControl.mapPaused,visible);
+        if(char line[200];focusReport.step(xr.focus(),GetTickCount64(),lab::shown,line,sizeof line) && api->Log)
+            api->Log(LOGL_INFO,title,line);
+        if(!xr.capturing())reportedMouse=false;
+        else if(char line[120];!reportedMouse && projected && api->Log && mouseRegistration(line,sizeof line)) {
+            reportedMouse=true;
             api->Log(LOGL_INFO,title,line);
         }
         const auto& windowStats=display.pacing;

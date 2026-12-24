@@ -65,6 +65,7 @@ struct World {
     uint8_t type{5},mount{};
     bool held{},hidden{},focus{true},capture{},dropBeforeSend{},reject{},keep{},latched{};
     bool orbiting{},acceptMask{},pointing{};
+    vr::lab::HeadFocus focusBlock{};
     bool right{},allowSplit{},shift{},aiming{};
     bool rejectStart{},rejectMove{},releasing{};
     unsigned denied{};
@@ -130,7 +131,10 @@ struct Fake {
     static unsigned pointerSequence() {return w.actions;}
     static bool window(AddonAPI_t* host) {return host!=nullptr;}
     static bool game(bool window) {return window && w.focus;}
-    static bool focused(bool window) {return window && w.focus;}
+    static vr::lab::HeadFocus focusState(bool window) {
+        return window && w.focus ? w.focusBlock : vr::lab::HeadFocus::Background;
+    }
+    static bool focused(bool window) {return focusState(window)==vr::lab::HeadFocus::Ok;}
     static bool turning() {return w.held && !w.pointing;}
     static void leftConfirm(unsigned,bool,bool) {}
     static unsigned leftRead(bool,int&) {return 0;}
@@ -1026,6 +1030,47 @@ void cameraHandoff() {
     require(!lost && !disabled && !late && !wrong && denied==16 && stops==32,
             "Camera handoff dropped tracking, consumed a stroke, or issued a stale command");
 }
+void focusReasons() {
+    using vr::lab::HeadFocus;
+    Run r;
+    r.input.automaticAim();
+    // Turn until the split grip holds an arrow key, then lose the game.
+    r.input.splitSteering(true);r.input.heading(0);
+    w.nexus.IsMoving=true;w.response=.5f;w.gain=.2394f;
+    const auto turn=[&](int mouse) {
+        w.camera+=w.response*w.pending;w.pending*=1-w.response;w.body+=w.arrow*2.4f;
+        w.rawX+=mouse;
+        if(r.input.needsPatch()) r.input.patch(true);
+        r.frame(20);
+    };
+    for(int i=0;i<60;++i) turn(0);
+    w.right=true;
+    for(int i=0;i<60 && !w.arrow;++i) turn(i<30?0:30);
+    require(w.orbiting && w.arrow,"The turn to interrupt never began");
+    w.focus=false;
+    r.frame(20,0,"Waiting for a fresh geometry pair.");
+    require(!w.orbiting && !w.arrow && !headSample.enabled(),"A turn or drag survived the loss of focus");
+    require(!std::strcmp(r.input.message(),"Guild Wars 2 is in the background."),"An old picture hid the real cause");
+    require(r.input.activity()==vr::ConeOverlap::Activity::Inactive,"The background was scored as the world");
+    w.right=false;w.rawX=0;
+    const auto moves=w.orbitMoves,starts=w.starts;
+    const auto keys=w.keyPresses;
+    for(int i=0;i<60;++i) r.frame(float(i));
+    require(w.orbitMoves==moves && w.starts==starts && w.keyPresses==keys,"Input was sent to a game in the background");
+    const struct {HeadFocus block;const char* text;} reasons[]{
+        {HeadFocus::TextInput,"Text input."},{HeadFocus::Escape,"Escape held."},{HeadFocus::Swapped,"Mouse buttons swapped."}};
+    w.focus=true;
+    for(const auto& reason:reasons) {
+        w.focusBlock=reason.block;r.frame(30);
+        require(!std::strcmp(r.input.message(),reason.text),"Two causes share one message");
+        r.frame(30,0,"Map open.");
+        require(!std::strcmp(r.input.message(),"Map open."),"A closed world lost its own message");
+    }
+    w.focusBlock=HeadFocus::Ok;
+    r.input.heading(w.body*rad);
+    for(int i=0;i<150;++i) turn(0);
+    require(w.starts>starts && std::abs(w.camera-w.body-20)<1.5f,"Tracking did not resume after the return");
+}
 void pressLatency() {
     Run r;
     r.input.automaticAim();
@@ -1174,7 +1219,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();menuEvidence();menuPause();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");

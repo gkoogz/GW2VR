@@ -8,6 +8,7 @@
 #include "VrStage.h"
 #include "DeskWindow.h"
 #include "host/SystemD3D.h"
+#include "FocusNotice.h"
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
@@ -179,6 +180,14 @@ struct Runtime {
     void openDesk(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
         if(s.keyboard && passthrough && deskWindow.init(device.Get()))
             openings+=deskWindow.draw(ctx.Get(),rt,w,h,seat,s.worldScale,s.keyboardPlace);
+    }
+    FocusWatch focusWatch;
+    FocusNotice notice;
+    FocusNoticePainter noticePainter;
+    // The last thing drawn into an eye, once per eye of every True VR pair.
+    void drawNotice(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
+        if(notice.visible() && noticePainter.init(device.Get()))
+            noticePainter.draw(ctx.Get(),rt,w,h,seat,s.worldScale,notice.picture());
     }
 #ifdef GW2VR_SIM
     ProbeEyes probe;
@@ -373,6 +382,8 @@ struct Runtime {
             surroundReady=true;
         }
         if (s.demo && !sceneReady) { scene.init(device.Get()); sceneReady = true; }
+        // Before anything is shown. Building it later would be a stutter.
+        if (s.focusNotice && s.immersive && !s.demo) noticePainter.init(device.Get());
         if (s.immersive && !s.demo && !projectReady) { project.init(device.Get()); projectReady = true; }
     }
 
@@ -450,6 +461,7 @@ struct Runtime {
         constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
         const Eye seats[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
+        notice.follow(seats[0],seats[1],settings.worldScale,when,GetTickCount64());
         // The room hides an exact amount of the scene. Skip a scene that
         // could not be seen at all, for example under a loading picture.
         bool scene=false;
@@ -479,6 +491,7 @@ struct Runtime {
                 }
                 foreground(rt,w,h,seats[i],settings,stage,false);
                 openDesk(rt,w,h,seats[i],settings);
+                drawNotice(rt,w,h,seats[i],settings);
             });
             submitEye(views[i],poses[i],target);
         }
@@ -550,6 +563,7 @@ struct Runtime {
         if(inspecting) {
             const auto left=anchor.relative(poses[0],settings);
             const auto right=anchor.relative(poses[1],settings);
+            notice.follow(left,right,settings.worldScale,when,GetTickCount64());
             if(materialEyes.orbiting()) materialEyes.locateOrbit(left,right);
             auto rig=materialEyes.locateHand(left,right,frame.info.generation);
             // Use the same transform on the game, input and stereo paths.
@@ -655,6 +669,7 @@ struct Runtime {
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     foreground(rt,w,h,recordedEye,settings,stage,settings.menus);
                     openDesk(rt,w,h,recordedEye,settings);
+                    drawNotice(rt,w,h,recordedEye,settings);
                     return;
                 }
 #endif
@@ -757,6 +772,7 @@ void Session::run(LUID adapter) {
         TravelScreen travel;
         VrStage stage;
         bool wasLive=false,entered=false;
+        uint64_t focusLostAt=0;
         Anchor anchor;
         uint64_t lastSequence = 0, lastWorldGeneration = 0;
         Settings previous{};
@@ -856,6 +872,15 @@ void Session::run(LUID adapter) {
             bool projected = false, staged = false, trackingLost = false, waitingForGame = false;
             r.openings=0;
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
+            const HWND gameWindow=gameWindow_.load();
+            const auto focusNow=GetTickCount64();
+            const auto focus=r.focusWatch.step(gameWindow!=nullptr,gameWindow?Foreground::read(gameWindow):Foreground{},focusNow);
+            focus_=focus;
+            if(const auto watchdog=focusWatchdog.load())watchdog(focusNow);
+            if(focus.lost)focusLostAt=focusNow;
+#ifdef GW2VR_LAB
+            lab::backgroundGame=focus.lost;
+#endif
             bool worldReady=false;
             float coverage = 0;
             const XrCompositionLayerBaseHeader* layers[2]{};
@@ -911,7 +936,8 @@ void Session::run(LUID adapter) {
                     r.windows.update(menus,r.device.Get(),r.ctx.Get());
 #endif
                     look=stage.step({frame.info.panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
-                                     wasLive,scene,now});
+                                     wasLive,scene,now,focus.lost,focus.minimised});
+                    r.notice.step({s.focusNotice,entered,focus.lost,focus.minimised,now});
                     if(stage.takesImage()) {
                         if(r.paneSequence!=frame.info.sequence && r.pane.store(r.device.Get(),r.ctx.Get(),frame.color.Get())) {
                             r.paneSequence=frame.info.sequence;
@@ -922,6 +948,7 @@ void Session::run(LUID adapter) {
                     } else r.paneX=r.paneY=-1;
                 } else {
                     stage.reset();
+                    r.notice.reset();
                     r.pane.reset();
                     r.paneSequence=0;
                     entered=false;
@@ -1064,7 +1091,10 @@ void Session::run(LUID adapter) {
 #ifndef GW2VR_EYE_AUDIT
             importWindow.finish(submitted,work.submit,work.launch);
             work.gpu=r.gpuTime.take();
-            if(projected && geometrySelected && r.worldSize.sameSize(r.budget.world()))
+            // While another program has the GPU, a slow pair says nothing
+            // about our own cost. Let old timings drain after the return.
+            const bool ownLoad=!focusLostAt || GetTickCount64()-focusLostAt>500;
+            if(projected && geometrySelected && ownLoad && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());
 #endif
             const bool report=stereoPacing.pair(window,submitted,
@@ -1173,6 +1203,10 @@ void Session::run(LUID adapter) {
         message("Unexpected headset failure", true, SessionEnd::Failed);
     }
     capture_ = false;
+    focus_ = FocusWatch::State{};
+#ifdef GW2VR_LAB
+    lab::backgroundGame=false;
+#endif
     active_ = false;
 }
 } // namespace vr

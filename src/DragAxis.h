@@ -94,12 +94,14 @@ struct DragPitch {
 
 #if defined(GW2VR_LAB) && !defined(GW2VR_OFFLINE_HEAD_TEST)
 #include "host/Abi.h"
+#include "BackgroundProbe.h"
 #include <intrin.h>
 #include <psapi.h>
 namespace vr::axis {
 using Read=decltype(&GetRawInputData);
 inline Read original{};
 inline void* target{};
+inline BackgroundProbe probe; // idle until the player asks for it
 inline uintptr_t first{},limit{};
 inline std::atomic<HWND> gameWindow{};
 inline std::atomic<POINT> startOffset{};
@@ -642,6 +644,7 @@ inline bool staleRestore(HWND w,int x,int y) noexcept {
 }
 inline BOOL WINAPI restorePosition(int x,int y) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if(caller>=first && caller<limit && probe.cursorMove(x,y))return FALSE;
     if(caller>=first && caller<limit && (retainUntil.load() || hand.engaged() ||
        (actions.gameplay && orbitWindow.load()))) {
         const auto err=GetLastError();
@@ -1672,6 +1675,7 @@ inline CursorRead previousRead{};
 inline void* readTarget{};
 inline BOOL WINAPI gameCursor(LPPOINT point) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if(caller>=first && caller<limit && probe.cursorRead(point))return TRUE;
     const BOOL result=previousRead(point);
     if(!result || !point || caller<first || caller>=limit || !worldPointer)return result;
     const auto w=gameWindow.load();
@@ -1883,6 +1887,7 @@ inline void deliveredAction(HWND w,MSG& m) noexcept {
 inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
     if(code==HC_ACTION && remove==PM_REMOVE && data) {
         auto& msg=*reinterpret_cast<MSG*>(data);
+        if(probe.message(msg))return CallNextHookEx(nullptr,code,remove,data);
         const auto window=gameWindow.load(std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
         const bool generated=gazeMessage && msg.message==gazeMessage &&
@@ -2110,6 +2115,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
 // the main executable so overlays and other add-ons keep their own input.
 inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,UINT headerSize) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if(UINT own{};caller>=first && caller<limit && probe.answer(raw,command,data,size,headerSize,own))return own;
     const auto bytes=original(raw,command,data,size,headerSize);
     if(!data || command!=RID_INPUT || bytes==UINT(-1) || bytes<sizeof(RAWINPUTHEADER) ||
        caller<first || caller>=limit || headerSize!=sizeof(RAWINPUTHEADER)) return bytes;
@@ -2271,6 +2277,15 @@ inline void enableFor(HWND window) noexcept {
     if(window) validThrough=GetTickCount64()+400;
     gameWindow=window;
 }
+// Once per present. The probe needs all shared hooks for its safety.
+inline void stepProbe(AddonAPI_t* api,HWND window,bool live,bool menu) noexcept {
+    auto look=BackgroundProbe::look(api,window,live);
+    if(!target || !readTarget || !positionTarget || !messages || !window || gameWindow.load()!=window)
+        look.blocked="Mouse handling is not ready. Play in True VR first.";
+    else if(menu)look.blocked="Close the VR menu first.";
+    probe.step(api,look);
+}
+inline void watchProbe(uint64_t now) noexcept {probe.watch(now);}
 inline void attach(AddonAPI_t* api) {
     grip.send=api->WndProc_SendToGameOnly;
     if(target || !api->MinHook_Create || !api->MinHook_Enable || !api->MinHook_Disable || !api->MinHook_Remove) return;
@@ -2295,8 +2310,12 @@ inline void attach(AddonAPI_t* api) {
         if(api->MinHook_Enable(pos)==MH_OK) positionTarget=pos;
         else api->MinHook_Remove(pos);
     }
+    if(readTarget)probe.bind(first,limit,previousRead);
+    focusWatchdog=&watchProbe;
 }
 inline void detach(AddonAPI_t* api) {
+    focusWatchdog=nullptr;
+    probe.close(api);
     enableFor(nullptr);grip.send=nullptr;
     if(messages) UnhookWindowsHookEx(messages);
     messages=nullptr;hookThread=0;

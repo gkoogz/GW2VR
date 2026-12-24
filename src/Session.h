@@ -1,6 +1,7 @@
 #pragma once
 #include "Bridge.h"
 #include "EyeResolution.h"
+#include "FocusNotice.h"
 #include "HeadSample.h"
 #include "MenuFeed.h"
 #include "SessionEnd.h"
@@ -63,6 +64,10 @@ public:
     void recenter() { center_ = true; headSample.invalidate(); }
     void configure(const Settings&);
     void selectGeometry(bool wanted) { geometrySelected_ = wanted; }
+    // The window whose process must have the Windows foreground. Without
+    // one the headset never reports lost focus.
+    void gameWindow(HWND window) { gameWindow_ = window; }
+    FocusWatch::State focus() const { return focus_.load(); }
     Status status();
     Bridge bridge;
     MenuFeed menus; // add-on windows, drawn over the live world only
@@ -75,5 +80,7 @@ private:
     Status state_;
     std::atomic<bool> active_{false}, stop_{false}, center_{false}, capture_{false};
     std::atomic<bool> geometrySelected_{false};
+    std::atomic<HWND> gameWindow_{};
+    std::atomic<FocusWatch::State> focus_{FocusWatch::State{}}; // written by the worker
 };
 }
