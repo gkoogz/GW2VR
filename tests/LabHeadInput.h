@@ -22,11 +22,6 @@
 #include <cstring>
 #include <cstdio>
 #include <cmath>
-#ifdef GW2VR_REHEARSAL // that program links none of our libraries
-#undef small           // a word that <rpcndr.h> takes away
-#include "../src/panes/Place.cpp"
-#include "../src/panes/Types.cpp"
-#endif
 
 namespace vr::lab {
 // Why the game's window does not own the keyboard and mouse right now.
