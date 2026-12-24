@@ -161,6 +161,15 @@ void exercise(Hardware& producer,Hardware& reader) {
     const auto recovered=d.publish(publisher,producer);
     receive(reader,recovered,current,&cache);
     d.verify(reader,current);
+    // A scene can be replaced before anyone reads it. The surfaces stay
+    // and the reader gets the newer picture with the newer camera.
+    const auto unread=a.publish(publisher,producer);
+    const auto newer=b.publish(publisher,producer);
+    expect(newer.color==unread.color && newer.depth==unread.depth && newer.colorTag==unread.colorTag &&
+           newer.depthTag==unread.depthTag,"An unread frame forced new shared textures");
+    receive(reader,newer,current,&cache);
+    b.verify(reader,current);
+    expect(!newer.read(reader.gpu.Get(),reader.ctx.Get(),current),"Replaced frame readable twice");
     expect(producer.gpu->GetDeviceRemovedReason()==S_OK && reader.gpu->GetDeviceRemovedReason()==S_OK,
            "Device removed during transfer");
     std::puts("PASS: paired color and depth, full-row checks, handle reuse, format/size changes, old view and rejection.");
