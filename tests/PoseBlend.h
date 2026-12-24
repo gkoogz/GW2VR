@@ -19,7 +19,7 @@ public:
     using Point=scenery::Point;
     using Slice=AnimationFrame::Slice;
     static constexpr unsigned slots=AnimationFrame::maxSlots+1;
-    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{};bool refused{},riding{};};
+    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};};
 private:
     struct Part {
         UINT first{},bytes{},vertexFirst{},vertexBytes{};
@@ -28,6 +28,7 @@ private:
         int8_t follow{};       // evidence that it travels with the player
         bool placed{};
         Point at{};            // last confirmed place relative to the player
+        Point shifted{};       // the same from the feet moved by the pivot
         Point from{};          // his feet when the blend's first pose was shown
         uint8_t failed{};      // packets in a row it could not be paired
         bool alone{};
@@ -298,6 +299,7 @@ private:
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
         const Point moved=joined ? feet-player_ : Point{};
+        const float covered=std::sqrt(moved.norm2());
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
         const double shownClock=fromClock_+(goalClock_-fromClock_)*t;
         next_.clear();nextVertices_.clear();
@@ -373,6 +375,7 @@ private:
         // left alone, or it would take the smooth motion from all others.
         const auto member=[&](unsigned i){return parts_[i].follow>0 && source(f,feed.scene,i).bytes;};
         if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=feed.member[i]?4:0;
+        if(feed.sorted && joined) sway(feed,f,covered);
         bool whole=true;
         for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
@@ -398,6 +401,28 @@ private:
         const float reserve=std::clamp(gap_+1.6f*spread_,12.f,100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
+    }
+    // A tick between the reported player and his draws shakes the body on
+    // its feet while he runs. Compare both readings, change nothing.
+    void sway(const AnimationFeed& feed,const AnimationFrame& f,float way) noexcept {
+        const auto feet=Point::read(f.player.position);
+        for(unsigned i=1;i<slots;++i) {
+            auto& p=parts_[i];
+            const auto& row=source(f,feed.scene,i);
+            scenery::Placement view;
+            if(p.follow<=0 || !row.bytes || p.row<0 || !matrix(f.data.data()+row.first,row.bytes,clip_,p,view)) {p.placed=false;continue;}
+            const PartAnchor anchor(view,clip_,scenery::Rigid::from(f.camera),feet);
+            Point at;
+            const auto key=anchor.find(f.data.data()+row.first,row.bytes,p.row+4,at);
+            if(!key || anchor.middle(f.data.data()+row.first,row.bytes,key,at)<3 || TravelTrace::radius(at)>.75f) {p.placed=false;continue;}
+            const auto moved=Point::read(f.pivot);
+            if(p.placed && way>.05f && !report_.swayed) {
+                report_.sway[0]=TravelTrace::radius(at-p.at);
+                report_.sway[1]=TravelTrace::radius(at-moved-p.shifted);
+                report_.swayed=1;
+            }
+            p.at=at;p.shifted=at-moved;p.placed=true;
+        }
     }
     // The previous packet may belong to the scene before this one.
     static const Slice& shownRow(const AnimationFrame& f,const AnimationFeed& feed,unsigned slot) noexcept {

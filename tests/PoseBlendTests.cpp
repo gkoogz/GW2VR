@@ -199,6 +199,86 @@ void pieces() {
     blend.step(feed,d,d->camera,same,2110,nullptr);
     expect(!blend.report().blended,"Teleport was smoothed");
 }
+// A runner seen by a steady camera, with parts that have slots. All of
+// them show the seat whatever each one can do about its own pose.
+void group() {
+    const auto view=camera({0,2,-4},0,0);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    struct Item {float yaw;bool there;};
+    auto make=[&](float x,unsigned ordinal,double ms,std::initializer_list<Item> items,float tick=0) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->camera=view;f->player.valid=true;f->player.position[0]=x;f->clock=ms;f->time=uint64_t(ms);
+        f->scene=1;f->ordinal=ordinal;f->pivot[0]=tick;
+        unsigned slot=1;
+        for(const auto& i:items) {
+            const auto cb=constants({at({x+tick,0,0},i.yaw),0,slot,false},view);
+            if(i.there) expect(f->place(slot,cb.data(),UINT(cb.size())),"Group fixture");
+            ++slot;
+        }
+        return f;
+    };
+    AnimationFeed feed;feed.scene=1;feed.reference=clip;feed.sorted=true;
+    feed.member[1]=feed.member[2]=2;feed.selected[1]=feed.selected[2]=feed.selected[3]=1;
+    auto body=[&](const PoseBlend& b,const AnimationFrame& f,unsigned slot) {
+        auto data=f.data;
+        if(b.blending()) b.write(data.data(),nullptr,1);
+        const auto* c=b.camera(slot);
+        return shown(data.data()+f.rows[slot].first,false,c?*c:same,view).x-1/inches;
+    };
+    // 14 m/s with 66 ms between poses is almost a metre. The sword turns
+    // over between two poses and can't be blended.
+    PoseBlend blend;
+    unsigned smooth=0,stepped=0;
+    double worst=0,stranger=0;
+    for(unsigned n=1;n<=12;++n) {
+        const double ms=1000+66*n;
+        const float x=.014f*float(ms-1000);
+        const bool flips=n==5 || n>=9;
+        const auto f=make(x,n,ms,{{0,true},{flips && n%2?3.1f:0,true},{0,true}});
+        for(double t:{1.,20.,45.}) {
+            WalkAvatar seat{};seat.valid=true;seat.position[0]=x+.014f*float(30+t);
+            blend.step(feed,f,view,same,ms+30+t,&seat);
+            // The first bone is off the axis and turns with the sword.
+            for(unsigned slot:{1u,2u}) if(slot==1 || !flips || n%2==0) worst=std::max(worst,double(std::abs(body(blend,*f,slot)-seat.position[0])));
+            stranger=std::max(stranger,double(body(blend,*f,3)-x));
+            expect(!blend.camera(3),"A stranger was carried");
+            // One bad pair takes the group along, a hopeless part does not.
+            if((n>1 && n<5) || n==7 || n==8) smooth+=blend.report().blended==3;
+            if(n==5 || n==6 || n==9 || n==10) stepped+=blend.report().blended==1;
+            if(n==12) expect(blend.report().blended==2,"One restless part took the motion from all others");
+        }
+    }
+    std::printf("Runner at 14 m/s. Body and sword from the seat %.4f m, whole groups %u, stepped together %u.\n",worst,smooth,stepped);
+    expect(worst<.002,"A part without a pair has another place than the body");
+    expect(stranger<.002,"A stranger ran ahead of his newest pose");
+    expect(smooth==15 && stepped==12,"The group doesn't act as one");
+    // Too far for a stride. Nobody goes alone.
+    const auto f=make(3,13,2000,{{0,true},{0,true},{0,true}});
+    WalkAvatar seat{};seat.valid=true;seat.position[0]=15;
+    blend.step(feed,f,view,same,2010,&seat);
+    expect(blend.refused() && !blend.report().seated && std::abs(body(blend,*f,1)-3)<.002 && std::abs(body(blend,*f,2)-3)<.002,
+           "The player was torn apart by a jump of the seat");
+    // Draws one tick ahead of the reported player on every other pose.
+    blend.reset();
+    const float tick=.11f;
+    float sway[2]{};unsigned n=0;
+    auto ahead=[&](unsigned i,float swing) {
+        // The projection is the map's, the bones are in the world.
+        auto g=make(.4f*i,i,3000+60*i,{{0,true}},i%2?tick:0.f);
+        std::vector<float> c(4*24);
+        project(at({}),view,c.data(),false);
+        for(int b=0;b<5;++b) {const float m[]{1,0,0,(.4f*i+(i%2?tick:0)+swing)*inches,0,1,0,(1+.1f*b)*inches,0,0,1,0};std::memcpy(&c[4*(4+4*b)],m,48);}
+        g->rows={};g->data.clear();g->count=0;
+        expect(g->place(1,c.data(),UINT(c.size()*4)),"Tick fixture");
+        return g;
+    };
+    for(unsigned i=1;i<9;++i) {
+        blend.step(feed,ahead(i,0),view,same,3040+60*i,nullptr);
+        sway[0]+=blend.report().sway[0];sway[1]+=blend.report().sway[1];n+=blend.report().swayed;
+    }
+    std::printf("A tick between feet and draws. Sway %.3f m as reported, %.4f m on the pivot, %u poses.\n",sway[0]/n,sway[1]/n,n);
+    expect(n>=6 && std::abs(sway[0]/n-tick)<.003 && sway[1]/n<.002,"The tick between feet and draws isn't seen");
+}
 }
 int main() try {
     double a[4],b[4];
@@ -213,6 +293,7 @@ int main() try {
     expect(b[1]<.75*a[1] || b[1]<.25,"The mount does not stay with the seat");
     expect(b[2]<.35*a[2],"Walking is not even");
     pieces();
+    group();
     std::puts("PASS: even motion between poses, body and mount on the seat, integers, scene changes, coats and teleports.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}

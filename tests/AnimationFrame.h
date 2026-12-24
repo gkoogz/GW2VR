@@ -51,6 +51,7 @@ struct AnimationFrame {
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
+    float pivot[3]{};
     bool registered{},conflict{},retried{},earlyFence{},compact{};
     WalkAvatar::View opaque{};
     // A live scene may still be drawing while its direct successor is
@@ -449,6 +450,7 @@ struct AnimationFeed {
         const auto stats=registerView(*frame);
         if(view && frame->capture!=Capture::Early && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
         frame->travel=stats.travel;
+        scenery::Point::read(stats.pivot).write(frame->pivot);
 #ifdef GW2VR_FRAME_AUDIT
         if(scene<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
             FILE* fp=nullptr;

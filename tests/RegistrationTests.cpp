@@ -259,6 +259,8 @@ void running() {
             }
             expect(full.travel.moving && full.travel.measured && full.travel.translated &&
                    anim.travel.translated && !anim.travel.rejected,"No walking correction telemetry");
+            const auto tick=travel*float(offset);
+            for(const auto* r:{&anim,&full}) expect(scenery::nearPoint(Point::read(r->pivot),tick,.02f),"The tick between player and draws has the wrong way");
             ++count;
             auto delta=[&](const good_render::Camera& sample) {
                 const auto actual=Rigid::from(sample),wanted=Rigid::from(truth);

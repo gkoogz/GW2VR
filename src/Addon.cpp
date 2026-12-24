@@ -524,8 +524,8 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
                 // Two eyes per pair. A split above zero is a part drawn beside the body.
                 const auto& s=m.spread;const auto& p=windowStats.evidence.parts;const float eyes=2.f*m.pairs;
-                std::snprintf(line,sizeof line,"Player parts %u. Per eye %.1f, with a new pose %.1f, moved with the scene %.1f. Largest split %.3f m, seat out of reach %u, CPU %.2f ms. Sorted %u of %u nearby draws, new %u, without a place %u.",
-                    windowStats.serial,s.parts/eyes,s.bound/eyes,s.riding/eyes,s.split,m.refused,m.ms/m.pairs,p.members,p.close,p.fresh,p.unplaced);
+                std::snprintf(line,sizeof line,"Player parts %u. Per eye %.1f, with a new pose %.1f, moved with the scene %.1f. Largest split %.3f m, seat out of reach %u, CPU %.2f ms. Body sway %.3f m, on the pivot %.3f m. Sorted %u of %u nearby draws, new %u, without a place %u.",
+                    windowStats.serial,s.parts/eyes,s.bound/eyes,s.riding/eyes,s.split,m.refused,m.ms/m.pairs,m.sway[0]/std::max(1u,m.swayed),m.sway[1]/std::max(1u,m.swayed),p.members,p.close,p.fresh,p.unplaced);
                 api->Log(LOGL_INFO,title,line);
             }
             const auto& times=display.gpuQueries;
