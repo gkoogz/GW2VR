@@ -345,6 +345,7 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         std::lock_guard guard(window::inputLock());
         ImGui_ImplWin32_NewFrame();
         auto& io=ImGui::GetIO();
+        if(hostlink::mouseAway)io.MousePos={-FLT_MAX,-FLT_MAX};
         s->link.Width=uint32_t(io.DisplaySize.x);
         s->link.Height=uint32_t(io.DisplaySize.y);
         // GetKeyState answers for the calling thread only, and the game may
