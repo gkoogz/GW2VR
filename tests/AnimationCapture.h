@@ -11,7 +11,7 @@ namespace vr {
 namespace test {
 // Simulate pending queries in WorldTransitionTests only. No CPU sleep,
 // GPU work or command-line timing override in the add-on.
-inline unsigned sceneDelayMs{},poseDelayMs{};
+inline unsigned sceneDelayMs{},poseDelayMs{},decodeDelayMs{};
 // CPU time of the pose capture on the game's thread. Tests only.
 struct Producer {
     static inline double ms{};

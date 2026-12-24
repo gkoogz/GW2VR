@@ -1480,6 +1480,7 @@ int main(int argc,char** argv) try {
     const bool native=argc==2 && (live.refresh || !std::strcmp(argv[1],"--player-hardware"));
     if(live.refresh) {
         vr::test::sceneDelayMs=given[0];vr::test::poseDelayMs=given[1];postHz=given[2];
+        vr::test::decodeDelayMs=12; // materials and textures of a full scene
         strafe=StrafeCase::MatchingOpaque;outfit={7,4,false,127,60,true};
         vr::lab::smoothCharacters=!raw;
         fake::refreshEvery(live.refresh);

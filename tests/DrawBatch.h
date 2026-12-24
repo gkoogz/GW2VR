@@ -963,6 +963,9 @@ class DrawBatch {
                 finishedParts_=unsigned(frame->mesh.parts.size());
                 completed_=true;
                 frame->publishedAt=monotonicMs();
+#ifdef GW2VR_TEST_DELAY
+                if(test::decodeDelayMs) Sleep(test::decodeDelayMs); // the worker, never the game
+#endif
                 if(publish) publishBatch(std::move(frame),inOrder);
 #ifdef GW2VR_TEST_SIGNAL
                 if(const auto ms=test::holdWorkerMs.load()) {
