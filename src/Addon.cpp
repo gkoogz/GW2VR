@@ -695,6 +695,11 @@ struct Addon {
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
+                    windowStats.serial,smoothed,refused);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
