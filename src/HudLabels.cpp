@@ -141,10 +141,21 @@ unsigned printed(const WorldCaption& q,const Cell* mask,unsigned pitch) {
             found+=ones[(row[x/4]>>(shift+x%4))&((1u<<(stop-x))-1)];
             x=stop;
         }
-        // Only text needs the exact amount.
-        if(found>=4 && q.kind!=WorldCaption::Kind::Text)break;
+        if(found>=4)break;
     }
     return found;
+}
+// Whether less than half of a text's rectangle has ink. Every fourth row is
+// enough for the log.
+bool sparse(const WorldCaption& q,const Cell* mask,unsigned pitch) {
+    unsigned found=0,all=0;
+    for(unsigned y=q.top+1;y<q.bottom;y+=4){
+        const auto* row=mask+size_t(y/4)*pitch;
+        const unsigned shift=4*(y%4);
+        for(unsigned x=q.left;x<q.right;++x)found+=(row[x/4]>>(shift+x%4))&1;
+        all+=q.right-q.left;
+    }
+    return 2*found<all;
 }
 // A matching draw can be completely hidden by the game's own depth
 // test. Detach only visible text, and leave controls that cover a name
@@ -997,7 +1008,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
             if(++f.nativeLabels==192)break;
             continue;
         }
-        f.tally.covered+=name && 2*ink<(q.right-q.left)*(q.bottom-q.top);
+        f.tally.covered+=name && sparse(q,nameMask,pitch);
         // A depth-rejected quad can have the very same footprint as a
         // closer name. The pass has only one set of pixels there. Never
         // let a farther submission pull them away from a visible bar.
