@@ -37,7 +37,7 @@ class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Entry {
         Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;
-        uint8_t missed{},skipped{}; // see polished()
+        uint8_t missed{}; unsigned tried{}; // see polished()
     };
     struct Plane {
         Ptr<ID3D11ShaderResourceView> source;
@@ -63,6 +63,7 @@ public:
         std::vector<DiffusePair> pairs;
         size_t codeBytes{},diffuse{};
         unsigned registered{},unsupported{};
+        std::atomic<unsigned> captures{1}; // numbers the captures of both lanes
     };
 private:
     std::shared_ptr<Directory> directory_=std::make_shared<Directory>();
@@ -73,6 +74,7 @@ private:
     size_t& diffusePrograms_=directory_->diffuse;
     unsigned& registered_=directory_->registered;
     unsigned& unsupported_=directory_->unsupported;
+    unsigned capture_{1};
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
@@ -880,16 +882,24 @@ public:
         if(it==programs_.end() || !it->second.program->needsDiffuse || !it->second.surface ||
            (it->second.surface->screenSamples&Material::softDepth)) return false;
         // A try that fails costs the game's thread every copy made up to the
-        // missing input. After three in a row only one draw in 256 tries again.
+        // missing input. After three in a row one draw per capture tries
+        // again, so the part has its own look back in the capture after its
+        // inputs are.
         auto& e=it->second;
-        return e.missed<3 || !++e.skipped;
+        if(e.missed<3) return true;
+        if(e.tried==capture_) return false;
+        e.tried=capture_;
+        return true;
     }
     void polished(ID3D11DeviceContext* c,bool kept) {
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
-        if(const auto it=programs_.find(ps.Get());it!=programs_.end())
-            it->second.missed=kept ? 0 : uint8_t(std::min(3,it->second.missed+1));
+        if(const auto it=programs_.find(ps.Get());it!=programs_.end()) {
+            auto& e=it->second;
+            e.missed=kept ? 0 : uint8_t(std::min(3,e.missed+1));
+            if(e.missed==3) e.tried=capture_;
+        }
     }
     struct Substitutes {
         unsigned polished{},missed{},simple{};
@@ -1273,6 +1283,7 @@ public:
     size_t keptImages() const noexcept {return immutable_.hits();}
     size_t keptBytes() const noexcept {return immutable_.saved();}
     void nextFrame() {
+        capture_=++directory_->captures;
         versions_.reset();
         normals_.reset();
 #ifdef GW2VR_EYE_AUDIT

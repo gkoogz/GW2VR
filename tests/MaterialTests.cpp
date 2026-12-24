@@ -1548,6 +1548,19 @@ void polishedPart(const Snapshot& solid) {
     count=capture.takeSubstitutes();
     std::printf("Four more draws without the cube: tried %u, simplified %u. ",count.missed,count.simple);
     expect(count.missed==2 && count.simple==4 && !count.polished,"A program whose inputs keep missing was tried on every draw");
+    // The next capture tries once, and the capture after the cube is back
+    // shows the part with its own look again.
+    capture.nextFrame();
+    run(nullptr);run(nullptr);run(nullptr);
+    count=capture.takeSubstitutes();
+    std::printf("Three draws in the next capture: tried %u. ",count.missed);
+    expect(count.missed==1 && count.simple==3 && !count.polished,"A program whose inputs keep missing is not tried once per capture");
+    capture.nextFrame();
+    auto back=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    std::printf("The cube is back in the capture after: kept %u, simplified %u.\n",count.polished,count.simple);
+    expect(back && !back->program->needsDiffuse && count.polished==1 && !count.simple && !count.missed,
+           "A polished part stayed simplified after its cube was back");
     auto looped=compile(R"(
         Texture2D<float4> mask:register(t0);
         SamplerState s:register(s0);
