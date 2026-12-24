@@ -39,7 +39,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("horizontal",&s.horizontal);
     at("keyboard",&s.keyboard); at("keyboard.right",&s.keyboardPlace.right);
     at("keyboard.forward",&s.keyboardPlace.forward); at("keyboard.down",&s.keyboardPlace.down);
-    at("keyboard.width",&s.keyboardPlace.width);
+    at("keyboard.width",&s.keyboardPlace.width); at("keyboard.auto",&s.keyboardAuto);
     at("screen.width",&s.width); at("screen.distance",&s.distance); at("screen.height",&s.height);
     at("cursor",&s.cursor); at("hud",&s.hud); at("stereo",&s.stereo);
     at("strength",&s.strength); at("focus",&s.focus); at("surround",&s.surround);

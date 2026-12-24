@@ -12,6 +12,7 @@
 #include "GamePhase.h"
 #include "HeadsetWatch.h"
 #include "Hotkeys.h"
+#include "KeyPresses.h"
 #include "IconPlace.h"
 #include "PerfMonitor.h"
 #include "HudPlacement.h"
@@ -56,6 +57,7 @@ UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
 #else
     (void)window;
 #endif
+    keyPresses.message(msg,l);
     return hotkeys.message(msg,w,l) ? 0 : msg;
 }
 
@@ -213,6 +215,7 @@ struct Addon {
     unsigned lastStereoWindow{};
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
+    KeyFinder::Report reportedKeys{};
     unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
@@ -496,6 +499,15 @@ struct Addon {
         if(!xr.capturing())reportedMouse=false;
         else if(char line[120];!reportedMouse && projected && api->Log && mouseRegistration(line,sizeof line)) {
             reportedMouse=true;
+            api->Log(LOGL_INFO,title,line);
+        }
+        if(const auto& k=display.keys;api->Log && (k.state!=reportedKeys.state || k.fits!=reportedKeys.fits)) {
+            // Counts only, never a key.
+            reportedKeys=k;
+            constexpr const char* states[]{"off","looking","found","no hands"};
+            char line[160];
+            snprintf(line,sizeof line,"Keyboard search %s. Presses used %u, accepted fits %u, inliers %u, moved %.1f cm.",
+                     states[unsigned(k.state)],k.used,k.fits,k.inliers,k.moved);
             api->Log(LOGL_INFO,title,line);
         }
         if(!display.extensions) reportedExtensions.reset();

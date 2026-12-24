@@ -18,6 +18,8 @@
 #define XR_USE_GRAPHICS_API_D3D11
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+#include "KeyboardSearch.h"
+#include "XrExtensions.h"
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
 #include "PointerPace.h"
@@ -25,7 +27,6 @@
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
 #include "XrVisibility.h"
-#include "XrExtensions.h"
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM) && !defined(GW2VR_EYE_AUDIT)
 #define GW2VR_HEAD_THREAD
@@ -183,6 +184,7 @@ struct Runtime {
     Surround surround;
     INT gpuPriority{};
     DeskWindow deskWindow;
+    KeyboardSearch keyboard;
     bool passthrough{};
     unsigned openings{}; // eyes of this pair with the opening
     void openDesk(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
@@ -253,30 +255,51 @@ struct Runtime {
         if (ctx) { ctx->ClearState(); ctx->Flush(); }
         for (auto& eye : eyes) eye.close();
         for (auto& eye : projected) eye.close();
+        keyboard.close();
         if (view) xrDestroySpace(view);
         if (local) xrDestroySpace(local);
         if (session) xrDestroySession(session);
         if (instance) xrDestroyInstance(instance);
     }
     void init(LUID gameAdapter) {
-        const char* ext[]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME};
+        // Only what the runtime offers. All but the first are optional.
+        const char* ext[4]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+        uint32_t extensions=1;
         XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
         strcpy_s(ci.applicationInfo.applicationName, "GW2VR");
         ci.applicationInfo.applicationVersion = 1;
         ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-        ci.enabledExtensionCount = 1;
         ci.enabledExtensionNames = ext;
 #ifdef GW2VR_LAB
-        if(XrVisibility::available(xrEnumerateInstanceExtensionProperties))ci.enabledExtensionCount=2;
+        bool masks=XrVisibility::available(xrEnumerateInstanceExtensionProperties);
+        if(masks)ext[extensions++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
 #endif
+        const uint32_t plain=extensions;
+        bool hands=false,clock=false;
+        if(const auto names=extensionNames(xrEnumerateInstanceExtensionProperties)) {
+            const auto offered=[&](const char* name) {return (' '+*names+' ').find(' '+std::string(name)+' ')!=std::string::npos;};
+            hands=offered(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+            clock=hands && offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
+            if(hands)ext[extensions++]=XR_EXT_HAND_TRACKING_EXTENSION_NAME;
+            if(clock)ext[extensions++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
+        }
+        ci.enabledExtensionCount=extensions;
         auto created=xrCreateInstance(&ci,&instance);
-        if(created==XR_ERROR_EXTENSION_NOT_PRESENT && ci.enabledExtensionCount==2) {
+        if(XR_FAILED(created) && extensions>plain) {
+            hands=clock=false;
+            ci.enabledExtensionCount=plain;
+            created=xrCreateInstance(&ci,&instance);
+        }
+        if(created==XR_ERROR_EXTENSION_NOT_PRESENT && plain>1) {
             ci.enabledExtensionCount=1;
+#ifdef GW2VR_LAB
+            masks=false;
+#endif
             created=xrCreateInstance(&ci,&instance);
         }
         xr(created,"Start OpenXR");
 #ifdef GW2VR_LAB
-        if(ci.enabledExtensionCount==2) {
+        if(masks) {
             PFN_xrVoidFunction function{};
             PFN_xrGetVisibilityMaskKHR mask{};
             static_assert(sizeof mask==sizeof function);
@@ -291,6 +314,7 @@ struct Runtime {
         XrSystemId sys = XR_NULL_SYSTEM_ID;
         xr(xrGetSystem(instance, &si, &sys), "Find headset");
         xr(xrGetSystemProperties(instance, sys, &props), "Query headset");
+        if(hands)keyboard.bind(instance,sys,clock);
         uint32_t viewCount = 0;
         xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
             2, &viewCount, sizes), "Get headset eye dimensions");
@@ -1034,7 +1058,7 @@ void Session::run(LUID adapter) {
                 xr(result, "Poll headset");
                 if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
                     throw SessionFailure(SessionEnd::Lost, "OpenXR closed. Reconnect your headset and try again.");
-                if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) recenter();
+                if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {recenter();r.keyboard.roomChanged();}
 #ifdef GW2VR_LAB
                 if(event.type==XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR) {
                     const auto& mask=reinterpret_cast<const XrEventDataVisibilityMaskChangedKHR&>(event);
@@ -1086,6 +1110,7 @@ void Session::run(LUID adapter) {
             {
                 std::lock_guard guard(lock_);
                 s = settings_;
+                state_.keys = r.keyboard.report();
             }
             r.prepare(s);
 #ifdef GW2VR_HEAD_THREAD
@@ -1196,6 +1221,9 @@ void Session::run(LUID adapter) {
                     center_ = true;
                     message("Waiting for headset tracking...");
                 }
+                if(anchor.valid)
+                    r.keyboard.step(s.keyboard && s.keyboardAuto && s.immersive && r.passthrough,r.session,r.local,
+                                    end.displayTime,anchor.origin,anchor.yaw,s.keyboardPlace);
 #ifdef GW2VR_EYE_AUDIT
                 lab::stage(1);
 #endif
