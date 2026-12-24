@@ -1,6 +1,8 @@
 // Another add-on's DLL in the game folder. It counts calls, passes d3d11 on to
 // a d3d11_chainload.dll beside it or to Windows, and as a chained dxgi.dll it
-// asks for "dxgi.dll" by name again, which must not go round in circles.
+// asks for "dxgi.dll" by name again, which must not go round in circles. It
+// also brings a MinHook of its own, as other add-ons do.
+#include <MinHook.h>
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <cwchar>
@@ -42,4 +44,10 @@ extern "C" HRESULT WINAPI OtherCreateDXGIFactory1(REFIID id,void** out) {
     return reinterpret_cast<HRESULT(WINAPI*)(REFIID,void**)>(GetProcAddress(again,"CreateDXGIFactory1"))(id,out);
 }
 extern "C" __declspec(dllexport) int OtherCalls() { return int(calls); }
+extern "C" __declspec(dllexport) int OtherHook(void* target,void* detour,void** original) {
+    MH_Initialize();
+    return MH_CreateHook(target,detour,original);
+}
+extern "C" __declspec(dllexport) int OtherSwitch(void* target,bool on) { return on?MH_EnableHook(target):MH_DisableHook(target); }
+extern "C" __declspec(dllexport) int OtherUnhook(void* target) { return MH_RemoveHook(target); }
 BOOL WINAPI DllMain(HINSTANCE m,DWORD why,void*) { if(why==DLL_PROCESS_ATTACH) self=m; return TRUE; }

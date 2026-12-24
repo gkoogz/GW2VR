@@ -594,6 +594,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_library(HostProbe SHARED tests/HostProbe.cpp)
     target_link_libraries(HostProbe PRIVATE GW2VRHost)
     add_library(OtherLoader SHARED tests/OtherLoader.cpp)
+    target_link_libraries(OtherLoader PRIVATE minhook)
     add_executable(StandaloneTests tests/StandaloneTests.cpp)
     target_link_libraries(StandaloneTests PRIVATE user32)
     foreach(t GW2VRProxyTest HostProbe OtherLoader StandaloneTests)
@@ -609,7 +610,8 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_executable(HostUnitTests tests/HostUnitTests.cpp tests/HostLayoutOlder.cpp)
     target_link_libraries(HostUnitTests PRIVATE GW2VRHost)
     target_compile_options(HostUnitTests PRIVATE /W4)
-    add_test(NAME HostUnit COMMAND HostUnitTests)
+    add_dependencies(HostUnitTests OtherLoader)
+    add_test(NAME HostUnit COMMAND HostUnitTests $<TARGET_FILE:OtherLoader>)
     set_tests_properties(HostUnit PROPERTIES LABELS "offline-vr" TIMEOUT 30)
 endif()
 

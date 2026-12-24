@@ -316,6 +316,86 @@ void olderAddon() {
     NEED(p->render==quiet && p->loads==1 && logSays("older GW2VR add-on"));
     g.close();
 }
+// Another add-on puts its window procedure in front of ours.
+WNDPROC under{},under2{};
+size_t passed{};
+LRESULT CALLBACK inFront(HWND w,UINT m,WPARAM a,LPARAM b) {
+    if(m==WM_APP+5) ++passed;
+    return CallWindowProcW(under,w,m,a,b);
+}
+LRESULT CALLBACK secondWindow(HWND w,UINT m,WPARAM a,LPARAM b) {
+    return m==WM_APP+5?66:CallWindowProcW(under2,w,m,a,b);
+}
+WNDPROC putProcedure(HWND w,WNDPROC p) { return reinterpret_cast<WNDPROC>(SetWindowLongPtrW(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(p))); }
+void subclassed() {
+    Game g;
+    g.all();
+    g.frames(3);
+    auto* p=probe();
+    NEED(p && p->loads==1);
+    // One message reaches everybody once: them if they are there, us, the game.
+    const auto once=[&](size_t them,unsigned us){
+        const auto messages=p->messages;
+        seen.clear();passed=0;
+        return SendMessageW(g.window,WM_APP+5,0,0)==55 && count(WM_APP+5)==1 && passed==them && p->messages==messages+us;
+    };
+    const auto device=[&]{
+        const auto loads=p->loads;
+        g.swap.Reset();g.context.Reset();g.device.Reset();
+        g.makeDevice();
+        g.makeSwap();
+        g.frames(3);
+        NEED(p->loads==loads+1 && p->unloads==loads);
+    };
+    NEED(once(0,1));
+    under=putProcedure(g.window,inFront);
+    NEED(once(1,1));
+    for(int i=0;i<3;++i) { device(); NEED(once(1,1)); }
+    NEED(p->sendToGame(g.window,WM_APP+5,0,0)==55);
+    NEED(putProcedure(g.window,under)==inFront && once(0,1)); // they leave
+    device();
+    NEED(once(0,1));
+    // They leave while ours is not in use, having skipped us: ours goes in again.
+    under=putProcedure(g.window,inFront);
+    NEED(putProcedure(g.window,procedure)==inFront && once(0,0));
+    device();
+    NEED(once(0,1));
+
+    // The picture moves to another window. The first one keeps its own way.
+    under=putProcedure(g.window,inFront);
+    const HWND old=g.window;
+    g.makeWindow();
+    under2=putProcedure(g.window,secondWindow);
+    g.makeSwap();
+    Sleep(1100); // only then may another window take over
+    const auto loads=p->loads,messages=p->messages;
+    g.frames(3);
+    NEED(p->loads==loads+1 && p->unloads==loads);
+    NEED(SendMessageW(g.window,WM_APP+5,0,0)==66 && p->messages==messages+1);
+    seen.clear();passed=0;
+    NEED(SendMessageW(old,WM_APP+5,0,0)==55 && passed==1 && count(WM_APP+5)==1 && p->messages==messages+1);
+    DestroyWindow(old);
+    g.close();
+    NEED(p->unloads==p->loads);
+}
+// Someone looks at the graphics cards first and lets our loader go again. The
+// table it patched still leads to it.
+void letGo() {
+    const HMODULE ours=LoadLibraryA("dxgi.dll");
+    NEED(ours && !isSystem(ours));
+    {
+        ComPtr<IDXGIFactory1> factory;
+        const auto create=reinterpret_cast<HRESULT(WINAPI*)(REFIID,void**)>(GetProcAddress(ours,"CreateDXGIFactory1"));
+        NEED(create && SUCCEEDED(create(IID_PPV_ARGS(&factory))));
+    }
+    FreeLibrary(ours);
+    NEED(GetModuleHandleW((folder()+L"\\dxgi.dll").c_str())==ours);
+    Game g;
+    g.all();
+    g.frames(3);
+    NEED(probe() && probe()->render==3);
+    g.close();
+}
 // The window lives on one thread and the picture on another.
 void twoThreads(bool drawing) {
     Game g;
@@ -431,6 +511,8 @@ int run(const std::string& name) {
     else if(name=="second") secondCopy();
     else if(name=="both") bothNames();
     else if(name=="older") olderAddon();
+    else if(name=="subclassed") subclassed();
+    else if(name=="let-go") letGo();
     else if(name=="threads") twoThreads(true);
     else if(name=="threads-idle") twoThreads(false);
     else if(name=="shipped") shipped("does not support this version of the game");
@@ -512,6 +594,8 @@ int wmain(int argc,wchar_t** argv) {
         ok&=play(f,"second",as("dxgi.dll"));
         ok&=play(f,"crash",[&](auto& d){as("dxgi.dll")(d);std::ofstream(d/"addons/GW2VR/crash")<<"";});
         ok&=play(f,"older",[&](auto& d){as("dxgi.dll")(d);fs::copy_file(f.other,d/"GW2VRLab.dll");});
+        ok&=play(f,"subclassed",as("dxgi.dll"));
+        ok&=play(f,"let-go",as("dxgi.dll"));
         ok&=play(f,"threads",as("dxgi.dll"));
         ok&=play(f,"threads-idle",as("dxgi.dll"));
     } else if(group==L"shipped") {

@@ -73,4 +73,4 @@ The first configure downloads a pinned OpenXR SDK. `GW2VR-Setup.exe` contains th
 * [Renderer and controls](docs/Development.md) covers the main entry points, test targets, and the distinction between game and headset timing.
 * [Interface](docs/Interface.md) describes how both eyes share the HUD and how to test label placement.
 * [Rendering review](docs/Review49.md) records comparisons and known limitations. Older notes under `docs` describe earlier builds and use their original mode names.
-* [Third-party notices](THIRD_PARTY.md) lists the included interfaces and dependencies. The source tree excludes game assets, captures, local settings, per-session observations and runtime binaries.
+* [Third-party notices](THIRD_PARTY.md) lists the included interfaces and dependencies. The source tree excludes game assets, captures, local settings and per-session observations. The only runtime binary in it is the unchanged Good Render 1.14.1 release file, listed there with its hash.

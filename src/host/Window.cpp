@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
@@ -21,9 +22,22 @@ std::vector<WNDPROC_CALLBACK> callbacks;
 std::vector<Shortcut> shortcuts;
 std::vector<Escape> escapes;
 std::atomic<HWND> window{};
-std::atomic<WNDPROC> before{};
-WNDPROC game{};      // the game's own procedure
-bool unicode=true;
+// What lies beneath our procedure, for every window that ever had it. Another
+// add-on may have put its own on top. Ours then stays in that window's chain
+// for good and must keep passing on to the same place.
+struct Place {
+    std::atomic<HWND> window{};
+    std::atomic<WNDPROC> before{};
+    WNDPROC game{};  // the game's own procedure
+    bool unicode=true;
+    bool left{};     // still in the chain after detach
+    Place* next{};
+};
+std::atomic<Place*> places{}; // never freed. A message may be on its way
+Place* find(HWND w) noexcept {
+    for(auto* p=places.load();p;p=p->next) if(p->window==w) return p;
+    return nullptr;
+}
 unsigned gameButtons{},ourButtons{}; // who received the press
 unsigned unseen{},released{}; // presses no frame has read yet, and those already over
 bool gameKeys[256]{};
@@ -39,7 +53,7 @@ void settle() {
     for(int i=0;i<100 && calling && callingThread!=GetCurrentThreadId();++i) Sleep(1);
 }
 
-LRESULT pass(WNDPROC to,HWND w,UINT m,WPARAM wp,LPARAM lp) {
+LRESULT pass(WNDPROC to,bool unicode,HWND w,UINT m,WPARAM wp,LPARAM lp) {
     if(!to) return unicode?DefWindowProcW(w,m,wp,lp):DefWindowProcA(w,m,wp,lp);
     return unicode?CallWindowProcW(to,w,m,wp,lp):CallWindowProcA(to,w,m,wp,lp);
 }
@@ -196,8 +210,11 @@ bool rawOverMenu(LPARAM lp) {
     return GetRawInputData(reinterpret_cast<HRAWINPUT>(lp),RID_HEADER,&head,&size,sizeof head)==sizeof head && head.dwType==RIM_TYPEMOUSE;
 }
 LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
-    const auto to=before.load();
-    if(w!=window.load()) return pass(to,w,m,wp,lp);
+    auto* place=find(w);
+    const auto to=place?place->before.load():nullptr;
+    const bool unicode=place?place->unicode:IsWindowUnicode(w)!=FALSE;
+    if(m==WM_NCDESTROY && place) place->window=nullptr; // Windows may use the number again
+    if(w!=window.load()) return pass(to,unicode,w,m,wp,lp);
     if(m==WM_CLOSE && onClose) onClose();
     if(m==WM_KILLFOCUS || (m==WM_ACTIVATEAPP && !wp)) focusLost();
     std::vector<WNDPROC_CALLBACK> calls;
@@ -220,7 +237,7 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     if(menu(w,m,wp,lp)) return 0;
     if(m==WM_INPUT && rawOverMenu(lp)) return unicode?DefWindowProcW(w,m,wp,lp):DefWindowProcA(w,m,wp,lp);
     if(m==WM_DESTROY && onDestroy) onDestroy(); // may detach us. "to" stays valid.
-    return pass(to,w,m,wp,lp);
+    return pass(to,unicode,w,m,wp,lp);
 }
 }
 std::mutex& inputLock() noexcept { return inputs; }
@@ -235,17 +252,30 @@ void frameButtons() noexcept {
 HWND current() noexcept { return window; }
 void attach(HWND w) noexcept {
     if(!w || window==w) return;
-    unicode=IsWindowUnicode(w)!=FALSE;
-    const auto now=unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC);
-    if(reinterpret_cast<WNDPROC>(now)==&procedure) { window=w; return; } // left in place earlier
-    before=reinterpret_cast<WNDPROC>(now);
+    const bool unicode=IsWindowUnicode(w)!=FALSE;
+    const auto now=reinterpret_cast<WNDPROC>(unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC));
+    auto* place=find(w);
+    // Left in place earlier, and somebody else may be in front of it. In front
+    // a second time, ours and theirs would call each other without end.
+    if(place && (now==&procedure || (place->left && now!=place->before))) { place->left=false; window=w; return; }
+    if(!place) for(place=places;place;place=place->next) if(const HWND old=place->window;!old || !IsWindow(old)) break;
+    if(!place) {
+        place=new(std::nothrow) Place;
+        if(!place) return;
+        place->next=places;
+        places=place;
+    }
     // Another add-on may already sit in front of the game. The class still
     // knows the game's own procedure, if it lies inside the game's program.
     const auto own=unicode?GetClassLongPtrW(w,GCLP_WNDPROC):GetClassLongPtrA(w,GCLP_WNDPROC);
     const auto* base=reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     const auto* pe=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const bool inside=own>=reinterpret_cast<ULONG_PTR>(base) && own<reinterpret_cast<ULONG_PTR>(base)+pe->OptionalHeader.SizeOfImage;
-    game=reinterpret_cast<WNDPROC>(inside?own:now);
+    place->before=now;
+    place->game=inside?reinterpret_cast<WNDPROC>(own):now;
+    place->unicode=unicode;
+    place->left=false;
+    place->window=w;
     window=w;
     if(unicode) SetWindowLongPtrW(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(&procedure));
     else SetWindowLongPtrA(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(&procedure));
@@ -254,10 +284,14 @@ void attach(HWND w) noexcept {
 void detach() noexcept {
     const HWND w=window.exchange(nullptr);
     if(!w) return;
-    const auto now=unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC);
-    if(reinterpret_cast<WNDPROC>(now)==&procedure) {
-        if(unicode) SetWindowLongPtrW(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(before.load()));
-        else SetWindowLongPtrA(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(before.load()));
+    if(auto* place=find(w)) {
+        const bool unicode=place->unicode;
+        const auto now=reinterpret_cast<WNDPROC>(unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC));
+        const auto before=reinterpret_cast<LONG_PTR>(place->before.load());
+        place->left=now!=&procedure;
+        if(place->left) log::line(LOGL_INFO,"Another add-on sits in front of our window procedure. Ours stays and passes messages on.");
+        else if(unicode) SetWindowLongPtrW(w,GWLP_WNDPROC,before);
+        else SetWindowLongPtrA(w,GWLP_WNDPROC,before);
     }
     gameButtons=ourButtons=0;
     std::memset(gameKeys,0,sizeof gameKeys);
@@ -303,10 +337,10 @@ void removeEscape(const char* name) {
     escapes.erase(std::remove_if(escapes.begin(),escapes.end(),[&](auto& e){return e.name==name;}),escapes.end());
 }
 LRESULT sendToGame(HWND w,UINT m,WPARAM wp,LPARAM lp) {
-    const auto to=game;
-    if(!to || !w || w!=window.load()) return 0;
+    const auto* place=w && w==window.load()?find(w):nullptr;
+    if(!place || !place->game) return 0;
     // Callers read zero as "not delivered", while most messages answer zero.
-    const auto r=pass(to,w,m,wp,lp);
+    const auto r=pass(place->game,place->unicode,w,m,wp,lp);
     return r?r:1;
 }
 Chord parseChord(const char* text) noexcept try {

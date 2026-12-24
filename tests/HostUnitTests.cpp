@@ -1,6 +1,8 @@
 // The parts of the host that need no window: the table's layout, shortcuts,
-// position data, and what becomes of Good Render when something is wrong.
+// position data, hooks shared with another add-on, and what becomes of Good
+// Render when something is wrong.
 #include "../src/host/GrLoader.h"
+#include "../src/host/Hooks.h"
 #include "../src/host/Instance.h"
 #include "../src/host/Mumble.h"
 #include "../src/host/Window.h"
@@ -164,7 +166,93 @@ static void worldDrawing() {
     std::error_code ec;
     fs::remove_all(folder,ec);
 }
-int main() {
-    layout();chords();mumble();instance();worldDrawing();
-    std::puts("PASS: table layout, shortcuts, position data, single instance and world drawing states.");
+namespace hooked {
+using Cursor=BOOL(WINAPI*)(POINT*);
+Cursor ours{},theirs{};
+unsigned first{},second{},other{};
+BOOL WINAPI oursFirst(POINT* p) { ++first; return ours(p); }
+BOOL WINAPI oursSecond(POINT* p) { ++second; return ours(p); }
+BOOL WINAPI others(POINT* p) { ++other; return theirs(p); }
+}
+// Another add-on with its own MinHook hooks a function after us. Whatever we
+// do afterwards, its hook stays and every way still ends at the original.
+static void foreignHook(const char* file) {
+    using namespace hooked;
+    const HMODULE dll=LoadLibraryA(file);
+    NEED(dll);
+    const auto hook=reinterpret_cast<int(*)(void*,void*,void**)>(GetProcAddress(dll,"OtherHook"));
+    const auto turn=reinterpret_cast<int(*)(void*,bool)>(GetProcAddress(dll,"OtherSwitch"));
+    const auto unhook=reinterpret_cast<int(*)(void*)>(GetProcAddress(dll,"OtherUnhook"));
+    NEED(hook && turn && unhook);
+    void* target=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetCursorPos"));
+    const auto call=reinterpret_cast<Cursor>(target);
+    BYTE clean[16];
+    std::memcpy(clean,target,sizeof clean);
+    const auto untouched=[&]{return !std::memcmp(clean,target,sizeof clean);};
+    const auto put=[&](BOOL(WINAPI* detour)(POINT*)){
+        return hooks::create(target,reinterpret_cast<void*>(detour),reinterpret_cast<void**>(&ours))==MH_OK && hooks::enable(target)==MH_OK;
+    };
+    const auto take=[&]{return hooks::disable(target)==MH_OK && hooks::remove(target)==MH_OK;};
+    // Calls once and tells who saw it: 1 our first hook, 2 our second, 4 theirs.
+    const auto seen=[&]{
+        first=second=other=0;
+        POINT p;
+        SetLastError(0);
+        const BOOL done=call(&p);
+        NEED((done || GetLastError()) && first<2 && second<2 && other<2); // a locked desktop refuses
+        return first+2*second+4*other;
+    };
+    NEED(hooks::init()==MH_OK && hooks::init()==MH_OK);
+    NEED(hooks::enable(target)==MH_ERROR_NOT_CREATED && hooks::disable(nullptr)==MH_ERROR_NOT_CREATED);
+    // Alone, everything is as MinHook does it.
+    NEED(put(&oursFirst) && seen()==1);
+    NEED(hooks::create(target,reinterpret_cast<void*>(&oursSecond),nullptr)==MH_ERROR_ALREADY_CREATED && hooks::enable(target)==MH_ERROR_ENABLED);
+    NEED(take() && seen()==0 && untouched() && hooks::remove(target)==MH_ERROR_NOT_CREATED);
+    NEED(put(&oursSecond) && seen()==2);
+
+    NEED(hook(target,reinterpret_cast<void*>(&others),reinterpret_cast<void**>(&theirs))==MH_OK && turn(target,true)==MH_OK);
+    NEED(seen()==6);
+    NEED(take() && seen()==4); // ours is out, theirs is not
+    NEED(put(&oursFirst) && seen()==5); // and ours comes back beneath it
+    NEED(hooks::disable(target)==MH_OK && seen()==4 && hooks::enable(target)==MH_OK && seen()==5);
+    NEED(take() && seen()==4);
+    NEED(turn(target,false)==MH_OK && seen()==0); // this writes our jump back
+    NEED(turn(target,true)==MH_OK && seen()==4);
+    NEED(unhook(target)==MH_OK && seen()==0);
+    NEED(put(&oursSecond) && seen()==2 && take() && seen()==0 && untouched());
+
+    // Theirs is switched off while we leave, and on again later.
+    NEED(put(&oursFirst) && hook(target,reinterpret_cast<void*>(&others),reinterpret_cast<void**>(&theirs))==MH_OK);
+    NEED(turn(target,true)==MH_OK && seen()==5 && turn(target,false)==MH_OK && seen()==1);
+    NEED(take() && seen()==0 && untouched());
+    NEED(turn(target,true)==MH_OK && seen()==4);
+    NEED(put(&oursSecond) && seen()==6 && take() && seen()==4);
+    NEED(unhook(target)==MH_OK && seen()==0);
+
+    // Another function. Theirs came while ours was only prepared or between
+    // two lives of ours. Neither may wipe it.
+    target=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetCaretPos"));
+    NEED(target);
+    const auto call2=reinterpret_cast<Cursor>(target);
+    const auto seen2=[&]{first=second=other=0;POINT p;call2(&p);return first+2*second+4*other;};
+    std::memcpy(clean,target,sizeof clean);
+    NEED(hooks::create(target,reinterpret_cast<void*>(&oursFirst),reinterpret_cast<void**>(&ours))==MH_OK);
+    NEED(hook(target,reinterpret_cast<void*>(&others),reinterpret_cast<void**>(&theirs))==MH_OK && turn(target,true)==MH_OK);
+    NEED(hooks::enable(target)!=MH_OK && seen2()==4);
+    NEED(hooks::remove(target)==MH_OK && seen2()==4);
+    NEED(put(&oursSecond) && seen2()==6 && take() && seen2()==4);
+    NEED(unhook(target)==MH_OK && seen2()==0 && untouched());
+    // They came and went under ours. The bare function can be hooked again.
+    NEED(put(&oursFirst) && seen2()==1);
+    // Theirs is off while we look, and on again before we come back. It leads
+    // to our old relay, so that must stay whole even if we get no hook.
+    NEED(hook(target,reinterpret_cast<void*>(&others),reinterpret_cast<void**>(&theirs))==MH_OK && turn(target,true)==MH_OK && turn(target,false)==MH_OK);
+    NEED(take() && seen2()==0 && turn(target,true)==MH_OK && seen2()==4);
+    NEED(!put(&oursSecond) && seen2()==4);
+    NEED(unhook(target)==MH_OK && seen2()==0);
+}
+int main(int argc,char** argv) {
+    NEED(argc==2);
+    layout();chords();mumble();instance();foreignHook(argv[1]);worldDrawing();
+    std::puts("PASS: table layout, shortcuts, position data, single instance, shared hooks and world drawing states.");
 }

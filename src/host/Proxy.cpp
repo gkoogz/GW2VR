@@ -248,6 +248,12 @@ HRESULT STDMETHODCALLTYPE createForWindow(IDXGIFactory2* f,IUnknown* device,HWND
 }
 void watchFactory(IUnknown* any) {
     if(!any || !wanted() || InterlockedCompareExchange(&patching,1,0)!=0) return;
+    // The table outlives a caller that loads us, looks around and lets us go.
+    static bool pinned=false;
+    HMODULE module;
+    if(!pinned) pinned=GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<const wchar_t*>(&createSwap),&module)!=FALSE;
+    if(!pinned) { InterlockedExchange(&patching,0); return; }
     IDXGIFactory* one=nullptr;
     if(SUCCEEDED(any->QueryInterface(__uuidof(IDXGIFactory),reinterpret_cast<void**>(&one))) && one) {
         patch(swaps,*reinterpret_cast<void***>(one)+10,reinterpret_cast<void*>(&createSwap));
