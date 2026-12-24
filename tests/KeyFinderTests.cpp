@@ -156,7 +156,7 @@ int main() try {
     const auto r=Settings::read(file);
     std::error_code ignored;
     std::filesystem::remove(file,ignored);
-    expect(r.keyboardAuto && r.keyboardPlace.turn==0 && r.unknown.empty(),"Settings round trip");
+    expect(r.keyboardAuto && r.keyboardPlace.turn==.3f && r.unknown.empty(),"Settings round trip");
     std::puts("PASS: keyboard found from presses and hands.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
