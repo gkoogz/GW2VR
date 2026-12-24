@@ -3,6 +3,8 @@
 #include "ShadowAffine.h"
 #include "ShadowBounds.h"
 #include "WarpReplay.h"
+#include <algorithm>
+#include <chrono>
 #include <thread>
 #include <d3dcompiler.h>
 #include <cstdio>
@@ -238,6 +240,22 @@ void testReuse() {
         expect(calibrateShadows(again)==shadow && same(again.supplement,lit.supplement),"A used device changed the shadow fit");
     }
     expect(replayDevicesCreated()==made+1,"A replay still creates its own device");
+    // Reported, not judged: the clock depends on what else the PC does.
+    auto median=[&](bool fresh) {
+        std::vector<double> ms;
+        for(int i=0;i<9;++i) {
+            SurfaceMesh mesh;
+            if(fresh) releaseReplayDevices();
+            const auto start=std::chrono::steady_clock::now();
+            replaySnapshots(scene,&mesh);
+            ms.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+        }
+        std::sort(ms.begin(),ms.end());
+        return ms[ms.size()/2];
+    };
+    std::printf("Small replay, median of 9 | new device %.2f ms | kept device %.2f ms\n",median(true),median(false));
+    releaseReplayDevices();
+    const auto before=replayDevicesCreated();
     // Two at the same time need two devices, and never more.
     auto work=[&](bool& good) {
         good=true;
@@ -247,7 +265,7 @@ void testReuse() {
     std::thread a(work,std::ref(left)),b(work,std::ref(right));
     a.join();b.join();
     expect(left && right,"Replays on two threads disturbed each other");
-    expect(replayDevicesCreated()<=made+2,"Idle devices were not used again");
+    expect(replayDevicesCreated()<=before+2,"Idle devices were not used again");
     releaseReplayDevices();
 }
 }
