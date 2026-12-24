@@ -178,7 +178,7 @@ bool FocusNoticePainter::corner(const Eye& eye,float scale,const FocusNotice::Pi
     out[2]=0;out[3]=ahead;
     return true;
 }
-bool FocusNoticePainter::init(ID3D11Device* device) noexcept {
+bool FocusNoticePainter::init(ID3D11Device* device,const wchar_t*) noexcept {
     if(!device)return false;
     if(device_.Get()==device)return ready_;
     *this={};

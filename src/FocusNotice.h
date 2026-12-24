@@ -1,6 +1,7 @@
 #pragma once
 #include "FocusWatch.h"
 #include "View.h"
+#include "panes/Types.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -23,6 +24,8 @@ public:
         bool eligible{}; // True VR has something to show
         bool lost{},minimised{};
         uint64_t now{};
+        pane::Refusal why{};  // None keeps the ordinary wording
+        bool quick{};         // no delay
     };
     struct Picture {
         float opacity{};
@@ -119,7 +122,7 @@ public:
     static constexpr float halfWidth=.46f,halfHeight=.29f; // metres
     // Clip-space corner of the quad for one eye. u and v run from -1 to 1.
     static bool corner(const Eye&,float worldScale,const FocusNotice::Picture&,float u,float v,float out[4]) noexcept;
-    bool init(ID3D11Device*) noexcept;
+    bool init(ID3D11Device*,const wchar_t* homeKey=nullptr) noexcept; // the key that leads home. None: the ordinary second line
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye&,float worldScale,const FocusNotice::Picture&) noexcept;
     bool lettering() const noexcept {return bool(text_);}

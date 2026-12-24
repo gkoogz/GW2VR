@@ -4,6 +4,7 @@
 #include "EyeTiming.h"
 #include "Observer.h"
 #include "HudPlacement.h"
+#include "panes/Types.h"
 #include "LightArchive.h"
 #ifdef GW2VR_TEST_MIRROR_INPUTS
 #include "LightTape.h"
@@ -3756,6 +3757,10 @@ public:
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         return true;
     }
+    // The same pointer on a pane, reddish outside the game's rectangle.
+    // False: not ready, draw something simpler.
+    bool surfacePointer(ID3D11DeviceContext*,ID3D11RenderTargetView*,UINT /*w*/,UINT /*h*/,const Eye&,float /*eyeOffset*/,
+                        float /*worldScale*/,const pane::Sight&,float /*range*/,float /*phase*/,float /*red*/) noexcept {return false;}
     bool effects(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const Sample& frame,ID3D11ShaderResourceView* native,unsigned eyeIndex=2) {
         const auto& f=frame.info;
