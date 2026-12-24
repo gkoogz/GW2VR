@@ -335,9 +335,13 @@ void afterDrag() {
         send(WM_RBUTTONDOWN,MK_RBUTTON);
         physicalRight=false;
         packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP);
-        const auto r=send(WM_RBUTTONUP);
-        if(r.size()!=2 || r[0].message!=WM_RBUTTONDOWN || r[1].message!=WM_RBUTTONUP ||
-           r[0].lParam!=MAKELPARAM(p.x,p.y) || r[1].lParam!=r[0].lParam)++rightMiss;
+        // The hover carries the projected point, the buttons the hand.
+        const auto menuAt=[&](const std::vector<MSG>& r) {
+            return r.size()==3 && r[0].message==WM_MOUSEMOVE && !r[0].wParam && same(lastHover.load(),aim) &&
+                r[1].message==WM_RBUTTONDOWN && r[2].message==WM_RBUTTONUP &&
+                r[1].lParam==MAKELPARAM(p.x,p.y) && r[2].lParam==r[1].lParam;
+        };
+        if(!menuAt(send(WM_RBUTTONUP)))++rightMiss;
         // The hand is rarely still. A click on an item must open its menu
         // all the same. In the world this much travel is a turn.
         physicalRight=true;
@@ -346,10 +350,7 @@ void afterDrag() {
         packet(9,4);packet(-6,-3);
         physicalRight=false;
         packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP);
-        const auto shaky=send(WM_RBUTTONUP);
-        const bool menu=shaky.size()==2 && shaky[0].message==WM_RBUTTONDOWN && shaky[1].message==WM_RBUTTONUP &&
-            shaky[0].lParam==MAKELPARAM(p.x,p.y) && shaky[1].lParam==shaky[0].lParam;
-        if(menu!=panel)++shakyMiss;
+        if(menuAt(send(WM_RBUTTONUP))!=panel)++shakyMiss;
         REQUIRE(PostMessageW(w,WM_KEYDOWN,'E',0x120001));drain();
         if(!gameCursor(&query) || !same(query,screen(aim)))++preKey;
         REQUIRE(PostMessageW(w,WM_KEYUP,'E',0xc0120001));drain();

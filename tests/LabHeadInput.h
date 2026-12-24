@@ -51,7 +51,8 @@ struct HeadInputWindows {
     static bool canFinish(HWND w) {return axis::grip.canFinish(w);}
     static void finish(int direction) {axis::grip.finish(axis::gameWindow.load(),direction);}
     static unsigned pointerSequence() {return axis::actions.refreshes.load();}
-    static bool targeting(HWND w) {return axis::actions.current(w,now());}
+    static bool targeting(HWND w) {return axis::settleDue || axis::actions.current(w,now());}
+    static bool menuOpen() {return axis::popup.blocks(now());}
     static bool idleButtons() {
         if(axis::grip.claimed(axis::gameWindow) || axis::grip.arriving(axis::gameWindow)) return true;
         if(axis::manualRecent() || axis::aiming() || axis::turning()) return false;
@@ -677,6 +678,13 @@ public:
             if(!gripping && !prepare && std::abs(turn)<(rapidYaw?.009:.026) && std::abs(lift)<(rapidPitch?.018:.052)) {
                 if(manualTurn) {++resumed;manualTurn=false;}
                 status="Game camera aligned.";return;
+            }
+            // The first press of a camera drag would close the game's menu.
+            // The view keeps moving, only the source camera waits. A real
+            // right drag is the player's own decision.
+            if(!gripping && Platform::menuOpen()) {
+                if(manualTurn) {++resumed;manualTurn=false;}
+                status="Game menu open.";return;
             }
             if(!allowed) {
                 needPatch=now>=nextPatch;

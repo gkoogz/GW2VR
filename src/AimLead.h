@@ -1,0 +1,160 @@
+#pragma once
+#include "PointerRig.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace vr {
+// The ring is projected into the last camera the game reported. The game
+// may resolve a cast with the next one. Carry the reported camera ahead at
+// its own speed. Position, front and up only, its matrices stay behind.
+class AimLead {
+    using Camera=good_render::Camera;
+    struct Turn {float axis[3]{},angle{};};
+    Camera last_{};
+    Turn turn_{};
+    float shift_[3]{},distance_{};
+    double lastMs_{},sampleMs_{},interval_{};
+    uint64_t generation_{};
+    unsigned repeats_{},frames_{};
+    std::array<float,8> gaps_{};
+    bool moving_{};
+    static constexpr float rad=.01745329252f;
+    static void cross(const float* a,const float* b,float* out) noexcept {
+        out[0]=a[1]*b[2]-a[2]*b[1];out[1]=a[2]*b[0]-a[0]*b[2];out[2]=a[0]*b[1]-a[1]*b[0];
+    }
+    static Turn between(const Camera& a,const Camera& b) noexcept {
+        float ra[3],rb[3];
+        cross(a.up,a.front,ra);cross(b.up,b.front,rb);
+        const float* from[]{ra,a.up,a.front};
+        const float* to[]{rb,b.up,b.front};
+        // The sum of from x to over a turned basis is twice the sine of
+        // the angle along its axis, and the sum of the dots its cosine.
+        float s[3]{},dots=0;
+        for(int k=0;k<3;++k) {
+            float c[3];
+            cross(from[k],to[k],c);
+            for(int i=0;i<3;++i) {s[i]+=.5f*c[i];dots+=from[k][i]*to[k][i];}
+        }
+        const float sine=std::hypot(s[0],s[1],s[2]);
+        Turn t{};
+        if(!(sine>1e-7f))return t;
+        t.angle=std::atan2(sine,.5f*(dots-1));
+        for(int i=0;i<3;++i)t.axis[i]=s[i]/sine;
+        return t;
+    }
+    static void rotate(const Turn& t,float angle,float* v) noexcept {
+        const float s=std::sin(angle),c=std::cos(angle);
+        float side[3];
+        cross(t.axis,v,side);
+        const float along=(t.axis[0]*v[0]+t.axis[1]*v[1]+t.axis[2]*v[2])*(1-c);
+        float out[3];
+        for(int i=0;i<3;++i)out[i]=v[i]*c+side[i]*s+t.axis[i]*along;
+        const float n=std::hypot(out[0],out[1],out[2]);
+        for(int i=0;i<3;++i)v[i]=out[i]/n;
+    }
+    static bool same(const Camera& a,const Camera& b) noexcept {
+        return std::equal(a.position,a.position+3,b.position) &&
+            std::equal(a.front,a.front+3,b.front) && std::equal(a.up,a.up+3,b.up);
+    }
+public:
+    void reset() noexcept {*this={};}
+    // Once per game frame.
+    void sample(double ms,const Camera& now,uint64_t generation) noexcept {
+        if(!frames_ || generation!=generation_ || !(ms>sampleMs_) || ms-sampleMs_>250) {
+            reset();
+            last_=now;lastMs_=sampleMs_=ms;generation_=generation;frames_=1;
+            return;
+        }
+        gaps_[(frames_-1)%gaps_.size()]=float(ms-sampleMs_);
+        ++frames_;
+        sampleMs_=ms;
+        if(same(now,last_)) {++repeats_;return;}
+        interval_=ms-lastMs_;
+        turn_=between(last_,now);
+        for(int i=0;i<3;++i)shift_[i]=now.position[i]-last_.position[i];
+        distance_=std::hypot(shift_[0],shift_[1],shift_[2]);
+        // A long gap, a cut and a camera at rest have no useful speed. The
+        // camera rides up to 14 m behind the player, so a turn moves it far.
+        moving_=interval_<=90 && turn_.angle<=12*rad && distance_<=3 &&
+            (turn_.angle>=.02f*rad || distance_>=.005f);
+        last_=now;lastMs_=ms;repeats_=0;
+    }
+    double frameMs() const noexcept {
+        const auto n=std::min<size_t>(gaps_.size(),frames_?frames_-1:0);
+        if(!n)return 0;
+        auto sorted=gaps_;
+        std::nth_element(sorted.begin(),sorted.begin()+n/2,sorted.begin()+n);
+        return sorted[n/2];
+    }
+    // One repeated report can be a late one, and its age counts as well.
+    // A second one means that the camera has stopped.
+    double lead(unsigned frames) const noexcept {
+        return frames && repeats_<2 ? frames*frameMs()+(sampleMs_-lastMs_) : 0;
+    }
+    Camera at(double leadMs) const noexcept {
+        auto out=last_;
+        if(!(leadMs>0) || !moving_ || repeats_>1)return out;
+        // One limit for both. On its orbit the camera keeps the player in
+        // view only if turn and travel stay in step.
+        const float k=std::min({float(leadMs/interval_),turn_.angle>0?6*rad/turn_.angle:10.f,
+                                distance_>0?1.5f/distance_:10.f});
+        const float angle=turn_.angle*k;
+        rotate(turn_,angle,out.front);rotate(turn_,angle,out.up);
+        for(int i=0;i<3;++i)out.position[i]+=shift_[i]*k;
+        return out;
+    }
+};
+
+// What the pixel of a cast was made with. Kept in memory for one or two
+// frames, never written anywhere.
+struct CastView {
+    unsigned id{};
+    PointerCamera source{};
+    float local[3]{}; // the aimed point in that camera, in metres
+};
+// How far the aimed point would move if the game used one of the next two
+// cameras instead. Sizes a delay in real play without knowing its cause.
+class CastDrift {
+    static constexpr size_t kept=64;
+    CastView cast_{};
+    unsigned seen_{},next_{};
+    double since_{};
+public:
+    struct Lag {
+        std::array<float,kept> metres{},degrees{};
+        unsigned count{};
+        float peakMetres{},peakDegrees{};
+        void add(float m,float d) noexcept {
+            metres[count%kept]=m;degrees[count%kept]=d;++count;
+            peakMetres=std::max(peakMetres,m);peakDegrees=std::max(peakDegrees,d);
+        }
+        float median(std::array<float,kept> v) const noexcept {
+            const auto n=std::min<size_t>(kept,count);
+            if(!n)return 0;
+            std::nth_element(v.begin(),v.begin()+n/2,v.begin()+n);
+            return v[n/2];
+        }
+    } lag[2];
+    // Once per game frame, with the camera as reported.
+    void sample(const CastView& cast,const good_render::Camera& camera,double ms) noexcept {
+        if(cast.id!=seen_) {seen_=cast.id;cast_=cast;next_=0;since_=ms;if(!(cast_.local[2]>0))next_=2;}
+        if(!seen_ || next_>=2)return;
+        if(ms-since_>200) {next_=2;return;}
+        const auto world=[&](const float* position,const float* front,const float* up,float* out) {
+            const float right[]{up[1]*front[2]-up[2]*front[1],up[2]*front[0]-up[0]*front[2],up[0]*front[1]-up[1]*front[0]};
+            for(int i=0;i<3;++i)
+                out[i]=position[i]+cast_.local[0]*right[i]+cast_.local[1]*up[i]+cast_.local[2]*front[i];
+        };
+        const auto& s=cast_.source;
+        float now[3],then[3],origin[3]{},moved[3];
+        for(int i=0;i<3;++i)moved[i]=camera.position[i]-s.position[i];
+        world(origin,s.front,s.up,then);world(moved,camera.front,camera.up,now);
+        float turned=0;
+        for(int i=0;i<3;++i)turned+=(camera.front[i]-s.front[i])*(camera.front[i]-s.front[i]);
+        lag[next_++].add(std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]),
+                         2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned))));
+    }
+};
+} // namespace vr

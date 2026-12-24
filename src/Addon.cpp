@@ -136,6 +136,8 @@ struct Addon {
 #endif
     WalkAvatar aimAvatar{};
     HWND lastAimWindow{};
+    AimLead aimAhead;
+    CastDrift castDrift;
     void releasePointer() {
         lastAimWindow=nullptr;
         pick.clear();
@@ -181,7 +183,11 @@ struct Addon {
         if(!map.projection || !pick.contact.z) return false;
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
-        auto input=PointerInput::bind(map,world.camera,rig);
+        const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        castDrift.sample(axis::castView.load(),world.camera,ms);
+        aimAhead.sample(ms,world.camera,rig.generation);
+        const double lead=aimAhead.lead(settings.aimLead);
+        auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
         axis::followTip(window);
@@ -230,10 +236,13 @@ struct Addon {
         watchingTurn=false;
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
-                char note[196];
-                snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u.",
-                    axis::grip.starts.load(),axis::grip.taps.load(),axis::grip.refused.load(),axis::grip.other.load(),
-                    axis::grip.busy.load(),axis::grip.foreign.load());
+                const auto& g=axis::grip;
+                char note[420];
+                snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
+                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
+                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
             char msg[240];
@@ -621,6 +630,7 @@ struct Addon {
         head.levelMouse(settings.horizontal);
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
+        axis::choose(settings.menuGuard,settings.aimSettle);
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -752,6 +762,21 @@ struct Addon {
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
                             a.polls.load(),a.corrected.load(),a.presented.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    const auto& menu=axis::popup;
+                    if(menu.armed || a.freePolls || a.clickPolls) {
+                        snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
+                            menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
+                            a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(castDrift.lag[0].count) {
+                        const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
+                        snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
+                            n.count,settings.aimLead,aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
+                            n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
+                            f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(a.unavailable) {

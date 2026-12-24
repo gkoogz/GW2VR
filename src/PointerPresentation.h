@@ -28,6 +28,14 @@ struct PresentedPick {
             now,frame.generation,g.epoch,g.travel,frame.sequence,
             int(g.x*g.width),int(g.y*g.height),g.width,g.height,g.orbit};
     }
+    // The same point from the producer's side, before both eyes had it.
+    static PresentedPick aimed(const PointerInput& input,PointerContact hit,uint64_t now) noexcept {
+        const auto lens=input.original.projection.game;
+        if(!input.generation || !lens.valid() || !(hit.z>0 && std::isfinite(hit.z)))return {};
+        PresentedPick p{input.source,{(2*hit.x-1)*lens.tanX*hit.z,(1-2*hit.y)*lens.tanY*hit.z,hit.z},now,input.generation};
+        p.epoch=input.epoch;p.travel=input.travel;p.orbit=input.orbit;
+        return p;
+    }
     bool same(const PresentedPick& b) const noexcept {
         return time && time==b.time && sequence==b.sequence && generation==b.generation &&
             epoch==b.epoch && travel==b.travel && orbit==b.orbit &&
@@ -45,6 +53,11 @@ struct PresentedPick {
            x!=px || y!=py || width!=w || height!=h ||
            int(input.original.field.sourceX*w)!=px || int(input.original.field.sourceY*h)!=py)
             return false;
+        return project(input,w,h,result);
+    }
+    // The point alone, wherever the hand has gone since.
+    bool project(const PointerInput& input,int w,int h,PointerMap::Pixel& result) const noexcept {
+        if(!time || generation!=input.generation)return false;
         const auto lens=input.original.projection.game;
         CameraDelta delta{};
         if(!lens.valid() || !relativeCamera(source.camera(),input.source.camera(),delta))return false;

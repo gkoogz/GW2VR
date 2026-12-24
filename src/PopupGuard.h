@@ -1,0 +1,117 @@
+#pragma once
+#include "HudFrame.h"
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+
+namespace vr {
+// The game closes a context menu on a press anywhere outside it, and the
+// headset starts a camera drag with exactly such a press. Compare how much
+// of the area around the hand the interface covers before and after a
+// right click. Only coverage is read, never text or colour.
+struct PopupChange {
+    // Smallest menu worth protecting, in 4 x 4 pixel cells. A highlighted
+    // name or a pressed button stays below it.
+    static constexpr unsigned menu=160;
+    unsigned before{},added{},changed{};
+    bool valid{};
+    static bool window(uint8_t c) noexcept {return (c&0x40)!=0;}
+    static bool ink(uint8_t c) noexcept {return window(c) || (c&31)>=8;}
+    static PopupChange compare(const HudFrame& a,const HudFrame& b,float u,float v) noexcept {
+        PopupChange out{};
+        const unsigned w=(a.width+3)/4,h=(a.height+3)/4;
+        if(!w || !h || a.width!=b.width || a.height!=b.height || a.generation!=b.generation ||
+           a.coverage.size()!=size_t(w)*h || b.coverage.size()!=a.coverage.size() ||
+           !(u>=0 && u<1 && v>=0 && v<1))return out;
+        const int x=int(u*w),y=int(v*h),rx=int(w)/8,ry=int(h)*7/40;
+        for(int j=std::max(0,y-ry);j<std::min(int(h),y+ry+1);++j)
+            for(int i=std::max(0,x-rx);i<std::min(int(w),x+rx+1);++i) {
+                const auto p=a.coverage[size_t(j)*w+i],q=b.coverage[size_t(j)*w+i];
+                out.before+=window(p);
+                out.added+=window(q) && !window(p);
+                out.changed+=ink(p)!=ink(q);
+            }
+        out.valid=true;
+        return out;
+    }
+    // A click between two letters of a name is still a click on the chat.
+    static bool nearInterface(const HudFrame& f,float u,float v) noexcept {
+        const int w=int((f.width+3)/4),h=int((f.height+3)/4);
+        if(w<=0 || h<=0 || f.coverage.size()!=size_t(w)*h || !(u>=0 && u<1 && v>=0 && v<1))return false;
+        const int x=int(u*w),y=int(v*h);
+        for(int j=std::max(0,y-3);j<std::min(h,y+4);++j)
+            for(int i=std::max(0,x-3);i<std::min(w,x+4);++i)
+                if(ink(f.coverage[size_t(j)*w+i]))return true;
+        return false;
+    }
+};
+
+// Armed by a delivered right click, asked by the head camera before it
+// presses. The mutex is held for microseconds on the game's own threads.
+class PopupGuard {
+    mutable std::mutex lock_;
+    std::shared_ptr<const HudFrame> before_;
+    float u_{},v_{};
+    uint64_t since_{},end_{},sequence_{};
+    unsigned peak_{};
+    bool open_{},unsure_{},looked_{};
+    std::atomic<bool> live_{};
+    void finish() noexcept {live_=false;before_.reset();}
+public:
+    static constexpr uint64_t opening=450; // click, menu and its picture
+    static constexpr uint64_t unknown=4000;
+    static constexpr uint64_t longest=15000;
+    std::atomic<unsigned> armed{},opened{},closed{},paused{};
+    void clear() noexcept {
+        if(!live_)return;
+        std::lock_guard hold(lock_);finish();
+    }
+    void arm(std::shared_ptr<const HudFrame> before,float u,float v,uint64_t now) noexcept {
+        std::lock_guard hold(lock_);
+        before_=std::move(before);u_=u;v_=v;since_=now;end_=now+longest;peak_=0;
+        sequence_=before_?before_->sequence:0;
+        // A menu over an open bag covers nothing new, so coverage cannot
+        // deny it. Then only time and the next press end the pause.
+        const auto still=before_?PopupChange::compare(*before_,*before_,u,v):PopupChange{};
+        unsure_=!still.valid || still.before>=PopupChange::menu;
+        open_=looked_=false;
+        live_=true;++armed;
+    }
+    void update(const std::shared_ptr<const HudFrame>& hud,uint64_t now) noexcept {
+        if(!live_ || !hud)return;
+        std::lock_guard hold(lock_);
+        if(!before_ || hud->sequence<=sequence_)return;
+        sequence_=hud->sequence;
+        if(hud->generation!=before_->generation) {finish();return;}
+        const auto change=PopupChange::compare(*before_,*hud,u_,v_);
+        if(!change.valid) {unsure_=true;return;}
+        if(change.added>=PopupChange::menu) {
+            if(!open_)++opened;
+            open_=true;
+            peak_=std::max(peak_,change.added);
+        } else if(open_) {
+            if(change.added*4<peak_) {++closed;finish();}
+            return;
+        } else if(change.changed>=PopupChange::menu)unsure_=true;
+        // Captured late enough to have shown a menu.
+        if(hud->time>=since_+150 && hud->time<=now)looked_=true;
+    }
+    // The player's own press reaches the menu first, then the game.
+    void press(uint64_t now) noexcept {
+        if(!live_)return;
+        std::lock_guard hold(lock_);
+        end_=std::min(end_,now+250);
+    }
+    bool blocks(uint64_t now) noexcept {
+        if(!live_)return false;
+        std::lock_guard hold(lock_);
+        const auto age=now>=since_?now-since_:0;
+        const bool on=now<end_ && (open_ || age<opening || (age<unknown && (unsure_ || !looked_)));
+        if(!on)finish();
+        else ++paused;
+        return on;
+    }
+};
+} // namespace vr
