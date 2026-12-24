@@ -302,6 +302,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     // Test builds do not look for games and do not touch the real app list.
     if(job.root.empty()) return NoGame;
     if(job.options.testRegistry.empty()) job.options.registerApp=false;
+    answerPages=job.options.answer;
 #else
     Files disk;
 #endif

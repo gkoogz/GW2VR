@@ -132,7 +132,7 @@ if(BUILD_TESTING)
         add_test(NAME Installer-${part} COMMAND InstallerTests ${part} "${CMAKE_CURRENT_BINARY_DIR}/games/${part}" "$<TARGET_FILE:FakeGame>")
         list(APPEND installer_tests Installer-${part})
     endforeach()
-    foreach(part rounds crash guard shipped)
+    foreach(part rounds crash guard windows shipped)
         add_test(NAME InstallerE2E-${part} COMMAND InstallerE2E ${part} "${CMAKE_CURRENT_BINARY_DIR}/games/e2e-${part}"
             "$<TARGET_FILE:FakeGame>" "$<TARGET_FILE:SetupTestA>" "$<TARGET_FILE:SetupTestB>" "$<TARGET_FILE:GW2VR-Setup>")
         list(APPEND installer_tests InstallerE2E-${part})

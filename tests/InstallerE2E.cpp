@@ -9,9 +9,10 @@ fs::path setupA,setupB,shipped;
 const std::wstring testKey=L"Software\\GW2VR-Test\\e2e-"+std::to_wstring(GetCurrentProcessId());
 struct Program {
     PROCESS_INFORMATION p{};
-    Program(const fs::path& exe,const std::wstring& args) {
+    Program(const fs::path& exe,const std::wstring& args,const wchar_t* desktop=nullptr) {
         auto line=quoteArg(exe.wstring())+L" "+args;
         STARTUPINFOW start{sizeof start};
+        start.lpDesktop=const_cast<wchar_t*>(desktop);
         CHECK(CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&start,&p));
     }
     int wait() {
@@ -141,6 +142,33 @@ void guard(const fs::path& root) {
     const auto both=digest(root);
     CHECK(runSetup(setupA,root,L"/install")==NeedsChain && equal(both,digest(root),"consent"));
 }
+// The windows, from the first page to the last, on a desktop nobody sees.
+void windows(const fs::path& root) {
+    const wchar_t name[]=L"GW2VR-Setup-Windows";
+    const auto hidden=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    CHECK(hidden);
+    if(!hidden) return;
+    const auto args=L"/answer /dir "+quoteArg(root.wstring())+L" /log "+quoteArg(logFile.wstring());
+    makeGame(root,{false,false,false,true});
+    const auto before=digest(root);
+    {
+        // Setup waits for the game to close, then carries on.
+        Program game(root/L"Gw2-64.exe",L"3000");
+        Sleep(200);
+        Program setup(setupA,args,name);
+        Sleep(1000);
+        CHECK(!fs::exists(root/slots[0]));
+        CHECK(setup.wait()==Done);
+    }
+    CHECK(identify(inspect(root/slots[0]))==Kind::Ours);
+    CHECK(Program(setupB,args,name).wait()==Done && inspect(root/corePath).version==L"1.1.0.0");
+    CHECK(Program(setupA,args,name).wait()==Cancelled);          // older than installed: the default is no
+    CHECK(Program(setupB,L"/uninstall "+args,name).wait()==Done && equal(before,digest(root),"windows"));
+    makeGame(root,{true,false,true});
+    const auto both=digest(root);
+    CHECK(Program(setupA,args,name).wait()==Cancelled && equal(both,digest(root),"no consent"));
+    CloseDesktop(hidden);
+}
 // The program players get. Stand-in or real contents, the rules are the same.
 void shippedTest(const fs::path& root) {
     CHECK(Program(shipped,L"/verify").wait()==Done);
@@ -179,6 +207,7 @@ int wmain(int argc,wchar_t** argv) {
     if(part==L"rounds") rounds(root);
     else if(part==L"crash") crash(root);
     else if(part==L"guard") guard(root);
+    else if(part==L"windows") windows(root);
     else if(part==L"shipped") shippedTest(root);
     else return 2;
     wipe(root);

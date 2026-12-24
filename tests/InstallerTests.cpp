@@ -248,6 +248,7 @@ void fileTests(const fs::path& root) {
     put(root/L"x.dll",stub(L"FakeReShade.dll")); CHECK(identify(inspect(root/L"x.dll"))==Kind::ReShade);
     put(root/L"x.dll","text"); CHECK(identify(inspect(root/L"x.dll"))==Kind::Unreadable);
     CHECK(sha256("abc",3)=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(runtimeNotice(0).empty() && runtimeNotice(9900).size()>40);
     CHECK(isGame(root) && !isGame(root/L"bin64") && writeError(root)==0);
 
     // Changed files. A foreign loader over ours stays and is reported.
@@ -303,11 +304,12 @@ void fileTests(const fs::path& root) {
     // Settings stay unless asked otherwise. The old settings.txt always stays.
     makeGame(root,{false,false,false,false,true});
     CHECK(run(root,Mode::Install,real).code==Done);
-    put(root/L"addons/GW2VR/GW2VR.log","log");
+    for(const auto* own:{L"GW2VR.log",L"GW2VR.1.log",L"host.txt",L"windows.ini",L"settings.ini.old"}) put(root/home/own,"x");
     put(root/L"addons/GW2VR/runtime/GoodRender/settings.json","{}");
     Choices drop; drop.deleteSettings=true;
     CHECK(run(root,Mode::Uninstall,real,false,drop).code==Done);
-    CHECK(!fs::exists(root/settingsPath) && fs::exists(root/L"addons/GW2VR/settings.txt") && !fs::exists(root/runtimeDir) && !fs::exists(root/L"addons/GW2VR/GW2VR.log"));
+    CHECK(!fs::exists(root/settingsPath) && fs::exists(root/L"addons/GW2VR/settings.txt") && !fs::exists(root/runtimeDir));
+    CHECK(std::distance(fs::directory_iterator(root/home),fs::directory_iterator())==1);
 
     // The Windows app entry, under a test key.
     const Registration key{HKEY_CURRENT_USER,L"Software\\GW2VR-Test\\"+std::to_wstring(GetCurrentProcessId())};

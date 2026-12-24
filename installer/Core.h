@@ -113,6 +113,7 @@ struct Options {
     std::wstring dir,log;
     std::wstring testRegistry;           // test builds only
     int failAt{},dieAt{};                // test builds only
+    bool answer{};                       // test builds only: press the default button
 };
 std::optional<Options> parseArgs(const std::vector<std::wstring>&,bool testBuild,std::wstring& error);
 std::wstring quoteArg(std::wstring_view);

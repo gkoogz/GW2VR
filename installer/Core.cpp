@@ -204,10 +204,12 @@ bool isOurs(const Manifest& m,const std::wstring& path,const FileFacts* f) {
 bool generated(std::wstring_view path) {
     if(!under(path,home)) return false;
     const auto name=lower(path.substr(std::size(home)));
-    return name==L"host.txt" || name==L"imgui.ini" || (name.compare(0,5,L"gw2vr")==0 && name.find(L".log")!=name.npos && name.find(L'\\')==name.npos);
+    return name==L"host.txt" || (name.compare(0,5,L"gw2vr")==0 && name.find(L".log")!=name.npos && name.find(L'\\')==name.npos);
 }
 bool settings(std::wstring_view path) {
-    return same(path,settingsPath) || under(path,std::wstring(runtimeDir)+L"\\GoodRender");
+    // settings.ini with its copies, window places, and Good Render's own options
+    return (under(path,home) && lower(path).compare(0,std::size(settingsPath)-1,lower(settingsPath))==0) ||
+        same(path,std::wstring(home)+L"\\windows.ini") || under(path,std::wstring(runtimeDir)+L"\\GoodRender");
 }
 }
 bool matters(std::wstring_view path,const Manifest& m,const std::vector<Payload>& payloads) {
@@ -479,6 +481,7 @@ std::optional<Options> parseArgs(const std::vector<std::wstring>& args,bool test
         else if(testBuild && name==L"/testregistry") ok=value(o.testRegistry);
         else if(testBuild && name==L"/failat") ok=count(o.failAt);
         else if(testBuild && name==L"/dieat") ok=count(o.dieAt);
+        else if(testBuild && name==L"/answer") o.answer=true;
         else ok=false;
         if(!ok) { error=i<args.size()?args[i]:args.back(); return {}; }
     }
