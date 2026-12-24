@@ -2445,7 +2445,11 @@ void clearGlassSky(Fixture& f) {
     const auto remembered=f.render(back,eye,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
     if(remembered.at(70,50)!=gray || remembered.at(165,50)!=blue)
         std::fprintf(stderr,"Cached cloud %08X and clear sky %08X.\n",remembered.at(70,50),remembered.at(165,50));
-    expect(remembered.at(70,50)==gray && remembered.at(165,50)==blue,"Glass persisted in the sky cube");
+    // The cloud lies within ten degrees of the border of the remembered piece,
+    // where its detail begins to fade into the sky around it.
+    int cloudOff=0;
+    for(int c:{0,8,16}) cloudOff=std::max(cloudOff,std::abs(int(remembered.at(70,50)>>c&255)-int(gray>>c&255)));
+    expect(cloudOff<=8 && remembered.at(165,50)==blue,"Glass persisted in the sky cube");
     f.frame=saved;
     std::puts("PASS: foreground lattice stays in both eyes without a duplicate in direct or retained sky.");
 }

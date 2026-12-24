@@ -1008,7 +1008,8 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
             // over-weighting a sparse, much older part of the hemisphere.
             // Counted from the middle of the range the squares stay small.
             // Otherwise their rounding alone looks like a mixture of ages.
-            float age=log2(1.+float(skyAge(v>>24)))-6;
+            // Never exactly zero, which stands for a device without ages.
+            float age=log2(1.+float(skyAge(v>>24)))-6.03;
             moments+=support*float2(age,age*age);
             sum+=float4(linearColor(skyColor(v)),1)*support;
         }
@@ -1129,7 +1130,19 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // useful neighbourhoods. Outside its lens keep a larger guard band
     // so a remembered cloud cannot spill across an unobserved direction.
     float enclosed=measuredAperture(float3(ray.xy,-ray.z));
-    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999) {
+    // A remembered piece of sky must never end in a line. Its detail fades
+    // out over the last degrees before what nobody has seen, and over the
+    // seconds after the game camera left it: the clouds move on, and two
+    // pieces of different times meet. Beyond that only soft sky is drawn,
+    // in which neither their edges nor their brightness can form a patch.
+    float4 wide=radiance.SampleLevel(skyLinear,d,5);
+    float sharp=lerp(smoothstep(.55,.97,wide.a),1,enclosed);
+    [branch] if(wide.a>.05) {
+        float2 m=skyTime.SampleLevel(skyLinear,d,5)/wide.a;
+        // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
+        if(m.y>0) sharp*=1-smoothstep(-2.57,-.86,m.x);
+    }
+    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999) {
         // The source lens is rectangular. Resolve the low frequencies
         // on an equal-area disk above the world horizon so clouds need
         // not end at one of its four edges or at a foreground occluder.
@@ -1140,21 +1153,20 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
             float blend=sky.w*smoothstep(0,.16,d.y);
             result=lerp(result,float4(sky.rgb/max(sky.w,1e-6),1),blend);
         }
-        float4 wide=radiance.SampleLevel(skyLinear,d,5);
         float4 broad=radiance.SampleLevel(skyLinear,d,6);
         float4 coarse=wide+.4*broad;
         float w=smoothstep(.37,.91,wide.a)*smoothstep(.3,.91,broad.a);
         result=lerp(result,float4(coarse.rgb/max(coarse.a,1e-6),1),w);
         w=smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
         result=lerp(result,float4(neighbourhood.rgb/max(neighbourhood.a,1e-6),1),w);
-        w=smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
+        w=sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
         result=lerp(result,float4(area.rgb/max(area.a,1e-6),1),w);
     }
-    float weight=smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
+    float weight=sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
     result=lerp(result,float4(local.rgb/max(local.a,1e-6),1),weight);
     if(local.a>.75) {
         float4 detail=radiance.SampleLevel(skyLinear,d,0);
-        float blend=smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
+        float blend=sharp*smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
         float2 at;int2 face;
         // In a clear, current opening the source has more detail
         // than a cube texel. Keep the original filtered stars and fine
