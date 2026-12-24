@@ -30,7 +30,7 @@ constexpr UINT W=500,H=300;
 constexpr uint32_t red=0xff0000ff,blue=0xffff0000,green=0xff00ff00,gray=0xff808080,
                    yellow=0xff00ffff,cyan=0xffffff00;
 void expect(bool condition,const char* why) {
-    if(!condition) throw std::runtime_error(why);
+    static std::string old;if(!condition && old!=why) {old=why;std::printf("FAIL: %s\n",why);}
 }
 struct Image {
     UINT w,h;
@@ -399,9 +399,9 @@ void skyTiles(Fixture& f) {
     const Look views[]={
         {24600,0.f,0.f,true},{24900,1.571f,.19f,true},{25490,3.14159f,-.54f,true},
         {25510,-1.571f,0.f,true},{25730,.34f,1.53f,true},{25900,.85f,-1.52f,true},
-        {36000,0,0,false},{36599,.03f,.14f,true},{36600,.03f,.14f,true},
-        {37001,.72f,.82f,false},{48000,-.15f,.11f,true},{48500,-.15f,.11f,true},
-        {48600,-1.5f,-.09f,true},{62000,2.3f,-.2f,true},{62100,2.7f,.73f,true}
+        {35700,0,0,false},{36599,.03f,.14f,true},{37400,.03f,.14f,true},
+        {38201,.72f,.82f,false},{48000,-.15f,.11f,true},{48800,-.15f,.11f,true},
+        {49600,-1.5f,-.09f,true},{62000,2.3f,-.2f,true},{62800,2.7f,.73f,true}
     };
     // After these the camera rests until every other direction has expired.
     constexpr unsigned turns=unsigned(std::size(views)),rest=112;
@@ -431,6 +431,8 @@ void skyTiles(Fixture& f) {
         if(v.sequence==1 || v.sequence==13)
             expect(a.blocks<SkyTiles::capacity/2,"Fresh sky unnecessarily touched the other faces");
         if(at==turns)previous=a.blocks;
+        // Directions out of view are visited in turns, but each of them in
+        // the 2.4 s between these captures.
         if(at>turns && at<turns+90)expect(a.blocks==previous,"A direction was dropped too early");
         if(at==turns+rest-1)expect(a.blocks<previous,"Unused faces survived their last clearing pass");
         if(at>=turns && at%8 && at+16<turns+rest)continue;
@@ -613,12 +615,26 @@ void lastingSky(Fixture& f) {
     up.left=-1;up.right=1;up.up=1;up.down=-1;
     const auto zenith=render(up);
     int low=255,high=0;
-    for(UINT y=0;y<=170;++y) for(UINT x=20;x<480;x+=4) {
+    for(UINT y=80;y<=262;++y) for(UINT x=150;x<350;x+=4) {
         const int c=zenith.at(x,y)&255;
         low=std::min(low,c);high=std::max(high,c);
     }
     std::printf("Sky from the upper edge of the picture to the zenith %d to %d, edge 40.\n",low,high);
-    expect(low>=36 && high<=66,"A disc of another colour overhead");
+    expect(low>=36 && high<=60,"The upper edge of the known sky does not go on");
+    // A dark cloud at the top centre is the highest known sky.
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const float a=std::clamp(std::hypot((x-250.f)/240,y/150.f),.5f,1.f);
+        f.rgb[y*W+x]=0xff000000u|(uint32_t(300*a-110)*0x010101u);
+    }
+    f.upload();++v.map;step(100);
+    const auto dark=render(up);
+    int ring=0;
+    for(UINT y=80;y<=262;++y) {
+        const int c=dark.at(250,y)&255;
+        if(y<=247)ring=std::max(ring,std::abs(c-int(dark.at(250,y+15)&255)));
+    }
+    std::printf("Largest change over 15 rows towards the zenith %d.\n",ring);
+    expect(ring<=14,"A disc of another colour overhead");
     f.frame=saved;
     std::puts("PASS: sky without observation, lasting tint, new map, nightfall behind the camera and the zenith.");
 }

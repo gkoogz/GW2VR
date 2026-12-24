@@ -16,18 +16,22 @@ public:
     // Of 100 ms. paintSky keeps 120 steps of 2 s. An observation can be
     // almost one step older than its own label.
     static constexpr unsigned expiryTicks=2420;
+    // A direction out of view only ages. Two seconds after it was seen it
+    // is refreshed every 0.4 to 0.7 s, not on every capture. The tiles
+    // take turns. paintSky needs a visit within 3 s to change the label.
+    static constexpr unsigned settled=20,pace=4;
     static constexpr uint32_t historyBit=0x80000000u;
     using Commands=std::array<uint32_t,capacity>;
 private:
     // One past the absolute tick. Keep zero as the pristine marker.
-    std::array<uint64_t,capacity> last_{};
+    std::array<uint64_t,capacity> last_{},done_{};
     Commands commands_{};
     unsigned count_{};
     struct Plane { float normal[3]; };
 public:
     const Commands& commands() const noexcept {return commands_;}
     unsigned count() const noexcept {return count_;}
-    void clear() noexcept {last_.fill(0);count_=0;}
+    void clear() noexcept {last_.fill(0);done_.fill(0);count_=0;}
 
     // On each face an unnormalized ray is affine in u,v. A side of
     // the pinhole frustum is a half-space in the same coordinates.
@@ -65,8 +69,12 @@ public:
                 for(unsigned i=0;i<side;++i) {
                     const bool outside=row[0]+dx[0]*i<0 || row[1]+dx[1]*i<0 ||
                                        row[2]+dx[2]*i<0 || row[3]+dx[3]*i<0;
-                    auto& seen=last_[(face*side+j)*side+i];
+                    const auto at=(face*side+j)*side+i;
+                    auto& seen=last_[at];
                     if(outside && !seen)continue;
+                    if(outside && tick>=seen+settled && tick-seen<expiryTicks &&
+                       tick>=done_[at] && tick-done_[at]<pace+at%4)continue;
+                    done_[at]=tick;
                     const auto px=axis*edge+i*block,py=(face%2)*edge+j*block;
                     commands_[count_++]=px|(py<<16)|(outside?historyBit:0u);
                     if(!outside) seen=tick;

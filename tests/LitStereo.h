@@ -1274,13 +1274,13 @@ float2 within(Footprint f,float2 pixel) {
     return float2(e.x*y.y-e.y*y.x,x.x*e.y-x.y*e.x)/area;
 }
 uint addressBits() {return max(1u,firstbithigh(sourceSize.x*sourceSize.y-1)+1u);}
+// Keep real triangles at the same depth, including the floor under
+// particles. Native depth uses .08 / eye-axial distance in metres.
+float behindNative(float w) {return .08/(w+((flags&32u)!=0 ? -.002 : max(.06,.025*w)));}
 void propose(int2 at,uint key,float w,int2 source,float z) {
     if(any(at<0) || any(at>=int2(targetSize))) return;
-    // Keep real triangles at the same depth, including the floor under
-    // particles. Native depth uses .08 / eye-axial distance in metres.
     float d=nativeDepth.Load(int3(at,0));
-    float bias=(flags&32u)!=0 ? -.002 : max(.06,.025*w);
-    if(!(d>=0 && d<.08/(w+bias))) return;
+    if(!(d>=0 && d<behindNative(w))) return;
     if(supersededPose(source,z)) return;
     InterlockedMax(candidates[at],key);
 }
@@ -1296,11 +1296,19 @@ void scatter(uint3 index:SV_DispatchThreadID) {
         if(!(solid>0) || (solid<.998 && z>solid*zFar+max(.035,.004*z))) return;
         if(!any(world.Load(int3(p,0))>0)) return;
     } else if(!(z>=.08 && d<.998) || coveredByEffect(int2(p),d)) return;
+    float2 dst;
+    float w;
+    if(!eyePixel(p,z,dst,w) || !all(dst>=0 && dst<targetSize)) return;
+    // Most pixels lie on a surface the eye already has. Leave before the
+    // neighbours are read if nothing is missing within two eye pixels.
+    float2 corner=round(dst);
+    float4 open=nativeDepth.Gather(skyLinear,(corner-1)/targetSize);
+    open=min(open,nativeDepth.Gather(skyLinear,(corner+float2(1,-1))/targetSize));
+    open=min(open,nativeDepth.Gather(skyLinear,(corner+float2(-1,1))/targetSize));
+    open=min(open,nativeDepth.Gather(skyLinear,(corner+1)/targetSize));
+    if(!any(open<behindNative(w))) return;
     Footprint f;
     if(!footprint(p,z,f)) return;
-    float w=f.w;
-    float2 dst=f.at;
-    if(!all(dst>=0 && dst<targetSize)) return;
     // One deterministic 32-bit winner. Keep the exact source address.
     // Use remaining bits to sort by logarithmic distance. Re-evaluate
     // full precision depth for the winning texel during the resolve.
@@ -1551,15 +1559,15 @@ float4 skyField(float2 p) {
     // where the estimate from this scene ends.
     float4 beyond=0;
     float nearest=-1;
-    [loop] for(uint j=0;j<4*32+64;++j) {
-        uint side=j/32;
-        float2 a=(float2(j%8,side<4?j/8%4:(j-128)/8)+.5)*.25-float2(1,side<4?0:1);
+    [loop] for(uint j=0;j<4*128+256;++j) {
+        uint side=min(j/128,4);
+        float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
-        float4 known=radiance.SampleLevel(skyLinear,dir,5);
+        float4 known=radiance.SampleLevel(skyLinear,dir,4);
         if(known.a<.02) continue;
         float cosine=dot(d,normalize(dir));
         nearest=max(nearest,cosine);
-        beyond+=known*exp2(-7*acos(clamp(cosine,-1,1)));
+        beyond+=known*exp2(-14*acos(clamp(cosine,-1,1)));
     }
     if(beyond.a>0) beyond=float4(beyond.rgb/beyond.a,1)*exp2(-2.5*acos(clamp(nearest,-1,1)));
     if(any(abs(local.xy)-local.z*lens>.46*sqrt(1+lens*lens))) return beyond;
@@ -4049,6 +4057,7 @@ public:
         ctx->CSSetShader(coverageCS_.Get(),nullptr,0);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShaderResources(0,6,input);
+        ctx->CSSetSamplers(0,1,linear_.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,1,candidates_.GetAddressOf(),nullptr);
         ctx->Dispatch((f.width+15)/16,(f.height+15)/16,1);
         ID3D11UnorderedAccessView* noUav=nullptr;
@@ -4206,6 +4215,7 @@ public:
             constexpr UINT clear[4]{};
             ctx->ClearUnorderedAccessViewUint(candidates_.Get(),clear);
             ctx->CSSetShader(coverageCS_.Get(),nullptr,0);
+            ctx->CSSetSamplers(0,1,linear_.GetAddressOf());
             ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
             ctx->CSSetShaderResources(1,2,input+1);
             if(tagged) ctx->CSSetShaderResources(28,2,poses);
