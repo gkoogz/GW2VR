@@ -255,7 +255,16 @@ float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold
     // Leave sparse lettering at its measured coverage, or its antialiased
     // edges would turn into hard steps.
     float plain=max(w.fallback,(1-w.veil)*smoothstep(.16,.46,change))*smoothstep(.45,.95,w.dense);
-    float matte=lerp(plain,1-through,trust);
+    // A soft shadow around lettering dims the scenery evenly and has no
+    // colour of its own. Inside a block that also holds a letter it was
+    // taken as solid paint, and carried a patch of the flat picture's sky
+    // around the text over whatever the eyes see there. Such a texel is
+    // exactly as dark as the game made it, whatever its block says: a block
+    // has one answer for the letter and its shadow together.
+    // Only coloured scenery can tell: any grey is a dimmed grey.
+    float dim=dot(a,b)/max(dot(b,b),1.e-6),top=peak(b),hue=(top-min(b.x,min(b.y,b.z)))/max(top,1.e-3);
+    float shade=dim<1?(1-smoothstep(2/255.,4/255.,peak(abs(a-dim*b))))*smoothstep(.10,.20,top)*smoothstep(.15,.30,hue):0;
+    float matte=lerp(plain,1-through,trust)*(1-shade);
     // Inside solid art a texel may equal the ground. Do not punch it out.
     float own=change>threshold?smoothstep(threshold,threshold+6/255.,change):0;
     float gate=max(own,smoothstep(.80,1,w.cover));
