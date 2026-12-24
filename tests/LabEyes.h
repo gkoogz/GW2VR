@@ -99,6 +99,8 @@ inline std::atomic<float> orbitMetres{},closer{};
 inline std::atomic<bool> liveFront{},frontHeld{},frontStopped{};
 inline std::atomic<bool> levelHorizon{true};
 inline std::atomic<bool> hasLighting{}, continuous{}, extendSky{true};
+// Draw a world of full size into the add-on's own picture (see Eyes::ownPicture).
+inline std::atomic<bool> ownWorld{true};
 inline std::atomic<unsigned> staleAfterMs{650};
 // Last sequence belonging to the previous uninterrupted view of the map.
 inline std::atomic<unsigned> mapThrough{};
@@ -632,6 +634,7 @@ public:
         record_.abort();
         solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
+        for(auto& picture:own_) picture={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
@@ -1098,6 +1101,27 @@ public:
     std::function<void(ID3D11ShaderResourceView*)> beforeWater;
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
+    // The last pass of the world, the display response, reads the whole eye
+    // and writes it again. In the headset picture itself that takes a copy
+    // of the eye to read from. From a picture of the add-on's own it goes
+    // straight into the headset picture, as a scaled world already does
+    // (LitStereoTests finishRoutes: the same colours). That picture has no
+    // fixed type, so display-encoded materials need no copies either,
+    // whatever kind of picture the headset software hands out. Eyes of one
+    // size share one picture.
+    WorldSurface own_[2];
+    unsigned ownResolves_{};
+    WorldSurface::Target ownPicture(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,unsigned index) noexcept {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rt->GetDesc(&view);
+        if(view.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice || index>=2) return {};
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        const EyeSizePair sizes{{{w,h},{w,h}}};
+        unsigned use=index;
+        for(unsigned k=0;k<2;++k) if(const auto t=own_[k].get(0);t.view && t.size==sizes.eye[0]) {use=k;break;}
+        return own_[use].prepare(device.Get(),view.Format,sizes) ? own_[use].get(0) : WorldSurface::Target{};
+    }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
@@ -1105,6 +1129,13 @@ public:
         if(index>=2) return;
         auto* display=rt;
         const UINT outputW=w,outputH=h;
+#ifndef GW2VR_EYE_AUDIT // the audit records the eye before its display response, in place
+        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && mode_ && hasLighting &&
+           lit_.canResolve() && lit_.grades(lighting_)) {
+            scene=ownPicture(ctx,rt,w,h,index);
+            ownResolves_+=scene.view!=nullptr;
+        }
+#endif
         if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;

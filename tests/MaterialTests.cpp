@@ -172,6 +172,55 @@ struct NameCoverTest {
             }
         }
         std::puts("PASS: names behind water, each eye with its own cover, on both threads.");
+        // The whole eye, water, name and display response, drawn in the
+        // headset picture and by way of the add-on's own world picture.
+        {
+            lab::hasLighting=true;
+            const auto bytes=[&](const Image& image) {
+                D3D11_TEXTURE2D_DESC t{};
+                image.texture->GetDesc(&t);
+                t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                ComPtr<ID3D11Texture2D> copy;
+                D3D11_MAPPED_SUBRESOURCE m{};
+                expect(SUCCEEDED(world->CreateTexture2D(&t,nullptr,&copy)),"Whole eye readback");
+                ctx->CopyResource(copy.Get(),image.texture.Get());
+                expect(SUCCEEDED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)),"Read whole eye");
+                std::vector<uint32_t> out(size_t(t.Width)*t.Height);
+                for(UINT y=0;y<t.Height;++y)
+                    std::memcpy(out.data()+size_t(y)*t.Width,static_cast<const uint8_t*>(m.pData)+size_t(m.RowPitch)*y,4*t.Width);
+                ctx->Unmap(copy.Get(),0);
+                for(auto& v:out) v&=0xffffff; // the headset ignores alpha, or the desk opening replaces it
+                return out;
+            };
+            float bend[28]{};
+            for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+            const Image curve(world,{7,1},DXGI_FORMAT_R32G32B32A32_FLOAT,bend);
+            const EyeExtent size{500,300};
+            HudDraw draw;Sample sample;
+            const auto pair=present(world,ctx,draw,sample);
+            std::vector<uint32_t> shot[3];
+            const unsigned before=eyes.ownResolves_;
+            for(int way=0;way<3;++way) {
+                // 0: no display response. 1: in the headset picture. 2: own picture.
+                eyes.lighting_.separated=way!=0;
+                eyes.lighting_.displayCurve=way?curve.view:nullptr;
+                lab::ownWorld=way==2;
+                const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
+                const Image out(world,size,format,old.data());
+                const auto e=eye(0);
+                eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                expect(eyes.ownResolves_-before==(way==2?1u:0u),"The own world picture was used at the wrong time");
+                shot[way]=bytes(out);
+            }
+            lab::ownWorld=true;
+            eyes.lighting_.separated=false;eyes.lighting_.displayCurve=nullptr;
+            size_t graded=0,differ=0;
+            for(size_t i=0;i<shot[1].size();++i) {graded+=shot[0][i]!=shot[1][i];differ+=shot[1][i]!=shot[2][i];}
+            std::printf("Whole eye with water and a name, %ux%u: display response changed %zu pixels, the own world picture %zu.\n",
+                        size.width,size.height,graded,differ);
+            expect(graded>1000,"The display response was not applied");
+            expect(!differ,"The own world picture changed the eye");
+        }
     }
 };
 } // namespace vr
