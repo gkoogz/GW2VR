@@ -7,8 +7,12 @@
 // Which windows of the desktop can be opened, last used first.
 namespace vr::pane {
 struct Facts{HWND window{};DWORD pid{},tid{};LONG_PTR style{},ex{};
-             bool visible{},cloaked{},iconic{},titled{},ours{},shell{},rootLast{},steamvr{};};
-bool listed(const Facts&) noexcept;        // would Windows itself show it for Alt+Tab
+             bool visible{},cloaked{},iconic{},titled{},ours{},shell{},unowned{},steamvr{};};
+// Can it be opened. Not the rule of Alt+Tab: there an open dialog stands for
+// its window, but Windows gives no picture of a window that has an owner
+// (PROBES.md section 1), so the window itself stays the one to pick.
+bool listed(const Facts&) noexcept;
+bool unowned(HWND) noexcept;
 struct Entry{HWND window{};DWORD pid{},tid{};std::wstring title;bool iconic{},elevated{},guarded{};
              unsigned dpi{96};float aspect{1.6f};float logicalWidth{1280};};
 using List=std::shared_ptr<const std::vector<Entry>>;       // most recently used first

@@ -12,17 +12,6 @@ struct Handle{
     ~Handle() {if(h)CloseHandle(h);}
     explicit operator bool() const noexcept {return h!=nullptr;}
 };
-// The window that Alt+Tab shows for this one and everything it owns.
-// After Raymond Chen, 8 October 2007. Bounded, since windows come and go.
-HWND standsFor(HWND window) noexcept {
-    HWND walk=GetAncestor(window,GA_ROOTOWNER);
-    for(int i=0;i<32 && walk;++i) {
-        const HWND next=GetLastActivePopup(walk);
-        if(next==walk || IsWindowVisible(next))return next;
-        walk=next;
-    }
-    return walk;
-}
 DWORD level(HANDLE process) noexcept {     // integrity. 0: Windows does not tell
     Handle token;
     if(!OpenProcessToken(process,TOKEN_QUERY,&token.h))return 0;
@@ -84,8 +73,9 @@ bool listed(const Facts& f) noexcept {
     if(!f.window || f.ours || !f.visible || f.shell || f.cloaked || !f.titled || f.steamvr)return false;
     if(f.ex&WS_EX_APPWINDOW)return true;
     // Windows neither shows nor captures those that must not be activated.
-    return !(f.ex&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)) && f.rootLast;
+    return !(f.ex&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)) && f.unowned;
 }
+bool unowned(HWND window) noexcept {return !GetWindow(window,GW_OWNER);}
 
 Recent::Key Recent::key(HWND window) noexcept {
     Key k{window};
@@ -170,7 +160,7 @@ bool examine(HWND window,Facts& f) noexcept {
     f.style=GetWindowLongPtrW(window,GWL_STYLE);
     f.ex=GetWindowLongPtrW(window,GWL_EXSTYLE);
     f.iconic=IsIconic(window)!=FALSE;
-    f.rootLast=standsFor(window)==window;
+    f.unowned=unowned(window);
     f.titled=GetWindowTextLengthW(window)>0;
     DWORD cloaked=0;
     f.cloaked=SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof cloaked)) && cloaked;

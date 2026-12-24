@@ -237,7 +237,7 @@ Wish tile(int n,uint8_t perSecond=0,uint8_t rank=2) {auto w=wish(n,perSecond,ran
 
 void rules() {
     Facts good;
-    good.window=handle(1);good.visible=good.titled=good.rootLast=true;
+    good.window=handle(1);good.visible=good.titled=good.unowned=true;
     require(listed(good),"An ordinary window belongs in the list");
     auto f=good;f.iconic=true;require(listed(f),"Minimized windows stay in the list");
     f=good;f.visible=false;require(!listed(f),"Hidden");
@@ -246,7 +246,7 @@ void rules() {
     f=good;f.ours=true;require(!listed(f),"The game and everything of its process");
     f=good;f.shell=true;require(!listed(f),"Part of the shell");
     f=good;f.steamvr=true;require(!listed(f),"A mirror of the headset");
-    f=good;f.rootLast=false;require(!listed(f),"Its owner or its dialog stands for it");
+    f=good;f.unowned=false;require(!listed(f),"Windows gives no picture of a window with an owner");
     f.ex=WS_EX_APPWINDOW;require(listed(f),"Owned, but wants to be listed");
     f=good;f.ex=WS_EX_TOOLWINDOW;require(!listed(f),"Tool window");
     f.ex|=WS_EX_APPWINDOW;require(listed(f),"Tool window that wants to be listed");
@@ -257,6 +257,18 @@ HWND hidden(HWND owner=nullptr,DWORD ex=0) {
     const HWND h=CreateWindowExW(ex,L"STATIC",L"",WS_POPUP,0,0,50,50,owner,nullptr,nullptr,nullptr);
     require(h!=nullptr,"Hidden window of the test");
     return h;
+}
+void owners() {
+    // A program with an open dialog: the window stays the one to pick, the
+    // dialog is not offered. Windows' own Alt+Tab does it the other way round.
+    const HWND main=hidden(),dialog=hidden(main),deeper=hidden(dialog);
+    require(unowned(main) && !unowned(dialog) && !unowned(deeper),"Who has an owner");
+    Facts f;
+    f.window=main;f.visible=f.titled=true;f.unowned=unowned(main);
+    require(listed(f),"A window with an open dialog can still be picked");
+    f.window=dialog;f.unowned=unowned(dialog);
+    require(!listed(f),"Its dialog cannot");
+    for(const HWND h:{deeper,dialog,main})DestroyWindow(h);
 }
 void recent() {
     const HWND top=hidden(nullptr,WS_EX_TOPMOST),a=hidden(),b=hidden(),c=hidden(),dialog=hidden(b);
@@ -1068,7 +1080,7 @@ int main(int argc,char** argv) {
     if(kind=="--gates")return gates();
     const double from=ms();
     const auto passed=[&](const char* what) {std::printf("PASS: %s (%.0f s)\n",what,(ms()-from)/1000);};
-    rules();recent();passed("which windows, in which order.");
+    rules();owners();recent();passed("which windows, in which order.");
     rates();passed("rates and budget.");
     nothingLost();sizes();pauses();passed("nothing lost, sizes, pauses.");
     tiles();failures();grown();sums();passed("small pictures, failures, memory.");
