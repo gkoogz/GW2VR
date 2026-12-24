@@ -133,7 +133,7 @@ private:
     // measured from the original camera can be shared across eye views.
     ComPtr<ID3D11PixelShader> gainPS_;
     struct {
-        ComPtr<ID3D11ComputeShader> reduce,refine;
+        ComPtr<ID3D11ComputeShader> reduce,refine,settle;
         ComPtr<ID3D11UnorderedAccessView> sums;
         ComPtr<ID3D11ShaderResourceView> light;
         bool attempted{},valid{};
@@ -1823,6 +1823,27 @@ float lightWeight(Receiver r,float angleTolerance,int2 at,float4 t,float2 delta,
     float2 pair=small ? (32./15.)*saturate(1-abs(delta)) : w*w;
     return t.w>0?coplanar*pair.x*pair.y:0;
 }
+// Round bodies turn away from every measured plane within a hand's
+// breadth. Their nearest measured points still share the material and
+// most of the light. Accept other directions here, close by in space.
+float4 bodyLight(Receiver r,float2 center) {
+    float4 sum=0;
+    [loop] for(int stride=2;stride<=6;stride+=4) {
+        int2 corner=(int2(floor(center/stride))-1)*stride;
+        [loop] for(int row=0;row<4;++row) {
+            [unroll] for(int k=0;k<4;++k) {
+                int2 at=corner+int2(k,row)*stride;
+                float4 t=gainTiles.Load(int3(at,0));
+                float3 n=receiverTiles.Load(int3(at,0)).xyz;
+                float2 w=saturate(1-.25*(at-center)*(at-center)/(stride*stride));
+                float near=saturate(1-length(t.w*fieldRay(at)-r.hit)/(.12+.04*t.w));
+                sum+=float4(t.rgb,1)*(t.w>0?w.x*w.x*w.y*w.y*near*(.1+.9*saturate(dot(n,r.normal))):0);
+            }
+        }
+        if(sum.w>.25) break;
+    }
+    return float4(sum.rgb/max(sum.w,1e-6),smoothstep(0,.25,sum.w));
+}
 // Two independent distances inward must agree with the local change
 // in irradiance. The samples can only confirm a gradient, never paint
 // their own colour. Interpolate along the boundary to avoid tile jumps.
@@ -1964,6 +1985,17 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             ambient*=1-confidence;
         }
         exposure+=remaining*prior.w*prior.rgb;
+        // Give what is still missing the typical light at this range,
+        // height and direction. Unlit texture beside a lit triangle of
+        // the same hill shows every edge of the mesh.
+        float missing=remaining*(1-prior.w);
+        [branch] if(missing>.002) {
+            float4 body=bodyLight(r,center);
+            exposure+=missing*body.a*body.rgb;
+            missing*=1-body.a;
+            float4 typical=typicalLight(r.hit,r.normal,raw);
+            exposure+=missing*typical.a*typical.rgb;
+        }
     }
     // At grazing angles the reference cannot resolve the eye's detail.
     // Restrict the contrast fit to the measured receiver footprint.
@@ -2574,6 +2606,9 @@ public:
             code=compile("refinePlanes","cs_5_0");
             if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
                                                    &planes_.refine))) return false;
+            code=compile("settleLight","cs_5_0");
+            if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
+                                                   &planes_.settle))) return false;
             D3D11_BUFFER_DESC d{};
             d.StructureByteStride=4*sizeof(INT);
             d.ByteWidth=2*27*160*10*d.StructureByteStride;
@@ -2600,6 +2635,8 @@ public:
         // neutral image. Reweight once here, shared by both eyes.
         ctx->CSSetShader(planes_.refine.Get(),nullptr,0);
         ctx->Dispatch((w+63)/64,(h+63)/64,1);
+        ctx->CSSetShader(planes_.settle.Get(),nullptr,0);
+        ctx->Dispatch(1,1,1);
         ID3D11UnorderedAccessView* none=nullptr;
         ID3D11ShaderResourceView* empty=nullptr;
         ctx->CSSetUnorderedAccessViews(6,1,&none,nullptr);
@@ -3058,6 +3095,7 @@ public:
         if(depthFormat!=DXGI_FORMAT_R32_FLOAT && depthFormat!=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) return false;
         Constants data{{0,0,0,1},{},info.zFar,{eye.left,eye.right,eye.down,eye.up},
             {info.lens.tanX,info.lens.tanY},{float(w),float(h)},info.width,info.height,0,1,{},0};
+        sourceWorldUp(info.camera,data.worldUp);
         planes_.valid=w<=maxEyeSide && h<=maxEyeSide && lightAxes(data,info.camera) && preparePlanes();
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);

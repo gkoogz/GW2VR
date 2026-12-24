@@ -953,7 +953,9 @@ void grazingReceiver(Fixture& f) {
     std::fill(eyeDepth.begin(),eyeDepth.end(),.08f);
     auto nearer=f.render(eye,eyeDepth,true,true,W,H,false,true,nullptr,false,nullptr,
                          false,true,false,true,0,false,material.data());
-    expect(nearer.at(145,289)==neutral[0],"Unrelated near wall inherited the ground light");
+    // Only the red blocker was measured this close. The ground is blue-grey.
+    expect(((nearer.at(145,289)>>16)&255)<0x68 && ((nearer.at(145,289)>>8)&255)<0x68,
+           "Unrelated near wall inherited the ground light");
     // At a low source height a narrow highlight is almost edge-on.
     // The eye sees the floor head-on. A near object hides the part of
     // the floor under test from the desktop. A single knot on either
@@ -1139,6 +1141,84 @@ void gamePixelDetail(Fixture& f) {
     expect(std::abs(glow-lit)<.10*lit,"A black material blew up or lost a measured glow");
     f.frame=saved;
 }
+// A folded hillside behind a near post and a turned facet of a round body.
+// The game camera saw neither, so no measurement describes them.
+void unseenFacets(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=44;info.capturedMs=55000;info.generation=16;
+    // Far below the range at which the distant air profile takes over.
+    info.zFar=1000;
+    f.frame.separated=true;
+    auto linear=[](unsigned c) {
+        const double x=(c&255)/255.;
+        return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);
+    };
+    auto code=[](double x) {
+        return unsigned(std::lround(255*(x<=.0031308?12.92*x:1.055*std::pow(x,1/2.4)-.055)));
+    };
+    // The hillside is olive with darker spots, seen through blue air.
+    const uint32_t olive=0xff206070,spot=0xff103038,grey=0xff606060,gold=0xff206898;
+    auto hazy=[&](uint32_t c) {
+        return 0xff000000|code(linear(c)*.7+.02)|code(linear(c>>8)*.7+.04)<<8|code(linear(c>>16)*.7+.10)<<16;
+    };
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool body=x>=60 && x<120,post=x>=220;
+        const uint32_t hill=(x/6+y/6)%3?olive:spot;
+        const float z=body?2.f:post?1.2f:80.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        neutral[i]=body||post?grey:hill;
+        f.rgb[i]=body?gold:post?grey:hazy(hill);
+        // Folds of 40 columns alternate between two directions.
+        const int fold=int(x)%80;
+        const float slope=.32f*(fold<40?fold-20:60-fold);
+        const bool facet=x>=86 && x<94;
+        eyeZ[i]=.08f/(facet?2.08f+.012f*(x-86):body?2.f:post?80+slope:80.f);
+        material[i]=body?grey:post?olive:hill;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Hillside target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No hillside reference");
+    const auto image=f.render(pose(),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    const uint32_t want=hazy(olive);
+    auto channel=[](uint32_t p,int k) {return int((p>>8*k)&255);};
+    auto spread=[&](uint32_t p) {
+        return std::max({channel(p,0),channel(p,1),channel(p,2)})-std::min({channel(p,0),channel(p,1),channel(p,2)});
+    };
+    int off=0,step=0;
+    uint32_t before=0;
+    for(UINT x=270;x<470;x+=40) {
+        // The middle of a fold.
+        const auto p=image.at(x,140);
+        std::printf("%s%06x",x==270?"Hidden folds ":" ",p&0xffffff);
+        for(int k=0;k<3;++k) {
+            off=std::max(off,std::abs(channel(p,k)-channel(want,k)));
+            if(before) step=std::max(step,std::abs(channel(p,k)-channel(before,k)));
+            expect(channel(p,k)<=channel(want,k)+12,"An unseen fold is brighter than the measured hillside");
+        }
+        expect(spread(p)<=std::max(spread(want),spread(hazy(spot))),"An unseen fold is more colourful than the measured hillside");
+        before=p;
+    }
+    const auto turned=image.at(90,140);
+    std::printf(" of %06x, turned facet %06x of %06x.\n",want&0xffffff,turned&0xffffff,gold&0xffffff);
+    expect(off<=20,"An unseen fold has neither light nor haze");
+    expect(step<=8,"Neighbouring folds switch between lit and unlit");
+    expect(channel(turned,0)-channel(turned,2)>50,"A turned facet of a lit body stayed unlit");
+    f.frame=saved;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1178,6 +1258,12 @@ void remoteSupport(Fixture& f) {
         return f.render(eye,eyeDepth,true,true,W,H,false,true,nullptr,false,nullptr,
                         false,true,false,true,0,false,neutral.data());
     };
+    // Without evidence of its own a surface gets the typical light around
+    // it. That is weaker and less coloured than what the game measured.
+    auto typical=[&](uint32_t p) {
+        const int b=(p>>16)&255,g=(p>>8)&255,r=p&255;
+        return b<=0xa0-6 && g<=0x90 && r<=0x80+6 && r>=0x50 && b-r<=0xa0-0x80-6;
+    };
     int worst=0;
     for(UINT size:{128u,100u}) {
         setup(size);
@@ -1186,11 +1272,12 @@ void remoteSupport(Fixture& f) {
             for(UINT y=214;y<275;y+=3) for(UINT x=425;x<480;x+=3)
                 for(int bit:{0,8,16}) worst=std::max(worst,std::abs(
                     int((color.at(x,y)>>bit)&255)-int((lit>>bit)&255)));
-            expect(view(dx,5).at(450,251)==base,"Light transferred to a lower storey");
+            expect(typical(view(dx,5).at(450,251)),"Light transferred to a lower storey");
         }
     }
     setup(0);
-    expect(view(0,0).at(450,251)==base,"Plane illumination survived its evidence");
+    for(int bit:{0,8,16})
+        expect(std::abs(int((view(0,0).at(450,251)>>bit)&255)-0x50)<=6,"Plane illumination survived its evidence");
     std::printf("Remote floor, either eye, maximum receiver error %d/255.\n",worst);
     expect(worst<=5,"Foreground silhouettes darkened a remote continuing surface");
     // A locally observed shadow takes precedence over the average light
@@ -1205,7 +1292,7 @@ void remoteSupport(Fixture& f) {
         auto p=im.at(450,283);
         std::printf("Covered shadow behind moving wall, observed red channel %u/255.\n",p&255);
         expect(std::abs(int(p&255)-48)<=9,"A known real shadow vanished behind a moving blocker");
-        expect(view(dx,5).at(450,283)==base,"Shadow crossed floors during a pan");
+        expect(typical(view(dx,5).at(450,283)),"Shadow crossed floors during a pan");
     }
     // The earlier shadow reaches the right edge of its observing lens.
     // Pan across that edge on a single unobstructed piece of floor. The
@@ -4246,7 +4333,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4358,6 +4445,7 @@ int main(int argc,char** argv) try {
     stationaryReference(f);
     grazingReceiver(f);
     gamePixelDetail(f);
+    unseenFacets(f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);
