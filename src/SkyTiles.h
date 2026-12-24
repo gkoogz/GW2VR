@@ -34,6 +34,8 @@ public:
     const Commands& commands() const noexcept {return commands_;}
     unsigned count() const noexcept {return count_;}
     void clear() noexcept {last_.fill(0);done_.fill(0);count_=0;}
+    // Visit all known directions in the next plan.
+    void revisit() noexcept {done_.fill(0);}
 
     // On each face an unnormalized ray is affine in u,v. A side of
     // the pinhole frustum is a half-space in the same coordinates.

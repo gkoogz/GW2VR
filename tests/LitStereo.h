@@ -113,7 +113,12 @@ private:
         // cannot skip the relabelling of an observation.
         uint64_t clock{};
         SkyGain gain{};
-        bool attempted{},pending{},active{},filtered{};
+        // When the last tint and the last complete sky bands were drawn.
+        uint64_t tintAt{},bandsAt{};
+        bool attempted{},pending{},active{},filtered{},tinted{},bands{};
+        static constexpr uint64_t borrowMs=2000;
+        // None within one capture, so both eyes get the same guess.
+        float follow() const noexcept {return tinted?1.f-std::exp(-float(clock-tintAt)*.0005f):1.f;}
         float tick() const noexcept {return float(clock/100%SkyGain::cycle);}
     } dome_;
     ComPtr<ID3D11Device> device_;
@@ -1089,7 +1094,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // of sky at this elevation is a better background than the
     // empty eye target. Require current exterior evidence. This
     // fallback writes no geometry, depth or observed sky history.
-    else if(tint.a>0 && (flags&256u)!=0 && ray.z<-.0001) {
+    else if(tint.a>0 && (flags&262400u)!=0 && ray.z<-.0001) {
         float2 beyond=(abs(ray.xy)+ray.z*lens)*rsqrt(1+lens*lens);
         float outer=smoothstep(0,.045,max(beyond.x,beyond.y)*rsqrt(dot(ray,ray)));
         result.a=max(result.a,outer*average.a*smoothstep(-.12,-.035,d.y));
@@ -1443,13 +1448,13 @@ float4 skyTint() {
     if(tint.a!=0 || (flags&64u)==0) return tint;
     float4 last=lastTint.Load(int3(0,0,0));
     if(last.a!=0 && last.a>-1.001) return float4(last.rgb,-1);
-    if((flags&256u)==0) return 0;
+    if((flags&256u)==0) return last;
     float range=0;
     [loop] for(int i=0;i<576;++i) {
         float z=readZ((float2(i%32,i/32)+.5)/float2(32,18));
         if(z<.998) range=max(range,z);
     }
-    if(!(range>0)) return 0;
+    if(!(range>0)) return last;
     float4 sum=0;
     [loop] for(int k=0;k<576;++k) {
         float2 uv=(float2(k%32,k/32)+.5)/float2(32,18);
@@ -1458,8 +1463,11 @@ float4 skyTint() {
         if(!(z>0 && z<.998) || !all(isfinite(c))) continue;
         sum+=float4(linearColor(c),1)*pow(z/range,6);
     }
-    // The odd weight keeps this guess from being remembered as a tint.
-    return float4(sum.rgb/sum.w,-1.002);
+    if(!(sum.w>0)) return last;
+    // The samples land on other scenery with every turn. Follow slowly,
+    // or the whole sky flickers. The odd weight tells a guess from a tint.
+    float share=last.a!=0 ? lastTint.Load(int3(1,0,0)).x : 1;
+    return float4(lerp(last.rgb,sum.rgb/sum.w,share),-1.002);
 }
 float4 broadSky() {
     if(any(sourceSize<128)) return 0;
@@ -1563,18 +1571,21 @@ float4 skyField(float2 p) {
     // or before. Its share falls with the distance, so no edge is left
     // where the estimate from this scene ends.
     float4 beyond=0;
+    float evidence=0;
     [loop] for(uint j=0;j<4*128+256;++j) {
         uint side=min(j/128,4);
         float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
         float4 known=radiance.SampleLevel(skyLinear,dir,4);
         float inverse=rsqrt(dot(dir,dir)); // cubed, the solid angle of the cell
+        evidence+=known.a;
         beyond+=known*exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
     }
     // The sum itself tells the distance: about 4.3 inside the known sky
     // and 14 powers of two less per radian. A cell that just comes into
     // view adds its share smoothly instead of moving the nearest edge.
-    if(beyond.a>0) beyond=float4(beyond.rgb/beyond.a,1)*pow(saturate(beyond.a/4.3),2.5/14);
+    // The last remains of a fading memory count less and less.
+    if(beyond.a>0) beyond=float4(beyond.rgb/beyond.a,1)*pow(saturate(beyond.a/4.3),2.5/14)*smoothstep(0,8,evidence);
     if(any(abs(local.xy)-local.z*lens>.46*sqrt(1+lens*lens))) return beyond;
     const int nx=40,ny=24;
     const float falloff=64;
@@ -1633,6 +1644,7 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
         // Beyond the highest or lowest known sky the colour of that edge
         // goes on. An exponential weight does not depend on the distance.
         float4 edges=0,known=0;
+        float evidence=0;
         [loop] for(uint k=0;k<48*24;k++) {
             float2 uv=(float2(k%48,k/48)+.5)/float2(48,24);
             if(!farSample(readZ(uv))) continue;
@@ -1644,6 +1656,7 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
             sum+=linearColor(c)*w;
             weight+=w;
             edges+=float4(linearColor(c),1)*exp2(-30*abs(delta));
+            evidence+=1;
         }
         [loop] for(uint j=0;j<5*128;j++) {
             // Remembered sky counts as well, over the upper half cube.
@@ -1656,11 +1669,15 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
                 float delta=normalize(dir).y-elevation;
                 known+=seen*exp2(-120*delta*delta);
                 edges+=seen*exp2(-30*abs(delta));
+                evidence+=seen.a;
             }
         }
         if(!(edges.a>0)) return 0;
         known+=float4(sum,weight)+.02*edges;
-        return float4(known.rgb/known.a,max(smoothstep(.01,2,weight),.001));
+        // The last remains of a fading memory hand over to the last tint.
+        float4 last=lastTint.Load(int3(0,0,0));
+        float share=last.a!=0 ? smoothstep(0,1,evidence) : 1;
+        return float4(lerp(last.rgb,known.rgb/known.a,share),max(smoothstep(.01,2,weight),.001));
     }
     if(edge>=4 && edge<20) {
         // Sample the sea plane at half-octave intervals. A single mean
@@ -2385,7 +2402,9 @@ float4 ps(float4 p:SV_Position):SV_Target {
     float z=0;
     bool reconstructed=false;
     if((flags&1u)!=0 && !((flags&16u)!=0 && d>0)) reconstructed=resolveScene(ray,map,d,uv,z);
-    if((flags&2048u)!=0 && d==0 && (!reconstructed || z==0)) {
+    // A capture without a separated scene (262144) borrows the sky of the
+    // one before, but keeps its own picture with the effects in front.
+    if((flags&264192u)!=0 && d==0 && (!reconstructed || (z==0 && (flags&2048u)!=0))) {
         float altitude=dot(float3(ray.xy,-ray.z),worldUp);
         bool revealed=false;
         [branch] if(!reconstructed && altitude<.16*length(ray))
@@ -3639,7 +3658,8 @@ public:
             d.Width/=16;d.Height/=16;
             check(device_->CreateTexture2D(&d,nullptr,map.ReleaseAndGetAddressOf()),"Sky anchors");
             check(device_->CreateUnorderedAccessView(map.Get(),nullptr,&dome_.anchor),"Sky anchor output");
-            d.Width=d.Height=1;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            // The tint, and beside it how far a guess may follow the scenery.
+            d.Width=2;d.Height=1;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             check(device_->CreateTexture2D(&d,nullptr,&dome_.lastTint),"Last sky tint");
             check(device_->CreateShaderResourceView(dome_.lastTint.Get(),nullptr,&dome_.lastTintView),"Last sky tint view");
             D3D11_BUFFER_DESC g{};
@@ -3681,13 +3701,14 @@ public:
             srv.Format=fmt;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
             srv.TextureCube.MipLevels=d.MipLevels;
             check(device_->CreateShaderResourceView(field.Get(),&srv,&dome_.radiance),"Sky radiance");
-            // The spread is a small difference of large squares, so half
-            // precision is only for a device that cannot filter more.
+            // The spread is a small difference of large squares, and half
+            // precision flickers. A device that cannot filter more does
+            // without: an unbound time shows no mixture of ages.
             constexpr auto precise=DXGI_FORMAT_R32G32_FLOAT;
             constexpr UINT needed=D3D11_FORMAT_SUPPORT_MIP_AUTOGEN|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|
                 D3D11_FORMAT_SUPPORT_TEXTURECUBE|D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW;
-            const bool fine=SUCCEEDED(device_->CheckFormatSupport(precise,&support)) && (support&needed)==needed;
-            d.Format=base.Format=srv.Format=fine?precise:DXGI_FORMAT_R16G16_FLOAT;
+            if(FAILED(device_->CheckFormatSupport(precise,&support)) || (support&needed)!=needed) return;
+            d.Format=base.Format=srv.Format=precise;
             field.Reset();
             check(device_->CreateTexture2D(&d,nullptr,&field),"Sky time distribution");
             check(device_->CreateUnorderedAccessView(field.Get(),&base,&dome_.timeBase),"Sky time output");
@@ -3740,9 +3761,10 @@ public:
             ctx->ClearUnorderedAccessViewUint(dome_.change.Get(),zero);
             dome_.evidence={};dome_.nextPoll=0;dome_.pending=false;
             dome_.clock=0;dome_.gain={};
+            dome_.tinted=dome_.bands=false;
         }
         if(elsewhere) {
-            constexpr float none[4]{};
+            constexpr float none[8]{};
             ctx->UpdateSubresource(dome_.lastTint.Get(),0,nullptr,none,sizeof none,0);
         }
         dome_.clock+=std::min<uint64_t>(gap,2500);
@@ -3751,7 +3773,11 @@ public:
         ctx->UpdateSubresource(dome_.gains.Get(),0,nullptr,dome_.gain.table.data(),0,0);
         unsigned blocks=0;
         if(auto* plan=dome_.tiles.get()) {
+            const bool resumed=filtered && !dome_.filtered;
             if(reset) plan->clear();
+            // The cube is cleared below. Fill every known direction at
+            // once, not when its turn comes.
+            else if(resumed) plan->revisit();
             plan->plan(data.axisX,data.axisY,data.axisZ,data.lens,dome_.clock);
             blocks=plan->count();
             if(blocks) {
@@ -3760,10 +3786,10 @@ public:
                 data.flags|=131072u;
                 // Never leave unobserved pixels from a different scene
                 // or from a prior period with filtering turned off.
-                if(filtered && (reset || !dome_.filtered)) {
+                if(filtered && (reset || resumed)) {
                     constexpr float clear[4]{};
                     ctx->ClearUnorderedAccessViewFloat(dome_.base.Get(),clear);
-                    ctx->ClearUnorderedAccessViewFloat(dome_.timeBase.Get(),clear);
+                    if(dome_.timeBase) ctx->ClearUnorderedAccessViewFloat(dome_.timeBase.Get(),clear);
                 }
             }
         }
@@ -3800,7 +3826,7 @@ public:
             ctx->CSSetShaderResources(6,1,empty);
             ctx->CSSetUnorderedAccessViews(6,1,noUav,nullptr);
             ctx->GenerateMips(dome_.radiance.Get());
-            ctx->GenerateMips(dome_.moments.Get());
+            if(dome_.moments) ctx->GenerateMips(dome_.moments.Get());
         }
         ctx->CSSetConstantBuffers(0,1,&noCB);
         if(blocks)ctx->CSSetConstantBuffers(4,1,&noCB);
@@ -3829,6 +3855,12 @@ public:
         return {dome_.view.Get(),dome_.filtered?dome_.radiance.Get():nullptr,
                 dome_.filtered?dome_.moments.Get():nullptr,dome_.stats.Get(),
                 dome_.tiles?dome_.tiles->count():0};
+    }
+    // As on a device that cannot filter the ages.
+    bool withoutSkyAges() {
+        const bool had=prepareDome() && dome_.moments;
+        dome_.moments.Reset();dome_.timeBase.Reset();
+        return had;
     }
 #endif
     bool domeActive() const noexcept {return dome_.active;}
@@ -4158,6 +4190,10 @@ public:
         }
         dome_.active=false;
         if(holesOnly && soften) updateDome(ctx,frame,data);
+        const bool borrowed=dome_.active && !frame.separated && dome_.bands &&
+                            dome_.clock-dome_.bandsAt<=Dome::borrowMs;
+        if(borrowed) data.flags|=262144u;
+        const bool angular=(data.flags&264192u)!=0;
         lab::passMark(6,eyeIndex);
         const bool carryLight=holesOnly && frame.separated && !fp && mode==1 &&
                               prepareGain(w,h,target.Format);
@@ -4262,11 +4298,11 @@ public:
             ctx->PSSetShaderResources(6,1,dome_.view.GetAddressOf());
             ctx->PSSetConstantBuffers(5,1,dome_.gains.GetAddressOf());
         }
-        if((data.flags&2048u)!=0) {
+        if(angular) {
             ctx->PSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
             ctx->PSSetShaderResources(26,1,dome_.moments.GetAddressOf());
         }
-        if(planes || (data.flags&2048u)!=0) ctx->PSSetSamplers(0,1,linear_.GetAddressOf());
+        if(planes || angular) ctx->PSSetSamplers(0,1,linear_.GetAddressOf());
         if(soften || atmosphere) {
             // gatherSky samples the captured colour, depth and dome in
             // the source camera. Only the later lookups use an eye ray.
@@ -4275,12 +4311,17 @@ public:
             // every write either replaces the key or invalidates it.
             const bool share=carryLight && measured(frame);
             const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u|8192u);
-            if(!share || reference_.bandFlags!=bandFlags) {
+            if(!borrowed && (!share || reference_.bandFlags!=bandFlags)) {
                 const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandRows),0,1};
                 ctx->RSSetViewports(1,&bands);
                 ctx->OMSetRenderTargets(1,bandsRT_.GetAddressOf(),nullptr);
                 ctx->PSSetShader(skyPS_.Get(),nullptr,0);
-                if(dome_.active) ctx->PSSetShaderResources(17,1,dome_.lastTintView.GetAddressOf());
+                if(dome_.active) {
+                    const float follow[4]{dome_.follow()};
+                    const D3D11_BOX beside{1,0,0,2,1,1};
+                    ctx->UpdateSubresource(dome_.lastTint.Get(),0,&beside,follow,sizeof follow,0);
+                    ctx->PSSetShaderResources(17,1,dome_.lastTintView.GetAddressOf());
+                }
                 ctx->Draw(3,0);
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
                 if(dome_.active) ctx->PSSetShaderResources(17,1,none);
@@ -4291,7 +4332,10 @@ public:
                     bands_->GetResource(&drawn);
                     const D3D11_BOX tint{0,3,0,1,4,1};
                     ctx->CopySubresourceRegion(dome_.lastTint.Get(),0,0,0,0,drawn.Get(),0,&tint);
+                    dome_.tintAt=dome_.clock;dome_.tinted=true;
                 }
+                dome_.bands=(data.flags&2368u)==2368u;
+                dome_.bandsAt=dome_.clock;
                 reference_.bandFlags=share?bandFlags:~0u;
 #ifdef GW2VR_TEST_MIRROR_INPUTS
                 ++bandDraws;
@@ -4335,11 +4379,11 @@ public:
                                               [&](uint8_t tag){return actors.moved.has(tag);});
         if(neighbours) ctx->PSSetShaderResources(33,1,none);
         lab::eyeMark(7+7*eyeIndex);
-        if(planes || (data.flags&2048u)!=0) {
+        if(planes || angular) {
             ID3D11SamplerState* blank=nullptr;
             ctx->PSSetSamplers(0,1,&blank);
         }
-        if((data.flags&2048u)!=0) {
+        if(angular) {
             ctx->PSSetShaderResources(19,1,none);
             ctx->PSSetShaderResources(26,1,none);
         }

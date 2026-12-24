@@ -442,6 +442,7 @@ if(BUILD_TESTING)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff ActionAim CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
         PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
+    set_tests_properties(SkySteadySoftware PROPERTIES TIMEOUT 180)
     set_tests_properties(ShorelineSoftware PROPERTIES TIMEOUT 40)
     set_tests_properties(DrawBatch PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 90)
     add_executable(BakeStereo tools/BakeStereo.cpp)
