@@ -23,11 +23,16 @@ public:
         bool live{};   // the previous headset frame showed a live pair
         bool scene{};  // the last pair can be drawn again at a new pose
         uint64_t now{};
+        bool background{}; // the game lost the Windows foreground
+        bool minimised{};
     };
     static constexpr uint64_t fadeMs=220;
     // A closed map normally resumes within a few captures. If the world
     // does not return, show the game itself instead of a still scene.
     static constexpr uint64_t patienceMs=1500;
+    // A game in the background delivers scenes late or not at all, and the
+    // notice already says why. Changing to a flat picture would not help.
+    static constexpr uint64_t backgroundPatienceMs=5000;
     static constexpr float mapRoom=.62f;
 
     void reset() noexcept {*this={};}
@@ -36,7 +41,12 @@ public:
         const bool waiting=!in.live && !in.travel && in.panel==GamePanel::Ordinary && in.scene;
         if(!waiting)waitingSince_=0;
         else if(!waitingSince_ || in.now<waitingSince_)waitingSince_=in.now;
-        const bool overdue=waiting && in.now-waitingSince_>=patienceMs;
+        // Back in front, the next scene gets the ordinary wait of its own.
+        if(waiting && background_ && !in.background)waitingSince_=in.now;
+        background_=in.background;
+        const bool still=in.background && (in.minimised || !in.color);
+        const bool overdue=waiting && !still &&
+            in.now-waitingSince_>=(in.background?backgroundPatienceMs:patienceMs);
         const bool ordinary=in.color && in.panel==GamePanel::Ordinary && !in.travel && !in.live &&
                             (!in.scene || overdue);
         takes_=in.color && (in.panel!=GamePanel::Ordinary || ordinary);
@@ -73,6 +83,6 @@ public:
 private:
     float pane_{},room_{};
     uint64_t last_{},waitingSince_{};
-    bool takes_{};
+    bool takes_{},background_{};
 };
 } // namespace vr

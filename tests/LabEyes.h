@@ -117,6 +117,23 @@ struct SceneContinuity {
     }
 };
 
+// The game lost the Windows foreground. Written by the headset worker.
+inline std::atomic<bool> backgroundGame{};
+// A game in the background delivers older scenes. Show those rather than
+// change between the live view, a held one and the flat picture. Display
+// only: they are treated as late, which keeps pointer and steering off.
+struct BackgroundAge {
+    static constexpr unsigned limitMs=1500;
+    static constexpr uint64_t settleMs=2000;
+    uint64_t seen{};
+    unsigned limit(bool background,unsigned ordinary,uint64_t age,uint64_t now) noexcept {
+        if(background)seen=now;
+        // Once back in front, wait for the first scene of ordinary age.
+        else if(age<=ordinary || now-seen>=settleMs)seen=0;
+        return seen ? std::max(ordinary,limitMs) : ordinary;
+    }
+};
+
 // Retiring a capture can free thousands of buffers and texture leases.
 // Keep this off the presentation path, and never allow a queue to grow.
 // Only CPU-side data crosses this boundary, after the renderer has stopped
@@ -217,6 +234,7 @@ class Eyes {
     }
     ULONGLONG liveTime_{},nextTime_{};
     SceneContinuity continuity_;
+    BackgroundAge backgroundAge_;
     bool delayed_{},pointerReady_{};
     unsigned sequence_{}, building_{};
 #ifdef GW2VR_EYE_AUDIT
@@ -801,7 +819,8 @@ public:
         const unsigned mapEnd=mapThrough.load();
         const bool oldWorld=mapEnd && sequence_<=mapEnd;
         const bool chase=walking && followAvatar;
-        const bool late=age>staleAfterMs.load();
+        const unsigned ordinaryAge=staleAfterMs.load();
+        const bool late=age>backgroundAge_.limit(backgroundGame.load(),ordinaryAge,age,now);
         const bool blocked=menuActive_ || oldWorld;
         // The new pose still renders both eyes from the same native scene.
         // Never let a late packet start a world, bridge a map or authorize aim.
@@ -809,6 +828,7 @@ public:
                           show && !blocked && !failed && !discard;
         delayed_=continuity_.bridge(active,fresh.generation,late,liveTime_,stats_.adoptedAt,now);
         const bool stale=continuous && !manual && (blocked || (late && !delayed_));
+        if(active && !stale && age>ordinaryAge)delayed_=true;
         // A held scene keeps the timing of its last live pair. Starting a
         // null pair would expire objects that are still on display.
         const bool holding=stale && canHold();

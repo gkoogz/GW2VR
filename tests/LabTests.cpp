@@ -853,6 +853,43 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::atomic_store(&queuedBatch,std::move(expiredScene));
     waitFor(session,[]{return consumedBatch==87 && !lab::shown && !lab::avatarActive;},
             "Geometry beyond the display deadline did not retire");
+    {
+        // The limit alone. It lasts until the first scene of ordinary age.
+        lab::BackgroundAge b;
+        expect(b.limit(false,650,900,1000)==650 && b.limit(true,650,900,1010)==1500 &&
+               b.limit(false,650,900,1300)==1500 && b.limit(false,650,640,1310)==650 &&
+               b.limit(false,650,900,1320)==650,"Wrong display limit around a return to the game");
+        b.limit(true,650,900,2000);
+        expect(b.limit(false,650,900,3999)==1500 && b.limit(false,650,900,4000)==650 &&
+               b.limit(true,2000,900,5000)==2000,"The background limit never ended or shortened a longer one");
+    }
+    // The game goes to the background. No scene is current any more, so the
+    // bridge above cannot help, and scenes keep arriving a second late.
+    auto older=[&](unsigned seq) {
+        auto scene=walkingPanel(seq,8.f);
+        scene->time-=1100;
+        std::atomic_store(&queuedBatch,std::move(scene));
+        waitFor(session,[&]{return consumedBatch==seq;},"A background packet jammed the stream");
+    };
+    older(88);
+    expect(!lab::shown && !lab::avatarActive,"An old scene went live in the foreground");
+    const HWND stand=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,nullptr,nullptr);
+    expect(stand!=nullptr,"No stand-in for the game window");
+    session.gameWindow(stand); // never in front, so the game counts as unfocused
+    waitFor(session,[&]{return session.focus().lost && lab::backgroundGame;},"Lost focus was not noticed");
+    for(unsigned seq=89;seq<=91;++seq) {
+        older(seq);
+        expect(lab::shown==seq && !lab::avatarActive && !std::isfinite(lab::observerYaw.load()),
+               "A background scene was refused or steered from old geometry");
+    }
+    session.gameWindow(nullptr);
+    waitFor(session,[&]{return !session.focus().lost && !lab::backgroundGame;},"The return was not noticed");
+    older(92);
+    expect(lab::shown==92 && !lab::avatarActive,"The view flipped between the return and the first fresh scene");
+    std::atomic_store(&queuedBatch,walkingPanel(93,8.f));
+    waitFor(session,[]{return lab::shown==93 && lab::avatarActive;},"Input did not return with a fresh scene");
+    DestroyWindow(stand);
+    std::puts("PASS: scenes 1.1 s old stay on display in the background, without input, and normal limits return.");
     session.selectGeometry(false);
     lab::staleAfterMs=4000;
     std::puts("PASS: head tracking through late captures, independent input cutoff, bounded expiry and recovery.");

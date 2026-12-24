@@ -34,10 +34,10 @@ add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
-    src/CurvedScreen.cpp src/MenuFeed.cpp
+    src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp
     src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
-target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32)
+target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32)
 add_library(vr STATIC src/Session.cpp)
 target_link_libraries(vr PUBLIC video OpenXR::openxr_loader)
 add_library(GW2VR SHARED src/Addon.cpp)
@@ -263,6 +263,14 @@ if(BUILD_TESTING)
     target_compile_options(StageTests PRIVATE /W4)
     add_test(NAME Stage COMMAND StageTests)
     set_tests_properties(Stage PROPERTIES LABELS "offline-vr" TIMEOUT 60 RUN_SERIAL TRUE)
+    # Lost focus: when the notice shows, where it hangs, how both eyes see it.
+    add_executable(FocusNoticeTests tests/FocusNoticeTests.cpp tests/FakeXR.cpp src/Session.cpp)
+    target_include_directories(FocusNoticeTests PRIVATE tests ${openxr_SOURCE_DIR}/include)
+    target_link_libraries(FocusNoticeTests PRIVATE video)
+    target_compile_options(FocusNoticeTests PRIVATE /W4)
+    add_test(NAME FocusNotice COMMAND FocusNoticeTests)
+    add_test(NAME FocusNoticeSession COMMAND FocusNoticeTests --session)
+    set_tests_properties(FocusNotice FocusNoticeSession PROPERTIES LABELS "offline-vr" TIMEOUT 60 RUN_SERIAL TRUE)
     add_executable(LabTests tests/LabTests.cpp src/Session.cpp tests/FakeXR.cpp)
     target_include_directories(LabTests PRIVATE tests ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(LabTests PRIVATE GW2VR_LAB GW2VR_TEST_HANDOFF)
