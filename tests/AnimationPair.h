@@ -206,6 +206,13 @@ private:
         if(old.enabled && old.frame && old.frame->scene==feed_->scene && feed_->confirmed(*old.frame)) {
             s.carried=old.frame;
             s.incoming=old.kept;
+        } else if(s.lane==Lane::Player && old.enabled && old.frame) {
+            // The pose on display was rewritten for the old scene from one
+            // drawn two captures ahead. This scene holds it under its own
+            // numbers. A pose at least that new counts as shown already,
+            // whatever its age, or its own older frame would put him back.
+            const auto own=std::atomic_load(&feed_->completePlayer);
+            if(own && own->scene==feed_->scene && own->time>=old.frame->time && feed_->confirmed(*own)) s.carried=own;
         }
     }
     // True if this pair needs constants of its own.

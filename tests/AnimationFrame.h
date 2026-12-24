@@ -407,6 +407,44 @@ struct AnimationFeed {
         const auto saved=std::atomic_load(&standby);
         if(!saved || frame->newerThan(*saved)) std::atomic_store(&standby,frame);
     }
+    // His newest pose that went ahead while this scene and the one before
+    // it were both unread. The relay rewrites it for the scene between. This
+    // scene needs it too, or it comes up with its own older frame and he
+    // steps back. Whose rows they are is known once that scene was read.
+    std::shared_ptr<AnimationFrame> crossed;
+    void across(const std::shared_ptr<AnimationFrame>& frame,AnimationFeed& front) {
+        front.relay(*frame);
+        const auto saved=std::atomic_load(&crossed);
+        if(!saved || frame->newerThan(*saved)) std::atomic_store(&crossed,frame);
+    }
+    // Only independently identified parts of his can cross before the
+    // roster arrives. The other draws have already served as camera
+    // witnesses. No speculative draw survives.
+    bool cross(AnimationFrame& frame,const AnimationFeed& front) const noexcept {
+        if(front.scene+1!=scene || !frame.registered || !front.joined(frame)) return false;
+        for(unsigned slot=1;slot<frame.rows.size();++slot) {
+            const unsigned old=toPrevious[slot];
+            if(old && frame.fromPrevious[old]==slot &&
+               front.selected[old] && front.his(old))continue;
+            if(old)frame.fromPrevious[old]=0;
+            if(frame.rows[slot].bytes){frame.rows[slot]={};--frame.count;}
+        }
+        if(!frame.count || !front.joined(frame))return false;
+        frame.repack();
+        frame.liveOrigin=front.origin;
+        return true;
+    }
+    // Once this scene's roster is known. Takes what waited for it.
+    void arrived() noexcept {
+        if(const auto late=std::atomic_exchange(&crossed,std::shared_ptr<AnimationFrame>{})) {
+            const auto front=prior.lock();
+            // The links may have changed since it was drawn.
+            late->fromPrevious=fromPrevious;
+            if(front && front->ready.load(std::memory_order_acquire) && cross(*late,*front)) wait(late);
+        }
+        const auto incoming=std::atomic_exchange(&standby,std::shared_ptr<const AnimationFrame>{});
+        if(incoming)accept(incoming);
+    }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
         if(!frame || frame->conflict)return;
         const bool current=live(*frame);
@@ -543,23 +581,10 @@ struct AnimationFeed {
         if(frame->ordinal==1) base=frame;
         if(frame->capture==Capture::Early) {
             if(overlapped && front && front->scene+1==scene && !front->ready.load(std::memory_order_acquire)) {
-                front->relay(*frame);
+                across(frame,*front);
                 return;
             }
-            if(!front || front->scene+1!=scene || !frame->registered || !front->joined(*frame))return;
-            // Only independently identified parts of his can cross
-            // before the roster arrives. The other draws have already
-            // served as camera witnesses. No speculative draw survives.
-            for(unsigned slot=1;slot<frame->rows.size();++slot) {
-                const unsigned old=toPrevious[slot];
-                if(old && frame->fromPrevious[old]==slot &&
-                   front->selected[old] && front->his(old))continue;
-                if(old)frame->fromPrevious[old]=0;
-                if(frame->rows[slot].bytes){frame->rows[slot]={};--frame->count;}
-            }
-            if(!frame->count || !front->joined(*frame))return;
-            frame->repack();
-            frame->liveOrigin=front->origin;
+            if(!front || !cross(*frame,*front))return;
             front->accept(frame);
             wait(frame);
             return;
@@ -665,8 +690,7 @@ struct AnimationFeed {
             if(eligible(d,stable.tag(part.draw))) selected[d.animationSlot]=1;
         }
         ready.store(true,std::memory_order_release);
-        const auto incoming=std::atomic_exchange(&standby,std::shared_ptr<const AnimationFrame>{});
-        if(incoming)accept(incoming);
+        arrived();
     }
 };
 } // namespace vr
