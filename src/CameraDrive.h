@@ -15,7 +15,8 @@ struct CameraDrive {
     static constexpr double rad=pi/180;
     static double wrap(double a) {return std::remainder(a,2*pi);}
     // A scene's GPU latency is independent of the age of the camera and
-    // HMD feedback. Require fresh completed *new* scenes, never repeat
+    // HMD feedback. Require fresh completed *new* scenes, displayed or
+    // withheld, never repeat
     // presentations of the last pair. Bound total capture latency too.
     static unsigned progressAge(uint64_t now,uint64_t adopted,unsigned captureAge) {
         if(!adopted || now<adopted || now-adopted>250 || captureAge>650) return 251;

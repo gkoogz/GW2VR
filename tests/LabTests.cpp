@@ -6,6 +6,7 @@
 #include "FakeXR.h"
 #include "LabEyes.h"
 #include "MapPause.h"
+#include "CameraDrive.h"
 #include "ShadowBridge.h"
 #ifdef GW2VR_TEST_HEAD
 #include "HeadView.h"
@@ -851,8 +852,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::printf("End-paced launches %u/12, immediately following pair %u.\n",launched,readyNext);
     expect(launched && readyNext,"No overlap with a blocked EndFrame");
 #endif
-    // A scene drawn half a metre from where the camera says it is. Keep the
-    // previous pair, but never for more than two scenes in a row.
+    // A scene drawn half a metre from where the camera says it is.
     unsigned scene=100;
     const auto send=[&](bool disputed) {
         auto p=walkingPanel(++scene,8.f);
@@ -868,6 +868,29 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         while(lab::shown!=id && GetTickCount64()<until) Sleep(2);
         return lab::shown==id;
     };
+    {
+        // Shown as it is by default, and still counted for the log.
+        expect(!lab::withholdDisputed && send(false),"Disputed scenes are withheld by default");
+        const auto usual=observe(session);
+        unsigned conflicts=0,withheld=0,serial=session.status().pacing.serial;
+        for(unsigned i=0;i<4;++i) expect(send(true),"A disputed scene was withheld by default");
+        const auto shifted=observe(session);
+        expect(shifted.left!=usual.left && shifted.right!=usual.right,"The disputed scene was not the one on display");
+        // One window lasts five seconds and needs a live view until its end.
+        for(const auto until=GetTickCount64()+15000;!conflicts && GetTickCount64()<until;Sleep(60)) {
+            expect(send(false),"Undisputed scene withheld");
+            const auto window=session.status().pacing;
+            if(window.serial==serial) continue;
+            serial=window.serial;
+            conflicts=window.evidence.fit.conflict;withheld=window.evidence.fit.withheld;
+        }
+        std::printf("Disputed %u, withheld %u.\n",conflicts,withheld);
+        expect(conflicts && conflicts<=4 && !withheld,"Disputed scenes are missing from the log");
+        std::puts("PASS: disputed scenes are shown and counted by default.");
+    }
+    // With the switch on keep the previous pair, but never for more than
+    // two scenes in a row.
+    lab::withholdDisputed=true;
     expect(send(false),"Undisputed scene withheld");
     const auto agreed=observe(session);
     expect(send(false) && !send(true),"Disputed scene was displayed");
@@ -883,6 +906,51 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(shownScenes>=11 && newer.left!=agreed.left,"Disputed scenes never reached the display");
     expect(send(false) && !send(true) && send(false),"Later dispute was not withheld");
     std::printf("PASS: disputed scene withheld, then %u of 12 shown.\n",shownScenes);
+    {
+        // A withheld scene is progress for the steering, not a new picture.
+        expect(send(false),"Undisputed scene withheld");
+        const auto earlier=lab::surfaceReport.load();
+        Sleep(20);
+        expect(!send(true),"Disputed scene was displayed");
+        waitFor(session,[&]{return lab::surfaceReport.load().progressedAt!=earlier.progressedAt;},
+                "A withheld scene did not count as progress");
+        const auto after=lab::surfaceReport.load();
+        expect(earlier.progressedAt==earlier.adoptedAt && after.id==earlier.id && after.adoptedAt==earlier.adoptedAt &&
+               after.progressedAt>earlier.progressedAt,"A withheld scene renewed the age of the picture");
+        const auto now=after.progressedAt+249;
+        expect(CameraDrive::progressAge(now,after.progressedAt,400)<=250 && CameraDrive::progressAge(now,after.adoptedAt,400)>250 &&
+               CameraDrive::progressAge(now,after.progressedAt,651)>250,"One withheld scene stopped the steering");
+        std::puts("PASS: a withheld scene keeps the steering alive.");
+    }
+    {
+        // The scene adopted just before takes long to free. The withheld one
+        // may not be freed on the headset thread instead.
+        static std::atomic<DWORD> display{},freed{};
+        static std::atomic<bool> freeing{},busy{};
+        fake::onNextPair([] {display=GetCurrentThreadId();});
+        waitFor(session,[]{return display!=0;},"No headset thread");
+        const auto watched=[](std::shared_ptr<CapturedBatch> p,void (*gone)()) {
+            auto* raw=p.get();
+            return std::shared_ptr<CapturedBatch>(raw,[p=std::move(p),gone](CapturedBatch*) mutable {gone();p.reset();});
+        };
+        lab::shadowScenery=true;
+        auto slow=walkingPanel(++scene,8.f);
+        slow->supplement.points={{-1,-1,-2},{0,1,-2},{1,-1,-2}};
+        slow->supplement.indices={0,1,2};
+        slow->supplementTime=slow->time;slow->supplementCamera=slow->camera;
+        std::atomic_store(&queuedBatch,watched(std::move(slow),[] {freeing=true;Sleep(600);freeing=false;}));
+        waitFor(session,[&]{return lab::shown==scene && freeing;},"The adopted scene was not handed over");
+        auto next=walkingPanel(++scene,8.f);
+        next->evidence.fit.conflict=1;
+        std::atomic_store(&queuedBatch,watched(std::move(next),[] {busy=freeing.load();freed=GetCurrentThreadId();}));
+        waitFor(session,[]{return freed!=0;},"The withheld scene was never freed");
+        expect(lab::shown==scene-1 && busy,"The scene was not withheld during the cleanup");
+        expect(freed!=display,"A withheld scene was freed on the headset thread");
+        lab::shadowScenery=false;
+        waitFor(session,[]{return !lab::shadowLayers && !freeing;},"Shadow layer or cleanup left over");
+        std::puts("PASS: a withheld scene is freed in the background.");
+    }
+    lab::withholdDisputed=false;
     auto expiredScene=walkingPanel(187,8.f);
     expiredScene->time-=3000;
     std::atomic_store(&queuedBatch,std::move(expiredScene));

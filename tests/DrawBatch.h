@@ -40,6 +40,10 @@
 #include <future>
 
 namespace vr {
+#ifdef GW2VR_TEST_SIGNAL
+// Stands in for a worker that loses the processor right after it published.
+namespace test { inline std::atomic<unsigned> holdWorkerMs{}; inline std::atomic<bool> workerHeld{}; }
+#endif
 // Draw hooks only snapshot inputs, without replacing application draws or
 // shaders. At the completed world boundary an optional compute dispatch
 // converts a private shadow snapshot, then restores the compute bindings.
@@ -960,6 +964,13 @@ class DrawBatch {
                 completed_=true;
                 frame->publishedAt=monotonicMs();
                 if(publish) publishBatch(std::move(frame),inOrder);
+#ifdef GW2VR_TEST_SIGNAL
+                if(const auto ms=test::holdWorkerMs.load()) {
+                    test::workerHeld=true;
+                    Sleep(ms);
+                    test::workerHeld=false;
+                }
+#endif
             }
             catch(...) {
                 releaseViews();
