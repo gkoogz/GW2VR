@@ -375,6 +375,12 @@ void subclassed() {
     seen.clear();passed=0;
     NEED(SendMessageW(old,WM_APP+5,0,0)==55 && passed==1 && count(WM_APP+5)==1 && p->messages==messages+1);
     DestroyWindow(old);
+    // The one that was here before us leaves and puts the game's own procedure
+    // back. That drops ours, so it has to go in again.
+    NEED(under2==procedure);
+    putProcedure(g.window,under2);
+    NEED(once(0,0));
+    for(int i=0;i<2;++i) { device(); NEED(once(0,1)); }
     g.close();
     NEED(p->unloads==p->loads);
 }

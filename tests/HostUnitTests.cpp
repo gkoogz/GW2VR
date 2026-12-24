@@ -250,6 +250,18 @@ static void foreignHook(const char* file) {
     NEED(take() && seen2()==0 && turn(target,true)==MH_OK && seen2()==4);
     NEED(!put(&oursSecond) && seen2()==4);
     NEED(unhook(target)==MH_OK && seen2()==0);
+
+    // Theirs is first, ours on top. They leave without looking and take our
+    // jump along. No success may be reported for a hook that is never called.
+    target=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetClipCursor"));
+    NEED(target);
+    const auto call3=reinterpret_cast<Cursor>(target);
+    const auto seen3=[&]{first=second=other=0;POINT p[2];call3(p);return first+2*second+4*other;};
+    std::memcpy(clean,target,sizeof clean);
+    NEED(hook(target,reinterpret_cast<void*>(&others),reinterpret_cast<void**>(&theirs))==MH_OK && turn(target,true)==MH_OK);
+    NEED(put(&oursFirst) && seen3()==5);
+    NEED(unhook(target)==MH_OK && seen3()==0 && untouched());
+    NEED(take() && !put(&oursSecond) && seen3()==0 && untouched());
 }
 int main(int argc,char** argv) {
     NEED(argc==2);

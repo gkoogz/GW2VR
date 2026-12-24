@@ -256,8 +256,9 @@ void attach(HWND w) noexcept {
     const auto now=reinterpret_cast<WNDPROC>(unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC));
     auto* place=find(w);
     // Left in place earlier, and somebody else may be in front of it. In front
-    // a second time, ours and theirs would call each other without end.
-    if(place && (now==&procedure || (place->left && now!=place->before))) { place->left=false; window=w; return; }
+    // a second time, ours and theirs would call each other without end. The
+    // game's own procedure calls nobody, so then ours has dropped out.
+    if(place && (now==&procedure || (place->left && now!=place->before && now!=place->game))) { place->left=false; window=w; return; }
     if(!place) for(place=places;place;place=place->next) if(const HWND old=place->window;!old || !IsWindow(old)) break;
     if(!place) {
         place=new(std::nothrow) Place;

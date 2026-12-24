@@ -58,6 +58,13 @@ void** findRelay(void* slot,void* detour) noexcept {
     for(int i=0;i<=64-int(sizeof wanted);++i) if(!std::memcmp(at+i,wanted,sizeof wanted)) return reinterpret_cast<void**>(at+i+6);
     return nullptr;
 }
+// A hook that was beneath ours has left and taken our jump with it. MinHook
+// still holds the bytes of that hook and would write them back on any change,
+// so the bare function stays as it is.
+int dropped() noexcept {
+    log::line(2,/*warning, see Abi.h*/ "Another add-on removed its hook and ours with it. GW2VR does without its own hook there.");
+    return MH_ERROR_UNSUPPORTED_FUNCTION;
+}
 void lead(Hook& h,void* to) noexcept { InterlockedExchangePointer(h.relay,to); }
 int off(Hook& h) noexcept {
     if(!h.on) return MH_ERROR_DISABLED;
@@ -79,14 +86,16 @@ int __stdcall create(void* target,void* detour,void** original) noexcept {
     std::lock_guard guard(lock);
     auto* h=find(target);
     if(h && h->created) return MH_ERROR_ALREADY_CREATED;
+    if(h && h->covered && look(*h)==Bytes::Foreign && !isJump(target)) return dropped();
     if(h && !h->covered) {
         // The function changed while ours was out. Start afresh on top of what
         // is there. Only a hook that may lead to our old relay is left alone,
-        // because a fresh start would give that relay away.
+        // because a fresh start would give that relay away. A hook that is
+        // new and never knew ours looks the same, and is left alone too.
         const auto now=look(*h);
         if(now==Bytes::Gone || now==Bytes::Foreign) {
             if(h->size && isJump(target)) {
-                log::line(2,/*warning, see Abi.h*/ "Another add-on changed a function while GW2VR was out of it. That hook is left alone.");
+                log::line(2,/*warning, see Abi.h*/ "Another add-on hooked a function while GW2VR was out of it. GW2VR leaves it alone and does without its own hook there.");
                 return MH_ERROR_UNSUPPORTED_FUNCTION;
             }
             MH_RemoveHook(target);
@@ -129,6 +138,7 @@ int __stdcall enable(void* target) noexcept {
     if(now==Bytes::Foreign) {
         // Either that hook leads to ours, or ours would wipe it.
         if(!h->covered) return MH_ERROR_UNSUPPORTED_FUNCTION;
+        if(!isJump(target)) return dropped();
         lead(*h,h->detour);
         h->on=true;
         return MH_OK;
