@@ -1076,6 +1076,69 @@ void edgeProjection(Fixture& f) {
 // The exposed patch of a floor is in the opposite corner of the source.
 // A red wall covers its entire local footprint. The measured exposure can
 // travel along the floor, but never to another storey or another frame.
+// The eye stands three times closer to a wall than the game camera. The
+// game's pixels own the light at their own size. Inside one of them only
+// the eye's texture knows more. Neither may be lost, and nothing beside
+// the wall may bleed into it.
+void gamePixelDetail(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=41;info.capturedMs=50000;info.generation=15;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-6;
+    auto linear=[](unsigned c) {
+        const double x=(c&255)/255.;
+        return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);
+    };
+    // Eye column 250+3x sees source column 250+x. A faint shadow two game pixels
+    // wide falls on fine stripes. To the right a bright post stands closer.
+    // Below, the material is almost black under a glow the game measured.
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H,0xff525252),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool post=x>=290 && x<303,shadow=x==244 || x==245,glow=y>=170;
+        const float z=post?8.f:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=glow?0xff909090:post?0xfff0f0f0:shadow?0xff747474:0xff909090;
+        if(post) neutral[i]=0xfff8f8f8;
+        else if(glow) neutral[i]=0xff020202;
+        const bool nearPost=x>=410 && x<462;
+        eyeZ[i]=.08f/(nearPost?2.f:3.f);
+        material[i]=nearPost?0xfff8f8f8:y>=170+40?((x&1)?0xff000000:0xff040404):(x&1)?0xff404040:0xff606060;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Close wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No close wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    auto mean=[&](UINT from,UINT to,UINT y) {
+        double sum=0;
+        for(UINT x=from;x<to;++x) sum+=linear(image.at(x,y));
+        return sum/(to-from);
+    };
+    const double lit=linear(0x90),shade=linear(0x74);
+    // Columns 233 to 236 lie between the centres of the two dark pixels.
+    const double open=mean(260,300,140),dark=mean(233,237,140),stripe=linear(image.at(270,140))/linear(image.at(271,140));
+    const double beside=mean(462,466,140),glow=mean(260,300,240);
+    std::printf("Close wall. Light %.3f of %.3f, shadow %.3f of %.3f, stripes %.2f, beside the post %.3f, glow %.3f.\n",
+                open,lit,dark,shade,stripe,beside,glow);
+    expect(std::abs(open-lit)<.04*lit,"The eye's texture changed the measured brightness");
+    expect(dark<1.1*shade,"A sharp shadow was lost inside a lighting tile");
+    expect(stripe>1.6 && stripe<3,"The eye's fine texture was lost or exaggerated");
+    expect(std::abs(beside-lit)<.06*lit,"A bright neighbour bled into the wall");
+    expect(std::abs(glow-lit)<.10*lit,"A black material blew up or lost a measured glow");
+    f.frame=saved;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -4183,6 +4246,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4293,6 +4357,7 @@ int main(int argc,char** argv) try {
     directionalReference(f);
     stationaryReference(f);
     grazingReceiver(f);
+    gamePixelDetail(f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);

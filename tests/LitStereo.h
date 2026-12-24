@@ -1764,8 +1764,10 @@ struct Receiver {
     float3 normal;
     float2 cell;
     float2 dx,dy;
+    float2 slope; // relative change of reciprocal depth per eye pixel
     float incidence;
     float detail;
+    float coarse;
 };
 Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float2 slope=depthSlope(pixel,d);
@@ -1774,6 +1776,7 @@ Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float3 v=intoCapture(float3(0,-stepSize.y,0)-local*slope.y);
     Receiver r;
     r.hit=hit;
+    r.slope=slope;
     r.normal=normalize(cross(u,v));
     float2 projected=hit.xy/(-hit.z);
     r.cell=(.5+float2(.5,-.5)*projected/lens)*fieldSize()-.5;
@@ -1789,6 +1792,9 @@ Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float minor=area*rsqrt(max(1e-8,.5*(trace+sqrt(max(0,trace*trace-4*area*area)))));
     r.incidence=abs(dot(normalize(hit),r.normal));
     r.detail=1-smoothstep(.5,1,minor);
+    // Past about twelve eye pixels a source texel is a streak. Only
+    // there does the coarse light describe the surface better.
+    r.coarse=1-smoothstep(.05,.10,minor);
     return r;
 }
 // Local and coarse taps share the same two-plane visibility test.
@@ -1835,6 +1841,8 @@ float broadContinuation(Receiver r,float2 uv,float2 axis,float3 variation,float3
     float b=inwardEvidence(r,uv+inward,variation,mean);
     return smoothstep(.2,.85,min(a,b)/(dot(variation,variation)+.01));
 }
+)hlsl"
+R"hlsl(
 // Interpolate illumination on the receiver's tangent plane. Fixed
 // source-space grids let both eyes share the same interpolation knots.
 // Broader grids contribute only when closer measurements are missing.
@@ -2074,29 +2082,45 @@ float4 measuredWater(float u,float z) {
 )hlsl"
 #include "PlanarReflection.hlsli"
 R"hlsl(
-// At an oblique angle the eye can resolve a different material mip or
-// terrain splat from the measured reference. Compare the base colour at
-// similar spatial frequencies. When they disagree, keep the measured
-// low band and the eye's high-frequency luminance, never its hue error.
-// Samples on another surface cannot define the local contrast.
-float3 detailBand(int2 at,float d,float3 estimate,float3 measured) {
-    float3 raw=eyeMaterial.Load(int3(at,0)).rgb;
-    float3 avg=raw*2;
-    float w=2;
-    [unroll] for(int i=0;i<4;++i) {
-        int2 a=at+(i>=2?1:-1)*int2(i&1,1-(i&1));
-        float z=nativeDepth.Load(int3(a,0));
-        float weight=abs(z-d)<.025*d?1.:0.;
-        avg+=weight*eyeMaterial.Load(int3(a,0)).rgb;
-        w+=weight;
+// The game's pixel holds the real shadows, glows and relief, but only
+// down to its own size. Return the variation of the eye's texture inside
+// one game pixel, relative to its mean, to multiply into that pixel.
+// Twelve taps follow the projected texel, so a stretched floor is
+// averaged along its streak. Taps off this receiver's plane belong to
+// another surface and never define the mean. With no tap left the ratio
+// is one. The offset and the limits keep dark texels stable.
+float3 fineTexture(int2 at,float d,Receiver r) {
+    float area=r.dx.x*r.dy.y-r.dy.x*r.dx.y;
+    float scale=.5/(abs(area)>1e-6?area:1e-6);
+    float2 a=float2(r.dy.y,-r.dx.y)*scale;
+    float2 b=float2(-r.dy.x,r.dx.x)*scale;
+    a*=clamp(length(a),1,6)/max(length(a),1e-6);
+    b*=clamp(length(b),1,6)/max(length(b),1e-6);
+    float3 centre=eyeMaterial.Load(int3(at,0)).rgb;
+    float3 mean=centre*.3;
+    float total=.3;
+    float slack=dot(abs(r.slope),1);
+    [loop] for(int i=0;i<3;++i) {
+        [unroll] for(int k=0;k<4;++k) {
+            // A four by four grid around the centre without its corners.
+            float2 t=(float2(k&1,k>>1)*2-1)*float2(i==1?1.5:.5,i==2?1.5:.5);
+            float2 o=a*t.x+b*t.y;
+            float2 uv=(at+.5+o)/targetSize;
+            float change=dot(r.slope,o);
+            // All four texels under a filtered tap have to agree.
+            float4 off=abs(nativeDepth.GatherRed(skyLinear,uv)-d*(1+change));
+            float2 s=r.dx*o.x+r.dy*o.y;
+            // A box of one texel seen through bilinear filtering.
+            float w=all(off<d*(.012+.25*abs(change)+slack)) ? exp2(-2.885*dot(s,s)) : 0;
+            mean+=w*eyeMaterial.SampleLevel(skyLinear,uv,0).rgb;
+            total+=w;
+        }
     }
-    avg/=w;
-    float3 base=(estimate+.006)*((avg+.006)/(raw+.006));
-    float3 relative=abs(base-(measured+.006))/(base+measured+.006);
-    float delta=max(relative.x,max(relative.y,relative.z));
-    const float3 luma=float3(.2126,.7152,.0722);
-    float texel=clamp((dot(raw,luma)+.006)/(dot(avg,luma)+.006),.25,4.);
-    return lerp(estimate,saturate((measured+.006)*texel-.006),smoothstep(.24,.53,delta)*smoothstep(3,6,w));
+    mean/=total;
+    // A channel this material hardly has follows the luminance, or the
+    // texture would shift the hue of light the game did measure in it.
+    const float3 luma=float3(.2126,.7152,.0722)*.15;
+    return lerp(1,clamp((centre+dot(centre,luma)+.01)/(mean+dot(mean,luma)+.01),.33,3.),r.detail);
 }
 )hlsl"
 R"hlsl(
@@ -2221,7 +2245,7 @@ float4 ps(float4 p:SV_Position):SV_Target {
     float sourceZ=readZ(uv);
     bool matched=agrees(sourceZ,z);
     float3 extension=0;
-    float detail=0;
+    float coarse=0;
     float2 dx=0,dy=0;
     bool displacedWater=false,measuredSheet=false;
     [branch] if(!reconstructed && d>0 && z>.08 && estimateWater()) {
@@ -2283,7 +2307,8 @@ R"hlsl(
     if(carry && (independent || matched || rim || sourceZ*zFar<z*1.07 || margin<=0)) {
         r=receiver(at,d,local,origin+ray*(.08/d));
         dx=r.dx;dy=r.dy;
-        detail=(flags&4u)!=0 ? r.detail : 0;
+        coarse=(flags&4u)!=0 ? r.coarse : 0;
+        if((flags&4u)==0) r.detail=0;
     }
     // Evaluate depth at the actual centre of each source ray. Comparing
     // all taps against one z accepts every third row of a grazing floor
@@ -2311,7 +2336,7 @@ R"hlsl(
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
-        [branch] if(!matched || detail>0 || margin<.035) {
+        [branch] if(!matched || coarse>0 || margin<.035) {
             float supported;
             extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
@@ -2332,19 +2357,22 @@ R"hlsl(
                 extension=lerp(extension,estimate*estimate,limits.a*smoothstep(0,.035,-margin));
                 extension=lerp(extension,air.rgb,air.a);
             }
-            detail*=supported;
+            coarse*=supported;
         }
         if(!inside(uv)) return float4(extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
     // frame as a different texture mip inside the newly revealed region.
-    [branch] if(carry && !matched && detail<1 && (independent || (sourceZ>0 && sourceZ*zFar<z)) &&
+    [branch] if(carry && !matched && coarse<1 && (independent || (sourceZ>0 && sourceZ*zFar<z)) &&
                 previous[0].projection.w>0) {
         float3 hit=origin+ray*(.08/d);
         float4 known=observeReceiver(hit,previous[0],recentColor,recentDepth);
         if(known.w==0) known=observeReceiver(hit,previous[1],baselineColor,baselineDepth);
-        if(known.w>0) return float4(lerp(known.rgb,extension,detail),1);
+        if(known.w>0) {
+            [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
+            return float4(lerp(known.rgb,extension,coarse),1);
+        }
     }
     if(!matched) {
         // The opaque depth can be the bottom of a lake. Test the native
@@ -2444,15 +2472,8 @@ R"hlsl(
         if(!reconstructed) {
             float edgeBlend=smoothstep(0,.035,distanceToEdge);
             if(carry) {
-                [branch] if(detail>0 && !rim) {
-                    // Demand a complete, depth-consistent measurement before
-                    // correcting colour. In particular, stay off silhouettes.
-                    float quality=1-smoothstep(.002,.007,abs(sourceZ*zFar-centerZ)/centerZ);
-                    float2 span=clamp(sqrt(dx*dx+dy*dy),1.,3.);
-                    quality*=smoothstep(.6,1,samples.a/(span.x*span.y));
-                    extension=lerp(extension,detailBand(at,d,extension,rgb),edgeBlend*quality);
-                }
-                rgb=lerp(extension,rgb,edgeBlend*(1-detail));
+                [branch] if(r.detail>0) rgb=saturate(rgb*fineTexture(at,d,r));
+                rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
             }
             else alpha=edgeBlend;
         }
