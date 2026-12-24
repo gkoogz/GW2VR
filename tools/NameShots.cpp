@@ -238,7 +238,13 @@ int main(int argc,char** argv) try {
     const bool still=std::ifstream(prefix+".depth").good(); // a whole frame, or only the pixels each draw changed
     std::ifstream draws(prefix+".native",std::ios::binary);
     std::vector<Draw> items;
-    for(;;){Draw q;if(!q.load(draws,still?9:11))break;if(items.size()<pages.size())q.page=pages[items.size()];items.push_back(std::move(q));}
+    // The other kind leaves out the first line, a draw that is not part of the interface.
+    for(const size_t skip=still?0:1;;) {
+        Draw q;
+        if(!q.load(draws,still?9:11))break;
+        if(items.size()+skip<pages.size())q.page=pages[items.size()+skip];
+        items.push_back(std::move(q));
+    }
     Pixels world,hud;
     std::vector<float> z(size_t(w)*h,1);
     std::vector<Patch> patches;
