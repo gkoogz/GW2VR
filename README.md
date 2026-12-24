@@ -6,7 +6,7 @@
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.26 character motion, bubbles and clicks](docs/Release5026.md) · [0.9.50.25 turning, pointer and names](docs/Release5025.md) · [0.9.50.24 map, loading and Nexus windows](docs/Release5024.md) · [0.9.50.23 scenery and resolution](docs/Release5023.md) · [0.9.50.22 movement and aim](docs/Release5022.md) · [0.9.50.21 cursor recovery](docs/Release5021.md) · [0.9.50.20 fast turns and ground aim](docs/Release5020.md) · [0.9.50.19 pointer through turns](docs/Release5019.md) · [0.9.50.18 ground targeting](docs/Release5018.md) · [0.9.50.17 clicks, framing and HUD](docs/Release5017.md) · [0.9.50.16 pointer and turning tests](docs/Release5016.md) · [0.9.50.15 continuous HUD](docs/Release5015.md) · [0.9.50.14 sky and GPU timings](docs/Release5014.md) · [0.9.50.13 visibility and timing](docs/Release5013.md) · [0.9.50.12 motion tests](docs/Release5012.md) · [0.9.50.11 character motion](docs/Release5011.md) · [GPU timing](docs/Release509.md) · [Earlier measurements](docs/Release5010.md) · [Rendering tests](docs/Review49.md)
 
-In **True VR Mode**, windows, menus and skills share one gently curved surface. On a 16:9 screen the default upper center sits 20° above eye level and the skill centers sit about 48° below. Use **Ctrl+Alt+V → Settings → True VR interface → Reset HUD position** to try the current defaults. At long zoom **Fixed Mode** uses the available space behind your character to move horizontally back. Aim with the gold ring at the end of the beam.
+In **True VR Mode**, windows, menus and skills share one gently curved surface. On a 16:9 screen the default upper center sits 20° above eye level and the skill centers sit about 48° below. Use **Ctrl+Alt+V → Interface → Reset HUD size and height** to try the current defaults. At long zoom **Fixed Mode** uses the available space behind your character to move horizontally back. Aim with the gold ring at the end of the beam.
 
 Names and damage numbers with a reliable depth estimate appear in stereo near their subject. The add-on keeps supported health bars and names together, groups combat digits into hits and separates GW2's own lettering before later panels cover it. During head turns the add-on can use the same corrected camera for the moving character, its label and short particle effects. Each supported name and bar sits on an upright plane in the world. The game still decides which labels to show. See [how the interface works](docs/Interface.md) for controls, tests and limitations.
 
@@ -16,16 +16,19 @@ Names and damage numbers with a reliable depth estimate appear in stereo near th
 
 ## Choose a view
 
+Click the headset icon below the game's own icons, or press **Ctrl+Alt+V**. The three buttons on **Start** switch the mode and start VR if it is off.
+
 | Mode | What you see |
 | --- | --- |
-| **Depth Mode** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
-| **True VR Mode** | A separate view for each eye, with head tracking, two third-person cameras, a seated HUD and experimental 3D labels. |
+| **Depth** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
+| **True VR Orbit** | A separate view for each eye, with head tracking, a seated HUD and experimental 3D labels. The camera uses GW2's own distance and shoulder offset and moves around your character as you look around. |
+| **True VR Fixed** | The same view, always from behind your character. Scroll over the game to set your distance. Height adjusts automatically. |
 
-Under **True VR Mode camera**, **Fixed Mode** lets you look around from behind your character. **Orbit mode** uses GW2’s camera distance and shoulder offset, then updates the orbit for the current headset pose. In Fixed Mode, scroll over the game to set your distance. Height adjusts automatically.
+**Start VR when a headset is connected** is off by default. When it is on, VR starts in the last mode a few seconds after GW2 is open and in front. **Stop VR** keeps it off until the headset was away. The add-on recognizes a headset by the running SteamVR compositor. With other OpenXR runtimes it may make only a single attempt.
 
-In **Ctrl+Alt+V → Settings → True VR interface**, adjust HUD size, nameplate size and curvature. **Skill bar angle** moves the whole HUD up or down. Reduce it to raise the controls. Panels and 3D text have separate switches. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. Use **Ctrl+Alt+B** for the full game screen when you need a large window.
+**Interface** holds HUD size, height and name size. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. **Ctrl+Alt+B** shows the full game screen when you need a large window. **Keys** changes every shortcut. Side mouse buttons work too.
 
-Open **Ctrl+Alt+V → Settings → Eye resolution**. Drag the scale from 50% to 200% in steps of 5%, or type the width of a square eye image under **Custom**. Choose **Apply resolution** to resize both eyes together. **Adapt world resolution to GPU load** is on by default. It adjusts the 3D scene automatically in True VR Mode while the controls, text and pointer keep the chosen eye resolution. The menu shows the active sizes. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
+**Picture** offers **Smooth**, **Balanced** and **Sharp**. **Custom** opens the exact eye image size, from 50% to 200% or as a width in pixels. The world adapts to the graphics card while menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 
 Both mouse drags now respond sooner to a short stroke. After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
 

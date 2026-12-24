@@ -20,7 +20,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
     at("performance",&s.performance); at("focusNotice",&s.focusNotice);
     at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle);
-    at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery);
+    at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery); at("shareGpu",&s.shareGpu);
     at("key.menu",&s.keys[size_t(KeyAction::Menu)]);
     at("key.recenter",&s.keys[size_t(KeyAction::Recenter)]);
     at("key.startStop",&s.keys[size_t(KeyAction::StartStop)]);

@@ -81,6 +81,7 @@ struct Settings {
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
     bool headThread = false;    // Experimental: own thread and rate for head motion.
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
+    bool shareGpu = true;       // Pass vertex and texture data on without the processor.
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},

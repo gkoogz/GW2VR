@@ -1,0 +1,80 @@
+#pragma once
+#include "EyeResolutionControl.h"
+#include "GamePhase.h"
+#include "Hotkeys.h"
+#include "IconPlace.h"
+#include "PerfMonitor.h"
+#include "Session.h"
+#include <string>
+
+struct ImVec4;
+namespace vr {
+// Everything GW2VR draws with ImGui. It knows nothing about the renderer or
+// the add-on host: it reads one MenuView, edits Settings and returns wishes.
+enum class Mode : unsigned { Depth, Orbit, Fixed };
+const char* modeName(Mode);
+
+struct MenuView {
+    enum class Tone { Good, Plain, Warn };
+    bool trueVr{true};       // this build contains True VR
+    bool busy{},stopping{};  // VR runs or starts
+    int running{-1};         // the active Mode, -1 on the flat screen or when off
+    Tone tone{Tone::Good};
+    std::string title,text;  // the status line
+    Status state;
+    PerfView perf;
+    float countdown{};       // seconds until an automatic start, or 0
+    bool canRebuild{},canLearn{},learning{};
+    bool mouseFilter{true};
+    float drift{-1};
+    bool saveError{};
+    bool served{};
+    bool watching{},surveying{};
+    const char* cameraReport{};
+    const char* frameReport{};
+    uint64_t copied{},skipped{};
+};
+struct MenuWish {
+    int mode{-1};   // switch to this Mode and start VR
+    int prefer{-1}; // only remember this Mode
+    bool start{},stop{},recenter{},changed{},rebuild{},learn{},watch{},survey{},restore{},toggle{};
+};
+
+class VrMenu {
+public:
+    // The main window. Returns with open=false after a click on its x.
+    void window(bool& open,Settings&,const MenuView&,Hotkeys&,MenuWish&);
+    void closed(Hotkeys&) noexcept; // the window is not shown on this frame
+    // The rectangle comes back moved while the player drags it with Shift.
+    void icon(const IconRect&,float scale,bool open,Settings&,const MenuView&,MenuWish&);
+    // Under the icon. Never takes the keyboard.
+    void quick(const IconRect&,const Settings&,const MenuView&,MenuWish&);
+    // Beside the icon. Lets the mouse through.
+    void monitor(const IconRect&,const PerfView&);
+    // The bar of another add-on host that shares our ImGui. Unknown when it
+    // has none here: it is absent, or it draws with its own copy.
+    enum class Bar { Unknown, Hidden, Shown };
+    static Bar sharedBar(IconRect&);
+    void newWorld() noexcept {quickClosed_=false;}
+    void cancelSizes() noexcept {resolution_.cancel();}
+private:
+    void start(Settings&,const MenuView&,MenuWish&);
+    void picture(Settings&,const MenuView&,MenuWish&);
+    void hudPage(Settings&,const MenuView&,MenuWish&);
+    void mouse(Settings&,const MenuView&,MenuWish&);
+    void keys(Settings&,Hotkeys&,MenuWish&);
+    void advanced(Settings&,const MenuView&,MenuWish&);
+    void performance(Settings&,const MenuView&,MenuWish&);
+    EyeResolutionControl resolution_;
+    bool custom_{},quickClosed_{},dragged_{};
+    int waiting_{-1}; // KeyAction that listens for a key
+    uint64_t waitUntil_{};
+    int clash_{-1};   // the action whose new key is taken by another one
+    KeyChord clashKey_{};
+    const char* keyNote_{};
+};
+
+// Replaces every value a page shows by its default. Shortcuts, the icon and
+// the way VR starts are personal and stay.
+Settings restored(const Settings&);
+} // namespace vr

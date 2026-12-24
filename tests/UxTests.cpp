@@ -1,0 +1,457 @@
+// Menu logic without a game: icon place, shortcuts, game phase, automatic
+// start, headset watch, performance numbers, and the menu itself driven
+// through a private ImGui context.
+#include "AutoStart.h"
+#include "GamePhase.h"
+#include "HeadsetWatch.h"
+#include "Hotkeys.h"
+#include "IconPlace.h"
+#include "PerfMonitor.h"
+#include "VrMenu.h"
+#include "imgui.h"
+#include "imgui_internal.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+#include <fstream>
+#include <vector>
+
+using namespace vr;
+namespace {
+void require(bool ok,const char* why) {
+    if(!ok) {std::fprintf(stderr,"FAILED: %s\n",why);std::exit(1);}
+}
+bool at(const IconRect& r,float x,float y,float side) {return r.x==x && r.y==y && r.w==side && r.h==side;}
+
+void icon() {
+    IconInput in;
+    in.width=2560;in.height=1440;in.scale=1.11f;
+    require(at(placeIcon(in),0,33,38),"Alone, the icon must stand where the other host's icon was measured");
+    in.other=true;in.bar={0,33,38,38};
+    require(at(placeIcon(in),38,33,38),"The icon must stand right of the other icon on the same line");
+    in.bar={};
+    require(at(placeIcon(in),38,33,38),"A bar of unknown place must use the measured one");
+    in.bar={0,33,76,38};
+    require(at(placeIcon(in),76,33,38),"A bar with two icons must push ours on");
+    in.bar={400,0,34,34};
+    require(at(placeIcon(in),434,0,34),"The icon must follow a bar that was moved and scaled");
+    in.bar={2520,33,38,38};
+    require(at(placeIcon(in),2482,33,38),"At the right edge the icon must go to the left of the bar");
+    in.bar={};in.other=false;in.place=1;
+    require(at(placeIcon(in),366,0,33),"After eleven game icons");
+    in.place=2;in.x=100;in.y=200;
+    require(at(placeIcon(in),111,222,38),"A free place must follow the interface size");
+    for(const float scale:{.9f,1.f,1.11f,1.22f,2.4f,std::nanf("")}) for(unsigned place=0;place<3;++place)
+        for(const float x:{-9000.f,0.f,9000.f}) {
+            IconInput any;
+            any.width=1280;any.height=720;any.scale=scale;any.place=place;any.slots=30;any.x=x;any.y=x;
+            const auto r=placeIcon(any);
+            require(r.x>=0 && r.y>=0 && r.right()<=1280 && r.bottom()<=720 && r.w>20,"The icon left the window");
+        }
+    const std::string ini="[Window][Debug##Default]\nPos=60,60\nSize=400,400\nCollapsed=0\n\n"
+        "[Window][QuickAccess]\nPos=0,33\nSize=38,38\nCollapsed=0\n\n[Window][Other]\nPos=5,6\nSize=7,8\n";
+    const auto r=iniWindow(ini,"QuickAccess");
+    require(r.x==0 && r.y==33 && r.w==38 && r.h==38,"Reading the other bar's place");
+    require(!iniWindow(ini,"Missing") && !iniWindow("[Window][QuickAccess]\n\n[Window][Other]\nPos=5,6\nSize=7,8\n","QuickAccess"),
+            "A section without values must not borrow the next one");
+}
+
+LPARAM position(unsigned code,bool extended=false,bool repeat=false,bool up=false) {
+    return LPARAM(1|(code<<16)|(extended?1u<<24:0)|(repeat||up?1u<<30:0)|(up?1u<<31:0));
+}
+void hotkeys() {
+    constexpr uint8_t ca=KeyChord::ctrl|KeyChord::alt;
+    Hotkeys keys;
+    Settings s;
+    keys.bind(s.keys,false);
+    const auto menu=Hotkeys::bit(KeyAction::Menu);
+    require(keys.message(WM_SYSKEYDOWN,'V',position(0x2f),ca) && keys.take()==menu,"Ctrl+Alt+V must open the menu once");
+    require(keys.message(WM_KEYDOWN,'V',position(0x2f,false,true),ca) && !keys.take(),"A held key must not repeat");
+    require(keys.message(WM_SYSCHAR,'v',position(0x2f),ca),"The letter of a taken key must not reach a text field");
+    require(keys.message(WM_KEYUP,'V',position(0x2f,false,false,true),0),"The game must not see the release of a taken key");
+    require(!keys.message(WM_KEYUP,'V',position(0x2f,false,false,true),0),"A later release belongs to the game");
+    require(!keys.message(WM_KEYDOWN,'V',position(0x2f),uint8_t(ca|KeyChord::shift)) &&
+            !keys.message(WM_KEYDOWN,'V',position(0x2f),0) && !keys.take(),"Only the exact modifiers count");
+    require(!keys.message(WM_CHAR,'v',position(0x2f),0),"Ordinary letters belong to the game");
+    // Two quick presses of a switch cancel out before the next frame.
+    for(int i=0;i<2;++i) {keys.message(WM_KEYDOWN,'V',position(0x2f),ca);keys.message(WM_KEYUP,'V',position(0x2f,false,false,true),ca);}
+    require(!keys.take(),"Two presses must cancel out");
+    // Losing the keyboard while a key is down.
+    keys.message(WM_KEYDOWN,'C',position(0x2e),ca);
+    keys.message(WM_KILLFOCUS,0,0,0);
+    require(!keys.message(WM_KEYUP,'C',position(0x2e,false,false,true),0) &&
+            keys.take()==Hotkeys::bit(KeyAction::Recenter),"A lost release must be forgotten");
+
+    s.keys[size_t(KeyAction::StartStop)]={0x31,0};             // N
+    s.keys[size_t(KeyAction::NextMode)]={KeyChord::mouse|4,0};
+    s.keys[size_t(KeyAction::Performance)]={KeyChord::extended|0x4b,0}; // left arrow
+    keys.bind(s.keys,false);
+    keys.typing(true);
+    require(!keys.message(WM_KEYDOWN,'N',position(0x31),0) && !keys.take(),"A bare key must stay a letter while typing");
+    require(keys.message(WM_KEYDOWN,'C',position(0x2e),ca) && keys.take(),"A chord must work while typing");
+    keys.typing(false);
+    require(keys.message(WM_KEYDOWN,'N',position(0x31),0) && keys.take()==Hotkeys::bit(KeyAction::StartStop),"A bare key must work while playing");
+    require(keys.message(WM_XBUTTONDOWN,MAKEWPARAM(0,XBUTTON1),0,0) && keys.message(WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON1),0,0) &&
+            keys.take()==Hotkeys::bit(KeyAction::NextMode),"A side mouse button must work");
+    require(!keys.message(WM_XBUTTONDOWN,MAKEWPARAM(0,XBUTTON2),0,0) && !keys.message(WM_LBUTTONDOWN,0,0,0) && !keys.take(),"Other buttons belong to the game");
+    require(!keys.message(WM_KEYDOWN,VK_NUMPAD4,position(0x4b),0),"The number pad is not the arrow key");
+    require(keys.message(WM_KEYDOWN,VK_LEFT,position(0x4b,true),0) && keys.take(),"An arrow works while the mod does not need it");
+    keys.message(WM_KEYUP,VK_LEFT,position(0x4b,true,false,true),0);
+    keys.bind(s.keys,true);
+    require(!keys.message(WM_KEYDOWN,VK_LEFT,position(0x4b,true),0) && !keys.take(),"The mod's own turning key must reach the game");
+
+    keys.listen();
+    KeyChord got;
+    require(!keys.message(WM_KEYDOWN,VK_CONTROL,position(0x1d),KeyChord::ctrl) && keys.listening() && !keys.answer(got),"A modifier alone is no answer");
+    require(keys.message(WM_KEYDOWN,'K',position(0x25),KeyChord::ctrl) && keys.answer(got) && got==KeyChord{0x25,KeyChord::ctrl} &&
+            !keys.listening() && !keys.take(),"The next key must be the answer");
+    keys.listen();
+    require(keys.message(WM_KEYDOWN,VK_ESCAPE,position(0x01),0) && keys.answer(got) && !got,"Esc must cancel");
+    keys.listen();keys.ignore();
+    require(!keys.message(WM_KEYDOWN,'K',position(0x25),0) && !keys.answer(got),"A cancelled question must not take a key");
+
+    require(Hotkeys::refused({KeyChord::extended|0x4d,0},true) && !Hotkeys::refused({KeyChord::extended|0x4d,0},false),"Arrow keys are refused only while they turn the character");
+    require(Hotkeys::refused({0x3e,KeyChord::alt},false) && Hotkeys::refused({KeyChord::extended|0x5b,0},false) &&
+            Hotkeys::refused({KeyChord::mouse|2,0},false) && !Hotkeys::refused({KeyChord::mouse|3,0},false) && !Hotkeys::refused({0x2f,ca},true),"Refused keys");
+    require(Hotkeys::name({KeyChord::mouse|5,KeyChord::shift})=="Shift+Mouse 5" && Hotkeys::name({})=="Not set" &&
+            Hotkeys::name({0x2f,ca}).rfind("Ctrl+Alt+",0)==0 && Hotkeys::name({0x2f,ca}).size()>9,"Key names");
+}
+
+std::vector<unsigned char> mumble(uint32_t tick,uint32_t pid,uint32_t ui,const wchar_t* identity) {
+    std::vector<unsigned char> m(5460);
+    std::memcpy(m.data()+4,&tick,4);
+    std::memcpy(m.data()+592,identity,std::wcslen(identity)*2);
+    std::memcpy(m.data()+1108+48,&ui,4);
+    std::memcpy(m.data()+1108+80,&pid,4);
+    return m;
+}
+void phase() {
+    const auto raw=mumble(9,42,33,L"{\"name\": \"x\",\"uisz\":2,\"fov\":1.2}");
+    const auto link=GameLink::read(raw.data());
+    require(link.tick==9 && link.pid==42 && link.ui==33 && link.scale==1.11f,"Reading the game's public values");
+    require(!GameLink::read(nullptr).pid && !GameLink::read(mumble(9,0,33,L"\"uisz\":2").data()).scale,"No values before the first world");
+
+    uint64_t now=1000;
+    GamePhase p;
+    GameLink none,own;
+    own.pid=7;
+    const auto run=[&](GameLink& l,unsigned ms,bool ticking,bool world,bool ui,bool served=true,unsigned step=20) {
+        for(unsigned t=0;t<ms;t+=step) {now+=step;if(ticking) ++l.tick;p.update(now,l,7,world,ui,served);}
+        return p.phase();
+    };
+    require(run(none,900,false,false,true)==Phase::Starting && run(none,400,false,false,true)==Phase::CharacterSelect,"Character select needs a second of interface frames");
+    // Values that an earlier world left behind.
+    own.tick=500;
+    require(run(own,1000,false,false,true)==Phase::CharacterSelect,"A still tick is not a world");
+    GameLink other;other.pid=8;
+    require(run(other,1000,true,true,true)==Phase::CharacterSelect,"Another game's values are not our world");
+    require(run(own,60,true,true,true)==Phase::World,"A moving tick is a world");
+    own.ui=MumbleUi::mapOpen;
+    require(run(own,40,true,false,true)==Phase::Map,"The open map");
+    own.ui=0;
+    require(run(own,40,true,true,true)==Phase::World && run(own,200,false,false,true)==Phase::World,"A 200 ms stall stays in the world");
+    require(run(own,40,true,true,true)==Phase::World,"Back after the stall");
+    now+=4000; // one long hitch without any frame
+    require(run(own,40,false,false,true)==Phase::World,"A hitch is not a loading screen");
+    require(run(own,800,false,false,true)==Phase::Loading,"No world and a still tick is a loading screen");
+    require(run(own,2000,false,true,true)==Phase::Loading && run(own,1500,false,true,true)==Phase::CharacterSelect,"A drawn world with a still tick for 3 s");
+    require(run(own,40,true,true,true)==Phase::World,"The next world");
+    GamePhase alone;p=alone;
+    require(run(none,2500,false,false,false,false)==Phase::Starting && run(none,1000,false,false,false,false)==Phase::CharacterSelect,"Without world data the frames themselves must do");
+    p=alone;
+    require(run(none,8000,false,false,false,true)==Phase::Starting,"Nothing drawn is no character select");
+}
+
+struct Sim {
+    AutoStart a;
+    AutoStart::Input in;
+    unsigned starts{};
+    Sim() {in.now=1000;in.enabled=true;in.ready=in.foreground=true;in.sign=HeadsetSign::Present;}
+    void run(uint64_t ms) {for(const auto end=in.now+ms;in.now<end;) {in.now+=20;if(a.update(in)) {++starts;in.active=true;in.end=SessionEnd::None;}}}
+    void end(SessionEnd e) {in.active=false;in.end=e;run(20);}
+};
+void automatic() {
+    {
+        Sim s;
+        s.run(4900);
+        require(!s.starts && !s.a.countdown(s.in.now),"Too early");
+        s.run(300);
+        require(!s.starts && s.a.countdown(s.in.now)>2,"A countdown must come first");
+        s.run(20000);
+        require(s.starts==1 && s.a.mine(),"Exactly one start");
+        s.a.stopped();s.end(SessionEnd::Stopped);
+        s.run(600000);
+        require(s.starts==1,"Stop VR must hold");
+        s.in.sign=HeadsetSign::Absent;s.run(5000);
+        s.in.sign=HeadsetSign::Present;s.run(20000);
+        require(s.starts==1,"A short gap is not a new headset");
+        s.in.sign=HeadsetSign::Absent;s.run(11000);
+        s.in.sign=HeadsetSign::Present;s.run(4000);
+        require(s.starts==2,"A headset that comes back starts VR again");
+    }
+    {
+        Sim s;
+        s.in.foreground=false;s.run(60000);
+        require(!s.starts,"Never while another program is in front");
+        s.in.foreground=true;s.run(1000);
+        require(s.a.countdown(s.in.now)>0,"Countdown in front");
+        s.in.foreground=false;s.run(10000);
+        require(!s.starts && !s.a.countdown(s.in.now),"Leaving the game must cancel the countdown");
+        s.in.foreground=true;s.in.ready=false;s.run(10000);
+        require(!s.starts,"Never on a loading screen");
+        s.in.ready=true;s.run(1000);s.a.stopped();s.run(60000);
+        require(!s.starts,"Cancel must hold");
+        s.in.enabled=false;s.run(1000);s.in.enabled=true;s.run(4000);
+        require(s.starts==1,"Switching the option on again is a new wish");
+    }
+    {
+        Sim s;
+        std::vector<uint64_t> at;
+        for(unsigned n=0;n<8;++n) {
+            const auto before=s.starts;
+            const auto begun=s.in.now;
+            for(unsigned i=0;i<200 && s.starts==before;++i) s.run(1000);
+            if(s.starts==before) break;
+            at.push_back(s.in.now-begun);
+            s.end(SessionEnd::NoHeadset);
+        }
+        require(s.starts==AutoStart::maxTries && at[1]>=12000 && at[1]<16000 && at[2]>=22000 && at[2]<26000 && at[4]>=62000,"Waits 10, 20, 40 and 60 s, then gives up");
+    }
+    {
+        Sim s;s.run(9000);s.end(SessionEnd::NoRuntime);s.run(600000);
+        require(s.starts==1 && !s.a.wantsWatch(false),"A missing runtime is not worth a retry");
+        s.a.started();s.in.active=true;s.run(1000);s.end(SessionEnd::Lost);s.run(30000);
+        require(s.starts==2,"After a manual start, a lost headset may come back");
+        s.end(SessionEnd::Closed);s.run(600000);
+        require(s.starts==2,"Closing VR from the headset must hold");
+    }
+    {
+        Sim s;s.in.sign=HeadsetSign::Unknown;s.run(9000);
+        require(s.starts==1,"An unknown runtime gets one attempt");
+        s.end(SessionEnd::NoHeadset);s.run(600000);
+        require(s.starts==1,"And only one");
+        s.in.sign=HeadsetSign::Present;s.run(9000);
+        require(s.starts==2,"Until a headset really shows up");
+    }
+    {
+        Sim s;s.in.sign=HeadsetSign::Checking;s.run(60000);
+        require(!s.starts,"No answer yet is no headset");
+        s.in.enabled=false;s.in.sign=HeadsetSign::Present;s.run(60000);
+        require(!s.starts,"The option is off");
+    }
+}
+
+void watch() {
+    require(HeadsetWatch::classify(L"C:\\Steam\\SteamVR\\steamxr_win64.json")==RuntimeKind::SteamVR &&
+            HeadsetWatch::classify(L"C:/x/oculus_openxr_64.json")==RuntimeKind::Oculus &&
+            HeadsetWatch::classify(L"VirtualDesktop-OpenXR.json")==RuntimeKind::VirtualDesktop &&
+            HeadsetWatch::classify(L"C:\\oculus\\other.json")==RuntimeKind::Other &&
+            HeadsetWatch::classify(L"")==RuntimeKind::None,"Runtime names");
+    std::vector<std::wstring> on{L"vrserver.exe",L"OVRServer_x64.exe"};
+    const auto running=[&](const wchar_t* n) {return std::find(on.begin(),on.end(),n)!=on.end();};
+    require(HeadsetWatch::judge(RuntimeKind::SteamVR,running)==HeadsetSign::Absent,"SteamVR without a headset");
+    require(HeadsetWatch::judge(RuntimeKind::Oculus,running)==HeadsetSign::Unknown &&
+            HeadsetWatch::judge(RuntimeKind::None,running)==HeadsetSign::Absent,"Other runtimes");
+    on.push_back(L"vrcompositor.exe");
+    require(HeadsetWatch::judge(RuntimeKind::SteamVR,running)==HeadsetSign::Present,"SteamVR with a headset");
+    // The real thread, with a runtime that cannot exist on this PC.
+    SetEnvironmentVariableW(L"XR_RUNTIME_JSON",L"Z:\\none\\steamxr_test.json");
+    require(HeadsetWatch::activeRuntime().find(L"steamxr_test")!=std::wstring::npos,"The process override comes first");
+    HeadsetWatch w;
+    require(w.sign()==HeadsetSign::Checking,"Nothing is known before the first look");
+    w.want(true);
+    for(int i=0;i<200 && w.sign()==HeadsetSign::Checking;++i) Sleep(10);
+    require(w.sign()==HeadsetSign::Absent || w.sign()==HeadsetSign::Present,"The watch must answer");
+    w.want(false);
+    require(w.sign()==HeadsetSign::Checking,"An old answer must not survive a pause");
+    const auto from=GetTickCount64();
+    w.stop();
+    require(GetTickCount64()-from<1000,"Stopping must not wait for the next look");
+}
+
+void monitor() {
+    PerfMonitor m;
+    PerfInput in;
+    in.active=in.trueVr=in.adaptive=true;in.gpuMs=17.5f;in.displayMs=12.5f;in.ageMs=173;in.world=1214;in.eye=3036;
+    double pairs=1000,scenes=50;
+    uint64_t now=5000;
+    const auto run=[&](unsigned ms) {
+        for(double t=0;t<ms;t+=1000./31) {
+            pairs+=30.1/31;scenes+=8.7/31;now+=32+(unsigned(t)%31==0);
+            in.pairs=uint64_t(pairs);in.scenes=uint64_t(scenes);in.copied=uint64_t(pairs);
+            m.sample(now,in);
+            const auto& v=m.view();
+            require(!v.valid || (v.headset>=0 && v.headset<60),"A jump in the numbers");
+        }
+    };
+    const auto about=[](float a,float b) {return std::abs(a-b)<=std::max(.6f,b*.06f);};
+    run(6000);
+    auto v=m.view();
+    require(v.valid && about(v.headset,29.2f) && about(v.updates,8.4f) && about(v.game,30.2f) && v.display==80,"Rates");
+    require(v.slow && v.gpuOver && v.share()==40 && v.hint==PerfView::Hint::Heavy,"The world at its floor points at the scene");
+    pairs=scenes=0;
+    run(1000);
+    run(4000);
+    require(m.view().valid && about(m.view().headset,29.2f),"A new session starts new numbers");
+    in.trueVr=false;run(4000);
+    require(!m.view().trueVr && about(m.view().updates,29.2f),"Depth counts game pictures");
+    in.active=false;run(100);
+    require(!m.view().valid,"No numbers without VR");
+}
+
+void defaults() {
+    Settings s;
+    s.keys[0]={0x25,1};s.iconPlace=2;s.iconX=5;s.mode=1;s.cameraOrigin=2;s.autoStart=true;s.hudSize=80;s.headThread=true;s.renderScale=1.4f;
+    s.unknown.emplace_back("later","1");
+    const auto r=restored(s);
+    require(r.keys==s.keys && r.iconPlace==2 && r.iconX==5 && r.mode==1 && r.cameraOrigin==2 && r.autoStart && r.unknown.size()==1,"Personal choices must stay");
+    require(r.hudSize==Settings{}.hudSize && !r.headThread && r.renderScale==.70f && r.immersive,"Everything else must go back");
+}
+
+// The real menu in a private context. Clicks go to where a widget is.
+struct Desk {
+    VrMenu menu;
+    Settings s;
+    MenuView v;
+    Hotkeys keys;
+    MenuWish wish;
+    bool open=true;
+    IconRect iconAt{0,33,38,38};
+    bool quick{};
+    Desk() {
+        ImGui::CreateContext();
+        auto& io=ImGui::GetIO();
+        io.IniFilename=nullptr;io.DisplaySize={1920,1080};io.DeltaTime=1.f/60;
+        unsigned char* p;int w,h;
+        io.Fonts->GetTexDataAsRGBA32(&p,&w,&h);
+        v.title="Ready";
+        for(int i=0;i<3;++i) frame();
+    }
+    ~Desk() {ImGui::DestroyContext();}
+    void frame() {
+        wish={};
+        ImGui::NewFrame();
+        menu.icon(iconAt,1.11f,open,s,v,wish);
+        if(quick) menu.quick(iconAt,s,v,wish);
+        if(open) menu.window(open,s,v,keys,wish);else menu.closed(keys);
+        ImGui::Render();
+    }
+    // Scans one window for a widget by its id path and clicks it.
+    MenuWish click(const char* window,std::vector<const char*> path,bool shift=false) {
+        auto* w=ImGui::FindWindowByName(window);
+        require(w && w->Active,"The window is missing");
+        ImGuiID id=w->ID;
+        // "#i" and four bytes stand for a pushed number.
+        for(auto* part:path) id=!std::strncmp(part,"#i",2) ? ImHashData(part+2,4,id) : ImHashStr(part,0,id);
+        auto& io=ImGui::GetIO();
+        io.KeyShift=shift;
+        for(float y=2;y<w->Size.y;y+=5) for(float x=4;x<w->Size.x;x+=12) {
+            io.MousePos={w->Pos.x+x,w->Pos.y+y};
+            frame();
+            if(ImGui::GetCurrentContext()->HoveredId!=id) continue;
+            io.MouseDown[0]=true;frame();
+            io.MouseDown[0]=false;frame();
+            const auto got=wish;
+            io.MousePos={-1,-1};
+            frame();
+            return got;
+        }
+        std::fprintf(stderr,"%s\n",path.back());
+        require(false,"The widget cannot be reached");
+        return {};
+    }
+    void tab(const char* name) {click("GW2 VR",{"##Tabs",name});frame();}
+};
+void menu() {
+    Desk d;
+    require(d.click("GW2 VR",{"##Tabs","Start","True VR Orbit"}).mode==1 && d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==0,"Mode buttons");
+    d.click("GW2 VR",{"##Tabs","Start","Start VR when a headset is connected"});
+    require(d.s.autoStart,"Automatic start");
+    d.s.menus=false;
+    d.click("GW2 VR",{"##Tabs","Start","Show these numbers while playing"});
+    require(d.s.performance && d.s.menus,"The numbers need the add-on windows in the headset");
+    d.v.busy=true;d.frame();
+    require(d.click("GW2 VR",{"##Tabs","Start","Stop VR"}).stop && d.click("GW2 VR",{"##Tabs","Start","Recenter"}).recenter,"Running VR");
+    d.v.busy=false;
+    d.tab("Picture");
+    d.s.adaptiveWorld=false;
+    d.click("GW2 VR",{"##Tabs","Picture","Balanced"});
+    require(d.s.renderScale==.85f && d.s.adaptiveWorld && !d.s.eyePixels,"A preset sets all three values");
+    d.tab("Interface");
+    d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
+    require(!d.s.focusNotice,"Focus notice");
+    d.tab("Mouse");
+    d.click("GW2 VR",{"##Tabs","Mouse","Hold the camera while a right-click menu is open"});
+    d.click("GW2 VR",{"##Tabs","Mouse","Settle the camera before a skill"});
+    require(!d.s.menuGuard && d.s.aimSettle,"Click options");
+    d.tab("Advanced");
+    d.click("GW2 VR",{"##Tabs","Advanced","Smooth head motion"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Faster world updates"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Keep scenery outside the view"});
+    require(d.s.headThread && d.s.sceneSlots && d.s.keepScenery,"Experimental switches");
+    d.click("GW2 VR",{"##Tabs","Advanced","Restore defaults"});
+    require(!d.s.headThread && d.s.autoStart,"Restore defaults");
+
+    // Rebinding, with the same messages as the game window sends.
+    d.tab("Keys");
+    const int start=int(KeyAction::StartStop);
+    char row[8]="#i";
+    std::memcpy(row+2,&start,4);
+    const auto press=[&](unsigned code,uint8_t mods) {
+        d.keys.message(WM_KEYDOWN,0,position(code),mods);
+        d.keys.message(WM_KEYUP,0,position(code,false,false,true),0);
+        d.frame();
+    };
+    d.click("GW2 VR",{"##Tabs","Keys",row,"Not set##key"});
+    require(d.keys.listening(),"A click must ask for a key");
+    press(0x25,KeyChord::ctrl);
+    require(d.s.keys[start]==KeyChord{0x25,KeyChord::ctrl} && d.wish.changed,"The new key must be stored");
+    d.click("GW2 VR",{"##Tabs","Keys",row,(Hotkeys::name(d.s.keys[start])+"##key").c_str()});
+    press(0x2f,KeyChord::ctrl|KeyChord::alt);
+    require(d.s.keys[start]==KeyChord{0x25,KeyChord::ctrl},"A key that is in use must not be taken silently");
+    d.click("GW2 VR",{"##Tabs","Keys","Use it here"});
+    require(d.s.keys[start]==KeyChord{0x2f,KeyChord::ctrl|KeyChord::alt} && !d.s.keys[0],"Taking it over must clear the other one");
+    d.click("GW2 VR",{"##Tabs","Keys",row,(Hotkeys::name(d.s.keys[start])+"##key").c_str()});
+    d.open=false;d.frame();
+    require(!d.keys.listening(),"Closing the menu must end the question");
+
+    require(d.click("##GW2VRIcon",{"##icon"}).toggle,"The icon must open the menu");
+    d.quick=true;d.v.countdown=2;d.frame();d.frame();
+    require(d.click("##GW2VRQuick",{"Cancel"}).stop,"Cancel");
+    d.v.countdown=0;d.frame();d.frame();
+    require(d.click("##GW2VRQuick",{"Start VR"}).start,"Quick start");
+    d.click("##GW2VRQuick",{"x"});
+    require(!ImGui::FindWindowByName("##GW2VRQuick")->Active,"The quick menu must close");
+    d.menu.newWorld();d.frame();
+    require(ImGui::FindWindowByName("##GW2VRQuick")->Active,"And come back after the next world");
+    d.quick=false;
+
+    // Shift and drag moves the icon and keeps it there.
+    auto& io=ImGui::GetIO();
+    io.KeyShift=true;io.MousePos={19,52};d.frame();
+    io.MouseDown[0]=true;d.frame();
+    for(int i=1;i<=10;++i) {
+        io.MousePos={19.f+i*30,52.f+i*20};
+        d.frame();
+        IconInput in;in.width=1920;in.height=1080;in.scale=1.11f;in.place=d.s.iconPlace;in.x=d.s.iconX;in.y=d.s.iconY;
+        d.iconAt=placeIcon(in);
+    }
+    io.MouseDown[0]=false;d.frame();
+    require(!d.wish.toggle && d.s.iconPlace==2 && std::abs(d.iconAt.x-300)<3 && std::abs(d.iconAt.y-233)<3,"Dragging the icon");
+    io.KeyShift=false;
+}
+} // namespace
+
+int main() {
+    icon();
+    hotkeys();
+    phase();
+    automatic();
+    watch();
+    monitor();
+    defaults();
+    menu();
+    std::puts("PASS: icon, keys, phase, automatic start, headset watch, numbers and menu.");
+}
