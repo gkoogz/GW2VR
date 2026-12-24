@@ -122,7 +122,6 @@ struct NameCoverTest {
             for(int i=0;i<2;++i) {
                 const Image out(world,size[i],format);
                 const auto e=eye(i);
-                eyes.namesLater=false;
                 eyes.draw(ctx,out.target.Get(),size[i].width,size[i].height,e,unsigned(i),nullptr,0,&draw,&pair,&e);
                 expect(eyes.clear_ && eyes.solidDepth()!=eyes.depth(),"Water was not drawn");
                 seen[0][i]=out.lit(world,ctx);
@@ -137,9 +136,8 @@ struct NameCoverTest {
             thread.images(world,made,{size[0],size[1]},format);
             for(int i=0;i<2;++i) {
                 made.seats[i]=eye(i);
-                eyes.namesLater=true;
-                eyes.draw(ctx,made.eye[i].color.target.Get(),size[i].width,size[i].height,eye(i),unsigned(i));
-                thread.keep(world,ctx,eyes,warp,made,unsigned(i));
+                thread.draw(world,ctx,eyes,warp,made,unsigned(i),eye(i),0,settings);
+                expect(made.eye[i].clear,"The depth below the water did not come along");
             }
             made.seat=eyes.seat();
             D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};

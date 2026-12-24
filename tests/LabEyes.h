@@ -22,6 +22,7 @@
 #ifdef GW2VR_EYE_AUDIT
 #include "EyeAudit.h"
 #endif
+#include <functional>
 #include <future>
 #include <chrono>
 #include <cmath>
@@ -1064,7 +1065,9 @@ public:
     ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
     // The same without water and glass, which never hide a name.
     ID3D11ShaderResourceView* solidDepth() const noexcept {return clear_?solidView_.Get():depth();}
-    bool namesLater{}; // another thread draws names into these pictures
+    // Another thread draws the names into these pictures. It gets the depth
+    // here, just before water and glass go into it.
+    std::function<void(ID3D11ShaderResourceView*)> beforeWater;
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
@@ -1341,7 +1344,8 @@ public:
 #endif
                 auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye,sharedTest);
                 const NativeStereo::Refraction inputs{background,depth,mirror};
-                if(nameCover && (namesLater || (hud && overlay && overlay->names)))keepSolid(ctx);
+                if(nameCover && beforeWater)beforeWater(live_->depthView());
+                else if(nameCover && hud && overlay && overlay->names)keepSolid(ctx);
                 passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
 #ifdef GW2VR_FRAME_AUDIT

@@ -199,18 +199,23 @@ private:
         pair.size=size;pair.format=format;
         pair.images=++revision_;
     }
-    // The depth of the eye drawn last.
-    void keep(ID3D11Device* device,ID3D11DeviceContext* ctx,const lab::Eyes& eyes,EyeWarp& warp,WorldPair& pair,unsigned i) {
+    // One eye with its depth, and with the depth without water for the names.
+    void draw(ID3D11Device* device,ID3D11DeviceContext* ctx,lab::Eyes& eyes,EyeWarp& warp,WorldPair& pair,unsigned i,
+              const Eye& eye,float offset,const Settings& s) {
         auto& out=pair.eye[i];
         const auto size=pair.size.eye[i];
-        auto* solid=eyes.solidDepth();
-        out.clear=solid && solid!=eyes.depth();
-        if(out.clear && !out.solid.texture) {
-            image(device,size,DXGI_FORMAT_R16_FLOAT,out.solid);
-            pair.images=++revision_;
-        }
-        if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()) ||
-           (out.clear && !warp.copy(ctx,solid,size,out.solid.target.Get())))
+        out.clear=false;
+        if(s.worldLabels)eyes.beforeWater=[&](ID3D11ShaderResourceView* depth) {
+            if(!out.solid.texture) {
+                image(device,size,DXGI_FORMAT_R16_FLOAT,out.solid);
+                pair.images=++revision_;
+            }
+            out.clear=warp.copy(ctx,depth,size,out.solid.target.Get());
+        };
+        struct Release {lab::Eyes& e;~Release(){e.beforeWater=nullptr;}} release{eyes};
+        eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,offset,
+                  nullptr,nullptr,nullptr,s.worldScale);
+        if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
             throw std::runtime_error("Keep world depth");
     }
     static Eye wider(Eye eye) noexcept {
@@ -355,18 +360,13 @@ private:
         pair.held=!live;pair.started=now;pair.heading=false;
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
-        eyes.namesLater=s.worldLabels;
         for(unsigned i=0;i<2;++i) {
             pair.seats[i]=wider(q.seats[i]);
             auto eye=pair.seats[i];
             if(s.lockHeading)pair.heading=eyes.align(eye);
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
-            auto& out=pair.eye[i];
-            const auto size=pair.size.eye[i];
-            eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,i?q.halfIpd:-q.halfIpd,
-                      nullptr,nullptr,nullptr,s.worldScale);
-            keep(device,ctx,eyes,warp,pair,i);
+            draw(device,ctx,eyes,warp,pair,i,eye,i?q.halfIpd:-q.halfIpd,s);
         }
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);

@@ -127,11 +127,12 @@ int cost(bool software) {
     Bench b(software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
     b.render(from,b.color,b.depth,true);
-    ComPtr<ID3D11Query> clock,at[4];
+    ComPtr<ID3D11Query> clock,at[6];
     D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
     b.d->CreateQuery(&q,&clock);q.Query=D3D11_QUERY_TIMESTAMP;
     for(auto& t:at)b.d->CreateQuery(&q,&t);
-    std::vector<double> keep,move,both;
+    std::vector<double> keep,move,both,extra,wet;
+    const auto solid=b.image(side,side,DXGI_FORMAT_R16_FLOAT);
     for(int i=0;i<40;++i) {
         const auto to=eye(3+.05f*i,-4,2,.02f+.001f*i,.01f,-.03f);
         b.c->Begin(clock.Get());b.c->End(at[0].Get());
@@ -142,26 +143,33 @@ int cost(bool software) {
             for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from},(i+part)&1?b.moved.target.Get():nullptr);
             if(!part)b.c->End(at[2].Get());
         }
-        b.c->End(at[3].Get());b.c->End(clock.Get());b.c->Flush();
-        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[4]{};
+        b.c->End(at[3].Get());
+        // What a picture with water adds: a second depth, and reading it.
+        for(int k=0;k<2;++k)b.warp.copy(b.c.Get(),b.depth.view.Get(),{side,side},solid.target.Get());
+        b.c->End(at[4].Get());
+        for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from,solid.view.Get()},b.moved.target.Get());
+        b.c->End(at[5].Get());b.c->End(clock.Get());b.c->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[6]{};
         const auto until=GetTickCount64()+500;
         const auto read=[&](ID3D11Query* query,void* to,UINT size) {
             while(b.c->GetData(query,to,size,0)!=S_OK)if(GetTickCount64()>until)return false;else Sleep(1);
             return true;
         };
         if(!read(clock.Get(),&f,sizeof f))return 3;
-        for(int k=0;k<4;++k)if(!read(at[k].Get(),&t[k],sizeof t[k]))return 3;
+        for(int k=0;k<6;++k)if(!read(at[k].Get(),&t[k],sizeof t[k]))return 3;
         if(t[2]<=t[0]) {std::puts("The graphics card returned no times.");return 4;}
-        if(!f.Disjoint && f.Frequency) {keep.push_back(1000.*double(t[1]-t[0])/double(f.Frequency));for(int k=0;k<2;++k)((i+k)&1?both:move).push_back(250.*double(t[2+k]-t[1+k])/double(f.Frequency));}
+        if(!f.Disjoint && f.Frequency) {keep.push_back(1000.*double(t[1]-t[0])/double(f.Frequency));for(int k=0;k<2;++k)((i+k)&1?both:move).push_back(250.*double(t[2+k]-t[1+k])/double(f.Frequency));
+            extra.push_back(1000.*double(t[4]-t[3])/double(f.Frequency));wet.push_back(250.*double(t[5]-t[4])/double(f.Frequency));}
         Sleep(15);
     }
     if(keep.empty())return 4;
-    std::sort(keep.begin(),keep.end());std::sort(move.begin(),move.end());std::sort(both.begin(),both.end());
+    std::sort(keep.begin(),keep.end());std::sort(move.begin(),move.end());std::sort(both.begin(),both.end());std::sort(extra.begin(),extra.end());std::sort(wet.begin(),wet.end());
     const auto show=[](const char* name,const std::vector<double>& v) {
         std::printf("%s, both eyes. Best %.2f, median %.2f, worst %.2f ms.\n",name,v.front(),v[v.size()/2],v.back());
     };
     std::printf("%u x %u per eye, %zu pairs.\n",side,side,keep.size());
     show("Keep depth",keep);show("Move picture",move);show("Move picture and depth",both);
+    show("Keep the depth without water",extra);show("Move picture and the depth without water",wet);
     return 0;
 }
 }
