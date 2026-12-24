@@ -198,6 +198,7 @@ struct Addon {
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
     std::shared_ptr<const std::string> reportedExtensions;
+    unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
@@ -504,6 +505,14 @@ struct Addon {
                 at=end+1;
             }
         }
+        const auto& apart=display.head;
+        const unsigned headState=apart.failed?2u:apart.active?1u:0u;
+        if(api->Log && headState!=reportedHeadThread) {
+            reportedHeadThread=headState;
+            if(headState==1) api->Log(LOGL_INFO,title,"Head thread on for this VR session.");
+            if(headState==2) api->Log(LOGL_WARNING,title,("Head thread off for this VR session. "+
+                (apart.reason?*apart.reason:std::string("Unknown reason"))).c_str());
+        }
         const auto& windowStats=display.pacing;
         const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
                                                 projected?CameraTrack::now():0.);
@@ -529,6 +538,12 @@ struct Addon {
                 w.serial,w.wait.mean,w.wait.peak,w.begin.mean,w.begin.peak,w.prepare.mean,w.prepare.peak,w.eyes.mean,w.eyes.peak,
                 w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld);
             api->Log(LOGL_INFO,title,line);
+            if(apart.active && apart.serial) {
+                std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
+                    apart.serial,apart.shown,apart.world,apart.size.eye[0].width,apart.size.eye[0].height,apart.ageMs,
+                    apart.warpMs,apart.gpuMs,apart.missed,apart.ease);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
