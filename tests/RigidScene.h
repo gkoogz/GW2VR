@@ -113,9 +113,10 @@ struct Placement {
         out={{v[0],v[1],v[2],p},{scale[0],scale[1],scale[2]}};
         return true;
     }
+    static constexpr unsigned searched=1024; // bytes, no projection lies deeper
     static bool read(const uint8_t* data,size_t bytes,const ClipSource& clip,Placement& out) noexcept {
         if(!data || bytes<64 || !clip.valid()) return false;
-        const auto limit=std::min<size_t>(bytes,1024);
+        const auto limit=std::min<size_t>(bytes,searched);
         for(size_t start=0;start+64<=limit;start+=16) {
             float matrix[16];
             std::memcpy(matrix,data+start,sizeof matrix);

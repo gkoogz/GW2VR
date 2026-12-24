@@ -13,7 +13,8 @@ class PoseJournal {
 public:
     enum Fate : unsigned { Shown, Overtaken, Held, Withheld, Incomplete, Expired, NoSlot, CutOff, fates };
     enum Motion : unsigned { Still, Turning, Moving, motions };
-    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256, Ahead=512 };
+    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256, Ahead=512,
+        Overtook=Offered|Whole|Ahead }; // a newer one of his was there first
     // Why the camera of a pose could not be explained, see ViewRegistration.
     struct Dispute {
         unsigned count{},reason[scenery::Registration::refusals]{},witnesses{};

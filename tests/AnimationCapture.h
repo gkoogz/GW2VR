@@ -203,8 +203,12 @@ class AnimationCapture {
     template<class Context>
     static HRESULT publish(Context* ctx,Pending& p) {
         if(!p.feed || !p.player.valid) return S_FALSE;
-        const auto prior=std::atomic_load(&p.feed->latest);
-        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return S_FALSE;
+        const bool his=p.compact || p.preview;
+        const auto prior=std::atomic_load(his ? &p.feed->completePlayer : &p.feed->latest);
+        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) {
+            if(his && p.feed->journal) p.feed->journal->mark(p.game,PoseJournal::Overtook);
+            return S_FALSE;
+        }
         // Retain completed *copies*, never mapped resources. If a late
         // vertex range is busy, retry that row on the next nonblocking
         // poll without re-reading hundreds of preceding constant buffers.
@@ -237,6 +241,10 @@ class AnimationCapture {
         fresh->retried=p.retried;
         fresh->earlyFence=p.early();
         const bool filtered=p.filtered;
+        const auto whole=[&](const auto& row) {
+            return !his || row.grouped || p.need[row.slot]==Pending::Body ||
+                (front ? front->his(earlier(row.slot)) : filtered && p.feed->his(row.slot));
+        };
         ConstantReadback::Reader<Context> input(ctx);
         for(;p.nextCopy<p.copies.size();++p.nextCopy) {
             auto& row=p.copies[p.nextCopy];
@@ -248,7 +256,9 @@ class AnimationCapture {
                 const uint8_t* cb=nullptr;
                 auto result=input.get(row.constants,cb);
                 if(result!=S_OK) return result;
-                if(!row.geometry) fresh->place(row.slot,cb,row.bytes);
+                // A witness only testifies to the camera. In a packet of his
+                // nothing else of it is ever drawn, so the matrix will do.
+                if(!row.geometry) fresh->place(row.slot,cb,whole(row) ? row.bytes : std::min(row.bytes,scenery::Placement::searched));
                 else if(const auto* part=front ? front->piece(earlier(row.slot)) : p.feed->piece(row.slot);
                         part && part->vertexBytes==row.vertexBytes) {
                     D3D11_MAPPED_SUBRESOURCE stream{};
