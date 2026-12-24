@@ -822,6 +822,7 @@ struct Addon {
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
+        axis::ringHold.enabled=settings.aimHold;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -971,6 +972,11 @@ struct Addon {
                         snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
                             menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
                             a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(const auto& ring=axis::ringHold;ring.armed) {
+                        snprintf(msg,sizeof msg,"Ring holds. Skill keys that rested the camera %u, ended by a click %u, by the same key or Escape %u, camera starts held back %u.",
+                            ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(castDrift.lag[0].count) {

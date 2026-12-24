@@ -231,6 +231,33 @@ inline std::atomic<POINT> lastHover{POINT{-1,-1}};
 inline std::atomic<uint64_t> hoverTravel{}; // of the hand, when that hover left
 // Settings, passed on once per game frame.
 inline std::atomic<bool> menuGuard{true},aimSettle{};
+// Optional, for GW2's Normal ground targeting. The key only shows the ring
+// and the next click places it. The left press that starts our camera drag
+// would be that click, in the middle of the picture. So from a skill key
+// the camera rests until the player clicks, presses that key again, presses
+// Escape, or has waited long enough to have given up.
+struct RingHold {
+    static constexpr ULONGLONG limit=3000,after=150;
+    std::atomic<bool> enabled{};
+    std::atomic<ULONGLONG> until{};
+    std::atomic<WPARAM> code{};
+    std::atomic<unsigned> armed{},placed{},repeated{},refused{};
+    bool holds(ULONGLONG now) const noexcept {return enabled && now<until;}
+    // The cast that ends it still needs its own hover and frame.
+    void end(ULONGLONG now,std::atomic<unsigned>& why) noexcept {
+        if(!holds(now))return;
+        ++why;code=0;
+        if(until>now+after)until=now+after;
+    }
+    void key(const MSG& m,ULONGLONG now) noexcept {
+        if(!enabled || m.message!=WM_KEYDOWN || (m.lParam&(LPARAM(1)<<30)))return;
+        if(m.wParam==VK_ESCAPE || (holds(now) && code==m.wParam)) {end(now,repeated);return;}
+        if(!PointerAction::eligible(m))return;
+        ++armed;code=m.wParam;until=now+limit;
+    }
+    void clear() noexcept {until=0;code=0;}
+};
+inline RingHold ringHold;
 inline PopupGuard popup;
 inline thread_local CastSettle settle{};
 inline std::atomic<ULONGLONG> settleDue{}; // a key waits, for other threads
@@ -1667,6 +1694,8 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
     POINT pt{x+dx,y+dy};
     if(!ClientToScreen(window,&pt)) return;
     if((data>>32) && !orbitWindow.load()) {
+        // A start that was already on its way when the ring came up.
+        if(ringHold.holds(GetTickCount64())) {++ringHold.refused;return;}
         CURSORINFO ci{sizeof(ci)};
         if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || GetCapture()) return;
         POINT client=ci.ptScreenPos;
@@ -1923,7 +1952,7 @@ inline void focusLost(HWND w) noexcept {
     popup.clear();
     grip.native=false;grip.allow(false);grip.clear(w);
     if(settle.due)startCast(w);
-    clearField();pendingMouse.abandon();tap.clear();
+    clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
     physicalButtons=pressKeys=0;manualDrag=false;
     turnUntil=retainUntil=0;
     endOrbit();
@@ -2001,6 +2030,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             const bool trackedRelease=msg.message==WM_LBUTTONUP && leftOrbit.mirrored.load()!=0;
             if(press(msg.message) || msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL)
                 actions.clear();
+            if(press(msg.message))ringHold.end(GetTickCount64(),ringHold.placed);
+            else if(msg.message==WM_KEYDOWN && active(window))ringHold.key(msg,GetTickCount64());
             if(splitMessage(window,msg)) return forward();
             if(PointerAction::key(msg.message)) {
                 if(pendingMouse.holding(window) && (pendingMouse.keyboard() || tap.precedes(window,msg))) {
