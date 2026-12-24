@@ -226,6 +226,7 @@ struct Runtime {
     const WorldPair* pair{};       // shown in this frame or the one before
     WorldThread::Status worldState{}; // as of this frame
     uint64_t liveSince{},ticks{};
+    double parkedAt{}; // the last refresh in Depth Mode
     bool asked{},freshPair{},drewPair{};
     float periodMs{};
 #endif
@@ -542,7 +543,8 @@ struct Runtime {
         if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
         ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1);
         const auto now=GetTickCount64();
-        const bool live=current() && !pair->held && pair->serial>=liveSince && worldState.live && worldState.serial>=liveSince &&
+        // The pair from before Depth Mode is still at hand. It may be minutes old.
+        const bool live=current() && !pair->held && pair->started>parkedAt && pair->serial>=liveSince && worldState.live && worldState.serial>=liveSince &&
             CameraTrack::now()-worldState.at<1000;
         if(!live) {
             hud.interrupt();
@@ -738,7 +740,10 @@ struct Runtime {
         // A capture in flight must still be taken, as prepare() does above
         // without the thread. Otherwise the producer gives up the view it
         // keeps for the return to True VR.
-        if(world)ask(when,anchor,settings,frame.info,poses,true,false,false);
+        if(world) {
+            ask(when,anchor,settings,frame.info,poses,true,false,false);
+            parkedAt=CameraTrack::now();
+        }
 #endif
 #ifdef GW2VR_LAB
         // Remember only the projection envelope for the next seat
