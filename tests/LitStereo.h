@@ -2199,8 +2199,9 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     float2 a=float2(r.dy.y,-r.dx.y)/area,b=float2(-r.dy.x,r.dx.x)/area;
     float slack=dot(abs(r.slope),1);
     // A game pixel covers a streak of a stretched floor. Average it.
+    // Taps between four texels do not alias with a fine texture.
     float2 streak=dot(a,a)>dot(b,b)?a:b;
-    streak*=min(1,12/max(length(streak),1e-6))/(3*targetSize);
+    streak=round(streak*min(1,12/max(length(streak),1e-6))/3)/targetSize;
     float3 seen=0,material=0;
     float total=0;
     float2 from=uv*sourceSize-.5;
@@ -2216,7 +2217,7 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
         sincos((i&3)*1.570796+ring*.785398,way.y,way.x);
         float2 off=way*(ring==0?2.5:ring==1?6:15);
         float2 tap=uv+off/sourceSize,o=a*off.x+b*off.y;
-        float2 eye=(at+.5+o)/targetSize;
+        float2 eye=round(at+.5+o)/targetSize;
         float inverse=1+dot(dz,off),change=dot(r.slope,o);
         if(!inside(tap) || !inside(eye) || inverse<.3 || change<-.7) continue;
         float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-d*(1+change));
