@@ -352,7 +352,6 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
-        lab::seatShift=settings.seatShift;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -652,7 +651,7 @@ struct Addon {
             if(display.projected && display.worldSize.eye[0].valid()) {
                 std::snprintf(line,sizeof line,"Stereo targets %u. World %u x %u, display %u x %u, adaptive %u. Lighting coverage %.1f%%.",
                     windowStats.serial,display.worldSize.eye[0].width,display.worldSize.eye[0].height,
-                    display.width,display.height,unsigned(settings.adaptiveWorld),100.f*display.lensCoverage);
+                    display.width,display.height,settings.adaptiveWorld?settings.dynamicLevel:0u,100.f*display.lensCoverage);
                 api->Log(LOGL_INFO,title,line);
             }
             if(e.poses.earlyFence || e.poses.rescued || e.poses.opaque || e.poses.bridged || e.poses.lastChance) {
@@ -1675,7 +1674,6 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
-    lab::seatShift=a.settings.seatShift;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

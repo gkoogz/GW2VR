@@ -415,9 +415,6 @@ void menu() {
     require(d.click("GW2 VR",{"##Tabs","Start","Stop VR"}).stop && d.click("GW2 VR",{"##Tabs","Start","Recenter"}).recenter,"Running VR");
     d.v.busy=false;
     d.tab("Picture");
-    d.s.adaptiveWorld=false;
-    d.click("GW2 VR",{"##Tabs","Picture","Balanced"});
-    require(d.s.renderScale==.85f && d.s.adaptiveWorld && !d.s.eyePixels,"A preset sets all three values");
     d.tab("Interface");
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
     require(!d.s.focusNotice,"Focus notice");

@@ -29,12 +29,11 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("key.performance",&s.keys[size_t(KeyAction::Performance)]);
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
-    at("adaptiveWorld",&s.adaptiveWorld); at("worldScale",&s.worldScale);
+    at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
     at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion);
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
-    at("hudForward",&s.hudForward); at("seat.right",&s.seatShift.right);
-    at("seat.up",&s.seatShift.up); at("seat.forward",&s.seatShift.forward);
+    at("hudForward",&s.hudForward);
     at("menus",&s.menus); at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
     at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
     at("horizontal",&s.horizontal);
@@ -96,6 +95,7 @@ Settings keyed(std::istream& in) {
         const auto found=std::find_if(known.begin(),known.end(),[&](const auto& k){return key==k.first;});
         // A damaged value keeps the default of that one field.
         if(found!=known.end()) assign(found->second,value);
+        else if(key.rfind("seat.",0)==0) continue; // 0.9.51.1 only. Moved the eyes, not the keyboard.
         else if(!key.empty() && s.unknown.size()<256) s.unknown.emplace_back(key,value);
     }
     s.clamp();
@@ -164,7 +164,6 @@ void Settings::clamp() {
     skillDrop=safe(skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,defaults.skillDrop);
     hudCurve=safe(hudCurve,0.f,100.f,defaults.hudCurve);
     hudForward=safe(hudForward,HudPlacement::nearest,HudPlacement::farthest,0.f);
-    for(auto* v:{&seatShift.right,&seatShift.up,&seatShift.forward}) *v=safe(*v,-SeatShift::limit,SeatShift::limit,0.f);
     nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
@@ -172,6 +171,7 @@ void Settings::clamp() {
     renderScale = safe(renderScale, .42f, 2.f, defaults.renderScale);
     if(eyePixels<minCustomSide || eyePixels>maxEyeSide) eyePixels=0;
     if(detail>2) detail=defaults.detail;
+    if(!dynamicLevel || dynamicLevel>3) dynamicLevel=defaults.dynamicLevel;
     // Value 1 used to mean a second form of fixed zoom. All old fixed
     // presets now use wheel control. Preserve the v3 fields for rollback.
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;

@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.51.1** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
+**0.9.51.2** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
 
 **Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
@@ -28,7 +28,7 @@ Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. T
 
 **Interface** holds HUD size, height and name size. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. **Ctrl+Alt+B** shows the full game screen when you need a large window. **Keys** changes every shortcut. Side mouse buttons work too.
 
-**Picture** offers **Smooth**, **Balanced** and **Sharp**. **Custom** opens the exact eye image size, from 50% to 200% or as a width in pixels. The world adapts to the graphics card while menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
+**Picture** sets the eye image size, from 50% to 200% or as a width in pixels. **Dynamic resolution** below it has four choices: none, light, medium and strong. It draws the world smaller only while the graphics card falls behind. Menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 
 Both mouse drags now respond sooner to a short stroke. After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
 

@@ -97,6 +97,22 @@ bool pick(const char* label,unsigned& value,const char* const items[],int count,
     tip(help);
     return changed;
 }
+bool tinted(const char* label,ImVec2 size,ImVec4 base,ImVec4 text) {
+    const auto lit=[&](float by) {return ImVec4(std::min(base.x*by,1.f),std::min(base.y*by,1.f),std::min(base.z*by,1.f),base.w);};
+    ImGui::PushStyleColor(ImGuiCol_Button,base);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,lit(1.15f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,lit(.85f));
+    ImGui::PushStyleColor(ImGuiCol_Text,text);
+    const bool clicked=ImGui::Button(label,size);
+    ImGui::PopStyleColor(4);
+    return clicked;
+}
+// Red while VR can be stopped, plain while it is already stopping.
+bool stopButton(bool stopping,ImVec2 size) {
+    if(stopping) return ImGui::Button("Stopping...",size);
+    return tinted("Stop VR",size,{.70f,.15f,.15f,1.f},{1.f,1.f,1.f,1.f});
+}
+bool recenterButton(ImVec2 size) {return tinted("Recenter",size,{.87f,.68f,.16f,1.f},{.10f,.08f,.02f,1.f});}
 bool wide(const char* label,bool on,ImVec2 size,bool marked=false) {
     ImGui::PushStyleColor(ImGuiCol_Button,on ? ImVec4(.04f,.43f,.36f,1.f) : ImVec4(.13f,.17f,.22f,1.f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,on ? ImVec4(.06f,.49f,.41f,1.f) : ImVec4(.17f,.27f,.31f,1.f));
@@ -111,12 +127,11 @@ constexpr const char* modeTexts[]{
     "The game stays on a wide 3D screen at your desk.",
     "Stand in the world. Looking around moves you around your character.",
     "Stand in the world, always behind your character. Scroll to zoom."};
-// 0 to 2 for the three presets, 3 for anything else.
-constexpr float presets[]{.70f,.85f,1.f};
-int quality(const Settings& s) {
-    if(!s.eyePixels && s.adaptiveWorld)
-        for(int i=0;i<3;++i) if(std::abs(s.renderScale-presets[i])<.004f) return i;
-    return 3;
+// Dynamic resolution as the menu shows it: 0 off, 1 light, 2 medium, 3 strong.
+unsigned dynamic(const Settings& s) {return s.adaptiveWorld ? s.dynamicLevel : 0;}
+void dynamic(Settings& s,unsigned level) {
+    s.adaptiveWorld=level!=0;
+    if(level) s.dynamicLevel=level;
 }
 } // namespace
 
@@ -128,7 +143,7 @@ const char* modeName(Mode m) {
 Settings restored(const Settings& old) {
     Settings s;
     s.immersive=true;
-    s.renderScale=presets[0];
+    s.renderScale=.70f;
     s.keys=old.keys;s.unknown=old.unknown;
     s.mode=old.mode;s.cameraOrigin=old.cameraOrigin;
     s.autoStart=old.autoStart;s.quickMenu=old.quickMenu;
@@ -211,10 +226,10 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
     }
     if(v.busy) {
         const float w=(ImGui::GetContentRegionAvail().x-gap)*.5f;
-        if(ImGui::Button("Recenter",{w,em*1.9f})) out.recenter=true;
+        if(recenterButton({w,em*1.9f})) out.recenter=true;
         if(s.keys[size_t(KeyAction::Recenter)]) tip(("Face forward and press this, or "+Hotkeys::name(s.keys[size_t(KeyAction::Recenter)])+".").c_str());
         ImGui::SameLine();
-        if(ImGui::Button(v.stopping?"Stopping...":"Stop VR",{-1,em*1.9f})) out.stop=true;
+        if(stopButton(v.stopping,{-1,em*1.9f})) out.stop=true;
     }
     if(!v.trueVr) {
         bool flat=!s.immersive;
@@ -252,15 +267,12 @@ void VrMenu::performance(Settings& s,const MenuView& v,MenuWish& out) {
         case PerfView::Hint::GameLimit:
             note("GW2 runs at a low frame rate, so characters move less smoothly. Look at Frame Limiter in GW2's graphics options.");break;
         case PerfView::Hint::TooSharp:
-            if(quality(s)!=0) {
+            if(dynamic(s)<3) {
                 if(ImGui::Button("Make it smoother",{-1,ImGui::GetFontSize()*1.9f})) {
-                    s.adaptiveWorld=true;s.eyePixels=0;
-                    s.renderScale=std::min(s.renderScale,presets[0]);
-                    resolution_.cancel();
-                    custom_=false;
+                    dynamic(s,dynamic(s)+1);
                     out.changed=true;
                 }
-                tip("Sets the picture quality to Smooth. You can change it back under Picture.");
+                tip("Moves Dynamic resolution one step up. You can change it back under Picture.");
             }
             break;
         default: break;
@@ -275,29 +287,17 @@ void VrMenu::performance(Settings& s,const MenuView& v,MenuWish& out) {
 }
 
 void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
-    const float gap=ImGui::GetStyle().ItemSpacing.x,em=ImGui::GetFontSize();
-    section("Quality",true);
-    const float w=(ImGui::GetContentRegionAvail().x-3*gap)/4;
-    const int now=custom_ ? 3 : quality(s);
-    constexpr const char* names[]{"Smooth","Balanced","Sharp","Custom"};
-    constexpr const char* helps[]{"Least work for the graphics card. Best while moving.","Between Smooth and Sharp.",
-        "The full size that the headset asks for. Needs a strong graphics card.","Choose the exact size yourself."};
-    for(int i=0;i<4;++i) {
-        if(i) ImGui::SameLine();
-        if(wide(names[i],now==i,{w,em*1.9f})) {
-            custom_=i==3;
-            resolution_.cancel();
-            if(i<3) {s.renderScale=presets[i];s.eyePixels=0;s.adaptiveWorld=true;out.changed=true;}
-        }
-        tip(helps[i]);
+    section("Resolution",true);
+    out.changed|=resolution_.draw(s,v.state.eyeLimits,v.state.submitted,v.busy && v.state.projected,v.state.resizeFailed);
+    ImGui::Spacing();
+    constexpr const char* levels[]{"No dynamic resolution","Light, down to 80%","Medium, down to 60%","Strong, as low as needed"};
+    unsigned level=dynamic(s);
+    if(pick("Dynamic resolution",level,levels,4,
+        "Draws the world smaller only while the graphics card falls behind, then goes back up. The percentage is of the resolution chosen above. Menus, names and the pointer always stay sharp.")) {
+        dynamic(s,level);
+        out.changed=true;
     }
-    if(now<3) note("Menus and names stay sharp. The world gets simpler only while the graphics card falls behind.");
-    else {
-        ImGui::Spacing();
-        out.changed|=resolution_.draw(s,v.state.eyeLimits,v.state.submitted,v.busy && v.state.projected,v.state.resizeFailed);
-        out.changed|=check("Match the world to the graphics card",s.adaptiveWorld,
-            "Lowers the size of the world while the graphics card falls behind. Menus, names and the pointer stay sharp.");
-    }
+    if(!level) note("The world always keeps the full resolution chosen above.");
     if(v.busy && v.state.projected && v.state.worldSize.eye[0].valid()) {
         const auto& world=v.state.worldSize.eye[0];
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);
@@ -332,8 +332,7 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     }
     out.changed|=check("Say when the game is not in front",s.focusNotice,
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
-    section("Camera alignment");
-    ImGui::TextDisabled("My keyboard");
+    section("Keyboard camera");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
     if(s.keyboard && v.busy && v.state.projected && !v.state.passthrough)
@@ -345,19 +344,6 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
         out.changed|=slide("Width",k.width,.25f,1.2f,"%.2f m",nullptr);
         if(ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
-    }
-    if(v.trueVr) {
-        ImGui::Spacing();
-        ImGui::TextDisabled("In the game");
-        if(!s.mode) note("These work in True VR Orbit and Fixed.");
-        ImGui::PushID("seat");
-        auto& a=s.seatShift;
-        constexpr float most=SeatShift::limit;
-        out.changed|=slide("Side",a.right,-most,most,"%+.2f m","Moves your eyes to the left or right of their usual place behind your character. Plus is right.");
-        out.changed|=slide("Forward",a.forward,-most,most,"%+.2f m","Moves your eyes closer to your character or further back. Plus is closer.");
-        out.changed|=slide("Up / down",a.up,-most,most,"%+.2f m","Raises or lowers your eyes, never below your character's feet. Large values can leave gaps at the edges, because the game only draws what its own camera sees.");
-        if(ImGui::SmallButton("Reset in-game alignment")) {a={};out.changed=true;}
-        ImGui::PopID();
     }
     section("VR icon");
     const auto& key=s.keys[size_t(KeyAction::Menu)];
@@ -552,7 +538,6 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
     ImGui::Spacing();
     if(ImGui::Button("Restore defaults")) {
         s=restored(s);
-        custom_=false;
         resolution_.cancel();
         out.restore=out.changed=true;
     }
@@ -675,12 +660,12 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
             const float w=ImGui::GetContentRegionAvail().x-x-gap;
             if(!v.busy) {
                 if(wide("Start VR",true,{w,em*2.1f})) out.start=true;
-            } else if(ImGui::Button(v.stopping?"Stopping...":"Stop VR",{w,em*2.1f})) out.stop=true;
+            } else if(stopButton(v.stopping,{w,em*2.1f})) out.stop=true;
             ImGui::SameLine();
             if(ImGui::Button("x",{x,em*2.1f})) quickClosed_=true;
             tip("Hide until you have been in a world.");
             if(v.busy) {
-                if(ImGui::Button("Recenter",{-1,0})) out.recenter=true;
+                if(recenterButton({-1,0})) out.recenter=true;
             } else if(v.trueVr) {
                 ImGui::SetNextItemWidth(-1);
                 if(ImGui::BeginCombo("##mode",modeName(Mode(s.mode)))) {

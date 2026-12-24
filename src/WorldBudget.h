@@ -8,7 +8,7 @@ namespace vr {
 // Remember the fastest valid period so missed frames don't raise our budget.
 class WorldBudget {
     EyeSizePair output_{},world_{};
-    unsigned percent_=100,minimum_=100,high_{};
+    unsigned percent_=100,minimum_=100,least_=1,high_{};
     uint64_t generation_{},revision_{},lastPair_{},lastSample_{},changed_{},quiet_{};
     float severe_{};
     // Recent timings at the current size. Shader compiles, map streaming
@@ -81,14 +81,17 @@ public:
     const EyeSizePair& world() const noexcept {return world_;}
     float period() const noexcept {return period_;}
     void configure(const EyeSizePair& output,const EyeLimits& limits,bool active,uint64_t generation,
-                   uint64_t now) noexcept {
+                   uint64_t now,unsigned least=1) noexcept {
+        // least: never below this percentage of the chosen size.
+        least=std::clamp(least,1u,100u);
         active=active && generation && limits.known() && output.eye[0].valid() && output.eye[1].valid();
-        if(output_.sameSize(output) && generation_==generation && enabled_==active)return;
+        if(output_.sameSize(output) && generation_==generation && enabled_==active && least_==least)return;
         const bool resume=active && enabled_ && output_.sameSize(output);
         output_=output;
+        least_=least;
         enabled_=active;
         generation_=generation;
-        minimum_=active ? 1u : 100u;
+        minimum_=active ? least : 100u;
         if(active) for(unsigned i=0;i<2;++i) {
             // Never reduce a small custom target. The floor is expressed
             // against the recommended size, not against supersampling.

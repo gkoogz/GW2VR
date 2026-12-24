@@ -39,7 +39,6 @@ inline std::atomic<bool> basicGeometry{};
 inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
-inline std::atomic<SeatShift> seatShift{}; // the player's own correction, one value for both eyes
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 inline std::atomic<bool> scanAllPixels{true};
 // Keep the previous scene while the draws of a new one dispute its camera.
@@ -953,7 +952,6 @@ public:
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();
         else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_);
-        observer_.shift(anchor_,seatShift.load());
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);

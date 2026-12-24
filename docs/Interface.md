@@ -17,7 +17,7 @@ Open **Ctrl+Alt+V → Interface**.
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
-**Camera alignment** has two parts. **My keyboard** places the window to the headset's own cameras. **In the game** moves your eyes to the side, forward and up or down from their usual place behind your character, by up to 3 m each. It works in both True VR modes and turns with your view. Lowering stops just above your character's feet. In Fixed Mode the add-on still pulls your eyes in front of a wall behind you, but it does not notice walls within about 2 m of your character. Large values can leave gaps at the edges, because GW2 only draws what its own camera sees.
+**Keyboard camera** places the window to the headset's own cameras. The headset fills it by itself with whatever is really behind that spot, so its picture cannot be shown at another place.
 
 The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.
 

@@ -5,7 +5,6 @@
 #include "StereoGpuTime.h"
 #include "XrVisibility.h"
 #include "imgui_internal.h"
-#include <limits>
 #include <windows.h>
 #include <cstring>
 #include <fstream>
@@ -103,6 +102,20 @@ void severeLoad() {
     }
     std::printf("World load. 2 through 5 stereo pairs per second, slow responses missed %u of 16.\n",missed);
     expect(!missed,"Repeated GPU overload ignored at low rates");
+    // The three levels of the menu, under a load that never fits.
+    for(unsigned level=1;level<=3;++level) {
+        Settings s;s.dynamicLevel=level;
+        WorldBudget b;
+        const auto output=limits.resolve(1.f);
+        b.configure(output,limits,true,11,0,s.leastWorld());
+        for(unsigned i=1;i<=60;++i)b.sample(i*500ull,12.f,120.f,b.revision());
+        expect(b.percent()==(level==1?80u:level==2?60u:40u),"A dynamic resolution level left its range");
+        // Another level counts at once, also when it asks for a larger world.
+        b.configure(output,limits,true,11,40000,80);
+        expect(b.percent()>=80,"A new level waited for headroom");
+        b.configure(output,limits,false,11,40001,80);
+        expect(b.percent()==100,"No dynamic resolution must keep the whole size");
+    }
     WorldBudget b;
     b.configure(limits.resolve(1.f),limits,true,41,0);
     const auto tag=b.revision();
@@ -421,8 +434,8 @@ void persistence() {
     s.adaptiveWorld=s.menus=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
     s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f};
-    expect(!s.hudForward && !s.seatShift,"An older profile must keep its view");
-    s.hudForward=.75f;s.seatShift={-.5f,1.25f,2.f};
+    expect(!s.hudForward,"An older profile must keep its view");
+    s.hudForward=.75f;s.dynamicLevel=3;
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
         expect(s.write(path),"save scale");
@@ -443,10 +456,10 @@ void persistence() {
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
-    expect(s.hudForward==.75f && s.seatShift==SeatShift{-.5f,1.25f,2.f},"Alignment did not persist");
+    expect(s.hudForward==.75f && s.dynamicLevel==3,"Alignment did not persist");
     auto wild=s;
-    wild.hudForward=50;wild.seatShift={-50,std::numeric_limits<float>::quiet_NaN(),50};wild.clamp();
-    expect(wild.hudForward==HudPlacement::farthest && wild.seatShift==SeatShift{-3,0,3},"Alignment limits");
+    wild.hudForward=50;wild.dynamicLevel=9;wild.clamp();
+    expect(wild.hudForward==HudPlacement::farthest && wild.dynamicLevel==2,"Alignment limits");
     expect(!s.adaptiveWorld && !s.menus && s.cursorSpeed==185.f,"adaptive or window opt-out lost");
     expect(!s.smoothMotion && s.keyboard && s.keyboardPlace.right==-.1f && s.keyboardPlace.forward==.5f &&
            s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f,"keyboard window lost");

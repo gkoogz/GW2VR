@@ -1,3 +1,9 @@
+# 0.9.51.2
+
+- **Picture → Dynamic resolution** offers four choices: none, light (down to 80%), medium (down to 60%) and strong. It replaces Smooth, Balanced, Sharp and **Match the world to the graphics card**.
+- **Stop VR** is red and **Recenter** is yellow.
+- The three sliders **In the game** from 0.9.51.1 are gone. They moved your eyes instead of the keyboard window.
+
 # 0.9.51.1
 
 - **Interface → Forward / back** slides the HUD along the floor.

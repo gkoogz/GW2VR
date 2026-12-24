@@ -6,7 +6,6 @@
 #include <utility>
 #include <vector>
 #include "HudPlacement.h"
-#include "SeatShift.h"
 #include "DeskWindow.h"
 
 namespace vr {
@@ -58,10 +57,12 @@ struct Settings {
     // Independent of Depth Mode's full game image.
     bool gameHud = true, worldLabels = true;
     float hudForward = 0.f; // Metres the sheet moves away along the floor.
-    SeatShift seatShift;    // Correction of the seat behind the character.
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
     float nameSize = 100.f;
-    bool adaptiveWorld = true; // Preserve full-resolution controls at every setting.
+    bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
+    unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.
+    // The smallest world, in percent of the chosen eye resolution. WorldBudget has its own floor below that.
+    unsigned leastWorld() const noexcept {return dynamicLevel==1 ? 80 : dynamicLevel==2 ? 60 : 1;}
     float cursorSpeed = 125.f; // Percent. Slow aim stays precise at any value.
     bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
     DeskWindow::Place keyboardPlace;

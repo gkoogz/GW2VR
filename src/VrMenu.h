@@ -68,7 +68,7 @@ private:
     void advanced(Settings&,const MenuView&,MenuWish&);
     void performance(Settings&,const MenuView&,MenuWish&);
     EyeResolutionControl resolution_;
-    bool custom_{},quickClosed_{},dragged_{};
+    bool quickClosed_{},dragged_{};
     int waiting_{-1}; // KeyAction that listens for a key
     uint64_t waitUntil_{};
     int clash_{-1};   // the action whose new key is taken by another one

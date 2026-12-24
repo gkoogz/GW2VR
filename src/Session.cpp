@@ -835,7 +835,7 @@ struct Runtime {
         // swapchains or the projected FOV to relieve fragment pressure.
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
-        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64());
+        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld());
         bool scaled=adaptive && budget.percent()<100 &&
             sceneBuffer.prepare(device.Get(),format,budget.world());
         if(!adaptive || budget.percent()==100)sceneBuffer={};
