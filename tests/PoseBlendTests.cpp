@@ -279,8 +279,54 @@ void group() {
     std::printf("A tick between feet and draws. Sway %.3f m as reported, %.4f m on the pivot, %u poses.\n",sway[0]/n,sway[1]/n,n);
     expect(n>=6 && std::abs(sway[0]/n-tick)<.003 && sway[1]/n<.002,"The tick between feet and draws isn't seen");
 }
+// Ten game frames with known ends. Each is counted once and in one place.
+void fates() {
+    using J=PoseJournal;
+    J journal;
+    const auto view=camera({0,2,-4},0,0),turned=camera({0,2,-4},.02f,0);
+    WalkAvatar still{},runs{};
+    still.valid=runs.valid=true;runs.step[0]=.2f;runs.moving=true;
+    unsigned id[11]{};
+    const unsigned marks[11]{0,J::Copied|J::Offered|J::Whole,J::Copied|J::Offered|J::Whole,J::Copied|J::Offered|J::Whole,
+        J::Copied|J::Waited|J::Offered,J::Copied|J::Refused,J::Copied|J::Offered|J::Partial,J::Copied|J::Late,0,
+        J::Copied|J::Offered,J::Copied};
+    for(unsigned i=1;i<=10;++i) {
+        id[i]=journal.open(i==3?turned:view,i==5||i==6?runs:still,30.*i);
+        journal.mark(id[i],marks[i]);
+    }
+    journal.shown(id[1],50);journal.shown(id[1],90); // a second pair is not a second pose
+    journal.shown(id[3],70);
+    journal.cut(id[9]);journal.adopted(id[10]);
+    expect(!journal.take(200).total(),"A frame was judged before it could be shown");
+    const auto r=journal.take(1000);
+    const unsigned want[]{2,1,1,1,1,2,1,1};
+    unsigned sum=0;
+    for(unsigned f=0;f<J::fates;++f) {expect(r.count(f)==want[f],"A pose has the wrong fate");sum+=r.count(f);}
+    expect(sum==10 && r.total()==10 && r.all(J::Moving)==2 && r.all(J::Turning)==2 && r.frames[J::Turning][J::Shown]==1 &&
+           r.age==120 && !journal.take(1000).total(),"Ten poses do not add up to ten");
+    // The draws of frame n still show the camera reported for n-1.
+    J disputes;
+    scenery::Registration fit;fit.inliers=14;fit.refusal=4;
+    scenery::Rigid before;
+    for(unsigned i=1;i<=6;++i) {
+        const auto c=camera({.3f*i,2,-4},0,0);
+        const auto n=disputes.open(c,runs,30.*i);
+        if(i==5) {disputes.mark(n,J::Refused);disputes.dispute(n,before,fit);}
+        if(i==6) {
+            auto middle=scenery::Rigid::from(c);middle.p.x-=.15f;
+            disputes.dispute(n,middle,fit);middle.p.y+=.2f;disputes.dispute(n,middle,fit);
+        }
+        before=scenery::Rigid::from(c);
+    }
+    const auto d=disputes.take(1000);
+    expect(d.count(J::Withheld)==1 && d.dispute.count==3 && d.dispute.report[3]==1 && d.dispute.between==1 && d.dispute.none==1 &&
+           d.dispute.reason[4]==3,"The report that fits a withheld pose was not found");
+    char line[640];r.describe(line,sizeof line);std::puts(line);
+    d.explain(line,sizeof line);std::puts(line);
+}
 }
 int main() try {
+    fates();
     double a[4],b[4];
     run(false,a[0],a[1],a[2],a[3]);
     const auto start=std::chrono::steady_clock::now();

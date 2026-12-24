@@ -38,16 +38,34 @@ class AnimationPair {
     scenery::Point target_{};
     scenery::Rigid view_{};
     bool rides_{},placed_{},refused_{};
+    // The moment the last pair showed, to measure how evenly he moves.
+    scenery::ShownEvidence shown_{};
+    double content_{},pairClock_{};
+    void measure(double clock,bool smooth) noexcept {
+        shown_={};
+        if(!(clock>0) || !feed_) return;
+        const bool own=enabled_ && (feed_->pieces.empty() || feed_->joined(*frame_));
+        const double newest=own ? frame_->clock : feed_->clock;
+        if(feed_->journal) feed_->journal->shown(own?frame_->game:feed_->game,clock-newest);
+        if(!(newest>0)) return;
+        const double content=enabled_ && blend_ && blend_->active() ? blend_->content() : newest;
+        shown_.note(clock-content,clock-newest,smooth);
+        if(pairClock_>0 && clock>pairClock_ && clock-pairClock_<250) shown_.step(content-content_,clock-pairClock_);
+        content_=content;pairClock_=clock;
+    }
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
         kept_.reset();incoming_.reset();enabled_=pending_=false;ordinal_=0;checked_=observed_=0;
         blend_.reset();held_.clear();origin_={};rides_=placed_=refused_=false;
+        shown_={};content_=pairClock_=0;
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
     // scene's own sample, never a mesh or pose from the preceding world.
     void inherit(const AnimationPair& old) noexcept {
+        content_=old.content_;pairClock_=old.pairClock_;
+        if(feed_ && feed_->journal) feed_->journal->adopted(feed_->game);
         if(!feed_ || !old.feed_ || old.feed_->scene+1!=feed_->scene ||
            old.feed_!=feed_->prior.lock())return;
         // A new scene must not erase the previous display check. Its
@@ -109,10 +127,16 @@ public:
         r.refused=refused_;r.riding=rides_;r.ms=ms_;
         return r;
     }
+    const scenery::ShownEvidence& shown() const noexcept {return shown_;}
     // Always after select(), once per pair. Moves every character between its two
     // newest poses at the headset's rate, and the player's parts with the
     // seat. A clock of zero shows the newest pose as it was captured.
-    void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
+    void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth=true) noexcept {
+        place(ctx,base,smooth?clock:0,seat);
+        measure(clock,smooth);
+    }
+private:
+    void place(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
         held_.clear();rides_=placed_=refused_=false;
         const auto began=std::chrono::steady_clock::now();
         // A pose from before the setting was changed is no start for a blend.
@@ -137,7 +161,6 @@ public:
         ride_={{1,0,0,0,1,0,0,0,1},{}};
         rides_=PoseBlend::shift(ride_,base,target_-feet);
     }
-private:
     // True if this pair needs constants of its own.
     bool pose(const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
         if(!enabled_ || !frame_) return false;

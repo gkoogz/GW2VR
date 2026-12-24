@@ -393,6 +393,7 @@ class Eyes {
             const bool disputed=gate_.withhold(withholdDisputed && batch->evidence.fit.conflict,GetTickCount64(),
                                                walking?liveTime_:0,staleAfterMs.load());
             lastImport_.evidence.fit.withheld=disputed;
+            if(disputed && batch->animation && batch->animation->journal) batch->animation->journal->cut(batch->animation->game);
             if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) || incomplete)) {
                 rejectFront();
             } else if(live_ && (incomplete || disputed)) {
@@ -931,18 +932,21 @@ public:
         if(live_ && !holding) {
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
-            const double glide=smoothCharacters.load() ? CameraTrack::now() : 0;
+            const double glide=CameraTrack::now();
+            const bool smooth=smoothCharacters.load();
 #ifdef GW2VR_FRAME_AUDIT
             static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
-            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr);
+            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr,smooth);
 #else
-            live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr);
+            live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr,smooth);
 #endif
         }
-        if(live_) {
+        // A held picture moves nothing. Its last report is not repeated.
+        if(holding) {lastImport_.evidence.poses={};lastImport_.evidence.motion={};}
+        else if(live_) {
             lastImport_.evidence.poses=live_->poseTravel();
             const auto m=live_->poseMotion();
-            lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed};
+            lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed,{},live_->poseShown()};
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;

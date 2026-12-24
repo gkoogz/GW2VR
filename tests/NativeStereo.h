@@ -1450,10 +1450,11 @@ public:
     // between the left and right draw calls.
     const scenery::TravelEvidence& poseTravel() const noexcept {return animation_.travel();}
     PoseBlend::Report poseMotion() const noexcept {return animation_.motion();}
+    const scenery::ShownEvidence& poseShown() const noexcept {return animation_.shown();}
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
-                 uint64_t start,uint64_t now,double clock=0,const WalkAvatar* seat=nullptr) noexcept {
+                 uint64_t start,uint64_t now,double clock=0,const WalkAvatar* seat=nullptr,bool smooth=true) noexcept {
         animation_.select(ctx,base,player,start,now);
-        animation_.glide(ctx,base,now?clock:0,seat);
+        animation_.glide(ctx,base,now?clock:0,seat,smooth);
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}

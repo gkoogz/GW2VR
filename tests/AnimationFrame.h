@@ -2,6 +2,7 @@
 #include "PoseMatch.h"
 #include "DrawCamera.h"
 #include "PlayerGeometry.h"
+#include "PoseJournal.h"
 #include <atomic>
 #include <memory>
 
@@ -50,6 +51,7 @@ struct AnimationFrame {
     double clock{}; // the same instant on the fine clock, to pace motion only
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
+    unsigned game{}; // the game frame it was drawn in, for PoseJournal
     scenery::TravelEvidence travel;
     float pivot[3]{};
     bool registered{},conflict{},retried{},earlyFence{},compact{};
@@ -152,6 +154,9 @@ struct AnimationFeed {
     unsigned scene{};
     std::array<uint16_t,AnimationFrame::maxSlots+1> fromPrevious{},toPrevious{};
     std::weak_ptr<AnimationFeed> prior;
+    std::shared_ptr<PoseJournal> journal;
+    unsigned game{};
+    double clock{}; // first draw of the scene on the fine clock
     // Producer only. Another scene was captured before this one's
     // predecessor reached the headset, so poses must travel two scenes back.
     bool overlapped{};
@@ -369,6 +374,8 @@ struct AnimationFeed {
             frame->scene==scene ? AnimationFrame::ownSpan : AnimationFrame::bodySpan;
         const bool complete=frame->registered && joined(*frame) &&
                             frame->time>=origin && frame->time-origin<=span;
+        if(journal && ready.load(std::memory_order_acquire) && !pieces.empty())
+            journal->mark(frame->game,complete?PoseJournal::Whole:PoseJournal::Partial);
         // A failed fast-path match cannot evict a normal pose or the
         // newest complete player packet from either inbox.
         if((frame->compact || frame->capture==Capture::Early ||
@@ -382,6 +389,7 @@ struct AnimationFeed {
         // two camera ticks to fabricate a complete set of clothing.
         if(complete) offer(completePlayer);
         offer(latest);
+        if(journal) journal->mark(frame->game,PoseJournal::Offered);
     }
     // Producer only. Both an early handoff and a pose-only tick can
     // arrive before full-scene registration. Use the projection in
@@ -393,6 +401,7 @@ struct AnimationFeed {
     ClipSource reference{};
     scenery::ViewRegistration::Metric metric{};
     std::vector<scenery::ViewRegistration::Vote> views;
+    scenery::Rigid measured{}; // what the last packet's draws agreed on
     scenery::Registration registerView(AnimationFrame& f) {
         using Match=scenery::ViewRegistration;
         scenery::Registration stats;
@@ -420,6 +429,7 @@ struct AnimationFeed {
         scenery::Rigid pose;
         if(Match::consensus(views,true,pose,stats.inliers)) {
             metric.adjust(pose,reported,orbit,reference.unitsPerMeter,stats.travel.moving!=0);
+            measured=pose;
             const bool calibrated=metric.known(reference.unitsPerMeter);
             Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
             // End-of-world camera reports can have moved during effects.
@@ -473,6 +483,10 @@ struct AnimationFeed {
         frame->scene=scene;
         if(frame->conflict) {
             withheld.fetch_add(1,std::memory_order_relaxed);
+            if(journal) {
+                journal->mark(frame->game,PoseJournal::Refused);
+                journal->dispute(frame->game,measured,stats);
+            }
             return; // Leave both mailboxes and any latched pair intact.
         }
         // One immutable timestamp shared by both inboxes. The measured
@@ -532,7 +546,7 @@ struct AnimationFeed {
         f->camera=newer.camera;f->player=newer.player;f->time=newer.time;f->clock=newer.clock;
         f->offeredAt=newer.offeredAt;f->capture=early?Capture::Early:Capture::Update;f->travel=newer.travel;
         f->registered=newer.registered;f->retried=newer.retried;f->earlyFence=newer.earlyFence;
-        f->compact=newer.compact;f->opaque=newer.opaque;
+        f->compact=newer.compact;f->opaque=newer.opaque;f->game=newer.game;
         // Continue the count of this scene's own poses.
         f->scene=scene;f->ordinal=lastOrdinal+1+newer.ordinal;f->fromPrevious=fromPrevious;
         size_t bytes{},vertices{};
@@ -586,7 +600,7 @@ struct AnimationFeed {
         locate(draws,time,front.get());
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
         auto f=std::make_shared<AnimationFrame>();
-        f->time=time;f->clock=clock;f->ordinal=1;f->camera=camera;f->player=avatar;
+        f->time=time;f->clock=clock;f->ordinal=1;f->camera=camera;f->player=avatar;f->game=game;
         size_t bytes{};
         auto wanted=[&](const Snapshot& d) {
             return d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&

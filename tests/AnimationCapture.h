@@ -12,6 +12,13 @@ namespace test {
 // Simulate pending queries in WorldTransitionTests only. No CPU sleep,
 // GPU work or command-line timing override in the add-on.
 inline unsigned sceneDelayMs{},poseDelayMs{};
+// CPU time of the pose capture on the game's thread. Tests only.
+struct Producer {
+    static inline double ms{};
+    static inline unsigned depth{};
+    const double began=depth++?0:CameraTrack::now();
+    ~Producer() {if(!--depth) ms+=CameraTrack::now()-began;}
+};
 }
 #endif
 // On intervening frames refresh vertex constants and a bounded set of
@@ -114,7 +121,7 @@ class AnimationCapture {
         bool ordinary{}; // an opening pose of a scene that is still unread
         unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
-        unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
+        unsigned sequence{},ordinal{},game{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
         double clock{};
         good_render::Camera camera{};
@@ -124,7 +131,7 @@ class AnimationCapture {
         void clear() noexcept {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
             nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
-            bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
+            game=bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
             seen.fill(0);hits.fill(0);need.fill(Optional);compact=opening=preview=across=ordinary=false;
             vertexBytes=reservedRows=reservedBytes=0;
         }
@@ -143,6 +150,7 @@ class AnimationCapture {
     PlayerGeometry::Inspection inspection_;
     bool streamKeys_{},triedOpening_{};
     unsigned priorOrdinal_{};
+    std::shared_ptr<PoseJournal> journal_=std::make_shared<PoseJournal>();
     bool building_{};
     void finishGroups() noexcept {
         if(!source_ || !building_) return;
@@ -191,7 +199,7 @@ class AnimationCapture {
             p.partial->compact=p.compact;
             using Capture=AnimationFrame::Capture;
             p.partial->capture=p.opening && !p.ordinary ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
-            p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;
+            p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;p.partial->game=p.game;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
             p.partial->data.reserve(p.bytes);
@@ -400,6 +408,7 @@ public:
         try {
             source_=std::make_shared<AnimationFeed>();
             source_->scene=sequence_;
+            source_->journal=journal_;
             source_->reference=reference;
             if(previousFeed_) source_->metric=previousFeed_->metric;
             source_->prior=previousFeed_;
@@ -408,6 +417,7 @@ public:
         } catch(...) {}
     }
     const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
+    PoseJournal& journal() noexcept {return *journal_;}
     // The poses of one particular scene. Two can be on their way at once.
     std::shared_ptr<AnimationFeed> feed(unsigned scene) const noexcept {
         for(const auto& f:{source_,previousFeed_}) if(f && f->scene==scene) return f;
@@ -418,7 +428,7 @@ public:
     }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
-                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0) noexcept {
+                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0,double clock=0) noexcept {
         if(!source_ || !vb || !ib || !vs || !input || !bytes || bytes%16 || bytes>65536 ||
            s.transientGeometry!=streamed || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
            s.overlay!=OverlayBlend::None || !s.stride) return;
@@ -427,9 +437,12 @@ public:
             // The full-scene frame would otherwise have no independent
             // pose. Reuse its already observed draw arguments. The old
             // table stays alive through this draw interval only.
+#ifdef GW2VR_TEST_DELAY
+            const test::Producer timed;
+#endif
             if(began && !triedOpening_) {
                 triedOpening_=true;
-                source_->began=began;
+                source_->began=began;source_->clock=clock;
                 begin(c,began);
             }
             if(writing_ && writing_->opening && arguments_.possible(count,first,base)) {
@@ -502,7 +515,7 @@ private:
                     if(!p.vertexBytes || !p.animated || !front || !began ||
                        GetTickCount64()-began<AnimationFrame::earlyAfter ||
                        !front->ready.load(std::memory_order_acquire) ||
-                       front->pieces.empty())continue;
+                       front->pieces.empty()) {journal_->mark(p.game,PoseJournal::Waited);continue;}
                     if(p.preview && p.across!=across) {p.partial.reset();p.nextCopy=0;}
                     p.preview=true;p.across=across;
                 } else if(p.preview) {
@@ -517,12 +530,17 @@ private:
                 try {
                     if(publish(ctx,p)==DXGI_ERROR_WAS_STILL_DRAWING) {p.retried=true;continue;}
                 } catch(...) {}
-            }
+            } else journal_->mark(p.game,PoseJournal::Late);
             p.clear();
         }
     }
 public:
-    void poll(ID3D11DeviceContext* ctx) noexcept {collect(ctx);}
+    void poll(ID3D11DeviceContext* ctx) noexcept {
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
+        collect(ctx);
+    }
     bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
     bool active() const noexcept {return writing_!=nullptr;}
 private:
@@ -612,10 +630,16 @@ private:
 public:
     void start(ID3D11DeviceContext* c) noexcept {
         if(!c || !available() || writing_) return;
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         poll(c);
         begin(c);
     }
     void observe(ID3D11DeviceContext* c,UINT count,UINT first,INT base) noexcept {
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         try {copy(c,count,first,base);}
         catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
     }
@@ -643,7 +667,13 @@ public:
     void end(const good_render::Moment& m,bool walking,const WalkAvatar& player,
              const DrawCamera::Ticket& view={}) noexcept {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         armed_=walking && m.context && m.camera && !m.map && m.linear_depth;
+        const unsigned game=armed_ && player.valid ? journal_->open(*m.camera,player,CameraTrack::now()) : 0;
+        // The pose of a scene's own frame travels with the whole scene.
+        if(source_ && building_) {source_->game=game;journal_->mark(game,PoseJournal::Copied|PoseJournal::Waited);}
         finishGroups();
         previous_.clear();
         poll(m.context);
@@ -651,7 +681,8 @@ public:
         writing_=nullptr;
         if(!p) return;
         if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
-        p->camera=*m.camera;p->player=player;p->view=view;
+        p->camera=*m.camera;p->player=player;p->view=view;p->game=game;
+        journal_->mark(game,PoseJournal::Copied);
         if(!p->early()) m.context->End(p->ready.Get());
         p->waiting=true;
     }

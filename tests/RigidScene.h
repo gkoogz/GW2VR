@@ -342,6 +342,8 @@ struct ViewRegistration {
              nearPoint(pose.y,Point::read(previous->up),.00004f);
         if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior) ? 2 :
+                !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
                 else stats.travel.rejected=1;
@@ -352,6 +354,7 @@ struct ViewRegistration {
         stats.travel.segment=segment;
         stats.travel.previous=prior;
         stats.corrected=1;
+        stats.refusal=0;
         (prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;

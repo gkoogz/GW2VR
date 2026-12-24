@@ -195,6 +195,8 @@ public:
     // The place all of the player's parts share on this pair.
     Point target() const noexcept {return target_;}
     bool refused() const noexcept {return refused_;}
+    // The moment the shown body belongs to, on the clock of the draws.
+    double content() const noexcept {return fromClock_+(goalClock_-fromClock_)*shown_;}
     // Feet of the sample a slot shows.
     Point feet(unsigned slot) const noexcept {
         return slot<slots && parts_[slot].blend ? parts_[slot].from+(player_-parts_[slot].from)*shown_ : player_;

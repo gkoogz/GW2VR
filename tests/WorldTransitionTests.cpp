@@ -1199,6 +1199,9 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     std::printf("PASS: explicit Live Depth and re-selection. %u posts, %u calibrations, %d headset frames.\n",
                 h.serial,h.visits,fake::frames());
 }
+// The rates of a real session on a real GPU. Everybody walks, the game is
+// uneven and answers late. Several windows give stable shares.
+struct Live {unsigned refresh{},windows{1};} live;
 void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outfit outfit,unsigned postHz) {
     auto host=std::make_unique<Host>(gpu,outfit);
     std::printf("Character fixture. Parts %u, streamed %u, vertex bytes %u.\n",
@@ -1215,7 +1218,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
     }
     const auto started=GetTickCount64();
     unsigned armed{},recognized{},both{},animated{},registered{},warmup{},postBase{};
-    unsigned peakRows{},peakBytes{};
+    unsigned peakRows{},peakBytes{},posts{};
     // Bound the simulated game cadence independently of the XR worker.
     // Include the producer's own work. Late frames never bank time for
     // back-to-back posts. The original unrestricted fixture is unchanged.
@@ -1227,6 +1230,8 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
             const auto remaining=std::chrono::duration_cast<std::chrono::microseconds>(next-Clock::now()).count();
             if(remaining>0)postInterval(unsigned(remaining));
             next=Clock::now()+std::chrono::microseconds((1000000+postHz-1)/postHz);
+            // A frame can take 7 ms more or less, always in the same order.
+            if(live.refresh)next+=std::chrono::microseconds(int(host->serial*2654435761u>>18)%14001-7000);
         }
         auto& h=*host;
         const float phase=.054f*h.serial;
@@ -1234,20 +1239,20 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
         else fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
         // A post can publish its last pose and switch to a new scene.
         // Follow the producer that issued the draw across that handoff.
-        auto live=drawsurvey::batch.animation().feed();
+        auto feed=drawsurvey::batch.animation().feed();
         // With overlap the newest scene is replaced before its poses could
         // be counted here. The scene before it receives them.
-        if(lab::sceneSlots && live && !live->ready.load(std::memory_order_acquire))
-            if(auto before=live->prior.lock()) live=std::move(before);
+        if(lab::sceneSlots && feed && !feed->ready.load(std::memory_order_acquire))
+            if(auto before=feed->prior.lock()) feed=std::move(before);
         h.post(Frame::World);
-        if(live && live->ready.load(std::memory_order_acquire)) {
+        if(feed && feed->ready.load(std::memory_order_acquire)) {
             ++armed;
-            if(live->pieces.size()==outfit.streamed && live->vertexBudget==h.actor->streamBytes) {
+            if(feed->pieces.size()==outfit.streamed && feed->vertexBudget==h.actor->streamBytes) {
                 ++recognized;
                 unsigned used{};
-                for(unsigned i=1;i<live->cohort.size();++i) if(live->cohort[i] && live->selected[i]) ++used;
+                for(unsigned i=1;i<feed->cohort.size();++i) if(feed->cohort[i] && feed->selected[i]) ++used;
                 both+=used==outfit.parts();
-                const auto frame=std::atomic_load(&live->latest);
+                const auto frame=std::atomic_load(&feed->latest);
                 if(frame && frame->count && frame->vertices.size()==h.actor->streamBytes) {
                     ++animated;
                     registered+=frame->registered;
@@ -1256,8 +1261,9 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                 }
             }
         }
+        ++posts;
         const auto report=h.xr.status().pacing;
-        if(report.serial!=warmup || GetTickCount64()-started>16000) {
+        if(report.serial!=warmup || GetTickCount64()-started>16000+5500*(live.windows-1)) {
             const auto& a=report.evidence.actor;
             const auto& travel=report.evidence.poses;
             if(strafe!=StrafeCase::Off) {
@@ -1288,8 +1294,19 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                         "Window peaks stereo %.2f, scenes %.2f, eyes %.2f, submit %.2f ms.\n",
                         peakRows,peakBytes,report.repeatsInHold,report.gapInHold,report.peak,
                         report.maxSceneGap,report.maxEyes,report.maxSubmit);
+            {
+                const auto& s=report.evidence.motion.shown;
+                std::printf("Player motion. Smoothing on for %u of %u pairs. Shown at an age of %.1f ms, p90 %.0f, newest pose %.1f. Speed deviation %.3f, pictures without motion %u of %u.\n",
+                    s.smooth,s.pairs,s.age/std::max(1u,s.pairs),s.p90(),s.newest/std::max(1u,s.pairs),s.deviation(),s.repeated,s.steps);
+                const auto lane=drawsurvey::batch.animation().journal().take(CameraTrack::now());
+                char line[640];
+                lane.describe(line,sizeof line);std::printf("Player frames. %s\n",line);
+                lane.explain(line,sizeof line);std::printf("%s\n",line);
+                std::printf("Pose capture on the game's thread %.4f ms per post over %u posts.\n",vr::test::Producer::ms/std::max(1u,posts),posts);
+                vr::test::Producer::ms=0;posts=0;
+            }
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
-            if(!warmup && report.serial) {
+            if(report.serial && report.serial<=(live.refresh?live.windows:!warmup)) {
                 warmup=report.serial;
                 postBase=h.serial;
                 h.poseFrames=h.shifted=0;
@@ -1372,6 +1389,16 @@ int main(int argc,char** argv) try {
     } flow;
     // Last argument of any scenario.
     if(argc>1 && !std::strcmp(argv[argc-1],"--head-thread")) {headThread=true;--argc;}
+    // Hardware only: --player-live <scene ms> <pose ms> <game Hz> <refresh ms> [raw]
+    bool raw=false;
+    if(argc==7 && !std::strcmp(argv[1],"--player-live") && !std::strcmp(argv[6],"raw")) {raw=true;--argc;}
+    int given[4]{};
+    if(argc==6 && !std::strcmp(argv[1],"--player-live")) {
+        for(int i=0;i<4;++i) given[i]=std::atoi(argv[2+i]);
+        expect(given[2]>=5 && given[2]<=120 && given[3]>=4 && given[3]<=100,"Expected delays in ms, game Hz and refresh ms");
+        live={unsigned(given[3]),4};
+        argc=2;
+    }
     // WARP-only integration fixture for the actual producer, worker and
     // stereo journal. Refuse reuse of the output directory.
     const bool journal=(argc==4 || argc==5) && !std::strcmp(argv[1],"--warp") &&
@@ -1450,9 +1477,15 @@ int main(int argc,char** argv) try {
     }
     const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
-    const bool native=argc==2 && !std::strcmp(argv[1],"--player-hardware");
+    const bool native=argc==2 && (live.refresh || !std::strcmp(argv[1],"--player-hardware"));
+    if(live.refresh) {
+        vr::test::sceneDelayMs=given[0];vr::test::poseDelayMs=given[1];postHz=given[2];
+        strafe=StrafeCase::MatchingOpaque;outfit={7,4,false,127,60,true};
+        vr::lab::smoothCharacters=!raw;
+        fake::refreshEvery(live.refresh);
+    }
     const bool actor=player || native;
-    expect(!postHz || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
+    expect(!postHz || live.refresh || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
     const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
     const auto sample=[](const char* phase) {
         char line[320];
