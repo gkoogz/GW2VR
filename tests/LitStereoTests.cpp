@@ -1141,6 +1141,42 @@ void gamePixelDetail(Fixture& f) {
     expect(std::abs(glow-lit)<.10*lit,"A black material blew up or lost a measured glow");
     f.frame=saved;
 }
+// From very near one game pixel covers thirty of the eye's. The coarse
+// light takes over there and must not replace what the game measured, or
+// a flat triangle stands out from its steeper neighbour.
+void stretchedPixel(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=43;info.capturedMs=52000;info.generation=16;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-8.7f;
+    // Eye column 250+30x sees source column 250+x.
+    std::vector<float> reference(W*H,.08f/9),eyeZ(W*H,.08f/.3f);
+    std::vector<uint32_t> neutral(W*H,0xff505050);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        f.depth[y*W+x]=9/info.zFar;
+        f.rgb[y*W+x]=x>=248 && x<251?0xff484848:0xff909090;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Nearest wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No nearest wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,neutral.data());
+    const int dark=image.at(220,150)&255,open=image.at(400,150)&255;
+    std::printf("Stretched pixel. Shadow %d of 72, light %d of 144.\n",dark,open);
+    // The coarse light may stay where it is within eight percent.
+    expect(std::abs(dark-72)<8 && std::abs(open-144)<16,"The coarse light replaced a measured shadow");
+    f.frame=saved;
+}
 // A folded hillside behind a near post and a turned facet of a round body.
 // The game camera saw neither, so no measurement describes them.
 void unseenFacets(Fixture& f) {
@@ -4437,7 +4473,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4548,7 +4584,7 @@ int main(int argc,char** argv) try {
     directionalReference(f);
     stationaryReference(f);
     grazingReceiver(f);
-    gamePixelDetail(f);
+    gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
     hiddenOutline(f);

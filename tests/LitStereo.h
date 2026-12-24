@@ -2575,6 +2575,13 @@ R"hlsl(
             float edgeBlend=smoothstep(0,.035,distanceToEdge);
             if(carry) {
                 [branch] if(r.detail>0) rgb=saturate(rgb*fineTexture(at,d,r));
+                // The next triangle may be just steep enough to keep the
+                // game's pixel. Leave it only where both agree, or the
+                // edge between them shows.
+                [branch] if(coarse>0) {
+                    float3 gap=abs(extension-rgb)/(extension+rgb+.012);
+                    coarse*=1-smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
+                }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
             }
             else alpha=edgeBlend;
