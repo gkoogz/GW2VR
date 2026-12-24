@@ -57,9 +57,12 @@ struct AnimationFrame {
     unsigned game{}; // the game frame it was drawn in, for PoseJournal
     // The scene whose own frame this is. Two packets can carry that frame,
     // his parts ahead and later the whole scene. Never compare the clocks
-    // to find out, the coarse one can be a whole tick off.
+    // to find out, the coarse one can be a whole tick off. A pose rewritten
+    // for another scene keeps the number of its game frame.
     unsigned instant{};
-    bool sameInstant(const AnimationFrame& f) const noexcept {return instant && instant==f.instant;}
+    bool sameInstant(const AnimationFrame& f) const noexcept {
+        return (instant && instant==f.instant) || (game && game==f.game);
+    }
     // These hold his parts and a few witnesses. Nobody else may take them
     // for a new pose of the crowd.
     bool playerOnly() const noexcept {
