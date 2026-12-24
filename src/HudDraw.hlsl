@@ -113,11 +113,12 @@ Ink readInk(float2 uv,Vertex v) {
     } else if(v.over.z!=0){
         // Take the letters of a name painted later off a bar again, unless
         // the game had hidden them here. Letters under the bar are part of
-        // it, but where it is clear they are not its own.
+        // it, but where it is clear they are not its own. Recorded names
+        // come within a tenth of their letters, hidden ones never do.
         float4 glyph=artwork.SampleLevel(linearClamp,uv+v.over.xy,0)*abs(v.over.z);
         [flatten] if(glyph.a>0) {
-            if(v.over.z<0)ink.seen=all(abs(printed-glyph)<.05)?0:printed;
-            else if(all(printed>=glyph-.02))ink.seen=glyph.a<.9?saturate((printed-glyph-.002)/(1-glyph.a)):0; // less half a level of rounding
+            if(v.over.z<0)ink.seen=all(abs(printed-glyph)<.1)?0:printed;
+            else if(all(printed>=glyph-.1))ink.seen=glyph.a<.9?saturate((printed-glyph-.002)/(1-glyph.a)):0; // less half a level of rounding
         }
     }
     return ink;

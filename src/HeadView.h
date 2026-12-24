@@ -107,6 +107,7 @@ class HeadView {
 public:
     bool init(ID3D11Device* device) {
         device_=device;
+        reached_[0]=reached_[1]={};reachedBy_=-1;
         if(!warp_.init(device))return false;
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
         for(auto& q:done_)if(FAILED(device->CreateQuery(&d,&q)))return false;

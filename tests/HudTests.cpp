@@ -1553,9 +1553,10 @@ struct Fixture {
             }
             std::vector<UINT> art(960*hud->rows());
             fill(art,16,540*2+20,96,540*2+36,0xff00ff00);  // the letters, one solid block
-            fill(art,440,540+250,520,540+266,0x80008000);
+            // What was recovered from the picture is never quite the letter.
+            fill(art,440,540+250,520,540+266,0x70007000);
             fill(art,430,540+258,530,540+268,0xffff0000);  // three clear rows above the bar
-            if(kind!=1)fill(art,440,540+258,520,540+266,0xff7f8000);
+            if(kind!=1)fill(art,440,540+258,520,540+266,0xff7f7000);
             const auto pair=present(hud,art);
             auto side=hud->camera;side.position[0]=.6f;
             const auto seen=look(narrow(),side,pair);
