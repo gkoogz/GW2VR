@@ -896,8 +896,8 @@ public:
         }
         if(live_) {
             lastImport_.evidence.poses=live_->poseTravel();
-            if(const auto m=live_->poseMotion();m.blended || m.seated)
-                lastImport_.evidence.motion={1,m.blended,m.seated,m.snapped,m.carry,m.span};
+            const auto m=live_->poseMotion();
+            lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed};
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
@@ -1096,6 +1096,7 @@ public:
         }
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
+        lastImport_.evidence.motion.spread.add(live_->submission().spread);
         auto& repair=lastImport_.evidence.actor.repair[index];
         repair.moved+=live_->submission().groupMoved;
 #ifdef GW2VR_FRAME_AUDIT

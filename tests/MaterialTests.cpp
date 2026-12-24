@@ -3,6 +3,7 @@
 #include "MaterialCapture.h"
 #include "TestDevice.h"
 #include "NativeStereo.h"
+#include "PlayerParts.h"
 #include "LitStereo.h"
 #include "GeometryPages.h"
 #include "Diffuse.h"
@@ -318,7 +319,7 @@ struct Replay:Device {
         td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         expect(SUCCEEDED(gpu->CreateTexture2D(&td,nullptr,&stage)),"Stereo readback");
     }
-    Image draw(float offset,bool skip,NeutralLight* stable=nullptr,bool animate=false,float yaw=0) {
+    Image draw(float offset,bool skip,NeutralLight* stable=nullptr,bool animate=false,float yaw=0,bool effects=false) {
         Eye eye;
         eye.position[0]=offset*std::cos(yaw);
         eye.position[2]=-offset*std::sin(yaw);
@@ -329,6 +330,7 @@ struct Replay:Device {
         ctx->ClearRenderTargetView(target.Get(),black);
         if(animate) native.drawEye(ctx.Get(),target.Get(),w,h,eye,false,true,stable);
         else native.draw(ctx.Get(),target.Get(),w,h,eye,skip,true,false,true,stable);
+        if(effects) native.draw(ctx.Get(),target.Get(),w,h,eye,false,true,true,false,stable,true);
         ctx->CopyResource(stage.Get(),out.Get());
         D3D11_MAPPED_SUBRESOURCE map{};
         expect(SUCCEEDED(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&map)),"Map stereo image");
@@ -2080,12 +2082,66 @@ void betweenPoses(const Snapshot& base) {
     const WalkAvatar seat{{.16f,0,2},true};
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1070,1060+span/2,&seat);
     expect(std::abs(at()-20)<.05,"The player's body left the seat");
+    // Switched off halfway. The captured pose has to come back at once.
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1072,0,&seat);
+    expect(std::abs(at()-20)<.05 && !xr.native.poseMotion().blended && !xr.native.poseMotion().seated,"Half a pose stayed with the setting off");
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1115,1061+span);
     expect(std::abs(at()-20)<.05,"Did not finish on the captured pose");
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1116,1200,&seat);
     expect(std::abs(at()-20)<.05,"A resting body was displaced");
     expect(std::abs(centre(xr.draw(0,false),true)-center)<.05,"Blending changed the reference scene");
     std::puts("PASS: rendered pose between two samples, exact end, player on the seat, original reference.");
+}
+
+// The body has a pose of its own. The sword has not and is still drawn
+// from the complete scene. Both have to arrive at the seat in both eyes,
+// and nothing may stay behind. A bystander's equal sword does not move.
+void ridingParts(const Snapshot& base) {
+    for(bool posed:{true,false}) for(bool overlay:{false,true}) {
+        auto body=base,sword=base;
+        body.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        body.animationSlot=3;body.cb.resize(512);
+        if(overlay) sword.overlay=OverlayBlend::Add;
+        SurfaceMesh mesh;
+        const auto source=ClipSource::perspective(lens,1,n,f);
+        mesh.parts={{0,source}};
+        good_render::Camera camera{};
+        camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
+        const WalkAvatar start{{0,0,2},true},seat{{.16f,0,2},true};
+        // One of the two at a time, so the picture shows which one moved.
+        const auto image=[&](const Snapshot& s,bool mine,bool seated,float eye) {
+            auto draw=s;draw.rider=mine?PlayerParts::Proven:PlayerParts::None;
+            auto feed=std::make_shared<AnimationFeed>();
+            feed->reference=source;feed->select({draw},mesh,{});
+            if(draw.animationSlot) {feed->member[3]=draw.rider;}
+            feed->sorted=true;
+            Replay xr({base});
+            xr.native.init(xr.gpu.Get(),{draw},mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+            if(posed) {
+                auto pose=std::make_shared<AnimationFrame>();
+                pose->time=1010;pose->clock=1010;pose->ordinal=1;pose->player=start;pose->camera=camera;
+                expect(pose->place(3,body.cb.data(),UINT(body.cb.size())),"Pack the body");
+                std::atomic_store(&feed->latest,std::shared_ptr<const AnimationFrame>(pose));
+            }
+            xr.native.animate(xr.ctx.Get(),camera,start,1000,1020,1020,seated?&seat:nullptr);
+            const bool late=s.overlay!=OverlayBlend::None;
+            const auto out=centre(xr.draw(eye,false,nullptr,true,0,late),true);
+            const auto spread=xr.native.submission().spread;
+            expect((seated ? spread.parts==unsigned(mine) : spread.parts<=unsigned(mine)) && spread.split<.001f,"The split is not reported as zero");
+            expect(!s.animationSlot || !posed || !seated || spread.bound==unsigned(mine),"The body lost its pose");
+            // The game's own picture is the reference and stays.
+            expect(late || std::abs(centre(xr.draw(eye,false),true)-centre(Replay({base}).draw(eye,false),true))<.05,"The reference moved");
+            return out;
+        };
+        for(float eye:{-.032f,.032f}) {
+            const double b=image(body,true,true,eye)-image(body,true,false,eye);
+            const double s=image(sword,true,true,eye)-image(sword,true,false,eye);
+            const double other=image(sword,false,true,eye)-image(sword,false,false,eye);
+            expect(std::abs(b-20)<.05 && std::abs(s-20)<.05,"Body and sword are apart");
+            expect(std::abs(other)<.01,"Someone else's sword was moved");
+        }
+    }
+    std::puts("PASS: a sword without a pose stays with the body in both eyes, solid and blended. Another one stays in place.");
 }
 
 void betweenScenes(const Snapshot& base) {
@@ -2194,6 +2250,7 @@ void run() {
     transparentPane(draws.front());
     polishedPart(draws.front());
     betweenPoses(draws.front());
+    ridingParts(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);
     const auto left=replay.draw(-.032f,false);
@@ -2234,7 +2291,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
-    if(argc==2 && !std::strcmp(argv[1],"--polished")) {polishedPart(fixture());betweenPoses(fixture());return 0;}
+    if(argc==2 && !std::strcmp(argv[1],"--polished")) {polishedPart(fixture());betweenPoses(fixture());ridingParts(fixture());return 0;}
     if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");

@@ -352,6 +352,7 @@ struct ViewRegistration {
         stats.travel.segment=segment;
         stats.travel.previous=prior;
         stats.corrected=1;
+        (prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);

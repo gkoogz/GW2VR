@@ -82,6 +82,7 @@ struct Snapshot {
     bool transientGeometry{}; // CPU-writable, dynamic or staging source vertices or indices
     bool strictDepth{}; // source LESS, not LESS_EQUAL, on a read-only draw
     float sourceDepthBias{};
+    uint8_t rider{}; // moves with the player, see PlayerParts. Zero for everything else
     uint64_t shadowId{}; // same-frame stream key only, zero if not paired
     UINT cascade{};      // zero for a camera draw, one-based atlas viewport otherwise
     bool extendedShadow{}; // lower priority, may never establish the camera fit

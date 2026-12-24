@@ -41,6 +41,9 @@ struct TravelEvidence {
 struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
     float displacement{},degrees{};
+    // How far the camera's pivot in the draws is from the reported player.
+    // The two reports can be a tick apart while he runs. Only measured.
+    float pivot[3]{};
     TravelEvidence travel;
 };
 // One outcome per attempted vertex texture binding. A successful copy
@@ -89,17 +92,47 @@ struct InputEvidence {
         }
     }
 };
+// The player's draws in one eye. Split is the largest distance between
+// a part and the place all of them should share. Anything but zero is
+// a weapon or a piece of clothing next to the body.
+struct PlayerSpread {
+    unsigned parts{},bound{},riding{};
+    float split{};
+    void add(bool posed,bool rides,float miss) noexcept {
+        ++parts;bound+=posed;riding+=rides;split=std::max(split,miss);
+    }
+    void add(const PlayerSpread& s) noexcept {
+        parts+=s.parts;bound+=s.bound;riding+=s.riding;split=std::max(split,s.split);
+    }
+};
+// How the worker sorted the draws around the player in one scene.
+struct PartsEvidence {
+    unsigned close{},members{},fresh{},unplaced{};
+    void add(const PartsEvidence& p) noexcept {
+        close+=p.close;members+=p.members;fresh+=p.fresh;unplaced+=p.unplaced;
+    }
+};
 // How characters moved between the game's own poses.
 struct MotionEvidence {
     unsigned pairs{},blended{},seated{},snapped{};
     float carry{},span{};
+    unsigned refused{};
+    float ms{};
+    // Steadiness of the body on the reported feet, in metres per pose, and
+    // on the feet moved by the pivot. The smaller one names the true tick.
+    float sway[2]{};
+    unsigned swayed{};
+    PlayerSpread spread;
     void add(const MotionEvidence& m) noexcept {
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
+        refused+=m.refused;ms+=m.ms;
+        sway[0]+=m.sway[0];sway[1]+=m.sway[1];swayed+=m.swayed;spread.add(m.spread);
     }
 };
 struct Evidence {
     MotionEvidence motion;
+    PartsEvidence parts;
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
@@ -108,7 +141,7 @@ struct Evidence {
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        motion.add(e.motion);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
+        motion.add(e.motion);parts.add(e.parts);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;

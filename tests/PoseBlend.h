@@ -1,4 +1,5 @@
 #pragma once
+#include "PartAnchor.h"
 #include "PoseContinuity.h"
 #include <cmath>
 
@@ -18,7 +19,7 @@ public:
     using Point=scenery::Point;
     using Slice=AnimationFrame::Slice;
     static constexpr unsigned slots=AnimationFrame::maxSlots+1;
-    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{};};
+    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};};
 private:
     struct Part {
         UINT first{},bytes{},vertexFirst{},vertexBytes{};
@@ -27,18 +28,27 @@ private:
         int8_t follow{};       // evidence that it travels with the player
         bool placed{};
         Point at{};            // last confirmed place relative to the player
+        Point shifted{};       // the same from the feet moved by the pivot
+        Point from{};          // his feet when the blend's first pose was shown
+        uint8_t failed{};      // packets in a row it could not be paired
+        bool alone{};
     };
     std::array<Part,slots> parts_{};
     std::vector<uint8_t> from_,vertices_,next_,nextVertices_;
     std::shared_ptr<const AnimationFrame> goal_;
     unsigned scene_{};
     ClipSource clip_{};
-    Point fromPlayer_{},player_{};
+    Point fromPlayer_{},player_{},here_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
     float gap_{40},spread_{8};
     float shown_{1};
-    CameraDelta seated_{};
-    bool carrying_{};
+    // One rule for all the player's parts. Each is moved by the way from
+    // the feet of the sample it shows to one shared place. A blended part
+    // shows other feet than one that jumped to the newest pose.
+    CameraDelta goalSeat_{};
+    std::vector<CameraDelta> blendSeats_; // per slot, parts can start apart
+    Point target_{};
+    bool moves_{},goalMoves_{},refused_{};
     Report report_{};
 
     static const Slice& source(const AnimationFrame& f,unsigned base,unsigned slot) noexcept {
@@ -125,19 +135,35 @@ private:
             std::memcpy(out+v,y,12);
         }
     }
-    static bool nearVertices(const uint8_t* a,const uint8_t* b,UINT bytes,unsigned stride,unsigned offset,float reach) noexcept {
+    static bool nearVertices(const uint8_t* a,const uint8_t* b,UINT bytes,unsigned stride,unsigned offset,float limit) noexcept {
         for(UINT v=offset;v+12<=bytes;v+=stride) {
             float x[3],y[3];
             std::memcpy(x,a+v,12);std::memcpy(y,b+v,12);
-            for(int k=0;k<3;++k) if(!(std::abs(x[k]-y[k])<reach)) return false;
+            for(int k=0;k<3;++k) if(!(std::abs(x[k]-y[k])<limit)) return false;
         }
         return true;
+    }
+    static bool apart(Point d,Point way,float limit) noexcept {
+        return std::min(d.norm2(),(d-way).norm2())<limit*limit;
+    }
+    // The way of the player in the units and axes of the constants.
+    Point constantsWay(const scenery::Placement& view,const good_render::Camera& camera,Point way) const noexcept {
+        const auto p=view.model.then(scenery::Rigid::from(camera)).unrotate(way)*clip_.unitsPerMeter;
+        return {p.x/view.scale.x,p.y/view.scale.y,p.z/view.scale.z};
+    }
+    static bool sameJoints(const PoseLandmarks& a,PoseLandmarks b,Point way) noexcept {
+        for(unsigned j=0;j<b.count;++j) b.point[j]=b.point[j]-way;
+        return a.distance2(b)<68.f*68.f;
     }
     // Where a part is, in metres from the player's feet along world axes.
     static Point place(const uint8_t* data,UINT bytes,const scenery::Placement& view,const ClipSource& clip,
                        const good_render::Camera& camera,const Point& player) noexcept {
         const auto model=view.model.then(scenery::Rigid::from(camera));
         const auto bones=PoseLandmarks::read(data,bytes);
+        // With a shared projection the origin is the corner of the map.
+        Point found;
+        if(bones.count<3 && !PartAnchor::close(model.p-player) &&
+           PartAnchor(view,clip,scenery::Rigid::from(camera),player).find(data,bytes,0,found)) return found;
         Point p=model.p;
         if(bones.count>=3) {
             const float k=1.f/clip.unitsPerMeter;
@@ -160,12 +186,28 @@ private:
     }
 public:
     void reset() noexcept {
-        goal_.reset();scene_=0;span_=0;shown_=1;carrying_=false;
+        goal_.reset();scene_=0;span_=0;shown_=1;moves_=goalMoves_=refused_=false;
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
         report_={};
     }
     const Report& report() const noexcept {return report_;}
     bool active() const noexcept {return bool(goal_);}
+    // The place all of the player's parts share on this pair.
+    Point target() const noexcept {return target_;}
+    bool refused() const noexcept {return refused_;}
+    // Feet of the sample a slot shows.
+    Point feet(unsigned slot) const noexcept {
+        return slot<slots && parts_[slot].blend ? parts_[slot].from+(player_-parts_[slot].from)*shown_ : player_;
+    }
+    // Farther than a scene, its next pose and a seat can be apart.
+    static constexpr float reach=8;
+    static bool shift(CameraDelta& camera,const good_render::Camera& base,Point d) noexcept {
+        const auto local=scenery::Rigid::from(base).unrotate(d);
+        camera.translation[0]+=local.x;
+        camera.translation[1]+=local.y;
+        camera.translation[2]+=local.z;
+        return d.norm2()>1.e-8f;
+    }
     bool follows(unsigned slot) const noexcept {return slot && slot<slots && parts_[slot].follow>0;}
     // The next complete scene numbers the same draws differently.
     void rebase(const AnimationFeed& feed) noexcept {
@@ -181,53 +223,63 @@ public:
     // Call once per pair, after the newest packet was chosen. Returns true
     // if the shared buffers have to be written again for this pair.
     bool step(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,
-              const good_render::Camera& base,const CameraDelta& toBase,double clock,const WalkAvatar* seat) {
+              const good_render::Camera& base,const CameraDelta& toBase,double clock,const WalkAvatar* seat,const WalkAvatar* origin=nullptr) {
         report_={};
-        carrying_=false;
+        moves_=goalMoves_=refused_=false;
         if(!frame || !(clock>0) || !feed.reference.valid() || !frame->player.valid) {reset();return false;}
         if(goal_ && scene_!=feed.scene) reset();
         const bool fresh=goal_!=frame;
         if(fresh) adopt(feed,frame,clock);
         const float t=progress(clock);
-        const auto here=fromPlayer_+(player_-fromPlayer_)*t;
+        const float before=shown_;
+        shown_=t;
+        // The worker looked at every draw. Its list replaces the evidence
+        // gathered here, which knows bound parts only.
+        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=feed.member[i]?4:0;
+        here_=fromPlayer_+(player_-fromPlayer_)*t;
+        // Without a seat, or with one out of reach, the shown body is the
+        // place. A part never decides on its own or the player falls apart.
+        target_=here_;
         if(seat && seat->valid) {
-            const auto d=Point::read(seat->position)-here;
-            // A larger jump is a teleport or a new place, not a stride.
-            if(d.norm2()<9.f) {
-                const auto local=scenery::Rigid::from(base).unrotate(d);
-                seated_=toBase;
-                seated_.translation[0]+=local.x;
-                seated_.translation[1]+=local.y;
-                seated_.translation[2]+=local.z;
-                carrying_=d.norm2()>1.e-8f;
-                report_.carry=std::sqrt(d.norm2());
-            }
+            const auto p=Point::read(seat->position);
+            const auto within=[&](Point q){return scenery::nearPoint(p,q,reach);};
+            refused_=!within(here_) || !within(player_) || (origin && origin->valid && !within(Point::read(origin->position)));
+            if(!refused_) {target_=p;report_.carry=std::sqrt((p-here_).norm2());}
         }
-        for(const auto& p:parts_) {report_.blended+=p.blend;report_.seated+=carrying_ && p.follow>0;}
+        goalSeat_=toBase;
+        goalMoves_=shift(goalSeat_,base,target_-player_);
+        moves_=true;
+        blendSeats_.resize(slots);
+        for(unsigned i=1;i<slots;++i) {
+            const auto& p=parts_[i];
+            report_.blended+=p.blend;
+            if(p.follow<=0) continue;
+            bool moved=goalMoves_;
+            if(p.blend) {blendSeats_[i]=toBase;moved=shift(blendSeats_[i],base,target_-feet(i));}
+            report_.seated+=moved;
+        }
         report_.span=float(span_);
         // The last step has to land on the exact sample once.
-        const bool write=blending() && (t<1 || shown_<1 || fresh || rebased_);
-        shown_=t;
+        const bool write=blending() && (t<1 || before<1 || fresh || rebased_);
         rebased_=false;
         return write;
     }
+    bool between() const noexcept {return blending() && shown_<1;}
     bool blending() const noexcept {return span_>0 && !from_.empty();}
     void write(void* data,void* stream,unsigned base) const noexcept {
         write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),*goal_,base,shown_);
     }
     const CameraDelta* camera(unsigned slot) const noexcept {
-        return carrying_ && follows(slot) ? &seated_ : nullptr;
+        if(!moves_ || !follows(slot)) return nullptr;
+        return parts_[slot].blend ? &blendSeats_[slot] : goalMoves_ ? &goalSeat_ : nullptr;
     }
     // A piece that missed the last packet still stands where its own
     // sample was. Bring that place to the seat instead.
     static bool carry(CameraDelta& camera,const WalkAvatar& actor,const good_render::Camera& base,
-                      const WalkAvatar& seat) noexcept {
-        const auto d=Point::read(seat.position)-Point::read(actor.position);
-        if(!actor.valid || !seat.valid || !(d.norm2()<9.f)) return false;
-        const auto local=scenery::Rigid::from(base).unrotate(d);
-        camera.translation[0]+=local.x;
-        camera.translation[1]+=local.y;
-        camera.translation[2]+=local.z;
+                      Point target) noexcept {
+        const auto d=target-Point::read(actor.position);
+        if(!actor.valid || !(d.norm2()<reach*reach)) return false;
+        shift(camera,base,d);
         return true;
     }
 private:
@@ -247,6 +299,7 @@ private:
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
         const Point moved=joined ? feet-player_ : Point{};
+        const float covered=std::sqrt(moved.norm2());
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
         const double shownClock=fromClock_+(goalClock_-fromClock_)*t;
         next_.clear();nextVertices_.clear();
@@ -261,13 +314,19 @@ private:
             if(!row.bytes || !row.valid(f.data.size(),row.bytes)) {p.blend=false;continue;}
             const auto* now=f.data.data()+row.first;
             scenery::Placement view,old;
-            if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;p.follow=feed.cohort[i]?1:0;continue;}
+            if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;continue;}
             // Show what is on display now, seen by the new game camera.
-            bool blend=false;
+            bool blend=false,compared=false;
+            const Point start=p.blend ? p.from+(player_-p.from)*t : player_;
+            // A runner covers metres between two poses. Compare the pose
+            // itself, whichever part of the constants holds the way.
+            const bool follows=feed.sorted ? feed.member[i]!=0 : p.follow>0;
+            const Point way=follows && joined ? feet-start : Point{};
             if(joined) if(const auto& was=shownRow(*before,feed,i);was.bytes==row.bytes && was.valid(before->data.size(),was.bytes)) {
-                const auto start=next_.size();
-                next_.resize(start+row.bytes);
-                auto* out=next_.data()+start;
+                compared=true;
+                const auto first=next_.size();
+                next_.resize(first+row.bytes);
+                auto* out=next_.data()+first;
                 const auto* goal=before->data.data()+was.first;
                 if(p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
                 else std::memcpy(out,goal,row.bytes);
@@ -277,9 +336,10 @@ private:
                 std::memcpy(out+16*p.row,m,sizeof m);
                 const auto mine=PoseLandmarks::read(out,row.bytes),theirs=PoseLandmarks::read(now,row.bytes);
                 blend=scenery::Placement::extract(m,p.transpose,clip_,old) &&
-                    (old.model.p-view.model.p).norm2()<9.f &&
+                    apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
                     old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
-                    mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f);
+                    mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
+                        (follows && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
                     const auto id=pieceOf_[i];
@@ -297,15 +357,28 @@ private:
                     }
                 }
                 if(blend) {
-                    p.first=UINT(start);p.bytes=row.bytes;
+                    p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
-                } else {next_.resize(start);++report_.snapped;}
+                } else {next_.resize(first);++report_.snapped;}
             }
             p.blend=blend;
+            if(compared) {
+                p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
+                p.alone=p.alone ? p.failed>0 : p.failed==3;
+            }
+            if(feed.sorted) continue;
             const auto at=place(now,row.bytes,view,clip_,f.camera,feet);
             if(feed.cohort[i]) {p.follow=4;p.placed=false;}
             else judge(p,at,moved,feed.priority[i] && PlayerGeometry::Local::nearby(at));
         }
+        // So must a hand and what it holds. A part that keeps failing is
+        // left alone, or it would take the smooth motion from all others.
+        const auto member=[&](unsigned i){return parts_[i].follow>0 && source(f,feed.scene,i).bytes;};
+        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=feed.member[i]?4:0;
+        if(feed.sorted && joined) sway(feed,f,covered);
+        bool whole=true;
+        for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
+        if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
         // Clothing and the body under it must share one time.
         for(unsigned i=1;i<slots;++i) if(feed.cohort[i] && !parts_[i].blend && source(f,feed.scene,i).bytes) {
             for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i]) parts_[j].blend=false;
@@ -328,6 +401,28 @@ private:
         const float reserve=std::clamp(gap_+1.6f*spread_,12.f,100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
+    }
+    // A tick between the reported player and his draws shakes the body on
+    // its feet while he runs. Compare both readings, change nothing.
+    void sway(const AnimationFeed& feed,const AnimationFrame& f,float way) noexcept {
+        const auto feet=Point::read(f.player.position);
+        for(unsigned i=1;i<slots;++i) {
+            auto& p=parts_[i];
+            const auto& row=source(f,feed.scene,i);
+            scenery::Placement view;
+            if(p.follow<=0 || !row.bytes || p.row<0 || !matrix(f.data.data()+row.first,row.bytes,clip_,p,view)) {p.placed=false;continue;}
+            const PartAnchor anchor(view,clip_,scenery::Rigid::from(f.camera),feet);
+            Point at;
+            const auto key=anchor.find(f.data.data()+row.first,row.bytes,p.row+4,at);
+            if(!key || anchor.middle(f.data.data()+row.first,row.bytes,key,at)<3 || TravelTrace::radius(at)>.75f) {p.placed=false;continue;}
+            const auto moved=Point::read(f.pivot);
+            if(p.placed && way>.05f && !report_.swayed) {
+                report_.sway[0]=TravelTrace::radius(at-p.at);
+                report_.sway[1]=TravelTrace::radius(at-moved-p.shifted);
+                report_.swayed=1;
+            }
+            p.at=at;p.shifted=at-moved;p.placed=true;
+        }
     }
     // The previous packet may belong to the scene before this one.
     static const Slice& shownRow(const AnimationFrame& f,const AnimationFeed& feed,unsigned slot) noexcept {

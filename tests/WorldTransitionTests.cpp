@@ -77,6 +77,7 @@ struct Outfit {
     UINT skins{},streamed{};
     bool sparse{};
     UINT backgroundSkins{},backgroundProps{};
+    bool armed{}; // a sword the pose capture knows nothing about
     unsigned parts() const {return skins+streamed;}
 };
 
@@ -94,7 +95,7 @@ struct TestActor {
     };
     std::vector<ComPtr<ID3D11Buffer>> torso,bystanders,props;
     std::vector<Stream> streams;
-    ComPtr<ID3D11Buffer> faces,bodyCB,partCB;
+    ComPtr<ID3D11Buffer> faces,bodyCB,partCB,sword;
     static constexpr UINT count=6,step=56;
     UINT streamBytes{};
     bool strips{};
@@ -126,6 +127,7 @@ struct TestActor {
         for(auto& vb:witnesses) vb=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         for(auto* set:{&torso,&bystanders,&props}) for(auto& piece:*set)
             piece=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
+        if(outfit.armed) sword=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         faces=make(D3D11_BIND_INDEX_BUFFER,sizeof ids,D3D11_USAGE_IMMUTABLE,ids);
         bodyCB=make(D3D11_BIND_CONSTANT_BUFFER,16656,D3D11_USAGE_DEFAULT);
         partCB=make(D3D11_BIND_CONSTANT_BUFFER,400,D3D11_USAGE_DEFAULT);
@@ -206,6 +208,10 @@ struct TestActor {
             upload(partCB.Get(),-f.camera.position[0],-f.camera.position[1]);
             for(const auto& prop:props)
                 draw(f.layout.Get(),prop.Get(),16,faces.Get(),count);
+        }
+        if(sword) {
+            upload(partCB.Get(),x+.3f);
+            draw(f.layout.Get(),sword.Get(),16,faces.Get(),count);
         }
         for(UINT j=0;j<torso.size();++j) {
             upload(bodyCB.Get(),x+float(j%3)*.035f,-float(j/3)*.025f);
@@ -1298,6 +1304,15 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                 else
                     expect(!travel.opaque && travel.withheld,"Contradictory camera passed the opaque check");
             }
+            {
+                const auto& m=report.evidence.motion;const auto& p=report.evidence.parts;
+                std::printf("Player parts per scene %.1f of %.1f nearby. Drawn %u, own pose %u, riding %u, split %.4f m, CPU %.3f ms per pair. Blended %u, seated %u, carry %.3f m, out of reach %u.\n",
+                    float(p.members)/std::max(1u,a.pairs),float(p.close)/std::max(1u,a.pairs),m.spread.parts,m.spread.bound,m.spread.riding,m.spread.split,m.ms/std::max(1u,m.pairs),m.blended,m.seated,m.carry,m.refused);
+                if(!visible.enabled) expect(m.pairs && m.spread.bound && m.spread.split<.005f,"Parts of the player were drawn apart");
+                // The seat of this fixture rests on the scene, so the sword
+                // is where it belongs. It has to be on the list all the same.
+                if(outfit.armed) expect(m.spread.parts>=m.spread.bound+a.pairs,"The sword wasn't recognised as the player's");
+            }
             for(auto& eye:a.repair) expect(eye.moved && eye.moved==a.animated && eye.moved==eye.tagged,
                                            "An animated part bypassed pose-aware repair");
             expect(report.serial && recognized && both && animated && a.joined && a.animated && a.changed &&
@@ -1348,6 +1363,7 @@ int main(int argc,char** argv) try {
     Outfit outfit{1,1};
     if(argc==5 && !std::strcmp(argv[1],"--warp")) {
         if(!std::strcmp(argv[2],"--strafe-layered")) outfit={7,4};
+        if(!std::strcmp(argv[2],"--strafe-armed")) outfit={7,4,false,0,0,true};
         if(!std::strcmp(argv[2],"--strafe-heavy")) outfit={13,5};
         if(!std::strcmp(argv[2],"--strafe-sparse")) outfit={13,5,true};
         if(!std::strcmp(argv[2],"--strafe-sparse-layered")) outfit={7,4,true};

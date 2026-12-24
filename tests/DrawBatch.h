@@ -8,6 +8,7 @@
 #include "AnimationCapture.h"
 #include "ParticleCapture.h"
 #endif
+#include "PlayerParts.h"
 #include "CalibrationCache.h"
 #include "MaterialCapture.h"
 #include "OverlayCapture.h"
@@ -132,6 +133,7 @@ class DrawBatch {
     scenery::CameraFit cameraFit_;
     scenery::Catalog catalog_;
     scenery::MotionHistory motion_;
+    PlayerParts parts_; // what moves with the player
     scenery::InstanceHistory placements_;
 #ifdef GW2VR_LAB
     AnimationCapture animation_;
@@ -800,7 +802,7 @@ class DrawBatch {
                 // mapped data on the capture worker. They must neither delay
                 // the game for a GPU read nor discard an otherwise good view.
                 try {
-                    if(frame->mergeAngle || frame->mesh.parts.empty()) {cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();}
+                    if(frame->mergeAngle || frame->mesh.parts.empty()) {cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();parts_.reset();}
                     else {
                         frame->fringe.motion.active=true;
                         frame->evidence.fit=cameraFit_.update(frame->camera,frame->avatar,frame->draws,
@@ -817,6 +819,12 @@ class DrawBatch {
                                                           frame->sequence,frame->time);
                         for(auto id:frame->fringe.motion.tags) frame->evidence.stationary+=id!=0;
                         frame->evidence.absent=unsigned(frame->fringe.motion.absent.size());
+                        {
+                            // A camera the draws don't confirm can be a tick away.
+                            const auto& fit=frame->evidence.fit;
+                            frame->evidence.parts=parts_.update(frame->camera,frame->avatar,frame->draws,frame->surfaces,
+                                frame->mesh,frame->animation.get(),fit.inliers && !fit.travel.rejected);
+                        }
                         if(frame->animation) frame->animation->select(frame->draws,frame->mesh,frame->fringe.motion);
 #ifdef GW2VR_FRAME_AUDIT
                         static const bool skipGroups=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-groups")!=INVALID_FILE_ATTRIBUTES;
@@ -829,7 +837,7 @@ class DrawBatch {
                         scenery::auditScenery(*frame,cameraFit_);
 #endif
                     }
-                } catch(...) {cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();}
+                } catch(...) {cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();parts_.reset();}
                 for(auto& interval:frame->between){
                     if(!interval.align(frame->camera))interval.draws.clear();
                     interval.registration.reset();
@@ -973,7 +981,7 @@ public:
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
         primaryCalibration_={};primaryPrograms_=0;
-        cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();
+        cameraFit_.reset();catalog_.reset();motion_.reset();placements_.reset();parts_.reset();
         sequence_=1;recalibrate_=true;
         returningPrimary_=learning_=interrupted_=sealed_=delivered_=false;
         unknownDraws_=constantBytes_=0;

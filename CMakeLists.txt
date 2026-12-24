@@ -250,6 +250,10 @@ if(BUILD_TESTING)
     add_executable(PoseBlendTests tests/PoseBlendTests.cpp)
     target_link_libraries(PoseBlendTests PRIVATE video)
     add_test(NAME PoseBlend COMMAND PoseBlendTests)
+    add_executable(PlayerPartsTests tests/PlayerPartsTests.cpp)
+    target_link_libraries(PlayerPartsTests PRIVATE video)
+    target_compile_options(PlayerPartsTests PRIVATE /W4)
+    add_test(NAME PlayerParts COMMAND PlayerPartsTests)
     set_tests_properties(PlayerCaptureHardware PlayerStereoHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_executable(ShadowFitTests tests/ShadowFitTests.cpp tests/WarpReplay.cpp)
     target_link_libraries(ShadowFitTests PRIVATE video)
@@ -363,6 +367,7 @@ if(BUILD_TESTING)
     add_test(NAME PlayerPendingHudSoftware COMMAND WorldTransitionTests --warp --strafe-hud 400 60)
     add_test(NAME PlayerPendingSceneSoftware COMMAND WorldTransitionTests --warp --strafe-delayed 400 60)
     add_test(NAME PlayerLayeredOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-layered 68 31)
+    add_test(NAME PlayerArmedSoftware COMMAND WorldTransitionTests --warp --strafe-armed 68 31)
     add_test(NAME PlayerHeavyOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-heavy 400 60)
     add_test(NAME PlayerSparseOutfitSoftware COMMAND WorldTransitionTests --warp --strafe-sparse 400 60)
     add_test(NAME PlayerBusySceneSoftware COMMAND WorldTransitionTests --warp --strafe-busy 68 31)
@@ -372,7 +377,7 @@ if(BUILD_TESTING)
     add_test(NAME PlayerVisibleSoftware COMMAND WorldTransitionTests --warp --visible-player)
     set_tests_properties(PlayerPipelineSoftware PlayerHudSoftware PlayerStrafeSoftware PlayerStrafeControlSoftware
         PlayerStrafeDelayedSoftware PlayerPendingSceneSoftware PlayerMotionHudSoftware PlayerPendingHudSoftware
-        PlayerLayeredOutfitSoftware PlayerHeavyOutfitSoftware PlayerSparseOutfitSoftware
+        PlayerLayeredOutfitSoftware PlayerArmedSoftware PlayerHeavyOutfitSoftware PlayerSparseOutfitSoftware
         PlayerBusySceneSoftware PlayerSaturatedSceneSoftware PlayerBusyHudSoftware PlayerSlowGameSoftware PlayerVisibleSoftware
         PROPERTIES SKIP_RETURN_CODE 77 LABELS "offline-vr" TIMEOUT 50 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
