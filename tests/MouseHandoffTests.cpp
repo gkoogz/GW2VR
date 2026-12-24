@@ -1236,7 +1236,7 @@ int main(){
     lastOrbitEnd=GetTickCount64()-32;grip.allow(true);
     REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_NULL && grip.owns(w));
     // Longer than any click, even one that never moved.
-    grip.since=GetTickCount64()-600;physicalRight=false;
+    grip.since=GetTickCount64()-1600;physicalRight=false;
     REQUIRE(push(WM_RBUTTONUP,0).message==WM_NULL);
     lastOrbitEnd=0;physicalRight=true;
     REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_RBUTTONDOWN && !grip.owns(w));

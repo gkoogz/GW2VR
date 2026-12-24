@@ -316,11 +316,11 @@ struct Addon {
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
                 const auto& g=axis::grip;
-                char note[420];
+                char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (beside its text %u, no picture to ask %u), world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.unseen.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
@@ -417,6 +417,7 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::smoothEdges=settings.smoothEdges;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -694,6 +695,11 @@ struct Addon {
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
+                    windowStats.serial,smoothed,refused);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
@@ -822,6 +828,7 @@ struct Addon {
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
+        axis::ringHold.enabled=settings.aimHold;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -971,6 +978,11 @@ struct Addon {
                         snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
                             menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
                             a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(const auto& ring=axis::ringHold;ring.armed) {
+                        snprintf(msg,sizeof msg,"Ring holds. Skill keys that rested the camera %u, ended by a click %u, by the same key or Escape %u, camera starts held back %u.",
+                            ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(castDrift.lag[0].count) {
@@ -1773,6 +1785,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::smoothEdges=a.settings.smoothEdges;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

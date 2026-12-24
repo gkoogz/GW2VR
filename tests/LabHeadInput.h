@@ -63,7 +63,9 @@ struct HeadInputWindows {
     static void finish(int direction) {axis::grip.finish(axis::gameWindow.load(),direction);}
     static unsigned pointerSequence() {return axis::actions.refreshes.load();}
     static bool targeting(HWND w) {return axis::settleDue || axis::actions.current(w,now());}
-    static bool menuOpen() {return axis::popup.blocks(now());}
+    // A ring that waits for a click is treated as an open menu: no new camera
+    // press, and no look at the picture for a place to press either.
+    static bool menuOpen() {return axis::popup.blocks(now()) || axis::ringHold.holds(now());}
     static bool idleButtons() {
         if(axis::grip.claimed(axis::gameWindow) || axis::grip.arriving(axis::gameWindow)) return true;
         if(axis::manualRecent() || axis::aiming() || axis::turning()) return false;
