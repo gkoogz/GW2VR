@@ -123,6 +123,14 @@ struct SceneContinuity {
 inline std::atomic<bool> backgroundGame{};
 // False while another program has the graphics card, and shortly after.
 inline std::atomic<bool> ownLoad{true};
+// Age of the scene on display while the world has its own thread, or -1.
+// ageMs is then only as new as the last pair that was started, although the
+// headset goes on showing that pair. Written by the headset worker.
+inline std::atomic<int> displayedAgeMs{-1};
+inline unsigned steeringAge() noexcept {
+    const int displayed=displayedAgeMs.load();
+    return displayed<0?ageMs.load():unsigned(displayed);
+}
 // A game in the background delivers older scenes. Show those rather than
 // change between the live view, a held one and the flat picture. Display
 // only: they are treated as late, which keeps pointer and steering off.
@@ -611,7 +619,8 @@ public:
         presentation_.begin();
         importedThisFrame_=replay_=false;
         if(discard.load()) {
-            retireIfClosed();
+            // Another thread first has to disown the pairs it still shows.
+            if(displays)retireIfClosed();
             return false;
         }
         if(pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {

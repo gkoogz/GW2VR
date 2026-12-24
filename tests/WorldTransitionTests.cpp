@@ -1052,6 +1052,20 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     expect(!c.pendingStart && !c.mapPaused && !c.reason,"Explicit depth resurrected a paused capture or warning");
     h.geometry();
     h.play(2);
+    // Depth Mode with a capture on its way. It is still taken, so the same
+    // calibration is there on return.
+    const auto parkedVisit=h.visits;
+    for(int i=0;i<3;++i) {
+        h.until(Frame::World,[&]{return c.waiting;},"No capture under way");
+        h.depth();
+        expect(c.parked,"Healthy Geometry was not parked");
+        h.until(Frame::World,[&]{return !c.waiting;},"The capture in flight never ended",false);
+        expect(c.parked && !c.closed && !c.reason,"Depth Mode lost the parked view");
+        h.geometry();
+        h.until(Frame::World,[&]{return c.currentPair() && h.xr.status().projected;},"The parked view did not resume");
+        expect(h.visits==parkedVisit && !c.pendingStart,"Returning from Depth Mode calibrated again");
+    }
+    h.play(2);
     h.depth();
     expect(c.parked,"Healthy Geometry was not parked");
     h.post(Frame::Opening);

@@ -31,6 +31,14 @@ public:
             scenery::Evidence evidence{};
             // fence = gpu + pickup when the driver signals completion.
             float draw{},gpu{},pickup{},adopt{};
+            // Take over what describes a displayed pair instead of the
+            // scene that came in: poses, the player and the work per eye.
+            void display(const Import& pair) noexcept {
+                evidence.motion=pair.evidence.motion;
+                evidence.poses=pair.evidence.poses;
+                evidence.actor=pair.evidence.actor;
+                for(unsigned i=0;i<2;++i)evidence.inputs.eye[i]=pair.evidence.inputs.eye[i];
+            }
         } packet;
     };
     struct Report {

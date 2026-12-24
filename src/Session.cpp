@@ -734,6 +734,12 @@ struct Runtime {
         xr(xrLocateViews(session, &locate, &flags, 2, &count, poses), "Locate eyes");
         constexpr auto valid = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         if (count != 2 || (flags.viewStateFlags & valid) != valid) return Views::LostTracking;
+#ifdef GW2VR_HEAD_THREAD
+        // A capture in flight must still be taken, as prepare() does above
+        // without the thread. Otherwise the producer gives up the view it
+        // keeps for the return to True VR.
+        if(world)ask(when,anchor,settings,frame.info,poses,true,false,false);
+#endif
 #ifdef GW2VR_LAB
         // Remember only the projection envelope for the next seat
         // calibration. Pose prediction stays on the current display frame.
@@ -1360,9 +1366,12 @@ void Session::run(LUID adapter) {
             work.packet=r.materialEyes.takeImport();
 #ifdef GW2VR_HEAD_THREAD
             if(r.world) {
-                // A pair shown again still shows the same pose of the player.
-                if(r.pair && r.freshPair)work.packet=r.pair->packet;
-                else if(r.pair)work.packet.evidence.actor.presented=r.pair->packet.evidence.actor.presented;
+                // Scenes count even if their pair was overtaken unseen, the
+                // rest only with the pair on display. One that is shown
+                // again still shows the same pose of the player.
+                work.packet=r.world->takeImport();
+                work.packet.display(r.pair && r.freshPair?r.pair->packet:StereoPacing::Work::Import{});
+                if(r.pair)work.packet.evidence.actor.presented=r.pair->packet.evidence.actor.presented;
                 // Nothing to draw this time. Keep the scene hand-over going.
                 if(!r.asked)r.world->post({});
             }
@@ -1411,6 +1420,12 @@ void Session::run(LUID adapter) {
             const auto submitted=CameraTrack::now();
             work.prediction=double(time.predictedDisplayTime)*1.e-6;
             work.age=lab::ageMs.load();
+#ifdef GW2VR_HEAD_THREAD
+            // The world thread may be on a newer pair already, or stalled.
+            const bool displayed=threaded && projected && geometrySelected && r.pair;
+            if(displayed)work.age=unsigned(std::clamp(submitted-r.pair->captured,0.,1.e9));
+            lab::displayedAgeMs=displayed?int(work.age):-1;
+#endif
             if(r.locateAt>=begun && r.locateAt<=rendered) {
                 work.prepare=float(r.locateAt-begun);
                 work.eyes=float(rendered-r.locateAt);
@@ -1421,12 +1436,17 @@ void Session::run(LUID adapter) {
 #ifndef GW2VR_EYE_AUDIT
             importWindow.finish(submitted,work.submit,work.launch,work.held);
             work.gpu=r.gpuTime.take();
+            // While another program has the GPU, a slow pair says nothing
+            // about our own cost. Let old timings drain after the return.
+            // The world thread judges its own pairs by the same rule.
+            const bool ownLoad=!focusLostAt || GetTickCount64()-focusLostAt>500;
+            lab::ownLoad=ownLoad;
 #ifdef GW2VR_HEAD_THREAD
             if(r.world) {
                 if(work.gpu>0)headState.warpMs=headState.warpMs?headState.warpMs*.8f+work.gpu*.2f:work.gpu;
                 work.gpu=r.world->takeGpu();
                 if(projected && geometrySelected && r.pair) {
-                    if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair))
+                    if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair,ownLoad))
                         r.world->fail("The headset did not get more pictures than before");
                     r.world->ease(r.headPace.ease());
                     ++headShown;headPairs+=r.freshPair;
@@ -1447,11 +1467,6 @@ void Session::run(LUID adapter) {
                 }
             }
 #endif
-            // While another program has the GPU, a slow pair says nothing
-            // about our own cost. Let old timings drain after the return.
-            // The world thread judges its own pairs by the same rule.
-            const bool ownLoad=!focusLostAt || GetTickCount64()-focusLostAt>500;
-            lab::ownLoad=ownLoad;
             if(!threaded && projected && geometrySelected && ownLoad && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag(),r.gpuTime.pixels());
 #endif
@@ -1541,10 +1556,6 @@ void Session::run(LUID adapter) {
                 if(work.gpu>0) state_.gpuMs=state_.gpuMs>0 ? state_.gpuMs+.2f*(work.gpu-state_.gpuMs) : work.gpu;
                 if(projected && geometrySelected) {
                     state_.sceneAge=unsigned(work.age);
-#ifdef GW2VR_HEAD_THREAD
-                    // The scene was that old when its pair was started.
-                    if(threaded && r.pair)state_.sceneAge+=unsigned(submitted-r.pair->started);
-#endif
                     if(const unsigned scene=lab::shown.load();scene && scene!=lastScene) {lastScene=scene;++state_.scenes;}
                 }
 #endif
@@ -1587,6 +1598,7 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
     lab::backgroundGame=false;
     lab::ownLoad=true;
+    lab::displayedAgeMs=-1;
 #endif
     active_ = false;
 }
