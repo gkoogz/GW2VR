@@ -157,6 +157,7 @@ inline void passMark(unsigned phase,unsigned eye=0) {
     if(eye<2) eyeMark(EyeTiming::stagesRecorded+phase+8*eye);
 #endif
 }
+inline void smoothMark() {}
 inline void eyeState(unsigned scene,unsigned change) {
     if(auto t=EyeTiming::active) {
         t->recording->scene=scene;
@@ -178,6 +179,13 @@ inline void eyeState(unsigned,unsigned) {}
 inline void passMark(unsigned phase,unsigned=0) {
     constexpr uint8_t part[]{2,3,4,5,6,7,10,12,14,15,16,18,19,20};
     if(phase<sizeof part) StereoGpuTime::mark(part[phase]);
+}
+// Closes the smoothing of the edges of a finished eye, so that its time
+// is not counted with the interface that is drawn next.
+inline void smoothMark() {
+    static_assert(GpuParts::limit==24 && GpuParts::names[23][0]=='s' && GpuParts::names[23][7]=='e',
+                  "Stage 23 is the smoothing of edges");
+    StereoGpuTime::mark(23);
 }
 }
 #endif

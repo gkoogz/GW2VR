@@ -45,6 +45,9 @@ inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's pictu
 // on the monitor. The counts say whether that really happened.
 inline std::atomic<bool> smoothEdges{};
 inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
+// Of the smoothed pictures, those that were smoothed at the smaller size
+// of the world, before they were enlarged for the headset.
+inline std::atomic<unsigned long long> edgesBeforeEnlarging{};
 inline std::atomic<bool> scanAllPixels{true};
 // Keep the previous scene while the draws of a new one dispute its camera.
 // Off, because a scene that is never displayed breaks the chain of poses:
@@ -1136,7 +1139,7 @@ public:
         auto* display=rt;
         const UINT outputW=w,outputH=h;
 #ifndef GW2VR_EYE_AUDIT // the audit records the eye before its display response, in place
-        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && mode_ && hasLighting &&
+        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && live::ownPicture.on() && mode_ && hasLighting &&
            lit_.canResolve() && lit_.grades(lighting_)) {
             scene=ownPicture(ctx,rt,w,h,index);
             ownResolves_+=scene.view!=nullptr;
@@ -1508,6 +1511,7 @@ public:
 #endif
         }
         passMark(12,index);
+        bool smooth=smoothEdges.load(std::memory_order_relaxed),smoothed=false;
         if(scene.view) {
             // Preserve the world-sized intermediate even if the submitted
             // eye is larger. Arming the recorder must not change quality.
@@ -1518,6 +1522,17 @@ public:
                 parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
                     lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),scene.view,
                     nullptr,nullptr,&lit_.lightObservations());
+            }
+            // A world drawn smaller than the eye is smoothed before it is
+            // enlarged. Enlarged, each step of a staircase is several
+            // soft pixels wide, which no longer counts as an edge, and
+            // the passes would run on all pixels of the eye for nothing.
+            if(smooth && (w!=outputW || h!=outputH)) {
+                smoothed=edges_.apply(ctx,rt);
+                ++(smoothed?edgesSmoothed:edgesRefused);
+                if(smoothed) ++edgesBeforeEnlarging;
+                smoothMark();
+                smooth=false;
             }
             lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
             rt=display;w=outputW;h=outputH;
@@ -1536,8 +1551,10 @@ public:
         passMark(13,index);
         // The world is finished and the interface not yet drawn: its
         // letters must stay as sharp as they are.
-        if(smoothEdges.load(std::memory_order_relaxed))
+        if(smooth) {
             ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
+            smoothMark();
+        }
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");

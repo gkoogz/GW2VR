@@ -619,9 +619,10 @@ struct Addon {
             // "Submission" above is this xrEndFrame time. The OpenXR runtime
             // decides how long that call blocks, our drawing does not.
             const auto& w=windowStats;
-            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms.",
+            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms. Pairs that drew new shader programs %u (%u programs), their flush %.2f/%.2f, peak flush of all other pairs %.2f.",
                 w.serial,w.wait.mean,w.wait.peak,w.begin.mean,w.begin.peak,w.prepare.mean,w.prepare.peak,w.eyes.mean,w.eyes.peak,
-                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld);
+                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
+                w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
             if(apart.active && apart.serial) {
                 std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
@@ -696,8 +697,8 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
-                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
-                    windowStats.serial,smoothed,refused);
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
+                    windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {

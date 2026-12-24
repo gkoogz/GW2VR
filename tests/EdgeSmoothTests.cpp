@@ -192,6 +192,85 @@ void synthetic(Bench& b) {
     }
     std::printf("PASS: edge smoothing. Worst remaining distance %.0f%% of the hard edge.\n",100*worst);
 }
+unsigned encoded(double v) {
+    v=std::clamp(v,0.,1.);
+    return unsigned(std::lround(255*(v<=.0031308?12.92*v:1.055*std::pow(v,1/2.4)-.055)));
+}
+// A world drawn at 40 % of the eye and enlarged, as a dynamic resolution
+// level does. Smoothed after the enlargement, as it was, against smoothed
+// before it. The enlargement is the one of the eye renderer: linear light,
+// between four pixels, with a mild cubic weight.
+void enlarged(Bench& b) {
+    constexpr UINT w=128,h=80;
+    constexpr double scale=2.5;
+    static_assert(UINT(w*scale)==W && UINT(h*scale)==H);
+    auto enlarge=[&](const Pixels& low) {
+        Pixels out(W*H);
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const double px=(x+.5)/scale-.5,py=(y+.5)/scale-.5;
+            const double fx=std::floor(px),fy=std::floor(py);
+            auto weight=[](double a) {return a+.38*(a*a*(3-2*a)-a);};
+            const double ax=weight(px-fx),ay=weight(py-fy);
+            auto at=[&](double u,double v) {
+                const UINT cx=UINT(std::clamp(u,0.,double(w-1))),cy=UINT(std::clamp(v,0.,double(h-1)));
+                return linear(low[cy*w+cx]&255);
+            };
+            const double top=at(fx,fy)*(1-ax)+at(fx+1,fy)*ax,bottom=at(fx,fy+1)*(1-ax)+at(fx+1,fy+1)*ax;
+            out[y*W+x]=grey(encoded(top*(1-ay)+bottom*ay));
+        }
+        return out;
+    };
+    for(const double rise:{.11,.31,.47}) {
+        // In pixels of the low picture. Bright below the line.
+        auto line=[&](double along) {return 11.3+rise*along;};
+        constexpr unsigned dark=30,bright=230;
+        Pixels low(w*h);
+        for(UINT y=0;y<h;++y) for(UINT x=0;x<w;++x) low[y*w+x]=grey(y+.5>line(x+.5)?bright:dark);
+        const auto after=b.run(enlarge(low),W,H),before=enlarge(b.run(low,w,h)),hard=enlarge(low);
+        // Distance from the truly covered eye picture in linear light,
+        // over the pixels within four of the line.
+        auto error=[&](const Pixels& p) {
+            double sum=0;
+            unsigned n=0;
+            for(UINT x=24;x+24<W;++x) {
+                const int row=int(std::floor(scale*line((x+.5)/scale)));
+                for(int y=row-4;y<=row+4;++y) {
+                    double inside=0;
+                    for(int i=0;i<16;++i) inside+=std::clamp(y+1-scale*line((x+(i+.5)/16)/scale),0.,1.);
+                    sum+=std::abs(linear(p[UINT(y)*W+x]&255)-(linear(dark)+(linear(bright)-linear(dark))*inside/16));
+                    ++n;
+                }
+            }
+            return sum/n;
+        };
+        // How far the middle of the edge lies from the true line, in
+        // pixels of the eye: the height of what is left of the staircase.
+        auto wander=[&](const Pixels& p) {
+            const double middle=.5*(linear(dark)+linear(bright));
+            double sum=0;
+            unsigned n=0;
+            for(UINT x=24;x+24<W;++x) {
+                const double truth=scale*line((x+.5)/scale);
+                for(int y=int(truth)-6;y<=int(truth)+6;++y) {
+                    const double above=linear(p[UINT(y-1)*W+x]&255),here=linear(p[UINT(y)*W+x]&255);
+                    if(above<middle && here>=middle) {
+                        const double at=y-.5+(middle-above)/(here-above);
+                        sum+=(at-truth)*(at-truth);
+                        ++n;
+                        break;
+                    }
+                }
+            }
+            return n?std::sqrt(sum/n):99.;
+        };
+        const double e0=error(hard),e1=error(after),e2=error(before);
+        const double s0=wander(hard),s1=wander(after),s2=wander(before);
+        std::printf("Enlarged 2.5 times, slope %.2f: edge off the true line by %.2f px hard, %.2f smoothed after, %.2f smoothed before."
+                    " Distance from a perfectly sharp edge %.4f, %.4f, %.4f.\n",rise,s0,s1,s2,e0,e1,e2);
+        need(s2<.7*s0 && s2<.7*s1,"Smoothing before the enlargement left the staircase");
+        need(e2<1.3*e0,"Smoothing before the enlargement blurred the edge");
+    }
+}
 Pixels load(const char* name,UINT& w,UINT& h) {
     std::ifstream file(name,std::ios::binary);
     std::string magic;
@@ -264,6 +343,7 @@ int main(int argc,char** argv) try {
     Bench b(warp);
     if(!warp && !vr::test::hardware(b.device.Get())) {std::puts("SKIP: no graphics card.");return 0;}
     synthetic(b);
+    enlarged(b);
     return 0;
 } catch(const std::exception& e) {
     std::printf("FAIL: %s\n",e.what());

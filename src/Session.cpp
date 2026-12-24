@@ -212,6 +212,7 @@ struct Runtime {
     EyeSizePair worldSize{};
     double locateAt{};
     float flushMs{};
+    FirstUse firstUse;
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
 #endif
@@ -1468,6 +1469,7 @@ void Session::run(LUID adapter) {
                 work.eyes=float(rendered-r.locateAt);
                 work.submit=float(submitted-submitting);
                 work.flush=r.flushMs;
+                work.newPrograms=r.firstUse.take();
                 work.acquire=r.projected[0].acquiredMs+r.projected[1].acquiredMs;
             }
 #ifndef GW2VR_EYE_AUDIT

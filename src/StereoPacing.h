@@ -1,4 +1,5 @@
 #pragma once
+#include "FirstUse.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -25,6 +26,7 @@ public:
         // Parts of the same frame. flush and acquire lie inside eyes.
         // held is time given to a scene that was about to arrive.
         float wait{},begin{},flush{},acquire{},held{};
+        unsigned newPrograms{}; // made for the eye device since the last pair
         unsigned age{};
         struct Import {
             float fence{},decode{},queue{},upload{};
@@ -56,6 +58,7 @@ public:
         struct Step { float mean{},peak{}; } wait{},begin{},prepare{},eyes{},flush{},acquire{},submit{};
         unsigned heldPairs{};
         float maxHeld{};
+        FirstUse::Window firstUse{};
         Work::Import averageImport{},maxImport{};
         unsigned timedImports{},adoptions{};
         scenery::Evidence evidence{};
@@ -124,6 +127,7 @@ public:
             step(sample_.prepare,work.prepare);step(sample_.eyes,work.eyes);
             step(sample_.flush,work.flush);step(sample_.acquire,work.acquire);
             step(sample_.submit,work.submit);
+            sample_.firstUse.add(work.newPrograms,work.flush);
             sample_.heldPairs+=work.held>0;
             sample_.maxHeld=std::max(sample_.maxHeld,work.held);
             if(work.gpu>0 && std::isfinite(work.gpu)) {
