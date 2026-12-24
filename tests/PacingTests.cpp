@@ -3,8 +3,55 @@
 #include "StereoPacing.h"
 #include "GamePostTiming.h"
 #include "OrbitCapture.h"
+#include "WorldPace.h"
+#include "StereoGpuTime.h"
 #include <iostream>
 namespace {
+// The owner's session of 24 December, 11:41:00, head thread on, 90 Hz: a
+// world pair measured 25.2 ms on the GPU, its stages 24.92 ms in the mean
+// and 11.31 ms at their cheapest, and the world came at 18.9 pairs a second.
+bool worldPace() {
+    const float refresh=11.11f;
+    vr::WorldPace pace;
+    // Unmeasured, the whole span counts as before: one pair every 50.4 ms.
+    if(pace.own()!=1 || std::abs(pace.interval(25.2f,refresh,0)-50.4f)>.01f)return false;
+    vr::GpuParts parts;
+    const float mean[]{0,.36f,1.46f,.26f,.51f,.05f,.41f,.18f,1.60f,2.72f,.19f,1.00f,.72f,4.91f,1.09f,3.23f,.65f,1.37f,.79f,2.83f,.54f,.03f};
+    const float quiet[]{0,.31f,1.16f,.11f,.41f,.05f,0,.03f,.33f,1.98f,.17f,.56f,.54f,4.16f,.05f,.05f,.27f,.22f,.11f,.55f,.22f,0};
+    for(unsigned i=0;i<22;++i) {parts.ms[i]=mean[i];parts.quiet[i]=quiet[i];}
+    // Too few timed pairs say nothing.
+    parts.pairs=7;pace.window(parts);
+    if(pace.own()!=1)return false;
+    parts.pairs=16;
+    for(unsigned i=0;i<6;++i)pace.window(parts);
+    // 11.28 of 24.90 ms were its own: a pair every 22.9 ms, not every 50.4.
+    if(std::abs(pace.own()-.46f)>.02f)return false;
+    const float after=pace.interval(25.2f,refresh,0);
+    if(after<22.f || after>24.f)return false;
+    // While the headset thread misses refreshes the old interval holds, and
+    // half of the room comes back with half of the easing.
+    if(std::abs(pace.interval(25.2f,refresh,2)-50.4f)>.5f)return false;
+    const float half=pace.interval(25.2f,refresh,1);
+    if(half<=after+10.f || half>=50.4f-10.f)return false;
+    // Never sooner than every second refresh, later while the headset
+    // thread misses, and never slower than ten pairs a second.
+    if(std::abs(pace.interval(8.f,refresh,0)-(2*refresh-1.5f))>.01f ||
+       std::abs(pace.interval(8.f,refresh,2)-(4*refresh-1.5f))>.01f ||
+       pace.interval(900.f,refresh,0)!=100.f)return false;
+    // One window of cheap runs must not be believed beyond the limit, and a
+    // GPU the world has to itself counts in full.
+    for(auto& v:parts.quiet)v*=.2f;
+    for(unsigned i=0;i<12;++i)pace.window(parts);
+    if(pace.own()<vr::WorldPace::least-.001f || pace.own()>vr::WorldPace::least+.01f)return false;
+    parts.quiet=parts.ms;
+    for(unsigned i=0;i<12;++i)pace.window(parts);
+    if(pace.own()<.99f)return false;
+    // A stage seen in one pair of sixteen is dearer at its cheapest than in
+    // the mean. That must never count as more than the whole span.
+    parts.quiet[15]=40.f;
+    for(unsigned i=0;i<4;++i)pace.window(parts);
+    return pace.own()<=1.f && pace.interval(25.2f,refresh,0)<=50.41f;
+}
 bool gamePostTiming() {
     vr::GamePostTiming timer;
     if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
@@ -195,6 +242,7 @@ bool eyeDraws() {
            std::abs(e.record-3.8f)<.001f && std::abs(e.peak-1.9f)<.001f && !sum.eye[1].draws;
 }
 int main() {
+    if(!worldPace())return 37;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!stepTimes())return 36;
