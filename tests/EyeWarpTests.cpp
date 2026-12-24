@@ -49,7 +49,7 @@ constexpr unsigned side=640;
 struct Bench {
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> cb;
-    Image color,depth,nearest,truth,output,unused;
+    Image color,depth,nearest,truth,output,unused,kept;
     vr::EyeWarp warp;
     Image image(unsigned w,unsigned h,DXGI_FORMAT format) {
         Image i;D3D11_TEXTURE2D_DESC t{};t.Width=w;t.Height=h;t.Format=format;
@@ -72,7 +72,7 @@ struct Bench {
         color=image(side,side,rgb);truth=image(side,side,rgb);output=image(side,side,rgb);
         depth=image(side,side,DXGI_FORMAT_R32_FLOAT);unused=image(side,side,DXGI_FORMAT_R32_FLOAT);
         const auto n=vr::EyeWarp::tiles({side,side});
-        nearest=image(n.width,n.height,DXGI_FORMAT_R32_FLOAT);
+        nearest=image(n.width,n.height,DXGI_FORMAT_R32_FLOAT);kept=image(side,side,DXGI_FORMAT_R16_FLOAT);
         if(!warp.init(d.Get()))throw std::runtime_error("warp shaders");
     }
     void render(const vr::Eye& e,Image& rgb,Image& z,bool poles) {
@@ -127,11 +127,11 @@ int main(int argc,char** argv) try {
     Bench b;
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
     b.render(from,b.color,b.depth,true);
-    if(!b.warp.summarize(b.c.Get(),b.depth.view.Get(),{side,side},b.nearest.target.Get()))return 2;
+    if(!b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get()))return 2;
     const auto old=b.read(b.color);
     const auto warp=[&](const vr::Eye& to) {
         const float clear[]{1,0,1,1};b.c->ClearRenderTargetView(b.output.target.Get(),clear);
-        if(!b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.depth.view.Get(),b.nearest.view.Get(),{side,side},from}))
+        if(!b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from}))
             throw std::runtime_error("warp");
         return b.read(b.output);
     };
@@ -192,16 +192,16 @@ int main(int argc,char** argv) try {
         // Sky only, straight up. Walking about must not move it.
         const auto a=eye(0,75,0),to=eye(0,75,0,.05f,.03f,.04f);
         b.render(a,b.color,b.depth,false);
-        b.warp.summarize(b.c.Get(),b.depth.view.Get(),{side,side},b.nearest.target.Get());
-        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.depth.view.Get(),b.nearest.view.Get(),{side,side},a});
+        b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
+        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},a});
         need(compare(b.read(b.output),b.read(b.color),side/4).mean<.05,"sky does not move");
     }
     {
         // A turn far past the old picture ends in a soft dark border.
         const auto a=eye(),to=eye(-20,0);
         b.render(a,b.color,b.depth,true);
-        b.warp.summarize(b.c.Get(),b.depth.view.Get(),{side,side},b.nearest.target.Get());
-        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.depth.view.Get(),b.nearest.view.Get(),{side,side},a});
+        b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
+        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},a});
         b.render(to,b.truth,b.unused,true);
         const auto got=b.read(b.output),truth=b.read(b.truth);
         const unsigned y=side*30/100;

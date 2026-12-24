@@ -59,6 +59,7 @@ private:
     GpuParts parts_{};
     std::array<bool,GpuParts::limit> seen_{};
     inline static thread_local StereoGpuTime* current_{};
+    inline static thread_local ID3D11DeviceContext* split_{};
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
         ctx->GetDevice(&dev);
@@ -126,9 +127,13 @@ public:
         ctx->End(start_.Get());
         used_=0;recording_=ctx;current_=this;
     }
+    // Hand over the work of this thread after every stage, so that another
+    // device of higher priority can go in between. Null for one piece.
+    static void split(ID3D11DeviceContext* ctx) noexcept {split_=ctx;}
     // The stage that just ended. Free unless this very pair is timed.
     static void mark(unsigned part) noexcept {
         if(auto* t=current_) t->stamp(part);
+        if(auto* c=split_) c->Flush();
     }
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
@@ -142,6 +147,7 @@ public:
         recording_->End(q.Get());
         part_[used_++]=uint8_t(part);
     }
+    unsigned partCount() const noexcept {return parts_.pairs;}
     GpuParts takeParts() noexcept {
         auto out=std::exchange(parts_,{});
         seen_={};

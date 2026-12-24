@@ -209,6 +209,7 @@ class Eyes {
         Heading heading{};
     } held_{};
     bool replay_{};
+    Eye placed_[2];
     void resetShadows() {
         pendingShadow_.reset();
         casters_.reset();
@@ -549,7 +550,7 @@ public:
     bool acceptsEarlyPacket() const {
         return !importedThisFrame_ && !pending_.valid() && !failed && !discard &&
             sequence_ && live_ && show && continuous && rememberTurns && followAvatar &&
-            !panorama && !liveFront && !menuActive_ && shown.load()==sequence_ &&
+            !panorama && !liveFront && !menuActive_ && (!displays || shown.load()==sequence_) &&
             consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
     }
     bool afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
@@ -927,6 +928,8 @@ public:
                mode_,shadowPair_,advance_,pairDeskYaw_,pairTime_,observer_,pairOrbit_,offset_,heading_};
         return true;
     }
+    // Off when another thread displays the pairs and reports them.
+    bool displays=true;
     // The previous scene is complete, belongs to this visit and has not
     // been replaced or retired since it was last displayed.
     bool canHold() const noexcept {
@@ -947,6 +950,21 @@ public:
         locateOrbit(left,right);
         return true;
     }
+    // Where the seat of the last drawn pair was in the game world, so that
+    // another thread can continue the same pair at a newer head pose.
+    struct Seat {
+        WalkObserver observer{};
+        OrbitSample orbit{};
+        good_render::Camera source{};
+        Eye placed[2];
+        float desk=DeskTurn::unset;
+        bool aim{},lit{};
+    };
+    Seat seat() const noexcept {
+        return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
+                pointerReady_ && !delayed_,hasLighting && mode_};
+    }
+    ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
@@ -983,6 +1001,7 @@ public:
             eye.position[1]+=advance_*(r[7]-.20f*r[4]);
             eye.position[2]-=advance_*(r[8]-.20f*r[5]);
         }
+        placed_[index]=eye;
         const bool solid=mode_==solidSurfaces;
         const bool late=mode_ && overlays_ && live_->overlayDraws();
         if(auto* log=ledger::observer;log && log->recording && !replay_)
@@ -1388,7 +1407,7 @@ public:
             if(auto* log=ledger::observer; log && observer_.valid)
                 log->pairs.submit(GetTickCount64(),liveTime_,sequence_,coneReading.load());
             surfaceReport.store(stats_);
-            shown=sequence_;
+            if(displays)shown=sequence_;
             consumedBatch=sequence_;
         }
     }

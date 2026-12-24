@@ -31,7 +31,9 @@ public:
     static bool constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out) noexcept;
 
     bool init(ID3D11Device*) noexcept;
-    // Once per picture, on whichever device drew it.
+    // Once per picture, on whichever device drew it. store() also keeps the
+    // depth itself. Half floats are enough for a tenth of a pixel.
+    bool store(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* copy,ID3D11RenderTargetView* nearest) noexcept;
     bool summarize(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* nearest) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&) noexcept;
 private:
@@ -39,7 +41,7 @@ private:
     void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*) noexcept;
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11VertexShader> vs_;
-    Ptr<ID3D11PixelShader> warp_,tiles_,spread_;
+    Ptr<ID3D11PixelShader> warp_,tiles_,spread_,keep_;
     Ptr<ID3D11Buffer> params_;
     Ptr<ID3D11SamplerState> linear_;
     Ptr<ID3D11RasterizerState> raster_;

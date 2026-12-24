@@ -21,6 +21,7 @@ float4 screen(uint i:SV_VertexID):SV_Position {
     float2 uv=float2((i<<1)&2,i&2);
     return float4(uv.x*2-1,1-uv.y*2,0,1);
 }
+float keep(float4 pos:SV_Position):SV_Target {return depth.Load(int3(pos.xy,0));}
 // Largest value of a tile. Larger is nearer.
 float summary(float4 pos:SV_Position):SV_Target {
     int2 first=int2(pos.xy)*16,last=int2(size.zw)-1;
@@ -137,9 +138,9 @@ float4 warp(float4 pos:SV_Position):SV_Target {
     // turn meets a soft border instead of a hard black one.
     float2 perPixel=float2(drawn.y-drawn.x,drawn.w-drawn.z)/size.zw;
     float2 out2=max(max(-at,at-size.zw),0)*perPixel;
-    float keep=1-smoothstep(0,limits.y,length(out2));
-    if(keep<=0) return float4(0,0,0,1);
-    return float4(crisp(clamp(at,.5,size.zw-.5))*keep,1);
+    float share=1-smoothstep(0,limits.y,length(out2));
+    if(share<=0) return float4(0,0,0,1);
+    return float4(crisp(clamp(at,.5,size.zw-.5))*share,1);
 }
 )hlsl";
 Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* entry,const char* profile) noexcept {
@@ -202,8 +203,8 @@ bool EyeWarp::init(ID3D11Device* device) noexcept {
     if(device_.Get()==device)return ready_;
     *this={};
     device_=device;
-    const auto v=compile("screen","vs_5_0"),p=compile("warp","ps_5_0"),t=compile("summary","ps_5_0"),r=compile("spread","ps_5_0");
-    if(!v || !p || !t || !r)return false;
+    const auto v=compile("screen","vs_5_0"),p=compile("warp","ps_5_0"),t=compile("summary","ps_5_0"),r=compile("spread","ps_5_0"),k=compile("keep","ps_5_0");
+    if(!v || !p || !t || !r || !k)return false;
     D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Constants);cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     D3D11_SAMPLER_DESC sd{};
     sd.Filter=D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -215,6 +216,7 @@ bool EyeWarp::init(ID3D11Device* device) noexcept {
         SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&warp_)) &&
         SUCCEEDED(device->CreatePixelShader(t->GetBufferPointer(),t->GetBufferSize(),nullptr,&tiles_)) &&
         SUCCEEDED(device->CreatePixelShader(r->GetBufferPointer(),r->GetBufferSize(),nullptr,&spread_)) &&
+        SUCCEEDED(device->CreatePixelShader(k->GetBufferPointer(),k->GetBufferSize(),nullptr,&keep_)) &&
         SUCCEEDED(device->CreateBuffer(&cb,nullptr,&params_)) && SUCCEEDED(device->CreateSamplerState(&sd,&linear_)) &&
         SUCCEEDED(device->CreateRasterizerState(&rd,&raster_));
     return ready_;
@@ -245,6 +247,14 @@ bool EyeWarp::summarize(ID3D11DeviceContext* c,ID3D11ShaderResourceView* depth,E
     c->PSSetShaderResources(1,1,&depth);
     const auto n=tiles(size);
     pass(c,nearest,n.width,n.height,tiles_.Get());
+    return true;
+}
+
+bool EyeWarp::store(ID3D11DeviceContext* c,ID3D11ShaderResourceView* depth,EyeExtent size,
+                    ID3D11RenderTargetView* copy,ID3D11RenderTargetView* nearest) noexcept {
+    if(!copy || !summarize(c,depth,size,nearest))return false;
+    c->PSSetShaderResources(1,1,&depth);
+    pass(c,copy,size.width,size.height,keep_.Get());
     return true;
 }
 

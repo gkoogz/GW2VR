@@ -3155,6 +3155,26 @@ public:
         desc.ByteWidth=sizeof(PointerParams);
         check(device->CreateBuffer(&desc,nullptr,&pointerParams_),"3D cursor constants");
     }
+    // Only what pointer() needs. The headset thread draws no world itself.
+    void initPointer(ID3D11Device* device) {
+        *this=LitStereo{};
+        device_=device;
+        auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");
+        check(device->CreateVertexShader(point->GetBufferPointer(),point->GetBufferSize(),nullptr,&pointerVS_),"3D cursor VS");
+        check(device->CreatePixelShader(ink->GetBufferPointer(),ink->GetBufferSize(),nullptr,&pointerPS_),"3D cursor PS");
+        D3D11_BLEND_DESC blends{};
+        auto& blend=blends.RenderTarget[0];
+        blend.BlendEnable=TRUE;
+        blend.SrcBlend=blend.SrcBlendAlpha=D3D11_BLEND_ONE;
+        blend.DestBlend=blend.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+        blend.BlendOp=blend.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+        blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+        check(device->CreateBlendState(&blends,&effectBlend_),"Translucent layer blend");
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=sizeof(PointerParams);
+        desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        check(device->CreateBuffer(&desc,nullptr,&pointerParams_),"3D cursor constants");
+    }
     // The input image pair consists solely of GPU copies. All processing
     // and shader work here is on the XR worker's private device.
     // One private, reusable D32 witness per source packet containing
