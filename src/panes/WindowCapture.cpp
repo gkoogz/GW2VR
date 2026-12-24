@@ -254,6 +254,7 @@ class Worker{
         if(asked==seen_ || !core_.wishes.load(set))return;
         seen_=asked;
         std::vector<Work> next;
+        std::vector<size_t> grown;         // tiles that became windows and kept their capture
         bool same=true;
         for(const bool thumb:{false,true})for(unsigned i=0;i<set.count;++i) {
             const auto& wish=set.all[i];
@@ -270,6 +271,7 @@ class Worker{
                 w.state=desk_.state(wish.window,wish.pid,wish.tid);
             }
             if(old==works_.end() || w.want.thumb!=wish.thumb || (!thumb && w.want.id!=wish.id)) {
+                if(!thumb && w.want.thumb && w.session)grown.push_back(next.size());
                 w.any=w.missed=w.parked=w.half=false;
                 w.tries=0;w.retry=0;w.slow=-1;w.sentWidth=w.sentHeight=0;
                 w.opened=desk_.now();
@@ -283,6 +285,13 @@ class Worker{
         }
         for(auto& w:works_)if(w.stream) {same=false;close(w);} // nobody wants it any more
         works_=std::move(next);
+        // A capture that goes on never passes open(), so it asks for its room
+        // here. Without room it closes and tries again like any other window.
+        for(const auto i:grown)if(auto& w=works_[i];!room(w)) {
+            close(w);
+            w.stream->why=Refusal::Memory;
+            w.retry=desk_.now()+1000;
+        }
         if(!same) {
             auto streams=std::make_shared<Streams>();
             for(const auto& w:works_)streams->push_back(w.stream);

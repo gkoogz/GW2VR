@@ -2,6 +2,7 @@
 // nothing gets lost. Only windows that this program makes itself are ever
 // looked at. It takes neither the foreground nor the mouse.
 //   (nothing)   everything that needs no spectator, about 15 s
+//   --fakes     the same without the real window at the end
 //   --gates     G7 and G8: covers the whole screen for some seconds
 //   --window    the window of another program, started by the test itself
 #include "panes/PaneText.h"
@@ -510,6 +511,37 @@ void failures() {
         require(rig.reader.window(1).stale && rig.reader.window(1).view && !rig.reader.window(3).stale,"And keeps its last picture");
     }
 }
+// 900 x 500 is 1.8 MB: 9.6 MB as an open window, 5.1 MB at half the size.
+void big(Rig& rig,int count) {
+    for(int n=1;n<=count;++n) {auto& w=rig.desk->all[handle(n)];w.width=900;w.height=500;w.colour=0x102030u*unsigned(n);}
+}
+void grown() {
+    // The chosen tile keeps its capture when it becomes a window. It asks for
+    // its room all the same.
+    for(const bool half:{true,false}) {
+        Rig rig;
+        big(rig,2);
+        rig.desk->budget=9'600'000+(half?5'200'000:1'000'000);
+        rig.wishes={wish(2,30),tile(1,10,0)};
+        rig.start();
+        for(int i=0;i<40;++i)rig.refresh();
+        require(rig.shows(2,0x204060) && rig.reader.thumb(handle(1)).view && rig.desk->all[handle(1)].open==1,"A window, and the chosen tile goes on");
+        rig.wishes={wish(2,30),wish(1,60,1)};
+        rig.wishes[1].id=77;
+        for(int i=0;i<10;++i)rig.refresh();
+        auto p=rig.reader.window(77);
+        if(half) {
+            require(p.why==Refusal::None && !p.stale && p.width==900 && read(rig.card,p).width==450 && rig.desk->all[handle(1)].opened==1,
+                    "A tile that becomes a window gets half the size when that is all the room");
+            continue;
+        }
+        require(p.why==Refusal::Memory && rig.desk->all[handle(1)].open==0 && !rig.reader.window(2).stale,"Or none, and its capture ends");
+        rig.desk->budget=20'000'000;
+        for(int i=0;i<100;++i)rig.refresh();
+        p=rig.reader.window(77);
+        require(p.why==Refusal::None && !p.stale && read(rig.card,p).width==900,"It comes back as soon as there is room");
+    }
+}
 void threads() {
     // Two devices, real time, everything changes all the time.
     Card card(false);
@@ -1002,10 +1034,12 @@ int main(int argc,char** argv) {
     rules();recent();passed("which windows, in which order.");
     rates();passed("rates and budget.");
     nothingLost();sizes();pauses();passed("nothing lost, sizes, pauses.");
-    tiles();failures();passed("small pictures, failures, memory.");
+    tiles();failures();grown();passed("small pictures, failures, memory.");
     threads();passed("threads, start and stop.");
     text();passed("text.");
-    if(real())passed("a real window of our own.");
+    // --fakes: nothing of the real desktop, for a PC that somebody is using.
+    if(kind=="--fakes")std::puts("SKIPPED: real window, not asked for.");
+    else if(real())passed("a real window of our own.");
     else std::puts("SKIPPED: real window, no desktop or graphics card.");
     return 0;
 }
