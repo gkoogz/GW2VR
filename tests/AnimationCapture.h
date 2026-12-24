@@ -127,6 +127,12 @@ class AnimationCapture {
         bool ordinary{}; // an opening pose of a scene that is still unread
         uint8_t released{}; // his parts went ahead of an unread scene, 2 across two
         unsigned views{};   // witnesses in the packet that goes ahead
+        // Once nobody reads the copies any more. A packet that only went
+        // ahead can still be needed for its own scene, with its cloth.
+        void recycle() {
+            for(auto& row:copies) if(row.geometry) pool.recycle(row.geometry);
+            pool.nextFrame();
+        }
         // The same copies can be read twice, his parts first.
         void restart() noexcept {partial.reset();nextCopy=0;views=0;preview=false;}
         bool ahead(const Copy& row) const noexcept {
@@ -276,10 +282,7 @@ class AnimationCapture {
             }
         }
         // No checkout may be reused until the complete packet was read.
-        if(!p.preview || p.compact) {
-            for(auto& row:p.copies) if(row.geometry) p.pool.recycle(row.geometry);
-            p.pool.nextFrame();
-        }
+        if(!p.preview) p.recycle();
         p.feed->resolve(*fresh,filtered);
 #ifdef GW2VR_FRAME_AUDIT
         FILE* file=nullptr;
@@ -557,8 +560,10 @@ private:
                     // A small packet is done once it was taken. The new
                     // scene may still accept one that the old one could not.
                     const auto taken=std::atomic_load(&(across?previousFeed_:p.feed)->standby);
-                    if(p.compact && taken && taken->game==p.game) p.clear();
-                    else p.restart();
+                    if(p.compact && taken && taken->game==p.game) {
+                        try {p.recycle();} catch(...) {}
+                        p.clear();
+                    } else p.restart();
                     continue;
                 }
                 // A retry can straddle scene completion. The staged copies
