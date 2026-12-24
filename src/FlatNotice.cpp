@@ -38,51 +38,57 @@ void FlatNotice::message(UINT msg,LPARAM l) noexcept {
 
 void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawData&),void* with) {
     constexpr const char* title="VR mode is running";
-    constexpr const char* text="The cursor and camera follow your headset.";
-    constexpr const char* label="Exit VR";
-    constexpr const char* rule="Hold the button for one second.";
+    constexpr const char* text="Cursor and camera follow your headset";
+    constexpr const char* label="Hold to exit VR";
     auto* font=ImGui::GetFont();
-    const float em=std::round(ImGui::GetFontSize()*std::clamp(height/1080.f,1.f,2.f)),big=std::round(em*1.3f);
+    // Small on purpose: no panel, only words on a soft shadow.
+    const float em=std::round(ImGui::GetFontSize()*std::clamp(height/1080.f,1.f,2.f)),small=std::round(em*.85f);
     const auto size=[&](float px,const char* s) {return font->CalcTextSizeA(px,1e6f,0.f,s);};
-    const float sign=em*1.15f,gap=em*.9f,pad=em*1.2f;
-    const float words=std::max(size(big,title).x,size(em,text).x);
-    const float w=std::ceil(2*pad+2*sign+gap+words),h=std::ceil(2*pad+big+em*1.35f+em*.9f+em*2.2f+em*1.5f);
+    const float sign=em*.62f,gap=em*.45f;
+    const float first=2*sign+gap+size(em,title).x,words=std::max({first,size(small,text).x,size(small,label).x+em*1.6f});
+    const float w=std::ceil(words),h=std::ceil(em*1.35f+small*1.35f+em*.45f+small*1.7f),glow=em*2.2f;
     card_=button_={};
-    if(width<w+20 || height<h+20) return;
+    if(width<w+2*glow || height<h+2*glow) return;
     card_.l=std::floor((width-w)*.5f);card_.t=std::floor((height-h)*.5f);
     card_.r=card_.l+w;card_.b=card_.t+h;
-    const float half=em*5.f,mid=(card_.l+card_.r)*.5f,top=std::round(card_.t+pad+big+em*1.35f+em*.9f);
-    button_={std::round(mid-half),top,std::round(mid+half),std::round(top+em*2.2f)};
+    const float mid=(card_.l+card_.r)*.5f,half=size(small,label).x*.5f+em*.8f;
+    button_={std::round(mid-half),std::round(card_.b-small*1.7f),std::round(mid+half),card_.b};
 
     ImDrawList d(ImGui::GetDrawListSharedData());
     d._ResetForNewFrame();
     d.PushTextureID(font->ContainerAtlas->TexID);
     d.PushClipRect({0,0},{width,height});
-    // The colours of the menu, see-through.
-    d.AddRectFilled({card_.l,card_.t},{card_.r,card_.b},IM_COL32(14,18,23,150),em*.4f);
-    d.AddRect({card_.l,card_.t},{card_.r,card_.b},IM_COL32(56,74,87,150),em*.4f);
-    const ImVec2 c{card_.l+pad+sign,card_.t+pad+(big+em*1.35f)*.5f};
-    const ImU32 amber=IM_COL32(255,181,99,225);
-    d.AddCircle(c,sign,amber,40,std::max(1.5f,em*.11f));
-    d.AddRectFilled({c.x-em*.09f,c.y-em*.58f},{c.x+em*.09f,c.y+em*.18f},amber,em*.09f);
-    d.AddCircleFilled({c.x,c.y+em*.48f},em*.12f,amber,16);
-    const float x=std::round(c.x+sign+gap);
-    d.AddText(font,big,{x,std::round(card_.t+pad)},IM_COL32(235,240,242,235),title);
-    d.AddText(font,em,{x,std::round(card_.t+pad+big+em*.35f)},IM_COL32(190,200,210,230),text);
+    // Many faint layers add up to a shadow that fades out without an edge.
+    constexpr int layers=36;
+    for(int i=0;i<layers;++i) {
+        const float out=glow*(1.f-2.f*float(i)/layers); // from outside the words to inside them
+        d.AddRectFilled({card_.l-out,card_.t-out},{card_.r+out,card_.b+out},IM_COL32(0,0,0,4),std::max(out+em,em*.3f));
+    }
+    const auto words_at=[&](float px,float x,float y,ImU32 color,const char* s) {
+        x=std::round(x);y=std::round(y);
+        d.AddText(font,px,{x+1,y+1},IM_COL32(0,0,0,150),s);
+        d.AddText(font,px,{x,y},color,s);
+    };
+    const ImVec2 c{std::round(mid-first*.5f+sign),std::round(card_.t+em*.55f)};
+    const ImU32 amber=IM_COL32(255,190,110,220);
+    d.AddCircle(c,sign,amber,32,std::max(1.2f,em*.08f));
+    d.AddRectFilled({c.x-em*.055f,c.y-em*.33f},{c.x+em*.055f,c.y+em*.10f},amber,em*.05f);
+    d.AddCircleFilled({c.x,c.y+em*.28f},em*.075f,amber,12);
+    words_at(em,c.x+sign+gap,card_.t,IM_COL32(240,243,245,220),title);
+    words_at(small,mid-size(small,text).x*.5f,card_.t+em*1.35f,IM_COL32(205,212,218,200),text);
     const ImVec2 b0{button_.l,button_.t},b1{button_.r,button_.b};
-    d.AddRectFilled(b0,b1,over_ || held_>0 ? IM_COL32(172,54,54,235) : IM_COL32(148,46,46,205),em*.25f);
+    const float round=(b1.y-b0.y)*.5f;
+    d.AddRectFilled(b0,b1,over_ || held_>0 ? IM_COL32(190,50,50,150) : IM_COL32(170,45,45,85),round);
     if(held_>0) {
         d.PushClipRect(b0,{b0.x+(b1.x-b0.x)*held_,b1.y},true);
-        d.AddRectFilled(b0,b1,IM_COL32(236,96,88,255),em*.25f);
+        d.AddRectFilled(b0,b1,IM_COL32(236,90,82,235),round);
         d.PopClipRect();
     }
-    const auto centred=[&](float y,ImU32 color,const char* s) {
-        d.AddText(font,em,{std::round(mid-size(em,s).x*.5f),std::round(y)},color,s);
-    };
-    centred((b0.y+b1.y-em)*.5f,IM_COL32(255,245,242,245),label);
-    centred(b1.y+em*.5f,IM_COL32(158,171,184,220),rule);
+    d.AddRect(b0,b1,IM_COL32(240,110,100,150),round);
+    words_at(small,mid-size(small,label).x*.5f,(b0.y+b1.y-small)*.5f,IM_COL32(255,240,236,230),label);
     d.PopClipRect();
     d.PopTextureID();
+    card_={card_.l-glow-1,card_.t-glow-1,card_.r+glow+1,card_.b+glow+1}; // with its shadow
 
     ImDrawList* lists[]{&d};
     ImDrawData data;

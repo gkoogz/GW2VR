@@ -411,14 +411,16 @@ void testCard(Gpu& gpu,const char* path) {
     unsigned inside=0,outside=0;
     for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)if(after[size_t(y)*w+x]!=before[size_t(y)*w+x])
         ++(c.has(float(x),float(y))?inside:outside);
-    expect(!outside && inside>.9f*(c.r-c.l)*(c.b-c.t),"The card is missing or changed the rest of the picture");
-    const auto red=after[size_t(card.button().t+6)*w+size_t(card.button().l+12)];
-    expect(channel(red,0)>110 && channel(red,0)>channel(red,1)+60,"The button is not red");
     if(path) {
         std::ofstream out(path,std::ios::binary);
         out<<"P6\n"<<w<<' '<<h<<"\n255\n";
         for(auto p:after) {const char rgb[]{char(channel(p,0)),char(channel(p,1)),char(channel(p,2))};out.write(rgb,3);}
     }
+    std::printf("Card %.0f x %.0f, changed %u inside, %u outside.\n",c.r-c.l,c.b-c.t,inside,outside);
+    expect(!outside && inside>.6f*(c.r-c.l)*(c.b-c.t),"The card is missing or changed the rest of the picture");
+    const auto red=after[size_t(card.button().t+6)*w+size_t(card.button().l+12)],
+               plain=before[size_t(card.button().t+6)*w+size_t(card.button().l+12)];
+    expect(channel(red,0)-channel(red,1)>channel(plain,0)-channel(plain,1)+20,"The button is not red");
     std::puts("PASS: The card covers only the middle of the monitor picture.");
 }
 } // namespace
