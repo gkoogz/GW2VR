@@ -480,7 +480,7 @@ struct Runtime {
                 if(scene) {
                     auto eye=seats[i];
                     if(settings.lockHeading) materialEyes.align(eye);
-                    materialEyes.lensCover(i,adaptive ? visibility.forEye(session,i,poses[i].fov):nullptr);
+                    materialEyes.lensCover(i,visibility.forEye(session,i,poses[i].fov));
                     materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
@@ -662,7 +662,7 @@ struct Runtime {
                     const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
                     // The angular mask comes from this eye's actual
                     // projection. Never trim evidence or reference surfaces.
-                    const auto* visible=adaptive ? visibility.forEye(session,i,poses[i].fov):nullptr;
+                    const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
                     cover[i]=materialEyes.lensCover(i,visible);
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
@@ -1095,7 +1095,7 @@ void Session::run(LUID adapter) {
             // about our own cost. Let old timings drain after the return.
             const bool ownLoad=!focusLostAt || GetTickCount64()-focusLostAt>500;
             if(projected && geometrySelected && ownLoad && r.worldSize.sameSize(r.budget.world()))
-                r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());
+                r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag(),r.gpuTime.pixels());
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
@@ -1181,6 +1181,7 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
                     state_.worldSize=geometrySelected ? r.worldSize : EyeSizePair{};
                     state_.lensCoverage=.5f*(r.cover[0]+r.cover[1]);
+                    for(unsigned i=0;i<2;++i) state_.lensMask[i]=r.visibility.report(i);
 #endif
                     state_.resizeFailed=r.rejected.eye[0].valid();
                     ++state_.projectionPairs;

@@ -369,6 +369,7 @@ class CameraFit : private ViewRegistration {
     Point lastAvatar_{};
     unsigned seq_{},corrected_{};
     uint64_t time_{};
+    bool doubtful_{}; // landmarks were placed with a disputed camera
     static bool keyLess(const Entry& a,const Entry& b) {return a.key<b.key;}
     const Entry* unique(uint64_t key) const {
         auto i=std::lower_bound(anchors_.begin(),anchors_.end(),Entry{key,{}},keyLess);
@@ -377,7 +378,7 @@ class CameraFit : private ViewRegistration {
     }
 public:
     void reset() noexcept {
-        seq_=corrected_=0;time_=0;metric_={};
+        seq_=corrected_=0;time_=0;metric_={};doubtful_=false;
         anchors_.clear();working_.clear();absolute_.clear();relative_.clear();actors_.clear();
     }
     const std::vector<Point>& actors() const noexcept {return actors_;}
@@ -422,7 +423,7 @@ public:
             if(!sourceUnits && !absolute_.empty()) sourceUnits=part.source.unitsPerMeter;
             // Model-relative matrices vote by recovering the same model
             // in the preceding scene. Repeated shapes cannot vote twice.
-            if(const auto* anchor=unique(key);anchor && local.sameScale(anchor->placement)) {
+            if(const auto* anchor=doubtful_?nullptr:unique(key);anchor && local.sameScale(anchor->placement)) {
                 const auto pose=local.model.inverse().then(anchor->placement.model);
                 if(plausible(pose,reported)) relative_.push_back({pose,key,program,anchor->placement.model.p});
             }
@@ -444,6 +445,13 @@ public:
             if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous))
                 chosen=proposal;
         }
+        // Scale errors grow with the distance to world zero. Compare positions
+        // only with a calibrated scale, and require more than landmarks from
+        // the preceding scene in favour of either view.
+        doubtful_=direct && !stats.corrected && orbit.valid && orbit.reach>1.f &&
+            !(matched && relative.agrees(reported,.0035f,.05f)) &&
+            !absolute.agrees(reported,.0035f,metric_.known(sourceUnits)?.05f:1.e6f);
+        stats.conflict=doubtful_;
 #ifdef GW2VR_FRAME_AUDIT
         if(sequence<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
             FILE* fit=nullptr;

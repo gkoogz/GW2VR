@@ -14,6 +14,7 @@ struct LensBands {
     struct Rect {float l,t,r,b;};
     std::array<Rect,count> rows{};
     float fraction=1;
+    float measured=0; // also for a mask that was not used, 0 for a bad mesh
     bool active() const noexcept {return fraction>0 && fraction<.98f;}
 
     template<class Point>
@@ -67,12 +68,27 @@ struct LensBands {
         float sum=0;
         for(auto& row:mask.rows) {
             if(row.l>=row.r){row.l=0;row.r=0;}
-            if(row.t>=.35f && row.b<=.65f && (row.l>.28f || row.r<.72f))return {};
             sum+=row.r-row.l;
         }
-        mask.fraction=sum/count;
-        if(mask.fraction<.50f || !mask.active())return {};
-        return mask;
+        mask.fraction=mask.measured=sum/count;
+        bool usable=mask.fraction>=.50f && mask.active();
+        for(const auto& row:mask.rows)
+            if(row.t>=.35f && row.b<=.65f && (row.l>.28f || row.r<.72f))usable=false;
+        if(usable)return mask;
+        LensBands unused;
+        unused.measured=mask.measured;
+        return unused;
+    }
+};
+// Why an eye is or is not trimmed to its lens. Logged once per session.
+struct LensReport {
+    enum Result:uint8_t {Waiting,NoExtension,Failed,Empty,TooLarge,Unusable,Full,Used};
+    Result result=Waiting;
+    float share=0;
+    static const char* text(Result r) noexcept {
+        constexpr const char* names[]{"not asked yet","not offered by the headset software","could not be read",
+            "empty","too large","not usable","covers the full picture","in use"};
+        return names[r<=Used?r:0];
     }
 };
 } // namespace vr

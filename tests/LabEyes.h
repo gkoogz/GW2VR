@@ -8,6 +8,7 @@
 #include "LitStereo.h"
 #include "SceneAngles.h"
 #include "Heading.h"
+#include "SceneGate.h"
 #include "WalkingPosition.h"
 #include "OrbitCapture.h"
 #include "CasterLayer.h"
@@ -35,6 +36,7 @@ inline std::atomic<bool> basicGeometry{};
 inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
+inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 inline std::atomic<bool> scanAllPixels{true};
 struct SurfaceReport {
     unsigned id{},eligible{},unknown{},staged{},inputs{},fitted{},prepared{},failed{};
@@ -235,6 +237,7 @@ class Eyes {
     ULONGLONG liveTime_{},nextTime_{};
     SceneContinuity continuity_;
     BackgroundAge backgroundAge_;
+    SceneGate gate_;
     bool delayed_{},pointerReady_{};
     unsigned sequence_{}, building_{};
 #ifdef GW2VR_EYE_AUDIT
@@ -363,13 +366,21 @@ class Eyes {
             Microsoft::WRL::ComPtr<ID3D11Device> dev=device;
             const bool incomplete=(lights.ticket && !lights.vb) ||
                                   (lights.comparison && !lights.comparisonView);
+            // The disputed packet has released its shared surfaces like any
+            // other. Its motion history does not depend on the camera.
+            const bool walking=live_ && shown.load() && show && continuous && rememberTurns &&
+                               followAvatar && !panorama && !refreshing_ && !menuActive_ && sequence_>mapThrough.load();
+            const bool disputed=gate_.withhold(batch->evidence.fit.conflict!=0,GetTickCount64(),
+                                               walking?liveTime_:0,staleAfterMs.load());
+            lastImport_.evidence.fit.withheld=disputed;
             if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) || incomplete)) {
                 rejectFront();
-            } else if(live_ && incomplete) {
+            } else if(live_ && (incomplete || disputed)) {
                 // Retain both prior eyes. The rejected ticket forces
                 // the producer back to ordinary staging next time.
                 nextLight_={};
                 importedBatch=building_;
+                retiredBatch_.handoff(std::move(batch));
             } else {
                 if((!panorama || refreshing_) && live_) {
                     if(!spare_) spare_=std::make_unique<NativeStereo>();
@@ -388,6 +399,7 @@ class Eyes {
 #endif
                 ]() mutable {
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
+                    result->keepStill=keepScenery.load();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
@@ -548,7 +560,7 @@ public:
         recenter();
         observer_={};player_={};nextPlayer_={};offset_={};
         sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
-        deferredToEnd_=false;lastImport_={};playerPresentation_={};
+        deferredToEnd_=false;lastImport_={};gate_.reset();playerPresentation_={};
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
         surfaceReport.store({});
@@ -728,6 +740,9 @@ public:
                         lastImport_.evidence.held=result->heldObjects();
                         lastImport_.evidence.early=result->earlyObjects();
                         lastImport_.evidence.replayed=result->replayedObjects();
+                        if(const auto& still=result->stillScenery();result->keepStill)
+                            lastImport_.evidence.kept={1,unsigned(still.calls()),unsigned(still.bytes()>>20),
+                                still.report.added,still.report.gone,still.report.evicted};
                         origin_=anchor_=incoming_;
                         player_=nextPlayer_;
                         // A solve can arrive on a later scene. Adopt its
@@ -1093,6 +1108,7 @@ public:
             const auto& eyeWork=live_->submission();
             lastImport_.evidence.inputs.eye[index]={eyeWork.placed,eyeWork.mapped,eyeWork.split,
                 eyeWork.historyCandidates,eyeWork.historyMeasured,eyeWork.outside,eyeWork.historyIndices,eyeWork.outsideIndices};
+            lastImport_.evidence.inputs.eye[index].issue(eyeWork,{},false);
         }
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
@@ -1317,8 +1333,10 @@ public:
             }
 #endif
             passMark(11,index);
+            const auto solids=live_->submission();
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
+            lastImport_.evidence.inputs.eye[index].issue(live_->submission(),solids,true);
 #ifdef GW2VR_FRAME_AUDIT
             {
                 FILE* out=nullptr;

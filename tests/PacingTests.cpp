@@ -81,11 +81,24 @@ bool cadence() {
     return false;
 }
 }
+// Work of one eye is the main pass plus what the later pass added.
+bool eyeDraws() {
+    struct Work {unsigned draws,direct,geometry,merged;uint64_t indices;double cpuMs;};
+    vr::scenery::InputEvidence a,sum;
+    const Work solids{100,60,30,20,5000,1.5},all{112,64,37,20,5600,1.9};
+    a.eye[0].issue(solids,Work{},false);
+    a.eye[0].issue(all,solids,true);
+    sum.add(a);sum.add(a);
+    const auto& e=sum.eye[0];
+    return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 &&
+           std::abs(e.record-3.8f)<.001f && std::abs(e.peak-1.9f)<.001f && !sum.eye[1].draws;
+}
 int main() {
     if(!importTiming())return 31;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;
+    if(!eyeDraws())return 35;
     vr::StereoPacing pace;
     vr::StereoPacing::Report result;
     const auto frame=[&](double ms,unsigned scene,float period=12.5f,uint64_t generation=4) {

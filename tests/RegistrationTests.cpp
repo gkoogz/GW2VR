@@ -1,6 +1,8 @@
 #include "SceneryCatalog.h"
 #include "AnimationFrame.h"
 #include "HudTrack.h"
+#include "SceneGate.h"
+#include <random>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -683,6 +685,95 @@ void crowd() {
     std::printf("PASS: dense synthetic scene, 1536 landmarks checked per capture. Median %.3f ms, p95 %.3f ms.\n",
                 costs[30],costs[56]);
 }
+// The world matrices of one frame agree on a view, but the reported camera
+// is half a metre away and neither turn, arm nor step explains it.
+void disputes() {
+    Scene data;
+    CameraFit fit;
+    unsigned seq=0;
+    const auto sample=[&](const good_render::Camera& truth,good_render::Camera reported) {
+        data.pose(truth,true);
+        for(unsigned i=9;i<data.draws.size();++i)
+            data.draws[i].cb=buffer({{1,0,0},{0,0,-1},{0,1,0},{float(i*7)-55.f,20.f,330.f+float(i)}},truth,i%3==0);
+        const auto before=Rigid::from(reported);
+        ++seq;
+        auto stats=fit.update(reported,avatar,data.draws,data.mesh,seq,100+seq*50);
+        expect(stats.corrected || Rigid::from(reported).agrees(before,1.e-6f,1.e-5f),"A disputed camera was moved");
+        return stats;
+    };
+    for(unsigned i=0;i<4;++i) {
+        const auto c=orbit(.01f*i,-.2f);
+        const auto stats=sample(c,c);
+        expect(!stats.conflict && !stats.corrected && stats.inliers>=4,"Aligned scene disputed");
+    }
+    for(int axis=0;axis<3;++axis) {
+        const auto truth=orbit(.05f+.01f*axis,-.2f);
+        auto wrong=truth;
+        wrong.position[axis]+=.5f;
+        const auto stats=sample(truth,wrong);
+        expect(stats.conflict==1 && !stats.corrected,"Half a metre of disagreement went unnoticed");
+        // Landmarks placed with the wrong camera must not outvote a
+        // good correction in the following scene.
+        const auto next=orbit(.06f+.01f*axis,-.2f);
+        const auto slip=sample(next,orbit(.075f+.01f*axis,-.192f));
+        expect(slip.corrected==1 && !slip.conflict,"A disputed scene spoiled the next correction");
+        auto slight=next;
+        slight.position[axis]+=.03f;
+        expect(!sample(next,slight).conflict,"A small error counted as a dispute");
+    }
+    // Without a world consensus there is nothing to dispute the report with.
+    for(auto& d:data.draws) d.vs=data.programs[0];
+    const auto truth=orbit(.1f,-.2f);
+    auto wrong=truth;wrong.position[0]+=.5f;
+    expect(!sample(truth,wrong).conflict,"One program disputed the camera");
+    Evidence total,one;
+    one.fit.conflict=one.fit.withheld=1;
+    total.add(one);total.add(one);
+    expect(total.fit.conflict==2 && total.fit.withheld==2,"Disputes missing from the report");
+}
+// Drive the gate as the display does. Whatever the evidence says, scenes
+// keep arriving on screen.
+void gate() {
+    constexpr unsigned stale=650;
+    for(unsigned interval:{4u,11u,33u,83u,120u,200u,400u,700u}) for(unsigned build:{0u,40u,150u}) {
+        SceneGate g;
+        uint64_t shown=1000,last=1000;
+        unsigned held=0;
+        for(unsigned i=1;i<400;++i) {
+            const uint64_t now=1000+uint64_t(i)*interval;
+            if(g.withhold(true,now,shown,stale)) {
+                ++held;
+                expect(now-last<=stale/2+interval,"Withholding outlived the view it protects");
+                continue;
+            }
+            shown=now>build?now-build:0;last=now;
+        }
+        expect(held<=SceneGate::most,"A lasting dispute kept withholding scenes");
+        expect(interval>200 || held>0,"An isolated disputed scene was shown");
+        expect(!g.withhold(false,400000,399990,stale) && g.withhold(true,400010,400000,stale),"Gate did not rearm");
+    }
+    SceneGate g;
+    expect(!g.withhold(true,5000,0,stale) && !g.withhold(true,5010,5005,stale),"Withheld with nothing on display");
+    g.reset();
+    expect(!g.withhold(true,5000,4500,stale),"Withheld behind an old scene");
+    g.reset();
+    expect(!g.withhold(true,5000,6000,stale),"Withheld with a clock that ran backwards");
+    g.reset();
+    expect(g.withhold(true,5000,4990,stale) && !g.withhold(true,5250,4990,stale) &&
+           !g.withhold(true,5260,5250,stale),"Time limit missed");
+    std::mt19937 random(7);
+    for(unsigned mask=1;mask<8;++mask) {
+        g.reset();
+        uint64_t now=1000,shown=1000;
+        unsigned run=0;
+        for(unsigned i=0;i<20000;++i) {
+            now+=5+random()%180;
+            if(g.withhold((random()&7)<=mask,now,shown,stale)) expect(++run<=SceneGate::most,"Three scenes in a row withheld");
+            else {run=0;shown=now;}
+        }
+    }
+    std::puts("PASS: disputed scenes withheld at most twice or 250 ms, then shown.");
+}
 void reject() {
     Scene data;
     CameraFit fit;
@@ -828,7 +919,7 @@ void testSavedMotion() {
 
 int main() try {
     testSavedMotion();precision();running();travelChecks();circles();conflictedSamples();layerRegistration();
-    testRegistration(true);testRegistration(false);reject();visibility();crowd();
+    testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {
     std::fprintf(stderr,"Scene registration failed. %s\n",e.what());

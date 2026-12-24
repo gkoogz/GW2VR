@@ -203,6 +203,7 @@ struct Addon {
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
+    bool lensReported{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
     bool reportedMouse{};
@@ -341,6 +342,7 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::keepScenery=settings.keepScenery;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
@@ -538,10 +540,15 @@ struct Addon {
             }
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;
-            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
-                windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
+            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg, disputed %u, withheld %u. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
+                windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,f.conflict,f.withheld,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
+            if(e.kept.scenes) {
+                std::snprintf(line,sizeof line,"Kept scenery %u. Scenes %u. Most surfaces %u, most memory %u MiB. Added %u, gone %u, dropped for space %u.",
+                    windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
@@ -567,6 +574,23 @@ struct Addon {
             if(const auto& i=e.inputs;i.vertexWait || i.pixelWait || i.depthWait || i.pageWait || i.textureWait || e.poses.recovered) {
                 std::snprintf(line,sizeof line,"GPU readback %u. Deferred vertex / pixel / depth / mesh / texture %u/%u/%u/%u/%u. Recovered poses shown %u.",
                     windowStats.serial,i.vertexWait,i.pixelWait,i.depthWait,i.pageWait,i.textureWait,e.poses.recovered);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto &l=e.inputs.eye[0],&r=e.inputs.eye[1];windowStats.intervals && (l.draws || r.draws)) {
+                // Per pair. Direct draws have no geometry shader between the
+                // game's vertices and the eye.
+                const float n=float(windowStats.intervals);
+                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f.",
+                    windowStats.serial,l.draws/n,l.direct/n,l.geometry/n,l.retained/n,l.late/n,
+                    r.draws/n,r.direct/n,r.geometry/n,r.retained/n,r.late/n,
+                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
+                lensReported=true;
+                const auto& m=display.lensMask;
+                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%.",
+                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share);
                 api->Log(LOGL_INFO,title,line);
             }
             if(display.projected && display.worldSize.eye[0].valid()) {
@@ -630,6 +654,7 @@ struct Addon {
         }
         if(!xr.active()) {
             reportedWidth=reportedHeight=0;
+            lensReported=false;
             if(!start) labControl.pendingStart=false;
         }
         if(labControl.mountChanged && projected && labControl.walking() && api->Log) {
@@ -1585,6 +1610,7 @@ void load(AddonAPI_t* api) {
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
+    lab::keepScenery=a.settings.keepScenery;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT

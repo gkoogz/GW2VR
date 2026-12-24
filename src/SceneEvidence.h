@@ -45,6 +45,9 @@ struct Registration {
     // The two reports can be a tick apart while he runs. Only measured.
     float pivot[3]{};
     TravelEvidence travel;
+    // The draws agree on a view that the reported camera cannot explain, and
+    // how many of those scenes were not shown.
+    unsigned conflict{},withheld{};
 };
 // One outcome per attempted vertex texture binding. A successful copy
 // for a depth-fit probe is not yet a submitted mesh.
@@ -71,6 +74,18 @@ struct InputEvidence {
         // reject triangles, which would require a pipeline query to count.
         unsigned history{},bounded{},outside{};
         uint64_t historyIndices{},outsideIndices{};
+        // What one eye asks of the driver, and the time spent recording it.
+        unsigned draws{},direct{},geometry{},retained{},late{};
+        uint64_t indices{};
+        float record{},peak{};
+        template<class Work> void issue(const Work& now,const Work& before,bool after) noexcept {
+            const unsigned n=now.draws-before.draws;
+            const float ms=float(now.cpuMs-before.cpuMs);
+            draws+=n;direct+=now.direct-before.direct;geometry+=now.geometry-before.geometry;
+            retained+=now.merged-before.merged;indices+=now.indices-before.indices;
+            if(after) late+=n;
+            record+=ms;peak=record;
+        }
     } eye[2]{};
     void add(const InputEvidence& e) noexcept {
         layouts+=e.layouts;ordinary+=e.ordinary;unbound+=e.unbound;varying+=e.varying;placed+=e.placed;
@@ -89,6 +104,9 @@ struct InputEvidence {
             eye[i].outside+=e.eye[i].outside;
             eye[i].historyIndices+=e.eye[i].historyIndices;
             eye[i].outsideIndices+=e.eye[i].outsideIndices;
+            eye[i].draws+=e.eye[i].draws;eye[i].direct+=e.eye[i].direct;eye[i].geometry+=e.eye[i].geometry;
+            eye[i].retained+=e.eye[i].retained;eye[i].late+=e.eye[i].late;eye[i].indices+=e.eye[i].indices;
+            eye[i].record+=e.eye[i].record;eye[i].peak=std::max(eye[i].peak,e.eye[i].peak);
         }
     }
 };
@@ -130,9 +148,18 @@ struct MotionEvidence {
         sway[0]+=m.sway[0];sway[1]+=m.sway[1];swayed+=m.swayed;spread.add(m.spread);
     }
 };
+// Still scenery kept outside the game's picture (setting keepScenery).
+struct KeptEvidence {
+    unsigned scenes{},most{},mib{},added{},gone{},evicted{};
+    void add(const KeptEvidence& k) noexcept {
+        scenes+=k.scenes;added+=k.added;gone+=k.gone;evicted+=k.evicted;
+        most=std::max(most,k.most);mib=std::max(mib,k.mib);
+    }
+};
 struct Evidence {
     MotionEvidence motion;
     PartsEvidence parts;
+    KeptEvidence kept;
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
@@ -141,12 +168,13 @@ struct Evidence {
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        motion.add(e.motion);parts.add(e.parts);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
+        motion.add(e.motion);parts.add(e.parts);kept.add(e.kept);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;
         fit.absolute+=e.fit.absolute;fit.relative+=e.fit.relative;
         fit.inliers+=e.fit.inliers;fit.corrected+=e.fit.corrected;
+        fit.conflict+=e.fit.conflict;fit.withheld+=e.fit.withheld;
         fit.displacement=std::max(fit.displacement,e.fit.displacement);
         fit.degrees=std::max(fit.degrees,e.fit.degrees);
         supported+=e.fit.inliers!=0;

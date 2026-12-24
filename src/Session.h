@@ -3,6 +3,7 @@
 #include "EyeResolution.h"
 #include "FocusNotice.h"
 #include "HeadSample.h"
+#include "LensBands.h"
 #include "MenuFeed.h"
 #include "SessionEnd.h"
 #include "Settings.h"
@@ -29,6 +30,7 @@ struct Status {
     EyeLimits eyeLimits{};
     EyeSizePair submitted{},worldSize{};
     float lensCoverage=1;
+    LensReport lensMask[2]{};
     bool resizeFailed = false;
     // Last submitted OpenXR angles, in radians. Each eye is asymmetric.
     struct Frustum { float left{},right{},up{},down{}; } headsetFov[2]{};

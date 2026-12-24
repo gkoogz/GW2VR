@@ -217,7 +217,7 @@ if(BUILD_TESTING)
     target_link_libraries(CameraAimTests PRIVATE video)
     target_compile_options(CameraAimTests PRIVATE /W4)
     add_test(NAME CameraAim COMMAND CameraAimTests)
-    foreach(t HistoryBounds Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Locomotion Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
+    foreach(t HistoryBounds StillScenery Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Locomotion Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
         add_executable(${t}Tests tests/${t}Tests.cpp)
         target_link_libraries(${t}Tests PRIVATE video)
         target_compile_options(${t}Tests PRIVATE /W4)
@@ -395,7 +395,8 @@ if(BUILD_TESTING)
     add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
     add_test(NAME OccludedSkySoftware COMMAND LitStereoTests --lower-sky)
     add_test(NAME HudRaySoftware COMMAND LitStereoTests --hud-sweep)
-    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware HistoryBounds ReflectionVisibilitySoftware
+    add_test(NAME LensMaskSoftware COMMAND LitStereoTests --lens)
+    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware LensMaskSoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff ActionAim CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
