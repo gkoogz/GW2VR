@@ -39,8 +39,12 @@ inline bool mouseRegistration(char* line,size_t size) noexcept {
     try {
         std::vector<RAWINPUTDEVICE> all(count);
         if(count && GetRegisteredRawInputDevices(all.data(),&count,sizeof(RAWINPUTDEVICE))==UINT(-1))return false;
+        // A program that also reads the keyboard this way gets no calls from a
+        // keyboard hook of its own. Alt+Tab in VR depends on it.
+        bool keys=false;
+        for(const auto& d:all)keys|=d.usUsagePage==1 && (d.usUsage==6 || d.usUsage==7);
         for(const auto& d:all)if(d.usUsagePage==1 && d.usUsage==2) {
-            std::snprintf(line,size,"Game mouse registration. Flags 0x%lX, own window %s.",d.dwFlags,d.hwndTarget?"yes":"no");
+            std::snprintf(line,size,"Game mouse registration. Flags 0x%lX, own window %s, raw keyboard %s.",d.dwFlags,d.hwndTarget?"yes":"no",keys?"yes":"no");
             return true;
         }
     } catch(...) {return false;}
