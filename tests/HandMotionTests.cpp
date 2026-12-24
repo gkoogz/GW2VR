@@ -265,7 +265,7 @@ void registrationLimits() {
         if(i==1)input.orbit=!input.orbit;
         if(i==2)input.epoch=0;
         if(i<=2)submitPointer(input);
-        if(i==3)send(WM_KILLFOCUS);
+        if(i==3)SendMessageW(w,WM_KILLFOCUS,0,0);
         if(i==4)packet(0,0,0,MOUSE_MOVE_ABSOLUTE);
         if(i==5)clearField();
         REQUIRE(!hand.engaged());
@@ -456,6 +456,7 @@ int main(int argc,char** argv){
     w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline steering and hand",WS_POPUP,
         25,37,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     REQUIRE(w);
+    likeTheGame(w);
     first=0;limit=UINTPTR_MAX;original=mockRead;previousPosition=mockPosition;
     previousRead=readOS;target=reinterpret_cast<void*>(uintptr_t(1));
     focus=w;enableFor(w);

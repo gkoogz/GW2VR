@@ -25,7 +25,8 @@ public:
     void typing(bool on) noexcept {typing_=on;}
     // True when the game must not see the message.
     bool message(UINT,WPARAM,LPARAM) noexcept;
-    bool message(UINT,WPARAM,LPARAM,uint8_t mods) noexcept;
+    // altGr: the key that makes a letter reports itself as Ctrl and Alt.
+    bool message(UINT,WPARAM,LPARAM,uint8_t mods,bool altGr=false) noexcept;
     unsigned take(unsigned mask=~0u) noexcept {return pressed_.load() & mask ? pressed_.fetch_and(~mask) & mask : 0;}
     void reset() noexcept;
 

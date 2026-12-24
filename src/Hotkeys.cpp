@@ -15,9 +15,9 @@ uint16_t scan(WPARAM key,LPARAM l) {
     if(!code) code=MapVirtualKeyW(UINT(key),MAPVK_VK_TO_VSC)&0xff;
     return code ? uint16_t(code|((l>>24)&1 ? KeyChord::extended : 0)) : uint16_t(0);
 }
+bool isDown(int key) {return (GetKeyState(key)&0x8000)!=0;}
 uint8_t modifiers() {
-    const auto down=[](int key) {return (GetKeyState(key)&0x8000)!=0;};
-    return uint8_t((down(VK_CONTROL)?KeyChord::ctrl:0)|(down(VK_MENU)?KeyChord::alt:0)|(down(VK_SHIFT)?KeyChord::shift:0));
+    return uint8_t((isDown(VK_CONTROL)?KeyChord::ctrl:0)|(isDown(VK_MENU)?KeyChord::alt:0)|(isDown(VK_SHIFT)?KeyChord::shift:0));
 }
 }
 
@@ -93,12 +93,13 @@ bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l) noexcept {
     switch(msg) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR:
     case WM_DEADCHAR: case WM_SYSDEADCHAR: case WM_KILLFOCUS: case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK:
-    case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP: return message(msg,w,l,modifiers());
+    case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK: case WM_XBUTTONUP:
+        return message(msg,w,l,modifiers(),isDown(VK_RMENU) && isDown(VK_LCONTROL));
     default: return false;
     }
 }
 
-bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l,uint8_t mods) noexcept {
+bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l,uint8_t mods,bool altGr) noexcept {
     uint16_t code{};
     bool down{},repeat{};
     switch(msg) {
@@ -129,7 +130,7 @@ bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l,uint8_t mods) noexcept {
         return hold(code);
     }
     // While someone types, only chords that make no letter may act.
-    if(typing_ && !(mods&(KeyChord::ctrl|KeyChord::alt)) && !(code&KeyChord::mouse)) return false;
+    if(typing_ && (altGr || !(mods&(KeyChord::ctrl|KeyChord::alt))) && !(code&KeyChord::mouse)) return false;
     if(arrows_ && arrow(code)) return false;
     const auto want=pack(chord);
     for(size_t i=0;i<count;++i) if(bound_[i]==want) {

@@ -696,6 +696,29 @@ struct Handoff {
         else first=event;
         return true;
     }
+    // The game has lost its window. Drop everything it has not seen yet. A
+    // button or key it did see go down must still come up, exactly once.
+    void abandon() noexcept {
+        const MSG waiting[]{first,second};
+        clear();
+        for(int i=0;i<2;++i) {
+            auto up=waiting[i];
+            if(!release(up.message) || (i && presses(waiting[0],up)))continue;
+            // Any other button may have come up elsewhere in the meantime.
+            if(!PointerAction::key(up.message))
+                up.wParam&=~WPARAM(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2);
+            PostMessageW(up.hwnd,up.message,up.wParam,up.lParam);
+        }
+    }
+    static bool release(UINT code) noexcept {
+        return code==WM_KEYUP || code==WM_LBUTTONUP || code==WM_RBUTTONUP || code==WM_MBUTTONUP || code==WM_XBUTTONUP;
+    }
+    // Windows numbers a button as down, up, double click.
+    static bool presses(const MSG& down,const MSG& up) noexcept {
+        if(up.message==WM_KEYUP)return down.message==WM_KEYDOWN && down.wParam==up.wParam;
+        return (down.message==up.message-1 || down.message==up.message+1) &&
+               (up.message!=WM_XBUTTONUP || HIWORD(down.wParam)==HIWORD(up.wParam));
+    }
     MSG pop(MSG replacement={}) noexcept {
         auto out=first;
         if(second.hwnd) {first=second;second=replacement;}
@@ -1378,7 +1401,7 @@ inline bool deliverRightTap(HWND w,const MSG& down,bool panel,MSG& msg) noexcept
 inline bool splitMessage(HWND w,MSG& msg) noexcept {
     const auto code=msg.message;
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
-    if(code==WM_CANCELMODE || code==WM_KILLFOCUS || (code==WM_KEYDOWN && msg.wParam==VK_ESCAPE)) {
+    if(code==WM_KEYDOWN && msg.wParam==VK_ESCAPE) {
         leftStart={};leftOrbit.clear();
         popup.clear();
         grip.native=false;grip.allow(false);grip.clear(w);return false;
@@ -1567,22 +1590,25 @@ inline void refreshHover(HWND w,MSG& msg) noexcept {
 inline void orbitMessage(MSG& msg,HWND window) noexcept {
     const auto token=msg.wParam;
     const auto key=msg.lParam;
+    const auto to=msg.hwnd;
     msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
-    if(!window || msg.hwnd!=window) return;
+    if(token==resumeMouse) {
+        // A reserved event is the player's own. The game is owed it even if
+        // the add-on has let go of the window since, for a map or loading.
+        if(!pendingMouse.holding(to) || GetForegroundWindow()!=to) {pendingMouse.abandon();return;}
+        msg=pendingMouse.pop();
+        if(to!=window) return;
+        if(!tap.key(window,msg))tap.physical(window,msg);
+        levelPhysical(msg,window);
+        return;
+    }
+    if(!window || to!=window) return;
     if(token==updateHover) {
         refreshHover(window,msg);
         return;
     }
     if(token==finishPick) {
         tap.wake(window,msg,ULONGLONG(key));
-        return;
-    }
-    if(token==resumeMouse) {
-        if(pendingMouse.holding(window) && GetForegroundWindow()==window) {
-            msg=pendingMouse.pop();
-            if(!tap.key(window,msg))tap.physical(window,msg);
-            levelPhysical(msg,window);
-        } else pendingMouse.clear();
         return;
     }
     if(!token) {
@@ -1871,6 +1897,26 @@ inline bool queueBehindCast(HWND w,MSG& msg) noexcept {
     return PointerAction::key(msg.message);
 }
 
+// Another window takes over. The release of a held button may never arrive
+// here, so nothing may stay grabbed. Window thread only, safe to run twice.
+inline void focusLost(HWND w) noexcept {
+    const HWND game=gameWindow.load();
+    if(!w || (game && game!=w))return;
+    leftStart={};leftOrbit.clear();
+    popup.clear();
+    grip.native=false;grip.allow(false);grip.clear(w);
+    if(settle.due)startCast(w);
+    clearField();pendingMouse.abandon();tap.clear();
+    physicalButtons=pressKeys=0;manualDrag=false;
+    turnUntil=retainUntil=0;
+    endOrbit();
+}
+// Windows sends these two straight to the window procedure. The queue hook
+// below only sees posted copies, so the add-on's window callback calls this.
+inline void windowMessage(HWND w,UINT code) noexcept {
+    if(code==WM_KILLFOCUS || code==WM_CANCELMODE)focusLost(w);
+}
+
 inline void deliveredAction(HWND w,MSG& m) noexcept {
     if(!PointerAction::eligible(m) || (m.message==WM_KEYDOWN && (m.lParam&(LPARAM(1)<<30))))return;
     PointerAction::Target t{};
@@ -1947,9 +1993,12 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 if(tap.key(window,msg))return forward();
                 if(actionEdge(window,msg))return forward();
             }
-            if(msg.message==WM_CANCELMODE || msg.message==WM_KILLFOCUS) {
-                if(settle.due)startCast(window);
-                clearField();pendingMouse.clear();tap.clear();physicalButtons=pressKeys=0;manualDrag=false;turnUntil=retainUntil=0;
+            windowMessage(window,msg.message);
+            // A free move proves that both buttons are up, wherever their
+            // releases went. Our own camera packets say nothing about that.
+            if(msg.message==WM_MOUSEMOVE && !cameraDrag(msg.wParam) &&
+               !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()))) {
+                physicalButtons=pressKeys=0;manualDrag=grip.native=false;
             }
             if(msg.message==WM_MOUSEMOVE && CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
                (orbitWindow.load()!=window || releaseQueued || !idleMouse())) {
@@ -2056,7 +2105,6 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
            (!active(window) || (GetTickCount64()>gazeUntil &&
                  !(grip.claimed(window) && grip.recent())) || !idleMouse() ||
             msg.message==WM_LBUTTONDOWN || msg.message==WM_RBUTTONDOWN || msg.message==WM_MBUTTONDOWN ||
-            msg.message==WM_KILLFOCUS || msg.message==WM_CANCELMODE ||
             (msg.message==WM_KEYDOWN && msg.wParam==VK_ESCAPE))) endOrbit();
         if(window && msg.hwnd==window) {
             const bool current=GetTickCount64()<=holdThrough && active(window);
