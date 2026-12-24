@@ -1053,10 +1053,23 @@ void Session::run(LUID adapter) {
 #ifndef GW2VR_EYE_AUDIT
             const auto world=projected && geometrySelected?reader.frame.info.generation:0;
             if(importWindow.open(world,rendered,float(time.predictedDisplayPeriod)*1.e-6f,
-                                 float(rendered-begun),work.packet.upload) && allowImport() &&
-               r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get())) {
-                submitting=CameraTrack::now();
-                work.launch=float(submitting-rendered);
+                                 float(rendered-begun),work.packet.upload) && allowImport()) {
+                // The runtime cannot take this pair yet. Give a scene that
+                // is about to arrive until then, never longer.
+                const auto end=importWindow.until(rendered);
+                if(end>rendered && !std::atomic_load(&queuedBatch)) {
+                    std::unique_lock guard(batchMutex);
+                    batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(end-rendered),
+                                          [&]{return stop_ || std::atomic_load(&queuedBatch);});
+                    guard.unlock();
+                    submitting=CameraTrack::now();
+                    work.held=float(submitting-rendered);
+                }
+                if(allowImport() && r.materialEyes.afterProjection(r.device.Get(),r.ctx.Get())) {
+                    const auto from=submitting;
+                    submitting=CameraTrack::now();
+                    work.launch=float(submitting-from);
+                }
             }
 #endif
 #endif
@@ -1079,7 +1092,7 @@ void Session::run(LUID adapter) {
                 work.acquire=r.projected[0].acquiredMs+r.projected[1].acquiredMs;
             }
 #ifndef GW2VR_EYE_AUDIT
-            importWindow.finish(submitted,work.submit,work.launch);
+            importWindow.finish(submitted,work.submit,work.launch,work.held);
             work.gpu=r.gpuTime.take();
             if(projected && geometrySelected && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());
