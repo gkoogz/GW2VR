@@ -485,7 +485,10 @@ void card() {
     FlatNotice n;
     n.draw(1920,1080,[](void*,const ImDrawData& data){require(data.TotalVtxCount>0,"An empty card");},nullptr);
     const auto b=n.button();
-    require(b.has(960,b.t+1) && std::abs(n.card().l+n.card().r-1920)<2 && std::abs(n.card().t+n.card().b-1080)<2,"The card must be centred");
+    require(b.has(960,b.t+1) && std::abs(n.card().l+n.card().r-1920)<2,"The card must be centred from left to right");
+    // The game asks its own questions in a box in the very middle, about 150
+    // pixels high at this size, and shows its target at the top.
+    require(n.card().b<1080/2-75-20 && n.card().t>1080*.12f,"The card lies on the game's own boxes");
     FlatNotice::Input in;
     in.shown=in.ready=in.cursor=true;in.x=960;in.y=(b.t+b.b)/2;in.now=1000;
     const auto run=[&](bool down,unsigned ms,LONG move=0) {

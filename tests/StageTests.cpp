@@ -421,7 +421,7 @@ void testCard(Gpu& gpu,const char* path) {
     const auto red=after[size_t(card.button().t+6)*w+size_t(card.button().l+12)],
                plain=before[size_t(card.button().t+6)*w+size_t(card.button().l+12)];
     expect(channel(red,0)-channel(red,1)>channel(plain,0)-channel(plain,1)+20,"The button is not red");
-    std::puts("PASS: The card covers only the middle of the monitor picture.");
+    std::puts("PASS: The card covers only its own place in the monitor picture.");
 }
 } // namespace
 
