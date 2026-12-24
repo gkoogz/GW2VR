@@ -219,6 +219,7 @@ class DrawBatch {
     void endMarks(ID3D11DeviceContext* ctx) {
         if(!markTarget_) return;
         const auto target=std::move(markTarget_);
+        if(!camera_) return; // released in the middle of a run
         FrameInfo f{};
         f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=camera_->width;f.height=camera_->height;
         f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
