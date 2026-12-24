@@ -36,6 +36,7 @@ inline std::atomic<bool> basicGeometry{};
 inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
+inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 inline std::atomic<bool> scanAllPixels{true};
 struct SurfaceReport {
     unsigned id{},eligible{},unknown{},staged{},inputs{},fitted{},prepared{},failed{};
@@ -380,6 +381,7 @@ class Eyes {
 #endif
                 ]() mutable {
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
+                    result->keepStill=keepScenery.load();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
@@ -720,6 +722,9 @@ public:
                         lastImport_.evidence.held=result->heldObjects();
                         lastImport_.evidence.early=result->earlyObjects();
                         lastImport_.evidence.replayed=result->replayedObjects();
+                        if(const auto& still=result->stillScenery();result->keepStill)
+                            lastImport_.evidence.kept={1,unsigned(still.calls()),unsigned(still.bytes()>>20),
+                                still.report.added,still.report.gone,still.report.evicted};
                         origin_=anchor_=incoming_;
                         player_=nextPlayer_;
                         // A solve can arrive on a later scene. Adopt its

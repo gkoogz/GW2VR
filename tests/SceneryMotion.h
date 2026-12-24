@@ -2,6 +2,7 @@
 #include "RigidScene.h"
 #include <array>
 #include <cstring>
+#include <limits>
 
 namespace vr::scenery {
 // Applies only to the saved, wide views. Mesh identity alone cannot
@@ -9,7 +10,9 @@ namespace vr::scenery {
 // The scene builder gets only short-lived permits, never uniform data.
 struct MotionPermits {
     using Id=uint64_t;
-    struct Entry {Id id{};bool used{},resident{};};
+    // Exposed: its pivot is in plain view, so the source did not merely
+    // leave it out at the edge of the picture.
+    struct Entry {Id id{};bool used{},resident{},exposed{};};
     std::vector<Id> tags;
     std::vector<Entry> absent;
     bool active{};
@@ -89,7 +92,7 @@ class MotionHistory {
         Id shape{},id{};
         ObjectSpace pose{};
         uint64_t first{},seen{};
-        Point feet{},eye{},direction{};
+        Point feet{},eye{},direction{},pivot[2]{};
         unsigned samples{},matches=3;
         bool baseline{};
         bool ready() const noexcept {
@@ -99,6 +102,7 @@ class MotionHistory {
     struct Item {
         Id shape{};
         ObjectSpace pose{};
+        Point pivot[2]{};
         unsigned draw{};
         bool eligible{};
     };
@@ -114,15 +118,23 @@ class MotionHistory {
     // Veto a nearby attachment even if its axes appear stationary while
     // the camera orbits. Only the placement from this draw is evidence.
     static bool nearPlayer(const Snapshot& s,const ClipSource& clip,const ObjectSpace& pose,
-                           const Rigid& view,Point feet) noexcept {
+                           const Rigid& view,Point feet,Point (&pivot)[2]) noexcept {
         Placement basis;
+        const float unknown=std::numeric_limits<float>::quiet_NaN();
+        pivot[0]=pivot[1]={unknown,unknown,unknown};
         if(!Placement::read(s.cb,clip,basis)) return false;
         const Rigid model=basis.model.then(view);
-        auto attached=[&](Point p) {
+        auto attached=[&](Point p,Point& at) {
             const Point v{p.x*basis.scale.x,p.y*basis.scale.y,p.z*basis.scale.z};
-            return nearPoint(model.world(v*(1.f/clip.unitsPerMeter)),feet,3.25f);
+            at=model.world(v*(1.f/clip.unitsPerMeter));
+            return nearPoint(at,feet,3.25f);
         };
-        return attached(pose.a.translation()) || attached(pose.b.translation());
+        const bool first=attached(pose.a.translation(),pivot[0]),second=attached(pose.b.translation(),pivot[1]);
+        // Only a projection shared by the whole scene leaves the translation
+        // of a matrix in world coordinates.
+        if(!model.agrees({{1,0,0},{0,1,0},{0,0,1},{}},.01f,1.f))
+            pivot[0]=pivot[1]={unknown,unknown,unknown};
+        return first || second;
     }
     static unsigned match(const Record& a,const Item& b) noexcept {
         if(a.pose.row!=b.pose.row) return 0;
@@ -132,6 +144,12 @@ class MotionHistory {
     // placement. Showing both would make the surface flicker. Geometry
     // baked in world space shares one placement, which proves nothing.
     static bool placed(const RigidBlock& b) noexcept {return b.translation().norm2()>1.f;}
+    static bool inView(const good_render::Camera& c,const Rigid& view,Point pivot) noexcept {
+        if(!(c.fov>0 && c.fov<3.14f && c.aspect>0)) return false;
+        const Point p=view.local(pivot);
+        const float t=.95f*std::tan(.5f*c.fov);
+        return p.z>.5f && std::abs(p.y)<t*p.z && std::abs(p.x)<t*c.aspect*p.z;
+    }
     static bool blockLess(const Placed& a,const Placed& b) noexcept {return a.block->data<b.block->data;}
     static const RigidBlock& still(const Record& r) noexcept {return r.matches==1?r.pose.a:r.pose.b;}
     bool replaced(const Record& r) const noexcept {
@@ -178,7 +196,7 @@ public:
             item.draw=part.draw;
             item.eligible=rigidDraw(s) && !s.transientGeometry &&
                           ObjectSpace::read(s.cb,item.pose) &&
-                          !nearPlayer(s,part.source,item.pose,view,feet);
+                          !nearPlayer(s,part.source,item.pose,view,feet,item.pivot);
         }
         if(samples_.empty()) {reset();return out;}
         std::sort(samples_.begin(),samples_.end(),[](const Item& a,const Item& b){return a.shape<b.shape;});
@@ -222,6 +240,7 @@ public:
                     // and place. Any other matrix starts a new identity.
                 }
                 next.seen=now;next.feet=feet;
+                std::copy_n(sample.pivot,2,next.pivot);
                 ++next.samples;
                 if(next.ready()) out.tags[sample.draw]=next.id;
             }
@@ -246,7 +265,11 @@ public:
             std::sort(placed_.begin(),placed_.end(),blockLess);
             for(auto i:missing_) {
                 if(replaced(after_[i])) after_[i].samples=0; // retire below
-                else out.absent.push_back({after_[i].id});
+                else {
+                    const auto& r=after_[i];
+                    out.absent.push_back({r.id});
+                    out.absent.back().exposed=placed(still(r)) && inView(camera,view,r.pivot[r.matches==1?0:1]);
+                }
             }
             after_.erase(std::remove_if(after_.begin(),after_.end(),[](const Record& r){return !r.samples;}),after_.end());
             placed_.clear();

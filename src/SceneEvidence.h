@@ -116,8 +116,17 @@ struct MotionEvidence {
         carry=std::max(carry,m.carry);span+=m.span;
     }
 };
+// Still scenery kept outside the game's picture (setting keepScenery).
+struct KeptEvidence {
+    unsigned scenes{},most{},mib{},added{},gone{},evicted{};
+    void add(const KeptEvidence& k) noexcept {
+        scenes+=k.scenes;added+=k.added;gone+=k.gone;evicted+=k.evicted;
+        most=std::max(most,k.most);mib=std::max(mib,k.mib);
+    }
+};
 struct Evidence {
     MotionEvidence motion;
+    KeptEvidence kept;
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
@@ -126,7 +135,7 @@ struct Evidence {
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        motion.add(e.motion);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
+        motion.add(e.motion);kept.add(e.kept);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;

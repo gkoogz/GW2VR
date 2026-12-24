@@ -16,6 +16,7 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "HistoryBounds.h"
+#include "StillScenery.h"
 #include "AnimationPair.h"
 #include "ParticlePair.h"
 #include "PoseCoverage.h"
@@ -130,6 +131,7 @@ private:
         unsigned extraInstances{};
         scenery::Token token{};
         scenery::MotionPermits::Id stationary{};
+        unsigned slot{}; // place in the size table of the kept scenery
         unsigned animationSlot{},animationBytes{},animatedVertices{};
         ParticleTag particle;
         uint8_t poseTag{};
@@ -328,7 +330,7 @@ private:
         CameraDelta transform;
         std::shared_ptr<scenery::HistorySurvey> survey;
         unsigned reuses{};
-        bool tooSmallForSurvey{};
+        bool tooSmallForSurvey{},slotted{};
         std::vector<Call> draws;
         std::vector<std::shared_ptr<BlockTexture>> blocks;
         Lighting lighting;
@@ -363,6 +365,7 @@ private:
         unsigned narrowCalls{},narrowIndices{};
         bool packed{};
     } rolling_;
+    scenery::StillScenery<Keyframe> still_;
     std::unique_ptr<scenery::HistoryBounds> bounds_;
     bool surveyHistory_{true};
 #ifdef GW2VR_TEST_VISIBILITY
@@ -794,10 +797,10 @@ private:
     void measurementShader(Vertex* cached,Call& d,const Snapshot& s) noexcept {
         const uint64_t count=uint64_t(d.count)*d.instanceCount;
 #ifndef GW2VR_TEST_VISIBILITY
-        if(count<minimumSurveyIndices) return;
+        if(count<minimumSurveyIndices && !(keepStill && d.stationary)) return;
 #endif
         if(!cached || !d.retainable || d.surface || s.material->refractive || d.vertexMap.texture ||
-           d.vertices>d.count/2 ||
+           d.vertices>(keepStill && d.stationary?d.count:d.count/2) ||
            count>scenery::HistoryBounds::capacity) return;
         if(!cached->attemptedMeasure) {
             cached->attemptedMeasure=true;
@@ -1184,7 +1187,10 @@ public:
               std::shared_ptr<AnimationFeed> animation={}) {
         if(positions) *positions={};
         if(device_.Get()!=device || !raster_.back()) {
+            const bool still=keepStill;
+            const auto bounds=stillLimits;
             *this=NativeStereo{};
+            keepStill=still;stillLimits=bounds;
             if(!device) throw std::runtime_error("Missing private device");
             device_=device;
             Ptr<ID3D11Device1> newer;
@@ -1210,6 +1216,7 @@ public:
         projections_.reset(canOffset_ && allowPacking);
         saved_={};
         rolling_={};
+        still_={};
         fringe_=std::move(fringe);
         instanceTime_=0;
         animation_.scene(canOffset_?std::move(animation):nullptr);
@@ -1449,7 +1456,15 @@ public:
     // outside this policy still gets the exact per-eye triangle checks.
     void measureHistory(ID3D11DeviceContext* ctx) noexcept {
         if(!ctx || !surveyHistory_ || (!rolling_.views && !saved_.used)) return;
+        if(!still_.empty()) try {still_.compact(device_.Get(),ctx);} catch(...) {} // the pages stay whole
         if(bounds_ && !bounds_->accept(ctx)) return;
+        auto ready=[&] {
+            if(bounds_) return true;
+            auto query=std::make_unique<scenery::HistoryBounds>();
+            if(!query->create(device_.Get())) return surveyHistory_=false;
+            bounds_=std::move(query);
+            return true;
+        };
         auto measure=[&](Angle& frame) {
             if(frame.tooSmallForSurvey) return false;
             if(frame.reuses<2) {++frame.reuses;return false;}
@@ -1469,16 +1484,19 @@ public:
                 }
             }
             if(!frame.survey) frame.survey=std::make_shared<scenery::HistorySurvey>(frame.draws.size());
-            if(!bounds_) {
-                auto query=std::make_unique<scenery::HistoryBounds>();
-                if(!query->create(device_.Get())) {surveyHistory_=false;return true;}
-                bounds_=std::move(query);
-            }
+            if(!ready()) return true;
             Ptr<ID3D11DeviceContext1> ranged;
             if(frame.packed) ctx->QueryInterface(IID_PPV_ARGS(&ranged));
             return bounds_->submit(ctx,ranged.Get(),frame,minimum);
         };
         try {
+            if(still_.waiting()) {
+                if(!ready()) return;
+                auto probe=still_.probe();
+                Ptr<ID3D11DeviceContext1> ranged;
+                if(probe.packed) ctx->QueryInterface(IID_PPV_ARGS(&ranged));
+                if(bounds_->submit(ctx,ranged.Get(),probe,3)) return;
+            }
             for(size_t i=0;i<rolling_.used;++i)
                 if(rolling_.frames[i].visible && measure(rolling_.frames[i])) return;
             for(size_t i=0;i<saved_.used;++i) if(measure(saved_.angles[i])) return;
@@ -1487,6 +1505,7 @@ public:
     void beginPair(uint64_t now) noexcept {
         visibleIntervals_=visibleInputs_=0;
         instanceTime_=!now || now<instanceTime_ ? UINT64_MAX:now;
+        try {still_.beginPair(now);} catch(...) {still_={};}
         // A capture stall must not prolong object retention. Once an
         // observed prop has expired, a clock reset cannot bring it back.
         if(rolling_.located || rolling_.stationary) for(size_t i=0;i<rolling_.used;++i) {
@@ -1562,7 +1581,7 @@ public:
     }
     bool append(NativeStereo&& other,const CameraDelta& toAnchor,bool allowFourAngles=false,
                 uint64_t acquiredMs=0) {
-        if(this==&other || rolling_.used || other.rolling_.used ||
+        if(this==&other || rolling_.used || other.rolling_.used || !still_.empty() || !other.still_.empty() ||
            displayEncoded_!=other.displayEncoded_ || device_.Get()!=other.device_.Get() ||
            draws_.empty() || other.draws_.empty() || other.saved_.used || saved_.used>=saved_.angles.size() ||
            !fitsMerge(payload_+saved_.payload,other.payload_,allowFourAngles) ||
@@ -1615,7 +1634,7 @@ public:
     bool inheritAngles(NativeStereo& old,const CameraDelta& oldToNew,const char** reason=nullptr) {
         const auto reject=[&](const char* why){if(reason) *reason=why;return false;};
         if(reason) *reason="ok";
-        if(this==&old || saved_.used || !old.saved_.used || rolling_.used || draws_.empty()) return reject("packet");
+        if(this==&old || saved_.used || !old.saved_.used || rolling_.used || !still_.empty() || draws_.empty()) return reject("packet");
         if(displayEncoded_!=old.displayEncoded_) return reject("encoding");
         if(device_.Get()!=old.device_.Get()) return reject("device");
         if(!fitsRefresh(payload_,old.saved_.payload)) return reject("memory");
@@ -1717,6 +1736,31 @@ public:
         old.overlayDraws_=old.payload_=0;
         return true;
     }
+    // Still scenery that just left the picture, one copy each, in place of
+    // the short lived narrow views. The wide views keep at least two thirds
+    // of the memory and half of the free draw records.
+    bool adoptStill(NativeStereo& old,const good_render::Camera& previous,uint64_t previousMs,
+                    const good_render::Camera& current,uint64_t currentMs,
+                    const WalkAvatar& previousAvatar,const WalkAvatar& avatar) noexcept {
+        try {
+            auto limit=stillLimits;
+            limit.calls=std::min(limit.calls,draws_.size()<rollingDrawLimit?(rollingDrawLimit-draws_.size())/2:0);
+            constexpr size_t total=512ull*1024*1024;
+            limit.bytes=std::min(limit.bytes,payload_<total?(total-payload_)/3:0);
+            still_.roll(std::move(old.still_),old.draws_,old.blockRefs_,old.lighting_,old.packedDraws_!=0,
+                        previous,previousMs,previousAvatar,current,currentMs,avatar,fringe_.motion,limit,locateAvatar);
+            still_.relink(compareBindings);
+        } catch(...) {still_={};}
+        for(const auto& shelf:still_.shelves()) {
+            rolling_.packed|=shelf.packed;
+            const auto n=size_t(std::count_if(shelf.draws.begin(),shelf.draws.end(),[](const Call& d){return !d.hidden;}));
+            rolling_.draws+=n;
+            rolling_.stationary+=unsigned(n);
+        }
+        rolling_.bytes+=still_.bytes();
+        rolling_.views+=!still_.empty();
+        return true;
+    }
     // Adopt on the XR worker before swapping primary scenes. All rejection
     // paths precede any transfer. A false result leaves both packets usable.
     bool rollAngles(NativeStereo& old,const good_render::Camera& previous,uint64_t previousMs,
@@ -1753,7 +1797,7 @@ public:
                 valid[i]=rigidPose(poses[i]);
             }
             if(valid[i] && frame.edgeOnly) {
-                valid[i]=currentMs-frame.time<=scenery::Fringe::maxAge &&
+                valid[i]=!keepStill && currentMs-frame.time<=scenery::Fringe::maxAge &&
                     std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& d){
                         return d.stationary || fringe_.available(d.token);
                     });
@@ -1769,6 +1813,7 @@ public:
                 if(!replace[i]) distinct=false;
             }
         }
+        const bool keepingStill=keepStill && adoptStill(old,previous,previousMs,current,currentMs,previousAvatar,avatar);
         InstanceSet groups;
         for(const auto& call:draws_)
             if(call.perInstance && (call.retainable || call.membership)) groups.add(call);
@@ -1788,7 +1833,7 @@ public:
         // Charge the full packet bytes even after filtering. Shared streams,
         // constants and block leases can span many calls. Include dormant
         // and duplicate-suppressed calls in the 3,840 record limit.
-        size_t records=draws_.size(),charged=payload_,dropped=0;
+        size_t records=draws_.size()+still_.calls(),charged=payload_+still_.bytes(),dropped=0;
         size_t slots[2]{};
         auto reserve=[&](size_t n,size_t bytes,bool edge=false) {
             if(slots[edge]>=(edge?Rolling::narrow:Rolling::wide) || records>rollingDrawLimit || n>rollingDrawLimit-records ||
@@ -1858,7 +1903,7 @@ public:
         // Skip the narrow packet when an existing one can already supply
         // everything that just went missing.
         bool needNarrow=false;
-        if(!distinct && (!fringe_.missing.empty() || !fringe_.motion.absent.empty())) {
+        if(!distinct && !keepingStill && (!fringe_.missing.empty() || !fringe_.motion.absent.empty())) {
             for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
                 const auto& frame=old.rolling_.frames[i];
                 for(const auto& d:frame.draws) if(d.retainable) fringe_.motion.resident(d.stationary);
@@ -1942,7 +1987,7 @@ public:
             frame=std::move(prior);
             activate(frame,poses[i]);
         }
-        if(!rolling_.used) return false;
+        if(!rolling_.used && still_.empty()) return false;
         rolling_.budgetDrops=dropped;
         if(old.bounds_) bounds_=std::move(old.bounds_);
         old.rolling_={};
@@ -1952,6 +1997,10 @@ public:
         old.overlayDraws_=old.payload_=0;
         return true;
     }
+    // Set before init(). Keep still scenery beyond the game's picture.
+    bool keepStill{};
+    scenery::StillLimits stillLimits;
+    const scenery::StillScenery<Keyframe>& stillScenery() const noexcept {return still_;}
     size_t rollingViews() const noexcept {return rolling_.views;}
     unsigned replayedObjects() const noexcept {return rolling_.stationary;}
     unsigned heldObjects() const noexcept {return rolling_.located;}
@@ -2327,7 +2376,7 @@ public:
 #endif
             const float tolerance=clipHistory && w>=32 && h>=32 ? .064f/std::min(w,h)+.000005f : 0;
             const auto* survey=clipHistory && surveyHistory_ &&
-                angle->survey && angle->survey->items.size()==packet.size() ? angle->survey.get():nullptr;
+                angle->survey && (angle->slotted || angle->survey->items.size()==packet.size()) ? angle->survey.get():nullptr;
             scenery::EyePlanes planes;
             const ClipSource* lens=nullptr;
             const Call* previous=nullptr;
@@ -2358,11 +2407,13 @@ public:
                 if(effectsOnly && call.overlay==OverlayBlend::None) continue;
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
                 if(merged) {
+                    // A kept surface has no light of its own any more.
+                    if(angle->slotted && (call.lightW || call.auxLightW) && !stable) continue;
                     const uint64_t indices=uint64_t(call.count)*call.instanceCount;
                     ++submission_.historyCandidates;
                     submission_.historyIndices+=indices;
                     if(survey) {
-                        const auto& box=survey->items[&call-packet.data()].extent;
+                        const auto& box=survey->items[angle->slotted ? call.slot : &call-packet.data()].extent;
                         if(box.valid()) {
                             ++submission_.historyMeasured;
                             if(!lens || std::memcmp(lens,&call.source,sizeof(ClipSource))) {
@@ -2374,7 +2425,7 @@ public:
                                 submission_.outsideIndices+=indices;
                                 continue;
                             }
-                        }
+                        } else if(angle->slotted && expired) continue;
                     }
                 }
 #ifdef GW2VR_FRAME_AUDIT
@@ -2689,6 +2740,9 @@ public:
         if(includeMerged) for(size_t i=0;i<saved_.used;++i)
             submit(saved_.angles[i].draws,saved_.angles[i].transform,&saved_.angles[i]);
         if(comparePrimary) ctx->GSSetShaderResources(0,1,&measuredZ);
+        if(includeMerged) for(auto shelf=still_.shelves().rbegin();shelf!=still_.shelves().rend();++shelf)
+            if(shelf->visible) submit(shelf->draws,shelf->transform,&*shelf,shelf->maskAvatar ? &shelf->toAvatar : nullptr,
+                                      shelf->locatedExpired,true);
         if(includeMerged) for(size_t i=0;i<rolling_.used;++i) {
             const auto& frame=rolling_.frames[i];
             if(frame.visible) submit(frame.draws,frame.transform,&frame,frame.maskAvatar ? &frame.toAvatar : nullptr,

@@ -357,6 +357,7 @@ struct Addon {
         textureQuality=settings.detail;
         captureOverlays=settings.effects;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::keepScenery=settings.keepScenery;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
@@ -545,6 +546,11 @@ struct Addon {
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,f.conflict,f.withheld,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
+            if(e.kept.scenes) {
+                std::snprintf(line,sizeof line,"Kept scenery %u. Scenes %u. Most surfaces %u, most memory %u MiB. Added %u, gone %u, dropped for space %u.",
+                    windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
@@ -1691,6 +1697,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::keepScenery=a.settings.keepScenery;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT
