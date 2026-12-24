@@ -538,6 +538,10 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
     set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    # Names of a recorded frame, for pictures before and after a change.
+    add_executable(NameShots EXCLUDE_FROM_ALL tools/NameShots.cpp)
+    target_include_directories(NameShots PRIVATE tests)
+    target_link_libraries(NameShots PRIVATE video)
     add_executable(PreemptProbe EXCLUDE_FROM_ALL tools/PreemptProbe.cpp)
     target_compile_options(PreemptProbe PRIVATE /W4)
     target_link_libraries(PreemptProbe PRIVATE d3d11 dxgi d3dcompiler)
