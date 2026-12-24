@@ -480,9 +480,67 @@ void instants() {
     expect(worst[1]<.0005,"A second packet of the same frame moved the body");
     expect(worst[0]>.05,"The fixture proves nothing");
 }
+// The pose on display came from a scene still being read. That scene comes up
+// halfway to it, with other slots and its pieces in another order. Cloth must
+// stay halfway with the body, or the body goes on to the pose with it.
+void crossing() {
+    const auto view=camera({0,2,-4},0,0);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    struct Slots {unsigned body,coat,skirt;};
+    const Slots was{1,2,3},now{5,9,4};
+    const auto make=[&](unsigned scene,const Slots& s,double ms) {
+        auto f=std::make_shared<AnimationFrame>();
+        const float x=.006f*float(ms-1000);
+        f->camera=view;f->player.valid=true;f->player.position[0]=x;f->clock=ms;f->time=uint64_t(ms);
+        f->scene=scene;f->ordinal=2;
+        const auto cb=constants({at({x,0,0}),0,1,false},view);
+        // The skirt's position lies behind two other numbers.
+        std::vector<float> coat(10,.5f),skirt(10,.5f);
+        for(int i=0;i<2;++i) for(int k=0;k<3;++k) coat[5*i+k]=skirt[5*i+2+k]=10.f*i+k+x*inches;
+        expect(f->place(s.body,cb.data(),UINT(cb.size())) && f->place(s.coat,cb.data(),UINT(cb.size()),coat.data(),40) &&
+               f->place(s.skirt,cb.data(),UINT(cb.size()),skirt.data(),40),"Crossing fixture");
+        return f;
+    };
+    for(bool linked:{true,false}) {
+        AnimationFeed feeds[2];
+        for(int n=0;n<2;++n) {
+            auto& feed=feeds[n];const auto& s=n?now:was;
+            feed.scene=n+1;feed.reference=clip;feed.sorted=true;
+            for(unsigned slot:{s.body,s.coat,s.skirt}) {feed.member[slot]=2;feed.selected[slot]=1;feed.cohort[slot]=1;}
+            for(unsigned slot:{n?s.skirt:s.coat,n?s.coat:s.skirt}) {
+                PlayerGeometry::Piece p;p.slot=slot;p.stride=20;p.offset=slot==s.skirt?8:0;p.vertexBytes=40;
+                feed.pieces.push_back(p);feed.streamed[slot]=1;
+            }
+        }
+        auto a=make(1,was,1000),b=make(2,now,1040);
+        for(auto [from,to]:{std::pair{was.body,now.body},std::pair{was.coat,now.coat},std::pair{was.skirt,now.skirt}}) {
+            b->fromPrevious[from]=uint16_t(to);
+            if(linked || to!=now.coat) feeds[1].link(to,from);
+        }
+        PoseBlend blend(AnimationFeed::Lane::Player);
+        blend.step(feeds[0],a,view,same,1030,nullptr);
+        expect(blend.step(feeds[0],b,view,same,1070,nullptr) && blend.report().blended==3,"No way between the two poses");
+        const double half=1070+.5*blend.report().span;
+        blend.rebase(feeds[1]);
+        blend.step(feeds[1],b,view,same,half,nullptr);
+        auto data=b->data,vb=b->vertices;
+        if(blend.blending()) blend.write(data.data(),vb.data(),2);
+        const float body=(shown(data.data()+b->rows[now.body].first,false,same,view).x-1/inches)*inches;
+        float coat,skirt,other;
+        std::memcpy(&coat,vb.data()+b->rows[now.coat].vertexOffset,4);
+        std::memcpy(&skirt,vb.data()+b->rows[now.skirt].vertexOffset+8,4);
+        std::memcpy(&other,vb.data()+b->rows[now.skirt].vertexOffset,4);
+        const float want=(linked?.12f:.24f)*inches;
+        std::printf("A scene comes up halfway to its own pose%s. Body %.3f, coat %.3f, skirt %.3f m of 0.240.\n",
+                    linked?"":", coat without a link",body/inches,coat/inches,skirt/inches);
+        expect(std::abs(body-want)<.05f && std::abs(coat-body)<.05f && std::abs(skirt-body)<.05f && other==.5f,
+               "Cloth left the body when a scene came up");
+    }
+}
 }
 int main() try {
     fates();
+    crossing();
     separate();
     instants();
     double a[4],b[4];

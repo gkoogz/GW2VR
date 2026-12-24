@@ -220,11 +220,17 @@ public:
     // The next complete scene numbers the same draws differently.
     void rebase(const AnimationFeed& feed) noexcept {
         if(!goal_ || scene_+1!=feed.scene) {reset();return;}
+        // The pose on display can stay the goal, so nothing else would
+        // read where the cloth stands in the new numbering.
+        try {readLayouts(feed);}
+        catch(const std::bad_alloc&) {reset();return;}
         auto old=parts_;
         parts_.fill({});
         for(unsigned i=1;i<slots;++i)
             if(const unsigned was=feed.toPrevious[i];was && was<slots && feed.owns(lane_,i)) parts_[i]=old[was];
         scene_=feed.scene;
+        // A piece without a link shows the pose itself. So must the rest.
+        if(goal_->scene==scene_) group(feed,*goal_);
         rebased_=true;
     }
     bool rebased_{};
