@@ -24,6 +24,17 @@
 #include <cmath>
 
 namespace vr::lab {
+// Why the game's window does not own the keyboard and mouse right now.
+enum class HeadFocus {Ok,Background,Swapped,TextInput,Escape};
+inline const char* focusReason(HeadFocus f) noexcept {
+    switch(f) {
+    case HeadFocus::Background: return "Guild Wars 2 is in the background.";
+    case HeadFocus::Swapped: return "Mouse buttons swapped.";
+    case HeadFocus::TextInput: return "Text input.";
+    case HeadFocus::Escape: return "Escape held.";
+    default: return "Menu has mouse input.";
+    }
+}
 // Compile the platform adapter out of the offline hold test. The shipping
 // Lab has no run-time override for platform operations or button state.
 #ifndef GW2VR_OFFLINE_HEAD_TEST
@@ -81,10 +92,13 @@ struct HeadInputWindows {
         return focused(w) && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
             (io.KeyShift || axis::held(VK_SHIFT)) && !axis::held(VK_RBUTTON);
     }
-    static bool focused(HWND window) {
-        return window && GetForegroundWindow()==window && !GetSystemMetrics(SM_SWAPBUTTON) &&
-               !ImGui::GetIO().WantTextInput && !(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+    static HeadFocus focusState(HWND window) {
+        if(!window || GetForegroundWindow()!=window) return HeadFocus::Background;
+        if(GetSystemMetrics(SM_SWAPBUTTON)) return HeadFocus::Swapped;
+        if(ImGui::GetIO().WantTextInput) return HeadFocus::TextInput;
+        return GetAsyncKeyState(VK_ESCAPE)&0x8000 ? HeadFocus::Escape : HeadFocus::Ok;
     }
+    static bool focused(HWND window) {return focusState(window)==HeadFocus::Ok;}
     static bool game(HWND window) {
         const auto& io=ImGui::GetIO();
         return focused(window) && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
@@ -436,9 +450,14 @@ public:
         using Activity=ConeOverlap::Activity;
         bool cameraWaiting=false;
         const char* pause=blocked;
-        if(blocked) activity_=Activity::World;
-        else if(!window || !Platform::focused(window)) {
-            pause="Focus or text input.";
+        // Late scenes are a result of being in the background. Name the cause.
+        const auto focus=Platform::focusState(window);
+        if(window && focus==HeadFocus::Background) {
+            pause=focusReason(focus);
+            activity_=Activity::Inactive;
+        } else if(blocked) activity_=Activity::World;
+        else if(!window || focus!=HeadFocus::Ok) {
+            pause=window?focusReason(focus):"Waiting for game window.";
             activity_=Activity::Inactive;
         } else if(Platform::captured()) {
             pause="Menu has mouse input.";
@@ -688,7 +707,7 @@ public:
                 // Ownership can change between ready() and orbit(). The
                 // pointer still needs live pose samples while GW2 returns
                 // its cursor. A true focus loss ends both paths.
-                if(!Platform::focused(window) || Platform::captured())disengage("Focus or text input.");
+                if(!Platform::focused(window) || Platform::captured())disengage(focusReason(Platform::focusState(window)));
                 else recoverCamera("Waiting for camera input.",now,true,true);
                 return;
             }
@@ -831,7 +850,7 @@ public:
         quietSince=0;
         if(!Platform::game(window) || !Platform::idleButtons() || Platform::captured() ||
            !Platform::orbit(window,motion.dx,motion.dy,false)) {
-            if(!Platform::focused(window) || Platform::captured())disengage("Focus or text input.");
+            if(!Platform::focused(window) || Platform::captured())disengage(focusReason(Platform::focusState(window)));
             else recoverCamera("Camera yielded to mouse.",now,false,true);
             return;
         }
