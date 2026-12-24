@@ -148,6 +148,13 @@ if(BUILD_TESTING)
     add_test(NAME HandMotion COMMAND HandMotionTests)
     set_tests_properties(HandMotion PROPERTIES TIMEOUT 15)
 
+    add_executable(AimLeadTests tests/AimLeadTests.cpp)
+    target_link_libraries(AimLeadTests PRIVATE video)
+    target_include_directories(AimLeadTests PRIVATE src)
+    target_compile_options(AimLeadTests PRIVATE /W4)
+    add_test(NAME AimLead COMMAND AimLeadTests)
+    set_tests_properties(AimLead PROPERTIES LABELS "offline-vr" TIMEOUT 20)
+
     add_executable(CameraDriveTests tests/CameraDriveTests.cpp)
     target_link_libraries(CameraDriveTests PRIVATE video)
     target_compile_options(CameraDriveTests PRIVATE /W4)
