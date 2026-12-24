@@ -28,6 +28,11 @@ bool worldPace() {
     if(std::abs(pace.own()-.46f)>.02f)return false;
     const float after=pace.interval(25.2f,refresh,0);
     if(after<22.f || after>24.f)return false;
+    // While the headset thread misses refreshes the old interval holds, and
+    // half of the room comes back with half of the easing.
+    if(std::abs(pace.interval(25.2f,refresh,2)-50.4f)>.5f)return false;
+    const float half=pace.interval(25.2f,refresh,1);
+    if(half<=after+10.f || half>=50.4f-10.f)return false;
     // Never sooner than every second refresh, later while the headset
     // thread misses, and never slower than ten pairs a second.
     if(std::abs(pace.interval(8.f,refresh,0)-(2*refresh-1.5f))>.01f ||

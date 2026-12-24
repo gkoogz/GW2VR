@@ -28,9 +28,13 @@ public:
     float own() const noexcept {return own_;}
     // From the start of one pair to the start of the next, in ms. Never
     // sooner than every second refresh, later while the headset thread
-    // misses refreshes.
+    // misses refreshes. While it misses, the room is given back: at full
+    // easing the whole span counts again, as it did before this class, so
+    // the world never takes more of the GPU than it did where the headset
+    // is already short.
     float interval(float spanMs,float refreshMs,unsigned ease) const noexcept {
-        return std::max(float(2+ease)*refreshMs-1.5f,std::min(spanMs*own_/share,100.f));
+        const float own=own_+(1-own_)*float(std::min(ease,2u))*.5f;
+        return std::max(float(2+ease)*refreshMs-1.5f,std::min(spanMs*own/share,100.f));
     }
 };
 } // namespace vr
