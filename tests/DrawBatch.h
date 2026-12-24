@@ -26,6 +26,7 @@
 #include "ShadowFit.h"
 #endif
 #include "good_render.h"
+#include "MapPause.h"
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -2105,6 +2106,7 @@ public:
         f.lens=camera_->lens; f.zFar=camera_->zFar;
         f.width=camera_->width;f.height=camera_->height;
         f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
+        f.map=lab::MapIdentity::read(m).map;
         if(shared_.capture(m.context,color.Get(),depth.Get(),f,matched_) && layer_.draws)
             layer_.publish(m.context,f,fx_);
         closeBetween(m);

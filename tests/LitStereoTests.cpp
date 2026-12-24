@@ -403,17 +403,22 @@ void skyTiles(Fixture& f) {
         {37001,.72f,.82f,false},{48000,-.15f,.11f,true},{48500,-.15f,.11f,true},
         {48600,-1.5f,-.09f,true},{62000,2.3f,-.2f,true},{62100,2.7f,.73f,true}
     };
+    // After these the camera rests until every other direction has expired.
+    constexpr unsigned turns=unsigned(std::size(views)),rest=112;
     auto& v=f.frame.info;
     v.sequence=0;v.generation=1;
     unsigned previous=0;
-    for(const auto& test:views) {
+    for(unsigned at=0;at<turns+rest;++at) {
+        auto test=views[std::min(at,turns-1)];
+        if(at>=turns) test.time+=(at-turns+1)*2400;
         v.capturedMs=test.time;++v.sequence;
         if(v.sequence==13) ++v.generation;
         auto& cam=v.camera;
         const float s=std::sin(test.yaw),co=std::cos(test.yaw),u=std::sin(test.pitch),t=std::cos(test.pitch);
         cam.front[0]=s*t;cam.front[1]=u;cam.front[2]=co*t;
         cam.up[0]=-s*u;cam.up[1]=t;cam.up[2]=-co*u;
-        v.lens={v.sequence%3==1 ? .763f : 1.34f,v.sequence%3==2 ? .93f : .51f};
+        const unsigned zoom=at<turns?v.sequence%3:0;
+        v.lens={zoom==1 ? .763f : 1.34f,zoom==2 ? .93f : .51f};
         f.frame.separated=test.filtered;
         for(unsigned j=0;j<H;++j)for(unsigned i=0;i<W;++i) {
             const unsigned k=i+j*W;
@@ -423,16 +428,18 @@ void skyTiles(Fixture& f) {
         f.upload();
         const auto a=f.lit.inspectDome(c,f.frame,false),b=dense->inspectDome(c,f.frame,true);
         expect(a.blocks && a.blocks<=SkyTiles::capacity && !b.blocks,"Wrong sky scheduling path");
-        if(v.sequence==1 || v.sequence==13 || v.sequence==14)
+        if(v.sequence==1 || v.sequence==13)
             expect(a.blocks<SkyTiles::capacity/2,"Fresh sky unnecessarily touched the other faces");
-        if(v.sequence==6)previous=a.blocks;
-        if(v.sequence==12)expect(a.blocks<previous,"Unused faces survived their last clearing pass");
+        if(at==turns)previous=a.blocks;
+        if(at>turns && at<turns+90)expect(a.blocks==previous,"A direction was dropped too early");
+        if(at==turns+rest-1)expect(a.blocks<previous,"Unused faces survived their last clearing pass");
+        if(at>=turns && at%8 && at+16<turns+rest)continue;
         same(a.atlas,b.atlas);
         if(test.filtered) {same(a.radiance,b.radiance);same(a.moments,b.moments);}
         const auto sa=read(a.stats),sb=read(b.stats);
         expect(sa.sampled && !std::memcmp(&sa,&sb,sizeof sa),"Sky coverage or history counts differ");
-        if(v.sequence==1 || v.sequence==13 || v.sequence==14)expect(!sa.remembered,"Stale map history");
-        if(v.sequence==4)expect(sa.remembered,"Lost remembered sky at timestamp wrap");
+        if(v.sequence==1 || v.sequence==13)expect(!sa.remembered,"Stale map history");
+        if(v.sequence==4 || v.sequence==14)expect(sa.remembered,"Lost remembered sky at timestamp wrap");
     }
     std::printf("PASS: %llu identical sky texels including mips, turns, empty view, wrap, expiry and new map.\n",
                 static_cast<unsigned long long>(compared));
@@ -444,7 +451,7 @@ void paintedSky(Fixture& f) {
         return f.render(e,eye,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
     };
     auto& v=f.frame.info;
-    v.sequence=10;v.capturedMs=2000;
+    v.sequence=10;v.capturedMs=2000;v.map=15;
     v.camera={};v.camera.front[2]=v.camera.up[1]=1;
     // Two painted patches against blue, plus a real foreground object.
     for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
@@ -480,10 +487,140 @@ void paintedSky(Fixture& f) {
     eye[60*W+190]=.08f/2;
     expect(render(right).at(190,60)==cyan,"Previous sky overwrote a near object");
     eye[60*W+190]=0;
-    ++v.sequence;v.capturedMs=14100;
-    expect(render(right).at(190,60)==cyan,"Expired cloud remained");
+    // The game camera looks at a wall for minutes. The fine and the
+    // coarse time label both wrap on the way.
+    auto wait=[&](unsigned captures) {
+        for(unsigned i=0;i<captures;++i) {
+            ++v.sequence;v.capturedMs+=2400;
+            render(right);
+        }
+        return render(right);
+    };
+    for(unsigned captures:{6u,20u,50u}) {
+        const auto later=wait(captures);
+        expect(later.at(190,60)==yellow && later.at(310,60)==green && later.at(190,130)==blue,
+               "Remembered sky was lost while the game camera looked at a wall");
+    }
+    expect(wait(30).at(190,60)==cyan,"Cloud remained for longer than four minutes");
+    // Walking on keeps the sky, a teleport and another map do not.
+    auto paint=[&](float x) {
+        v.camera.front[2]=1;v.camera.front[0]=0;v.camera.position[0]=x;
+        std::fill(f.depth.begin(),f.depth.end(),1.f);
+        std::fill(f.rgb.begin(),f.rgb.end(),yellow);
+        f.upload();++v.sequence;v.capturedMs+=100;
+        expect(render(pose()).at(190,60)==yellow,"Lost current sky");
+        v.camera.front[2]=0;v.camera.front[0]=-1;
+        std::fill(f.depth.begin(),f.depth.end(),.07f);
+        std::fill(f.rgb.begin(),f.rgb.end(),red);
+        f.upload();++v.sequence;v.capturedMs+=100;
+    };
+    right.position[0]=0;
+    paint(4);v.camera.position[0]=30;v.map=0;
+    expect(render(right).at(190,60)==yellow,"A short walk or an unknown map number cleared the sky");
+    v.map=15;
+    paint(30);v.camera.position[0]=90;
+    expect(render(right).at(190,60)==cyan,"Sky survived a teleport");
+    paint(90);++v.map;
+    expect(render(right).at(190,60)==cyan,"Sky of another map remained");
     v=original;
-    std::puts("PASS: source sky evidence, world-locked cloud colors, foreground masking and expiry.");
+    std::puts("PASS: source sky evidence, world-locked cloud colors, foreground masking, minutes of memory and expiry.");
+}
+// The sky is never black where any colour for it is known.
+void lastingSky(Fixture& f) {
+    const auto saved=f.frame;
+    auto& v=f.frame.info;
+    f.frame.separated=true;
+    v.sequence=5000;v.capturedMs=40000000;++v.generation;v.map=15;
+    v.lens={1,.6f};
+    std::vector<float> eye(W*H);
+    auto face=[&](float degrees) {
+        const float a=degrees*.0174532925f;
+        v.camera={};v.camera.up[1]=1;
+        v.camera.front[0]=std::sin(a);v.camera.front[2]=std::cos(a);
+    };
+    auto turned=[](float degrees,float up=1.2f) {
+        auto view=pose();view.up=up;
+        view.orientation[1]=std::sin(-degrees*.0087266463f);
+        view.orientation[3]=std::cos(degrees*.0087266463f);
+        return view;
+    };
+    auto show=[&](uint32_t colour,float depth) {
+        std::fill(f.rgb.begin(),f.rgb.end(),colour);
+        std::fill(f.depth.begin(),f.depth.end(),depth);
+        f.upload();
+    };
+    auto step=[&](unsigned ms){++v.sequence;v.capturedMs+=ms;};
+    auto render=[&](const Eye& view) {
+        return f.render(view,eye,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+    };
+    auto off=[](uint32_t a,uint32_t b) {
+        int d=0;
+        for(int s:{0,8,16}) d=std::max(d,std::abs(int((a>>s)&255)-int((b>>s)&255)));
+        return d;
+    };
+    // No sky was ever seen on this map. Its farthest scenery is grey blue.
+    constexpr uint32_t haze=0xff907860u,evening=0xffb58a61u;
+    face(0);show(red,.05f);
+    for(UINT y=0;y<60;++y) for(UINT x=0;x<W;++x) {f.depth[y*W+x]=.6f;f.rgb[y*W+x]=haze;}
+    f.upload();step(100);
+    auto above=render(turned(0)).at(250,20);
+    std::printf("Sky never seen %06x, farthest scenery %06x.\n",above&0xffffffu,haze&0xffffffu);
+    expect(off(above,haze)<=12,"Sky without any observation did not take the colour of the horizon");
+    // Observed once, then only walls for longer than the directions last.
+    show(evening,1);step(100);render(turned(0));
+    show(red,.05f);face(180);
+    for(unsigned i=0;i<104;++i) {step(2400);render(turned(0));}
+    for(float side:{0.f,90.f,180.f}) {
+        above=render(turned(side)).at(250,20);
+        expect(off(above,evening)<=6,"The last tint of the sky was forgotten");
+    }
+    // A new map must not show the evening sky of the last one.
+    v.map=50;step(100);
+    above=render(turned(0)).at(250,20);
+    expect(off(above,evening)>40 && above!=cyan,"Sky tint crossed to another map");
+    // Night falls while one side of the sky is out of view.
+    constexpr uint32_t day=0xffe0b080u,night=0xff382c20u;
+    ++v.map;
+    for(float side:{-60.f,0.f,60.f}) {face(side);show(day,1);step(200);render(turned(side));}
+    const auto noon=render(turned(-60,.6f)).at(190,100);
+    face(60);
+    for(unsigned i=0;i<=40;++i) {
+        uint32_t mixed=0xff000000u;
+        for(int s:{0,8,16}) {
+            const float a=float((day>>s)&255),b=float((night>>s)&255);
+            mixed|=uint32_t(std::lround(a*std::pow(b/a,i/40.f)))<<s;
+        }
+        show(mixed,1);step(2000);render(turned(60));
+    }
+    for(unsigned i=0;i<3;++i) {step(1600);render(turned(60));}
+    const auto late=render(turned(-60,.6f)).at(190,100);
+    std::printf("Unwatched sky at day %06x, after nightfall elsewhere %06x, night %06x.\n",
+                noon&0xffffffu,late&0xffffffu,night&0xffffffu);
+    expect(off(noon,day)<=2 && off(late,night)<=30,"A bright patch of day was left in the night sky");
+    // Real sky wins at once over everything remembered.
+    face(-60);show(day,1);step(100);
+    expect(off(render(turned(-60,.6f)).at(250,100),day)<=2,"New sky did not replace the old");
+    // Above the game picture the colour of its upper edge goes on.
+    ++v.map;face(0);v.lens={1,.6f};
+    std::fill(f.depth.begin(),f.depth.end(),1.f);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const uint32_t c=40+uint32_t(180.f*y/(H-1));
+        f.rgb[y*W+x]=0xff000000u|c*0x010101u;
+    }
+    f.upload();step(100);
+    auto up=pose();
+    up.orientation[0]=std::sin(.6f);up.orientation[3]=std::cos(.6f);
+    up.left=-1;up.right=1;up.up=1;up.down=-1;
+    const auto zenith=render(up);
+    int low=255,high=0;
+    for(UINT y=0;y<=170;++y) for(UINT x=20;x<480;x+=4) {
+        const int c=zenith.at(x,y)&255;
+        low=std::min(low,c);high=std::max(high,c);
+    }
+    std::printf("Sky from the upper edge of the picture to the zenith %d to %d, edge 40.\n",low,high);
+    expect(low>=36 && high<=66,"A disc of another colour overhead");
+    f.frame=saved;
+    std::puts("PASS: sky without observation, lasting tint, new map, nightfall behind the camera and the zenith.");
 }
 void transparentGeometry(Fixture& f) {
     const auto saved=f.frame;
@@ -1384,17 +1521,19 @@ void widerSky(Fixture& f) {
     const auto protectedView=render();
     expect(protectedView.at(24,145)==cyan && protectedView.at(24,268)==cyan,
            "Horizon crossed a native surface or flooded a downward view");
-    ++v.sequence;v.capturedMs+=16000;
+    // Indoors on another map. The walls give the only known colour.
+    ++v.sequence;++v.generation;v.capturedMs+=16000;
     std::fill(f.depth.begin(),f.depth.end(),.05f);
+    std::fill(f.rgb.begin(),f.rgb.end(),red);
     f.upload();
-    expect(render().at(475,145)==cyan,"An indoor opening inherited expired exterior sky");
+    expect(render().at(475,145)==red,"An indoor opening inherited the sky of another map");
     // A tiny fraction of visible sky at the very top can lie between
     // every point of the coarse survey. A raised eye still sees the sky
     // beyond this obstruction. A thin depth edge alone is insufficient.
     view.up=1.35f;
     std::fill(f.rgb.begin(),f.rgb.end(),red);
     for(unsigned rows:{2u,7u}) {
-        ++v.sequence;v.capturedMs+=16000;
+        ++v.sequence;++v.generation;v.capturedMs+=16000;
         for(unsigned y=0;y<rows;++y) for(unsigned x=288;x<306;++x) {
             f.depth[y*W+x]=1;
             f.rgb[y*W+x]=dusk;
@@ -1405,7 +1544,7 @@ void widerSky(Fixture& f) {
         expect(over.at(27,20)==cyan && over.at(27,288)==cyan,
                "Sparse sky painted a foreground object or crossed the horizon");
         const auto color=over.at(23,20);
-        if(rows==2) expect(color==cyan,"Contaminated edge opened the sky");
+        if(rows==2) expect(color==red,"Contaminated edge was taken for sky");
         else for(auto s:{0,8,16})
             expect(std::abs(int((color>>s)&255)-int((dusk>>s)&255))<=2,
                    "Lost upper-hemisphere sky between survey points");
@@ -1447,7 +1586,7 @@ void cloudBoundary(Fixture& f) {
     // A narrow, tall earlier view leaves a vertical edge in the region
     // above today's wider horizontal lens. This reproduces a head turn
     // from looking up into a bright cloud to looking across the hillside.
-    ++v.sequence;
+    ++v.sequence;++v.generation;
     v.capturedMs+=15000;
     v.lens={.45f,1.1f};
     std::fill(f.rgb.begin(),f.rgb.end(),0xffffffffu);
@@ -1460,13 +1599,14 @@ void cloudBoundary(Fixture& f) {
     wide.up=1.2f;
     const auto partial=render();
     std::printf("Prior sky and wider lens %u and %u\n",partial.at(320,65)&255,partial.at(380,65)&255);
-    expect((partial.at(320,65)&255)>245 && (partial.at(380,65)&255)<145,"Lost sky or crossed the previous lens");
+    // Never seen, so a little of the cloud beside it may show (136 without).
+    expect((partial.at(320,65)&255)>245 && (partial.at(380,65)&255)<170,"Lost sky or crossed the previous lens");
     for(unsigned x=333;x<380;x++)
         expect(std::abs(int(partial.at(x+1,65)&255)-int(partial.at(x,65)&255))<=24,
                "Vertical discontinuity at the side of a remembered cloud");
     // An outdoor tower hides the desktop's upper edge. The raised eye
     // sees open sky above the roof and native stone just beneath it.
-    ++v.sequence;
+    ++v.sequence;++v.generation;
     v.capturedMs+=15000;
     wide.up=.9f;
     for(UINT y=0;y<H;++y) for(UINT x=126;x<374;++x) {
@@ -1481,7 +1621,7 @@ void cloudBoundary(Fixture& f) {
     // The old view has real bars in front of the clouds. After a tilt
     // the same directions are above the current monitor, clear in the
     // eye. Gaps in the recorded sky must not reproduce the old bars.
-    ++v.sequence;v.capturedMs+=15000;
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
     v.lens={1,1.1f};wide.up=1.2f;
     std::fill(eye.begin(),eye.end(),0.f);
     for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
@@ -1504,7 +1644,7 @@ void cloudBoundary(Fixture& f) {
     }
     // Look over a wall that covers the entire monitor. The new eye ray
     // was never observed directly, but other outdoor directions were.
-    ++v.sequence;v.capturedMs+=15000;
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
     std::fill(f.rgb.begin(),f.rgb.end(),0xffefac85u);
     f.upload();render();
     ++v.sequence;v.capturedMs+=200;
@@ -1512,12 +1652,12 @@ void cloudBoundary(Fixture& f) {
     std::fill(f.rgb.begin(),f.rgb.end(),red);
     f.upload();
     expect(render().at(250,12)==0xffefac85u,"Black gap above an entirely occluded outdoor view");
-    ++v.sequence;v.capturedMs+=15000;
-    expect(render().at(250,12)==cyan,"Expired outdoor sky colour filled an unobserved direction");
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
+    expect(render().at(250,12)==red,"Outdoor sky colour of another map filled an unobserved direction");
     // Two valid, different cloud observations meet across a moving tree.
     // Reusing the previous full-resolution patch in its silhouette leaves
     // a duplicate tree in open sky, even though neither input contains it.
-    ++v.sequence;v.capturedMs+=15000;
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
     std::fill(f.depth.begin(),f.depth.end(),1.f);
     std::fill(f.rgb.begin(),f.rgb.end(),0xff562717u);
     f.upload();render();
@@ -1541,7 +1681,7 @@ void cloudBoundary(Fixture& f) {
     // of the top of the game lens. No missing texels means a coverage
     // pyramid alone cannot distinguish them. The two captures differ by
     // part of a cloud bank. Their rectangular boundary must not survive.
-    ++v.sequence;v.capturedMs+=15000;
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
     v.lens={1,1.1f};
     std::fill(f.depth.begin(),f.depth.end(),1.f);
     std::fill(f.rgb.begin(),f.rgb.end(),0xff1c2437u);
@@ -1569,7 +1709,7 @@ void cloudBoundary(Fixture& f) {
     // A high-pitch view places the bottom of the game image above
     // the horizon. Left and right sky differ, but the lower edge is
     // continuous. Neither side is a substitute for its middle.
-    ++v.sequence;v.capturedMs+=15000;
+    ++v.sequence;++v.generation;v.capturedMs+=15000;
     v.camera.front[1]=.8f;
     v.camera.up[2]=-.8f;
     v.camera.front[2]=v.camera.up[1]=.6f;
@@ -2708,7 +2848,7 @@ void nearSky(Fixture& f) {
     v.camera={};v.camera.up[1]=v.camera.front[2]=1;
     std::vector<float> native(W*H);
     auto run=[&](bool nearOpening,bool convergence) {
-        ++v.sequence;v.capturedMs+=16000;
+        ++v.sequence;++v.generation;v.capturedMs+=16000;
         for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
             const bool clear=y<66 || (nearOpening && x>=290 && x<319 && y>=157 && y<174)
                 || (convergence && x>=247 && x<=253 && y>=147 && y<=153);
@@ -2862,6 +3002,95 @@ void missingForeground(Fixture& f) {
     std::fill(native.begin(),native.end(),.08f/1.8f);
     expect(f.render(closer,native,true).at(250)==green,"Compared source depth directly with eye depth");
     std::puts("PASS: missing foreground, native occluder, guarded near tie and axial translation.");
+}
+// Surfaces which only the finished game picture knows, seen from another
+// place and with four times its pixels.
+void closedSurfaces(Fixture& f) {
+    constexpr UINT w=4*W,h=4*H;
+    const std::vector<float> native(size_t(w)*h);
+    auto clear=[&] {
+        std::fill(f.depth.begin(),f.depth.end(),1.f);
+        std::fill(f.rgb.begin(),f.rgb.end(),blue);
+    };
+    auto view=[&](float x,float zoom=1) {
+        auto e=pose(x);
+        e.left/=zoom;e.right/=zoom;e.up/=zoom;e.down/=zoom;
+        f.upload();
+        return f.render(e,native,true,true,w,h,false,false,nullptr,false,nullptr,false,true,true);
+    };
+    auto painted=[](uint32_t c,uint32_t want){return ((c^want)&0xffffffu)==0;};
+    // A wall from 2 m to 6 m deep, leaning away from the game camera.
+    clear();
+    for(UINT y=80;y<220;++y) for(UINT x=200;x<300;++x) {
+        const float t=(x+.5f-250)/250;
+        f.depth[y*W+x]=3.f/(1+2.5f*t)/f.frame.info.zFar;
+        f.rgb[y*W+x]=red;
+    }
+    for(float side:{-1.2f,.4f}) {
+        const auto image=view(side);
+        unsigned holes=0,solid=0;
+        for(UINT y=100*4;y<200*4;++y) {
+            UINT first=w,last=0;
+            for(UINT x=0;x<w;++x) if(painted(image.at(x,y),red)) {first=std::min(first,x);last=x;}
+            for(UINT x=first;x<=last && first<w;++x) painted(image.at(x,y),red)?++solid:++holes;
+        }
+        std::printf("Leaning wall from %.1f m aside, %u of %u pixels open.\n",side,holes,holes+solid);
+        expect(solid>50000 && holes<=solid/1000,"A continuous surface is striped or dotted");
+    }
+    // Twigs of one pixel, and leaves of two sizes at two distances.
+    clear();
+    for(UINT y=100;y<200;++y) {
+        for(UINT x=100;x<200;x+=5) {f.depth[y*W+x]=.03f;f.rgb[y*W+x]=red;}
+        for(UINT x=280;x<320;++x) {
+            const bool nearer=x<300;
+            f.depth[y*W+x]=nearer?.02f:.05f;
+            f.rgb[y*W+x]=nearer?green:yellow;
+        }
+    }
+    const auto twigs=view(-.3f);
+    unsigned width=0,thickest=0,run=0;
+    for(UINT x=0;x<w;++x) {
+        if(painted(twigs.at(x,600),red)) {++width;thickest=std::max(thickest,++run);}
+        else run=0;
+    }
+    std::printf("Twenty twigs of one source pixel (4) are %u pixels wide, the thickest %u.\n",width,thickest);
+    expect(width>=20 && width<=80 && thickest<=4,"Twigs vanished or became thicker than their source pixel");
+    // From the other side a gap opens between the leaves. The near one
+    // moves by 37.5 source pixels, the far one by 15.
+    const auto leaves=view(.3f);
+    unsigned nearEnd=0,farStart=w,mixed=0;
+    for(UINT x=0;x<w;++x) {
+        const auto c=leaves.at(x,600);
+        if(painted(c,green)) nearEnd=std::max(nearEnd,x);
+        else if(painted(c,yellow)) farStart=std::min(farStart,x);
+        else if(!painted(c,red) && !painted(c,blue) && !painted(c,cyan)) ++mixed;
+    }
+    std::printf("Leaves at 2 m and 5 m: near one ends at %u, far one starts at %u, %u mixed.\n",nearEnd,farStart,mixed);
+    expect(nearEnd>=1047 && nearEnd<=1051 && farStart>=1138 && farStart<=1141 && !mixed,
+           "Two leaves at different depth were joined or mixed");
+    // Colour runs smoothly over a wall instead of in squares of 4 pixels.
+    clear();
+    for(UINT y=100;y<200;++y) for(UINT x=235;x<265;++x) {
+        f.depth[y*W+x]=.04f;f.rgb[y*W+x]=0xff000000u|((x-234)*8*0x010101u);
+    }
+    const auto ramp=view(0);
+    int largest=0;
+    for(UINT x=945;x<1055;++x)
+        largest=std::max(largest,std::abs(int(ramp.at(x+1,600)&255)-int(ramp.at(x,600)&255)));
+    std::printf("Steps of 8 between source pixels are at most %d in the eye.\n",largest);
+    expect(largest>0 && largest<=4,"Source pixels are visible as squares");
+    // The edge of a flat square may grow by half a source pixel at most.
+    clear();
+    for(UINT y=120;y<180;++y) for(UINT x=220;x<280;++x) {f.depth[y*W+x]=.04f;f.rgb[y*W+x]=red;}
+    const auto square=view(0);
+    UINT left=w,right=0,top=h,bottom=0;
+    for(UINT y=0;y<h;++y) for(UINT x=0;x<w;++x) if(painted(square.at(x,y),red)) {
+        left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);
+    }
+    std::printf("Square 880..1119, 480..719 is drawn at %u..%u, %u..%u.\n",left,right,top,bottom);
+    expect(left>=878 && left<=881 && right<=1121 && right>=1118 && top>=478 && top<=481 && bottom<=721 && bottom>=718,
+           "The outline of a surface moved by more than half a source pixel");
+    std::puts("PASS: closed leaning surfaces, twigs, separate leaves and outlines in the gap fill.");
 }
 void protectNativeFloor(Fixture& f) {
     // The floor is 1.608 m below the eyes, exactly 4 m ahead at row 250.
@@ -4197,6 +4426,19 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(gpu && command=="--benchmark") {timeReflections(f);return 0;}
+    if(command=="--gap-fill") {
+        missingForeground(f);
+        closedSurfaces(f);
+        protectNativeFloor(f);
+        recoverMissingObject(f);
+        thinGeometry(f);
+        return 0;
+    }
+    if(command=="--sky-memory") {
+        paintedSky(f);
+        lastingSky(f);
+        return 0;
+    }
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);
@@ -4301,10 +4543,12 @@ int main(int argc,char** argv) try {
     skySilhouette(f);
     lowerSky(f);
     paintedSky(f);
+    lastingSky(f);
     widerSky(f);
     cloudBoundary(f);
     turns(f);
     missingForeground(f);
+    closedSurfaces(f);
     protectNativeFloor(f);
     recoverMissingObject(f);
     thinGeometry(f);

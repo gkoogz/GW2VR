@@ -57,6 +57,7 @@ struct FrameInfo {
     bool cameraOnly{};
     PointerGrid grid{};
     PointerRect pointerTile{};
+    uint32_t map{}; // GW2 map number, 0 if this path does not know it
 };
 
 struct SharedFrames;

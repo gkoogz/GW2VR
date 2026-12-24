@@ -13,7 +13,9 @@ class SkyTiles {
 public:
     static constexpr unsigned edge=1024, block=32, side=edge/block;
     static constexpr unsigned capacity=6*side*side;
-    static constexpr unsigned expiryTicks=120; // 100 ms, same as paintSky
+    // Of 100 ms. paintSky keeps 120 steps of 2 s. An observation can be
+    // almost one step older than its own label.
+    static constexpr unsigned expiryTicks=2420;
     static constexpr uint32_t historyBit=0x80000000u;
     using Commands=std::array<uint32_t,capacity>;
 private:
@@ -33,8 +35,8 @@ public:
     // Reject only if a single plane excludes the whole tile. This also
     // covers a sliver touching two edges or lying between the corners.
     void plan(const float* x,const float* y,const float* z,const float* lens,
-              uint64_t capturedMs) noexcept {
-        const auto tick=capturedMs/100+1;
+              uint64_t clockMs) noexcept {
+        const auto tick=clockMs/100+1;
         Plane planes[4]{};
         for(unsigned i=0;i<3;++i) {
             planes[0].normal[i]=z[i]*lens[0]+x[i];
@@ -76,4 +78,34 @@ public:
     }
 };
 static_assert(sizeof(SkyTiles::Commands)==1536*16);
+// How much the sky has changed since each 2 s step of the label, as a
+// factor on encoded colour. The factors come from directions seen twice.
+struct SkyGain {
+    static constexpr unsigned steps=135,cycle=steps*2*20; // of 2 s and of 100 ms
+    std::array<std::array<float,4>,steps> table;
+    uint64_t step{};
+    SkyGain() noexcept {for(auto& row:table) row.fill(1.f);}
+    void advance(uint64_t clockMs) noexcept {
+        for(const auto now=clockMs/2000;step<now;) table[++step%steps].fill(1.f);
+    }
+    // The change is spread evenly over the measured time. Older steps get
+    // all of it, younger ones their part. A few samples, or one passing
+    // cloud, move it only a little. The next poll measures what is left.
+    void learn(const uint32_t* before,const uint32_t* after,uint32_t ages,uint32_t count,uint64_t clockMs) noexcept {
+        if(count<8 || !ages) return;
+        const float time=float(ages)/count,trust=std::min(1.f,count/400.f);
+        float change[3];
+        for(unsigned i=0;i<3;++i)
+            change[i]=trust*std::log(std::clamp((after[i]+count)/float(before[i]+count),.25f,4.f));
+        const auto now=clockMs/2000;
+        for(unsigned back=1;back<steps && back<=now;++back) {
+            const float part=std::min(1.f,back*20.f/time);
+            for(unsigned i=0;i<3;++i) {
+                auto& gain=table[(now-back)%steps][i];
+                gain=std::clamp(gain*std::exp(part*change[i]),.05f,8.f);
+            }
+        }
+    }
+};
+static_assert(sizeof(SkyGain::table)==SkyGain::steps*16);
 }
