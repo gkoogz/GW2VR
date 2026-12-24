@@ -1273,6 +1273,54 @@ void rememberedEdge(Fixture& f) {
     expect(wave<4 && step<8,"A remembered shadow ends in a staircase");
     f.frame=saved;
 }
+// A figure stands in a narrow dark band on a bright wall and hides its
+// middle from the game. The eye sees past it. The figure's outline must
+// not show on the wall as a jump to the brighter light of the tiles.
+void hiddenOutline(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=50;info.capturedMs=62000;info.generation=18;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-6;
+    // Eye column 250+3x sees source column 250+x.
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/3);
+    std::vector<uint32_t> neutral(W*H,0xff505050),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool figure=x>=242 && x<258,band=x>=236 && x<264;
+        const float z=figure?2.f:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=figure?0xff40c0f0:band?0xff484848:0xffb0b0b0;
+        material[i]=(x&1)?0xff484848:0xff585858;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Hidden wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No hidden wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    auto mean=[&](UINT from) {
+        double sum=0;
+        for(UINT x=from;x<from+6;++x) sum+=image.at(x,150)&255;
+        return sum/6;
+    };
+    // The outline falls at eye columns 226 and 274.
+    const double left=mean(217),right=mean(278),inLeft=mean(229),inRight=mean(266),middle=mean(247);
+    std::printf("Hidden wall %.0f | %.0f %.0f %.0f | %.0f.\n",left,inLeft,middle,inRight,right);
+    // The tiles alone give a jump of 70. The deep middle may approach
+    // the bright wall, but nothing may leave the range of the two.
+    expect(std::abs(left-inLeft)<25 && std::abs(right-inRight)<25,"A figure left its outline on the wall behind it");
+    expect(std::max({inLeft,middle,inRight})<=0xb0 && std::min({inLeft,middle,inRight})>=0x44,"The hidden wall took a foreign colour");
+    f.frame=saved;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -4389,7 +4437,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);rememberedEdge(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4503,6 +4551,7 @@ int main(int argc,char** argv) try {
     gamePixelDetail(f);
     unseenFacets(f);
     rememberedEdge(f);
+    hiddenOutline(f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);

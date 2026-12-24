@@ -2154,6 +2154,74 @@ float3 fineTexture(int2 at,float d,Receiver r) {
     const float3 luma=float3(.2126,.7152,.0722)*.15;
     return lerp(1,clamp((centre+dot(centre,luma)+.01)/(mean+dot(mean,luma)+.01),.33,3.),r.detail);
 }
+// One filtered game colour with only the texels on this plane, as
+// sampleReceiver gives, but as gathers without its wider footprint.
+float4 gameTap(float2 from,float z,float2 dz) {
+    float2 corner=floor(from),f=from-corner,at=(corner+1)/sourceSize;
+    float4 w=float4((1-f.x)*f.y,f.x*f.y,f.x*(1-f.y),(1-f.x)*(1-f.y));
+    float4 rayZ=z/(1+dot(dz,-f)+dz.x*float4(0,1,1,0)+dz.y*float4(1,1,0,0));
+    float4 depth=sourceDepth.GatherRed(skyLinear,at);
+    w*=depth>0 && depth<1 && abs(depth*zFar-rayZ)<=max(.015,.01*rayZ);
+    [branch] if((flags&128u)!=0 && axisZ.w<0) {
+        float4 e=effectMask.GatherRed(skyLinear,at);
+        float4 front=axisZ.w/min(e-axisY.w,-1e-7);
+        w*=!(e>0 && e<1 && e<axisY.w && front>=.08 && front<zFar && front<=depth*zFar+max(.035,.004*depth*zFar));
+    }
+    float4 r,g,b;
+    [branch] if((flags&16384u)!=0) {
+        r=decodedWorld.GatherRed(skyLinear,at);g=decodedWorld.GatherGreen(skyLinear,at);b=decodedWorld.GatherBlue(skyLinear,at);
+    } else {
+        r=world.GatherRed(skyLinear,at);g=world.GatherGreen(skyLinear,at);b=world.GatherBlue(skyLinear,at);
+        float3 k0=linearColor(float3(r.x,g.x,b.x)),k1=linearColor(float3(r.y,g.y,b.y));
+        float3 k2=linearColor(float3(r.z,g.z,b.z)),k3=linearColor(float3(r.w,g.w,b.w));
+        r=float4(k0.r,k1.r,k2.r,k3.r);g=float4(k0.g,k1.g,k2.g,k3.g);b=float4(k0.b,k1.b,k2.b,k3.b);
+        bool4 good=isfinite(r) && isfinite(g) && isfinite(b);
+        w*=good;r=good?r:0;g=good?g:0;b=good?b:0;
+    }
+    float total=dot(w,1);
+    return total>0?float4(dot(w,r),dot(w,g),dot(w,b),total):0;
+}
+// Ground that a figure hides from the game camera. Its light comes from
+// tiles that lie further out, so a glow or shadow changes at the outline.
+// Compare the game's pixels just outside the outline with this estimate
+// of them, and let the ratio carry inward. Near rings count most.
+float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float3 raw,float3 estimate) {
+    float area=r.dx.x*r.dy.y-r.dy.x*r.dx.y;
+    // At a glancing angle a highlight outside says little about inside.
+    // Far figures shift by less than a pixel or two between the views.
+    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z));
+    if(abs(area)<1e-4 || strength==0) return estimate;
+    float2 a=float2(r.dy.y,-r.dx.y)/area,b=float2(-r.dy.x,r.dx.x)/area;
+    float slack=dot(abs(r.slope),1);
+    // A game pixel covers a streak of a stretched floor. Average it.
+    float2 streak=dot(a,a)>dot(b,b)?a:b;
+    streak*=min(1,12/max(length(streak),1e-6))/(3*targetSize);
+    float3 seen=0,material=0;
+    float total=0;
+    float2 from=uv*sourceSize-.5;
+    [loop] for(int i=0;i<24;++i) {
+        int ring=i>>3;
+        float2 way;
+        sincos((i&7)*.785398+ring*.392699,way.y,way.x);
+        float2 off=way*(ring==0?2.5:ring==1?6:15);
+        float2 tap=uv+off/sourceSize,o=a*off.x+b*off.y;
+        float2 eye=(at+.5+o)/targetSize;
+        float inverse=1+dot(dz,off),change=dot(r.slope,o);
+        if(!inside(tap) || !inside(eye) || inverse<.3 || change<-.7) continue;
+        float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-d*(1+change));
+        if(any(gap>d*(.012+.05*abs(change)+slack))) continue;
+        float4 game=gameTap(from+off,z/inverse,dz/inverse);
+        float weight=ring==0?1:ring==1?.25:.05,w=weight*game.a;
+        seen+=weight*game.rgb;
+        material+=w/3*(eyeMaterial.SampleLevel(skyLinear,eye,0).rgb+eyeMaterial.SampleLevel(skyLinear,eye-streak,0).rgb+
+                       eyeMaterial.SampleLevel(skyLinear,eye+streak,0).rgb);
+        total+=w;
+    }
+    if(total<=0) return estimate;
+    float3 expected=(material/total+.006)*(estimate+.006)/(raw+.006);
+    float3 ratio=clamp((seen/total+.012)/(expected+.006),.3,3.);
+    return estimate*lerp(1,ratio,strength*total/(total+.1));
+}
 )hlsl"
 R"hlsl(
 // The game has a finite far clip. Our reverse projection is infinite.
@@ -2390,6 +2458,8 @@ R"hlsl(
                 extension=lerp(extension,air.rgb,air.a);
             }
             coarse*=supported;
+            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
+                extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
         if(!inside(uv)) return float4(extension,1);
     }
