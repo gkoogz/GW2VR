@@ -236,7 +236,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> linearDepth_,background_;
     ComPtr<ID3D11UnorderedAccessView> linearOutput_;
     ComPtr<ID3D11PixelShader> coveragePS_;
-    ComPtr<ID3D11BlendState> effectBlend_;
+    ComPtr<ID3D11BlendState> effectBlend_,coverBlend_; // the second one also closes a see-through opening
     ComPtr<ID3D11UnorderedAccessView> candidates_;
     ComPtr<ID3D11ShaderResourceView> candidateView_;
     UINT candidateW_{},candidateH_{};
@@ -3429,6 +3429,8 @@ public:
         blend.SrcBlend=D3D11_BLEND_ONE;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
         check(device->CreateBlendState(&blends,&effectBlend_),"Translucent layer blend");
+        blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        check(device->CreateBlendState(&blends,&coverBlend_),"Late cursor blend");
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth=sizeof(Constants);
         desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -3451,6 +3453,8 @@ public:
         blend.BlendOp=blend.BlendOpAlpha=D3D11_BLEND_OP_ADD;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
         check(device->CreateBlendState(&blends,&effectBlend_),"Translucent layer blend");
+        blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        check(device->CreateBlendState(&blends,&coverBlend_),"Late cursor blend");
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth=sizeof(PointerParams);
         desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -4025,10 +4029,11 @@ public:
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
     }
+    // late: drawn after the keyboard opening, which must not shine through it.
     bool pointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,
                  const HudPlacement* control=nullptr,float scale=1,
-                 HudPlacement::Point emitter=HudPlacement::neutralEmitter) {
+                 HudPlacement::Point emitter=HudPlacement::neutralEmitter,float red=0,bool late=false) {
         const auto& f=live.info;
         // The normalized client ray is shared, but render sampling and
         // window resizing can give depth a different grid from the HUD.
@@ -4054,7 +4059,7 @@ public:
                            {f.cursorX,f.cursorY},f.cursorContact.z,control?1.f:scale,
                            !control && f.mapped && f.grid?1.f:0.f,0,
                            {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height},
-                           {},0,{},0,{emitter.x,emitter.y,emitter.z,0}};
+                           {},0,{},0,{emitter.x,emitter.y,emitter.z,red}};
         if(f.cameraOnly) {
             const auto& tile=f.pointerTile;
             if(tile.cols!=int(dw) || tile.rows!=int(dh) || !tile.local(data.uv[0],data.uv[1]))
@@ -4080,7 +4085,7 @@ public:
         const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetState(nullptr);ctx->RSSetViewports(1,&vp);
         ctx->OMSetRenderTargets(1,&rt,nullptr);
-        ctx->OMSetBlendState(effectBlend_.Get(),nullptr,~0u);
+        ctx->OMSetBlendState((late?coverBlend_:effectBlend_).Get(),nullptr,~0u);
         ctx->OMSetDepthStencilState(nullptr,0);
         ctx->IASetInputLayout(nullptr);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4099,10 +4104,43 @@ public:
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         return true;
     }
+    // Where the wedge floats while the ring is off the game's sheet. Goes on
+    // from HudPlacement::emitter without a jump. Once per pair, for both eyes.
+    static HudPlacement::Point surfaceEmitter(const HudPlacement& hud,const pane::View& head,
+                                              const pane::Sight& sight,float range) noexcept {
+        const auto neutral=HudPlacement::neutralEmitter;
+        if(!(hud.halfWidth>0))return neutral;
+        const auto p=pane::along(sight,range),c=hud.point(.5f,.5f);
+        const float d[]{p.x-c.x,p.y-c.y,-(p.z-c.z-hud.forward)},n=std::hypot(d[0],d[1],d[2]); // -z is forward for a head
+        const float motion=std::min(hud.handScale(),.31f/std::max(n,.01f));
+        const float x=head.q[0],y=head.q[1],z=head.q[2],w=head.q[3];
+        const float side=d[0]*(1-2*(y*y+z*z))+d[1]*2*(x*y+w*z)+d[2]*2*(x*z-w*y);
+        const float rise=d[0]*2*(x*y-w*z)+d[1]*(1-2*(x*x+z*z))+d[2]*2*(y*z+w*x);
+        const float back=d[0]*2*(x*z+w*y)+d[1]*2*(y*z-w*x)+d[2]*(1-2*(x*x+y*y));
+        if(!std::isfinite(side+rise+back))return neutral;
+        return {neutral.x+motion*side,neutral.y-motion*rise,neutral.z-motion*back};
+    }
     // The same pointer on a pane, reddish outside the game's rectangle.
     // False: not ready, draw something simpler.
-    bool surfacePointer(ID3D11DeviceContext*,ID3D11RenderTargetView*,UINT /*w*/,UINT /*h*/,const Eye&,float /*eyeOffset*/,
-                        float /*worldScale*/,const pane::Sight&,float /*range*/,float /*phase*/,float /*red*/) noexcept {return false;}
+    bool surfacePointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,float eyeOffset,
+                        float worldScale,const pane::Sight& sight,float range,float phase,float red,
+                        HudPlacement::Point emitter=HudPlacement::neutralEmitter) noexcept {
+        try {
+            const auto spot=pane::Pane::spot(sight,range);
+            if(!spot.valid() || !std::isfinite(phase) || !coverBlend_)return false;
+            Eye turned;
+            float scale;
+            spot.eye(eye,worldScale,turned,scale);
+            // Everything grows with the spot, so the picture is that of its true distance.
+            const float grow=HudPlacement::distance/spot.distance;
+            Sample here{};
+            here.info.width=here.info.height=1;
+            here.info.cursorX=here.info.cursorY=.5f;
+            here.info.pointerPhase=phase;
+            return pointer(ctx,rt,w,h,turned,{},here,eyeOffset,&spot.shape,scale,
+                           {emitter.x*grow,emitter.y*grow,emitter.z*grow},std::clamp(red,0.f,1.f),true);
+        } catch(...) {return false;}
+    }
     bool effects(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const Sample& frame,ID3D11ShaderResourceView* native,unsigned eyeIndex=2) {
         const auto& f=frame.info;
