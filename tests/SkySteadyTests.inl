@@ -1,0 +1,291 @@
+// Every direction keeps its colour here, so whatever an eye sees change in
+// the remembered sky from one capture to the next is flicker of our own.
+struct SteadySky {
+    using Paint=std::function<void(const float*,float*)>;
+    Fixture& f;
+    std::vector<float> none=std::vector<float>(W*H);
+    explicit SteadySky(Fixture& fixture):f(fixture) {
+        auto& v=f.frame.info;
+        f.frame.separated=true;
+        v.sequence=9000;v.capturedMs=80000000;v.map=15;v.lens={1,.6f};
+        restart();
+    }
+    void restart() {++f.frame.info.generation;}
+    void look(float yaw,float pitch,const Paint* paint) {
+        auto& v=f.frame.info;
+        const float s=std::sin(yaw),k=std::cos(yaw),u=std::sin(pitch),t=std::cos(pitch);
+        v.camera={};
+        v.camera.front[0]=s*t;v.camera.front[1]=u;v.camera.front[2]=k*t;
+        v.camera.up[0]=-s*u;v.camera.up[1]=t;v.camera.up[2]=-k*u;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+            float d[3]{s*t+a*k-b*s*u,u+b*t,k*t-a*s-b*k*u},c[3]{70,70,70};
+            const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+            for(float& i:d) i/=n;
+            const bool sky=paint && d[1]>0;
+            if(sky) (*paint)(d,c);
+            f.depth[y*W+x]=sky?1.f:.3f;
+            uint32_t p=0xff000000u;
+            for(int i=0;i<3;++i) p|=uint32_t(std::clamp(std::lround(c[i]),0l,255l))<<(8*i);
+            f.rgb[y*W+x]=p;
+        }
+        f.upload();
+    }
+    // Relative to the game camera.
+    Image draw(float yaw,float pitch,unsigned ms) {
+        ++f.frame.info.sequence;f.frame.info.capturedMs+=ms;
+        return repeat(yaw,pitch);
+    }
+    Image repeat(float yaw,float pitch) {
+        auto e=pose();
+        const float a=-yaw/2,b=pitch/2;
+        e.orientation[0]=std::cos(a)*std::sin(b);e.orientation[1]=std::sin(a)*std::cos(b);
+        e.orientation[2]=-std::sin(a)*std::sin(b);e.orientation[3]=std::cos(a)*std::cos(b);
+        return f.render(e,none,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+    }
+    static int green(const Image& m,UINT x,UINT y) {return m.at(x,y)>>8&255;}
+    struct Look {double mean{},contrast{},change{},block{};int pixel{};};
+    static Look measure(const Image& m,const Image* last) {
+        constexpr UINT x0=80,x1=400,y0=40,y1=200,cell=32;
+        Look r;double square=0;
+        for(UINT y=y0;y<y1;y+=cell) for(UINT x=x0;x<x1;x+=cell) {
+            double moved=0;
+            for(UINT j=y;j<y+cell;++j) for(UINT i=x;i<x+cell;++i) {
+                const int g=green(m,i,j);
+                r.mean+=g;square+=double(g)*g;
+                if(!last) continue;
+                const int d=std::abs(g-green(*last,i,j));
+                moved+=d;r.pixel=std::max(r.pixel,d);
+            }
+            r.change+=moved;r.block=std::max(r.block,moved/(cell*cell));
+        }
+        constexpr double n=(x1-x0)*(y1-y0);
+        r.mean/=n;r.change/=n;
+        r.contrast=std::sqrt(square/n-r.mean*r.mean);
+        return r;
+    }
+};
+// The game camera sees clouds and turns away. The player goes on looking
+// at them until shortly before the memory fades out.
+void agedSkyDetail(SteadySky& s,bool sweep,unsigned ms,unsigned until) {
+    const SteadySky::Paint clouds=[](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2]),b=std::asin(d[1]);
+        const float n=std::sin(a*60)*std::sin(b*60)*30+std::sin(a*23+1)*std::cos(b*17)*20;
+        c[0]=130+n;c[1]=155+n;c[2]=195+n*.6f;
+    };
+    s.restart();
+    constexpr float pi=3.14159f;
+    // Either at one time, or over twelve seconds from one side to the other.
+    const unsigned seen=sweep?40:10,each=sweep?300:100;
+    for(unsigned i=0;i<seen;++i) {
+        const float yaw=sweep?(i+.5f)/seen*2-1:0;
+        s.look(yaw,.3f,&clouds);s.draw(-yaw,.35f,each);
+    }
+    s.look(pi,0,nullptr);
+    Image last;
+    double low=1e9,high=0,change=0,block=0;int pixel=0;unsigned flips=0;
+    // Settled after the first twelve seconds, before the fade at 200 s.
+    for(unsigned t=ms;t<until;t+=ms) {
+        const auto now=s.draw(-pi,.35f,ms);
+        const auto m=s.measure(now,last.rgb.empty()?nullptr:&last);
+        if(t>=12000) {
+            low=std::min(low,m.contrast);high=std::max(high,m.contrast);
+            change=std::max(change,m.change);block=std::max(block,m.block);
+            pixel=std::max(pixel,m.pixel);flips+=m.change>.5;
+        }
+        if(std::getenv("GW2VR_SKY_SERIES")) std::printf("%s,%.1f,%.2f,%.3f,%.3f,%d\n",sweep?"sweep":"still",t*.001,m.contrast,m.change,m.block,m.pixel);
+        last=now;
+    }
+    std::printf("%s clouds from 12 to %u s after they were seen: contrast %.2f to %.2f, largest change %.2f on average, "
+                "%.2f in a block, %d in a pixel, %u captures with a jump.\n",sweep?"Swept":"Still",until/1000,low,high,change,block,pixel,flips);
+    if(!sweep) expect(high-low<.5,"Remembered clouds flip between sharp and blurred");
+    expect(!flips && block<=3,"Remembered clouds change from capture to capture");
+}
+// A slow turn below a smooth sky, with the head at rest in the world.
+void skyWhileTurning(SteadySky& s,unsigned captures) {
+    const SteadySky::Paint smooth=[](const float* d,float* c) {
+        const float g=.5f+.5f*d[0];
+        c[0]=60+150*g*(1-.6f*d[1]);c[1]=80+130*g*(1-.6f*d[1]);c[2]=130+100*g*(1-.5f*d[1]);
+    };
+    s.restart();
+    Image last;unsigned jumps=0;int top=0;double mean=0;
+    for(unsigned i=0;i<captures;++i) {
+        const float yaw=i*.0043633f;
+        s.look(yaw,0,&smooth);
+        const auto now=s.draw(.8f-yaw,1.1f,16);
+        int most=0;
+        if(i) for(size_t k=0;k<now.rgb.size();++k) {
+            const int d=std::abs(int(now.rgb[k]>>8&255)-int(last.rgb[k]>>8&255));
+            most=std::max(most,d);mean+=d;
+        }
+        if(std::getenv("GW2VR_SKY_SERIES")) std::printf("turn,%u,%d\n",i,most);
+        top=std::max(top,most);jumps+=most>=3;
+        last=now;
+    }
+    std::printf("Turn of a quarter degree per capture: average change %.3f, largest %d, %u of %u captures reach 3.\n",
+                mean/(double(W)*H*(captures-1)),top,jumps,captures);
+    expect(top<=2,"The sky overhead changes in steps while the game camera turns");
+}
+// Clouds drift at an even overall brightness and the camera sweeps to and
+// fro. The sky behind the player must not follow every cloud.
+void skyBesideDriftingClouds(SteadySky& s,unsigned captures) {
+    float shift=0;
+    const SteadySky::Paint moving=[&](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2])+shift,b=std::asin(d[1]);
+        const float n=std::sin(a*5)*std::cos(b*6)*55;
+        c[0]=130+n;c[1]=155+n;c[2]=195+n*.6f;
+    };
+    s.restart();
+    for(int i=0;i<30;++i) {const float yaw=3.14159f+(i-15)*.06f;s.look(yaw,.2f,&moving);s.draw(3.14159f-yaw,.45f,200);}
+    Image last;
+    double low=1e9,high=0,step=0,change=0;double before=0;
+    for(unsigned i=0;i<captures;++i) {
+        shift+=.0004f;
+        const float yaw=.6f*std::sin(i*.02f);
+        s.look(yaw,.2f,&moving);
+        const auto now=s.draw(3.14159f-yaw,.45f,100);
+        const auto m=s.measure(now,last.rgb.empty()?nullptr:&last);
+        if(i) {step=std::max(step,std::abs(m.mean-before));change=std::max(change,m.change);}
+        if(std::getenv("GW2VR_SKY_SERIES")) std::printf("drift,%.1f,%.2f,%.3f,%.3f\n",(i+1)*.1,m.mean,m.change,m.block);
+        low=std::min(low,m.mean);high=std::max(high,m.mean);
+        before=m.mean;last=now;
+    }
+    std::printf("Sky behind, clouds drifting in front: brightness %.1f to %.1f, largest step %.2f, average change of a pixel %.2f.\n",
+                low,high,step,change);
+    expect(step<=.6 && change<=.8,"Remembered sky pulses with passing clouds");
+}
+// Remembered clouds fade into the estimate during their last 40 s. With
+// ages counted in whole steps of 2 s they would do so in visible steps.
+void fadingSky(SteadySky& s) {
+    const SteadySky::Paint clouds=[](const float* d,float* c) {
+        const float n=std::sin(std::atan2(d[0],d[2])*40)*std::sin(std::asin(d[1])*40)*90;
+        for(int i=0;i<3;++i) c[i]=140+n;
+    };
+    s.restart();
+    for(int i=0;i<10;++i) {s.look(0,.3f,&clouds);s.draw(0,.35f,100);}
+    constexpr float pi=3.14159f;
+    s.look(pi,0,nullptr);
+    for(int i=0;i<82;++i) s.draw(-pi,.35f,2400);
+    Image last=s.draw(-pi,.35f,500);
+    const double first=s.measure(last,nullptr).contrast;
+    double change=0,end=0;
+    for(int i=0;i<88;++i) {
+        const auto now=s.draw(-pi,.35f,500);
+        const auto m=s.measure(now,&last);
+        if(std::getenv("GW2VR_SKY_SERIES")) std::printf("fade,%d,%.2f,%.3f\n",i,m.contrast,m.change);
+        change=std::max(change,m.change);end=m.contrast;last=now;
+    }
+    std::printf("Clouds fading out: contrast %.2f to %.2f, largest step %.2f on average.\n",first,end,change);
+    expect(first>20 && end<first*.2,"Old clouds did not fade out");
+    expect(change<=2.5,"Old clouds fade out in steps");
+}
+// No sky was ever seen on this map and its colour is only a guess from the
+// scenery. Every capture samples other pixels of it while the camera turns.
+void guessedSky(SteadySky& s,unsigned captures) {
+    auto hash=[](int x,int y) {
+        uint32_t n=uint32_t(x)*374761393u+uint32_t(y)*668265263u;
+        n=(n^(n>>13))*1274126177u;
+        return n^(n>>16);
+    };
+    auto& f=s.f;
+    auto scenery=[&](int shift) {
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const int u=int(x)+shift;
+            const uint32_t range=hash(u/45,int(y)/30),tone=hash(u/6+7000,int(y)/6);
+            f.depth[y*W+x]=.05f+.9f*(range%64)/63*(.9f+.1f*(tone%32)/31);
+            f.rgb[y*W+x]=0xff000000u|(20+tone%130)|(20+(tone>>8)%130)<<8|(20+(tone>>16)%130)<<16;
+        }
+        f.upload();
+    };
+    s.restart();s.look(0,0,nullptr);
+    Image last;double step=0,sum=0,before=0;
+    for(unsigned i=0;i<captures;++i) {
+        scenery(int(i)*7);
+        const auto now=s.draw(0,1,16);
+        if(i%8==3) {
+            // The other eye asks for the sky of the same capture once more.
+            const auto again=s.repeat(0,1);
+            expect(again.rgb==now.rgb,"The guessed sky differs between the two eyes");
+        }
+        const auto m=s.measure(now,nullptr);
+        expect(m.contrast<1 && m.mean>10,"The guessed sky is missing");
+        if(std::getenv("GW2VR_SKY_SERIES")) std::printf("guess,%u,%.2f\n",i,m.mean);
+        if(i) {step=std::max(step,std::abs(m.mean-before));sum+=std::abs(m.mean-before);}
+        before=m.mean;last=now;
+    }
+    std::printf("Sky guessed from passing scenery: steps of %.2f on average, %.2f at most.\n",sum/(captures-1),step);
+    // It still follows within seconds, and at once after a teleport.
+    auto plain=[&](uint32_t colour) {
+        std::fill(f.rgb.begin(),f.rgb.end(),colour);std::fill(f.depth.begin(),f.depth.end(),.6f);f.upload();
+    };
+    plain(0xffc0c0c0u);
+    for(int i=0;i<6;++i) last=s.draw(0,1,2000);
+    const auto later=s.measure(last,nullptr);
+    plain(0xff404040u);f.frame.info.camera.position[0]=200;
+    const auto moved=s.measure(s.draw(0,1,16),nullptr);
+    std::printf("After 12 s below grey 192 it shows %.1f, after a teleport to grey 64 %.1f.\n",later.mean,moved.mean);
+    expect(std::abs(later.mean-192)<=5 && std::abs(moved.mean-64)<=2,"The guessed sky does not follow the scenery");
+    expect(step<=1.01 && sum/(captures-1)<=.3,"The guessed sky flickers while the camera moves");
+}
+// The scene of a single capture could not be separated from its effects.
+void unseparatedCapture(SteadySky& s) {
+    const SteadySky::Paint clouds=[](const float* d,float* c) {
+        const float n=std::sin(std::atan2(d[0],d[2])*9)*30;
+        c[0]=150+n;c[1]=165+n;c[2]=200+n*.5f;
+    };
+    auto& f=s.f;
+    auto compare=[&](const Image& a,const Image& b,const char* what) {
+        double mean=0;size_t many=0;
+        for(size_t i=0;i<a.rgb.size();++i) {
+            const int d=std::abs(int(a.rgb[i]>>8&255)-int(b.rgb[i]>>8&255));
+            mean+=d;many+=d>20;
+        }
+        mean/=a.rgb.size();
+        const double share=100.*many/a.rgb.size();
+        std::printf("%s: average change %.2f, %.2f percent by more than 20.\n",what,mean,share);
+        return mean<=.5 && share<=.2;
+    };
+    s.restart();
+    for(int i=0;i<10;++i) {s.look(0,.3f,&clouds);s.draw(0,.35f,100);}
+    // The game camera looks down for so long that the directions above it
+    // are only refreshed in turns. The eye still sees the horizon.
+    s.look(0,-.9f,nullptr);
+    for(int i=0;i<5;++i) s.draw(0,1,2400);
+    for(int i=0;i<4;++i) s.draw(0,1,16);
+    const auto before=s.draw(0,1,16);
+    f.frame.separated=false;const auto single=s.draw(0,1,16);
+    f.frame.separated=true;const auto after=s.draw(0,1,16);
+    bool steady=compare(before,single,"Capture without a separated scene");
+    steady=compare(before,after,"Capture after it") && steady;
+    // What the game draws in front of its own sky stays visible.
+    s.look(0,.3f,&clouds);s.draw(0,0,16);
+    for(UINT y=100;y<140;++y) for(UINT x=240;x<280;++x) f.rgb[y*W+x]=red;
+    f.upload();
+    f.frame.separated=false;const auto effects=s.draw(0,0,16);f.frame.separated=true;
+    expect(effects.at(260,120)==red,"The borrowed sky covered an effect");
+    expect(steady,"The sky flashes in a capture without a separated scene");
+}
+void steadySky(Fixture& f,bool full) {
+    const auto saved=f.frame;
+    SteadySky s(f);
+    // Collect every failure, a single run then shows all of them.
+    std::string failed;
+    auto run=[&](auto&& test) {try {test();} catch(const std::exception& e) {failed+=(failed.empty()?"":" | ")+std::string(e.what());}};
+    run([&]{agedSkyDetail(s,false,full?500:2100,full?190000:96000);});
+    run([&]{agedSkyDetail(s,true,full?500:2100,full?190000:96000);});
+    run([&]{skyWhileTurning(s,full?360:70);});
+    run([&]{skyBesideDriftingClouds(s,full?900:220);});
+    run([&]{guessedSky(s,full?300:40);});
+    run([&]{unseparatedCapture(s);});
+    if(full) run([&]{fadingSky(s);});
+    // Last, because it cannot be undone: a device that cannot filter ages.
+    run([&]{
+        expect(f.lit.withoutSkyAges(),"The ages were not in use before");
+        std::puts("Without the ages:");
+        if(full) agedSkyDetail(s,false,500,190000);
+        agedSkyDetail(s,true,full?500:2100,full?190000:40000);
+    });
+    f.frame=saved;
+    expect(failed.empty(),failed.c_str());
+    std::puts("PASS: remembered, drifting, fading, guessed and borrowed sky stay steady.");
+}

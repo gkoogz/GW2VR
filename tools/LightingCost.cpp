@@ -2,6 +2,9 @@
 // Default: wall time for a warmed WARP eye, excluding shader creation,
 // file reads, initial uploads, measurement and readback. With --gpu,
 // measure the shared lighting work and one eye separately with timestamps.
+// With --gpu the last column is the second eye of the same capture, which
+// reuses the sky work of the first. A pair is the sum of both columns.
+// --all-sky first looks around, so the sky memory covers all directions.
 // --gpu-spaced isolates successive eyes by two seconds, including warmup.
 // Neither mode measures a complete game frame or headset FPS.
 // --compare runs both lighting programs on the same input in alternating
@@ -35,7 +38,7 @@ struct Cost {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
-    ComPtr<ID3D11Query> interval,stamp[3];
+    ComPtr<ID3D11Query> interval,stamp[4];
     LitStereo candidate;
     std::unique_ptr<LitStereo> general;
     explicit Cost(bool hardware) {
@@ -109,7 +112,7 @@ struct Cost {
         ctx->Unmap(copy.Get(),0);
         return data;
     }
-    void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced,bool compare,bool combined) {
+    void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced,bool compare,bool combined,bool allSky) {
         std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
         Sample scene{};
         scene.separated=true;
@@ -202,6 +205,22 @@ struct Cost {
         const auto layer=!combined && std::filesystem::exists(prefix+"refracted-depth.f32")
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         const unsigned choices=compare?2:1;
+        if(allSky) {
+            const auto game=s.camera;
+            constexpr float looks[][2]={{0,0},{1.05f,0},{2.09f,0},{3.14f,0},{4.19f,0},{5.24f,0},{0,1.4f},{1.57f,1.4f},{0,-1.4f},{1.57f,-1.4f},
+                                       {.5f,.8f},{1.55f,.8f},{2.6f,.8f},{3.6f,.8f},{4.7f,.8f},{5.7f,.8f},{.5f,-.8f},{1.55f,-.8f},{2.6f,-.8f},{3.6f,-.8f},{4.7f,-.8f},{5.7f,-.8f}};
+            for(auto& a:looks) {
+                const float c=std::cos(a[1]),t=std::sin(a[1]);
+                s.camera.front[0]=std::sin(a[0])*c;s.camera.front[1]=t;s.camera.front[2]=std::cos(a[0])*c;
+                s.camera.up[0]=-std::sin(a[0])*t;s.camera.up[1]=c;s.camera.up[2]=-std::cos(a[0])*t;
+                ++s.sequence;s.capturedMs+=100;
+                ctx->CopyResource(z.Get(),nz.Get());
+                require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                    depthTarget.Get(),true,0,layer),"look around");
+                finish();
+            }
+            s.camera=game;s.capturedMs+=2000;
+        }
         std::vector<uint32_t> colorControl,depthControl;
         for(unsigned step=0;step<(count+2)*choices;++step) {
             const unsigned i=step/choices,order=step%choices;
@@ -231,6 +250,12 @@ struct Cost {
             if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
             if(interval) {
                 ctx->End(stamp[2].Get());
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                    depthTarget.Get(),true,1,layer),"second eye");
+                if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
+                ctx->End(stamp[3].Get());
                 ctx->End(interval.Get());
             }
             finish();
@@ -263,12 +288,13 @@ struct Cost {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
             require(ctx->GetData(interval.Get(),&freq,sizeof(freq),0)==S_OK && !freq.Disjoint && freq.Frequency,
                     "unreliable GPU clock");
-            UINT64 t[3]{};
-            for(unsigned k=0;k<3;++k)
+            UINT64 t[4]{};
+            for(unsigned k=0;k<4;++k)
                 require(ctx->GetData(stamp[k].Get(),&t[k],sizeof(t[k]),0)==S_OK,"missing GPU timestamp");
-            require(t[0]<=t[1] && t[1]<=t[2],"nonmonotonic GPU clock");
+            require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[3],"nonmonotonic GPU clock");
             const double scale=1000./double(freq.Frequency);
-            std::printf("%u,%u,%u,%u,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,double(t[2]-t[1])*scale);
+            std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
+                        double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
         }
     }
 };
@@ -281,23 +307,25 @@ int main(int argc,char** argv) try {
     if(compare) ++start;
     const bool combined=compare && argc>start && std::string(argv[start])=="--combined";
     if(combined) ++start;
+    const bool allSky=!compare && argc>start && std::string(argv[start])=="--all-sky";
+    if(allSky) ++start;
     unsigned world=0,display=0;
     if(argc>=start+3 && std::string(argv[start])=="--scale") {
         world=std::stoul(argv[start+1]);display=std::stoul(argv[start+2]);
         require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
         start+=3;
     }
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--all-sky] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     Cost app(hardware);
     if(compare) std::printf("variant,specialized,");
-    std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms":"pose,width,height,repeat,ms");
+    std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
-        app.run(pose,repeats,world,display,spaced,compare,combined);
+        app.run(pose,repeats,world,display,spaced,compare,combined,allSky);
     }
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
