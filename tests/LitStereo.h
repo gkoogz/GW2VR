@@ -4141,6 +4141,12 @@ public:
         return c.mask.fraction;
     }
     bool canResolve() const noexcept {return responsePS_ && linear_ && constants_ && vs_;}
+    // Whether finishEye would give this frame its display response. A caller
+    // that draws the world into a picture of its own asks this first.
+    bool grades(const Sample& frame) const {
+        return frame.separated && responsePS_ && effectBlend_ && gainPS_ &&
+               format(frame.displayCurve.Get(),7,1)==DXGI_FORMAT_R32G32B32A32_FLOAT;
+    }
     // Both routes end here. With separate scene and display surfaces we
     // can grade and reconstruct in one draw, with no full-eye copy.
     void resolveWorld(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,

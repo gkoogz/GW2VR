@@ -2668,6 +2668,123 @@ void worldResolve(Fixture& f) {
            !scratch.get(0).color && !scratch.get(1).color,"Accepted a single eye");
 }
 
+// An eye of full size can be finished in two ways: in the headset picture
+// itself, which needs a copy of the whole eye to read from, or from a world
+// picture of the add-on's own straight into the headset picture. Both must
+// show the same colours, whatever the headset picture held before.
+void finishRoutes(Fixture& f) {
+    constexpr UINT n=96;
+    const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    std::vector<uint32_t> eye(size_t(n)*n),stale(size_t(n)*n,0x40c020f0);
+    for(UINT y=0;y<n;++y) for(UINT x=0;x<n;++x)
+        eye[size_t(y)*n+x]=0xff000000u|((x*255/(n-1))<<16)|((y*255/(n-1))<<8)|((x*7+y*13)&255);
+    float bend[28]{};
+    for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+    float neutral[28]{};
+    auto staging=f.texture(n,n,format,0);
+    auto read=[&](ID3D11Texture2D* from) {
+        f.ctx->CopyResource(staging.Get(),from);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"Finished eye readback");
+        std::vector<uint32_t> out(size_t(n)*n);
+        for(UINT y=0;y<n;++y) std::memcpy(out.data()+size_t(y)*n,static_cast<const char*>(m.pData)+y*m.RowPitch,n*4);
+        f.ctx->Unmap(staging.Get(),0);
+        return out;
+    };
+    WorldSurface own;
+    expect(own.prepare(f.device.Get(),format,{{{n,n},{n,n}}}),"Own world picture unavailable");
+    unsigned changed=0;
+    for(const float* values:{neutral,bend}) {
+        Sample frame=f.frame;
+        frame.separated=true;
+        frame.displayCurve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,values,7,1);
+        // In place, as an eye of full size is finished today.
+        auto direct=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> target;
+        check(f.device->CreateRenderTargetView(direct.Get(),nullptr,&target),"Headset picture");
+        f.ctx->UpdateSubresource(direct.Get(),0,nullptr,eye.data(),4*n,0);
+        expect(f.lit.finishEye(f.ctx.Get(),target.Get(),n,n,frame),"Display response failed");
+        const auto a=read(direct.Get());
+        // From the own picture into a headset picture with old content.
+        auto shown=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> display;
+        check(f.device->CreateRenderTargetView(shown.Get(),nullptr,&display),"Headset picture");
+        f.ctx->UpdateSubresource(shown.Get(),0,nullptr,stale.data(),4*n,0);
+        const auto scene=own.get(0);
+        ComPtr<ID3D11Resource> image;
+        scene.color->GetResource(&image);
+        f.ctx->UpdateSubresource(image.Get(),0,nullptr,eye.data(),4*n,0);
+        f.lit.resolveWorld(f.ctx.Get(),display.Get(),n,n,scene.view,n,n,frame.displayCurve.Get());
+        const auto b=read(shown.Get());
+        for(size_t i=0;i<a.size();++i) {
+            expect((a[i]&0xffffff)==(b[i]&0xffffff),"The two ways to finish an eye show different colours");
+            changed+=(a[i]&0xffffff)!=(eye[i]&0xffffff);
+        }
+    }
+    std::printf("PASS: an eye finished in place and from its own picture, %u x %u, two curves, same colours (%u changed by the curve).\n",
+                n,n,changed);
+}
+
+// What the last pass of one eye costs on the real GPU either way, at the
+// size of the headset. A B interleaved, since another program uses the card.
+void finishCost() {
+    Fixture f(true);
+    constexpr UINT n=3036;
+    constexpr unsigned passes=20,rounds=6;
+    const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    float bend[28]{};
+    for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+    Sample frame=f.frame;
+    frame.separated=true;
+    frame.displayCurve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,bend,7,1);
+    auto shown=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> display;
+    check(f.device->CreateRenderTargetView(shown.Get(),nullptr,&display),"Headset picture");
+    WorldSurface own;
+    expect(own.prepare(f.device.Get(),format,{{{n,n},{n,n}}}),"Own world picture unavailable");
+    const auto scene=own.get(0);
+    const float grey[4]{.3f,.5f,.7f,1};
+    f.ctx->ClearRenderTargetView(display.Get(),grey);
+    f.ctx->ClearRenderTargetView(scene.color,grey);
+    ComPtr<ID3D11Query> clock,from,to;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    check(f.device->CreateQuery(&q,&clock),"GPU clock");
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    check(f.device->CreateQuery(&q,&from),"GPU stamp");
+    check(f.device->CreateQuery(&q,&to),"GPU stamp");
+    auto timed=[&](bool ownPicture) {
+        f.ctx->Begin(clock.Get());
+        f.ctx->End(from.Get());
+        for(unsigned i=0;i<passes;++i) {
+            if(ownPicture) f.lit.resolveWorld(f.ctx.Get(),display.Get(),n,n,scene.view,n,n,frame.displayCurve.Get());
+            else expect(f.lit.finishEye(f.ctx.Get(),display.Get(),n,n,frame),"Display response failed");
+        }
+        f.ctx->End(to.Get());
+        f.ctx->End(clock.Get());
+        f.ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+        UINT64 a{},b{};
+        bool ready=false;
+        for(unsigned i=0;i<4000 && !ready;++i) {
+            ready=f.ctx->GetData(clock.Get(),&d,sizeof d,0)==S_OK && f.ctx->GetData(from.Get(),&a,sizeof a,0)==S_OK &&
+                  f.ctx->GetData(to.Get(),&b,sizeof b,0)==S_OK;
+            if(!ready) Sleep(1);
+        }
+        expect(ready && d.Frequency,"GPU time of the last pass");
+        return d.Disjoint ? -1. : 1000.*double(b-a)/double(d.Frequency)/passes;
+    };
+    timed(false);timed(true);
+    std::vector<double> a,b;
+    for(unsigned i=0;i<rounds;++i) {
+        const double x=timed(false),y=timed(true);
+        if(x>0 && y>0) {a.push_back(x);b.push_back(y);}
+    }
+    expect(a.size()>=3,"The GPU clock was interrupted too often");
+    std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+    std::printf("Last pass of one eye at %u px, GPU ms, median / cheapest of %u rounds. In the headset picture (copy and response) "
+                "%.3f / %.3f, from the own picture (response) %.3f / %.3f.\n",n,unsigned(a.size()),a[a.size()/2],a[0],b[b.size()/2],b[0]);
+}
+
 void pointerStereo(bool hardware=false) {
     Fixture f(hardware);
     f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
@@ -4696,6 +4813,7 @@ int main(int argc,char** argv) try {
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
+    if(gpu && command=="--finish") {finishCost();return 0;}
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
         hudSweep(gpu,argc==3?argv[2]:"");return 0;
@@ -4850,7 +4968,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
-    worldResolve(f);visibleLens(f);
+    worldResolve(f);finishRoutes(f);visibleLens(f);
     stereo(f);
     screenInputs(f);
     reflectedPattern(f);

@@ -557,6 +557,108 @@ void directProjection(Renderer& r) {
     }
 }
 
+// A headset picture as headset software hands it out: no fixed type,
+// viewed as sRGB. Display-encoded materials go straight into it.
+struct Picture {
+    ComPtr<ID3D11Texture2D> image,staging;
+    ComPtr<ID3D11RenderTargetView> target;
+    Picture(ID3D11Device* device,bool open,UINT w,UINT h) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=open?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        view.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;view.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+        expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&image)) &&
+               SUCCEEDED(device->CreateRenderTargetView(image.Get(),&view,&target)),"Headset picture");
+        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;
+        expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&staging)),"Headset picture readback");
+    }
+    std::vector<uint32_t> read(ID3D11DeviceContext* ctx,UINT w,UINT h) {
+        ctx->CopyResource(staging.Get(),image.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        expect(SUCCEEDED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)),"Headset picture bytes");
+        std::vector<uint32_t> out(size_t(w)*h);
+        for(UINT y=0;y<h;++y) std::memcpy(out.data()+size_t(y)*w,static_cast<const BYTE*>(mapped.pData)+y*mapped.RowPitch,w*4);
+        ctx->Unmap(staging.Get(),0);
+        return out;
+    }
+};
+Eye plainEye() {
+    Eye eye;
+    eye.up=.6f;eye.down=-.6f;eye.position[0]=.032f;eye.left=-1;eye.right=1;
+    return eye;
+}
+// The scratch target and its copy of the whole eye are only for a picture
+// of a fixed type. Both ways must leave the same bytes in the picture.
+void plainTarget(Renderer& r,uint32_t centre) {
+    Picture fixed(r.device.Get(),false,width,height),open(r.device.Get(),true,width,height);
+    const auto eye=plainEye();
+    r.native.draw(r.ctx.Get(),fixed.target.Get(),width,height,eye,false,true,false,true);
+    expect(r.native.submission().eyeCopies==1,"A picture of a fixed type was not filled by one copy");
+    const auto a=fixed.read(r.ctx.Get(),width,height);
+    r.native.draw(r.ctx.Get(),open.target.Get(),width,height,eye,false,true,false,true);
+    expect(r.native.submission().eyeCopies==0 && r.native.submission().eyeCopiesSaved==1,
+           "A picture without a fixed type was still copied");
+    const auto b=open.read(r.ctx.Get(),width,height);
+    size_t lit=0;
+    for(auto v:b) lit+=v==centre;
+    expect(a==b,"Drawing into the headset picture itself changed it");
+    expect(lit>1000,"The display-encoded square is missing from the headset picture");
+}
+// Real GPU, real size: what one pass of one eye costs either way. The
+// fixture has a single draw, so the difference is the copy and nothing else.
+void plainCost(Renderer& r) {
+    constexpr UINT side=3036;
+    auto draw=fixture(false);
+    SurfaceMesh mesh;
+    replaySnapshots({draw},&mesh);
+    draw.displayEncoded=true;
+    r.native.init(r.device.Get(),{draw},mesh);
+    expect(r.native.count()==1 && !r.native.failed(),"Encoded material rejected");
+    Picture fixed(r.device.Get(),false,side,side),open(r.device.Get(),true,side,side);
+    ComPtr<ID3D11Query> clock,from,to;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    expect(SUCCEEDED(r.device->CreateQuery(&q,&clock)),"GPU clock");
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    expect(SUCCEEDED(r.device->CreateQuery(&q,&from)) && SUCCEEDED(r.device->CreateQuery(&q,&to)),"GPU stamps");
+    const auto eye=plainEye();
+    constexpr unsigned passes=20,rounds=6;
+    auto timed=[&](Picture& p) {
+        r.ctx->Begin(clock.Get());
+        r.ctx->End(from.Get());
+        for(unsigned i=0;i<passes;++i) r.native.draw(r.ctx.Get(),p.target.Get(),side,side,eye,false,true,false,true);
+        r.ctx->End(to.Get());
+        r.ctx->End(clock.Get());
+        r.ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};
+        UINT64 a{},b{};
+        // The clock can be known before the two stamps are.
+        bool ready=false;
+        for(unsigned i=0;i<4000 && !ready;++i) {
+            ready=r.ctx->GetData(clock.Get(),&f,sizeof f,0)==S_OK && r.ctx->GetData(from.Get(),&a,sizeof a,0)==S_OK &&
+                  r.ctx->GetData(to.Get(),&b,sizeof b,0)==S_OK;
+            if(!ready) Sleep(1);
+        }
+        expect(ready && f.Frequency,"GPU time of the pass");
+        return f.Disjoint ? -1. : 1000.*double(b-a)/double(f.Frequency)/passes;
+    };
+    timed(fixed);timed(open); // first use
+    std::vector<double> a,b;
+    for(unsigned i=0;i<rounds;++i) {
+        const double x=timed(fixed),y=timed(open);
+        if(x>0 && y>0) {a.push_back(x);b.push_back(y);}
+    }
+    expect(a.size()>=3,"The GPU clock was interrupted too often");
+    std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+    // Bytes in the two pictures after the last pass.
+    const bool same=fixed.read(r.ctx.Get(),side,side)==open.read(r.ctx.Get(),side,side);
+    std::printf("One solid pass of one eye at %u px, GPU ms, median / cheapest of %u rounds. Scratch and copy %.3f / %.3f, "
+                "drawn into the picture %.3f / %.3f. Same bytes %s.\n",side,unsigned(a.size()),a[a.size()/2],a[0],
+                b[b.size()/2],b[0],same?"yes":"NO");
+    expect(same,"The two ways left different pictures");
+}
 void replay(Renderer& r,bool nearLast) {
     auto draw=fixture(nearLast);
     SurfaceMesh mesh;
@@ -606,6 +708,7 @@ void replay(Renderer& r,bool nearLast) {
     r.native.init(r.device.Get(),{draw},mesh);
     r.verify(-1,false,mid);
     r.verify(1,false,mid);
+    plainTarget(r,mid);
     draw.instances.pop_back();
     r.native.init(r.device.Get(),{draw},mesh);
     expect(!r.native.count(),"Accepted truncated instance buffer");
@@ -626,6 +729,13 @@ int main(int argc,char** argv) try {
         if(!gpu.device) return 77;
         positionTextures(gpu);
         expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost position map device");
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--plain-hardware")) {
+        Renderer gpu(D3D_DRIVER_TYPE_HARDWARE);
+        if(!gpu.device) return 77;
+        plainCost(gpu);
+        expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost plain picture device");
         return 0;
     }
     expect(argc==1,"Unrecognised instance test option");
