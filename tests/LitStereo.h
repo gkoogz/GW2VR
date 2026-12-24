@@ -1131,6 +1131,83 @@ float3 sourceToEye(uint2 pixel,float z) {
     float3 r=float3(slope,-1)*z-origin;
     return r+2*cross(-q.xyz,cross(-q.xyz,r)+q.w*r);
 }
+// One source pixel as a small quad in the eye image. A neighbour on the
+// same surface pulls the shared edge to the midpoint of the two centres,
+// so a tilted surface stays closed however far its pixels move apart.
+struct Footprint {
+    float2 at,size;       // centre and the plain upright size, in eye pixels
+    float2 right,left,down,up; // half steps, all along source +x or +y
+    float w;
+    float4 other;         // axial distance of the joined neighbours, or 0
+};
+bool eyePixel(uint2 p,float z,out float2 at,out float w) {
+    float3 r=sourceToEye(p,z);
+    w=-r.z;
+    at=0;
+    if(!(w>=.08 && isfinite(w))) return false;
+    float2 uv=(r.xy/w-tangents.xz)/(tangents.yw-tangents.xz);
+    at=float2(uv.x,1-uv.y)*targetSize;
+    return true;
+}
+// Inverse distance is linear across a plane, similar depth is not enough:
+// neighbouring twigs, leaves and blades are often centimetres apart. Join
+// a gentle step, or a steep one that continues the slope beside it.
+float inverseDepth(int2 p) {
+    if(any(p<0) || any(p>=int2(sourceSize))) return 0;
+    float d=sourceDepth.Load(int3(p,0));
+    float z=d*zFar;
+    return z>=.08 && d<.998 ? 1/z : 0;
+}
+bool sameSurface(float before,float a,float b,float after,float gentle) {
+    if(!(a>0 && b>0)) return false;
+    float step=b-a,limit=gentle*min(a,b);
+    if(abs(step)<=1.2*limit) return true;
+    if(abs(step)>24*limit) return false;
+    float2 beside=float2(before>0?a-before:0,after>0?after-b:0)/step;
+    return any(beside>=.5 && beside<=2);
+}
+bool footprint(uint2 p,float z,out Footprint o) {
+    o=(Footprint)0;
+    if(!eyePixel(p,z,o.at,o.w)) return false;
+    // A projected texel can cover several centres when the headset is
+    // closer than the monitor camera. Bound work near the viewer.
+    o.size=clamp(2*lens*targetSize/((tangents.yw-tangents.xz)*sourceSize)*(z/o.w),1,3);
+    float2 half0[2]={float2(.5*o.size.x,0),float2(0,.5*o.size.y)};
+    float2 ahead[2]={half0[0],half0[1]},behind[2]={half0[0],half0[1]};
+    // An effect layer has no surface of its own to follow.
+    [branch] if((flags&32u)==0) {
+        float mid=1/z;
+        [unroll] for(int k=0;k<2;++k) {
+            int2 e=int2(k==0,k==1);
+            float a=inverseDepth(int2(p)-e),b=inverseDepth(int2(p)+e);
+            float gentle=2*(k?lens.y/sourceSize.y:lens.x/sourceSize.x);
+            float aa=inverseDepth(int2(p)-2*e),bb=inverseDepth(int2(p)+2*e);
+            float2 at;float w;
+            bool front=sameSurface(a,mid,b,bb,gentle) && eyePixel(uint2(int2(p)+e),1/b,at,w);
+            if(front) {ahead[k]=.5*(at-o.at);o.other[2*k]=w;}
+            bool back=sameSurface(aa,a,mid,b,gentle) && eyePixel(uint2(int2(p)-e),1/a,at,w);
+            if(back) {behind[k]=.5*(o.at-at);o.other[2*k+1]=w;}
+            // The free edge of a surface keeps its slant and never
+            // reaches past the pixel's own half.
+            float reach=.5*o.size[k];
+            if(front && !back) behind[k]=ahead[k]*min(1,reach/max(length(ahead[k]),1e-5));
+            if(back && !front) ahead[k]=behind[k]*min(1,reach/max(length(behind[k]),1e-5));
+        }
+    }
+    o.right=ahead[0];o.left=behind[0];o.down=ahead[1];o.up=behind[1];
+    return true;
+}
+// Position in the quad, -1 to 1 along each source axis.
+float2 within(Footprint f,float2 pixel) {
+    float2 e=pixel-f.at;
+    float2 x=f.right+f.left,y=f.down+f.up;
+    float2 s=float2(e.x*y.y-e.y*y.x,x.x*e.y-x.y*e.x)*sign(x.x*y.y-x.y*y.x);
+    x=s.x>=0?f.right:f.left;
+    y=s.y>=0?f.down:f.up;
+    float area=x.x*y.y-x.y*y.x;
+    if(abs(area)<1e-4) return 9;
+    return float2(e.x*y.y-e.y*y.x,x.x*e.y-x.y*e.x)/area;
+}
 uint addressBits() {return max(1u,firstbithigh(sourceSize.x*sourceSize.y-1)+1u);}
 void propose(int2 at,uint key,float w,int2 source,float z) {
     if(any(at<0) || any(at>=int2(targetSize))) return;
@@ -1154,12 +1231,10 @@ void scatter(uint3 index:SV_DispatchThreadID) {
         if(!(solid>0) || (solid<.998 && z>solid*zFar+max(.035,.004*z))) return;
         if(!any(world.Load(int3(p,0))>0)) return;
     } else if(!(z>=.08 && d<.998) || coveredByEffect(int2(p),d)) return;
-    float3 r=sourceToEye(p,z);
-    float w=-r.z;
-    if(!(w>=.08 && isfinite(w))) return;
-    float2 extent=tangents.yw-tangents.xz;
-    float2 uv=(r.xy/w-tangents.xz)/extent;
-    float2 dst=float2(uv.x,1-uv.y)*targetSize;
+    Footprint f;
+    if(!footprint(p,z,f)) return;
+    float w=f.w;
+    float2 dst=f.at;
     if(!all(dst>=0 && dst<targetSize)) return;
     // One deterministic 32-bit winner. Keep the exact source address.
     // Use remaining bits to sort by logarithmic distance. Re-evaluate
@@ -1168,16 +1243,19 @@ void scatter(uint3 index:SV_DispatchThreadID) {
     uint limit=(1u<<(32u-bits))-1u;
     uint rank=1u+uint(saturate((14-log2(w))/18)*(limit-1u));
     uint key=(rank<<bits)|(p.x+p.y*sourceSize.x);
-    // A projected texel can cover several centres when the headset is
-    // closer than the monitor camera. Bound work near the viewer.
-    float2 span=clamp(2*lens*targetSize/(extent*sourceSize)*(z/w),1,3);
-    int2 lo=int2(floor(dst+.5-.5*span));
-    int2 hi=int2(ceil(dst-.5+.5*span))-1;
     int2 centre=int2(dst);
-    lo=min(lo,centre); hi=max(hi,centre);
-    [branch] if(all(hi==lo)) {propose(centre,key,w,p,z);return;}
+    propose(centre,key,w,p,z);
+    float2 reach=min(max(abs(f.right),abs(f.left))+max(abs(f.down),abs(f.up)),4);
+    int2 lo=max(0,int2(ceil(dst-reach-.5)));
+    int2 hi=min(int2(targetSize)-1,int2(floor(dst+reach-.5)));
     [loop] for(int y=lo.y;y<=hi.y;++y)
-        [loop] for(int x=lo.x;x<=hi.x;++x) propose(int2(x,y),key,w,p,z);
+        [loop] for(int x=lo.x;x<=hi.x;++x) {
+            int2 at=int2(x,y);
+            float2 e=within(f,at+.5);
+            // Shared corners of a curved sheet do not meet exactly.
+            float2 edge=float2((e.x>=0?f.other.x:f.other.y)>0,(e.y>=0?f.other.z:f.other.w)>0);
+            if(any(at!=centre) && all(abs(e)<=1+.15*edge)) propose(at,key,w,p,z);
+        }
 }
 struct Filled {float4 rgb:SV_Target;float depth:SV_Depth;};
 Filled resolveCoverage(float4 pixel:SV_Position) {
@@ -1186,12 +1264,38 @@ Filled resolveCoverage(float4 pixel:SV_Position) {
     uint id=key&((1u<<addressBits())-1u);
     uint2 p=uint2(id%sourceSize.x,id/sourceSize.x);
     float z=toMetres(sourceDepth.Load(int3(p,0)));
-    float w=-sourceToEye(p,z).z;
+    Footprint f;
     float3 rgb=world.Load(int3(p,0)).rgb;
-    if(!(w>=.08 && isfinite(w) && all(isfinite(rgb)))) discard;
+    if(!(footprint(p,z,f) && all(isfinite(rgb)))) discard;
+    // Blend towards the joined neighbours instead of repeating blocks.
+    float2 at=within(f,pixel.xy);
+    at=all(at==9)?0:clamp(at,-1,1);
+    float2 share=.5*abs(at);
+    float2 beside=float2(at.x>=0?f.other.x:f.other.y,at.y>=0?f.other.z:f.other.w);
+    if(!(beside.x>0)) share.x=0;
+    if(!(beside.y>0)) share.y=0;
+    float3 colour=linearColor(rgb);
+    float inverse=1/f.w;
+    [branch] if(any(share>0)) {
+        int2 side=at>=0?1:-1;
+        int2 a=int2(p)+int2(side.x,0),b=int2(p)+int2(0,side.y),c=int2(p)+side;
+        float3 x=share.x>0?world.Load(int3(a,0)).rgb:rgb,y=share.y>0?world.Load(int3(b,0)).rgb:rgb;
+        x=all(isfinite(x))?linearColor(x):colour;
+        y=all(isfinite(y))?linearColor(y):colour;
+        // The corner texel counts only if it lies on the same sheet.
+        float flat=inverseDepth(a)+inverseDepth(b)-1/z,corner=inverseDepth(c);
+        float3 xy=x+y-colour;
+        if(all(share>0) && abs(corner-flat)<=.01*flat) {
+            float3 raw=world.Load(int3(c,0)).rgb;
+            if(all(isfinite(raw))) xy=linearColor(raw);
+        }
+        colour=max(0,lerp(lerp(colour,x,share.x),lerp(y,xy,share.x),share.y));
+        if(share.x>0) inverse+=share.x*(1/beside.x-1/f.w);
+        if(share.y>0) inverse+=share.y*(1/beside.y-1/f.w);
+    }
     Filled o;
-    o.depth=.08/w;
-    o.rgb=float4(displayColor(linearColor(rgb)),1);
+    o.depth=.08*inverse;
+    o.rgb=float4(displayColor(colour),1);
     if((flags&32u)!=0) {
         float a=world.Load(int3(p,0)).a;
         float weight=max(a,max(rgb.r,max(rgb.g,rgb.b)));
