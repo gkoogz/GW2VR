@@ -354,8 +354,8 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         io.KeyCtrl=held(VK_CONTROL);
         io.KeyShift=held(VK_SHIFT);
         io.KeyAlt=held(VK_MENU);
+        window::frameButtons();
         ImGui::NewFrame();
-        window::buttonsSeen();
     }
     run(RT_Render);
     showNotice(now);

@@ -224,9 +224,13 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
 }
 }
 std::mutex& inputLock() noexcept { return inputs; }
-void buttonsSeen() noexcept {
-    for(int b=0;b<5;++b) if(released&(1u<<b)) ImGui::GetIO().MouseDown[b]=false;
-    unseen=released=0;
+void frameButtons() noexcept {
+    // Presses the last frame has read may come up now. A click that is new to
+    // this frame stays down for all of it, or the menu would see it pressed
+    // and not held at the same time.
+    for(int b=0;b<5;++b) if(released&~unseen&(1u<<b)) ImGui::GetIO().MouseDown[b]=false;
+    released&=unseen;
+    unseen=0;
 }
 HWND current() noexcept { return window; }
 void attach(HWND w) noexcept {
