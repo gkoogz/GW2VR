@@ -1,5 +1,6 @@
 // Physical and WARP tests of the production True VR compositor. No game,
 // headset or recorded pixels are needed. Coordinates are client pixels.
+#include "EyeWarp.h"
 #include "HudDraw.h"
 #include "PointerRig.h"
 #include "HudExtract.h"
@@ -1572,11 +1573,11 @@ struct Fixture {
         }
     }
     // Depth of a scene for one eye, from a function of the sight line.
-    template<class Metres> ComPtr<ID3D11ShaderResourceView> scenery(const Eye& e,Metres&& metres,unsigned size=W) {
+    template<class Metres> ComPtr<ID3D11ShaderResourceView> scenery(const Eye& e,Metres&& metres,unsigned size=W,bool raw=false) {
         std::vector<float> data(size_t(size)*size);
         for(unsigned y=0;y<size;++y)for(unsigned x=0;x<size;++x) {
             const float z=metres(e.left+(x+.5f)/size*(e.right-e.left),e.up+(y+.5f)/size*(e.down-e.up));
-            data[size_t(y)*size+x]=z>0?.08f/z:0;
+            data[size_t(y)*size+x]=raw?z:z>0?.08f/z:0;
         }
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width=desc.Height=size;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
@@ -1638,6 +1639,9 @@ struct Fixture {
         a=count(1,hud,full,clear);b=count(2,hud,full,clear);
         const unsigned missing=count(2,hud,full,empty),covered=count(2,hud,full,behind);
         std::printf("Hidden by the game: hiding %u, restoring %u, half covered %u, nothing known %u.\n",a,b,covered,missing);
+        // Past the edge of a moved picture nothing is known, not even sky.
+        const auto past=scenery(e,[](float,float){return -.08f;},W,true);
+        expect(!count(2,hud,full,{past.Get(),e,true}),"A hidden name shows past the edge of the picture");
         expect(!a && about(b,1) && about(covered,.5f) && !missing,"A name nobody saw is drawn without proof");
         // A wall that ends 5 m away covers more of the name for one eye.
         hud=plain();
@@ -1785,6 +1789,60 @@ struct Fixture {
         expect(!flips,"A name flickers when the head moves");
         // The depth itself moves by whole pixels, one is .0063 here.
         expect(worst<.009 && jump<.0075,"The edge of a cover jumps");
+    }
+    // The headset thread shows the stored picture from a newer pose. The
+    // edge of what covers a name must stay where that picture has it.
+    void slidingCover(){
+        NameCover keep;
+        lab::nameCover=1;
+        EyeWarp warp;
+        expect(warp.init(d.Get()),"Cannot move a picture");
+        const auto a=narrow();
+        struct Image {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> view;};
+        const auto image=[&](unsigned w,unsigned h,DXGI_FORMAT format,const void* data){
+            Image out;
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=w;desc.Height=h;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Format=format;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            const D3D11_SUBRESOURCE_DATA init{data,4*w,0};
+            check(d->CreateTexture2D(&desc,data?&init:nullptr,&out.texture),"Moved picture");
+            check(d->CreateRenderTargetView(out.texture.Get(),nullptr,&out.target),"Moved target");
+            check(d->CreateShaderResourceView(out.texture.Get(),nullptr,&out.view),"Moved view");
+            return out;
+        };
+        std::vector<UINT> colours(W*H);
+        for(unsigned y=0;y<H;++y)for(unsigned x=0;x<W;++x)colours[y*W+x]=x<W/2?0xff0000ffu:0xffff0000u;
+        const auto colour=image(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,colours.data());
+        const auto kept=image(W,H,DXGI_FORMAT_R16_FLOAT,nullptr),reached=image(W,H,DXGI_FORMAT_R16_FLOAT,nullptr);
+        const auto tiles=EyeWarp::tiles({W,H});
+        const auto nearest=image(tiles.width,tiles.height,DXGI_FORMAT_R32_FLOAT,nullptr);
+        const auto depth=scenery(a,[](float x,float){return x<0?5.f:60.f;});
+        expect(warp.store(c.Get(),depth.Get(),{W,H},kept.target.Get(),nearest.target.Get()),"Cannot keep depth");
+        const EyeWarp::Picture picture{colour.view.Get(),kept.view.Get(),nearest.view.Get(),{W,H},a};
+        const auto hud=plain();
+        const auto pair=present(hud,plainArt(*hud));
+        int worst=0;
+        for(float step:{-.02f,-.01f,0.f,.01f,.02f}) {
+            auto b=a;b.position[0]=step;
+            int edge[2]{};
+            for(int names=0;names<2;++names) {
+                expect(warp.draw(c.Get(),rt.Get(),W,H,b,picture,reached.target.Get()),"Cannot move the picture");
+                const HudDraw::Scene scene{reached.view.Get(),b,true};
+                if(names)expect(draw.draw(c.Get(),rt.Get(),W,H,b,b,hud->camera,pair,0,&scene),"No name");
+                c->CopyResource(read.Get(),dst.Get());
+                D3D11_MAPPED_SUBRESOURCE m{};
+                check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read moved picture");
+                const auto* row=reinterpret_cast<const UINT*>(static_cast<const char*>(m.pData)+size_t(m.RowPitch)*(H/2));
+                for(unsigned x=300;x<600;++x) {
+                    const bool there=names ? ((row[x]>>8)&255)>128 : ((row[x]>>16)&255)>128;
+                    if(there){edge[names]=int(x);break;}
+                }
+                c->Unmap(read.Get(),0);
+            }
+            std::printf("Head %+.0f mm: cover ends at %d, name starts at %d.\n",step*1000,edge[0],edge[1]);
+            worst=std::max(worst,std::abs(edge[0]-edge[1]));
+        }
+        expect(worst<=1,"The cover of a name slides across the picture");
     }
     // More labels than one draw holds. The farthest stay away, all else shows.
     void tooMany(){
@@ -2760,7 +2818,7 @@ int main(int argc,char** argv) try {
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover();
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover();f.slidingCover();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.namePass(1);

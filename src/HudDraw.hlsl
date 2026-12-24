@@ -12,7 +12,7 @@ cbuffer Placement:register(b0) {
     float4 coverSize; // of its picture, then 1 if nothing drawn is sky
 };
 Texture2D<float4> artwork:register(t0);
-Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn
+Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn, negative past the picture
 SamplerState linearClamp:register(s0);
 struct Vertex {
     float4 p:SV_Position;
@@ -147,16 +147,15 @@ float2 sightline(Vertex v) {
     float2 texel=at*coverSize.xy-.5,first=floor(texel),f=texel-first;
     float4 near=sceneDepth.Gather(linearClamp,(first+1)/coverSize.xy);
     float4 share=float4((1-f.x)*f.y,f.x*f.y,f.x*(1-f.y),(1-f.x)*(1-f.y));
-    float4 none=near<=0;
+    float4 known=near>0 || (near==0 && coverSize.z>0);
     float4 free=near*(v.test.x*v.spot.z)<=.08;
-    return float2(dot(share,free*(1-none)),dot(share,none));
+    return float2(dot(share,free*known),dot(share,1-known));
 }
 float4 visibleInk(Vertex v) {
     Ink ink=filteredInk(v);
     [branch] if(v.test.x<0)return ink.seen;
     float2 view=sightline(v);
-    if(coverEye.w>1 && v.sheet.z>0)
-        return coverSize.z>0 ? ink.whole*(view.x+view.y):ink.whole*view.x+ink.seen*view.y;
+    if(coverEye.w>1 && v.sheet.z>0)return ink.whole*view.x+ink.seen*view.y;
     return ink.seen*(view.x+view.y);
 }
 float3 decode(float3 c) {

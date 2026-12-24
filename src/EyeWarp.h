@@ -35,10 +35,15 @@ public:
     // depth itself. Half floats are enough for a tenth of a pixel.
     bool store(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* copy,ID3D11RenderTargetView* nearest) noexcept;
     bool summarize(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* nearest) noexcept;
-    bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&) noexcept;
+    // `reached` gets the depth behind every pixel for the new pose, encoded
+    // like Picture::depth, negative past its edge. Whatever is drawn next can
+    // stand in the picture.
+    bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&,
+              ID3D11RenderTargetView* reached=nullptr) noexcept;
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*) noexcept;
+    void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*,
+              ID3D11RenderTargetView* second=nullptr) noexcept;
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> warp_,tiles_,spread_,keep_;
