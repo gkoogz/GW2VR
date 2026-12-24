@@ -345,6 +345,52 @@ void rememberedPieces(SteadySky& s) {
     std::printf("Two remembered pieces of sky, one a quarter darker: largest step between neighbouring pixels %d after 1 s, %d after 5 s.\n",most[0],most[1]);
     expect(most[0]<=4 && most[1]<=4,"A remembered piece of sky ends in a line");
 }
+// The game camera turns steadily, nine pictures a second, and each picture
+// differs a little from the one before, as exposure, clouds and the camera's
+// direction do in the game. The player looks at the sky the camera has just
+// left: no picture may leave its edge behind there.
+void skyLeftBehind(SteadySky& s) {
+    float gain=1;
+    const SteadySky::Paint smooth=[&](const float* d,float* c) {
+        const float g=(.6f+.3f*d[0])*gain;
+        c[0]=150*g;c[1]=180*g;c[2]=230*g;
+    };
+    s.restart();
+    int most=0,rest=0;
+    Image m;
+    auto steps=[&] {
+        int top=0;
+        // Between the upper border of what the camera saw and the haze of
+        // the horizon.
+        constexpr UINT y0=140,y1=220;
+        for(UINT y=y0;y<y1;++y) for(UINT x=0;x+1<W;++x) {
+            top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
+            if(y>y0) top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x,y-1)));
+        }
+        return top;
+    };
+    auto save=[&](const char* name) {
+        const char* folder=std::getenv("GW2VR_SKY_PICTURES");
+        if(!folder) return;
+        std::ofstream out(std::string(folder)+"/"+name+".ppm",std::ios::binary);
+        out<<"P6\n"<<m.w<<" "<<m.h<<"\n255\n";
+        for(const uint32_t p:m.rgb) for(int i=0;i<3;++i) out.put(char(p>>(8*i)&255));
+    };
+    // 60 degrees a second. The eye looks 69 degrees behind the heading.
+    float yaw=0;
+    for(int i=0;i<27;++i) {
+        yaw=i*.1164f;gain=i%2?1.f:.85f;
+        s.look(yaw,0,&smooth);
+        m=s.draw(-1.2f,.35f,110);
+        if(i>=16) most=std::max(most,steps());
+        if(i==24) save("turning");
+    }
+    // The turn has ended. Half a second later the eye still looks there.
+    for(int i=0;i<5;++i) {s.look(yaw,0,&smooth);m=s.draw(-1.2f,.35f,110);}
+    rest=steps();save("after-turn");
+    std::printf("Sky left behind by a turning camera, every second picture 15 %% darker: largest step between neighbouring pixels %d while turning, %d half a second after.\n",most,rest);
+    expect(most<=4 && rest<=4,"A game picture leaves its edge behind in the sky");
+}
 // Right after a half turn nothing is known of the land behind the player.
 // Whatever the eye then sees below the horizon must not be left empty.
 void behindAfterTurn(SteadySky& s) {
@@ -376,6 +422,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{guessedSky(s,full?300:40);});
     run([&]{skyThroughLeaves(s,full?160:90);});
     run([&]{rememberedPieces(s);});
+    run([&]{skyLeftBehind(s);});
     run([&]{behindAfterTurn(s);});
     run([&]{unseparatedCapture(s);});
     if(full) run([&]{fadingSky(s);});

@@ -608,11 +608,16 @@ void lastingSky(Fixture& f) {
     std::printf("Unwatched sky at day %06x, after nightfall elsewhere %06x, night %06x.\n",
                 noon&0xffffffu,late&0xffffffu,night&0xffffffu);
     expect(off(noon,day)<=2 && off(late,night)<=30,"A bright patch of day was left in the night sky");
-    // Real sky wins at once over everything remembered. The half known rim of
-    // the memory is averaged over seconds and may hold it back by a few steps.
+    // Real sky wins over everything remembered: at once in the game picture,
+    // and within three seconds beside it, where the picture enters the memory
+    // softly towards its edges so that it cannot leave an edge behind.
     face(-60);show(day,1);step(100);
-    {const auto fresh=render(turned(-60,.6f)).at(250,100);std::printf("New sky over the old %06x.\n",fresh&0xffffffu);
-    expect(off(fresh,day)<=8,"New sky did not replace the old");}
+    {const auto inside=render(turned(-20,.6f)).at(250,100),first=render(turned(-60,.6f)).at(250,100);
+    for(unsigned i=0;i<30;++i) {step(100);render(turned(-60,.6f));}
+    const auto fresh=render(turned(-60,.6f)).at(250,100);
+    std::printf("New sky over the old: %06x in the picture, beside it %06x at once and %06x after three seconds.\n",
+                inside&0xffffffu,first&0xffffffu,fresh&0xffffffu);
+    expect(off(inside,day)<=2 && off(fresh,day)<=8,"New sky did not replace the old");}
     // Above the game picture the colour of its upper edge goes on.
     ++v.map;face(0);v.lens={1,.6f};
     std::fill(f.depth.begin(),f.depth.end(),1.f);
@@ -1995,7 +2000,11 @@ void cloudBoundary(Fixture& f) {
     f.upload();
     auto turn=render();
     int worst=0;
-    for(UINT y=94;y<144;y++) for(UINT x=213;x<280;x++) {
+    // In the middle of the game picture. Within eight degrees of its upper
+    // edge a picture enters the memory only in part, so that it leaves no
+    // edge behind, and sky that changed completely in two seconds still
+    // shows there behind the trunk for some captures.
+    for(UINT y=132;y<182;y++) for(UINT x=213;x<290;x++) {
         int a=turn.at(x,y)&255,b=turn.at(x+1,y)&255;
         worst=std::max(worst,std::abs(a-b));
     }
@@ -2021,14 +2030,16 @@ void cloudBoundary(Fixture& f) {
             int delta=std::abs(int(bank.at(x,y)&255)-int(bank.at(x,y-1)&255));
             if(delta>jump) {jump=delta;px=x;py=y;}
         }
-    if(jump>13) {
+    // The join is a slope over the four degrees in which the game picture
+    // itself fades in: 136 steps of brightness at 15 a pixel at most here.
+    if(jump>15) {
         std::printf("Cloud join at %d %d",px,py);
         for(int y=py-6;y<=py+6;y++) std::printf(" %u",bank.at(px,y)&255);
         std::puts("");
     }
     std::printf("Two fully measured cloud banks, step %d/255, centres %d -> %d.\n",
                 jump,bank.at(250,67)&255,bank.at(250,128)&255);
-    expect(jump<=13 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
+    expect(jump<=15 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
            "A field-of-view boundary is visible between sky observations");
     // A high-pitch view places the bottom of the game image above
     // the horizon. Left and right sky differ, but the lower edge is

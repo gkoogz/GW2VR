@@ -933,8 +933,23 @@ void paintSky(uint3 tid:SV_DispatchThreadID) {
             InterlockedAdd(skyStats[2],1);
     }
     uint3 rgb=uint3(round(255*saturate(c)));
-    uint fresh=rgb.r|(rgb.g<<8)|(rgb.b<<16)|((1+uint(axisX.w)%120)<<24);
-    candidates[pixel]=fresh;
+    uint label=(1+uint(axisX.w)%120)<<24;
+    uint fresh=rgb.r|(rgb.g<<8)|(rgb.b<<16)|label;
+    // One sky, kept by direction. A game picture enters it at full strength
+    // in its middle only, and less and less towards its four edges. So no
+    // picture leaves an edge behind, however much brighter, darker or
+    // differently clouded it is than the last. Turns are mostly sideways:
+    // over the last twenty degrees there, three pictures of a quick turn
+    // share every direction and what differs between them evens out.
+    // At rest even the outermost rim follows the picture within seconds.
+    float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens)*rsqrt(dot(local,local));
+    float share=max(.08,smoothstep(0,.34,margin.x)*smoothstep(0,.14,margin.y));
+    uint blended=fresh;
+    [branch] if(kept && share<1) {
+        uint3 mixed=uint3(round(255*lerp(skyColor(kept),saturate(c),share)));
+        blended=mixed.r|(mixed.g<<8)|(mixed.b<<16)|label;
+    }
+    candidates[pixel]=blended;
     if(measure && (anchor==0 || compare)) skyAnchor[pixel/16]=fresh;
     if(measure && compare) {
         uint3 then=uint3(round(255*skyColor(anchor)));
@@ -956,10 +971,12 @@ RWTexture2DArray<float4> skyBase:register(u0);
 TextureCube<float4> radiance:register(t19);
 RWTexture2DArray<float2> timeBase:register(u6);
 TextureCube<float2> skyTime:register(t26);
-float measuredAperture(float3 local) {
+// Sine of the angle to the nearest edge of the game picture, inside positive.
+float apertureMargin(float3 local) {
     float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens);
-    return smoothstep(0,.07,min(margin.x,margin.y)*rsqrt(dot(local,local)));
+    return min(margin.x,margin.y)*rsqrt(dot(local,local));
 }
+float measuredAperture(float3 local) {return smoothstep(0,.07,apertureMargin(local));}
 float skySupport(uint v,float exposed) {
     float age=skyAge(v>>24);
     // The last 40 s fade into the estimate instead of vanishing at once.
@@ -1166,6 +1183,8 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     }
     float weight=sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
     result=lerp(result,float4(local.rgb/max(local.a,1e-6),1),weight);
+    // How much of this pixel is the game picture itself.
+    float direct=currentSky?enclosed:0,shown=0;
     if(local.a>.75) {
         float4 detail=radiance.SampleLevel(skyLinear,d,0);
         float blend=sharp*smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
@@ -1173,7 +1192,6 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // In a clear, current opening the source has more detail
         // than a cube texel. Keep the original filtered stars and fine
         // cloud edges. A reflected ray has no direct world image bound.
-        float direct=currentSky?enclosed:0;
         float4 raw=0;
         if(direct<1) raw=observedSky(d,at,face);
         [branch] if(direct>0) {
@@ -1183,7 +1201,9 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         }
         float3 fine=lerp(detail.rgb/max(detail.a,1e-6),raw.rgb,
                          density*smoothstep(.92,1,local.a)*raw.a);
-        result.rgb=lerp(result.rgb,fine,blend*smoothstep(.65,.99,detail.a));
+        float known=blend*smoothstep(.65,.99,detail.a);
+        result.rgb=lerp(result.rgb,fine,known);
+        shown=direct*known*density*smoothstep(.92,1,local.a)*raw.a;
     }
     // A coverage of one can be two different observations, with a hard
     // seam in the exact shape of the old occluder or lens. Use one time
@@ -1194,7 +1214,11 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         float spread=max(0,m.y-m.x*m.x);
         // The support is half precision. Allow for cancellation when
         // the entire neighbourhood is equally old.
-        float mixed=smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
+        // Fresh sky always meets older sky at the border of the game
+        // picture. Pictures enter the memory softly there, and the rim of
+        // the picture itself must not be blurred or cut off along it.
+        float rim=shown*shown*(1-smoothstep(.14,.24,apertureMargin(float3(ray.xy,-ray.z))));
+        float mixed=(1-rim)*smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
     return result;
