@@ -145,7 +145,7 @@ struct Result {
     std::map<std::string,double> gap;
     std::map<std::string,std::pair<unsigned,unsigned>> listed;
 };
-struct Options {double scene{.1},latency{.05},packets{1};bool exact{true},smooth{true},packetsOn{true},riders{true};double seconds{5},ignore{0};FILE* trace{};};
+struct Options {double scene{.1},latency{.05},packets{1};bool exact{true},smooth{true},packetsOn{true},riders{true},limbs{true},apart{};double seconds{5},ignore{0};FILE* trace{};};
 
 Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thing>& things,const Track& w,const Options& o,PlayerParts* keep=nullptr,double offset=0) {
     Result out;
@@ -222,12 +222,15 @@ Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thin
             auto f=std::make_shared<AnimationFrame>();
             f->time=ms(p);f->clock=1000*(p+offset+10);f->scene=scene;f->ordinal=++ordinal;f->registered=true;f->offeredAt=ms(t);
             f->camera=w.view(p);w.feet(p).write(f->player.position);f->player.valid=true;
-            for(size_t i=0;i<draws.size();++i) if(draws[i].animationSlot) {
+            // Every second packet can hold the player alone.
+            const bool his=o.apart && ordinal%2==0;
+            f->compact=his;
+            for(size_t i=0;i<draws.size();++i) if(draws[i].animationSlot && (!his || drawn[i]->mine)) {
                 const auto cb=constants(*drawn[i],w,p);
                 const auto vb=drawn[i]->kind==Kind::Cloth?cloth(*drawn[i],w,p):std::vector<uint8_t>{};
                 expect(f->place(draws[i].animationSlot,cb.data(),UINT(cb.size()),vb.empty()?nullptr:vb.data(),UINT(vb.size())),"Pose fixture");
             }
-            if(f->count) std::atomic_store(&feed->latest,std::shared_ptr<const AnimationFrame>(f));
+            if(f->count) std::atomic_store(his?&feed->completePlayer:&feed->latest,std::shared_ptr<const AnimationFrame>(f));
         }
         const auto base=w.view(sceneTime);
         WalkAvatar origin{},seat{};
@@ -237,7 +240,7 @@ Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thin
         if(!scenery::nearPoint(w.feet(seatTime),w.feet(sceneTime),std::min(8.f,.5f+40*float(seatTime-sceneTime)))) seatTime=sceneTime;
         w.feet(seatTime).write(seat.position);seat.valid=true;
         pair.select(ctx,base,origin,ms(sceneTime),ms(t));
-        pair.glide(ctx,base,o.smooth?1000*(t+offset+10):0,&seat);
+        pair.glide(ctx,base,o.smooth?1000*(t+offset+10):0,&seat,o.limbs);
         if(t<=w.start*.5) continue;
         ++out.pairs;out.seated+=pair.motion().seated || pair.motion().riding;out.blended+=pair.motion().blended>0;
         const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
@@ -401,6 +404,14 @@ int main() try {
         if(speed) expect(r.blended>.5,"The body no longer moves between two poses");
     }
     Track run6;run6.speed=6.5f;
+    for(float speed:{6.5f,14.f}) for(float turn:{0.f,.9f}) for(bool limbs:{true,false}) for(bool apart:{true,false}) if(apart || !limbs) {
+        // His poses between those of the others, and without smoothing.
+        Track w;w.speed=speed;w.turn=turn;
+        Options o;o.apart=apart;o.limbs=limbs;
+        char title[80];std::snprintf(title,sizeof title,"%.1f m/s%s%s%s",speed,turn?", turning":"",apart?", his own packets":"",limbs?"":", raw limbs");
+        const auto r=check(title,all,w,o);
+        expect(r.seated>r.pairs/2 && (limbs ? r.blended>.5 : !r.blended),"Smoothing his limbs decided about his place");
+    }
     {
         // The same pictures without the list. The test has to see the gap.
         Options o;o.riders=false;
