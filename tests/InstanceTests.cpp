@@ -606,6 +606,16 @@ void plainTarget(Renderer& r,uint32_t centre) {
     for(auto v:b) lit+=v==centre;
     expect(a==b,"Drawing into the headset picture itself changed it");
     expect(lit>1000,"The display-encoded square is missing from the headset picture");
+    // A rig turns the second view off while the game runs: the old route, the same bytes.
+    expect(vr::LiveSwitch::set("plain-view",false),"The plain view has no switch");
+    r.native.draw(r.ctx.Get(),open.target.Get(),width,height,eye,false,true,false,true);
+    expect(r.native.submission().eyeCopies==1 && r.native.submission().eyeCopiesSaved==0,
+           "The switched-off plain view was still used");
+    expect(open.read(r.ctx.Get(),width,height)==b,"The old route left other bytes in the picture");
+    vr::LiveSwitch::set("plain-view",true);
+    r.native.draw(r.ctx.Get(),open.target.Get(),width,height,eye,false,true,false,true);
+    expect(r.native.submission().eyeCopies==0 && r.native.submission().eyeCopiesSaved==1 &&
+           open.read(r.ctx.Get(),width,height)==b,"The plain view did not come back");
 }
 // Real GPU, real size: what one pass of one eye costs either way. The
 // fixture has a single draw, so the difference is the copy and nothing else.

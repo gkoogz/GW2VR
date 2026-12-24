@@ -25,6 +25,7 @@
 #include "LateTrace.h"
 #include "OrbitCapture.h"
 #include "PlainView.h"
+#include "FirstUse.h"
 #include "good_render.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -763,6 +764,7 @@ private:
             if(links_->get(code.data(),code.size(),link,kind))
                 check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
                                                     link.bytecode->GetBufferSize(),nullptr,&stage));
+            if(stage) FirstUse::count();
             return stage;
         };
         if(use==LinkUse::CurrentOnly) try {
@@ -795,6 +797,7 @@ private:
                 const UINT stride=16;
                 device_->CreateGeometryShaderWithStreamOutput(link.bytecode->GetBufferPointer(),
                     link.bytecode->GetBufferSize(),&entry,1,&stride,1,0,nullptr,&cached->paired);
+                if(cached->paired) FirstUse::count();
             } catch(...) {} // Ordinary rendering remains available.
         }
         d.paired=cached->paired;
@@ -1462,6 +1465,9 @@ public:
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
+    // Survey programs drawn for the first time: all so far, and the most in one packet.
+    unsigned surveyFirstUses() const noexcept {return bounds_?bounds_->firstUses():0;}
+    unsigned surveyMostFirstUses() const noexcept {return bounds_?bounds_->mostFirstUses():0;}
     // Only the private XR thread calls this, once before both eyes. First
     // accept outstanding results, then sample at most one retained angle.
     // Extra VS work only pays for large, reused side/rear packets. The

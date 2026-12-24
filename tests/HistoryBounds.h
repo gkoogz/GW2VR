@@ -14,6 +14,7 @@
 #ifdef GW2VR_FIXED_SHADERS
 #include "FixedStereoShaders.h"
 #endif
+#include "FirstUse.h"
 
 namespace vr::scenery {
 // A bound belongs to one immutable replay call in one captured angle. Store
@@ -93,7 +94,29 @@ class HistoryBounds {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
 public:
     static constexpr unsigned capacity=98304;
+    // The driver builds a program the first time it is drawn, inside the
+    // Flush of that pair: 9 to 22 ms for each survey program on the RX 7900
+    // XT, by the size of its vertex stage (notes/run/perf-tools/firstuse.cpp
+    // --survey: seven new ones in one Flush 64 to 151 ms). One packet holds
+    // up to 48 draws, and a turn of the head in a new place brought every
+    // program of the scenery at once. Bounds are optional and may arrive a
+    // few pairs later: one never-drawn program per packet. Tests raise it.
+    static inline unsigned firstUseBudget=1;
+    unsigned firstUses() const noexcept {return firstUses_;}         // since creation
+    unsigned mostFirstUses() const noexcept {return mostFirstUses_;} // in one packet
 private:
+    unsigned firstUses_{},mostFirstUses_{};
+    // The mark travels with the program through every cache that keeps it.
+    static constexpr GUID drawnMark{0x6f1c2a54,0x3b9e,0x4d17,{0x9a,0x41,0x7e,0x52,0x0c,0x88,0xd3,0x16}};
+    static bool drawnBefore(ID3D11GeometryShader* program) noexcept {
+        UINT size=1;
+        char mark{};
+        return program && SUCCEEDED(program->GetPrivateData(drawnMark,&size,&mark)) && mark;
+    }
+    static void markDrawn(ID3D11GeometryShader* program) noexcept {
+        const char mark=1;
+        program->SetPrivateData(drawnMark,1,&mark);
+    }
     static constexpr unsigned block=384,calls=48;
     static constexpr unsigned blocks=capacity/block+calls;
     struct Info {UINT first,count;float zScale,zBias;};
@@ -240,6 +263,7 @@ public:
         auto& state=*frame.survey;
         std::array<Info,512> work{};
         bool more=false;
+        unsigned fresh=0;
         for(unsigned i=0;i<frame.draws.size();++i) {
             const auto& d=frame.draws[i];
             if(state.items[i].issued || d.hidden || !eligible(d,minimum) || (d.ranges.count[0] && !ranged)) continue;
@@ -248,6 +272,13 @@ public:
             // Sparse streams stay on the triangle-only path.
             const UINT pointCount=d.vertices*d.instanceCount;
             if(pointCount>capacity-points_ || draws_==calls) {more=true;continue;}
+            if(!drawnBefore(d.measure.Get())) {
+                // Two draws of one new program cost the driver once.
+                if(fresh>=(std::max)(firstUseBudget,1u)) {more=true;continue;}
+                ++fresh;
+                markDrawn(d.measure.Get());
+                FirstUse::count();
+            }
             if(!draws_) {
                 const UINT zero=0;
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -278,6 +309,8 @@ public:
         // Hidden calls may be released for a later view. Their bounds are
         // optional. Never mark a hidden draw as measured.
         state.depleted=!more;
+        firstUses_+=fresh;
+        mostFirstUses_=(std::max)(mostFirstUses_,fresh);
         if(!draws_) return false;
         owner_=frame.survey;
         ctx->End(count_.Get());

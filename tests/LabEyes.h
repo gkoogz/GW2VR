@@ -1139,7 +1139,7 @@ public:
         auto* display=rt;
         const UINT outputW=w,outputH=h;
 #ifndef GW2VR_EYE_AUDIT // the audit records the eye before its display response, in place
-        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && mode_ && hasLighting &&
+        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && live::ownPicture.on() && mode_ && hasLighting &&
            lit_.canResolve() && lit_.grades(lighting_)) {
             scene=ownPicture(ctx,rt,w,h,index);
             ownResolves_+=scene.view!=nullptr;
