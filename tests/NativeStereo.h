@@ -79,6 +79,8 @@ public:
         unsigned particleCalls{},particleUpdates{},particleElements{};
         uint64_t particleOrdinal{},particleTime{};
         unsigned placed{},mapped{},split{};
+        unsigned geometry{}; // draws which went through a geometry shader
+        uint64_t indices{};
 #ifdef GW2VR_FRAME_AUDIT
         std::array<uint64_t,AnimationFrame::maxSlots> actors{};
         unsigned omitted{},generated{},sharedFields{};
@@ -2665,6 +2667,8 @@ public:
                 submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
+                submission_.geometry+=gs!=nullptr;
+                submission_.indices+=uint64_t(particle?particle->count:call.count)*(call.perInstance?call.instanceCount:1);
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}
                 if(merged) ++submission_.merged;
                 previous=&call;

@@ -1083,6 +1083,7 @@ public:
             const auto& eyeWork=live_->submission();
             lastImport_.evidence.inputs.eye[index]={eyeWork.placed,eyeWork.mapped,eyeWork.split,
                 eyeWork.historyCandidates,eyeWork.historyMeasured,eyeWork.outside,eyeWork.historyIndices,eyeWork.outsideIndices};
+            lastImport_.evidence.inputs.eye[index].issue(eyeWork,{},false);
         }
         // Only count labels which made it into the compositor for this
         // actual view. Draw submission alone doesn't prove this path ran.
@@ -1306,8 +1307,10 @@ public:
             }
 #endif
             passMark(11,index);
+            const auto solids=live_->submission();
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
+            lastImport_.evidence.inputs.eye[index].issue(live_->submission(),solids,true);
 #ifdef GW2VR_FRAME_AUDIT
             {
                 FILE* out=nullptr;

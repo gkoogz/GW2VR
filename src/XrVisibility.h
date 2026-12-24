@@ -14,6 +14,7 @@ class XrVisibility {
         XrFovf fov{};
         LensBands bands;
         bool fetched{},projected{};
+        LensReport report;
     } eye_[2];
     PFN_xrGetVisibilityMaskKHR read_{};
     void fetch(View& view,XrSession session,unsigned index) noexcept {
@@ -21,8 +22,10 @@ class XrVisibility {
         constexpr auto type=XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR;
         constexpr auto stereo=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         XrVisibilityMaskKHR mask{XR_TYPE_VISIBILITY_MASK_KHR};
-        if(read_(session,stereo,index,type,&mask)!=XR_SUCCESS || !mask.vertexCountOutput ||
-           !mask.indexCountOutput || mask.vertexCountOutput>8192 || mask.indexCountOutput>49152)return;
+        view.report={LensReport::Failed};
+        if(read_(session,stereo,index,type,&mask)!=XR_SUCCESS)return;
+        if(!mask.vertexCountOutput || !mask.indexCountOutput){view.report={LensReport::Empty};return;}
+        if(mask.vertexCountOutput>8192 || mask.indexCountOutput>49152){view.report={LensReport::TooLarge};return;}
         try {
             view.points.resize(mask.vertexCountOutput);
             view.triangles.resize(mask.indexCountOutput);
@@ -61,7 +64,13 @@ public:
                 unsigned(v.triangles.size()),std::tan(fov.angleLeft),std::tan(fov.angleRight),
                 std::tan(fov.angleDown),std::tan(fov.angleUp));
         }
-        return v.bands.active()?&v.bands:nullptr;
+        const bool used=v.bands.active();
+        v.report={used?LensReport::Used:v.bands.measured>=.98f?LensReport::Full:LensReport::Unusable,v.bands.measured};
+        return used?&v.bands:nullptr;
+    }
+    LensReport report(unsigned index) const noexcept {
+        if(!read_)return {LensReport::NoExtension};
+        return index<2?eye_[index].report:LensReport{};
     }
 };
 } // namespace vr

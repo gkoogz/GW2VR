@@ -197,6 +197,7 @@ struct Addon {
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
+    bool lensReported{};
     GamePostTiming gamePostTiming;
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
@@ -571,6 +572,23 @@ struct Addon {
                     windowStats.serial,i.vertexWait,i.pixelWait,i.depthWait,i.pageWait,i.textureWait,e.poses.recovered);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto &l=e.inputs.eye[0],&r=e.inputs.eye[1];windowStats.intervals && (l.draws || r.draws)) {
+                // Per pair. Direct draws have no geometry shader between the
+                // game's vertices and the eye.
+                const float n=float(windowStats.intervals);
+                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f.",
+                    windowStats.serial,l.draws/n,l.direct/n,l.geometry/n,l.retained/n,l.late/n,
+                    r.draws/n,r.direct/n,r.geometry/n,r.retained/n,r.late/n,
+                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
+                lensReported=true;
+                const auto& m=display.lensMask;
+                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%.",
+                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(display.projected && display.worldSize.eye[0].valid()) {
                 std::snprintf(line,sizeof line,"Stereo targets %u. World %u x %u, display %u x %u, adaptive %u. Lighting coverage %.1f%%.",
                     windowStats.serial,display.worldSize.eye[0].width,display.worldSize.eye[0].height,
@@ -632,6 +650,7 @@ struct Addon {
         }
         if(!xr.active()) {
             reportedWidth=reportedHeight=0;
+            lensReported=false;
             if(!start) labControl.pendingStart=false;
         }
         if(labControl.mountChanged && projected && labControl.walking() && api->Log) {

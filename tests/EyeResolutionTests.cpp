@@ -46,9 +46,12 @@ void lensMask() {
     XrFovf fov{-.7854f,.7854f,.7854f,-.7854f};
     const auto session=reinterpret_cast<XrSession>(&mask);
     expect(!mask.forEye(session,0,fov),"Missing extension clipped a lens");
+    expect(mask.report(0).result==LensReport::NoExtension,"Missing extension not reported");
     mask.bind(lensQuery);
     auto* first=mask.forEye(session,0,fov);
     expect(first && first->active() && first->fraction<.91f && maskReads[0]==2,"Expected lens coverage");
+    expect(mask.report(0).result==LensReport::Used && mask.report(0).share==first->fraction &&
+           mask.report(1).result==LensReport::Waiting,"Lens mask report");
     const float left=first->rows[32].l;
     fov.angleLeft=-.94f;
     const auto* shifted=mask.forEye(session,0,fov);
@@ -59,9 +62,18 @@ void lensMask() {
     mask.invalidate(0);
     maskChanged=true;
     expect(!mask.forEye(session,0,fov) && maskReads[0]==4,"Changed mask reused an old crop");
+    expect(mask.report(0).result==LensReport::Failed && mask.report(1).result==LensReport::Unusable,
+           "Reason for an unused mask lost");
     maskChanged=false;
     mask.invalidate(0);
     expect(mask.forEye(session,0,fov) && maskReads[0]==6,"Valid mask could not recover");
+    // A square of tangents. Seen through a wide lens it is no useful cover,
+    // through one it fills there is nothing to cut.
+    const XrVector2f square[]{{-1,-1},{1,-1},{1,1},{-1,1}};
+    const uint32_t both[]{0,1,2,0,2,3};
+    const auto whole=LensBands::project(square,4,both,6,-1,1,-1,1),part=LensBands::project(square,4,both,6,-4,4,-4,4);
+    expect(!whole.active() && whole.measured>.98f && !part.active() && part.measured>.05f && part.measured<.2f,
+           "Rejected masks lost their size");
 }
 // Simulate the time between actual presented pairs. GPU answers can
 // arrive every fourth pair or later without a single gap in playback.
