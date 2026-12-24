@@ -725,10 +725,10 @@ struct Addon {
                 // Per pair. Direct draws have no geometry shader between the
                 // game's vertices and the eye.
                 const float n=float(windowStats.intervals);
-                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f.",
+                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f. Whole eye copies made / avoided L %.1f/%.1f R %.1f/%.1f.",
                     windowStats.serial,l.draws/n,l.direct/n,l.geometry/n,l.retained/n,l.late/n,
                     r.draws/n,r.direct/n,r.geometry/n,r.retained/n,r.late/n,
-                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak);
+                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak,l.copies/n,l.saved/n,r.copies/n,r.saved/n);
                 api->Log(LOGL_INFO,title,line);
             }
             if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
