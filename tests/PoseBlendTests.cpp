@@ -305,17 +305,27 @@ void fates() {
     for(unsigned f=0;f<J::fates;++f) {expect(r.count(f)==want[f],"A pose has the wrong fate");sum+=r.count(f);}
     expect(sum==10 && r.total()==10 && r.all(J::Moving)==2 && r.all(J::Turning)==2 && r.frames[J::Turning][J::Shown]==1 &&
            r.age==120 && !journal.take(1000).total(),"Ten poses do not add up to ten");
+    // An open map or a loading screen brings no frames for a while.
+    J pause;
+    expect(!pause.take(0).total(),"Frames before the first one");
+    double clock=0;
+    for(unsigned i=0;i<1500;++i) {
+        pause.open(view,still,clock+=30);
+        if(i%150==149) expect(pause.take(clock,0).total()==150 && !pause.take(clock+5000).total(),"Frames were lost or counted again after a pause");
+    }
     // The draws of frame n still show the camera reported for n-1.
     J disputes;
     scenery::Registration fit;fit.inliers=14;fit.refusal=4;
     scenery::Rigid before;
-    for(unsigned i=1;i<=6;++i) {
+    for(unsigned i=1;i<=7;++i) {
         const auto c=camera({.3f*i,2,-4},0,0);
         const auto n=disputes.open(c,runs,30.*i);
-        if(i==5) {disputes.mark(n,J::Refused);disputes.dispute(n,before,fit);}
-        if(i==6) {
+        // Refused in two packets, still one frame.
+        if(i==5) for(int k=0;k<2;++k) {disputes.mark(n,J::Refused);disputes.dispute(n,before,fit);}
+        if(i>=6) {
             auto middle=scenery::Rigid::from(c);middle.p.x-=.15f;
-            disputes.dispute(n,middle,fit);middle.p.y+=.2f;disputes.dispute(n,middle,fit);
+            if(i==7) middle.p.y+=.2f;
+            disputes.dispute(n,middle,fit);
         }
         before=scenery::Rigid::from(c);
     }

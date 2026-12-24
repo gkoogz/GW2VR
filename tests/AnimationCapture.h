@@ -129,10 +129,10 @@ class AnimationCapture {
         unsigned views{};   // witnesses in the packet that goes ahead
         // The same copies can be read twice, his parts first.
         void restart() noexcept {partial.reset();nextCopy=0;views=0;preview=false;}
-        bool ahead(const Copy& row) noexcept {
+        bool ahead(const Copy& row) const noexcept {
             if(row.grouped) return false;
             if(need[row.slot]==Body) return true;
-            return feed->witness[row.slot].binding && views<viewRows && ++views;
+            return feed->witness[row.slot].binding && views<viewRows;
         }
         unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
@@ -243,7 +243,7 @@ class AnimationCapture {
         const bool filtered=p.filtered;
         const auto whole=[&](const auto& row) {
             return !his || row.grouped || p.need[row.slot]==Pending::Body ||
-                (front ? front->his(earlier(row.slot)) : filtered && p.feed->his(row.slot));
+                (front ? front->his(earlier(row.slot)) : !filtered || p.feed->his(row.slot));
         };
         ConstantReadback::Reader<Context> input(ctx);
         for(;p.nextCopy<p.copies.size();++p.nextCopy) {
@@ -272,6 +272,7 @@ class AnimationCapture {
                     }
                 }
                 if(result!=S_OK) return result;
+                p.views+=p.need[row.slot]!=Pending::Body;
             }
         }
         // No checkout may be reused until the complete packet was read.
@@ -543,6 +544,10 @@ private:
                     if(!p.vertexBytes || !p.animated || !front ||
                        !front->ready.load(std::memory_order_acquire) ||
                        front->pieces.empty()) {journal_->mark(p.game,PoseJournal::Waited);continue;}
+                    const auto began=across?previousFeed_->began:p.feed->began;
+                    if(GetTickCount64()-began<AnimationFrame::splitAfter && p.feed->splits(*front)) {
+                        journal_->mark(p.game,PoseJournal::Waited);continue;
+                    }
                     if(p.preview && p.across!=across) p.restart();
                     p.preview=true;p.across=across;
                     try {

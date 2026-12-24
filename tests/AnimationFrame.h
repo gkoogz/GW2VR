@@ -25,6 +25,9 @@ struct AnimationFrame {
     // The time limit below applies only to the table. The pose retains
     // its own 120/160 ms deadline and the original camera/travel limits.
     static constexpr uint64_t liveSpan=1000;
+    // How long he waits for a part that only the whole scene can tell
+    // from an equal one next to it, see AnimationFeed::splits.
+    static constexpr uint64_t splitAfter=96;
     enum class Capture { Base, Update, Boundary, Early };
     enum class Proof { Ordinary, Linked, Own, Live };
     // A single missed presentation can leave an otherwise complete body
@@ -344,6 +347,18 @@ struct AnimationFeed {
             fromPrevious[toPrevious[slot]]=0;toPrevious[slot]=0;
         }
     }
+    // Equal meshes are told apart by their place in the whole scene. If hair
+    // or a weapon of his is among them, it would stay a pose behind the
+    // rest of him that goes ahead. The scene shown can be two back.
+    bool splits(const AnimationFeed& shown) const noexcept {
+        const auto between=prior.lock();
+        const bool across=between.get()!=&shown;
+        for(const auto& g:repeated) for(unsigned j=0;j<g.before.count;++j) {
+            const unsigned was=g.before.slot[j],slot=!across?was:between?between->toPrevious[was]:0;
+            if(slot && shown.selected[slot] && shown.his(slot)) return true;
+        }
+        return across && between && between->prior.lock().get()==&shown && between->splits(shown);
+    }
     // Registration proves the projection. For a pose that spans more
     // than one capture interval also require every selected body and
     // streamed piece to resolve through this exact scene's links.
@@ -467,10 +482,11 @@ struct AnimationFeed {
             // measured projection corroborates its position AND both axes.
             if(!stats.corrected && f.opaque.valid && calibrated && stats.inliers>=12 &&
                !pose.agrees(reported,.00004f,.004f)) {
+                const auto refusal=stats.refusal;
                 if(Match::apply(reported,pose,orbit,true,true,stats,f.camera,{},&f.opaque)) {
                     stats.travel.rejected=stats.travel.previous=0;
                     stats.travel.opaque=1;
-                }
+                } else stats.refusal=refusal; // this try knew no step
             }
             f.registered=calibrated && stats.inliers>=12 &&
                 (stats.corrected || pose.agrees(reported,.00004f,.004f));
@@ -514,10 +530,11 @@ struct AnimationFeed {
         if(frame->ordinal==1) frame->instant=scene;
         if(frame->conflict) {
             if(journal) journal->mark(frame->game,PoseJournal::Refused);
-            // The whole packet follows and is the one that counts.
-            if(frame->capture==Capture::Early && !frame->compact) return;
+            // The same copies follow for the scene itself and count then.
+            const bool early=frame->capture==Capture::Early;
+            if(journal && (!early || frame->compact)) journal->dispute(frame->game,measured,stats);
+            if(early) return;
             withheld.fetch_add(1,std::memory_order_relaxed);
-            if(journal) journal->dispute(frame->game,measured,stats);
             return; // Leave both mailboxes and any latched pair intact.
         }
         // One immutable timestamp shared by both inboxes. The measured

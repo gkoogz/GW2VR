@@ -65,6 +65,12 @@ struct PoseReadbackTest {
         }
         if(throughDelay) throw std::runtime_error("Injected busy read dropped or published the packet");
     }
+    // Whether a pose of the newest scene was sent on before that was read.
+    bool ahead(AnimationCapture& c) {
+        c.collect(this);
+        for(const auto& p:c.ring_) if(p.waiting && !p.opening && p.feed==c.source_) return p.released!=0;
+        throw std::runtime_error("The pose of an unread scene was not kept");
+    }
     void trace() const {
         std::printf("Pose query %08lX (%u polls), read %08lX (%u calls, %u busy), mapped %u, unmapped %u.\n",
                     static_cast<unsigned long>(event),queries,static_cast<unsigned long>(last),reads,busy,mapped,unmapped);
@@ -482,6 +488,57 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                    "Lost priority, refreshed an invalid player or split streamed vertices from their owner");
         };
         for(unsigned i=0;i<=4;++i) pass(i);
+        // Somebody else wears the same armour in the next scene. Only the
+        // whole scene can tell the two apart, so the rest of him waits.
+        for(int k=0;k<3;++k) {
+            const bool twin=k>0,late=k==2;
+            capture->scene(f.device.Get(),++serial,true,source);
+            auto mine=armor,coat=strand;
+            const auto put=[&](Snapshot& s,uint64_t began) {
+                capture->remember(c,s,f.vertices.Get(),f.indices.Get(),f.vs.Get(),f.layout.Get(),stride,2,
+                                  fixtureCount,3,1,DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),true,false,began);
+            };
+            const auto wear=[&](Snapshot& s) {
+                capture->remember(c,s,vb.Get(),ib.Get(),f.vs.Get(),f.layout.Get(),0,0,6,0,0,
+                                  DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),false,true);
+            };
+            put(mine,0);wear(coat);
+            capture->end(f.moment,true,feet);
+            auto& shown=*capture->feed();
+            std::vector<Snapshot> both{mine,coat};
+            PlayerGeometry::Inputs in;
+            in.add({coat.animationSlot,reinterpret_cast<const uint8_t*>(faces.data()),
+                    reinterpret_cast<const uint8_t*>(shape.data()),sizeof faces,2,sizeof shape});
+            shown.prioritize(both,f.camera,feet,in);
+            shown.locate(both,GetTickCount64(),nullptr);
+            for(unsigned i=1;i<=2;++i) shown.selected[i]=1;
+            shown.ready.store(true);
+            expect(shown.pieces.size()==1 && shown.his(mine.animationSlot),"Twin fixture");
+            capture->scene(f.device.Get(),++serial,true,source);
+            auto next=armor,other=armor,cloth=strand;
+            put(next,GetTickCount64()-(late?AnimationFrame::splitAfter:0));
+            if(twin) put(other,0);
+            wear(cloth);
+            capture->end(f.moment,true,feet);
+            capture->start(c);
+            c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+            c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+            c->UpdateSubresource(uniforms.Get(),0,nullptr,armor.cb.data(),0,0);
+            c->VSSetConstantBuffers(0,1,uniforms.GetAddressOf());
+            for(int n=0;n<=twin;++n) capture->observe(c,fixtureCount,3,1);
+            const UINT offset=24;
+            write(vb.Get(),offset+stride,shape.data(),sizeof shape);
+            write(ib.Get(),10,faces.data(),sizeof faces);
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+            c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,4);
+            c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+            capture->observe(c,6,3,1);
+            capture->end(f.moment,true,feet);
+            f.waitHost();
+            const bool went=check.ahead(*capture);
+            std::printf("Armour %s, scene %s. His parts went ahead %u.\n",twin?"worn twice":"his alone",late?"late":"new",unsigned(went));
+            expect(went==(!twin || late),twin && !late?"The body left a part behind that has a twin":"His parts were held back");
+        }
         c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
         c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
         c->PSSetShaderResources(0,1,&empty);

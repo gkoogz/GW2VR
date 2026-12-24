@@ -13,7 +13,7 @@ class PoseJournal {
 public:
     enum Fate : unsigned { Shown, Overtaken, Held, Withheld, Incomplete, Expired, NoSlot, CutOff, fates };
     enum Motion : unsigned { Still, Turning, Moving, motions };
-    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256, Ahead=512,
+    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256, Ahead=512, Disputed=1024,
         Overtook=Offered|Whole|Ahead }; // a newer one of his was there first
     // Why the camera of a pose could not be explained, see ViewRegistration.
     struct Dispute {
@@ -118,10 +118,12 @@ public:
     void adopted(unsigned id) noexcept {
         for(unsigned i=cut_.exchange(0);i && i<id && id-i<size;++i) mark(i,Cut);
     }
-    // Game thread. The view is what the draws themselves agree on.
+    // Game thread. The view is what the draws themselves agree on. One
+    // frame can be refused in several packets and is counted once.
     void dispute(unsigned id,const scenery::Rigid& view,const scenery::Registration& fit) noexcept {
         const auto& own=looks_[id%looks];
-        if(!id || own.id!=id) return;
+        auto* r=row(id);
+        if(!r || own.id!=id || (r->marks.fetch_or(Disputed,std::memory_order_relaxed)&Disputed)) return;
         std::lock_guard lock(guard_);
         auto& d=dispute_;
         ++d.count;++d.reason[std::min(fit.refusal,scenery::Registration::refusals-1)];
@@ -148,7 +150,8 @@ public:
     // Game thread. Frames too young to be decided stay for the next call.
     Report take(double now,double wait=500) noexcept {
         Report out;
-        if(newest_-next_>=size) next_=newest_-size+1;
+        // After a pause every frame has been counted and next_ is one ahead.
+        if(next_+size<=newest_) next_=newest_-size+1;
         for(;next_<=newest_;++next_) {
             const auto& r=rows_[next_%size];
             if(now-r.clock<wait) break;
