@@ -9,6 +9,7 @@
 #include "Settings.h"
 #include "StereoPacing.h"
 #include "StereoGpuTime.h"
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -53,6 +54,16 @@ struct Status {
     SessionEnd end=SessionEnd::None;
     GpuParts gpuParts{};
     int gpuPriority=0;
+    // The headset's own rate while the world has its own thread. Rates are
+    // per second, over the last two seconds.
+    struct Head {
+        bool active{},failed{};
+        float shown{},world{},ageMs{},warpMs{},gpuMs{};
+        unsigned missed{},ease{},serial{};
+        EyeSizePair size{};
+        std::shared_ptr<const std::string> reason; // why it stopped for this session
+    } head;
+    std::shared_ptr<const std::string> extensions; // names the runtime offers, set once per session
 };
 
 class Session {

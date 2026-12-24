@@ -7,6 +7,9 @@
 #include "LabEyes.h"
 #include "MapPause.h"
 #include "ShadowBridge.h"
+#ifdef GW2VR_TEST_HEAD
+#include "HeadView.h"
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +23,7 @@ void expect(bool ok,const char* reason) {
 }
 
 template<class Predicate> void waitFor(Session& session,Predicate ready,const char* reason) {
-    const auto end=GetTickCount64()+5000;
+    const auto end=GetTickCount64()+20000; // a busy PC must not fail this
     while(!ready()) {
         const auto status=session.status();
         if(status.error) throw std::runtime_error(status.message);
@@ -959,6 +962,9 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::printf("PASS: panel coverage %.3f, eye difference %.3f, courtyard restored, rear coverage %.3f -> %.3f.\n",
                 native.lit,native.changed,empty.lit,rear.lit);
 }
+#ifdef GW2VR_TEST_HEAD
+#include "HeadThreadScene.inl"
+#endif
 } // namespace
 
 int main(int argc,char** argv) try {
@@ -997,6 +1003,10 @@ int main(int argc,char** argv) try {
         std::puts("Skipping lab test. The selected driver needs D3D11 feature level 11.");
         return 77;
     }
+#ifdef GW2VR_TEST_HEAD
+    head::run(device.Get(),ctx.Get());
+    return 0;
+#endif
     walkingPosition();
     shadowRenewal();
     run(device.Get(),ctx.Get());

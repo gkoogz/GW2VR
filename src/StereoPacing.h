@@ -22,6 +22,9 @@ public:
     struct Work {
         double prediction{};
         float prepare{},eyes{},submit{},gpu{},launch{};
+        // Parts of the same frame. flush and acquire lie inside eyes.
+        // held is time given to a scene that was about to arrive.
+        float wait{},begin{},flush{},acquire{},held{};
         unsigned age{};
         struct Import {
             float fence{},decode{},queue{},upload{};
@@ -41,6 +44,10 @@ public:
         unsigned serial{},predictionGaps{},workOver{},workOverFresh{},imports{},gpuSamples{},gpuOver{};
         float maxPrepare{},maxEyes{},maxSubmit{},maxGpu{},averageGpu{};
         float averageAge{},maxAge{},maxSceneGap{};
+        // Wall time of each step of a frame, over the same intervals.
+        struct Step { float mean{},peak{}; } wait{},begin{},prepare{},eyes{},flush{},acquire{},submit{};
+        unsigned heldPairs{};
+        float maxHeld{};
         Work::Import averageImport{},maxImport{};
         unsigned timedImports{},adoptions{};
         scenery::Evidence evidence{};
@@ -94,7 +101,7 @@ public:
             sample_.shortened+=shortened;
             if(work.prediction>0 && prediction_>0 && work.prediction-prediction_>std::max(period,previousPeriod_)*1.5)
                 ++sample_.predictionGaps;
-            const bool over=work.prepare+work.eyes+work.launch+work.submit>period;
+            const bool over=work.prepare+work.eyes+work.held+work.launch+work.submit>period;
             if(work.launch>0) {
                 ++sample_.launched;
                 sample_.maxLaunch=std::max(sample_.maxLaunch,work.launch);
@@ -104,6 +111,13 @@ public:
             sample_.maxPrepare=std::max(sample_.maxPrepare,work.prepare);
             sample_.maxEyes=std::max(sample_.maxEyes,work.eyes);
             sample_.maxSubmit=std::max(sample_.maxSubmit,work.submit);
+            const auto step=[](Report::Step& s,float ms) {s.mean+=ms;s.peak=std::max(s.peak,ms);};
+            step(sample_.wait,work.wait);step(sample_.begin,work.begin);
+            step(sample_.prepare,work.prepare);step(sample_.eyes,work.eyes);
+            step(sample_.flush,work.flush);step(sample_.acquire,work.acquire);
+            step(sample_.submit,work.submit);
+            sample_.heldPairs+=work.held>0;
+            sample_.maxHeld=std::max(sample_.maxHeld,work.held);
             if(work.gpu>0 && std::isfinite(work.gpu)) {
                 ++sample_.gpuSamples;
                 sample_.gpuOver+=work.gpu>period;
@@ -184,6 +198,8 @@ public:
         }
         sample_.reuses=reuses>=reuses_?reuses-reuses_:0;
         sample_.averageAge/=sample_.intervals;
+        for(auto* s:{&sample_.wait,&sample_.begin,&sample_.prepare,&sample_.eyes,&sample_.flush,&sample_.acquire,&sample_.submit})
+            s->mean/=sample_.intervals;
         if(sample_.gpuSamples) sample_.averageGpu/=sample_.gpuSamples;
         if(sample_.imports) {
             auto& avg=sample_.averageImport;

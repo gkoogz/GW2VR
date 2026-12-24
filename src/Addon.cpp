@@ -204,6 +204,8 @@ struct Addon {
     ULONGLONG lastCoverage{},lastResources{};
     unsigned lastStereoWindow{};
     bool lensReported{};
+    std::shared_ptr<const std::string> reportedExtensions;
+    unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
     bool reportedMouse{};
@@ -488,6 +490,25 @@ struct Addon {
             reportedMouse=true;
             api->Log(LOGL_INFO,title,line);
         }
+        if(!display.extensions) reportedExtensions.reset();
+        else if(api->Log && display.extensions!=reportedExtensions) {
+            reportedExtensions=display.extensions;
+            const auto& names=*reportedExtensions;
+            for(size_t at=0;at<names.size();) {
+                auto end=names.size()-at>600 ? names.rfind(' ',at+600) : names.size();
+                if(end==std::string::npos || end<=at) end=names.size();
+                api->Log(LOGL_INFO,title,("OpenXR extensions. "+names.substr(at,end-at)).c_str());
+                at=end+1;
+            }
+        }
+        const auto& apart=display.head;
+        const unsigned headState=apart.failed?2u:apart.active?1u:0u;
+        if(api->Log && headState!=reportedHeadThread) {
+            reportedHeadThread=headState;
+            if(headState==1) api->Log(LOGL_INFO,title,"Head thread on for this VR session.");
+            if(headState==2) api->Log(LOGL_WARNING,title,("Head thread off for this VR session. "+
+                (apart.reason?*apart.reason:std::string("Unknown reason"))).c_str());
+        }
         const auto& windowStats=display.pacing;
         const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
                                                 projected?CameraTrack::now():0.);
@@ -512,10 +533,29 @@ struct Addon {
                 a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
                 a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions);
             api->Log(LOGL_INFO,title,line);
+            // "Submission" above is this xrEndFrame time. The OpenXR runtime
+            // decides how long that call blocks, our drawing does not.
+            const auto& w=windowStats;
+            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms.",
+                w.serial,w.wait.mean,w.wait.peak,w.begin.mean,w.begin.peak,w.prepare.mean,w.prepare.peak,w.eyes.mean,w.eyes.peak,
+                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld);
+            api->Log(LOGL_INFO,title,line);
+            if(apart.active && apart.serial) {
+                std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
+                    apart.serial,apart.shown,apart.world,apart.size.eye[0].width,apart.size.eye[0].height,apart.ageMs,
+                    apart.warpMs,apart.gpuMs,apart.missed,apart.ease);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
                     n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.ms[i]);
+                api->Log(LOGL_INFO,title,line);
+                float mean=0,quiet=0;
+                for(unsigned i=0;i<GpuParts::limit;++i) {mean+=parts.ms[i];quiet+=parts.quiet[i];}
+                n=std::snprintf(line,sizeof line,"GPU parts quiet %u. Cheapest pair per stage, sum %.2f of mean %.2f ms.",windowStats.serial,quiet,mean);
+                for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.quiet[i]>=.02f)
+                    n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.quiet[i]);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& m=windowStats.evidence.motion;m.pairs) {

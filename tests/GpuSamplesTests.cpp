@@ -112,12 +112,54 @@ static void probe(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
            (warp || stats.delivered>0),"Lost or misattributed timing samples");
 }
 
+// One stage gets far more work in every other pair, as if another program
+// had used the GPU inside it. The mean follows, the quiet value does not.
+static void quietParts(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=512;
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count=desc.ArraySize=desc.MipLevels=1;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target,copy;
+    expect(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&target)) &&
+           SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&copy)),"Quiet stage targets");
+    D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+    ComPtr<ID3D11Query> done;
+    expect(SUCCEEDED(device->CreateQuery(&q,&done)),"Quiet stage query");
+    StereoGpuTime meter;
+    constexpr unsigned busy=9,steady=13,never=16;
+    for(unsigned i=0;i<9;++i) {
+        meter.start(ctx,1,1,1000ull*(i+1));
+        for(unsigned k=0;k<(i%2?40u:1u);++k) ctx->CopyResource(copy.Get(),target.Get());
+        StereoGpuTime::mark(busy);
+        ctx->CopyResource(copy.Get(),target.Get());
+        // A stage that sits out the first pair keeps its own minimum.
+        if(i) StereoGpuTime::mark(steady);
+        meter.finish(ctx);
+        ctx->End(done.Get());ctx->Flush();
+        BOOL ready=FALSE;
+        for(unsigned k=0;k<2000 && !ready;++k) {
+            if(ctx->GetData(done.Get(),&ready,sizeof ready,0)!=S_OK) {ready=FALSE;Sleep(1);}
+        }
+        expect(ready!=FALSE,"Quiet stage timeout");
+    }
+    meter.start(ctx,1,1,60000);meter.finish(ctx);
+    const auto parts=meter.takeParts();
+    std::printf("Stage with foreign work: mean %.3f, quiet %.3f ms over %u pairs.\n",parts.ms[busy],parts.quiet[busy],parts.pairs);
+    expect(parts.pairs>=6 && parts.quiet[busy]>0 && parts.ms[busy]>3*parts.quiet[busy],"Quiet value followed the foreign work");
+    expect(parts.quiet[steady]>0 && parts.quiet[steady]<=parts.ms[steady]*float(parts.pairs)/float(parts.pairs-1)+.001f,
+           "A skipped stage lost its minimum");
+    expect(!parts.quiet[never] && !parts.ms[never],"A stage that never ran has a time");
+    expect(!meter.takeParts().pairs,"Stage window did not restart");
+}
+
 int main(int argc,char** argv) try {
     const bool warp=test::software(argc,argv);
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     if(!test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&dev,&ctx))return 77;
     probe(dev.Get(),ctx.Get(),warp);
+    if(warp)quietParts(dev.Get(),ctx.Get());
     return 0;
 } catch(const std::exception& error) {
     std::fprintf(stderr,"Timed sample: %s\n",error.what());return 1;

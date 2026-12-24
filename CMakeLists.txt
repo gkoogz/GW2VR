@@ -46,8 +46,8 @@ add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
-    src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp
-    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
+    src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
+    src/CurvedScreen.cpp src/MenuFeed.cpp src/EyeWarp.cpp
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32)
 add_library(vr STATIC src/Session.cpp)
@@ -352,6 +352,13 @@ if(BUILD_TESTING)
     target_compile_options(LabTests PRIVATE /W4)
     target_link_libraries(LabTests PRIVATE video)
     add_test(NAME Lab COMMAND LabTests)
+    add_executable(HeadThreadTests tests/LabTests.cpp src/Session.cpp tests/FakeXR.cpp)
+    target_include_directories(HeadThreadTests PRIVATE tests ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(HeadThreadTests PRIVATE GW2VR_LAB GW2VR_TEST_HANDOFF GW2VR_TEST_HEAD)
+    target_compile_options(HeadThreadTests PRIVATE /W4)
+    target_link_libraries(HeadThreadTests PRIVATE video)
+    add_test(NAME HeadThreadSoftware COMMAND HeadThreadTests --warp)
+    set_tests_properties(HeadThreadSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 180)
     add_executable(WorldTransitionTests tests/WorldTransitionTests.cpp tests/WarpReplay.cpp src/Session.cpp tests/FakeXR.cpp)
     target_include_directories(WorldTransitionTests PRIVATE tests ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(WorldTransitionTests PRIVATE GW2VR_LAB GW2VR_TEST_DELAY)
@@ -404,6 +411,12 @@ if(BUILD_TESTING)
     add_test(NAME OverlapVisiblePlayer COMMAND WorldTransitionTests --warp --visible-player --overlap)
     set_tests_properties(OverlapWorldTransitions OverlapPlayerHardware OverlapStrafeDelayed OverlapOutfit OverlapPendingScene
         OverlapVisiblePlayer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
+    # The same journeys with the world on its own thread.
+    add_test(NAME HeadThreadWorldSoftware COMMAND WorldTransitionTests --warp --head-thread)
+    add_test(NAME HeadThreadPlayerSoftware COMMAND WorldTransitionTests --warp --visible-player --head-thread)
+    add_test(NAME HeadThreadHudSoftware COMMAND WorldTransitionTests --warp --player-hud --head-thread)
+    set_tests_properties(HeadThreadWorldSoftware HeadThreadPlayerSoftware HeadThreadHudSoftware
+        PROPERTIES SKIP_RETURN_CODE 77 LABELS "offline-vr" TIMEOUT 240 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
     set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)
     set_tests_properties(WorldTransitions PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 50)
@@ -525,6 +538,19 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
     set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    add_executable(PreemptProbe EXCLUDE_FROM_ALL tools/PreemptProbe.cpp)
+    target_compile_options(PreemptProbe PRIVATE /W4)
+    target_link_libraries(PreemptProbe PRIVATE d3d11 dxgi d3dcompiler)
+    add_executable(PairExchangeTests tests/PairExchangeTests.cpp)
+    target_compile_options(PairExchangeTests PRIVATE /W4)
+    target_include_directories(PairExchangeTests PRIVATE src)
+    add_test(NAME PairExchange COMMAND PairExchangeTests)
+    set_tests_properties(PairExchange PROPERTIES LABELS "offline-vr" TIMEOUT 30)
+    add_executable(EyeWarpTests tests/EyeWarpTests.cpp)
+    target_compile_options(EyeWarpTests PRIVATE /W4)
+    target_link_libraries(EyeWarpTests PRIVATE video)
+    add_test(NAME EyeWarpSoftware COMMAND EyeWarpTests --warp)
+    set_tests_properties(EyeWarpSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 120)
     add_executable(GpuSamplesTests tests/GpuSamplesTests.cpp)
     target_link_libraries(GpuSamplesTests PRIVATE video)
     add_test(NAME GpuSamplesSoftware COMMAND GpuSamplesTests --warp)

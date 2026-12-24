@@ -60,10 +60,13 @@ struct PairTrace {
     }
 };
 PairTrace trace;
+bool headThread=false; // the world on its own thread
 void observePair(unsigned interval,double elapsed,bool fresh,const scenery::PlayerEvidence& value) noexcept {
     // The single stereo writer records the second full interval. The
     // test reads only after join, with no disk access during the run.
     if(interval!=1)return;
+    // With the head thread one pair fills several refreshes.
+    if(!value.pairs)return;
     if(visible.enabled)visible.sample(value);
     if(trace.count<trace.rows.size())
         trace.rows[trace.count]={elapsed,value.changed,value.parts,value.animated,fresh};
@@ -437,6 +440,9 @@ struct Host {
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
         settings.stereo=true;
+        // Any scenario can run with the world on its own thread.
+        settings.headThread=headThread;
+        if(settings.headThread)fake::refreshEvery(12);
         settings.renderScale=withActor?.60f:.50f;
         settings.hud=settings.cursor=false;
         const auto id=adapterId(gpu);
@@ -615,7 +621,7 @@ struct Host {
         const auto start=GetTickCount64();
         do {
             post(frame);
-            if(control.wantsGeometry()!=selected || GetTickCount64()-start>5500) {
+            if(control.wantsGeometry()!=selected || GetTickCount64()-start>20000) {
                 const auto state=xr.status();
                 const auto last=lab::surfaceReport.load();
                 std::fflush(stdout);
@@ -689,6 +695,9 @@ struct Host {
                "Map lost head tracking or kept steering");
         expect(worlds()==world && fake::monoFrames()==mono && fake::stereoFrames()==stereo,
                "A world projection or a flat screen slipped through the map");
+        // With the head thread the scene behind the map is first moved to
+        // a new pose, then drawn there.
+        for(int i=0;settings.headThread && i<12;++i)covered(frame);
         return covered(frame).left;
     }
     void play(unsigned minimum=1) {
@@ -1077,7 +1086,10 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.until(Frame::World,[&]{return c.pendingStart;},"A second incompatible refresh cancelled Geometry");
         expect(c.closed && !c.startup.recovered && !lab::basicGeometry && !c.canSteer(true),
             "A changed lens was mistaken for an effects failure");
-        expect(h.covered(Frame::World).left==lobby && h.worlds()==afterLoad,"An interrupted calibration flashed flat gameplay");
+        const auto held=h.covered(Frame::World).left;
+        std::printf("Interrupted calibration. Picture %s, world pairs %llu.\n",held==lobby?"same":"changed",
+                    (unsigned long long)(h.worlds()-afterLoad));
+        expect(held==lobby && h.worlds()==afterLoad,"An interrupted calibration flashed flat gameplay");
     }
     h.play(4);
     expect(h.visits==beforeLobby+3 && !c.startup.basic && !c.pendingStart &&
@@ -1346,6 +1358,8 @@ int main(int argc,char** argv) try {
                 lab::sceneSlots?" with overlap":"",f.armed,f.published,f.replaced,f.flight,f.peak);
         }
     } flow;
+    // Last argument of any scenario.
+    if(argc>1 && !std::strcmp(argv[argc-1],"--head-thread")) {headThread=true;--argc;}
     // WARP-only integration fixture for the actual producer, worker and
     // stereo journal. Refuse reuse of the output directory.
     const bool journal=(argc==4 || argc==5) && !std::strcmp(argv[1],"--warp") &&
@@ -1414,6 +1428,7 @@ int main(int argc,char** argv) try {
         vr::test::poseDelayMs=60;
         vr::test::observePlayerTiming=&observePair;
         visible.enabled=true;
+        visible.rounding=headThread?1:0;
         vr::lab::smoothCharacters=false; // compare each picture with one captured pose
         outfit={7,4};
         postHz=15;

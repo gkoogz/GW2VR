@@ -30,6 +30,10 @@ struct GpuParts {
         "source end","mirror depth","solid","sky","recovery","light setup","light","background","mirror","glass",
         "effects","late setup","late","resolve","interface","last"};
     std::array<float,limit> ms{};
+    // The cheapest pair of the window for each stage that ran. Another
+    // program can use the GPU between two stamps, so mean minus quiet
+    // estimates that share. It is not an exact cost of the stage.
+    std::array<float,limit> quiet{};
     unsigned pairs{};
     // Stages whose recorded cost follows the number of world pixels. The
     // final resolve always covers the full display size.
@@ -60,7 +64,9 @@ private:
     unsigned used_{};
     ID3D11DeviceContext* recording_{};
     GpuParts parts_{};
+    std::array<bool,GpuParts::limit> seen_{};
     inline static thread_local StereoGpuTime* current_{};
+    inline static thread_local ID3D11DeviceContext* split_{};
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
         ctx->GetDevice(&dev);
@@ -92,13 +98,22 @@ private:
         UINT64 before=first;
         bool whole=used_>0;
         std::array<float,GpuParts::limit> span{};
+        std::array<bool,GpuParts::limit> ran{};
         for(unsigned i=0;i<used_ && whole;++i) {
             UINT64 at{};
             whole=ctx->GetData(mark_[i].Get(),&at,sizeof at,flags)==S_OK && at>=before;
-            if(whole) {span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));before=at;}
+            if(whole) {
+                span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));
+                ran[part_[i]]=true;
+                before=at;
+            }
         }
         if(whole) {
-            for(unsigned i=0;i<GpuParts::limit;++i) parts_.ms[i]+=span[i];
+            for(unsigned i=0;i<GpuParts::limit;++i) if(ran[i]) {
+                parts_.ms[i]+=span[i];
+                parts_.quiet[i]=seen_[i] ? std::min(parts_.quiet[i],span[i]) : span[i];
+                seen_[i]=true;
+            }
             ++parts_.pairs;
         }
         pixels_=whole?GpuParts::pixels(span):0;
@@ -120,9 +135,13 @@ public:
         ctx->End(start_.Get());
         used_=0;recording_=ctx;current_=this;
     }
+    // Hand over the work of this thread after every stage, so that another
+    // device of higher priority can go in between. Null for one piece.
+    static void split(ID3D11DeviceContext* ctx) noexcept {split_=ctx;}
     // The stage that just ended. Free unless this very pair is timed.
     static void mark(unsigned part) noexcept {
         if(auto* t=current_) t->stamp(part);
+        if(auto* c=split_) c->Flush();
     }
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
@@ -136,8 +155,10 @@ public:
         recording_->End(q.Get());
         part_[used_++]=uint8_t(part);
     }
+    unsigned partCount() const noexcept {return parts_.pairs;}
     GpuParts takeParts() noexcept {
         auto out=std::exchange(parts_,{});
+        seen_={};
         if(out.pairs) for(auto& v:out.ms) v/=float(out.pairs);
         return out;
     }

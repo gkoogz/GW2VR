@@ -43,6 +43,107 @@ bool importTiming() {
     if(!opportunity(2,2) || opportunity())return false;
     return !q.open(0,ms,12.5f,1,1) && !q.open(4,ms,0,1,1);
 }
+// A blocking runtime that takes a pair when it has finished the last one.
+// Pairs become free at the given intervals, whatever the add-on does.
+struct Blocking {
+    vr::ImportWindow q;
+    double free=1000,now=1000;
+    unsigned waits{},late{};
+    double worst{};
+    // Returns the time a scene arriving at 'packet' was imported, or 0.
+    double pair(double interval,double packet=0,float drawing=6.f) {
+        now+=drawing;
+        const double next=free+interval,rendered=now;
+        const bool allowed=q.open(4,now,12.5f,drawing,2.f);
+        double imported=0;
+        float held=0,launch=0;
+        if(allowed) {
+            const double end=q.until(now);
+            if(end>now) {
+                ++waits;
+                if(packet>now && packet<=end)now=packet;
+                else if(!(packet && packet<=now))now=end;
+                held=float(now-rendered);
+            }
+            if(packet && packet<=now) {imported=now;now+=launch=2.f;}
+        }
+        const double called=now;
+        if(called>next) {if(held>0){++late;worst=std::max(worst,called-next);}free=called;}
+        else free=next;
+        now=free+.3;
+        q.finish(now,float(now-called),launch,held);
+        return imported;
+    }
+};
+bool boundedWait() {
+    {
+        // 30 ms apart. The pair is drawn after 6 ms and the next moment
+        // the runtime can take it is 24 ms later. A scene 8 ms before
+        // that moment makes this frame, and costs it nothing.
+        Blocking r;
+        for(int i=0;i<20;++i)r.pair(30);
+        const double next=r.free+30;
+        const double got=r.pair(30,next-8);
+        if(!(got>0) || got!=next-8 || r.free!=next || r.late)return false;
+        // One that comes too late must not hold the pair.
+        const double following=r.free+30;
+        if(r.pair(30,following-1) || r.free!=following || r.late)return false;
+    }
+    {
+        // An irregular runtime closes the window.
+        Blocking r;
+        for(int i=0;i<40;++i)r.pair(i%2?48:24);
+        if(r.waits)return false;
+    }
+    {
+        // It suddenly gets faster. One late pair, then no waits for 2 s.
+        Blocking r;
+        for(int i=0;i<20;++i)r.pair(36);
+        if(!r.waits)return false;
+        const auto before=r.waits;
+        const double at=r.free;
+        r.pair(16);
+        if(r.late!=1 || r.worst>14)return false;
+        while(r.free<at+1900)r.pair(36);
+        if(r.waits!=before+1)return false;
+    }
+    {
+        // The block is a fixed cost, not a wait for the last pair. Every
+        // wait then only delays, and the window closes for good.
+        vr::ImportWindow q;
+        double now=1000;
+        unsigned waits=0,lately=0;
+        for(int i=0;i<900;++i) {
+            now+=6;
+            const double drawn=now;
+            const bool open=q.open(4,now,12.5f,6.f,2.f);
+            // A scene is already there for every other pair.
+            if(open && i%2)now=q.until(now);
+            const float held=float(now-drawn);
+            waits+=held>0;
+            if(i>=600)lately+=held>0;
+            now+=24;
+            q.finish(now,24,0,held);
+        }
+        if(!waits || lately)return false;
+    }
+    return true;
+}
+bool stepTimes() {
+    vr::StereoPacing p;
+    vr::StereoPacing::Report r;
+    for(unsigned i=0;i<=100;++i) {
+        vr::StereoPacing::Work w{};
+        w.wait=2;w.begin=.5f;w.prepare=1;w.eyes=4;w.flush=.25f;w.acquire=.125f;
+        // One bad frame decides the peak and hardly moves the mean.
+        w.submit=i==50?61.f:11.f;
+        w.held=i==20?7.f:0.f;
+        if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
+    }
+    return r.submit.mean==11.5f && r.submit.peak==61 && r.maxSubmit==61 && r.wait.mean==2 && r.begin.peak==.5f &&
+        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.mean==.25f && r.acquire.peak==.125f &&
+        r.heldPairs==1 && r.maxHeld==7;
+}
 bool holdDetails() {
     // A 400 ms absence from the display and eight short repeated pairs
     // have the same total duration but different causes.
@@ -95,6 +196,8 @@ bool eyeDraws() {
 }
 int main() {
     if(!importTiming())return 31;
+    if(!boundedWait())return 35;
+    if(!stepTimes())return 36;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;
