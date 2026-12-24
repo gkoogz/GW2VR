@@ -1595,7 +1595,10 @@ struct Fixture {
                 hud->labels.push_back(plate(445,248,515,262,32,Part::Text,480,268));
                 hud->labels[2].order=6;hud->labels[2].ink={16,60,1};
                 for(unsigned x=1;x<70;x+=4)fill(art,16+x,540*2+60,17+x,540*2+74,0xffffffff);
-                for(unsigned x=446;x<515;x+=4)fill(art,x,540+248,x+1,540+262,0xffffffff);
+                for(unsigned x=446;x<515;x+=4) {
+                    fill(art,x,540+248,x+1,540+262,0xffffffff);
+                    fill(art,x+2,540+250,x+3,540+262,0xff335980); // its thin edge over a white stroke
+                }
             }
             const auto pair=present(hud,art);
             auto side=hud->camera;side.position[0]=.6f;
@@ -1604,7 +1607,7 @@ struct Fixture {
             for(unsigned x=497;x<514;++x) {
                 for(unsigned y=own?262:258;y<266;++y) {
                     const UINT p=at(seen,x+.5f,y+.5f,32,.6f);
-                    ++n;bar+=(p&255)>150;light+=((p>>8)&255)>90;
+                    ++n;bar+=(p&255)>150;light+=((p>>8)&255)>40;
                 }
                 // Between the strokes of its own name nothing is painted.
                 for(unsigned y=own?255:254;y<258;++y)
