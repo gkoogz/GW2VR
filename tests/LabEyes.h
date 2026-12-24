@@ -1505,8 +1505,10 @@ public:
         passMark(13,index);
         // The world is finished and the interface not yet drawn: its
         // letters must stay as sharp as they are.
-        if(smoothEdges.load(std::memory_order_relaxed))
+        if(smoothEdges.load(std::memory_order_relaxed)) {
             ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
+            smoothMark();
+        }
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");
