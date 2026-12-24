@@ -35,7 +35,10 @@ inline std::atomic<unsigned> textureQuality{1};
 // GPU copies are ephemeral inputs of a separate renderer, never file data.
 class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    struct Entry {Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;};
+    struct Entry {
+        Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;
+        uint8_t missed{},skipped{}; // see polished()
+    };
     struct Plane {
         Ptr<ID3D11ShaderResourceView> source;
         Ptr<ID3D11Texture2D> staging;
@@ -123,7 +126,7 @@ private:
     size_t bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
     size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
-    std::array<std::atomic<unsigned>,13> simpleWhy_{}; // by Refusal
+    std::array<std::atomic<unsigned>,15> simpleWhy_{}; // by Refusal
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -188,10 +191,10 @@ private:
     }
     // Why a program is drawn with the simplified material, which shows a
     // dyed part's channel mask. Counted per draw so a session names the cause.
-    enum Refusal : uint8_t {Accepted,Bytecode,Cube,Volume,Array,Kind,Slot,Flow,Loop,DepthOutput,Inputs,Plain,Budget,refusals};
+    enum Refusal : uint8_t {Accepted,Bytecode,Cube,Volume,Array,Kind,Slot,Flow,Loop,DepthOutput,Inputs,Plain,Budget,SceneDepth,Blended,refusals};
     static constexpr const char* refusalNames[refusals]{"exact inputs missing","bytecode","cube","volume texture","texture array",
-        "other texture kind","slot","call","loop","depth output","inputs","no texture","budget"};
-    static_assert(refusals==13); // simpleWhy_
+        "other texture kind","slot","call","loop","depth output","inputs","no texture","budget","reads the scene depth","blended"};
+    static_assert(refusals==15); // simpleWhy_
     static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false,uint8_t* why=nullptr) {
         const auto no=[&](Refusal cause) {if(why) *why=cause;return false;};
         if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return no(Bytecode);
@@ -630,7 +633,7 @@ public:
             auto exact=std::make_shared<PixelProgram>();
             uint8_t why=Budget;
             if(describe(bytes,len,*exact,true,&why) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
-                why=Accepted;
+                why=exact->screenSamples&Material::softDepth ? SceneDepth : Accepted;
                 exact->code.assign(code,code+len);
                 codeBytes_+=len;
 #ifdef GW2VR_EYE_AUDIT
@@ -854,6 +857,7 @@ public:
                 MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
         if(!overlay && !surface && polished(c)) {
             sample(c,pending,overlay,surface,programsFrom,pages,true);
+            polished(c,bool(pending.data));
             if(pending.data) {++polishedDraws_;return;}
             pending={};
             ++polishedMisses_;
@@ -865,8 +869,22 @@ public:
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
         const auto it=programs_.find(ps.Get());
-        return it!=programs_.end() && it->second.program->needsDiffuse && it->second.surface &&
-               !(it->second.surface->screenSamples&(Material::softDepth|Material::background));
+        // Nearly every solid material of the game reads the light of its view
+        // at t14 by the pixel's place, a polished one too. That input is
+        // frozen like for any other solid draw. Only the scene's depth is not.
+        if(it==programs_.end() || !it->second.program->needsDiffuse || !it->second.surface ||
+           (it->second.surface->screenSamples&Material::softDepth)) return false;
+        // A try that fails costs the game's thread every copy made up to the
+        // missing input. After three in a row only one draw in 256 tries again.
+        auto& e=it->second;
+        return e.missed<3 || !++e.skipped;
+    }
+    void polished(ID3D11DeviceContext* c,bool kept) {
+        Ptr<ID3D11PixelShader> ps;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        std::lock_guard guard(guard_);
+        if(const auto it=programs_.find(ps.Get());it!=programs_.end())
+            it->second.missed=kept ? 0 : uint8_t(std::min(3,it->second.missed+1));
     }
     struct Substitutes {
         unsigned polished{},missed{},simple{};
@@ -931,7 +949,12 @@ public:
         const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
         if(refractive) program=std::move(opaque);
         ++matched_;
-        if(program->needsDiffuse) {++diffuseDraws_;++simpleDraws_;++simpleWhy_[program->refusal<refusals?program->refusal:0];}
+        if(program->needsDiffuse) {
+            ++diffuseDraws_;++simpleDraws_;
+            // A blended draw never takes its own program on this way.
+            const unsigned why=program->refusal<refusals?program->refusal:0;
+            ++simpleWhy_[overlay && (why==Accepted || why==SceneDepth) ? Blended : why];
+        }
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
