@@ -262,7 +262,31 @@ float4 archiveEstimate(float3 hit,float3 n,float3 raw) {
         float quality=smoothstep(.08,.125,abs(dot(direction,expected)))*
                       smoothstep(0,.075,min(edge.x,edge.y));
         if(quality==0) continue;
+        // Whole tiles drop out where that camera saw another surface in
+        // front. Their outline is a staircase. Count the tiles on this
+        // surface with a kernel six tiles wide and let the view fade
+        // before it runs dry. The colour still comes from the inner four.
+        float covered=0,whole=0;
+        [loop] for(int row=0;row<3;++row) {
+            [unroll] for(int k=0;k<3;++k) {
+                float2 corner=floor(cell)+2*float2(k,row)-2;
+                float4 far=oldGains.GatherAlpha(skyLinear,float3((corner+1)/fieldSize(),view.projection.z));
+                float4 x=corner.x+float4(0,1,1,0),y=corner.y+float4(1,1,0,0);
+                float4 dx=x-cell.x,dy=y-cell.y;
+                float4 w=saturate(1-dx*dx/9)*saturate(1-dy*dy/9);
+                w*=w;
+                x=(clamp(x,0,fieldSize().x-1)+.5)/fieldSize().x-.5;
+                y=(clamp(y,0,fieldSize().y-1)+.5)/fieldSize().y-.5;
+                float4 gap=abs(far*(x*expected.x/view.projection.x+y*expected.y/view.projection.y-expected.z)-dot(old,expected));
+                covered+=dot(w,(far>0)*(1-smoothstep(1,3,gap/(.016+.0025*far))));
+                whole+=dot(w,1);
+            }
+        }
+        covered/=whole;
+        quality*=smoothstep(.42,.8,covered);
+        if(quality==0) continue;
         float4 sum=0;
+        float present=0;
         [unroll] for(int i=0;i<4;i++) {
             int2 delta=int2(i&1,i>>1);
             int2 at=int2(floor(cell))+delta;
@@ -278,12 +302,14 @@ float4 archiveEstimate(float3 hit,float3 n,float3 raw) {
             float epsilon=.016+.0025*t.w;
             float2 w=lerp(1-f,f,float2(delta));
             float material=abs(luma-d.w)/(.015+luma+d.w);
-            float weight=w.x*w.y*smoothstep(.95,.995,facing)*
-                         (1-smoothstep(.4*epsilon,epsilon,error))*
-                         (1-smoothstep(.16,.5,material));
+            float weight=w.x*w.y*(1-smoothstep(.4*epsilon,epsilon,error));
+            present+=weight;
+            weight*=smoothstep(.95,.995,facing)*(1-smoothstep(.16,.5,material));
             sum+=float4(t.rgb,1)*weight;
         }
-        float support=quality*smoothstep(.04,.72,sum.w)*(1-smoothstep(1450,3200,view.projection.w));
+        // Missing tiles are already in the wide fade. Here only tiles
+        // that disagree in direction or material lower the confidence.
+        float support=quality*smoothstep(.04,.72,sum.w/max(present,.25))*(1-smoothstep(1450,3200,view.projection.w));
         light+=sum.rgb*(remain*support/max(sum.w,1e-6));
         remain*=1-support;
         if(remain<.01) break;

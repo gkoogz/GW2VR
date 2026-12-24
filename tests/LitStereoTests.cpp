@@ -1219,6 +1219,60 @@ void unseenFacets(Fixture& f) {
     expect(channel(turned,0)-channel(turned,2)>50,"A turned facet of a lit body stayed unlit");
     f.frame=saved;
 }
+// An earlier view knew a shadow on a wall, up to a post standing at a slant.
+// Now the wall is hidden. The remembered shadow must end in a soft line.
+void rememberedEdge(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=47;info.capturedMs=58000;info.generation=17;
+    f.frame.separated=true;
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/3);
+    std::vector<uint32_t> neutral(W*H,0xff505050);
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Remembered wall target");
+    auto eye=pose();eye.position[2]=-6;
+    auto view=[&](bool now) {
+        ++info.sequence;info.capturedMs+=1100;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const auto i=y*W+x;
+            const bool post=now?x<400:x<250+(int(y)-150)*.5f;
+            const float z=post?1.f:9.f;
+            f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+            f.rgb[i]=post?0xff505050:now?0xffa0a0a0:0xff303030;
+        }
+        f.upload();
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No remembered wall reference");
+        return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                        false,true,false,true,0,false,neutral.data());
+    };
+    view(false);
+    const auto image=view(true);
+    // Find where each row passes the middle tone and compare with a line.
+    std::vector<double> at;
+    int step=0;
+    for(UINT y=60;y<240;++y) {
+        UINT x=60;
+        while(x<440 && (image.at(x,y)&255)>0x68) ++x;
+        at.push_back(x-.5*y);
+        for(UINT k=60;k<440;++k) step=std::max(step,std::abs(int(image.at(k+1,y)&255)-int(image.at(k,y)&255)));
+    }
+    double mean=0,wave=0;
+    for(double x:at) mean+=x/at.size();
+    for(double x:at) wave=std::max(wave,std::abs(x-mean));
+    std::printf("Remembered shadow %u beside %u, edge at %.0f strays %.1f px from a line, largest step %d.\n",
+                image.at(430,150)&255,image.at(60,150)&255,mean+75,wave,step);
+    expect((image.at(430,150)&255)<0x3c && (image.at(60,150)&255)>0x90,"The remembered shadow or the light beside it was lost");
+    expect(wave<4 && step<8,"A remembered shadow ends in a staircase");
+    f.frame=saved;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1289,7 +1343,9 @@ void remoteSupport(Fixture& f) {
     setup(128);
     for(float dx:{-.032f,.032f}) {
         auto im=view(dx,0);
-        auto p=im.at(450,283);
+        // A remembered view fades in its last tile before a depth break.
+        // Look just past that.
+        auto p=im.at(450,297);
         std::printf("Covered shadow behind moving wall, observed red channel %u/255.\n",p&255);
         expect(std::abs(int(p&255)-48)<=9,"A known real shadow vanished behind a moving blocker");
         expect(typical(view(dx,5).at(450,283)),"Shadow crossed floors during a pan");
@@ -4333,7 +4389,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);unseenFacets(f);rememberedEdge(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4446,6 +4502,7 @@ int main(int argc,char** argv) try {
     grazingReceiver(f);
     gamePixelDetail(f);
     unseenFacets(f);
+    rememberedEdge(f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);
