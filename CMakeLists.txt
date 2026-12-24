@@ -313,11 +313,12 @@ if(BUILD_TESTING)
     set_tests_properties(CapturePipeline PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE)
     # The complete producer, worker and headset path with two scenes at once.
     add_test(NAME OverlapWorldTransitions COMMAND WorldTransitionTests --overlap)
+    add_test(NAME OverlapPlayerHardware COMMAND WorldTransitionTests --player-hardware --overlap)
     add_test(NAME OverlapStrafeDelayed COMMAND WorldTransitionTests --warp --strafe-delayed 68 31 --overlap)
     add_test(NAME OverlapOutfit COMMAND WorldTransitionTests --warp --strafe-layered 68 31 --overlap)
     add_test(NAME OverlapPendingScene COMMAND WorldTransitionTests --warp --strafe-delayed 400 60 --overlap)
     add_test(NAME OverlapVisiblePlayer COMMAND WorldTransitionTests --warp --visible-player --overlap)
-    set_tests_properties(OverlapWorldTransitions OverlapStrafeDelayed OverlapOutfit OverlapPendingScene
+    set_tests_properties(OverlapWorldTransitions OverlapPlayerHardware OverlapStrafeDelayed OverlapOutfit OverlapPendingScene
         OverlapVisiblePlayer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
     set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)

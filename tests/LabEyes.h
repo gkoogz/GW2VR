@@ -157,15 +157,15 @@ class Eyes {
     SceneAngles scenes_;
     // Overlapping captures alternate between two sets of shared surfaces.
     std::array<MatchedFrame::Imports,2> imports_,fxImports_;
-    LightReader lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
+    std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
         std::shared_ptr<StreamTicket> ticket;
         Microsoft::WRL::ComPtr<ID3D11Buffer> vb;
         std::shared_ptr<SurfacePages> positions;
     } pendingSurfaces_;
-    BlockReader blocks_;
-    StreamReader streams_;
+    std::array<BlockReader,2> blocks_;
+    std::array<StreamReader,2> streams_;
     unsigned mode_{};
     bool soften_{},aerial_{},level_{},aligned_{},recover_{};
     bool dense_{};
@@ -300,8 +300,9 @@ class Eyes {
         nextTime_=batch->time;
         try {
             stage(10);
-            auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_,&blocks_,&streams_,
-                                                     &batch->surfaces,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_);
+            const auto lane=batch->lane&1;
+            auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_[lane],&blocks_[lane],&streams_[lane],
+                &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane]);
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -314,7 +315,6 @@ class Eyes {
                 }
             }
 #endif
-            const auto lane=batch->lane&1;
             if(batch->matched.read(device,ctx,nextLight_,&imports_[lane])) {
                 Sample effect;
                 if(batch->fx.color && batch->fx.info.sequence==batch->matched.info.sequence &&
@@ -530,9 +530,13 @@ public:
         }
         resetShadows();
         record_.abort();
-        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};blocks_={};streams_={};
+        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};
+        for(auto& reader:blocks_) reader={};
+        for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
-        lightReader_.reset();reflectionReader_.reset();atlasReader_.reset();normalReader_.reset();comparisonReader_.reset();stableLight_={};
+        for(auto* readers:{&lightReader_,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_})
+            for(auto& reader:*readers) reader.reset();
+        stableLight_={};
         surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
         fittedBack=fittedHeight=sourceFov=0.f;
         recenter();
@@ -549,7 +553,10 @@ public:
     StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
     bool boomContact() const noexcept {return boomContact_;}
     unsigned lightReuses() const noexcept {
-        return unsigned(lightReader_.reuses()+atlasReader_.reuses()+reflectionReader_.reuses()+comparisonReader_.reuses());
+        size_t total=0;
+        for(const auto* readers:{&lightReader_,&atlasReader_,&reflectionReader_,&comparisonReader_})
+            for(const auto& reader:*readers) total+=reader.reuses();
+        return unsigned(total);
     }
     // A game frame can finish while we are rendering the eyes. If the
     // builder is idle, let it run during the normal wait for the next
