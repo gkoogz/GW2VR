@@ -966,6 +966,36 @@ void menuEvidence() {
     require(!g.blocks(1101),"Guard survived Escape");
     std::puts("PASS: menu coverage, highlight, bag window, press, map change and Escape.");
 }
+// A skill key took the camera press while the head turns. The game shows its
+// cursor a frame or more later. The next press must follow on the first
+// frame it can, without a pause for a start that could not have worked.
+void restartAfterKey() {
+    unsigned worst=0;
+    for(int hiddenFrames:{1,2,4,7}) {
+        Run r;
+        r.input.automaticAim();
+        r.input.splitSteering(true);
+        r.input.heading(0);
+        w.nexus.IsMoving=true;
+        auto frame=[&](float yaw) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(yaw);
+        };
+        for(int i=0;i<18;++i)frame(39);
+        require(w.orbiting && r.input.tracking(),"No capture before the key");
+        w.orbiting=false;w.hidden=true; // the press is gone, the cursor is not back yet
+        ++w.actions;w.aiming=true;frame(42);w.aiming=false;
+        const auto starts=w.starts;
+        for(int i=1;i<hiddenFrames;++i)frame(42.f+3.f*i);
+        require(w.starts==starts && !w.orbiting,"Pressed for the camera under a hidden cursor");
+        w.hidden=false;
+        unsigned frames=0;
+        while(!w.orbiting && frames<40) {frame(60);++frames;}
+        worst=std::max(worst,frames);
+    }
+    std::printf("Camera press after a skill key: at most %u frames after the game's cursor is back.\n",worst);
+    require(worst<=1,"The camera waited after the game's cursor was back");
+}
 // A single key can end the add-on's free look between the initial
 // readiness check and the attempt to capture or move. The game cursor
 // may still be hidden when we go to acquire the next camera drag.
@@ -1219,7 +1249,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");
