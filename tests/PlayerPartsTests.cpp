@@ -384,8 +384,8 @@ void crowd() {
 // to the scene before, the frames of a scene still being read ahead and later
 // whole, and the scene itself. Packets then stay on display while a scene comes
 // up. Everything of him shares one swing, so any distance is a split.
-struct Handover {double gap[4]{},bent{},seat{};unsigned pairs{},ahead{},own{},crossed{},between{};};
-Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs) {
+struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{};};
+Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,bool unsheathes=false) {
     std::vector<Thing> things{
         {"sword",Kind::Rigid,true,true,{.45f,1,0}},
         {"sleeve",Kind::Sparse,true,true,{-.1f,1.1f,0}},
@@ -450,6 +450,8 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
                 unsigned slot=id%3;
                 for(size_t n=0;n<things.size();++n) {
                     const auto& a=things[(n*5+id)%things.size()];
+                    // He draws his sword and puts it away again.
+                    if(unsheathes && a.name=="sword" && id%6<3) continue;
                     const unsigned mesh=100+unsigned(&a-things.data());
                     const bool skin=a.kind==Kind::Skin||a.kind==Kind::Sparse;
                     Snapshot q;q.vs=programs[skin];q.stride=20;q.material=material;
@@ -479,12 +481,18 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
             const size_t here=scenes.size()-1;
             const unsigned id=unsigned(here)+1,n=++ordinal;
             auto f=pose(s,p,false,Capture::Update,id,n,std::max(arrives,s.due));
-            f->fromPrevious=s.feed->fromPrevious;
+            f->fromPrevious=s.feed->fromPrevious;f->game=frame;
             if(arrives>=s.due) {mail.push_back({arrives,f,here});continue;}
             s.later.push_back(f);
             if(!here) continue;
             auto e=pose(s,p,true,Capture::Early,id,n,arrives);
-            e->fromPrevious=s.feed->fromPrevious;e->liveOrigin=ms(scenes[here-1].at);
+            e->fromPrevious=s.feed->fromPrevious;e->liveOrigin=ms(scenes[here-1].at);e->game=frame;
+            // As AnimationFeed::cross does: what the scene before does not
+            // know can't go ahead, a sword just drawn for one.
+            if(unsheathes) {
+                for(unsigned k=1;k<e->rows.size();++k) if(e->rows[k].bytes && !s.feed->toPrevious[k]) {e->rows[k]={};--e->count;}
+                e->repack();
+            }
             for(auto& x:e->fromPrevious) if(x && !e->rows[x].bytes) x=0;
             mail.push_back({arrives,e,here-1});
         }
@@ -572,8 +580,12 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
             }
         }
         for(int k=0;k<4;++k) {
+            if(!at.count(things[k].name)) continue;
             const auto d=at[things[k].name]-at["body"],want=things[k].place-things[4].place;
             const double gap=turn==0 ? std::sqrt((d-want).norm2()) : std::abs(std::sqrt(d.norm2())-std::sqrt(want.norm2()));
+            // The last scene with the sword shows poses of the next, which
+            // has none. There it keeps its older pose, see the log of the run.
+            if(unsheathes && k==0 && up%6==5) {out.stowed=std::max(out.stowed,gap);continue;}
             out.gap[k]=std::max(out.gap[k],gap);
         }
         // The swing is along z, so look at the others.
@@ -782,6 +794,12 @@ int main() try {
         expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.bent,r.seat})<.006,std::string(title)+": he came apart");
         expect(r.own>20 && (latency<.07 || r.ahead>20) && (limbs ? r.between>r.pairs/2 && (latency!=.08 || r.crossed>5) : !r.between),
                std::string(title)+": the packets did not take their ways");
+    }
+    for(double latency:{.05,.08,.1}) for(bool limbs:{true,false}) {
+        const auto r=handover(device1,context,latency,0,limbs,true);
+        std::printf("scenes read in %.0f ms, he draws his sword%s: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m from the body, sword being put away %.4f m\n",
+                    1000*latency,limbs?"":", raw limbs",r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.stowed);
+        expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3]})<.006,"A sword just drawn was beside the hand");
     }
     for(const auto& [second,third]:{std::pair{1.26,1.28},std::pair{1.36,1.40}}) {
         const auto before=twoUnread(context,second,third,false),now=twoUnread(context,second,third,true);
