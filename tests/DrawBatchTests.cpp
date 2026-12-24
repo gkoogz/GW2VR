@@ -65,6 +65,25 @@ struct PoseReadbackTest {
         }
         if(throughDelay) throw std::runtime_error("Injected busy read dropped or published the packet");
     }
+    // Whether a pose of the newest scene was sent on before that was read.
+    bool ahead(AnimationCapture& c) {
+        c.collect(this);
+        for(const auto& p:c.ring_) if(p.waiting && !p.opening && p.feed==c.source_) return p.released!=0;
+        throw std::runtime_error("The pose of an unread scene was not kept");
+    }
+    // Small packets of the newest scene that still wait for it.
+    unsigned smallOnes(AnimationCapture& c) {
+        c.collect(this);
+        unsigned n=0;
+        for(const auto& p:c.ring_) n+=p.waiting && p.compact && p.feed==c.source_;
+        return n;
+    }
+    // Staging buffers for cloth that small packets can use again.
+    size_t spare(const AnimationCapture& c) const {
+        size_t bytes=0;
+        for(const auto& p:c.ring_) if(p.compact || !p.waiting) bytes+=p.pool.retainedBytes();
+        return bytes;
+    }
     void trace() const {
         std::printf("Pose query %08lX (%u polls), read %08lX (%u calls, %u busy), mapped %u, unmapped %u.\n",
                     static_cast<unsigned long>(event),queries,static_cast<unsigned long>(last),reads,busy,mapped,unmapped);
@@ -482,6 +501,156 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
                    "Lost priority, refreshed an invalid player or split streamed vertices from their owner");
         };
         for(unsigned i=0;i<=4;++i) pass(i);
+        // Somebody else wears the same armour in the next scene. Only the
+        // whole scene can tell the two apart, so the rest of him waits.
+        for(int k=0;k<3;++k) {
+            const bool twin=k>0,late=k==2;
+            capture->scene(f.device.Get(),++serial,true,source);
+            auto mine=armor,coat=strand;
+            const auto put=[&](Snapshot& s,uint64_t began) {
+                capture->remember(c,s,f.vertices.Get(),f.indices.Get(),f.vs.Get(),f.layout.Get(),stride,2,
+                                  fixtureCount,3,1,DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),true,false,began);
+            };
+            const auto wear=[&](Snapshot& s) {
+                capture->remember(c,s,vb.Get(),ib.Get(),f.vs.Get(),f.layout.Get(),0,0,6,0,0,
+                                  DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),false,true);
+            };
+            put(mine,0);wear(coat);
+            capture->end(f.moment,true,feet);
+            auto& shown=*capture->feed();
+            std::vector<Snapshot> both{mine,coat};
+            PlayerGeometry::Inputs in;
+            in.add({coat.animationSlot,reinterpret_cast<const uint8_t*>(faces.data()),
+                    reinterpret_cast<const uint8_t*>(shape.data()),sizeof faces,2,sizeof shape});
+            shown.prioritize(both,f.camera,feet,in);
+            shown.locate(both,GetTickCount64(),nullptr);
+            for(unsigned i=1;i<=2;++i) shown.selected[i]=1;
+            shown.ready.store(true);
+            expect(shown.pieces.size()==1 && shown.his(mine.animationSlot),"Twin fixture");
+            capture->scene(f.device.Get(),++serial,true,source);
+            auto next=armor,other=armor,cloth=strand;
+            put(next,GetTickCount64()-(late?AnimationFrame::splitAfter:0));
+            if(twin) put(other,0);
+            wear(cloth);
+            capture->end(f.moment,true,feet);
+            capture->start(c);
+            c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+            c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+            c->UpdateSubresource(uniforms.Get(),0,nullptr,armor.cb.data(),0,0);
+            c->VSSetConstantBuffers(0,1,uniforms.GetAddressOf());
+            for(int n=0;n<=twin;++n) capture->observe(c,fixtureCount,3,1);
+            const UINT offset=24;
+            write(vb.Get(),offset+stride,shape.data(),sizeof shape);
+            write(ib.Get(),10,faces.data(),sizeof faces);
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+            c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,4);
+            c->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+            capture->observe(c,6,3,1);
+            capture->end(f.moment,true,feet);
+            f.waitHost();
+            const bool went=check.ahead(*capture);
+            std::printf("Armour %s, scene %s. His parts went ahead %u.\n",twin?"worn twice":"his alone",late?"late":"new",unsigned(went));
+            expect(went==(!twin || late),twin && !late?"The body left a part behind that has a twin":"His parts were held back");
+        }
+        // The large packets are busy, so his last pose is a small one. The
+        // scene on display refuses it or takes it. Either way the scene it
+        // was drawn for gets all of him, with the vertices of his cloth.
+        for(bool refused:{false,true}) {
+            const float origin[]{100,20,50};
+            const auto camera=f.camera;
+            std::memcpy(f.camera.position,origin,sizeof origin);
+            auto there=feet;
+            for(int k=0;k<3;++k) there.position[k]+=origin[k];
+            XMFLOAT4X4 view{};
+            XMStoreFloat4x4(&view,XMMatrixTranslation(-origin[0],-origin[1],-origin[2])*XMLoadFloat4x4(&projection));
+            auto suit=armor,cape=strand,prop=object;
+            std::memcpy(suit.cb.data(),&view,sizeof view);
+            for(unsigned j=0;j<8;++j) for(int k=0;k<3;++k) {
+                float v;auto* at=suit.cb.data()+16*(19+4*j+k)+12;
+                std::memcpy(&v,at,4);v+=origin[k];std::memcpy(at,&v,4);
+            }
+            cape.cb.resize(sizeof view);std::memcpy(cape.cb.data(),&view,sizeof view);
+            prop.cb=cape.cb;
+            auto suitView=f.buffer(D3D11_BIND_CONSTANT_BUFFER,UINT(suit.cb.size()),suit.cb.data());
+            auto world=f.buffer(D3D11_BIND_CONSTANT_BUFFER,sizeof view,&view);
+            const std::shared_ptr<Program> programs[]{std::make_shared<Program>(),std::make_shared<Program>()};
+            auto placed=shape;
+            for(auto& p:placed) {p.x+=origin[0];p.y+=origin[1];p.z+=origin[2];}
+            constexpr unsigned props=16;
+            struct Roster {std::vector<Snapshot> draws;uint64_t began;};
+            const auto draw=[&] {
+                capture->scene(f.device.Get(),++serial,true,source);
+                Roster r{{},GetTickCount64()};
+                for(unsigned i=0;i<props;++i) {
+                    auto p=prop;p.vs=programs[i%2];
+                    capture->remember(c,p,f.vertices.Get(),hardware.Get(),f.vs.Get(),f.layout.Get(),stride,0,6,6*i,0,
+                                      DXGI_FORMAT_R16_UINT,UINT(p.cb.size()),true);
+                }
+                auto s=suit,k=cape;
+                capture->remember(c,s,f.vertices.Get(),f.indices.Get(),f.vs.Get(),f.layout.Get(),stride,2,
+                                  fixtureCount,3,1,DXGI_FORMAT_R16_UINT,UINT(s.cb.size()),true);
+                capture->remember(c,k,vb.Get(),ib.Get(),f.vs.Get(),f.layout.Get(),0,0,6,0,0,
+                                  DXGI_FORMAT_R16_UINT,UINT(k.cb.size()),false,true);
+                capture->end(f.moment,true,there);
+                r.draws={s,k};
+                return r;
+            };
+            const auto finish=[&](Roster& r,AnimationFeed* front) {
+                auto& feed=*capture->feed();
+                PlayerGeometry::Inputs in;
+                in.add({r.draws[1].animationSlot,reinterpret_cast<const uint8_t*>(faces.data()),
+                        reinterpret_cast<const uint8_t*>(placed.data()),sizeof faces,2,sizeof placed});
+                feed.prioritize(r.draws,f.camera,there,in);
+                feed.locate(r.draws,r.began,front);
+                for(unsigned i=1;i<=props+2;++i) feed.selected[i]=1;
+                feed.metric.units=source.unitsPerMeter;
+                expect(feed.pieces.size()==1,"Small packet fixture");
+                feed.ready.store(true);
+                if(const auto waits=std::atomic_exchange(&feed.standby,std::shared_ptr<const AnimationFrame>{})) feed.accept(waits);
+            };
+            auto first=draw();
+            finish(first,nullptr);
+            const auto shown=capture->feed();
+            // He wore one more piece there.
+            if(refused) {shown->cohort[props+3]=shown->cohort[first.draws[0].animationSlot];shown->selected[props+3]=1;}
+            auto second=draw();
+            auto worn=placed;
+            for(unsigned pose=0;pose<4;++pose) {
+                capture->start(c);
+                c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+                c->IASetIndexBuffer(hardware.Get(),DXGI_FORMAT_R16_UINT,0);
+                c->VSSetConstantBuffers(0,1,world.GetAddressOf());
+                for(unsigned i=0;i<props;++i) capture->observe(c,6,i*6,0);
+                c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+                c->VSSetConstantBuffers(0,1,suitView.GetAddressOf());
+                capture->observe(c,fixtureCount,3,1);
+                for(auto& p:worn) p.x+=.02f;
+                const UINT offset=24;
+                write(vb.Get(),offset+stride,worn.data(),sizeof worn);
+                write(ib.Get(),10,faces.data(),sizeof faces);
+                c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+                c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,4);
+                c->VSSetConstantBuffers(0,1,world.GetAddressOf());
+                capture->observe(c,6,3,1);
+                capture->end(f.moment,true,there);
+            }
+            f.waitHost();
+            const auto kept=check.smallOnes(*capture);
+            const auto ahead=std::atomic_load(&shown->completePlayer);
+            expect(kept==unsigned(refused) && bool(ahead)==!refused && (refused || ahead->compact),"The small packet took the wrong way");
+            if(!refused) expect(check.spare(*capture)>=sizeof worn,"The buffers of a small packet were thrown away");
+            finish(second,shown.get());
+            check.advance(*capture);
+            const auto last=std::atomic_load(&capture->feed()->completePlayer);
+            const auto slot=second.draws[1].animationSlot;
+            const auto* row=last ? &last->rows[slot] : nullptr;
+            const bool cloth=row && row->vertexBytes==sizeof worn && row->verticesFit(last->vertices.size()) &&
+                             !std::memcmp(last->vertices.data()+row->vertexOffset,worn.data(),sizeof worn);
+            std::printf("Small packet %s by the scene on display. Its own scene shows pose %u of 5, small %u, cloth %u.\n",
+                        refused?"refused":"taken",last?last->ordinal:0,last && last->compact,cloth);
+            expect(last && last->ordinal==5 && last->compact && cloth,"A small packet lost his cloth before its own scene read it");
+            f.camera=camera;
+        }
         c->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
         c->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
         c->PSSetShaderResources(0,1,&empty);

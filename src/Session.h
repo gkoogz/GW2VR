@@ -3,6 +3,7 @@
 #include "EyeResolution.h"
 #include "FocusNotice.h"
 #include "HeadSample.h"
+#include "KeyFinder.h"
 #include "LensBands.h"
 #include "MenuFeed.h"
 #include "SessionEnd.h"
@@ -45,6 +46,7 @@ struct Status {
     StereoPacing::Report pacing{};
     StereoGpuTime::Counts gpuQueries{};
     bool passthrough=false; // the runtime can blend its camera view
+    KeyFinder::Report keys{};
     // For the performance display and the automatic start.
     float gpuMs=0;         // both eyes, smoothed
     float displayMs=0;     // fastest display period of this session
@@ -73,6 +75,7 @@ public:
     void requestStop() { stop_ = true; headSample.invalidate(); }
     void join();
     bool active() const { return active_; }
+    bool running() const { return active_ && !stop_; } // also while the headset sleeps
     bool capturing() const { return capture_ && !stop_; }
     void recenter() { center_ = true; headSample.invalidate(); }
     void configure(const Settings&);

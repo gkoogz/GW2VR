@@ -2,6 +2,7 @@
 // start, headset watch, performance numbers, and the menu itself driven
 // through a private ImGui context.
 #include "AutoStart.h"
+#include "FlatNotice.h"
 #include "GamePhase.h"
 #include "HeadsetWatch.h"
 #include "Hotkeys.h"
@@ -511,6 +512,31 @@ void menu() {
     require(!d.wish.toggle && d.s.iconPlace==2 && std::abs(d.iconAt.x-300)<3 && std::abs(d.iconAt.y-233)<3,"Dragging the icon");
     io.KeyShift=false;
 }
+// A click or a drag through the card belongs to the game. Only a still hold counts.
+void card() {
+    Desk d;
+    FlatNotice n;
+    n.draw(1920,1080,[](void*,const ImDrawData& data){require(data.TotalVtxCount>0,"An empty card");},nullptr);
+    const auto b=n.button();
+    require(b.has(960,b.t+1) && std::abs(n.card().l+n.card().r-1920)<2 && std::abs(n.card().t+n.card().b-1080)<2,"The card must be centred");
+    FlatNotice::Input in;
+    in.shown=in.ready=in.cursor=true;in.x=960;in.y=(b.t+b.b)/2;in.now=1000;
+    const auto run=[&](bool down,unsigned ms,LONG move=0) {
+        unsigned hits=0;
+        in.down=down;
+        for(unsigned t=0;t<ms;t+=20) {in.now+=20;hits+=n.step(in);n.moved(move,0);}
+        return hits;
+    };
+    run(true,3000);
+    require(!run(true,3000) && !run(false,100),"A button that was down before the card");
+    require(!run(true,300) && !run(false,2000),"A click must not stop VR");
+    require(!run(true,2500,5) && !run(false,100),"A camera drag must not stop VR, also with a hidden, resting cursor");
+    in.other=true;require(!run(true,2000) && !run(false,100),"Running with both buttons");in.other=false;
+    in.y=b.b+200;require(!run(true,500),"Outside");
+    in.y=b.t+4;require(!run(true,2000) && !run(false,100),"A press from elsewhere");
+    in.ready=false;require(!run(true,2000) && !run(false,100),"Another window or menu has the mouse");in.ready=true;
+    require(run(true,1500)==1 && !run(true,3000),"A still hold stops VR once");
+}
 } // namespace
 
 int main() {
@@ -522,5 +548,6 @@ int main() {
     monitor();
     defaults();
     menu();
+    card();
     std::puts("PASS: icon, keys, phase, automatic start, headset watch, numbers and menu.");
 }

@@ -12,6 +12,7 @@
 #include "GamePhase.h"
 #include "HeadsetWatch.h"
 #include "Hotkeys.h"
+#include "KeyPresses.h"
 #include "IconPlace.h"
 #include "PerfMonitor.h"
 #include "HudPlacement.h"
@@ -20,6 +21,7 @@
 #include "LabControl.h"
 #include "HudExtract.h"
 #include "MenuCapture.h"
+#include "FlatNotice.h"
 #include "DragAxis.h"
 #include "PointerAim.h"
 #include "PointerDepth.h"
@@ -50,12 +52,17 @@ using namespace vr;
 constexpr char title[] = "GW2 VR";
 // Fed on the thread of the game window, so it outlives the add-on object.
 Hotkeys hotkeys;
+#ifdef GW2VR_LAB
+FlatNotice flatNotice;
+#endif
 UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
 #ifdef GW2VR_LAB
+    flatNotice.message(msg,l);
     axis::windowMessage(window,msg);
 #else
     (void)window;
 #endif
+    keyPresses.message(msg,l);
     return hotkeys.message(msg,w,l) ? 0 : msg;
 }
 
@@ -124,6 +131,63 @@ struct Addon {
             loggedMenus=true;
             if(api->Log) api->Log(LOGL_INFO,title,"Menus and add-on windows are drawn in the headset.");
         }
+    }
+    // The card on the monitor. Only after capture(), when the headset has its
+    // copy of this picture. The game paints the next one from scratch.
+    MenuCapture cardPainter;
+    void showCard() {
+#ifndef GW2VR_EYE_AUDIT
+        const auto& io=ImGui::GetIO();
+        FlatNotice::Input in;
+        in.shown=settings.flatNotice && xr.running() && !stopping && current.presented;
+        auto* swap=static_cast<IDXGISwapChain*>(api->SwapChain);
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if(in.shown && (!swap || FAILED(swap->GetDesc(&desc)))) in.shown=false;
+        if(in.shown && visible) {
+            // Never on top of our own menu. That one has its own button.
+            const auto& c=flatNotice.card();
+            in.shown=!VrMenu::over(c.l,c.t,c.r,c.b);
+        }
+        if(in.shown) {
+            CURSORINFO cursor{sizeof(CURSORINFO)};
+            if(GetCursorInfo(&cursor) && ScreenToClient(desc.OutputWindow,&cursor.ptScreenPos)) {
+                in.cursor=(cursor.flags&CURSOR_SHOWING)!=0;
+                in.x=float(cursor.ptScreenPos.x);in.y=float(cursor.ptScreenPos.y);
+                in.ready=GetForegroundWindow()==desc.OutputWindow && !io.WantCaptureMouse;
+            }
+            const auto down=[](int key) {return (GetAsyncKeyState(key)&0x8000)!=0;};
+            const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
+            in.down=down(swapped?VK_RBUTTON:VK_LBUTTON);
+            in.other=down(swapped?VK_LBUTTON:VK_RBUTTON) || down(VK_MBUTTON);
+            in.now=GetTickCount64();
+        }
+        if(flatNotice.step(in)) {
+            if(api->Log) api->Log(LOGL_INFO,title,"VR was stopped with the button on the monitor.");
+            stopVr();
+            return;
+        }
+        if(!in.shown) return;
+        ComPtr<ID3D11Texture2D> back;
+        ComPtr<ID3D11Device> owner;
+        if(FAILED(swap->GetBuffer(0,IID_PPV_ARGS(&back)))) return;
+        back->GetDevice(&owner);
+        struct Target {
+            MenuCapture& painter;
+            ID3D11Device* device;
+            ID3D11Texture2D* picture;
+        } to{cardPainter,owner.Get(),back.Get()};
+        flatNotice.draw(io.DisplaySize.x,io.DisplaySize.y,[](void* with,const ImDrawData& data) {
+            auto& t=*static_cast<Target*>(with);
+            ComPtr<ID3D11RenderTargetView> view;
+            ComPtr<ID3D11DeviceContext> context;
+            if(FAILED(t.device->CreateRenderTargetView(t.picture,nullptr,&view))) return;
+            t.device->GetImmediateContext(&context);
+            D3D11_TEXTURE2D_DESC size{};
+            t.picture->GetDesc(&size);
+            const drawsurvey::Drawing own; // never part of the game's scene
+            t.painter.onto(t.device,context.Get(),view.Get(),data,size.Width,size.Height);
+        },&to);
+#endif
     }
     // Without a live world the headset shows the map or a loading picture
     // on the pane. Report how long each of these lasted.
@@ -213,6 +277,7 @@ struct Addon {
     unsigned lastStereoWindow{};
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
+    KeyFinder::Report reportedKeys{};
     unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
@@ -498,6 +563,15 @@ struct Addon {
             reportedMouse=true;
             api->Log(LOGL_INFO,title,line);
         }
+        if(const auto& k=display.keys;api->Log && (k.state!=reportedKeys.state || k.fits!=reportedKeys.fits)) {
+            // Counts only, never a key.
+            reportedKeys=k;
+            constexpr const char* states[]{"off","looking","found","no hands"};
+            char line[160];
+            snprintf(line,sizeof line,"Keyboard search %s. Presses used %u, accepted fits %u, inliers %u, moved %.1f cm.",
+                     states[unsigned(k.state)],k.used,k.fits,k.inliers,k.moved);
+            api->Log(LOGL_INFO,title,line);
+        }
         if(!display.extensions) reportedExtensions.reset();
         else if(api->Log && display.extensions!=reportedExtensions) {
             reportedExtensions=display.extensions;
@@ -577,6 +651,17 @@ struct Addon {
                 std::snprintf(line,sizeof line,"Player parts %u. Per eye %.1f, with a new pose %.1f, moved with the scene %.1f. Largest split %.3f m, seat out of reach %u, CPU %.2f ms. Body sway %.3f m, on the pivot %.3f m. Sorted %u of %u nearby draws, new %u, without a place %u.",
                     windowStats.serial,s.parts/eyes,s.bound/eyes,s.riding/eyes,s.split,m.refused,m.ms/m.pairs,m.sway[0]/std::max(1u,m.swayed),m.sway[1]/std::max(1u,m.swayed),p.members,p.close,p.fresh,p.unplaced);
                 api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto& s=windowStats.evidence.motion.shown;s.pairs) {
+                std::snprintf(line,sizeof line,"Player motion %u. Smoothing on for %u of %u pairs. Shown at an age of %.0f ms, p90 %.0f, newest pose %.0f. Speed deviation %.2f, pictures without motion %u of %u.",
+                    windowStats.serial,s.smooth,s.pairs,s.age/s.pairs,s.p90(),s.newest/s.pairs,s.deviation(),s.repeated,s.steps);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto lane=drawsurvey::batch.animation().journal().take(CameraTrack::now());lane.total() || lane.dispute.count) {
+                const int head=std::snprintf(line,sizeof line,"Player frames %u. ",windowStats.serial);
+                lane.describe(line+head,sizeof line-head);
+                api->Log(LOGL_INFO,title,line);
+                if(lane.dispute.count) {lane.explain(line+head,sizeof line-head);api->Log(LOGL_INFO,title,line);}
             }
             const auto& times=display.gpuQueries;
             std::snprintf(line,sizeof line,"GPU query totals %u. Submitted %u, delivered %u, pending frequency / stamp polls %u/%u, disjoint / old / invalid / failed %u/%u/%u/%u.",
@@ -844,6 +929,14 @@ struct Addon {
                     s.eyeMode,s.neutralBinds,s.fxStart,unsigned(s.fxSingle),static_cast<unsigned long>(s.fxResult),
                     s.fxReadOnly,s.fxBlendable,s.fxEligible,unsigned(s.fxSent),unsigned(s.fxRead));
                 api->Log(LOGL_INFO,title,msg);
+                {
+                    const auto& r=s.markRefused;
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
+                        s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
+                        r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                    api->Log(LOGL_INFO,title,msg);
+                }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
                     s.id,unsigned(s.dome),s.sky.sampled,s.sky.clear,s.sky.varied,s.sky.remembered);
                 api->Log(LOGL_INFO,title,msg);
@@ -1545,6 +1638,7 @@ void post() {
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
+    try { addon->showCard(); } catch(...) {}
     if(ledger::observer) {
         auto& c=addon->labControl;
         const bool idleXR=!addon->xr.active() && !addon->xr.capturing() && !addon->start;

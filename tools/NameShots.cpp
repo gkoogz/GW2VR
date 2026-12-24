@@ -2,7 +2,7 @@
 // capture and compositor. The recordings hold GW2's own UI draws, never its
 // letter textures: those are recovered from the picture.
 //   NameShots cost <labels> [warp] [panels]    GPU time of the names, or of the whole interface, of both eyes
-//   NameShots <recording without extension> <out.ppm> [x0 y0 x1 y1 scale] [right up forward] [cover] [black]
+//   NameShots <recording without extension> <out.ppm> [x0 y0 x1 y1 scale] [right up forward] [cover] [black] [grey]
 #include "HudDraw.h"
 #include "HudExtract.h"
 #include "TestDevice.h"
@@ -219,7 +219,7 @@ int main(int argc,char** argv) try {
     const float crop[]{number(3,0),number(4,0),number(5,w),number(6,h)},scale=number(7,1);
     const float step[]{number(8,0),number(9,0),number(10,0)};
     const unsigned cover=unsigned(number(11,1));
-    const bool black=number(12,0)!=0;
+    const bool black=number(12,0)!=0,grey=number(13,0)!=0; // grey: pages without the colour of the text
     if(!test::create(false,nullptr,0,&d,&c))return 77;
     std::ifstream meta(prefix+".txt");
     std::string token;unsigned tick,width,height;float farPlane=0;
@@ -301,6 +301,10 @@ int main(int argc,char** argv) try {
         auto& page=letters[r.page];
         for(int y=0;y<H;++y)for(int x=0;x<W;++x)
             if(r.from[0]+x<256 && r.from[1]+y<256)page.ink[size_t(r.from[1]+y)*256+r.from[0]+x]=(*ink)[size_t(y)*W+x];
+    }
+    if(grey)for(auto& [name,p]:letters)for(auto& v:p.ink) {
+        const unsigned m=std::max({v&15u,(v>>4)&15u,(v>>8)&15u});
+        v=uint16_t((v&0xf000)|(m<<8)|(m<<4)|m);
     }
     for(auto& [name,p]:letters)p.texture=image(256,256,p.ink.data(),512,DXGI_FORMAT_B4G4R4A4_UNORM,nullptr,&p.view);
     View art,mask;

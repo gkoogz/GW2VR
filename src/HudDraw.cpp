@@ -376,6 +376,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,params_.GetAddressOf());
     c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
     ID3D11ShaderResourceView* inputs[]{pair.image->hudColor.Get(),p.coverEye[3]?scene->depth:nullptr};
+    c->VSSetShaderResources(0,1,inputs);
     c->PSSetShaderResources(0,2,inputs);
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);
@@ -390,6 +391,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         }
     }
     ID3D11ShaderResourceView* empty[2]{};
+    c->VSSetShaderResources(0,1,empty);
     c->PSSetShaderResources(0,2,empty);
     ID3D11Buffer* none=nullptr;
     c->IASetVertexBuffers(0,1,&none,&stride,&offset);c->IASetInputLayout(nullptr);

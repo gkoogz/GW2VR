@@ -64,6 +64,9 @@ struct SurfaceReport {
     bool fxSingle{};
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
+    unsigned marksRead{};
+    unsigned markRuns{},markDraws{};
+    std::array<unsigned,GroundMarks::Refusals> markRefused{};
     bool fxSent{},fxRead{};
     bool fxLoaded{},fxLeft{},fxRight{};
     int fxPixels[2]{-1,-1};
@@ -198,6 +201,7 @@ class Eyes {
     SceneAngles scenes_;
     // Overlapping captures alternate between two sets of shared surfaces.
     std::array<MatchedFrame::Imports,2> imports_,fxImports_;
+    std::array<std::array<MatchedFrame::Imports,GroundMarks::limit>,2> markImports_;
     std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
@@ -364,6 +368,8 @@ class Eyes {
         incomingStats_.fxSingle=batch->fxSingle;incomingStats_.fxResult=batch->fxResult;
         incomingStats_.fxReadOnly=batch->fxReadOnly;incomingStats_.fxBlendable=batch->fxBlendable;
         incomingStats_.fxEligible=batch->fxEligible;incomingStats_.fxSent=bool(batch->fx.color);
+        incomingStats_.markRuns=batch->marks.count;incomingStats_.markDraws=batch->marks.draws;
+        incomingStats_.markRefused=batch->marks.refused;
         incomingStats_.fxAdd=batch->fxAdd;incomingStats_.fxSolid=batch->fxSolid;
         refreshing_=liveFront.load() && panorama.load() && !batch->mergeAngle;
         incoming_=batch->camera;
@@ -395,6 +401,15 @@ class Eyes {
                     if(batch->fx.colorPair) {
                         nextLight_.opaqueColor=std::move(effect.opaqueColor);
                         nextLight_.surfaceColor=std::move(effect.surfaceColor);
+                        for(unsigned i=0;i<batch->marks.count;++i) {
+                            Sample mark;
+                            if(batch->marks.runs[i].info.sequence!=batch->matched.info.sequence ||
+                               !batch->marks.runs[i].read(device,ctx,mark,&markImports_[lane][i])) continue;
+                            const auto at=nextLight_.marks++;
+                            nextLight_.markBefore[at]=std::move(mark.opaqueColor);
+                            nextLight_.markAfter[at]=std::move(mark.surfaceColor);
+                        }
+                        incomingStats_.marksRead=nextLight_.marks;
                     } else {
                     // Derive the game depth curve from the current
                     // calibrated meshes. Good Render's near and far
@@ -433,6 +448,7 @@ class Eyes {
             const bool disputed=gate_.withhold(withholdDisputed && batch->evidence.fit.conflict,GetTickCount64(),
                                                walking?liveTime_:0,staleAfterMs.load());
             lastImport_.evidence.fit.withheld=disputed;
+            if(disputed && batch->animation && batch->animation->journal) batch->animation->journal->cut(batch->animation->game);
             if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) || incomplete)) {
                 rejectFront();
             } else if(live_ && (incomplete || disputed)) {
@@ -615,7 +631,7 @@ public:
         resetShadows();
         record_.abort();
         solid_.Reset();solidView_.Reset();clear_=false;
-        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};
+        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
@@ -973,18 +989,21 @@ public:
         if(live_ && !holding) {
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
-            const double glide=smoothCharacters.load() ? CameraTrack::now() : 0;
+            const double glide=CameraTrack::now();
+            const bool smooth=smoothCharacters.load();
 #ifdef GW2VR_FRAME_AUDIT
             static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
-            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr);
+            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr,smooth);
 #else
-            live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr);
+            live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr,smooth);
 #endif
         }
-        if(live_) {
+        // A held picture moves nothing. Its last report is not repeated.
+        if(holding) {lastImport_.evidence.poses={};lastImport_.evidence.motion={};}
+        else if(live_) {
             lastImport_.evidence.poses=live_->poseTravel();
             const auto m=live_->poseMotion();
-            lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed};
+            lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed,{},live_->poseShown()};
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;

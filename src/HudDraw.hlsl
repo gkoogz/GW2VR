@@ -23,7 +23,36 @@ struct Vertex {
     nointerpolation float3 over:TEXCOORD4; // letters over a bar, with negative opacity under art, two less under a bar
     nointerpolation float2 test:TEXCOORD5; // share of the label's distance or -1, and 1 without own ink
     float3 spot:TEXCOORD6; // the same point for the eye that drew the depth
+    nointerpolation float2 foreign:TEXCOORD7; // the page shows this text, or the one over it, in another colour than the game
 };
+// The page is GW2's own artwork, the picture is what GW2 made of it. Compare
+// both over the whole run. The picture never shows less of a letter than its
+// least possible coverage, so a page of the right colour explains it over some
+// backdrop between black and white. Another name or a bar in front spoils a
+// part of the samples. Colour nearly everywhere over grey letters means that
+// the page does not have the colour of this text.
+float foreignPage(float4 r,float3 sheet) {
+    if(sheet.z<=0)return 0;
+    float2 size;artwork.GetDimensions(size.x,size.y);
+    float2 from=r.xy*size,to=max(from,r.zw*size-1);
+    uint fill=0,inked=0,tinted=0;
+    [loop] for(uint i=0;i<256;++i) {
+        float2 at=floor(lerp(from,to,(float2(i&31,i>>5)+.5)/float2(32,8)));
+        float4 page=artwork.Load(int3(at+round(sheet.xy*size),0))*sheet.z;
+        // Only the body of a letter, not its dark edge.
+        if(page.a<.6*sheet.z || max(page.r,max(page.g,page.b))<.5*page.a)continue;
+        ++fill;
+        float4 printed=artwork.Load(int3(at,0));
+        if(printed.a<=.02)continue;
+        ++inked;
+        float3 left=page.rgb-printed.rgb;
+        const bool agreed=all(left>-.08) && all(left<max(0,page.a-printed.a)+.08);
+        const float grey=max(page.r,max(page.g,page.b))-min(page.r,min(page.g,page.b));
+        const float hue=max(printed.r,max(printed.g,printed.b))-min(printed.r,min(printed.g,printed.b));
+        tinted+=!agreed && grey<.15*page.a && hue>.2*printed.a;
+    }
+    return fill>=6 && 2*inked>=fill && 4*tinted>=3*inked ? 1:0;
+}
 
 float3 tilt(float3 p,float2 sc) {
     return float3(p.x,p.y*sc.y-p.z*sc.x,p.y*sc.x+p.z*sc.y);
@@ -96,6 +125,8 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     o.uv.y=o.uv.y*atlas.x+offset;
     o.box=rect;
     o.box.yw=clipY*atlas.x+offset;
+    o.foreign=0; // letters under a bar have its colour anyway
+    [branch] if(z>0)o.foreign=float2(foreignPage(o.box,sheet),foreignPage(o.box,over));
     o.box+=float4(atlas.zw,-atlas.zw);
     return o;
 }
@@ -111,6 +142,8 @@ Ink readInk(float2 uv,Vertex v) {
     // game's per-pixel visibility test, including a partially hidden row.
     [branch] if(v.sheet.z>0){
         ink.whole=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0)*v.sheet.z;
+        // The page has the shape, but the game printed another colour.
+        [flatten] if(v.foreign.x>0)ink.whole=ink.whole.a>.002 ? printed:0;
         ink.seen=printed.a>0 && v.test.y==0 ? ink.whole:0;
     } else if(v.over.z!=0){
         // Take the letters of a name painted later off a bar again, unless
@@ -120,7 +153,10 @@ Ink readInk(float2 uv,Vertex v) {
         const bool bar=v.over.z<-1.5;
         float4 glyph=artwork.SampleLevel(linearClamp,uv+v.over.xy,0)*(bar?-2-v.over.z:abs(v.over.z));
         [flatten] if(glyph.a>0) {
-            if(v.over.z<0) {
+            // Its own rectangle draws these letters. Their colour is not
+            // known here, so they cannot be taken off, only left out.
+            if(v.foreign.y>0)ink.seen=0;
+            else if(v.over.z<0) {
                 // A letter shines through a bar with all of its channels.
                 // The bar's own paint is strong in one or two, so the
                 // weakest tells how much of the letter is in there.

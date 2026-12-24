@@ -86,27 +86,37 @@ public:
         bool retained{};
         explicit operator bool() const noexcept {return slice!=nullptr;}
     };
+    // Without a size it returns whatever there is for that slot.
     static Binding lookup(const AnimationFrame& frame,const CameraDelta& camera,
-                          const PoseContinuity* kept,unsigned base,unsigned slot,UINT bytes) noexcept {
+                          const PoseContinuity* kept,unsigned base,unsigned slot,UINT bytes=0) noexcept {
         if(!slot || slot>AnimationFrame::maxSlots) return {};
         const auto& s=source(frame,base,slot);
         if(s.bytes) {
-            if(!s.valid(frame.data.size(),bytes) || !s.verticesFit(frame.vertices.size())) return {};
+            if(!s.valid(frame.data.size(),bytes?bytes:s.bytes) || !s.verticesFit(frame.vertices.size())) return {};
             return {&s,&camera,frame.time,frame.scene,frame.ordinal,false};
         }
         if(kept) {
             const auto* row=kept->held(slot);
-            if(row && row->slice.bytes==bytes)
+            if(row && (!bytes || row->slice.bytes==bytes))
                 return {&row->slice,&row->camera,row->time,row->scene,row->ordinal,true};
         }
         return {};
     }
-    // Copy only the holes. The incoming packet stays immutable. Append
-    // these rows to the same DISCARD upload, within its 6 MiB ceiling.
+    // The bytes behind a binding of lookup().
+    static const uint8_t* bytes(const AnimationFrame& frame,const PoseContinuity* kept,const Binding& b,unsigned slot) noexcept {
+        return b.retained ? kept->contents(*kept->held(slot)) : frame.data.data()+b.slice->first;
+    }
+    static const uint8_t* vertices(const AnimationFrame& frame,const PoseContinuity* kept,const Binding& b) noexcept {
+        return b.retained ? kept->vertices_.data()+(b.slice->vertexOffset-kept->vertexOffset_) :
+                            frame.vertices.data()+b.slice->vertexOffset;
+    }
+    // Copy only the holes. The incoming packet stays immutable. They join
+    // the same DISCARD upload, within the packet's 6 MiB ceiling.
     // Never read back a GPU buffer or retain the previous packet chain.
     static std::shared_ptr<const PoseContinuity> prepare(const AnimationFeed& feed,
             const AnimationFrame& next,const AnimationFrame& old,const CameraDelta& camera,
-            const PoseContinuity* previous,const Handoff* handoff=nullptr) {
+            const PoseContinuity* previous,const Handoff* handoff=nullptr,
+            AnimationFeed::Lane lane=AnimationFeed::Lane::All) {
         // When the incoming frame itself was latched on the previous
         // base, its own omitted rows still need the new camera.
         if(!feed.ready.load(std::memory_order_acquire) ||
@@ -120,7 +130,7 @@ public:
         // unrelated gap consumes the remaining room.
         for(unsigned pass=feed.pieces.empty()?1:0;pass<2;++pass)
         for(unsigned slot=1;slot<=AnimationFrame::maxSlots;++slot) {
-            if(!feed.selected[slot] || bool(feed.cohort[slot])!=(pass==0) ||
+            if(!feed.selected[slot] || bool(feed.cohort[slot])!=(pass==0) || !feed.owns(lane,slot) ||
                source(next,feed.scene,slot).bytes) continue;
             const auto& before=source(old,feed.scene,slot);
             Row row;
@@ -185,17 +195,9 @@ public:
         return out;
     }
     unsigned count() const noexcept {return unsigned(rows_.size());}
+    UINT bytes() const noexcept {return UINT(data_.size());}
     template<class Visit> void each(Visit&& visit) const {
         for(const auto& row:rows_) visit(row.slot,row.camera,row.actor);
-    }
-    UINT bytes() const noexcept {return UINT(data_.size());}
-    UINT vertexBytes() const noexcept {return UINT(vertices_.size());}
-    void appendVertices(void* mapped) const noexcept {
-        if(!vertices_.empty())
-            std::memcpy(static_cast<uint8_t*>(mapped)+vertexOffset_,vertices_.data(),vertices_.size());
-    }
-    void append(void* mapped) const noexcept {
-        std::memcpy(static_cast<uint8_t*>(mapped)+offset_,data_.data(),data_.size());
     }
 };
 } // namespace vr

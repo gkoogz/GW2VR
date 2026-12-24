@@ -1,5 +1,7 @@
 #pragma once
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 namespace vr::scenery {
 // Only aggregate counts and maximum corrections leave the capture worker.
@@ -48,6 +50,10 @@ struct Registration {
     // The draws agree on a view that the reported camera cannot explain, and
     // how many of those scenes were not shown.
     unsigned conflict{},withheld{};
+    // The first check that failed when the draws disagreed with the report.
+    // 1 not near it, 2 tilted, 3 no measured step, 4 off the step, 5 arm.
+    static constexpr unsigned refusals=6;
+    unsigned refusal{};
 };
 // One outcome per attempted vertex texture binding. A successful copy
 // for a depth-fit probe is not yet a submitted mesh.
@@ -130,6 +136,38 @@ struct PartsEvidence {
         close+=p.close;members+=p.members;fresh+=p.fresh;unplaced+=p.unplaced;
     }
 };
+// Which moment of the player each pair showed, on the clock of the game's
+// draws. Even motion has a speed of one and little deviation.
+struct ShownEvidence {
+    static constexpr unsigned buckets=40,width=8;
+    unsigned pairs{},smooth{},steps{},repeated{};
+    float age{},newest{};       // of what is shown and of the pose behind it
+    float speed{},speed2{};
+    std::array<uint16_t,buckets> ages{};
+    void note(double shownMs,double newestMs,bool smoothed) noexcept {
+        ++pairs;smooth+=smoothed;age+=float(shownMs);newest+=float(newestMs);
+        ++ages[std::min(buckets-1,unsigned(std::max(0.,shownMs))/width)];
+    }
+    void step(double content,double wall) noexcept {
+        const float v=float(content/wall);
+        ++steps;repeated+=std::abs(v)<1.e-4f;speed+=v;speed2+=v*v;
+    }
+    void add(const ShownEvidence& s) noexcept {
+        pairs+=s.pairs;smooth+=s.smooth;steps+=s.steps;repeated+=s.repeated;
+        age+=s.age;newest+=s.newest;speed+=s.speed;speed2+=s.speed2;
+        for(unsigned i=0;i<buckets;++i) ages[i]=uint16_t(ages[i]+s.ages[i]);
+    }
+    float p90() const noexcept {
+        unsigned n=0;
+        for(unsigned i=0;i<buckets;++i) if((n+=ages[i])*10>=9*pairs) return float((i+1)*width);
+        return 0;
+    }
+    float deviation() const noexcept {
+        if(!steps) return 0;
+        const float mean=speed/steps;
+        return std::sqrt(std::max(0.f,speed2/steps-mean*mean));
+    }
+};
 // How characters moved between the game's own poses.
 struct MotionEvidence {
     unsigned pairs{},blended{},seated{},snapped{};
@@ -141,11 +179,12 @@ struct MotionEvidence {
     float sway[2]{};
     unsigned swayed{};
     PlayerSpread spread;
+    ShownEvidence shown;
     void add(const MotionEvidence& m) noexcept {
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
         refused+=m.refused;ms+=m.ms;
-        sway[0]+=m.sway[0];sway[1]+=m.sway[1];swayed+=m.swayed;spread.add(m.spread);
+        sway[0]+=m.sway[0];sway[1]+=m.sway[1];swayed+=m.swayed;spread.add(m.spread);shown.add(m.shown);
     }
 };
 // Still scenery kept outside the game's picture (setting keepScenery).

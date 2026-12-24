@@ -332,6 +332,8 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     }
     out.changed|=check("Say when the game is not in front",s.focusNotice,
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
+    out.changed|=check("Show the VR notice on the monitor",s.flatNotice,
+        "A card in the middle of the monitor with a button to exit VR. The headset never shows it.");
     section("Keyboard camera");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
@@ -339,11 +341,31 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         note("The headset does not offer its cameras to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
     else if(s.keyboard) {
         auto& k=s.keyboardPlace;
-        out.changed|=slide("Distance",k.forward,.1f,1.f,"%.2f m in front",nullptr);
-        out.changed|=slide("Below eyes",k.down,.15f,1.f,"%.2f m",nullptr);
-        out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
+        out.changed|=check("Find my keyboard automatically",s.keyboardAuto,
+            "Uses the headset's hand tracking while you type and follows the keyboard when it moves. Nothing you type is kept or logged.");
+        if(!s.keyboardAuto) {
+            out.changed|=slide("Distance",k.forward,.1f,1.f,"%.2f m in front",nullptr);
+            out.changed|=slide("Below eyes",k.down,.15f,1.f,"%.2f m",nullptr);
+            out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
+            float turn=k.turn*57.29578f;
+            if(slide("Turn",turn,-45.f,45.f,"%+.0f deg","For a keyboard at an angle. Plus moves its right end away from you.")) {
+                k.turn=turn/57.29578f;
+                out.changed=true;
+            }
+        } else if(v.busy) {
+            using State=KeyFinder::Report::State;
+            const auto state=v.state.keys.state;
+            if(state==State::Found) note("Found.");
+            else if(state==State::NoHands) note("The headset does not send your hands right now.",amber);
+            else note("Looking. Press a few keys.");
+        }
         out.changed|=slide("Width",k.width,.25f,1.2f,"%.2f m",nullptr);
-        if(ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
+        float deep=k.deep();
+        if(slide("Depth",deep,.1f,.6f,"%.2f m","How far the window reaches from front to back.")) {
+            k.depth=deep;
+            out.changed=true;
+        }
+        if(!s.keyboardAuto && ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
     }
     section("VR icon");
     const auto& key=s.keys[size_t(KeyAction::Menu)];
@@ -643,6 +665,11 @@ VrMenu::Bar VrMenu::sharedBar(IconRect& at) {
     if(w->LastFrameActive<ImGui::GetFrameCount()-2 || w->Size.x<=0 || w->Size.y<=0) return Bar::Hidden;
     at={w->Pos.x,w->Pos.y,w->Size.x,w->Size.y};
     return Bar::Shown;
+}
+
+bool VrMenu::over(float l,float t,float r,float b) {
+    const auto* w=ImGui::FindWindowByName("GW2 VR");
+    return w && w->Active && w->Pos.x<r && w->Pos.x+w->Size.x>l && w->Pos.y<b && w->Pos.y+w->Size.y>t;
 }
 
 void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWish& out) {

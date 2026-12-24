@@ -113,9 +113,10 @@ struct Placement {
         out={{v[0],v[1],v[2],p},{scale[0],scale[1],scale[2]}};
         return true;
     }
+    static constexpr unsigned searched=1024; // bytes, no projection lies deeper
     static bool read(const uint8_t* data,size_t bytes,const ClipSource& clip,Placement& out) noexcept {
         if(!data || bytes<64 || !clip.valid()) return false;
-        const auto limit=std::min<size_t>(bytes,1024);
+        const auto limit=std::min<size_t>(bytes,searched);
         for(size_t start=0;start+64<=limit;start+=16) {
             float matrix[16];
             std::memcpy(matrix,data+start,sizeof matrix);
@@ -342,6 +343,8 @@ struct ViewRegistration {
              nearPoint(pose.y,Point::read(previous->up),.00004f);
         if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior) ? 2 :
+                !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
                 else stats.travel.rejected=1;
@@ -352,6 +355,7 @@ struct ViewRegistration {
         stats.travel.segment=segment;
         stats.travel.previous=prior;
         stats.corrected=1;
+        stats.refusal=0;
         (prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;

@@ -173,6 +173,68 @@ struct Fixture {
         expect(!accepts(compile("float4 main():SV_Target{return 1;}","ps_5_0")),
                "Authorized a replacement diffuse shader for transparency");
     }
+    // A ring on the ground ignores the depth test and reads the scene depth.
+    // Clears stand in for the draws, only the bound state is inspected.
+    void groundMark(DrawBatch& batch,ID3D11VertexShader* fullScreen) {
+        auto v=compile("cbuffer View:register(b0){row_major float4x4 projection;};"
+            "float4 main(float3 p:POSITION):SV_Position {return mul(float4(p,1),projection);}","vs_5_0");
+        auto p=compile(R"(Texture2D<float> depth:register(t12);SamplerState s:register(s12);
+            float4 main(float4 p:SV_Position):SV_Target {
+                float z=depth.Sample(s,p.xy/64);clip(.5-z);return float4(1,0,1,z);})","ps_5_0");
+        ComPtr<ID3D11VertexShader> volume;
+        ComPtr<ID3D11PixelShader> ring;
+        check(dev->CreateVertexShader(v.data(),v.size(),nullptr,&volume),"mark VS");
+        check(dev->CreatePixelShader(p.data(),p.size(),nullptr,&ring),"mark PS");
+        batch.program(volume.Get(),v.data(),v.size());
+        batch.pixel(ring.Get(),p.data(),p.size());
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=width;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Format=DXGI_FORMAT_R32_FLOAT;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> scene;
+        ComPtr<ID3D11ShaderResourceView> sceneDepth;
+        check(dev->CreateTexture2D(&d,nullptr,&scene),"scene depth");
+        check(dev->CreateShaderResourceView(scene.Get(),nullptr,&sceneDepth),"scene depth view");
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;camera.fov=camera.aspect=1;
+        good_render::Moment m{};
+        m.context=ctx.Get();m.camera=&camera;m.linear_depth=sceneDepth.Get();
+        m.width=m.height=width;m.z_far=100;m.moment=good_render::MOMENT_AFTER_OPAQUE;
+        batch.opaque(m);
+        D3D11_DEPTH_STENCIL_DESC off{},test{};
+        test.DepthEnable=TRUE;test.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        ComPtr<ID3D11DepthStencilState> noTest,tested;
+        check(dev->CreateDepthStencilState(&off,&noTest),"no depth test");
+        check(dev->CreateDepthStencilState(&test,&tested),"depth test");
+        ctx->PSSetShader(ring.Get(),nullptr,0);
+        ctx->OMSetDepthStencilState(noTest.Get(),0);
+        ctx->VSSetShader(volume.Get(),nullptr,0);
+        batch.observeMarks(ctx.Get(),width,width,36,false);
+        expect(!batch.marks().draws && batch.marks().refused[GroundMarks::DepthInput]==1,"Mark without scene depth accepted");
+        ctx->PSSetShaderResources(12,1,sceneDepth.GetAddressOf());
+        ctx->VSSetShader(fullScreen,nullptr,0);
+        batch.observeMarks(ctx.Get(),width,width,6,false);
+        expect(!batch.marks().draws && batch.marks().refused[GroundMarks::Vertex]==1,"A screen pass became a ground mark");
+        ctx->VSSetShader(volume.Get(),nullptr,0);
+        const float purple[]{1,0,1,1},particle[]{0,1,0,1};
+        for(int i=0;i<2;++i) {
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            ctx->ClearRenderTargetView(target.Get(),purple);
+        }
+        ctx->OMSetDepthStencilState(tested.Get(),0);
+        batch.observeMarks(ctx.Get(),width,width,36,false);
+        ctx->ClearRenderTargetView(target.Get(),particle);
+        const auto& marks=batch.marks();
+        expect(marks.draws==2 && marks.count==1,"Two consecutive marks did not form one run");
+        Sample pair;
+        expect(marks.runs[0].read(dev.Get(),ctx.Get(),pair),"Mark colours were not published");
+        ComPtr<ID3D11Resource> a,b;
+        pair.opaqueColor->GetResource(&a);pair.surfaceColor->GetResource(&b);
+        expect(centre(a.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
+               centre(b.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"A run of marks holds the wrong colours");
+        ID3D11ShaderResourceView* none=nullptr;
+        ctx->PSSetShaderResources(12,1,&none);
+        std::puts("PASS: ground marks isolated between particles, screen passes refused.");
+    }
     void privateLayer() {
         auto v=compile(R"(float4 main(uint id:SV_VertexID):SV_Position {
             return float4(id==1?3:-1,id==2?-3:1,.8,1);
@@ -270,6 +332,10 @@ struct Fixture {
             expect(sky.effects().eligible==1,"First sparse blend was missed or its background overwritten");
             expect(centre(output.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff,
                    "Measuring the sparse background modified the game target");
+            groundMark(sky,vertex.Get());
+            ctx->VSSetShader(vertex.Get(),nullptr,0);ctx->PSSetShader(pixel.Get(),nullptr,0);
+            ctx->ClearRenderTargetView(target.Get(),clear);
+            ctx->OMSetDepthStencilState(readOnly.Get(),0);
         }
         expect(layer.copy(ctx.Get(),3,submit) && calls==1,"Non-indexed effect rejected");
         ComPtr<ID3D11RenderTargetView> out;ComPtr<ID3D11DepthStencilView> z;

@@ -26,11 +26,14 @@ public:
         float lens[4];                // left, right, down, up tangents
         float area[4];                // centre right, height, centre back, soft edge
         float half[4];                // half width, half depth, corner, on
+        float turn[4];                // cosine and sine about the vertical
     };
     static_assert(sizeof(Constants)%16==0);
+    static constexpr float shape=.42f; // usual depth of the opening for its width
     // Metres from the recentred head. Down and forward are positive.
-    struct Place {float right{},forward{.42f},down{.42f},width{.56f};};
-    static constexpr float shape=.42f; // depth of the opening for its width
+    struct Place {float right{},forward{.42f},down{.42f},width{.56f},turn{};
+                  float depth{}; // front to back, 0 follows the width
+                  float deep() const noexcept {return depth>0 ? depth : shape*width;}};
     static bool opening(const Eye& eye,float scale,const Place& p,Constants& out) noexcept {
         const auto* q=eye.orientation;
         const float n=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
@@ -41,7 +44,8 @@ public:
              {2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y),eye.position[2]*scale},
              {eye.left,eye.right,eye.down,eye.up},
              {p.right,-p.down,-p.forward,.018f},
-             {.5f*p.width,.5f*shape*p.width,.03f,1}};
+             {.5f*p.width,.5f*p.deep(),.03f,1},
+             {std::cos(p.turn),std::sin(p.turn)}};
         return true;
     }
     // How open a direction is. The same maths as the shader, for tests.
@@ -53,8 +57,9 @@ public:
         const float drop=eye[1]-c.area[1];
         if(!(ray[1]<-.05f) || !(drop>.02f))return 0;
         const float t=drop/-ray[1];
-        const float dx=std::abs(eye[0]+t*ray[0]-c.area[0])-(c.half[0]-c.half[2]);
-        const float dz=std::abs(eye[2]+t*ray[2]-c.area[2])-(c.half[1]-c.half[2]);
+        const float x=eye[0]+t*ray[0]-c.area[0],z=eye[2]+t*ray[2]-c.area[2];
+        const float dx=std::abs(x*c.turn[0]-z*c.turn[1])-(c.half[0]-c.half[2]);
+        const float dz=std::abs(x*c.turn[1]+z*c.turn[0])-(c.half[1]-c.half[2]);
         const float d=std::hypot(std::max(dx,0.f),std::max(dz,0.f))+std::min(std::max(dx,dz),0.f)-c.half[2];
         return std::clamp(-d/c.area[3],0.f,1.f);
     }
@@ -63,7 +68,7 @@ public:
         if(failed_ || !device)return false;
         failed_=true;
         static constexpr char source[]=R"(
-cbuffer C:register(b0){float4 right,up,back,lens,area,extent;}
+cbuffer C:register(b0){float4 right,up,back,lens,area,extent,turn;}
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 V vertex(uint i:SV_VertexID){V o;o.uv=float2((i<<1)&2,i&2);o.p=float4(o.uv.x*2-1,1-o.uv.y*2,0,1);return o;}
 float4 pixel(V i):SV_Target{
@@ -73,7 +78,8 @@ float4 pixel(V i):SV_Target{
     float fall=eye.y-area.y,hole=0;
     if(ray.y<-.05 && fall>.02 && extent.w>0){
         float t=fall/-ray.y;
-        float2 d=abs(eye.xz+t*ray.xz-area.xz)-(extent.xy-extent.z);
+        float2 q=eye.xz+t*ray.xz-area.xz;
+        float2 d=abs(float2(q.x*turn.x-q.y*turn.y,q.x*turn.y+q.y*turn.x))-(extent.xy-extent.z);
         float s=length(max(d,0))+min(max(d.x,d.y),0)-extent.z;
         hole=saturate(-s/area.w);
     }

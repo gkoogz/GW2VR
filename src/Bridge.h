@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <array>
 #include <memory>
 #include <mutex>
 #include <atomic>
@@ -57,6 +58,7 @@ struct FrameInfo {
     bool cameraOnly{};
     PointerGrid grid{};
     PointerRect pointerTile{};
+    uint32_t map{}; // GW2 map number, 0 if this path does not know it
 };
 
 struct SharedFrames;
@@ -68,6 +70,9 @@ struct Sample {
     float effectSlope{},effectOffset{};
     // Lit opaque and post-surface color from the same game frame.
     ComPtr<ID3D11ShaderResourceView> opaqueColor,surfaceColor;
+    // Colour around each late run of marks painted on the ground.
+    std::array<ComPtr<ID3D11ShaderResourceView>,3> markBefore,markAfter;
+    unsigned marks{};
     bool separated{};
     // Unused during normal play. The diagnostic target may retain the
     // unmodified reference until the corresponding eye pair is measured.

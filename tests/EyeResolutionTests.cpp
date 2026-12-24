@@ -448,7 +448,7 @@ void persistence() {
            Settings::read(path).hudCurve==100,"Explicit legacy layout migrated twice");
     s.adaptiveWorld=s.menus=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
-    s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f};
+    s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f,.25f,.33f};
     expect(!s.hudForward,"An older profile must keep its view");
     s.hudForward=.75f;s.dynamicLevel=3;
     for(int pct=50;pct<=200;pct+=5) {
@@ -477,7 +477,7 @@ void persistence() {
     expect(wild.hudForward==HudPlacement::farthest && wild.dynamicLevel==2,"Alignment limits");
     expect(!s.adaptiveWorld && !s.menus && s.cursorSpeed==185.f,"adaptive or window opt-out lost");
     expect(!s.smoothMotion && s.keyboard && s.keyboardPlace.right==-.1f && s.keyboardPlace.forward==.5f &&
-           s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f,"keyboard window lost");
+           s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f && s.keyboardPlace.turn==.25f && s.keyboardPlace.depth==.33f,"keyboard window lost");
     auto limits=frameLimits();
     expect(limits.resolve(.65f).eye[0]==EyeExtent{1973,1973},"existing Frame size");
     expect(limits.resolve(2.f).eye[0]==EyeExtent{6072,6072},"200% size");

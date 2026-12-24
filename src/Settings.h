@@ -66,6 +66,7 @@ struct Settings {
     float cursorSpeed = 125.f; // Percent. Slow aim stays precise at any value.
     bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
     DeskWindow::Place keyboardPlace;
+    bool keyboardAuto = false; // Find the place from typing hands. The place above holds until then.
     bool smoothMotion = true; // Fill the time between two poses of the game.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
 
@@ -80,6 +81,7 @@ struct Settings {
     float interfaceScale = 1.f; // Last scale seen in a world, for character select.
     bool performance = false;   // Small performance display.
     bool focusNotice = true;    // Say in the headset that the game lost focus.
+    bool flatNotice = true;     // Say on the monitor that VR runs.
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
     unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.

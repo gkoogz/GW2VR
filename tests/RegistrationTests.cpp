@@ -522,6 +522,18 @@ void conflictedSamples() {
     unrelated->opaque.p[1]+=.02f;
     feed->publish(unrelated);
     expect(unrelated->conflict && feed->latest==opaque,"Foreign projection replaced the last complete pose");
+    // The log names the check that failed against the reported camera,
+    // whether or not a second report was tried after it.
+    unsigned refusal[2]{};
+    for(int second=0;second<2;++second) {
+        auto f=packet(wall,7,140);
+        if(second) f->opaque=unrelated->opaque;
+        const auto stats=feed->registerView(*f);
+        expect(f->conflict,"Refusal fixture");
+        refusal[second]=stats.refusal;
+    }
+    std::printf("Refused by check %u, with a second report %u.\n",refusal[0],refusal[1]);
+    expect(refusal[0]==4 && refusal[1]==refusal[0],"The second attempt hid why the pose was refused");
     auto sparse=packet(wall,8,140);
     for(auto& vote:feed->witness) vote.binding=1;
     const auto sparseView=DrawCamera::begin();
