@@ -1116,7 +1116,9 @@ void grazingReceiver(Fixture& f) {
     std::fill(eyeDepth.begin(),eyeDepth.end(),.08f);
     auto nearer=f.render(eye,eyeDepth,true,true,W,H,false,true,nullptr,false,nullptr,
                          false,true,false,true,0,false,material.data());
-    expect(nearer.at(145,289)==neutral[0],"Unrelated near wall inherited the ground light");
+    // Only the red blocker was measured this close. The ground is blue-grey.
+    expect(((nearer.at(145,289)>>16)&255)<0x68 && ((nearer.at(145,289)>>8)&255)<0x68,
+           "Unrelated near wall inherited the ground light");
     // At a low source height a narrow highlight is almost edge-on.
     // The eye sees the floor head-on. A near object hides the part of
     // the floor under test from the desktop. A single knot on either
@@ -1239,6 +1241,290 @@ void edgeProjection(Fixture& f) {
 // The exposed patch of a floor is in the opposite corner of the source.
 // A red wall covers its entire local footprint. The measured exposure can
 // travel along the floor, but never to another storey or another frame.
+// The eye stands three times closer to a wall than the game camera. The
+// game's pixels own the light at their own size. Inside one of them only
+// the eye's texture knows more. Neither may be lost, and nothing beside
+// the wall may bleed into it.
+void gamePixelDetail(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=41;info.capturedMs=50000;info.generation=15;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-6;
+    auto linear=[](unsigned c) {
+        const double x=(c&255)/255.;
+        return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);
+    };
+    // Eye column 250+3x sees source column 250+x. A faint shadow two game pixels
+    // wide falls on fine stripes. To the right a bright post stands closer.
+    // Below, the material is almost black under a glow the game measured.
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H,0xff525252),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool post=x>=290 && x<303,shadow=x==244 || x==245,glow=y>=170;
+        const float z=post?8.f:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=glow?0xff909090:post?0xfff0f0f0:shadow?0xff747474:0xff909090;
+        if(post) neutral[i]=0xfff8f8f8;
+        else if(glow) neutral[i]=0xff020202;
+        const bool nearPost=x>=410 && x<462;
+        eyeZ[i]=.08f/(nearPost?2.f:3.f);
+        material[i]=nearPost?0xfff8f8f8:y>=170+40?((x&1)?0xff000000:0xff040404):(x&1)?0xff404040:0xff606060;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Close wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No close wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    auto mean=[&](UINT from,UINT to,UINT y) {
+        double sum=0;
+        for(UINT x=from;x<to;++x) sum+=linear(image.at(x,y));
+        return sum/(to-from);
+    };
+    const double lit=linear(0x90),shade=linear(0x74);
+    // Columns 233 to 236 lie between the centres of the two dark pixels.
+    const double open=mean(260,300,140),dark=mean(233,237,140),stripe=linear(image.at(270,140))/linear(image.at(271,140));
+    const double beside=mean(462,466,140),glow=mean(260,300,240);
+    std::printf("Close wall. Light %.3f of %.3f, shadow %.3f of %.3f, stripes %.2f, beside the post %.3f, glow %.3f.\n",
+                open,lit,dark,shade,stripe,beside,glow);
+    expect(std::abs(open-lit)<.04*lit,"The eye's texture changed the measured brightness");
+    expect(dark<1.1*shade,"A sharp shadow was lost inside a lighting tile");
+    expect(stripe>1.6 && stripe<3,"The eye's fine texture was lost or exaggerated");
+    expect(std::abs(beside-lit)<.06*lit,"A bright neighbour bled into the wall");
+    expect(std::abs(glow-lit)<.10*lit,"A black material blew up or lost a measured glow");
+    f.frame=saved;
+}
+// From very near one game pixel covers thirty of the eye's. The coarse
+// light takes over there and must not replace what the game measured, or
+// a flat triangle stands out from its steeper neighbour.
+void stretchedPixel(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=43;info.capturedMs=52000;info.generation=16;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-8.7f;
+    // Eye column 250+30x sees source column 250+x.
+    // Left of it a bright post ends, and the wall's first pixel is half post.
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/.3f);
+    std::vector<uint32_t> neutral(W*H,0xff505050);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const float z=x<242?8.f:9.f;
+        reference[y*W+x]=.08f/z;f.depth[y*W+x]=z/info.zFar;
+        f.rgb[y*W+x]=x<242?0xfff0f0f0:x==242?0xffd0d0d0:x>=248 && x<251?0xff484848:0xff909090;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Nearest wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No nearest wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,neutral.data());
+    const int dark=image.at(220,150)&255,open=image.at(400,150)&255;
+    const int outline=image.at(12,150)&255;
+    std::printf("Stretched pixel. Shadow %d of 72, light %d of 144, outline %d.\n",dark,open,outline);
+    // The coarse light may stay where it is within eight percent.
+    expect(std::abs(dark-72)<8 && std::abs(open-144)<16,"The coarse light replaced a measured shadow");
+    expect(outline<175,"A pixel on an outline was taken for the wall");
+    f.frame=saved;
+}
+// A folded hillside behind a near post and a turned facet of a round body.
+// The game camera saw neither, so no measurement describes them.
+void unseenFacets(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=44;info.capturedMs=55000;info.generation=16;
+    // Far below the range at which the distant air profile takes over.
+    info.zFar=1000;
+    f.frame.separated=true;
+    auto linear=[](unsigned c) {
+        const double x=(c&255)/255.;
+        return x<=.04045?x/12.92:std::pow((x+.055)/1.055,2.4);
+    };
+    auto code=[](double x) {
+        return unsigned(std::lround(255*(x<=.0031308?12.92*x:1.055*std::pow(x,1/2.4)-.055)));
+    };
+    // The hillside is olive with darker spots, seen through blue air.
+    const uint32_t olive=0xff206070,spot=0xff103038,grey=0xff606060,gold=0xff206898;
+    auto hazy=[&](uint32_t c) {
+        return 0xff000000|code(linear(c)*.7+.02)|code(linear(c>>8)*.7+.04)<<8|code(linear(c>>16)*.7+.10)<<16;
+    };
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool body=x>=60 && x<120,post=x>=220;
+        const uint32_t hill=(x/6+y/6)%3?olive:spot;
+        const float z=body?2.f:post?1.2f:80.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        neutral[i]=body||post?grey:hill;
+        f.rgb[i]=body?gold:post?grey:hazy(hill);
+        // Folds of 40 columns alternate between two directions.
+        const int fold=int(x)%80;
+        const float slope=.32f*(fold<40?fold-20:60-fold);
+        const bool facet=x>=86 && x<94;
+        eyeZ[i]=.08f/(facet?2.08f+.012f*(x-86):body?2.f:post?80+slope:80.f);
+        material[i]=body?grey:post?olive:hill;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Hillside target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No hillside reference");
+    const auto image=f.render(pose(),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    const uint32_t want=hazy(olive);
+    auto channel=[](uint32_t p,int k) {return int((p>>8*k)&255);};
+    auto spread=[&](uint32_t p) {
+        return std::max({channel(p,0),channel(p,1),channel(p,2)})-std::min({channel(p,0),channel(p,1),channel(p,2)});
+    };
+    int off=0,step=0;
+    uint32_t before=0;
+    for(UINT x=270;x<470;x+=40) {
+        // The middle of a fold.
+        const auto p=image.at(x,140);
+        std::printf("%s%06x",x==270?"Hidden folds ":" ",p&0xffffff);
+        for(int k=0;k<3;++k) {
+            off=std::max(off,std::abs(channel(p,k)-channel(want,k)));
+            if(before) step=std::max(step,std::abs(channel(p,k)-channel(before,k)));
+            expect(channel(p,k)<=channel(want,k)+12,"An unseen fold is brighter than the measured hillside");
+        }
+        expect(spread(p)<=std::max(spread(want),spread(hazy(spot))),"An unseen fold is more colourful than the measured hillside");
+        before=p;
+    }
+    const auto turned=image.at(90,140);
+    std::printf(" of %06x, turned facet %06x of %06x.\n",want&0xffffff,turned&0xffffff,gold&0xffffff);
+    expect(off<=20,"An unseen fold has neither light nor haze");
+    expect(step<=8,"Neighbouring folds switch between lit and unlit");
+    expect(channel(turned,0)-channel(turned,2)>50,"A turned facet of a lit body stayed unlit");
+    f.frame=saved;
+}
+// An earlier view knew a shadow on a wall, up to a post standing at a slant.
+// Now the wall is hidden. The remembered shadow must end in a soft line.
+void rememberedEdge(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=47;info.capturedMs=58000;info.generation=17;
+    f.frame.separated=true;
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/3);
+    std::vector<uint32_t> neutral(W*H,0xff505050);
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Remembered wall target");
+    auto eye=pose();eye.position[2]=-6;
+    auto view=[&](bool now) {
+        ++info.sequence;info.capturedMs+=1100;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const auto i=y*W+x;
+            const bool post=now?x<400:x<250+(int(y)-150)*.5f;
+            const float z=post?1.f:9.f;
+            f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+            f.rgb[i]=post?0xff505050:now?0xffa0a0a0:0xff303030;
+        }
+        f.upload();
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No remembered wall reference");
+        return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                        false,true,false,true,0,false,neutral.data());
+    };
+    view(false);
+    const auto image=view(true);
+    // Find where each row passes the middle tone and compare with a line.
+    std::vector<double> at;
+    int step=0;
+    for(UINT y=60;y<240;++y) {
+        UINT x=60;
+        while(x<440 && (image.at(x,y)&255)>0x68) ++x;
+        at.push_back(x-.5*y);
+        for(UINT k=60;k<440;++k) step=std::max(step,std::abs(int(image.at(k+1,y)&255)-int(image.at(k,y)&255)));
+    }
+    double mean=0,wave=0;
+    for(double x:at) mean+=x/at.size();
+    for(double x:at) wave=std::max(wave,std::abs(x-mean));
+    std::printf("Remembered shadow %u beside %u, edge at %.0f strays %.1f px from a line, largest step %d.\n",
+                image.at(430,150)&255,image.at(60,150)&255,mean+75,wave,step);
+    expect((image.at(430,150)&255)<0x3c && (image.at(60,150)&255)>0x90,"The remembered shadow or the light beside it was lost");
+    expect(wave<4 && step<8,"A remembered shadow ends in a staircase");
+    f.frame=saved;
+}
+// A figure stands in a narrow dark band on a bright wall and hides its
+// middle from the game. The eye sees past it. The figure's outline must
+// not show on the wall as a jump to the brighter light of the tiles.
+// A nose or sleeve does the same from close by to its own body.
+void hiddenOutline(Fixture& f,float figureZ) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=50;info.capturedMs=62000;info.generation=18;
+    f.frame.separated=true;
+    auto eye=pose();eye.position[2]=-6;
+    // Eye column 250+3x sees source column 250+x.
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/3);
+    std::vector<uint32_t> neutral(W*H,0xff505050),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool figure=x>=242 && x<258,band=x>=236 && x<264;
+        const float z=figure?figureZ:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=figure?0xff40c0f0:band?0xff484848:0xffb0b0b0;
+        material[i]=(x&1)?0xff484848:0xff585858;
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Hidden wall target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No hidden wall reference");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    auto mean=[&](UINT from) {
+        double sum=0;
+        for(UINT x=from;x<from+6;++x) sum+=image.at(x,150)&255;
+        return sum/6;
+    };
+    // The outline falls at eye columns 226 and 274.
+    const double left=mean(217),right=mean(278),inLeft=mean(229),inRight=mean(266),middle=mean(247);
+    std::printf("Hidden wall %.1f m behind, %.0f | %.0f %.0f %.0f | %.0f.\n",9-figureZ,left,inLeft,middle,inRight,right);
+    // The tiles alone give a jump of 70. The deep middle may approach
+    // the bright wall, but nothing may leave the range of the two.
+    expect(std::abs(left-inLeft)<25 && std::abs(right-inRight)<25,"A figure left its outline on the wall behind it");
+    expect(std::max({inLeft,middle,inRight})<=0xb0 && std::min({inLeft,middle,inRight})>=0x44,"The hidden wall took a foreign colour");
+    f.frame=saved;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1278,6 +1564,12 @@ void remoteSupport(Fixture& f) {
         return f.render(eye,eyeDepth,true,true,W,H,false,true,nullptr,false,nullptr,
                         false,true,false,true,0,false,neutral.data());
     };
+    // Without evidence of its own a surface gets the typical light around
+    // it. That is weaker and less coloured than what the game measured.
+    auto typical=[&](uint32_t p) {
+        const int b=(p>>16)&255,g=(p>>8)&255,r=p&255;
+        return b<=0xa0-6 && g<=0x90 && r<=0x80+6 && r>=0x50 && b-r<=0xa0-0x80-6;
+    };
     int worst=0;
     for(UINT size:{128u,100u}) {
         setup(size);
@@ -1286,11 +1578,12 @@ void remoteSupport(Fixture& f) {
             for(UINT y=214;y<275;y+=3) for(UINT x=425;x<480;x+=3)
                 for(int bit:{0,8,16}) worst=std::max(worst,std::abs(
                     int((color.at(x,y)>>bit)&255)-int((lit>>bit)&255)));
-            expect(view(dx,5).at(450,251)==base,"Light transferred to a lower storey");
+            expect(typical(view(dx,5).at(450,251)),"Light transferred to a lower storey");
         }
     }
     setup(0);
-    expect(view(0,0).at(450,251)==base,"Plane illumination survived its evidence");
+    for(int bit:{0,8,16})
+        expect(std::abs(int((view(0,0).at(450,251)>>bit)&255)-0x50)<=6,"Plane illumination survived its evidence");
     std::printf("Remote floor, either eye, maximum receiver error %d/255.\n",worst);
     expect(worst<=5,"Foreground silhouettes darkened a remote continuing surface");
     // A locally observed shadow takes precedence over the average light
@@ -1302,10 +1595,12 @@ void remoteSupport(Fixture& f) {
     setup(128);
     for(float dx:{-.032f,.032f}) {
         auto im=view(dx,0);
-        auto p=im.at(450,283);
+        // A remembered view fades in its last tile before a depth break.
+        // Look just past that.
+        auto p=im.at(450,297);
         std::printf("Covered shadow behind moving wall, observed red channel %u/255.\n",p&255);
         expect(std::abs(int(p&255)-48)<=9,"A known real shadow vanished behind a moving blocker");
-        expect(view(dx,5).at(450,283)==base,"Shadow crossed floors during a pan");
+        expect(typical(view(dx,5).at(450,283)),"Shadow crossed floors during a pan");
     }
     // The earlier shadow reaches the right edge of its observing lens.
     // Pan across that edge on a single unobstructed piece of floor. The
@@ -4533,6 +4828,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4657,6 +4953,10 @@ int main(int argc,char** argv) try {
     directionalReference(f);
     stationaryReference(f);
     grazingReceiver(f);
+    gamePixelDetail(f);stretchedPixel(f);
+    unseenFacets(f);
+    rememberedEdge(f);
+    hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);

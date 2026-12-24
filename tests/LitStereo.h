@@ -149,7 +149,7 @@ private:
     // measured from the original camera can be shared across eye views.
     ComPtr<ID3D11PixelShader> gainPS_;
     struct {
-        ComPtr<ID3D11ComputeShader> reduce,refine;
+        ComPtr<ID3D11ComputeShader> reduce,refine,settle;
         ComPtr<ID3D11UnorderedAccessView> sums;
         ComPtr<ID3D11ShaderResourceView> light;
         bool attempted{},valid{};
@@ -1686,9 +1686,10 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
         }
         if(!(edges.a>0)) return 0;
         known+=float4(sum,weight)+.02*edges;
-        // The last remains of a fading memory hand over to the last tint.
+        // The last remains of a fading memory hand over to the last tint,
+        // but the smallest patch of real sky is better than a guess.
         float4 last=lastTint.Load(int3(0,0,0));
-        float share=last.a!=0 ? smoothstep(0,1,evidence) : 1;
+        float share=last.a!=0 && last.a>-1.001 ? smoothstep(0,1,evidence) : 1;
         return float4(lerp(last.rgb,known.rgb/known.a,share),max(smoothstep(.01,2,weight),.001));
     }
     if(edge>=4 && edge<20) {
@@ -2042,8 +2043,10 @@ struct Receiver {
     float3 normal;
     float2 cell;
     float2 dx,dy;
+    float2 slope; // relative change of reciprocal depth per eye pixel
     float incidence;
     float detail;
+    float coarse;
 };
 Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float2 slope=depthSlope(pixel,d);
@@ -2052,6 +2055,7 @@ Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float3 v=intoCapture(float3(0,-stepSize.y,0)-local*slope.y);
     Receiver r;
     r.hit=hit;
+    r.slope=slope;
     r.normal=normalize(cross(u,v));
     float2 projected=hit.xy/(-hit.z);
     r.cell=(.5+float2(.5,-.5)*projected/lens)*fieldSize()-.5;
@@ -2067,6 +2071,9 @@ Receiver receiver(int2 pixel,float d,float3 local,float3 hit) {
     float minor=area*rsqrt(max(1e-8,.5*(trace+sqrt(max(0,trace*trace-4*area*area)))));
     r.incidence=abs(dot(normalize(hit),r.normal));
     r.detail=1-smoothstep(.5,1,minor);
+    // Past about twelve eye pixels a source texel is a streak. Only
+    // there does the coarse light describe the surface better.
+    r.coarse=1-smoothstep(.05,.10,minor);
     return r;
 }
 // Local and coarse taps share the same two-plane visibility test.
@@ -2095,6 +2102,27 @@ float lightWeight(Receiver r,float angleTolerance,int2 at,float4 t,float2 delta,
     float2 pair=small ? (32./15.)*saturate(1-abs(delta)) : w*w;
     return t.w>0?coplanar*pair.x*pair.y:0;
 }
+// Round bodies turn away from every measured plane within a hand's
+// breadth. Their nearest measured points still share the material and
+// most of the light. Accept other directions here, close by in space.
+float4 bodyLight(Receiver r,float2 center) {
+    float4 sum=0;
+    [loop] for(int stride=2;stride<=6;stride+=4) {
+        int2 corner=(int2(floor(center/stride))-1)*stride;
+        [loop] for(int row=0;row<4;++row) {
+            [unroll] for(int k=0;k<4;++k) {
+                int2 at=corner+int2(k,row)*stride;
+                float4 t=gainTiles.Load(int3(at,0));
+                float3 n=receiverTiles.Load(int3(at,0)).xyz;
+                float2 w=saturate(1-.25*(at-center)*(at-center)/(stride*stride));
+                float near=saturate(1-length(t.w*fieldRay(at)-r.hit)/(.12+.04*t.w));
+                sum+=float4(t.rgb,1)*(t.w>0?w.x*w.x*w.y*w.y*near*(.1+.9*saturate(dot(n,r.normal))):0);
+            }
+        }
+        if(sum.w>.25) break;
+    }
+    return float4(sum.rgb/max(sum.w,1e-6),smoothstep(0,.25,sum.w));
+}
 // Two independent distances inward must agree with the local change
 // in irradiance. The samples can only confirm a gradient, never paint
 // their own colour. Interpolate along the boundary to avoid tile jumps.
@@ -2113,6 +2141,8 @@ float broadContinuation(Receiver r,float2 uv,float2 axis,float3 variation,float3
     float b=inwardEvidence(r,uv+inward,variation,mean);
     return smoothstep(.2,.85,min(a,b)/(dot(variation,variation)+.01));
 }
+)hlsl"
+R"hlsl(
 // Interpolate illumination on the receiver's tangent plane. Fixed
 // source-space grids let both eyes share the same interpolation knots.
 // Broader grids contribute only when closer measurements are missing.
@@ -2234,6 +2264,17 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             ambient*=1-confidence;
         }
         exposure+=remaining*prior.w*prior.rgb;
+        // Give what is still missing the typical light at this range,
+        // height and direction. Unlit texture beside a lit triangle of
+        // the same hill shows every edge of the mesh.
+        float missing=remaining*(1-prior.w);
+        [branch] if(missing>.002) {
+            float4 body=bodyLight(r,center);
+            exposure+=missing*body.a*body.rgb;
+            missing*=1-body.a;
+            float4 typical=typicalLight(r.hit,r.normal,raw);
+            exposure+=missing*typical.a*typical.rgb;
+        }
     }
     // At grazing angles the reference cannot resolve the eye's detail.
     // Restrict the contrast fit to the measured receiver footprint.
@@ -2352,29 +2393,125 @@ float4 measuredWater(float u,float z) {
 )hlsl"
 #include "PlanarReflection.hlsli"
 R"hlsl(
-// At an oblique angle the eye can resolve a different material mip or
-// terrain splat from the measured reference. Compare the base colour at
-// similar spatial frequencies. When they disagree, keep the measured
-// low band and the eye's high-frequency luminance, never its hue error.
-// Samples on another surface cannot define the local contrast.
-float3 detailBand(int2 at,float d,float3 estimate,float3 measured) {
-    float3 raw=eyeMaterial.Load(int3(at,0)).rgb;
-    float3 avg=raw*2;
-    float w=2;
-    [unroll] for(int i=0;i<4;++i) {
-        int2 a=at+(i>=2?1:-1)*int2(i&1,1-(i&1));
-        float z=nativeDepth.Load(int3(a,0));
-        float weight=abs(z-d)<.025*d?1.:0.;
-        avg+=weight*eyeMaterial.Load(int3(a,0)).rgb;
-        w+=weight;
+// The game's pixel holds the real shadows, glows and relief, but only
+// down to its own size. Return the variation of the eye's texture inside
+// one game pixel, relative to its mean, to multiply into that pixel.
+// Twelve taps follow the projected texel, so a stretched floor is
+// averaged along its streak. Taps off this receiver's plane belong to
+// another surface and never define the mean. With no tap left the ratio
+// is one. The offset and the limits keep dark texels stable.
+float3 fineTexture(int2 at,float d,Receiver r) {
+    float area=r.dx.x*r.dy.y-r.dy.x*r.dx.y;
+    float scale=.5/(abs(area)>1e-6?area:1e-6);
+    float2 a=float2(r.dy.y,-r.dx.y)*scale;
+    float2 b=float2(-r.dy.x,r.dx.x)*scale;
+    a*=clamp(length(a),1,6)/max(length(a),1e-6);
+    b*=clamp(length(b),1,6)/max(length(b),1e-6);
+    float3 centre=eyeMaterial.Load(int3(at,0)).rgb;
+    float3 mean=centre*.3;
+    float total=.3;
+    float slack=dot(abs(r.slope),1);
+    [loop] for(int i=0;i<3;++i) {
+        [unroll] for(int k=0;k<4;++k) {
+            // A four by four grid around the centre without its corners.
+            float2 t=(float2(k&1,k>>1)*2-1)*float2(i==1?1.5:.5,i==2?1.5:.5);
+            float2 o=a*t.x+b*t.y;
+            float2 uv=(at+.5+o)/targetSize;
+            float change=dot(r.slope,o);
+            // All four texels under a filtered tap have to agree.
+            float4 off=abs(nativeDepth.GatherRed(skyLinear,uv)-d*(1+change));
+            float2 s=r.dx*o.x+r.dy*o.y;
+            // A box of one texel seen through bilinear filtering.
+            float w=all(off<d*(.012+.25*abs(change)+slack)) ? exp2(-2.885*dot(s,s)) : 0;
+            mean+=w*eyeMaterial.SampleLevel(skyLinear,uv,0).rgb;
+            total+=w;
+        }
     }
-    avg/=w;
-    float3 base=(estimate+.006)*((avg+.006)/(raw+.006));
-    float3 relative=abs(base-(measured+.006))/(base+measured+.006);
-    float delta=max(relative.x,max(relative.y,relative.z));
-    const float3 luma=float3(.2126,.7152,.0722);
-    float texel=clamp((dot(raw,luma)+.006)/(dot(avg,luma)+.006),.25,4.);
-    return lerp(estimate,saturate((measured+.006)*texel-.006),smoothstep(.24,.53,delta)*smoothstep(3,6,w));
+    mean/=total;
+    // A channel this material hardly has follows the luminance, or the
+    // texture would shift the hue of light the game did measure in it.
+    const float3 luma=float3(.2126,.7152,.0722)*.15;
+    return lerp(1,clamp((centre+dot(centre,luma)+.01)/(mean+dot(mean,luma)+.01),.33,3.),r.detail);
+}
+// One filtered game colour with only the texels on this plane, as
+// sampleReceiver gives, but as gathers without its wider footprint.
+float4 gameTap(float2 from,float z,float2 dz) {
+    float2 corner=floor(from),f=from-corner,at=(corner+1)/sourceSize;
+    float4 w=float4((1-f.x)*f.y,f.x*f.y,f.x*(1-f.y),(1-f.x)*(1-f.y));
+    float4 rayZ=z/(1+dot(dz,-f)+dz.x*float4(0,1,1,0)+dz.y*float4(1,1,0,0));
+    float4 depth=sourceDepth.GatherRed(skyLinear,at);
+    w*=depth>0 && depth<1 && abs(depth*zFar-rayZ)<=max(.015,.01*rayZ);
+    [branch] if((flags&128u)!=0 && axisZ.w<0) {
+        float4 e=effectMask.GatherRed(skyLinear,at);
+        float4 front=axisZ.w/min(e-axisY.w,-1e-7);
+        w*=!(e>0 && e<1 && e<axisY.w && front>=.08 && front<zFar && front<=depth*zFar+max(.035,.004*depth*zFar));
+    }
+    float4 r,g,b;
+    [branch] if((flags&16384u)!=0) {
+        r=decodedWorld.GatherRed(skyLinear,at);g=decodedWorld.GatherGreen(skyLinear,at);b=decodedWorld.GatherBlue(skyLinear,at);
+    } else {
+        r=world.GatherRed(skyLinear,at);g=world.GatherGreen(skyLinear,at);b=world.GatherBlue(skyLinear,at);
+        float3 k0=linearColor(float3(r.x,g.x,b.x)),k1=linearColor(float3(r.y,g.y,b.y));
+        float3 k2=linearColor(float3(r.z,g.z,b.z)),k3=linearColor(float3(r.w,g.w,b.w));
+        r=float4(k0.r,k1.r,k2.r,k3.r);g=float4(k0.g,k1.g,k2.g,k3.g);b=float4(k0.b,k1.b,k2.b,k3.b);
+        bool4 good=isfinite(r) && isfinite(g) && isfinite(b);
+        w*=good;r=good?r:0;g=good?g:0;b=good?b:0;
+    }
+    float total=dot(w,1);
+    return total>0?float4(dot(w,r),dot(w,g),dot(w,b),total):0;
+}
+// Ground that a figure hides from the game camera. Its light comes from
+// tiles that lie further out, so a glow or shadow changes at the outline.
+// Compare the game's pixels just outside the outline with this estimate
+// of them, and let the ratio carry inward. Near rings count most.
+float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float3 raw,float3 estimate) {
+    float area=r.dx.x*r.dy.y-r.dy.x*r.dx.y;
+    // At a glancing angle a highlight outside says little about inside.
+    // Far figures shift by less than a pixel or two between the views.
+    // Grass and feet stand close to the ground they hide. The tiles
+    // around them already know its light. A body hiding part of itself
+    // is just as close, so ask this of level ground only.
+    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z));
+    float level=smoothstep(.7,.9,abs(dot(r.normal,float3(worldUp.xy,-worldUp.z))));
+    strength*=1-level*(1-smoothstep(.7,1.6,z-readZ(uv)*zFar));
+    if(abs(area)<1e-4 || strength==0) return estimate;
+    float2 a=float2(r.dy.y,-r.dx.y)/area,b=float2(-r.dy.x,r.dx.x)/area;
+    float slack=dot(abs(r.slope),1);
+    // A game pixel covers a streak of a stretched floor. Average it.
+    // Taps between four texels do not alias with a fine texture.
+    float2 streak=dot(a,a)>dot(b,b)?a:b;
+    streak=round(streak*min(1,12/max(length(streak),1e-6))/3)/targetSize;
+    float3 seen=0,material=0;
+    float total=0;
+    float2 from=uv*sourceSize-.5;
+    float share=1;
+    [loop] for(uint i=0;i<12;++i) {
+        uint ring=i>>2;
+        // Look further out only as far as the nearer ring saw no ground.
+        if(i>0 && (i&3)==0) {
+            share=(ring==1?.1:.02)*saturate(1-total);
+            if(share<=0) break;
+        }
+        float2 way;
+        sincos((i&3)*1.570796+ring*.785398,way.y,way.x);
+        float2 off=way*(ring==0?2.5:ring==1?6:15);
+        float2 tap=uv+off/sourceSize,o=a*off.x+b*off.y;
+        float2 eye=round(at+.5+o)/targetSize;
+        float inverse=1+dot(dz,off),change=dot(r.slope,o);
+        if(!inside(tap) || !inside(eye) || inverse<.3 || change<-.7) continue;
+        float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-d*(1+change));
+        if(any(gap>d*(.012+.05*abs(change)+slack))) continue;
+        float4 game=gameTap(from+off,z/inverse,dz/inverse);
+        float w=share*game.a;
+        seen+=share*game.rgb;
+        material+=w/3*(eyeMaterial.SampleLevel(skyLinear,eye,0).rgb+eyeMaterial.SampleLevel(skyLinear,eye-streak,0).rgb+
+                       eyeMaterial.SampleLevel(skyLinear,eye+streak,0).rgb);
+        total+=w;
+    }
+    if(total<=0) return estimate;
+    float3 expected=(material/total+.006)*(estimate+.006)/(raw+.006);
+    float3 ratio=clamp((seen/total+.012)/(expected+.006),.3,3.);
+    return estimate*lerp(1,ratio,strength*total/(total+.1));
 }
 )hlsl"
 R"hlsl(
@@ -2501,7 +2638,7 @@ float4 ps(float4 p:SV_Position):SV_Target {
     float sourceZ=readZ(uv);
     bool matched=agrees(sourceZ,z);
     float3 extension=0;
-    float detail=0;
+    float coarse=0;
     float2 dx=0,dy=0;
     bool displacedWater=false,measuredSheet=false;
     [branch] if(!reconstructed && d>0 && z>.08 && estimateWater()) {
@@ -2563,7 +2700,8 @@ R"hlsl(
     if(carry && (independent || matched || rim || sourceZ*zFar<z*1.07 || margin<=0)) {
         r=receiver(at,d,local,origin+ray*(.08/d));
         dx=r.dx;dy=r.dy;
-        detail=(flags&4u)!=0 ? r.detail : 0;
+        coarse=(flags&4u)!=0 ? r.coarse : 0;
+        if((flags&4u)==0) r.detail=0;
     }
     // Evaluate depth at the actual centre of each source ray. Comparing
     // all taps against one z accepts every third row of a grazing floor
@@ -2591,7 +2729,7 @@ R"hlsl(
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
-        [branch] if(!matched || detail>0 || margin<.035) {
+        [branch] if(!matched || coarse>0 || margin<.035) {
             float supported;
             extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
@@ -2612,19 +2750,24 @@ R"hlsl(
                 extension=lerp(extension,estimate*estimate,limits.a*smoothstep(0,.035,-margin));
                 extension=lerp(extension,air.rgb,air.a);
             }
-            detail*=supported;
+            coarse*=supported;
+            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
+                extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
         if(!inside(uv)) return float4(extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
     // frame as a different texture mip inside the newly revealed region.
-    [branch] if(carry && !matched && detail<1 && (independent || (sourceZ>0 && sourceZ*zFar<z)) &&
+    [branch] if(carry && !matched && coarse<1 && (independent || (sourceZ>0 && sourceZ*zFar<z)) &&
                 previous[0].projection.w>0) {
         float3 hit=origin+ray*(.08/d);
         float4 known=observeReceiver(hit,previous[0],recentColor,recentDepth);
         if(known.w==0) known=observeReceiver(hit,previous[1],baselineColor,baselineDepth);
-        if(known.w>0) return float4(lerp(known.rgb,extension,detail),1);
+        if(known.w>0) {
+            [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
+            return float4(lerp(known.rgb,extension,coarse),1);
+        }
     }
     if(!matched) {
         // The opaque depth can be the bottom of a lake. Test the native
@@ -2724,15 +2867,19 @@ R"hlsl(
         if(!reconstructed) {
             float edgeBlend=smoothstep(0,.035,distanceToEdge);
             if(carry) {
-                [branch] if(detail>0 && !rim) {
-                    // Demand a complete, depth-consistent measurement before
-                    // correcting colour. In particular, stay off silhouettes.
-                    float quality=1-smoothstep(.002,.007,abs(sourceZ*zFar-centerZ)/centerZ);
+                [branch] if(r.detail>0) rgb=saturate(rgb*fineTexture(at,d,r));
+                // The next triangle may be just steep enough to keep the
+                // game's pixel. Leave it only where both agree, or the
+                // edge between them shows.
+                [branch] if(coarse>0) {
+                    float3 gap=abs(extension-rgb)/(extension+rgb+.012);
+                    // On a silhouette the pixel is partly another surface.
+                    float whole=1-smoothstep(.002,.007,abs(sourceZ*zFar-centerZ)/centerZ);
                     float2 span=clamp(sqrt(dx*dx+dy*dy),1.,3.);
-                    quality*=smoothstep(.6,1,samples.a/(span.x*span.y));
-                    extension=lerp(extension,detailBand(at,d,extension,rgb),edgeBlend*quality);
+                    whole*=smoothstep(.6,1,samples.a/(span.x*span.y));
+                    coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
-                rgb=lerp(extension,rgb,edgeBlend*(1-detail));
+                rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
             }
             else alpha=edgeBlend;
         }
@@ -2833,6 +2980,9 @@ public:
             code=compile("refinePlanes","cs_5_0");
             if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
                                                    &planes_.refine))) return false;
+            code=compile("settleLight","cs_5_0");
+            if(FAILED(device_->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
+                                                   &planes_.settle))) return false;
             D3D11_BUFFER_DESC d{};
             d.StructureByteStride=4*sizeof(INT);
             d.ByteWidth=2*27*160*10*d.StructureByteStride;
@@ -2859,6 +3009,8 @@ public:
         // neutral image. Reweight once here, shared by both eyes.
         ctx->CSSetShader(planes_.refine.Get(),nullptr,0);
         ctx->Dispatch((w+63)/64,(h+63)/64,1);
+        ctx->CSSetShader(planes_.settle.Get(),nullptr,0);
+        ctx->Dispatch(1,1,1);
         ID3D11UnorderedAccessView* none=nullptr;
         ID3D11ShaderResourceView* empty=nullptr;
         ctx->CSSetUnorderedAccessViews(6,1,&none,nullptr);
@@ -3318,6 +3470,7 @@ public:
         if(depthFormat!=DXGI_FORMAT_R32_FLOAT && depthFormat!=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS) return false;
         Constants data{{0,0,0,1},{},info.zFar,{eye.left,eye.right,eye.down,eye.up},
             {info.lens.tanX,info.lens.tanY},{float(w),float(h)},info.width,info.height,0,1,{},0};
+        sourceWorldUp(info.camera,data.worldUp);
         planes_.valid=w<=maxEyeSide && h<=maxEyeSide && lightAxes(data,info.camera) && preparePlanes();
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
