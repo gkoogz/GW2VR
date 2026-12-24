@@ -129,6 +129,11 @@ void hotkeys() {
     keys.bind(s.keys,false,true);
     require(keys.message(WM_KEYDOWN,'W',position(0x11),ca) && keys.take()==Hotkeys::bit(KeyAction::Windows) &&
             keys.message(WM_KEYUP,'W',position(0x11,false,false,true),ca),"Ctrl+Alt+W opens the windows once they are on");
+    for(int i=0;i<2;++i) {
+        keys.message(WM_KEYDOWN,'W',position(0x11),ca);
+        keys.message(WM_KEYUP,'W',position(0x11,false,false,true),ca);
+    }
+    require(!keys.take(),"Opened and closed within one slow frame is closed");
     require(!keys.message(WM_KEYDOWN,'W',position(0x11),0),"A character must still run");
     require(!std::strcmp(Hotkeys::title(KeyAction::Windows),"Windows in VR") && *Hotkeys::hint(KeyAction::Windows),"Every action has a name and a hint");
     keys.bind(s.keys,true);

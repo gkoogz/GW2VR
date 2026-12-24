@@ -33,9 +33,10 @@ struct Limits{
     static constexpr float narrow=16,wide=110,low=9,high=80;         // du
     static constexpr float skirt=3.f;                                // du below the edge that hold the controls
     static constexpr float highest=60,topEdge=78,lowestControl=-72;  // degrees
+    static constexpr float zenith=88;                                // of an upper corner, seen from the side
     static constexpr float reach=80;                                 // of the pointer, up and down
     static constexpr float perPixel=.05f;                            // degrees of pointer travel
-    static float width(float wanted,float aspect) noexcept;          // where both apply, the height wins
+    static float width(float wanted,float aspect) noexcept;          // where both apply, the height wins, but never beyond the widest
 };
 
 // A pane is a HudPlacement that was turned and moved. The HUD itself is the

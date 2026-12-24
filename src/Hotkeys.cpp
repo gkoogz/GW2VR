@@ -137,7 +137,7 @@ bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l,uint8_t mods,bool altGr) noexce
     for(size_t i=0;i<count;++i) if(bound_[i]==want) {
         const auto action=KeyAction(i);
         // Two quick presses of a switch cancel out, like two slow ones.
-        if(action==KeyAction::Menu || action==KeyAction::FullScreen || action==KeyAction::Performance) pressed_^=bit(action);
+        if(action==KeyAction::Menu || action==KeyAction::FullScreen || action==KeyAction::Performance || action==KeyAction::Windows) pressed_^=bit(action);
         else pressed_|=bit(action);
         return hold(code);
     }

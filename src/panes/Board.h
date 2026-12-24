@@ -122,7 +122,13 @@ struct Hub{
     std::atomic<bool> menuOpen{},typing{},exclusive{},probing{}; // game render thread
     std::atomic<bool> keysPrimed{},mousePrimed{},homeKey{};      // input thread
     std::atomic<bool> homeAsked{};         // input thread -> desk thread: Ctrl+Alt+W
-    std::atomic<uint32_t> homeChord{};     // KeyChord: code, mods<<16
+    // Game render thread -> headset thread: Ctrl+Alt+W in the game, or the
+    // menu button. Opens or closes the pinned panel. Not an Event: that
+    // thread may not push into play, whose producer is the window thread.
+    std::atomic<bool> panelAsked{};
+    // KeyChord: code, mods<<16. Registered only with Ctrl or Alt, or for F1
+    // to F24. A bare letter would be taken from every other program.
+    std::atomic<uint32_t> homeChord{};
     std::atomic<uint32_t> longestHookUs{};
     // Open while the hooks of DragAxis.h stand. Called by the headset thread
     // only. Whoever removes a hook shuts them first.

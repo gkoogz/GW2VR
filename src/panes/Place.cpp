@@ -48,6 +48,7 @@ void direction(Point p,float& yaw,float& pitch) noexcept {
     pitch=std::atan2(p.y,std::hypot(p.x,p.z));
 }
 void steer(float& yaw,float& pitch,double dx,double dy) noexcept {
+    if(!std::isfinite(dx) || !std::isfinite(dy))return; // the ring adds up, so one bad step would stay
     constexpr float gain=Limits::perPixel*rad;
     yaw=float(std::remainder(yaw+gain*dx/std::max(std::cos(pitch),.5f),2.*pi));
     pitch=float(std::clamp(pitch-gain*dy,-double(Limits::reach*rad),double(Limits::reach*rad)));
@@ -65,6 +66,7 @@ View View::from(const Eye& l,const Eye& r,float worldScale,unsigned eyeWidth) no
     for(auto& a:view.q)a/=std::sqrt(sum);
     const float half=.5f*worldScale;
     view.at={half*(l.position[0]+r.position[0]),half*(l.position[1]+r.position[1]),-half*(l.position[2]+r.position[2])};
+    if(!std::isfinite(view.at.x+view.at.y+view.at.z))return {};
     // Lenses may point a little outwards. Count their angles from the head.
     struct Fov {float left,right,up,down;};
     const auto lens=[&](const Eye& e) {
@@ -100,7 +102,7 @@ bool View::rim(float& yaw,float& pitch,float share) const noexcept {
 }
 
 float Limits::width(float wanted,float aspect) noexcept {
-    return std::clamp(std::clamp(wanted,narrow,wide),low*aspect,high*aspect);
+    return std::clamp(std::clamp(wanted,narrow,wide),std::min(low*aspect,wide),high*aspect);
 }
 
 Pane Pane::window(float yaw,float pitch,float distance,float width,float aspect,float curve) noexcept {
@@ -186,6 +188,7 @@ void Pane::eye(const Eye& in,float worldScale,Eye& out,float& scale) const noexc
 
 Pane Pane::moved(float toYaw,float toPitch) const noexcept {
     Pane pane=*this;
+    if(!std::isfinite(toYaw) || !std::isfinite(toPitch))return pane;
     pane.yaw=std::remainder(toYaw,2*pi);
     pane.shape.sine=-std::sin(toPitch);
     pane.shape.cosine=std::cos(toPitch);
@@ -205,7 +208,11 @@ Pane Pane::settled() const noexcept {
     float yaw_,top,low;
     direction(level.point(.5f,0),yaw_,top);
     direction(level.point(.5f,1+Limits::skirt/pane.height()),yaw_,low);
-    const float ceiling=std::min(Limits::highest*rad,Limits::topEdge*rad-top);
+    // The upper corners of a large window stand steeper than its middle. Past
+    // the zenith a drag by the corner would have two answers and jump.
+    const auto corner=level.point(0,0);
+    const float ceiling=std::min(Limits::highest*rad,
+                                 std::min(Limits::topEdge*rad-top,Limits::zenith*rad-std::atan2(corner.y,corner.z)));
     return pane.moved(yaw,std::max(std::min(pitch(),ceiling),Limits::lowestControl*rad-low));
 }
 float Pane::inView(const View& view) const noexcept {

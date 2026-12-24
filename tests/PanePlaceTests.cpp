@@ -145,6 +145,11 @@ void lowest(const Pane& pane,float& low,float& top) {
         top=std::max(top,pitch/rad);
     }
 }
+// How steep an upper corner stands, seen from the side, in degrees.
+float steep(const Pane& pane) {
+    const auto p=pane.moved(0,pane.pitch()).point(0,0);
+    return std::atan2(p.y,p.z)/rad;
+}
 void limits() {
     float lowSeen=90,topSeen=-90;
     for(float curve:{0.f,.004f,.1f,.4f,1.f})for(float aspect:{.3f,.5f,1.f,1.6f,2.4f,6.f})for(float width:{5.f,16.f,40.f,72.f,110.f,300.f})
@@ -164,6 +169,63 @@ void limits() {
     const auto free=Pane::window(1,.1f,1.9f,64,1.6f,.4f),kept=free.settled();
     require(std::abs(kept.pitch()-.1f)<1e-6f && std::abs(kept.width()-64)<1e-3f,"A pane within the limits must not move");
     require(Limits::width(110,.3f)<=24.01f && Limits::width(16,6)>=53.99f,"Where both apply, the height wins");
+}
+
+// Shapes that real programs have: tool strips, tall columns.
+void oddShapes() {
+    for(float aspect:{.03f,.1f,12.f,13.f,20.f,48.f,1000.f})for(float curve:{0.f,.4f,1.f}) {
+        const auto p=Pane::window(0,-.2f,1.9f,64,aspect,curve).settled();
+        const auto s=sizes(1920,aspect,13.1f);
+        require(p.width()<110.01f && p.height()<80.01f && s.opening<110.01f && s.reading<110.01f,"No shape may go beyond the largest size");
+        Scene one;
+        one.count=1;one.items[0].id=1;one.items[0].place=p;
+        Sight at;
+        direction(p.point(1,1),at.yaw,at.pitch);
+        require(hit(one,at).part==Part::Corner,"The corner of any shape must be in reach");
+    }
+}
+// A large window high up has upper corners near the zenith.
+void overhead() {
+    double jump=0,slip=0;
+    int tried=0;
+    for(float curve:{0.f,.4f,.7f,1.f})for(float aspect:{.8f,1.3f,1.8f,2.4f})for(float width:{70.f,90.f,103.f,110.f}) {
+        const auto start=Pane::window(.5f,1.4f,1.9f,width,aspect,curve).settled();
+        require(steep(start)<88.01f,"The upper corners must stay before the zenith");
+        Grab grab;
+        grab.corner(start);
+        float yaw,pitch,topYaw,topPitch,midYaw,midPitch;
+        direction(start.point(1,1),yaw,pitch);
+        direction(start.point(0,0),topYaw,topPitch);
+        direction(start.point(.5f,.5f),midYaw,midPitch);
+        jump=std::max(jump,apart(grab.to(yaw,pitch).point(.5f,.5f),midYaw,midPitch));
+        // Pulled smaller, away from every limit.
+        const auto less=grab.to(yaw-.1f,pitch+.1f);
+        if(less.pitch()>59.9f*rad)continue;
+        float low,top;
+        lowest(less,low,top);
+        if(top>77.9f || steep(less)>87.9f)continue;
+        ++tried;
+        slip=std::max(slip,apart(less.point(0,0),topYaw,topPitch));
+    }
+    std::printf("overhead: jump %.4f, corner %.4f degrees, %d pulled\n",jump,slip,tried);
+    require(jump<.05 && slip<.05 && tried>5,"A window overhead must not jump when its corner is taken");
+}
+// One broken number from outside must not stay.
+void broken() {
+    const auto pane=Pane::window(.3f,.1f,1.9f,64,1.6f,.4f);
+    for(float x:{std::nanf(""),INFINITY,-INFINITY}) {
+        for(const auto& p:{pane.moved(x,0),pane.moved(0,x),pane.sized(x,1.6f),pane.sized(64,x)})
+            require(std::isfinite(length(p.point(.3f,.7f))),"A window must keep its place");
+        Grab grab;
+        grab.bar(pane,.5f,1.05f);
+        require(std::isfinite(length(grab.to(x,0).point(0,0))) && std::isfinite(length(grab.to(0,x).point(0,0))),"A drag must keep the window");
+        float yaw=.2f,pitch=.1f;
+        steer(yaw,pitch,x,0);steer(yaw,pitch,0,x);
+        require(yaw==.2f && pitch==.1f,"The pointer must keep its direction");
+        Eye eye;
+        eye.position[1]=x;
+        require(!View::from(eye,eye,1,2000).valid(),"A head without a place sees nothing");
+    }
 }
 
 void dragging() {
@@ -188,7 +250,7 @@ void dragging() {
             // At a limit the pointer goes on alone.
             float low,top;
             lowest(pane,low,top);
-            if(low<-71.95f || top>77.95f || pane.pitch()>59.95f*rad)continue;
+            if(low<-71.95f || top>77.95f || pane.pitch()>59.95f*rad || steep(pane)>87.95f)continue;
             worst=std::max(worst,apart(pane.point(u,v),a,b));
         }
         grab.end();
@@ -222,7 +284,7 @@ void resizing() {
         if(apart(want.point(0,0),topYaw,topPitch)>1e-3)continue; // no such window, the corner is too high
         float low,top;
         lowest(want,low,top);
-        if(low<-71.9f || top>77.9f || want.pitch()>59.9f*rad)continue;
+        if(low<-71.9f || top>77.9f || want.pitch()>59.9f*rad || steep(want)>87.9f)continue;
         direction(want.point(1+du/width,1+dv/want.height()),yaw,pitch);
         const auto got=grab.to(yaw,pitch);
         ++moved;
@@ -437,6 +499,9 @@ int main() {
     hudIsAPane();
     eyes();
     limits();
+    oddShapes();
+    overhead();
+    broken();
     dragging();
     resizing();
     sizing();

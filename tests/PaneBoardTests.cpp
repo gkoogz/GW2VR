@@ -137,7 +137,7 @@ void lease() {
     require(l.play(1300) && l.use(1300) && !l.play(1301) && !l.use(1301),"The headset proves itself every 300 ms");
     l.headset=5000;
     require(l.play(3000) && !l.play(3001) && l.park(1250) && !l.park(1251) && l.use(1500) && !l.use(1501),"Game and desk have their own limits");
-    require(hub.live==false && hub.under==false && !hub.park && !hub.hand && !hub.enabled,"At the start nothing is on");
+    require(hub.live==false && hub.under==false && !hub.panelAsked && !hub.park && !hub.hand && !hub.enabled,"At the start nothing is on");
 }
 }
 
