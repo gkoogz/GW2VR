@@ -1575,6 +1575,45 @@ struct Fixture {
             expect(name==78 && !ghost && bar==(kind==2?46u:230u),"A foreign name cut a bar or left its letters on it");
         }
     }
+    // A health bar is thin paint. A white name painted before it shines
+    // through, and must not stay on the bar when the two move apart.
+    void nameUnderBar(){
+        for(bool own:{false,true}) {
+            auto hud=nameFrame();
+            hud->labels={plate(440,250,520,266,8,Part::Text,480,266),plate(430,255,530,268,32,Part::Fill,480,268)};
+            hud->labels[0].order=2;hud->labels[1].order=5;
+            hud->labels[0].ink={16,20,1};
+            std::vector<UINT> art(960*hud->rows());
+            // Every other column is a stroke.
+            for(unsigned x=0;x<80;x+=2)fill(art,16+x,540*2+20,17+x,540*2+36,0xffcccccc);
+            fill(art,430,540+258,530,540+268,0xb30d0d8c);
+            for(unsigned x=440;x<520;x+=2) {
+                fill(art,x,540+250,x+1,540+258,0xffcccccc);
+                fill(art,x,540+258,x+1,540+266,0xff4a4ac9);
+            }
+            if(own) { // and the bar's own name over all of that
+                hud->labels.push_back(plate(445,248,515,262,32,Part::Text,480,268));
+                hud->labels[2].order=6;hud->labels[2].ink={16,60,1};
+                for(unsigned x=1;x<70;x+=4)fill(art,16+x,540*2+60,17+x,540*2+74,0xffffffff);
+                for(unsigned x=446;x<515;x+=4)fill(art,x,540+248,x+1,540+262,0xffffffff);
+            }
+            const auto pair=present(hud,art);
+            auto side=hud->camera;side.position[0]=.6f;
+            const auto seen=look(narrow(),side,pair);
+            unsigned bar=0,light=0,scraps=0,n=0;
+            for(unsigned x=497;x<514;++x) {
+                for(unsigned y=own?262:258;y<266;++y) {
+                    const UINT p=at(seen,x+.5f,y+.5f,32,.6f);
+                    ++n;bar+=(p&255)>150;light+=((p>>8)&255)>90;
+                }
+                // Between the strokes of its own name nothing is painted.
+                for(unsigned y=own?255:254;y<258;++y)
+                    if(!own || (x-446)%4==2)scraps+=(at(seen,x+.5f,y+.5f,32,.6f)&0xe0e0e0)!=0;
+            }
+            std::printf("Bar over a white name%s, %u of %u pixels red, %u still white, %u scraps above it.\n",own?" and under its own":"",bar,n,light,scraps);
+            expect(bar==n && !light && !scraps,"A name stays on the bar painted over it");
+        }
+    }
     // Depth of a scene for one eye, from a function of the sight line.
     template<class Metres> ComPtr<ID3D11ShaderResourceView> scenery(const Eye& e,Metres&& metres,unsigned size=W,bool raw=false) {
         std::vector<float> data(size_t(size)*size);
@@ -2844,7 +2883,7 @@ int main(int argc,char** argv) try {
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.namePass(1);

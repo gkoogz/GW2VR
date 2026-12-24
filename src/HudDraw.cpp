@@ -85,9 +85,11 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
             if(label && label->isolated)strip.ink=1;
             if(label && frame->individual(*label))sheet(*label,strip.sheetX,strip.sheetY,strip.opacity);
             if(over) {
-                // Negative under the bar instead of over it.
+                // Negative under the art instead of over it. Bars are thin
+                // paint, there the letters are also taken out of the colour.
                 sheet(*over,strip.overX,strip.overY,strip.overOpacity);
-                if(over->order<label->order)strip.overOpacity=-strip.overOpacity;
+                if(over->order<label->order)
+                    strip.overOpacity=-strip.overOpacity-(label->kind==WorldCaption::Kind::Fill?2.f:0.f);
             }
             if(label){strip.band=label->band;strip.height=label->sight.goal;strip.unseen=label->unseen;}
             if(label && label->kind==WorldCaption::Kind::Number)strip.ink=-1;
@@ -228,6 +230,11 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
                 }
                 pieces.erase(std::remove_if(pieces.begin(),pieces.end(),[](const Piece& p){return p.crowded;}),pieces.end());
             }
+        // Its own name painted over a bar that lies over yet another name
+        // leaves a mix of three. Those few rows are mostly behind letters.
+        if(run.kind==WorldCaption::Kind::Fill)
+            pieces.erase(std::remove_if(pieces.begin(),pieces.end(),[&](const Piece& p){
+                return p.own && p.other && p.other->order<run.order;}),pieces.end());
         for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,run.metres,&run,p.other?p.other:p.own);
     }
     // Keep the original game stacking order. Floating hits are painted

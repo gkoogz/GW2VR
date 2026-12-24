@@ -20,7 +20,7 @@ struct Vertex {
     nointerpolation float4 box:TEXCOORD1;
     nointerpolation float label:TEXCOORD2;
     nointerpolation float3 sheet:TEXCOORD3;
-    nointerpolation float3 over:TEXCOORD4; // letters over a bar, or with negative opacity under it
+    nointerpolation float3 over:TEXCOORD4; // letters over a bar, with negative opacity under art, two less under a bar
     nointerpolation float2 test:TEXCOORD5; // share of the label's distance or -1, and 1 without own ink
     float3 spot:TEXCOORD6; // the same point for the eye that drew the depth
 };
@@ -100,6 +100,8 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     return o;
 }
 struct Ink {float4 seen,whole;}; // as the game showed it, and without its mask
+float least(float3 c) {return min(c.x,min(c.y,c.z));}
+float most(float3 c) {return max(c.x,max(c.y,c.z));}
 Ink readInk(float2 uv,Vertex v) {
     uv=clamp(uv,v.box.xy,v.box.zw);
     float4 printed=artwork.SampleLevel(linearClamp,uv,0);
@@ -115,10 +117,19 @@ Ink readInk(float2 uv,Vertex v) {
         // the game had hidden them here. Letters under the bar are part of
         // it, but where it is clear they are not its own. Recorded names
         // come within a tenth of their letters, hidden ones never do.
-        float4 glyph=artwork.SampleLevel(linearClamp,uv+v.over.xy,0)*abs(v.over.z);
+        const bool bar=v.over.z<-1.5;
+        float4 glyph=artwork.SampleLevel(linearClamp,uv+v.over.xy,0)*(bar?-2-v.over.z:abs(v.over.z));
         [flatten] if(glyph.a>0) {
-            if(v.over.z<0)ink.seen=all(abs(printed-glyph)<.1)?0:printed;
-            else if(all(printed>=glyph-.1))ink.seen=glyph.a<.9?saturate((printed-glyph-.002)/(1-glyph.a)):0; // less half a level of rounding
+            if(v.over.z<0) {
+                // A letter shines through a bar with all of its channels.
+                // The bar's own paint is strong in one or two, so the
+                // weakest tells how much of the letter is in there.
+                float through=bar && most(glyph.rgb)>.15 ?
+                    saturate(least(glyph.rgb>.05?printed.rgb/max(glyph.rgb,.05):1)):0;
+                float3 own=printed.rgb-through*glyph.rgb;
+                ink.seen=float4(own,max(printed.a*(1-through),most(own)));
+                if(all(abs(printed-glyph)<.1))ink.seen=0;
+            } else if(all(printed>=glyph-.1))ink.seen=glyph.a<.9?saturate((printed-glyph-.002)/(1-glyph.a)):0; // less half a level of rounding
         }
     }
     return ink;
@@ -140,8 +151,9 @@ Ink filteredInk(Vertex v) {
     return result;
 }
 // How much of this place is free for the eye, and how much is unknown. The
-// step is hard. Four neighbours, weighted by place, keep its edge from
-// jumping a whole pixel while the head moves.
+// step is hard, as in the game. Four neighbours, weighted by place, keep the
+// pixels of a depth smaller than the picture from showing as steps. A depth
+// of the same size gives an edge as sharp as the game's own.
 float2 sightline(Vertex v) {
     float2 at=float2(v.spot.x,-v.spot.y)/max(v.spot.z,.0001)*.5+.5;
     if(v.spot.z<=0 || any(at<0) || any(at>1))return float2(0,1);
