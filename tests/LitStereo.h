@@ -399,6 +399,8 @@ R"hlsl(
 Texture2D<float4> beforeSurface:register(t8);
 Texture2D<float4> afterSurface:register(t9);
 Texture2D<float> surfaceCoverage:register(t12);
+Texture2D<float4> markBefore[3]:register(t34);
+Texture2D<float4> markAfter[3]:register(t37);
 Texture2D<float> nativeCoverage:register(t17);
 Texture2D<float> readers:register(t20); // current source lens, .08 / metres
 RWTexture2D<float4> opaqueResult:register(u2);
@@ -700,6 +702,15 @@ void separateSurface(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=sourceSize)) return;
     int2 p=id.xy;
     float3 pre=beforeSurface.Load(int3(p,0)).rgb;
+    // A mark painted on the ground belongs to the ground, even where a
+    // particle covers it. It must not vanish with that particle's change.
+    uint marks=(flags>>4)&3u;
+    [branch] if(marks) {
+        float3 painted=0;
+        [unroll] for(uint i=0;i<3;++i) if(i<marks)
+            painted+=markAfter[i].Load(int3(p,0)).rgb-markBefore[i].Load(int3(p,0)).rgb;
+        pre=saturate(pre+painted);
+    }
     float3 post=afterSurface.Load(int3(p,0)).rgb;
     float opaqueZ=sourceDepth.Load(int3(p,0));
     float3 finished=world.Load(int3(p,0)).rgb;
@@ -3302,6 +3313,10 @@ public:
             data.flags|=1u;
             if(SurfaceDepth::farPlane(slope,offset,f.zFar)) data.flags|=8u;
         }
+        ID3D11ShaderResourceView* marks[6]{};
+        const unsigned markCount=std::min(frame.marks,3u);
+        for(unsigned i=0;i<markCount;++i) {marks[i]=frame.markBefore[i].Get();marks[3+i]=frame.markAfter[i].Get();}
+        data.flags|=markCount<<4;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ID3D11ShaderResourceView* inputs[]={frame.world.Get(),frame.depth.Get(),frame.opaqueColor.Get(),frame.surfaceColor.Get()};
         ID3D11UnorderedAccessView* out[]={outputs[0].Get(),outputs[1].Get(),outputs[2].Get(),outputs[3].Get()};
@@ -3324,6 +3339,7 @@ public:
         ctx->CSSetShaderResources(12,1,&surface);
         ctx->CSSetShaderResources(17,1,&native);
         ctx->CSSetShaderResources(20,1,&readers);
+        ctx->CSSetShaderResources(34,6,marks);
         ctx->CSSetUnorderedAccessViews(2,3,out,nullptr);
         ctx->Dispatch((f.width+15)/16,(f.height+15)/16,1);
         ID3D11Buffer* blank=nullptr;
@@ -3334,6 +3350,9 @@ public:
         ctx->CSSetShaderResources(17,2,empty);
         ctx->CSSetShaderResources(20,1,empty);
         ctx->CSSetShaderResources(27,1,empty);
+        ID3D11ShaderResourceView* noMarks[6]{};
+        ctx->CSSetShaderResources(34,6,noMarks);
+        frame.markBefore={};frame.markAfter={};frame.marks=0;
         ctx->CSSetConstantBuffers(0,1,&blank);
         ctx->CSSetShader(nullptr,nullptr,0);
         frame.world=std::move(result[0]);

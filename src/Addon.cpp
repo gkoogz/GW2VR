@@ -918,6 +918,14 @@ struct Addon {
                     s.eyeMode,s.neutralBinds,s.fxStart,unsigned(s.fxSingle),static_cast<unsigned long>(s.fxResult),
                     s.fxReadOnly,s.fxBlendable,s.fxEligible,unsigned(s.fxSent),unsigned(s.fxRead));
                 api->Log(LOGL_INFO,title,msg);
+                {
+                    const auto& r=s.markRefused;
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
+                        s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
+                        r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                    api->Log(LOGL_INFO,title,msg);
+                }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
                     s.id,unsigned(s.dome),s.sky.sampled,s.sky.clear,s.sky.varied,s.sky.remembered);
                 api->Log(LOGL_INFO,title,msg);

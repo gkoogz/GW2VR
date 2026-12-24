@@ -628,6 +628,31 @@ public:
         programs_[ps]={ps,item,surface};
         if(!good) ++diffusePrograms_;
     }
+    // A mark on the ground looks up the scene depth under its own pixel.
+    enum class DepthUse {Ready, NoProgram, NoDepth};
+    DepthUse readsSceneDepth(ID3D11DeviceContext* c,UINT w,UINT h) {
+        Ptr<ID3D11PixelShader> ps;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        {
+            std::lock_guard guard(guard_);
+            const auto it=programs_.find(ps.Get());
+            if(it==programs_.end()) return DepthUse::NoProgram;
+            const auto samples=it->second.program->screenSamples |
+                (it->second.surface?it->second.surface->screenSamples:0u);
+            if(!(samples&Material::softDepth)) return DepthUse::NoProgram;
+        }
+        Ptr<ID3D11ShaderResourceView> v;
+        c->PSGetShaderResources(12,1,&v);
+        if(!v) return DepthUse::NoDepth;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
+        Ptr<ID3D11Resource> res;v->GetResource(&res);
+        Ptr<ID3D11Texture2D> tex;
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || srv.Format!=DXGI_FORMAT_R32_FLOAT ||
+           !res || FAILED(res.As(&tex))) return DepthUse::NoDepth;
+        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+        return (d.BindFlags&D3D11_BIND_RENDER_TARGET) && d.Width==w && d.Height==h ?
+            DepthUse::Ready : DepthUse::NoDepth;
+    }
     // Translucent materials require the actual alpha computation. Never
     // substitute a diffuse approximation, depth texture or screen-space map.
     bool overlayProgram(ID3D11PixelShader* ps) {
