@@ -440,6 +440,34 @@ void menu() {
     d.tab("Interface");
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
     require(!d.s.focusNotice,"Focus notice");
+    // Windows of the PC: off, and nothing more to see until they are on.
+    const std::vector<const char*> altTab{"##Tabs","Interface","Alt+Tab opens my windows in VR"},show{"##Tabs","Interface","Show my windows"};
+    require(!d.s.panes && !d.s.paneAltTab && !d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The windows must start off and short");
+    require(d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"}).changed && d.s.panes && !d.s.paneAltTab,"Switching the windows on");
+    require(d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The button needs a running session");
+    d.v.busy=true;d.v.running=1;d.frame();
+    require(d.click("GW2 VR",show).windows,"The button must open the row");
+    d.v.state.panes.failed=true;d.v.state.panes.reason="Test.";d.frame();
+    require(!d.seen("GW2 VR",show),"No button after a failure");
+    d.v.state.panes={};d.s.worldCursor=false;d.frame();
+    require(!d.seen("GW2 VR",show),"No button without the 3D pointer");
+    d.s.worldCursor=true;d.v.busy=false;d.v.running={};
+    {
+        // What lies in front of the windows: only what takes the mouse.
+        pane::Menus boxes;
+        d.frame();
+        VrMenu::boxes(boxes);
+        const auto* w=ImGui::FindWindowByName("GW2 VR");
+        bool found=false;
+        for(unsigned i=0;i<boxes.count;++i) {
+            const auto& b=boxes.boxes[i];
+            require(b.u0>=0 && b.v0>=0 && b.u1<=1 && b.v1<=1 && b.u0<b.u1 && b.v0<b.v1,"A box off the screen");
+            found|=std::abs(b.u0*1920-w->Pos.x)<1 && std::abs(b.v1*1080-std::min(1080.f,w->Pos.y+w->Size.y))<1;
+        }
+        require(found,"The menu is not among the boxes");
+    }
+    d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"});
+    require(!d.s.panes,"Switching the windows off");
     d.tab("Mouse");
     d.click("GW2 VR",{"##Tabs","Mouse","Hold the camera while a right-click menu is open"});
     d.click("GW2 VR",{"##Tabs","Mouse","Settle the camera before a skill"});

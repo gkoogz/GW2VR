@@ -40,6 +40,8 @@ When you keep the hand still during a turn or strafe, the add-on tries to keep y
 
 GW2 chooses what the click hits. Something passing in front can take the click, even while the ring stays steady. The Windows cursor can be elsewhere on the monitor. You can select only things GW2 can pick in its current view. A nameplate, invisible target boundary, transparent surface or HUD element can intercept a click.
 
+With [Windows in VR](Windows.md) switched on, the mouse can also leave the game's rectangle at its edges. The ring turns red there and on your own windows, and a click on a window never reaches the game. Move back inside and the gold ring continues where the mouse enters. With that switch off, nothing about the pointer changes.
+
 ## Depth Mode
 
 Face your desk and press **Ctrl+Alt+C** to place the screen in front of your seat. The screen, HUD and pointer stay there when you turn or lean. You can look away from the screen. If you change seats, recenter again. Both mouse drags turn the game inside the frame. True VR Mode resumes from the mode button, or press **Ctrl+Alt+B** again after a temporary switch.

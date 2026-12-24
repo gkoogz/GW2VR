@@ -65,6 +65,12 @@ struct Status {
         EyeSizePair size{};
         std::shared_ptr<const std::string> reason; // why it stopped for this session
     } head;
+    // Windows of the desktop in the headset. Counts only.
+    struct Panes {
+        bool on{},failed{};
+        const char* reason{};       // a fixed text, why they are off for this session
+        unsigned open{},opened{},peak{};
+    } panes;
     std::shared_ptr<const std::string> extensions; // names the runtime offers, set once per session
 };
 
@@ -83,6 +89,8 @@ public:
     // The window whose process must have the Windows foreground. Without
     // one the headset never reports lost focus.
     void gameWindow(HWND window) { gameWindow_ = window; }
+    // How the player reads the key that opens windows and leads home.
+    void homeKey(std::wstring name) { std::lock_guard guard(lock_); homeKey_=std::move(name); }
     FocusWatch::State focus() const { return focus_.load(); }
     Status status();
     Bridge bridge;
@@ -93,6 +101,7 @@ private:
     std::thread worker_;
     std::mutex lock_;
     Settings settings_;
+    std::wstring homeKey_;
     Status state_;
     std::atomic<bool> active_{false}, stop_{false}, center_{false}, capture_{false};
     std::atomic<bool> geometrySelected_{false};

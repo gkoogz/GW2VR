@@ -31,6 +31,7 @@
 #include "FocusReport.h"
 #include "CameraTrack.h"
 #include "WalkAnchor.h"
+#include "panes/InputThread.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
 #ifdef GW2VR_FRAME_AUDIT
@@ -57,6 +58,7 @@ FlatNotice flatNotice;
 #endif
 UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
 #ifdef GW2VR_LAB
+    if(pane::withhold(window,msg,w,l)) return 0; // keys of the row of windows
     flatNotice.message(msg,l);
     axis::windowMessage(window,msg);
 #else
@@ -101,8 +103,16 @@ struct Addon {
     // headset, and mark the real mouse position while it belongs to them.
     // Outside True VR the full game picture already contains both.
     void showMenus(ID3D11Device* device,ID3D11Texture2D* back,IDXGISwapChain* swap,bool live) {
-        if(!settings.menus || !settings.immersive || settings.demo || !live ||
-           !labControl.walking() || !labControl.currentPair()) {
+        const bool shown=settings.menus && settings.immersive && !settings.demo && live &&
+            labControl.walking() && labControl.currentPair();
+        if(settings.panes) {
+            // They lie in front of the desktop windows and get their clicks.
+            pane::Menus boxes;
+            if(shown) VrMenu::boxes(boxes);
+            boxes.time=GetTickCount64();
+            pane::hub.menus.store(boxes);
+        }
+        if(!shown) {
             menuCapture.stop(xr.menus);
             return;
         }
@@ -269,6 +279,22 @@ struct Addon {
     }
     bool reportedHead{},dragLeft{},closeOnReady{};
     const char* reportedHeadState{};
+    Status::Panes reportedPanes{};
+    // Counts and times only, never a title or the name of a program.
+    void reportPanes(const Status::Panes& now) {
+        if(!api->Log) return;
+        if(now.failed && !reportedPanes.failed)
+            api->Log(LOGL_WARNING,title,(std::string("Windows in VR are off for this VR session. ")+(now.reason?now.reason:"")).c_str());
+        if(xr.active()) {reportedPanes=now;return;}
+        if(now.opened && reportedPanes.on) {
+            char line[160];
+            snprintf(line,sizeof line,"Windows in VR. Opened %u, most at once %u, longest keyboard hook call %.2f ms.",
+                     now.opened,now.peak,pane::hub.longestHookUs.load()*.001);
+            api->Log(LOGL_INFO,title,line);
+        }
+        reportedPanes={};
+        reportedPanes.failed=now.failed;
+    }
     bool reportedWalking{};
     unsigned reportedWidth{},reportedHeight{};
     bool reportedFallback{};
@@ -422,8 +448,24 @@ struct Addon {
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
-        hotkeys.bind(settings.keys,settings.arrowTurn);
+        bindKeys();
         saveAfter = GetTickCount64() + 450;
+    }
+
+    void bindKeys() {
+        // Without windows in VR their key stays with the game.
+        bool windows=false;
+#ifdef GW2VR_LAB
+        windows=settings.panes;
+        std::wstring name;
+        if(const auto& key=settings.keys[size_t(KeyAction::Windows)]) {
+            const auto text=Hotkeys::name(key);
+            name.resize(text.size());
+            name.resize(size_t(std::max(0,MultiByteToWideChar(CP_UTF8,0,text.data(),int(text.size()),name.data(),int(name.size())))));
+        }
+        xr.homeKey(std::move(name));
+#endif
+        hotkeys.bind(settings.keys,settings.arrowTurn,windows);
     }
 
     void save() {
@@ -591,6 +633,7 @@ struct Addon {
             if(headState==2) api->Log(LOGL_WARNING,title,("Head thread off for this VR session. "+
                 (apart.reason?*apart.reason:std::string("Unknown reason"))).c_str());
         }
+        reportPanes(display.panes);
         const auto& windowStats=display.pacing;
         const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
                                                 projected?CameraTrack::now():0.);
@@ -1382,18 +1425,29 @@ struct Addon {
         v.mouseFilter=axis::target && (!axis::gameWindow.load() || axis::messages);
         v.drift=lastDrift;
         v.probe=axis::probe.text();v.probing=axis::probe.busy();
+        v.altTab=pane::InputThread::altTab();
 #else
         v.trueVr=false;
 #endif
         describe(v,current);
         return v;
     }
+#ifdef GW2VR_LAB
+    // Nobody can point at a window while our own menu has the mouse.
+    void toggleWindows() {
+        if(!settings.panes || !xr.capturing()) return;
+        visible=false;
+        pane::hub.menuOpen=false;
+        pane::hub.panelAsked=true;
+    }
+#endif
     void serve(const MenuWish& w) {
 #ifdef GW2VR_LAB
         if(w.probe) {
             if(axis::probe.busy()) axis::probe.cancel();
             else {axis::probe.arm();visible=false;} // it refuses while the menu is open
         }
+        if(w.windows) toggleWindows();
 #endif
         if(w.restore) {
 #ifdef GW2VR_LAB
@@ -1535,6 +1589,14 @@ struct Addon {
         const auto keys=hotkeys.take(~Hotkeys::bit(KeyAction::Menu));
         const auto pressed=[&](KeyAction k) {return (keys&Hotkeys::bit(k))!=0;};
         if(pressed(KeyAction::Recenter)) recenter();
+#ifdef GW2VR_LAB
+        if(settings.panes) {
+            pane::hub.lease.game=now;
+            pane::hub.menuOpen=visible;
+            pane::hub.probing=axis::probe.busy();
+            if(pressed(KeyAction::Windows)) toggleWindows();
+        }
+#endif
         if(pressed(KeyAction::FullScreen) && active) {settings.immersive=!settings.immersive;configure();}
         if(pressed(KeyAction::NextMode)) choose(Mode((settings.mode+1)%3),false);
         if(pressed(KeyAction::Performance)) {
@@ -1792,7 +1854,12 @@ void load(AddonAPI_t* api) {
     livePointer=&axis::livePointerNow;
     gw2vr::hostlink::ownDrawing=[](bool on){drawsurvey::inDraw=on;};
 #endif
-    gw2vr::hostlink::stopVr=[]{if(addon) addon->xr.requestStop();};
+    gw2vr::hostlink::stopVr=[]{
+#ifdef GW2VR_LAB
+        pane::InputThread::drop();
+#endif
+        if(addon) addon->xr.requestStop();
+    };
     gw2vr::hostlink::saveSettings=[]{if(addon) addon->save();};
     if (a.link.block) a.slot = good_render::subscribe(*a.link.block, world, 0);
     api->GUI_Register(RT_Render, draw);
@@ -1800,7 +1867,7 @@ void load(AddonAPI_t* api) {
     api->GUI_Register(RT_PostRender, post);
     if (api->GUI_RegisterCloseOnEscape && api->GUI_DeregisterCloseOnEscape)
         api->GUI_RegisterCloseOnEscape(title, &a.visible);
-    hotkeys.bind(a.settings.keys,a.settings.arrowTurn);
+    a.bindKeys();
     if (api->WndProc_Register && api->WndProc_Deregister) api->WndProc_Register(message);
     else if (api->Log) api->Log(LOGL_WARNING,title,"No keyboard access. Shortcuts are off, use the icon.");
 }
@@ -1808,6 +1875,9 @@ void unload() {
     if (!addon) return;
     auto& a = *addon;
     auto* api = a.api;
+#ifdef GW2VR_LAB
+    pane::InputThread::drop(); // the keyboard hook first
+#endif
     a.xr.requestStop();
     gw2vr::hostlink::ownDrawing=nullptr;
     gw2vr::hostlink::stopVr=nullptr;

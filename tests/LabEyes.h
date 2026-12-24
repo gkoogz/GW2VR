@@ -1101,7 +1101,9 @@ public:
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
-              float worldScale=1,WorldSurface::Target scene={}) {
+              float worldScale=1,WorldSurface::Target scene={},bool* later=nullptr) {
+        // later: the pointer is left out, point() has to follow for this eye.
+        // It then says whether the HUD was drawn.
         if(index>=2) return;
         auto* display=rt;
         const UINT outputW=w,outputH=h;
@@ -1513,22 +1515,8 @@ public:
         const HudDraw::Scene surroundings{solidDepth(),eye,complete_[index]};
         const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);
-        const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
-        // A missing panel transfer cannot turn a HUD pick into a
-        // terrain ray. Preserve the registered physical sheet.
-        const bool hasSurface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
-            !pointer || pointer->info.grid.route!=PointerRoute::Panel;
-        // A producer transition may still send a perfectly valid desktop
-        // cursor for Depth Mode. It has no registered pick in this world.
-        const bool pointed=hasSurface && observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
-            pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
-            lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
-                         control && overlay->scale>0 ? overlay->scale:worldScale,
-                         overlay?overlay->emitter:HudPlacement::neutralEmitter);
-        presentation_.observe(index,pointed && !control?&pointer->info:nullptr,pairTime_);
-        auto counts=pointerPresses.load();
-        if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts,control))
-            pointerPresses.store(counts);
+        const bool pointed=!later && point(ctx,rt,w,h,eye,index,pointer,eyeOffset,overlay,deskEye,worldScale,displayed,false);
+        if(later)*later=displayed;
 #ifdef GW2VR_EYE_AUDIT
         if(index) audit_.observe(sequence_,liveTime_,pairDeskYaw_,observer_,anchor_,
             pointer?&pointer->info:nullptr,coneReading.load(),stats_.prefetched);
@@ -1550,6 +1538,32 @@ public:
             if(displays)shown=sequence_;
             consumedBatch=sequence_;
         }
+    }
+    // Where this eye stands in the scene of the last draw().
+    const Eye& placed(unsigned index) const noexcept {return placed_[index];}
+    // The pointer of one eye. late: above everything drawn since, also above
+    // the opening for the keyboard.
+    bool point(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,unsigned index,
+               const Sample* pointer,float eyeOffset,const HudDraw::Pair* overlay,const Eye* deskEye,
+               float worldScale,bool displayed,bool late) {
+        if(delayed_) pointer=nullptr;
+        const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
+        // A missing panel transfer cannot turn a HUD pick into a
+        // terrain ray. Preserve the registered physical sheet.
+        const bool hasSurface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
+            !pointer || pointer->info.grid.route!=PointerRoute::Panel;
+        // A producer transition may still send a perfectly valid desktop
+        // cursor for Depth Mode. It has no registered pick in this world.
+        const bool pointed=hasSurface && observer_.valid && pointer && pointer->info.mapped && hasLighting && mode_ &&
+            pointer->info.capturedMs<=pairTime_ && pairTime_-pointer->info.capturedMs<=150 &&
+            lit_.pointer(ctx,rt,w,h,control?*deskEye:eye,anchor_,*pointer,eyeOffset,control,
+                         control && overlay->scale>0 ? overlay->scale:worldScale,
+                         overlay?overlay->emitter:HudPlacement::neutralEmitter,0,late);
+        presentation_.observe(index,pointed && !control?&pointer->info:nullptr,pairTime_);
+        auto counts=pointerPresses.load();
+        if(pointerPress_.eye(index,eye,anchor_,pointed?&pointer->info:nullptr,pairTime_,counts,control))
+            pointerPresses.store(counts);
+        return pointed;
     }
 };
 } // namespace vr::lab
