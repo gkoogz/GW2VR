@@ -2,6 +2,7 @@
 #include "GroundAim.inl"
 #include "GroundPan.inl"
 #include "PresentedPick.inl"
+#include <string>
 
 static BOOL WINAPI sampleOS(POINT* p) { *p=cursorPos; return TRUE; }
 static bool same(POINT a,POINT b) {return a.x==b.x && a.y==b.y;}
@@ -188,7 +189,8 @@ int main(){
         };
         cursorPos=place(shifted);
         move(9,-2);
-        REQUIRE(gameCursor(&q) && same(q,cursorPos));
+        // The new hand wins at once, at the point its hover will carry.
+        REQUIRE(gameCursor(&q) && same(q,place({desired.x,desired.y})));
         key('E',true);
         drain();
         REQUIRE(gameCursor(&q) && same(q,place({desired.x,desired.y})));
@@ -292,6 +294,91 @@ int main(){
                 repeat.front().lParam==0x40120001 && totalStarts==actions.starts);
         key(k,true);drain();
     }
+    // With the optional wait the game sees our button come up one frame
+    // before the key. The ring stays on the same ground meanwhile, and
+    // nothing the player does may overtake the key or get lost.
+    const auto turnCamera=[&](POINT p,float yaw) {
+        auto view=PointerView::direction(yaw,-.33f).head;
+        view.position[0]=-.5f;view.position[1]=4;view.position[2]=-6;
+        const auto rig=pointerRig.load();
+        const auto projection=rig.projection(view,{1,.65f},.061f);
+        auto request=PointerInput::bind({{0,0,(p.x+.5f)/1280,(p.y+.5f)/743},projection},view,rig);
+        request.travel=hand.travel.load();
+        fieldThrough=0;submitPointer(request);
+        return request;
+    };
+    const auto spell=[](const std::vector<MSG>& all) {
+        std::string s;
+        for(const auto& m:all)switch(m.message) {
+        case WM_KEYDOWN:s+=char(m.wParam);break;case WM_KEYUP:s+=char(m.wParam+32);break;
+        case WM_LBUTTONUP:s+="^";break;case WM_MOUSEMOVE:s+=".";break;
+        case WM_LBUTTONDOWN:s+="<";break;case WM_MOUSEWHEEL:s+="~";break;
+        }
+        return s;
+    };
+    const POINT spot{737,416};
+    const auto cast=[&](bool wait) {
+        reset();aimSettle=wait;
+        cursorPos=place(spot);
+        const auto goal=aim(spot,false);
+        camera();
+        pickFrame(w,GetTickCount64());
+        key('E');key('E',true);key('Q');key('Q',true);
+        return goal;
+    };
+    {
+        cast(false);
+        REQUIRE(spell(drain())=="^.EeQq" && !settleDue);
+        const auto goal=cast(true);
+        const auto early=drain();
+        REQUIRE(spell(early)=="^." && early[1].lParam==coords(goal) && settleDue && !orbitWindow);
+        REQUIRE(!orbit(w,4,0,true) && drain().empty()); // no new drag in between
+        const auto next=turnCamera(spot,.03f);
+        PointerMap::Pixel follow{};
+        REQUIRE(settle.point.project(next,1280,743,follow) && std::abs(follow.x-goal.x)>8);
+        pickFrame(w,GetTickCount64());
+        const auto late=drain();
+        REQUIRE(spell(late)==".EeQq" && late[0].lParam==MAKELPARAM(follow.x,follow.y) && !settleDue && !settle.size());
+        POINT q{};
+        REQUIRE(gameCursor(&q) && same(q,place({follow.x,follow.y})));
+        pickFrame(w,GetTickCount64());
+        REQUIRE(drain().empty());
+    }
+    for(int reason=0;reason<5;++reason) {
+        cast(true);
+        auto all=drain();
+        REQUIRE(spell(all)=="^.");
+        const char* wanted="";
+        switch(reason) {
+        case 0: // a click
+            physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));
+            wanted="EeQq<";break;
+        case 1:
+            REQUIRE(PostMessageW(w,WM_MOUSEWHEEL,MAKEWPARAM(0,120),0));
+            wanted="EeQq~";break;
+        case 2: // more keys than there is room for
+            for(WPARAM k:{'A','B','C'}) {key(k);key(k,true);}
+            wanted="EeQqAaBbCc";break;
+        case 3: // the frame is late
+            settle.due-=CastSettle::limit+1;settleDue=settle.due;
+            key('R');wanted="EeQqR";break;
+        case 4: // map, loading screen
+            enableFor(nullptr);wanted="EeQq";break;
+        }
+        all=drain();
+        if(!reason) { // the click has its own wait for the camera release
+            Sleep(70);enableFor(w);pickFrame(w,GetTickCount64());
+            for(const auto& m:drain())all.push_back(m);
+        }
+        std::string order;
+        for(const char c:spell(all))if(c!='.' && c!='^')order+=c;
+        if(order!=wanted)std::fprintf(stderr,"Held cast %d gave %s.\n",reason,order.c_str());
+        REQUIRE(order==wanted && !settleDue && !settle.size());
+        physicalLeft=false;
+        if(!reason) {REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();}
+    }
+    aimSettle=false;
+    std::puts("PASS: a held cast follows the ground, keeps every key in order and ends on a click, a full queue, a late frame and a map.");
     std::puts("PASS: unchanged keys, moving hand, control pixels, game-only reads and inactive contexts.");
     reset();worldPointer=false;enableFor(nullptr);
     checkGround();

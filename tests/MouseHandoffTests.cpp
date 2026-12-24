@@ -591,8 +591,10 @@ int main(){
                 deliver(0,0,0,RI_MOUSE_RIGHT_BUTTON_UP);
                 REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,wrong));
                 const auto menu=drain();
-                REQUIRE(menu.size()==2 && menu[0].message==WM_RBUTTONDOWN &&
-                        menu[1].message==WM_RBUTTONUP && menu[0].lParam==pos && menu[1].lParam==pos);
+                // Its own hover first, like a left tap.
+                REQUIRE(menu.size()==3 && menu[0].message==WM_MOUSEMOVE && !menu[0].wParam &&
+                        menu[0].lParam==pos && menu[1].message==WM_RBUTTONDOWN &&
+                        menu[2].message==WM_RBUTTONUP && menu[1].lParam==pos && menu[2].lParam==pos);
                 REQUIRE(!grip.owns(w) && hand.engaged());
                 pointAt(reset,real);
                 grip.allow(false);
@@ -1070,7 +1072,9 @@ int main(){
             pickFrame(w,GetTickCount64());
             pickFrame(w,GetTickCount64());
             auto result=drain();
-            if(!pass) REQUIRE(result.size()==2 && result[0].message==WM_LBUTTONDOWN &&
+            // Only another window in front may cancel. A lost pointer or a
+            // game frame that came too late still owes the player a click.
+            if(pass!=3) REQUIRE(result.size()==2 && result[0].message==WM_LBUTTONDOWN &&
                               result[1].message==WM_LBUTTONUP && result[0].lParam==result[1].lParam);
             else REQUIRE(result.empty());
             focus=w;
@@ -1078,7 +1082,7 @@ int main(){
         REQUIRE(!pickDue && !pendingMouse.first.hwnd);
         tap.clear();clearField();lastPickFrame=0;
     }
-    std::puts("PASS: one click across the hover frame, immediate travel, cancellation and expiry.");
+    std::puts("PASS: one click across the hover frame, immediate travel, focus change, lost pointer and late frame.");
     begin();cursorPos={1800,1300};
     deliver(0,5,1);
     REQUIRE(releaseQueued && drain().size()==1 && !orbitWindow);
@@ -1230,7 +1234,8 @@ int main(){
     enableFor(w);shiftDown=false;physicalLeft=false;physicalRight=true;hide=true;
     lastOrbitEnd=GetTickCount64()-32;grip.allow(true);
     REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_NULL && grip.owns(w));
-    grip.since=GetTickCount64()-140;physicalRight=false;
+    // Longer than any click, even one that never moved.
+    grip.since=GetTickCount64()-600;physicalRight=false;
     REQUIRE(push(WM_RBUTTONUP,0).message==WM_NULL);
     lastOrbitEnd=0;physicalRight=true;
     REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).message==WM_RBUTTONDOWN && !grip.owns(w));

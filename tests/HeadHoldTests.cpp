@@ -90,6 +90,7 @@ struct World {
         put(1136,map); put(1140,type); put(1156,ui); put(1188,process); put(1192,mount);
     }
 } w;
+vr::PopupGuard menu;
 void* link(const char* name) {
     if(!std::strcmp(name,DL_NEXUS_LINK)) return &w.nexus;
     if(!std::strcmp(name,DL_MUMBLE_LINK)) return w.mumble;
@@ -125,6 +126,7 @@ struct Fake {
     }
     static bool idleButtons() {return !w.held;}
     static bool targeting(bool window) {return window && w.aiming;}
+    static bool menuOpen() {return menu.blocks(w.ms);}
     static unsigned pointerSequence() {return w.actions;}
     static bool window(AddonAPI_t* host) {return host!=nullptr;}
     static bool game(bool window) {return window && w.focus;}
@@ -178,7 +180,7 @@ struct Run {
     vr::lab::HeadInputFor<Fake> input;
     AddonAPI_t api{};
     Run() {
-        w=World{};
+        w=World{};menu.clear();
         w.nexus.IsGameplay=true;
         api.DataLink_Get=&link;
         require(!input.on() && !headSample.enabled(),"Input not initially disabled");
@@ -853,6 +855,113 @@ void castSteering() {
     }
     std::puts("PASS: input release during movement, including right grip, missed render tick and first steering count.");
 }
+// A right click opened a menu. Looking around must not press on the world
+// outside it, while a real right drag still takes the camera at once.
+void menuPause() {
+    const auto hud=[](uint64_t at,uint64_t id,bool list) {
+        auto f=std::make_shared<vr::HudFrame>();
+        f->width=1280;f->height=720;f->generation=3;f->sequence=id;f->time=at;
+        f->coverage.resize(320*180);
+        if(list)for(int y=90;y<130;++y)for(int x=80;x<110;++x)f->coverage[size_t(y)*320+x]=0x50;
+        return f;
+    };
+    for(int kind=0;kind<4;++kind) {
+        Run r;
+        r.input.automaticAim();r.input.splitSteering(true);r.input.heading(0);
+        auto frame=[&](float yaw) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(yaw);
+        };
+        for(int i=0;i<24;++i)frame(0);
+        require(!w.starts,"Camera moved without a head turn");
+        uint64_t id=1;
+        const auto clicked=w.ms;
+        menu.arm(hud(w.ms-60,id++,false),.26f,.5f,w.ms);
+        // Kind 0 opens a menu and picks from it. 1 has nothing to open.
+        // 2 steers with the right button. 3 leaves the menu alone.
+        const auto until=clicked+(kind==0?6000:kind==2?1200:0);
+        while(w.ms<until) {
+            if(w.ms>=clicked+200)menu.update(hud(w.ms-60,id++,true),w.ms);
+            frame(18);
+            require(!w.starts && headSample.enabled() && r.input.holdsHeading(),
+                    "Head camera pressed outside an open menu");
+        }
+        if(kind==0) {
+            require(!std::strcmp(r.input.message(),"Game menu open."),"No reason shown for the pause");
+            menu.press(w.ms);
+            for(int i=0;i<40 && !w.starts;++i)frame(18);
+            require(w.starts==1 && w.ms<until+420,"No camera after the menu was used");
+        } else if(kind==1) {
+            for(int i=0;i<60 && !w.starts;++i) {
+                menu.update(hud(w.ms-60,id++,false),w.ms);
+                frame(18);
+            }
+            require(w.starts==1 && w.ms>=clicked+vr::PopupGuard::opening && w.ms<clicked+700,
+                    "A click without a menu kept the head camera");
+        } else if(kind==2) {
+            w.right=true;
+            for(int i=0;i<6 && !w.starts;++i)frame(18);
+            require(w.starts==1,"A right drag had to wait for a menu");
+        } else {
+            for(int i=0;i<1200 && !w.starts;++i) {
+                if(w.ms>=clicked+200)menu.update(hud(w.ms-60,id++,true),w.ms);
+                frame(18);
+            }
+            require(w.starts==1 && w.ms>=clicked+15000 && w.ms<clicked+15400,"The pause has no end");
+        }
+    }
+    std::puts("PASS: open menu holds the head camera, no menu releases it, steering and a press win, 15 s limit.");
+}
+// What the guard reads from the interface, without a game or a clock.
+void menuEvidence() {
+    using vr::PopupChange;
+    const auto frame=[](uint64_t at,uint64_t id) {
+        auto f=std::make_shared<vr::HudFrame>();
+        f->width=1280;f->height=720;f->generation=3;f->sequence=id;f->time=at;
+        f->coverage.resize(320*180);
+        return f;
+    };
+    const auto fill=[](vr::HudFrame& f,int l,int t,int r,int b,uint8_t c) {
+        for(int y=t;y<b;++y)for(int x=l;x<r;++x)f.coverage[size_t(y)*320+x]=c;
+    };
+    const float u=.25f,v=.5f;
+    auto chat=frame(1000,1);
+    fill(*chat,60,80,120,110,9);
+    auto lit=frame(1300,2);*lit=*chat;lit->sequence=2;lit->time=1300;
+    fill(*lit,70,89,95,93,0x50); // a highlighted name
+    auto open=frame(1330,3);*open=*chat;open->sequence=3;open->time=1330;
+    fill(*open,82,90,112,130,0x50);
+    require(PopupChange::compare(*chat,*lit,u,v).added<PopupChange::menu &&
+            PopupChange::compare(*chat,*open,u,v).added==960 &&
+            !PopupChange::compare(*chat,*open,.9f,.1f).added,"Menu area");
+    require(PopupChange::nearInterface(*chat,121.5f/320,.5f) && !PopupChange::nearInterface(*chat,.6f,.5f),"Near the chat");
+    vr::PopupGuard g;
+    require(!g.blocks(1),"Guard without a click");
+    g.arm(chat,u,v,1100);g.update(lit,1360);
+    require(g.blocks(1500) && !g.blocks(1100+g.opening+1),"Highlight counted as a menu");
+    g.arm(chat,u,v,1100);g.update(open,1400);
+    require(g.blocks(9000) && g.opened==1,"Menu missed");
+    auto gone=frame(9100,9);*gone=*chat;gone->sequence=9;gone->time=9100;
+    g.update(gone,9150);
+    require(!g.blocks(9151) && g.closed==1,"Closed menu still counted");
+    // A menu inside a bag window covers nothing new. Without any picture
+    // of the interface there is no evidence at all. Both wait 4 s.
+    auto bag=frame(1000,1);fill(*bag,40,60,130,140,0x50);
+    auto later=frame(1500,4);*later=*bag;later->sequence=4;later->time=1500;
+    g.arm(bag,u,v,1100);g.update(later,1560);
+    require(g.blocks(4900) && !g.blocks(5200),"Menu over a window");
+    g.arm(nullptr,u,v,1100);
+    require(g.blocks(4900) && !g.blocks(5200),"No interface picture");
+    g.arm(chat,u,v,1100);g.update(open,1400);g.press(2000);
+    require(g.blocks(2200) && !g.blocks(2251),"Press on the menu");
+    g.arm(chat,u,v,1100);g.update(open,1400);
+    auto travelled=frame(1500,5);travelled->generation=4;
+    g.update(travelled,1510);
+    require(!g.blocks(1520),"Guard survived a map change");
+    g.arm(chat,u,v,1100);g.clear();
+    require(!g.blocks(1101),"Guard survived Escape");
+    std::puts("PASS: menu coverage, highlight, bag window, press, map change and Escape.");
+}
 // A single key can end the add-on's free look between the initial
 // readiness check and the attempt to capture or move. The game cursor
 // may still be hidden when we go to acquire the next camera drag.
@@ -1065,7 +1174,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();cameraHandoff();menuEvidence();menuPause();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");
