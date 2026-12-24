@@ -11,7 +11,7 @@ struct PanePainter::Constants{
     float form[4];   // radius, line, soft, shape
     float colour[4]; // linear light
     float uv[4];
-    float more[4];   // fadeLeft, fadeRight, kind of image, extra border for soft edges
+    float more[4];   // -, -, kind of image, extra border for soft edges
     UINT grid[4];
 };
 namespace {
@@ -43,7 +43,6 @@ V vertex(uint id:SV_VertexID) {
     return o;
 }
 float3 decode(float3 c) {return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));}
-float3 encode(float3 c) {return lerp(c*12.92,1.055*pow(max(0,c),1/2.4)-.055,step(.0031308,c));}
 float4 pixel(V i):SV_Target {
     float2 p=i.at-box.xy,size=box.zw;
     // One eye pixel in du. From the position itself, so no edge inside a
@@ -69,24 +68,38 @@ float4 pixel(V i):SV_Target {
         if(form.x>0)d=max(d,form.x-abs(p.y));
     }
     float cover=saturate(.5-d/soft);
-    if(form.z>0) {cover=1-saturate(d/form.z);cover*=cover;}
-    if(more.x>0)cover*=smoothstep(0,FADE,i.at.x+more.x);
-    if(more.y>0)cover*=smoothstep(0,FADE,more.y-i.at.x);
+    if(form.z>0) {
+        // Flat at both ends, so no edge can be made out.
+        float t=saturate(d/form.z);
+        cover=1-t*t*t*(t*(6*t-15)+10);
+    }
     float4 ink=float4(colour.rgb,1);
+    [branch] if(form.z>0 && more.z>2.5) {
+        // The shape of the letters, blurred.
+        float a=0;
+        [unroll] for(uint n=0;n<16;++n) {
+            float2 way;
+            sincos(n*2.399963,way.y,way.x);
+            float2 s=clamp((p+way*form.z*sqrt((n+.5)/16))/size,-1,1)*float2(.5,-.5)+.5;
+            float4 tap=image.SampleBias(smooth,lerp(uv.xy,uv.zw,s),2);
+            a+=(more.z>4.5?tap.r:tap.a)/16;
+        }
+        return ink*(colour.a*(1-exp(-4.5*a)));
+    }
     if(more.z>4.5)ink*=c.r;                                  // coverage only
-    else if(more.z>2.5) {
-        // Letters were blended in display RGB. Take the colour out of it
-        // first, or thin strokes would come out too dark.
-        float3 shown=more.z>3.5?encode(c.rgb):c.rgb;
-        ink=float4(ink.rgb*decode(saturate(shown/max(c.a,1.e-4))),1)*c.a;
-    } else if(more.z>.5)ink.rgb*=more.z>1.5?decode(c.rgb):c.rgb;
+    else if(more.z>3.5)ink=float4(ink.rgb*c.rgb,c.a);        // premultiplied in linear light
+    else if(more.z>2.5)                                      // premultiplied in display RGB
+        ink=float4(ink.rgb*decode(saturate(c.rgb/max(c.a,1.e-4))),1)*c.a;
+    else if(more.z>.5)ink.rgb*=more.z>1.5?decode(c.rgb):c.rgb;
+    // The alpha of a glow is how dark it looks, so that it also fades evenly
+    // for the eye. In linear light the end would come too suddenly.
+    if(form.z>0)return ink*(1-pow(saturate(1-colour.a*cover),2.2));
     return ink*(colour.a*cover);
 }
 )hlsl";
 Microsoft::WRL::ComPtr<ID3DBlob> compile(const char* entry,const char* profile) {
-    const D3D_SHADER_MACRO names[]{{"FADE","3.4"},{nullptr,nullptr}};
     Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
-    if(FAILED(D3DCompile(shader,sizeof(shader)-1,"PanePainter",names,nullptr,entry,profile,
+    if(FAILED(D3DCompile(shader,sizeof(shader)-1,"PanePainter",nullptr,nullptr,entry,profile,
                          D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors))) {
         if(errors)OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
         return {};
@@ -166,7 +179,7 @@ void PanePainter::draw(const Quad& q) noexcept {
     data.colour[3]=std::min(q.colour[3],1.f);
     std::copy_n(q.uv,4,data.uv);
     const float border=std::max(q.soft,2*pixel_);
-    data.more[0]=q.fadeLeft;data.more[1]=q.fadeRight;data.more[2]=kind(q);data.more[3]=border;
+    data.more[2]=kind(q);data.more[3]=border;
     const auto cells=[&](float half) {return curved?UINT(std::clamp(std::ceil(2*(half+border)/cell),1.f,96.f)):1u;};
     data.grid[0]=cells(q.halfWidth);data.grid[1]=cells(q.halfHeight);
     ctx_->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
