@@ -1756,7 +1756,7 @@ struct Fixture {
     }
     // Small head movements around a name. Scenery close to the limit must
     // not switch it on and off, and a cover's edge must glide.
-    void steadyCover(){
+    void steadyCover(bool gpu){
         NameCover keep;
         const auto hud=plain();
         const auto art=plainArt(*hud);
@@ -1794,13 +1794,17 @@ struct Fixture {
         unsigned flips=0;
         double jump=0,worst=0,last=0;
         for(unsigned n=0;n<40;++n) {
-            const auto eye=pose_(n);
-            const double open=show(eye,[](float,float){return 60.f;});
-            const double beyond=show(eye,flat(eye,18.73f+.15f,-9,9)),before=show(eye,flat(eye,18.73f-.15f,-9,9));
-            flips+=std::abs(beyond-open)>.001*open;flips+=before>.001*open;
+            // The software device is slow, a few poses must do there.
+            if(gpu || n%8==0) {
+                const auto eye=pose_(n);
+                const double whole=show(eye,[](float,float){return 60.f;});
+                const double beyond=show(eye,flat(eye,18.73f+.15f,-9,9)),before=show(eye,flat(eye,18.73f-.15f,-9,9));
+                flips+=std::abs(beyond-whole)>.001*whole;flips+=before>.001*whole;
+            }
+            if(!gpu && n>9)continue;
             // The edge of a post at 5 m, in very small steps.
             auto step=pose_(0);step.position[0]=-.01f+n*.0005f;
-            const double part=show(step,flat(step,5.f,-9,.02f))/open;
+            const double part=show(step,flat(step,5.f,-9,.02f))/show(step,[](float,float){return 60.f;});
             const double right=(1.6667-step.position[0])/20,edge=(.02-step.position[0])/5;
             worst=std::max(worst,std::abs(part-(right-edge)/(3.3333/20)));
             if(n)jump=std::max(jump,std::abs(part-last));
@@ -1813,7 +1817,7 @@ struct Fixture {
     }
     // The headset thread shows the stored picture from a newer pose. The
     // edge of what covers a name must stay where that picture has it.
-    void slidingCover(){
+    void slidingCover(bool gpu){
         NameCover keep;
         lab::nameCover=1;
         EyeWarp warp;
@@ -1844,6 +1848,7 @@ struct Fixture {
         const auto pair=present(hud,plainArt(*hud));
         int worst=0;
         for(float step:{-.02f,-.01f,0.f,.01f,.02f}) {
+            if(!gpu && std::abs(step)<.02f)continue;
             auto b=a;b.position[0]=step;
             int edge[2]{};
             for(int names=0;names<2;++names) {
@@ -2839,7 +2844,7 @@ int main(int argc,char** argv) try {
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover();f.slidingCover();
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.namePass(1);
