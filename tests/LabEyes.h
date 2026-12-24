@@ -38,9 +38,17 @@ inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 inline std::atomic<bool> scanAllPixels{true};
+// Keep the previous scene while the draws of a new one dispute its camera.
+// Off, because a scene that is never displayed breaks the chain of poses:
+// characters would hold still for one more scene and then jump. Disputed
+// scenes are counted for the log either way. Only tests turn this on.
+inline std::atomic<bool> withholdDisputed{false};
 struct SurfaceReport {
     unsigned id{},eligible{},unknown{},staged{},inputs{},fitted{},prepared{},failed{};
     ULONGLONG adoptedAt{};
+    // The last complete scene that arrived, including a withheld one. For
+    // steering only. The age of the picture still counts from adoptedAt.
+    ULONGLONG progressedAt{};
     int left{-1},right{-1};
     bool paired{},dense{},prefetched{};
     unsigned effectsTested{},effectsStaged{},effectsRendered{};
@@ -161,7 +169,7 @@ public:
 };
 
 class Eyes {
-    RetiredBatch retiredBatch_;
+    RetiredBatch retiredBatch_,withheldBatch_;
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
 #endif
@@ -378,10 +386,11 @@ class Eyes {
             const bool incomplete=(lights.ticket && !lights.vb) ||
                                   (lights.comparison && !lights.comparisonView);
             // The disputed packet has released its shared surfaces like any
-            // other. Its motion history does not depend on the camera.
+            // other. Its motion history does not depend on the camera, but
+            // the poses on display do need every scene in between.
             const bool walking=live_ && shown.load() && show && continuous && rememberTurns &&
                                followAvatar && !panorama && !refreshing_ && !menuActive_ && sequence_>mapThrough.load();
-            const bool disputed=gate_.withhold(batch->evidence.fit.conflict!=0,GetTickCount64(),
+            const bool disputed=gate_.withhold(withholdDisputed && batch->evidence.fit.conflict,GetTickCount64(),
                                                walking?liveTime_:0,staleAfterMs.load());
             lastImport_.evidence.fit.withheld=disputed;
             if(refreshing_ && live_ && (frontStopped || !nearStart(origin_,incoming_) || incomplete)) {
@@ -391,7 +400,9 @@ class Eyes {
                 // the producer back to ordinary staging next time.
                 nextLight_={};
                 importedBatch=building_;
-                retiredBatch_.handoff(std::move(batch));
+                if(!incomplete) stats_.progressedAt=GetTickCount64();
+                // The scene adopted just before can still be on its way out.
+                (withheldBatch_.ready()?withheldBatch_:retiredBatch_).handoff(std::move(batch));
             } else {
                 if((!panorama || refreshing_) && live_) {
                     if(!spare_) spare_=std::make_unique<NativeStereo>();
@@ -556,7 +567,7 @@ public:
     // Called even when the headset is asleep or projection has fallen back
     // to Screen. Drain a late build without waiting on the display worker.
     void retireIfClosed() {
-        if(!discard.load() || retired.load() || !retiredBatch_.ready()) return;
+        if(!discard.load() || retired.load() || !retiredBatch_.ready() || !withheldBatch_.ready()) return;
         if(pending_.valid()) {
             if(pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
             pending_={};
@@ -792,7 +803,7 @@ public:
                     stage(8);
                     if(adopted) {
                         sequence_=building_;stats_=incomingStats_;
-                        stats_.adoptedAt=GetTickCount64();
+                        stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
 #ifdef GW2VR_EYE_AUDIT
                         if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {

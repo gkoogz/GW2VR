@@ -179,7 +179,11 @@ private:
         for(const auto& b:bodies_) best=std::min(best,TravelTrace::radius(at-b));
         return best;
     }
-    // May a part that was never seen before be taken for his?
+    // May a part that was never seen before be taken for his? A weapon he
+    // draws has to follow at once and can be as far away as a prop. Known
+    // limit: a rigid prop that first appears within 1.6 m of him while he
+    // runs moves along until the next scene shows it standing still. Only
+    // in the first scenes after a map change is the distance 0.6 m.
     bool likely(const Item& i,bool settled) const noexcept {
         const float r=TravelTrace::radius(i.at);
         if(late(*i.draw)) return false;

@@ -246,7 +246,9 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
     if (c==arming.load() && GetCurrentThreadId()==renderThread && !inDraw) {
         // The first draw after the GPU finished takes the scene. Reading
         // finished staging memory leaves the game's pipeline state alone.
-        if(batch.ready()) {Drawing scope;batch.pickup(c);}
+        // Never between effects or interface draws. The bridge or the next
+        // PostRender takes a scene that finishes there.
+        if(!afterOpaque && batch.ready()) {Drawing scope;batch.pickup(c);}
         if(direct && phase!=Phase::Color) return false;
         Drawing scope;
         if(phase==Phase::Off && !afterOpaque) batch.nextDraw(c);

@@ -133,6 +133,12 @@ void earlyPickup() {
             expect(GetTickCount64()-start<4000,"The completion signal never arrived");
             Sleep(1);
         }
+        // Effects and the interface follow the opaque world. None of their
+        // draws takes the scene.
+        drawsurvey::afterOpaque=true;
+        for(unsigned k=0;k<20;++k) {g.draw();g.interfaceDraw();}
+        expect(g.batch.ready() && waiting(),"A scene was read between the game's interface draws");
+        drawsurvey::afterOpaque=false;
         // No bridge, no PostRender and no world callback: only a draw.
         if(i%2) g.draw(); else g.interfaceDraw();
         expect(!waiting() && !g.batch.ready(),"The first draw after the signal left the scene waiting");
@@ -156,6 +162,29 @@ void earlyPickup() {
     for(unsigned k=0;k<20;++k) g.draw();
     expect(!g.batch.ready() && !vr::takeBatch(),"A cancelled scene was picked up");
     vr::test::sceneDelayMs=0;
+}
+void lateScene() {
+    // Finished after the opaque world. The bridge or PostRender takes it.
+    Game g;
+    g.calibrate();
+    for(unsigned i=2;i<=5;++i) {
+        expect(g.batch.refresh(g.gpu.Get()),"Refresh");
+        g.record(float(i));
+        const auto start=GetTickCount64();
+        while(!g.batch.ready()) {
+            expect(GetTickCount64()-start<4000,"The completion signal never arrived");
+            Sleep(1);
+        }
+        drawsurvey::afterOpaque=true;
+        g.interfaceDraw();
+        expect(g.batch.ready(),"An interface draw took the scene");
+        if(i%2) drawsurvey::afterBridge(); else drawsurvey::poll();
+        drawsurvey::afterOpaque=false;
+        g.batch.join();
+        const auto got=vr::takeBatch();
+        expect(got && got->sequence==i,"A scene that finished late in the frame was lost");
+        vr::consumedBatch=i;
+    }
 }
 void withoutSignal() {
     // A driver without fences keeps the old checks and still delivers.
@@ -284,6 +313,46 @@ void overlap() {
     }
     expect(rate[1]>1.25*rate[0],"Overlapping captures are not faster than single ones");
 }
+void workerTail() {
+    // The headset can import a scene before its worker has ended. The next
+    // capture still has to start, or the control ends True VR. One slot, two
+    // slots, and two slots that are turned off at just that moment.
+    for(unsigned mode=0;mode<3;++mode) {
+        Game g;
+        g.calibrate();
+        vr::lab::sceneSlots=mode!=0;
+        vr::test::sceneDelayMs=mode?60:0;
+        Loop loop(g);
+        while(loop.next<(mode?12u:4u)) loop.frame();
+        vr::test::sceneDelayMs=0;
+        loop.drain();
+        expect(g.batch.slots()==(mode?2u:1u),"Wrong number of slots before the test");
+        g.batch.join();
+        vr::test::holdWorkerMs=300;
+        expect(g.batch.refresh(g.gpu.Get()),"Refresh");
+        for(unsigned i=0;i<4;++i) {
+            const auto id=loop.next++;
+            g.record(.1f*float(i));
+            const auto start=GetTickCount64();
+            std::shared_ptr<vr::CapturedBatch> got;
+            while(!got || !vr::test::workerHeld) {
+                expect(GetTickCount64()-start<8000,"No scene from a held worker");
+                drawsurvey::poll();
+                if(!got) got=vr::takeBatch();
+                Sleep(0);
+            }
+            expect(got->sequence==id,"Wrong scene from a held worker");
+            vr::importedBatch=id;
+            if(mode==2 && i==1) {vr::consumedBatch=id;vr::lab::sceneSlots=false;}
+            const bool held=vr::test::workerHeld;
+            expect(g.batch.refresh(g.gpu.Get()),"A worker that had not quite ended refused the next capture");
+            expect(held && !vr::test::workerHeld,"The next capture did not wait for the end of the worker");
+            vr::consumedBatch=id;
+        }
+        expect(g.batch.slots()==(mode==1?2u:1u),"Wrong number of slots after the test");
+        vr::test::holdWorkerMs=0;
+    }
+}
 void stalledHeadset() {
     // Nobody takes a scene. The game carries on, two scenes wait in order,
     // and nothing is overwritten or recorded on top.
@@ -406,6 +475,10 @@ int main(int argc,char** argv) try {
     vr::test::software(2,argc>1?argv:new char*[2]{argv[0],const_cast<char*>("--warp")},true);
     earlyPickup();
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
+    lateScene();
+    std::puts("PASS: a scene that finishes after the opaque world waits for the bridge or PostRender.");
+    workerTail();
+    std::puts("PASS: the next capture starts while the worker of an imported scene is still ending.");
     withoutSignal();
     std::puts("PASS: without driver support the ordinary checks still deliver every scene.");
     mailbox();

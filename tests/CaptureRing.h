@@ -75,7 +75,9 @@ public:
     bool backlog() const noexcept {return !settled();}
     bool refresh(ID3D11Device* dev,bool recalibrate=false,bool learn=false) {
         const auto next=front_->sequence()+1;
-        if(!front_->working() && canRecapture(front_->sequence())) {
+        // The headset may have it before its worker has quite ended. The lane
+        // joins that last moment. A refusal here would end True VR.
+        if(canRecapture(front_->sequence())) {
             if(!settled() || !next) return false;
             // Nothing is under way. Once the headset has shown the last scene
             // this is the moment to give the second lane's memory back.

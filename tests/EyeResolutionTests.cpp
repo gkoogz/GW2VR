@@ -154,6 +154,52 @@ constexpr Recorded recorded[]{{1214,10.9f,4.75f},{2125,19.9f,10.32f},{3036,32.7f
 constexpr float interrupted[][2]{{9.27f,37.92f},{20.54f,63.88f},{27.11f,54.53f},{23.39f,73.51f},{23.42f,55.73f},
     {24.03f,65.63f},{34.99f,138.95f},{26.16f,96.96f},{36.34f,151.34f},{20.13f,44.65f},{24.13f,95.9f},
     {42.24f,208.37f},{23.07f,64.01f},{9.71f,39.16f}};
+// A fight that fills the view with blended effects. The other stages are too
+// small to help. Then the fight ends, and an ordinary overload follows.
+void blendedLoad() {
+    const auto limits=frameLimits();
+    const auto frame=[](float glass,float effects,float light,float rest,float area) {
+        std::array<float,GpuParts::limit> ms{};
+        ms[16]=glass*area;ms[17]=effects*area;ms[13]=light*area;ms[0]=rest;
+        return ms;
+    };
+    const auto total=[](const auto& ms) {float sum=0;for(float v:ms)sum+=v;return sum;};
+    unsigned lowest[2]{100,100};
+    for(bool fallback:{false,true}) {
+        WorldBudget b;
+        BlendedLoad load;
+        std::mt19937 random(5);
+        std::uniform_real_distribution<float> unit(0,1);
+        b.configure(limits.resolve(1.f),limits,true,71,0);
+        unsigned i=0,changes=0;
+        const auto play=[&](unsigned pairs,float glass,float effects,float light,float rest) {
+            changes=0;
+            for(unsigned n=0;n<pairs;++n) {
+                const float scale=b.percent()*.01f;
+                auto ms=frame(glass,effects,light,rest,scale*scale);
+                // Another program takes the GPU during any stage now and then.
+                if(unit(random)<.1f) ms[unit(random)<.5f?13:17]+=8;
+                const float whole=total(ms);
+                const auto was=b.revision();
+                b.sample(++i*90,12.5f,whole,was,fallback?load.pixels(ms,whole):GpuParts::pixels(ms));
+                lowest[fallback]=std::min(lowest[fallback],b.percent());
+                changes+=n>pairs/2 && was!=b.revision();
+            }
+        };
+        play(600,4,12,2,4);
+        std::printf("Effects fill the view. World size %u%% %s.\n",b.percent(),fallback?"with the fallback":"by counted stages");
+        if(!fallback) continue;
+        expect(b.percent()<=75 && b.percent()>=55 && changes<=2,"Heavy effects kept the full world size or made it oscillate");
+        play(900,.2f,.4f,2,3);
+        expect(b.percent()==100,"The world size did not return after the effects");
+        // Work that no size changes. Few effects may not lower the picture.
+        play(600,.4f,.8f,1,14);
+        expect(b.percent()==100,"A few effects lowered the size without a benefit");
+        play(600,.4f,.8f,14,4);
+        expect(b.percent()<100,"An ordinary pixel load was ignored");
+    }
+    expect(lowest[0]==100,"The counted stages alone would have been enough");
+}
 void stageCosts() {
     std::array<float,GpuParts::limit> ms{};
     for(auto& v:ms) v=1;
@@ -482,7 +528,7 @@ struct Menu {
 int main() try {
     persistence();
     keyedSettings();
-    pressure();spikes();stageCosts();severeLoad();lensMask();
+    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

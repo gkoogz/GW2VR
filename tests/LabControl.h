@@ -672,7 +672,7 @@ struct Control {
         if(!headInput.on()) return;
         const auto age=ageMs.load();
         const auto report=surfaceReport.load();
-        const auto progress=headInput.autoAim()?CameraDrive::progressAge(now,report.adoptedAt,age):age;
+        const auto progress=headInput.autoAim()?CameraDrive::progressAge(now,report.progressedAt,age):age;
         const char* blocked=mapPaused ? (feedGap ? "Waiting for the world." : "Map open.") :
             visible ? "VR panel open." :
             !worldReady || !canSteer(locked) ? "Waiting for live character follow." :
