@@ -345,6 +345,24 @@ void rememberedPieces(SteadySky& s) {
     std::printf("Two remembered pieces of sky, one a quarter darker: largest step between neighbouring pixels %d after 1 s, %d after 5 s.\n",most[0],most[1]);
     expect(most[0]<=4 && most[1]<=4,"A remembered piece of sky ends in a line");
 }
+// Right after a half turn nothing is known of the land behind the player.
+// Whatever the eye then sees below the horizon must not be left empty.
+void behindAfterTurn(SteadySky& s) {
+    const SteadySky::Paint sky=[](const float*,float* c) {c[0]=130;c[1]=155;c[2]=195;};
+    s.restart();
+    s.look(0,.3f,&sky);
+    for(unsigned i=0;i<10;++i) s.draw(0,0,100);
+    // The empty eye is cyan, without red. Sky has red 130 here, the ground
+    // of the game picture 70: any other red is the empty eye showing through.
+    size_t empty[2]{};
+    const float turns[]{3.14159f,1.6f};
+    for(int k=0;k<2;++k) {
+        const auto m=s.draw(turns[k],-.6f,16);
+        for(const uint32_t p:m.rgb) empty[k]+=int(p&255)<125 && std::abs(int(p&255)-70)>2;
+    }
+    std::printf("Right after a turn away from the game picture: %zu and %zu of %u pixels left empty or half filled.\n",empty[0],empty[1],W*H);
+    expect(empty[0]==0 && empty[1]==0,"Part of the view is empty after a quick turn");
+}
 void steadySky(Fixture& f,bool full) {
     const auto saved=f.frame;
     SteadySky s(f);
@@ -358,6 +376,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{guessedSky(s,full?300:40);});
     run([&]{skyThroughLeaves(s,full?160:90);});
     run([&]{rememberedPieces(s);});
+    run([&]{behindAfterTurn(s);});
     run([&]{unseparatedCapture(s);});
     if(full) run([&]{fadingSky(s);});
     // Last, because it cannot be undone: a device that cannot filter ages.

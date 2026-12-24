@@ -1839,11 +1839,12 @@ void widerSky(Fixture& f) {
     expect(inside>230,"Lost directly measured detail at the top of the game image");
     expect(fringe<=6,"Clear outdoor horizon faded to the empty eye target");
     expect(peak<=35,"Bright patch stretched into a ray above the source lens");
-    // Opaque geometry, steeply downward rays and interiors must not be painted.
+    // Opaque geometry and interiors must not be painted. A steeply downward
+    // ray beside the game picture shows the haze of the horizon, not a hole.
     eye[145*W+24]=.04f;
     const auto protectedView=render();
-    expect(protectedView.at(24,145)==cyan && protectedView.at(24,268)==cyan,
-           "Horizon crossed a native surface or flooded a downward view");
+    expect(protectedView.at(24,145)==cyan,"Horizon crossed a native surface");
+    expect(protectedView.at(24,268)!=cyan,"A downward view beside the game picture stayed empty");
     // Indoors on another map. The walls give the only known colour.
     ++v.sequence;++v.generation;v.capturedMs+=16000;
     std::fill(f.depth.begin(),f.depth.end(),.05f);

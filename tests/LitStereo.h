@@ -1105,10 +1105,12 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     float4 average=lerp(skyBands.Load(int3(int(e),20,0)),
                         skyBands.Load(int3(min(int(e)+1,BAND_WIDTH-1),20,0)),frac(e));
     float4 result=float4(average.a>0?average.rgb:tint.rgb,abs(tint.a)*smoothstep(0,.03,d.y));
-    // Past the edge of the game picture the far land can lie below the
-    // horizon. Let the known colour reach down to it instead of black.
+    // Past the edge of the game picture the land lies below the horizon,
+    // and right after a quick turn nothing of it is known. Where sky is
+    // known at the horizon its colour reaches all the way down: haze, never
+    // a black hole. A room with one window keeps its dark.
     if(!inside(.5+float2(.5,-.5)*ray.xy/(max(-ray.z,.0001)*lens)) || ray.z>-.0001)
-        result.a=max(result.a,abs(tint.a)*smoothstep(-.21,-.16,d.y));
+        result.a=max(result.a,abs(tint.a)*max(smoothstep(-.21,-.16,d.y),saturate(average.a)));
     if(revealed || currentSky) result.a=max(abs(tint.a),average.a);
     // At an exposed horizon outside the aperture, a measured band
     // of sky at this elevation is a better background than the
@@ -2655,7 +2657,7 @@ float4 ps(float4 p:SV_Position):SV_Target {
         [branch] if(!reconstructed && altitude<.16*length(ray))
             revealed=skyBehindEdge(ray,map);
         if(altitude>0 || revealed || reconstructed ||
-           (altitude>-.21*length(ray) && (ray.z>=-.0001 || !inside(.5+map*ray.xy/-ray.z)))) {
+           ray.z>=-.0001 || !inside(.5+map*ray.xy/-ray.z)) {
             float4 sky=angularSky(ray,reconstructed,revealed);
             if(sky.a>0) return float4(displayColor(sky.rgb),sky.a);
         }
