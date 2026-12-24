@@ -2209,7 +2209,7 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
         uint ring=i>>2;
         // Look further out only as far as the nearer ring saw no ground.
         if(i>0 && (i&3)==0) {
-            share=(ring==1?.25:.05)*saturate(1-total);
+            share=(ring==1?.1:.02)*saturate(1-total);
             if(share<=0) break;
         }
         float2 way;
