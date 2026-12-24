@@ -174,6 +174,10 @@ void classification() {
         {"relative mouse, between the letters of a name, 20 counts of wobble",true,false,false,{20},true,true},
         {"relative mouse, between the letters of a name, 700 ms",true,false,false,{0,0,700},true,true},
         {"relative mouse, between the letters of a name, camera held",true,false,true,{},true,true},
+        // It may also be the ground between two names. A long still hold
+        // steers by the head there, as anywhere in the world.
+        {"relative mouse, between the letters of a name, 20 counts of wobble in 1 s",true,false,false,{20,0,1000},true,true},
+        {"relative mouse, between the letters of a name, still for 2 s is a hold",true,false,false,{0,0,2000},false,true},
         {"absolute device, chat, repeated position",true,true,false,{},true},
         {"absolute device, world, repeated position",false,true,false,{},true},
         {"absolute device, chat, camera held",true,true,true,{},true},
@@ -195,7 +199,7 @@ void classification() {
         const auto got=inspect(click(c.move,c.absolute),at);
         expect(got.downs==unsigned(c.clicks) && got.ups==got.downs && got.ordered && got.placed,c.name);
         expect(!orbitWindow && !grip.owns(w) && !pickDue && !pendingMouse.first.hwnd,"State left behind");
-        if(c.text)expect(popup.armed==watched+1,"No watch for a menu after a click on a name");
+        if(c.text && c.clicks)expect(popup.armed==watched+1,"No watch for a menu after a click on a name");
         thinText=false;
     }
 }

@@ -406,7 +406,7 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     out.changed|=pick("Ground skill aim",s.aimLead,leads,3,"Try A little if ground skills land behind the ring while you move or turn.");
     out.changed|=check("Settle the camera before a skill",s.aimSettle,"Try this if ground skills miss while you stand still. The skill starts a moment later.");
     out.changed|=check("Wait for my click after a skill key",s.aimHold,
-        "For GW2's Normal ground targeting, where the key shows a ring and a click places it. The game camera rests for up to three seconds after a skill key, so the edge of your view fills in later.");
+        "For GW2's Normal ground targeting, where the key shows a ring and a click places it. The game camera rests for up to three seconds after any letter or number key except W A S D Q E F V, so the edge of your view fills in later.");
 }
 
 void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {

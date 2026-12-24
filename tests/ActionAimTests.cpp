@@ -393,6 +393,7 @@ int main(){
             key(code);key(code,true);drain();
             Sleep(60); // the key's own hover has gone, the head drive would start again
             aim(spot,false);
+            enableFor(w);
         };
         const auto cameraPress=[&] {
             REQUIRE(orbit(w,5,0,true));
@@ -402,10 +403,24 @@ int main(){
             if(pressed) {endOrbit();drain();hide=false;}
             return pressed;
         };
-        ring('5');
+        // In play, with the head camera dragging when the key arrives.
+        actions.gameplay=true;
+        camera();
+        key('5');key('5',true);
+        bool let=false;
+        for(const auto& m:drain())let|=m.message==WM_LBUTTONUP;
+        REQUIRE(let && !orbitWindow.load());
+        hide=false;
+        Sleep(140); // the pause a skill key gets from a turning camera is over
+        aim(spot,false);
         REQUIRE(ringHold.holds(GetTickCount64())==hold);
         REQUIRE(cameraPress()==!hold && ringHold.refused==unsigned(hold));
         if(!hold)continue;
+        // Letting the key go, its repeat and the right button place nothing.
+        key('5',true);
+        REQUIRE(PostMessageW(w,WM_KEYDOWN,'5',LPARAM((1u<<30)|(0x12u<<16)|1u)));
+        drain();
+        REQUIRE(ringHold.holds(GetTickCount64()+RingHold::after+1) && !ringHold.placed && !ringHold.repeated);
         // The player's click places it. The camera goes on right after.
         physicalLeft=true;
         REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));
@@ -431,6 +446,22 @@ int main(){
         REQUIRE(ringHold.repeated==2 && ringHold.until.load()<=GetTickCount64()+RingHold::after);
         ring('8');
         REQUIRE(ringHold.holds(GetTickCount64()) && !ringHold.holds(GetTickCount64()+RingHold::limit));
+        // Strafe, use and dodge keys show no ring, nor does a letter typed
+        // into the chat. Only the left button places one.
+        const auto rested=ringHold.armed.load();
+        ringHold.clear();
+        for(const WPARAM code:{WPARAM('Q'),WPARAM('E'),WPARAM('F'),WPARAM('V'),WPARAM('W')})ring(code);
+        actions.gameplay=false;
+        ring('5');
+        actions.gameplay=true;
+        REQUIRE(ringHold.armed==rested && !ringHold.holds(GetTickCount64()));
+        ring('5');
+        const auto placed=ringHold.placed.load();
+        physicalRight=true;
+        REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON,coords(spot)));drain();
+        physicalRight=false;
+        REQUIRE(PostMessageW(w,WM_RBUTTONUP,0,coords(spot)));drain();
+        REQUIRE(ringHold.placed==placed && ringHold.holds(GetTickCount64()+RingHold::after+1));
         std::printf("Ring hold. Skill keys %u, placed by click %u, by key or Escape %u, camera presses held back %u.\n",
             ringHold.armed.load(),ringHold.placed.load(),ringHold.repeated.load(),ringHold.refused.load());
     }
