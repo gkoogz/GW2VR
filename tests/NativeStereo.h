@@ -1465,6 +1465,9 @@ public:
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
+    // Survey programs drawn for the first time: all so far, and the most in one packet.
+    unsigned surveyFirstUses() const noexcept {return bounds_?bounds_->firstUses():0;}
+    unsigned surveyMostFirstUses() const noexcept {return bounds_?bounds_->mostFirstUses():0;}
     // Only the private XR thread calls this, once before both eyes. First
     // accept outstanding results, then sample at most one retained angle.
     // Extra VS work only pays for large, reused side/rear packets. The
