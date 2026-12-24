@@ -191,7 +191,7 @@ class DrawBatch {
     // The scene target is held only between the first and last mark of a run.
     GroundMarks marks_;
     std::array<FramePublisher,GroundMarks::limit> markSurfaces_;
-    Ptr<ID3D11Texture2D> markColor_,markTarget_;
+    Ptr<ID3D11Texture2D> markTarget_;
     bool beginMarks(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
         if(!camera_) {++marks_.refused[GroundMarks::Camera];return false;}
         if(marks_.count>=GroundMarks::limit) {++marks_.refused[GroundMarks::Limit];return false;}
@@ -200,35 +200,33 @@ class DrawBatch {
         rt->GetResource(&res);
         ++marks_.refused[GroundMarks::Copy];
         if(!res || FAILED(res.As(&tex))) return false;
-        D3D11_TEXTURE2D_DESC d{},prev{};
+        D3D11_TEXTURE2D_DESC d{};
         tex->GetDesc(&d);
-        if(d.Width!=w || d.Height!=h || d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1) return false;
-        if(markColor_) markColor_->GetDesc(&prev);
-        if(prev.Width!=d.Width || prev.Height!=d.Height || prev.Format!=d.Format) {
-            Ptr<ID3D11Device> dev;
-            tex->GetDevice(&dev);
-            d.Usage=D3D11_USAGE_DEFAULT;
-            d.BindFlags=d.MiscFlags=d.CPUAccessFlags=0;
-            markColor_.Reset();
-            if(FAILED(dev->CreateTexture2D(&d,nullptr,&markColor_))) return false;
-        }
+        if(d.Width!=w || d.Height!=h) return false;
+        // The colour before the run goes straight into the surface the eyes
+        // read. One mark is drawn in every scene of the game, so every
+        // captured scene pays for these copies.
+        if(!markSurfaces_[marks_.count].begin(ctx,tex.Get())) return false;
         --marks_.refused[GroundMarks::Copy];
-        ctx->CopyResource(markColor_.Get(),tex.Get());
+        ++marks_.copies;
         markTarget_=std::move(tex);
         return true;
     }
     void endMarks(ID3D11DeviceContext* ctx) {
         if(!markTarget_) return;
         const auto target=std::move(markTarget_);
-        if(!camera_) return; // released in the middle of a run
+        const auto i=marks_.count;
+        if(!camera_) {markSurfaces_[i].abandon();return;} // released in the middle of a run
         FrameInfo f{};
         f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=camera_->width;f.height=camera_->height;
         f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
-        const auto i=marks_.count;
-        if(markSurfaces_[i].capture(ctx,markColor_.Get(),target.Get(),f,marks_.runs[i],true)) ++marks_.count;
+        if(markSurfaces_[i].finish(ctx,target.Get(),f,marks_.runs[i])) {++marks_.count;++marks_.copies;}
         else ++marks_.refused[GroundMarks::Copy];
     }
-    void clearMarks() noexcept {marks_={};markTarget_.Reset();}
+    void clearMarks() noexcept {
+        for(auto& s:markSurfaces_) s.abandon();
+        marks_={};markTarget_.Reset();
+    }
     // Only a volume placed by a known vertex transform qualifies. A pass over
     // the whole screen has no such transform and stays out.
     bool groundMark(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
@@ -1176,7 +1174,7 @@ public:
         pages_.clearGpu();
         materials_.clearGpu();
         shared_={};layer_={};fx_={};surfaces_={};opaqueColor_.Reset();haveOpaque_=false;
-        clearMarks();markColor_.Reset();markSurfaces_={};
+        clearMarks();markSurfaces_={};
         matched_={};
     }
     // A stopped producer and a retired XR reader can start a new calibration

@@ -160,6 +160,39 @@ for n in (frames - 2, frames - 1, frames):
 for prefix in names:
     for ext in ('.world', '.hud', '.ui'):
         os.remove(prefix + ext)
+# The interface itself changes while the camera pans: a box closes, a bar
+# empties. Each frame's interface is the recorded one at a strength, so the
+# true opacity is known again. What earlier frames proved is then out of date:
+# the frames in their order must not be worse than the last frame alone.
+def fading(title, strengths, report):
+    names = []
+    for k, s in enumerate(strengths):
+        under = np.roll(scene, (27 * k, 48 * k), axis=(0, 1))
+        f2 = s * main1[..., :3] + (1 - s * main1[..., 3:]) * under
+        u2 = pane1[..., :3] + (1 - pane1[..., 3:]) * f2
+        prefix = os.path.join(scratch, 'fade%d' % k)
+        save(prefix + '.world', back(under), fmt)
+        save(prefix + '.hud', back(f2), fmt)
+        save(prefix + '.ui', back(u2), fmt)
+        names.append(prefix)
+    for n in report:
+        true = strengths[n - 1] * main1[..., 3]
+        line = '%s, frame %d at strength %.1f:' % (title, n, strengths[n - 1])
+        for label, group in (('alone', names[n - 1:n]), ('in order', names[:n])):
+            b2, _, e2, _ = separate(','.join(group))
+            alpha = planes(b2, w, e2)[0][..., 3]
+            art = (true > 2 / 255) | (alpha > 2 / 255)
+            if skip:
+                art[skip[1]:skip[3], skip[0]:skip[2]] = False
+            wrong = np.abs(alpha - true)[art]
+            line += ' %s mean %.4f, over 0.1 %.2f%%, over 0.25 %.2f%%;' % (
+                label, wrong.mean(), 100 * (wrong > .1).mean(), 100 * (wrong > .25).mean())
+        print(line)
+    for prefix in names:
+        for ext in ('.world', '.hud', '.ui'):
+            os.remove(prefix + ext)
+fading('jump', [1] * 6 + [.5] * 5, (7, 8, 9, 11))
+fading('fade', [1] * 4 + [.9, .8, .7, .6, .5, .4], (5, 7, 10))
 # A camera that stands still shows the same picture again and again. That
 # proves nothing new, so the answer must stay the one of a single frame.
 b3, _, e3, _ = separate(','.join([rec] * 6))

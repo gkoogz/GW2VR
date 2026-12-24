@@ -101,7 +101,62 @@ class FramePublisher {
                    handle && mutex->AcquireSync(0,0)==S_OK;
         }
     } color_,depth_;
+    bool open_{};
+    static bool plain(DXGI_FORMAT& f) noexcept {
+        switch(f) {
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            f=DXGI_FORMAT_B8G8R8A8_UNORM;return true;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+            f=DXGI_FORMAT_R8G8B8A8_UNORM;return true;
+        default:return false;
+        }
+    }
 public:
+    // A colour pair whose first picture is gone before the second exists,
+    // such as a render target before and after a few draws. The first goes
+    // straight into the shared surface and both stay with the producer until
+    // the second arrives: two whole-picture copies, not three, and no
+    // private picture to keep. Nothing here waits.
+    bool begin(ID3D11DeviceContext* ctx,ID3D11Texture2D* first) {
+        abandon();
+        if(!ctx || !first) return false;
+        D3D11_TEXTURE2D_DESC d{};
+        first->GetDesc(&d);
+        if(d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 || !plain(d.Format)) return false;
+        ComPtr<ID3D11Device> device,owner;
+        ctx->GetDevice(&device);
+        first->GetDevice(&owner);
+        if(owner!=device || !color_.enter(device.Get(),d)) return false;
+        if(!depth_.enter(device.Get(),d)) {color_.mutex->ReleaseSync(0);return false;}
+        ctx->CopyResource(color_.target.Get(),first);
+        return open_=true;
+    }
+    bool finish(ID3D11DeviceContext* ctx,ID3D11Texture2D* second,FrameInfo info,MatchedFrame& frame) {
+        frame={};
+        if(!open_) return false;
+        D3D11_TEXTURE2D_DESC d{},z{};
+        color_.target->GetDesc(&d);
+        ComPtr<ID3D11Device> device,owner;
+        color_.target->GetDevice(&device);
+        if(second) {second->GetDesc(&z);second->GetDevice(&owner);}
+        if(!ctx || owner!=device || !info.lens.valid() || !(info.zFar>0) || d.Width!=info.width || d.Height!=info.height ||
+           z.Width!=d.Width || z.Height!=d.Height || z.ArraySize!=1 || z.MipLevels!=1 || z.SampleDesc.Count!=1 ||
+           !plain(z.Format) || z.Format!=d.Format) {abandon();return false;}
+        ctx->CopyResource(depth_.target.Get(),second);
+        open_=false;
+        auto a=color_.mutex->ReleaseSync(1);
+        auto b=depth_.mutex->ReleaseSync(1);
+        if(a!=S_OK || b!=S_OK) return false;
+        frame={info,color_.handle,depth_.handle,color_.tag,depth_.tag,true};
+        return true;
+    }
+    // The second picture never came. The surfaces go back unpublished.
+    void abandon() noexcept {
+        if(!open_) return;
+        open_=false;
+        color_.mutex->ReleaseSync(0);
+        depth_.mutex->ReleaseSync(0);
+    }
     bool capture(ID3D11DeviceContext* ctx,ID3D11Texture2D* color,ID3D11Texture2D* depth,
                  FrameInfo info,MatchedFrame& frame,bool colors=false) {
         frame={};
@@ -113,13 +168,7 @@ public:
            d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 ||
            z.ArraySize!=1 || z.MipLevels!=1 || z.SampleDesc.Count!=1 ||
            (colors ? z.Format!=d.Format : z.Format!=DXGI_FORMAT_R32_FLOAT && z.Format!=DXGI_FORMAT_R32_TYPELESS)) return false;
-        switch(d.Format) {
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS:case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;break;
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS:case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-            d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;break;
-        default:return false;
-        }
+        if(!plain(d.Format)) return false;
         z.Format=colors?d.Format:DXGI_FORMAT_R32_FLOAT;
         ComPtr<ID3D11Device> device;
         ctx->GetDevice(&device);
