@@ -444,8 +444,10 @@ void instants() {
         expect(f->place(slot,cb.data(),UINT(cb.size())),"Instant fixture");
         return f;
     };
-    double worst[2]{};
-    for(int marked:{1,0}) {
+    // Marked by the scene (1) or, for a pose rewritten for another scene,
+    // by its game frame (2).
+    double worst[3]{};
+    for(int marked:{2,1,0}) {
         AnimationFeed first,second;
         for(auto* feed:{&first,&second}) {
             const unsigned slot=feed==&first?1:4;
@@ -454,9 +456,11 @@ void instants() {
         second.link(4,1);
         std::vector<std::shared_ptr<const AnimationFrame>> plain,anew;
         for(unsigned n=0;n<8;++n) {
-            plain.push_back(make(1,n+1,1,1000+40*n,n==5?2:0));
-            const auto f=make(2,n>4?n-4:1,4,1000+40*n,n==5 && marked?2:0);
+            const auto old=make(1,n+1,1,1000+40*n,n==5 && marked!=2?2:0);
+            plain.push_back(old);
+            const auto f=make(2,n>4?n-4:1,4,1000+40*n,n==5 && marked==1?2:0);
             if(n==5) f->time+=16;
+            if(n==5 && marked==2) old->game=f->game=77;
             anew.push_back(f);
         }
         PoseBlend moving,still;
@@ -477,7 +481,9 @@ void instants() {
         }
     }
     std::printf("The scene's frame arrives twice. The body moved %.5f m, %.3f m if the packets are not known to be one.\n",worst[1],worst[0]);
+    std::printf("The same game frame under the numbers of another scene. The body moved %.5f m.\n",worst[2]);
     expect(worst[1]<.0005,"A second packet of the same frame moved the body");
+    expect(worst[2]<.0005,"A pose rewritten for another scene moved the body");
     expect(worst[0]>.05,"The fixture proves nothing");
 }
 // The pose on display came from a scene still being read. That scene comes up

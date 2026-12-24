@@ -344,16 +344,35 @@ private:
         for(int k=0;k<9;++k) off=std::max(off,std::abs(d.rotation[k]-(k%4?0.f:1.f)));
         for(float v:d.translation) off=std::max(off,std::abs(v));
         readLayouts(feed);
-        for(unsigned i=1;i<slots;++i) if(auto& p=parts_[i];p.blend) {
+        bool whole=true;
+        const bool moving=blending() && shown_<1;
+        for(unsigned i=1;i<slots;++i) {
+            auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
-            p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
-                    row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
-            if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+            if(p.blend) {
+                p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
+                        row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
+                if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+            } else if(moving && row.bytes && travels(feed,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
+        if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
         player_=Point::read(f.player.position);
         return true;
+    }
+    // A part of his that the packet before did not hold, a weapon just drawn,
+    // has no way to go and shows the newest pose at once. The rest of him would
+    // be a moment behind it, the blade beside the hand. It counts like a part
+    // that could not be paired: all of him shows the newest pose once. False
+    // if he has to.
+    static bool arrive(Part& p) noexcept {
+        p.failed=uint8_t(std::min(3,p.failed+1));
+        p.alone=p.alone ? p.failed>0 : p.failed==3;
+        return p.alone;
+    }
+    bool travels(const AnimationFeed& feed,unsigned slot) const noexcept {
+        return feed.sorted ? follows(feed,slot)>0 : parts_[slot].follow>0;
     }
     // Clothing, the body under it and whatever follows him, such as a weapon,
     // must share one time.
@@ -435,7 +454,7 @@ private:
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
                 p.alone=p.alone ? p.failed>0 : p.failed==3;
-            }
+            } else if(joined && smooth && !shownRow(*before,feed,i).bytes) arrive(p);
             if(feed.sorted) continue;
             const auto at=place(now,row.bytes,view,clip_,f.camera,feet);
             if(feed.cohort[i]) {p.follow=4;p.placed=false;}

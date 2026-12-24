@@ -384,8 +384,8 @@ void crowd() {
 // to the scene before, the frames of a scene still being read ahead and later
 // whole, and the scene itself. Packets then stay on display while a scene comes
 // up. Everything of him shares one swing, so any distance is a split.
-struct Handover {double gap[4]{},bent{},seat{};unsigned pairs{},ahead{},own{},crossed{},between{};};
-Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs) {
+struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{};};
+Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,bool unsheathes=false) {
     std::vector<Thing> things{
         {"sword",Kind::Rigid,true,true,{.45f,1,0}},
         {"sleeve",Kind::Sparse,true,true,{-.1f,1.1f,0}},
@@ -450,6 +450,8 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
                 unsigned slot=id%3;
                 for(size_t n=0;n<things.size();++n) {
                     const auto& a=things[(n*5+id)%things.size()];
+                    // He draws his sword and puts it away again.
+                    if(unsheathes && a.name=="sword" && id%6<3) continue;
                     const unsigned mesh=100+unsigned(&a-things.data());
                     const bool skin=a.kind==Kind::Skin||a.kind==Kind::Sparse;
                     Snapshot q;q.vs=programs[skin];q.stride=20;q.material=material;
@@ -479,12 +481,18 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
             const size_t here=scenes.size()-1;
             const unsigned id=unsigned(here)+1,n=++ordinal;
             auto f=pose(s,p,false,Capture::Update,id,n,std::max(arrives,s.due));
-            f->fromPrevious=s.feed->fromPrevious;
+            f->fromPrevious=s.feed->fromPrevious;f->game=frame;
             if(arrives>=s.due) {mail.push_back({arrives,f,here});continue;}
             s.later.push_back(f);
             if(!here) continue;
             auto e=pose(s,p,true,Capture::Early,id,n,arrives);
-            e->fromPrevious=s.feed->fromPrevious;e->liveOrigin=ms(scenes[here-1].at);
+            e->fromPrevious=s.feed->fromPrevious;e->liveOrigin=ms(scenes[here-1].at);e->game=frame;
+            // As AnimationFeed::cross does: what the scene before does not
+            // know can't go ahead, a sword just drawn for one.
+            if(unsheathes) {
+                for(unsigned k=1;k<e->rows.size();++k) if(e->rows[k].bytes && !s.feed->toPrevious[k]) {e->rows[k]={};--e->count;}
+                e->repack();
+            }
             for(auto& x:e->fromPrevious) if(x && !e->rows[x].bytes) x=0;
             mail.push_back({arrives,e,here-1});
         }
@@ -572,13 +580,103 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
             }
         }
         for(int k=0;k<4;++k) {
+            if(!at.count(things[k].name)) continue;
             const auto d=at[things[k].name]-at["body"],want=things[k].place-things[4].place;
             const double gap=turn==0 ? std::sqrt((d-want).norm2()) : std::abs(std::sqrt(d.norm2())-std::sqrt(want.norm2()));
+            // The last scene with the sword shows poses of the next, which
+            // has none. There it keeps its older pose, see the log of the run.
+            if(unsheathes && k==0 && up%6==5) {out.stowed=std::max(out.stowed,gap);continue;}
             out.gap[k]=std::max(out.gap[k],gap);
         }
         // The swing is along z, so look at the others.
         if(turn==0) {const auto d=at["body"]-w.feet(seatTime);out.seat=std::max(out.seat,double(std::hypot(d.x,d.y-.9f)));}
     }
+    return out;
+}
+// "Faster world updates": one scene is on display and two more are on their
+// way. His newest pose is drawn in the last of them and goes ahead to the
+// display. Then both come up one after the other, before any later pose.
+// The picture may never show an earlier moment of him than the one before.
+struct Unread {double back{};bool ahead{},bound{};};
+Unread twoUnread(ID3D11DeviceContext1* ctx,double second,double third,bool kept) {
+    std::vector<Thing> things{
+        {"body",Kind::Skin,true,true,{0,.9f,0}},
+        {"cape",Kind::Cloth,true,true,{0,1.1f,0}},
+        {"sword",Kind::Rigid,true,true,{.45f,1,0}}};
+    things[0].group=things[1].group=1;
+    Track w;w.speed=1;w.start=0;
+    const auto ms=[](double t){return uint64_t(std::llround(1000*(t+10)));};
+    struct Scene {std::shared_ptr<AnimationFeed> feed;double at{},due{};};
+    const double drawn[]{1.00,1.07,1.16},due[]{1.00,second,third};
+    Scene scenes[3];
+    // The same parts have other numbers in every scene.
+    const auto slot=[](unsigned id,size_t n){return unsigned(n)+1+3*id;};
+    for(unsigned id=0;id<3;++id) {
+        auto& s=scenes[id];s.at=drawn[id];s.due=due[id];s.feed=std::make_shared<AnimationFeed>();
+        auto& feed=*s.feed;feed.scene=id+1;feed.reference=clip;feed.sorted=true;
+        if(id) feed.prior=scenes[id-1].feed;
+        for(size_t n=0;n<things.size();++n) {
+            const unsigned k=slot(id,n);
+            feed.selected[k]=1;feed.member[k]=2;feed.cohort[k]=uint16_t(things[n].group);
+            if(things[n].kind==Kind::Cloth) {
+                feed.streamed[k]=1;
+                PlayerGeometry::Piece piece;piece.slot=k;piece.stride=20;piece.vertexBytes=80;feed.pieces.push_back(piece);
+            }
+            if(id) feed.link(k,slot(id-1,n));
+        }
+    }
+    scenes[1].feed->lastOrdinal=1;
+    using Capture=AnimationFrame::Capture;
+    const auto pose=[&](unsigned id,double p,Capture kind,unsigned ordinal,double arrives) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->time=ms(p);f->clock=1000*(p+10);f->registered=true;f->offeredAt=ms(arrives);
+        f->camera=w.view(p);w.feet(p).write(f->player.position);f->player.valid=true;
+        f->capture=kind;f->scene=id+1;f->ordinal=ordinal;f->fromPrevious=scenes[id].feed->fromPrevious;
+        for(size_t n=0;n<things.size();++n) {
+            const auto cb=constants(things[n],w,p);
+            const auto vb=things[n].kind==Kind::Cloth?cloth(things[n],w,p):std::vector<uint8_t>{};
+            expect(f->place(slot(id,n),cb.data(),UINT(cb.size()),vb.empty()?nullptr:vb.data(),UINT(vb.size())),"Overlap fixture");
+        }
+        return f;
+    };
+    AnimationPair pair;
+    Unread out;
+    unsigned up=0;
+    bool sent=false;
+    uint64_t last=0;
+    for(double t=1;t<1.6;t+=1/72.) {
+        if(!sent && t>=1.22) {
+            sent=true;
+            const auto f=pose(2,1.20,Capture::Early,2,1.22);
+            if(kept) scenes[2].feed->across(f,*scenes[1].feed);
+            else scenes[1].feed->relay(*f); // as it was: for the scene between only
+        }
+        while(up<3 && scenes[up].due<=t) {
+            auto& s=scenes[up];
+            s.feed->origin=ms(s.at);
+            auto base=pose(up,s.at,Capture::Base,1,s.due);
+            base->instant=up+1;
+            s.feed->base=base;
+            s.feed->ready.store(true);
+            s.feed->arrived();
+            const auto old=pair;
+            pair.scene(s.feed);pair.inherit(old);
+            ++up;
+        }
+        const auto& s=scenes[up-1];
+        const auto base=w.view(s.at);
+        WalkAvatar origin{},seat{};
+        w.feet(s.at).write(origin.position);origin.valid=true;
+        w.feet(std::max(s.at,t-.012)).write(seat.position);seat.valid=true;
+        pair.select(ctx,base,origin,ms(s.at),ms(t));
+        pair.glide(ctx,base,1000*(t+10),&seat,true);
+        const uint64_t now=pair.active()?pair.captured():ms(s.at);
+        if(now<last) out.back=std::max(out.back,double(last-now));
+        last=now;
+        if(up==1 && now==ms(1.20)) out.ahead=true;
+        if(up==3) out.bound=bool(pair.lookup(slot(2,0),UINT(constants(things[0],w,1.2).size())));
+    }
+    expect(up==3,"Overlap fixture: a scene did not come up");
     return out;
 }
 }
@@ -696,6 +794,20 @@ int main() try {
         expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.bent,r.seat})<.006,std::string(title)+": he came apart");
         expect(r.own>20 && (latency<.07 || r.ahead>20) && (limbs ? r.between>r.pairs/2 && (latency!=.08 || r.crossed>5) : !r.between),
                std::string(title)+": the packets did not take their ways");
+    }
+    for(double latency:{.05,.08,.1}) for(bool limbs:{true,false}) {
+        const auto r=handover(device1,context,latency,0,limbs,true);
+        std::printf("scenes read in %.0f ms, he draws his sword%s: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m from the body, sword being put away %.4f m\n",
+                    1000*latency,limbs?"":", raw limbs",r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.stowed);
+        expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3]})<.006,"A sword just drawn was beside the hand");
+    }
+    for(const auto& [second,third]:{std::pair{1.26,1.28},std::pair{1.36,1.40}}) {
+        const auto before=twoUnread(context,second,third,false),now=twoUnread(context,second,third,true);
+        std::printf("two unread scenes come up %.0f and %.0f ms after his pose: he went back %.0f ms, %.0f ms if the pose is kept for the middle scene only\n",
+                    1000*(second-1.2),1000*(third-1.2),now.back,before.back);
+        expect(before.ahead && now.ahead,"The pose of an unread scene did not reach the display");
+        expect(before.back>=30,"The fixture can't see a step back");
+        expect(now.back==0 && now.bound,"He stepped back when the second unread scene came up");
     }
     crowd();
     std::puts("PASS: one place for body, weapons, clothes and mount. Crates, people and their gear stay.");

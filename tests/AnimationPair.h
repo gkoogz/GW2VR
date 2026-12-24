@@ -206,6 +206,13 @@ private:
         if(old.enabled && old.frame && old.frame->scene==feed_->scene && feed_->confirmed(*old.frame)) {
             s.carried=old.frame;
             s.incoming=old.kept;
+        } else if(s.lane==Lane::Player && old.enabled && old.frame) {
+            // The pose on display was rewritten for the old scene from one
+            // drawn two captures ahead. This scene holds it under its own
+            // numbers. A pose at least that new counts as shown already,
+            // whatever its age, or its own older frame would put him back.
+            const auto own=std::atomic_load(&feed_->completePlayer);
+            if(own && own->scene==feed_->scene && own->time>=old.frame->time && feed_->confirmed(*own)) s.carried=own;
         }
     }
     // True if this pair needs constants of its own.
@@ -320,6 +327,20 @@ private:
         const WalkAvatar& player;
         uint64_t start,now,checked;
     };
+    // His parts went ahead of the whole packet of the same game frame. What
+    // the scene before did not know could not go with them, a sword just
+    // drawn for one. It would stand at this scene's own older frame beside
+    // the hand. The whole packet is the same moment with all of him.
+    bool completes(const AnimationFrame& f,const AnimationFrame& shown) const noexcept {
+        if(shown.capture!=AnimationFrame::Capture::Early || f.playerOnly() || f.scene!=shown.scene ||
+           f.ordinal!=shown.ordinal || f.time!=shown.time || !feed_->ready.load(std::memory_order_acquire)) return false;
+        for(unsigned slot=1;slot<=AnimationFrame::maxSlots;++slot) {
+            if(!feed_->selected[slot] || !feed_->his(slot)) continue;
+            const unsigned id=f.scene==feed_->scene ? slot : f.fromPrevious[slot];
+            if(id && id<=AnimationFrame::maxSlots && f.rows[id].bytes && !shown.rows[id].bytes) return true;
+        }
+        return false;
+    }
     void select(Side& s,const Look& at) noexcept {
         const auto start=at.start,now=at.now,checked=at.checked;
         // Expiry closes admission. An already latched pose lasts exactly
@@ -342,13 +363,16 @@ private:
             if(!shown)s.observed=std::max(s.observed,packet);
             return f->relative(at.base,at.player,start,now,transform,shown,proof,checked,!shown && packet>priorPacket);
         };
+        const bool his=s.lane==Lane::Player;
+        const auto after=[&](const AnimationFrame& f,const AnimationFrame& shown) {
+            return f.newerThan(shown) || (his && completes(f,shown));
+        };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
-            return f && (!s.frame || f->newerThan(*s.frame)) &&
+            return f && (!s.frame || after(*f,*s.frame)) &&
                 (f->scene==feed_->scene || f->scene==feed_->scene+1) &&
-                (!s.carried || f->newerThan(*s.carried)) &&
+                (!s.carried || after(*f,*s.carried)) &&
                 relative(f,transform,false);
         };
-        const bool his=s.lane==Lane::Player;
         const bool usable=admissible(candidate,delta);
         const bool whole=usable && feed_->joined(*candidate);
         bool inherited=false,rescued=false;
