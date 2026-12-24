@@ -9,8 +9,12 @@
 // Neither mode measures a complete game frame or headset FPS.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
+// --level 1..3 shades only the circle of that dynamic resolution level
+// (DynamicLevels.h); its world size is given with --scale. --save writes the
+// last eye as shown in the headset, every fourth pixel, as a PPM file.
 #define GW2VR_COMPARE_LIGHTING
 #include "LitStereo.h"
+#include "DynamicLevels.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -41,6 +45,9 @@ struct Cost {
     ComPtr<ID3D11Query> interval,stamp[4];
     LitStereo candidate;
     std::unique_ptr<LitStereo> general;
+    LevelRim rim;
+    unsigned level{};
+    std::string save;
     explicit Cost(bool hardware) {
         check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
             hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
@@ -129,6 +136,8 @@ struct Cost {
         for(unsigned i=0;i<3;i++) b>>s.camera.up[i];
         b>>s.camera.position[0]>>s.camera.position[2]>>s.capturedMs;
         require(a && b && mode>=4 && mode<=6 && s.capturedMs && s.sequence,"incomplete timed pose");
+        const auto* cover=rim.select(DynamicLevel::of(level),eye.left,eye.right,eye.down,eye.up,nullptr);
+        std::fprintf(stderr,"level %u shades %.1f %% of the eye\n",level,cover?100*cover->fraction:100.f);
         auto color=[&](const char* file,UINT& w,UINT& h,DXGI_FORMAT fmt) {
             std::ifstream f(prefix+file,std::ios::binary);std::string magic;
             unsigned x=0,y=0,maximum=0;
@@ -245,6 +254,7 @@ struct Cost {
                 measure(light);
                 ctx->End(stamp[1].Get());
             }
+            light.selectCover(0,cover);
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                 depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
             if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
@@ -252,6 +262,7 @@ struct Cost {
                 ctx->End(stamp[2].Get());
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
                 ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                light.selectCover(1,cover);
                 require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                     depthTarget.Get(),true,1,layer),"second eye");
                 if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
@@ -296,6 +307,20 @@ struct Cost {
             std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
                         double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
         }
+        if(!save.empty()) {
+            auto* shown=scaled?eyeTarget.Get():rt.Get();
+            D3D11_TEXTURE2D_DESC d{};
+            shown->GetDesc(&d);
+            const auto pixels=image(shown);
+            std::ofstream out(save,std::ios::binary);
+            out<<"P6\n"<<d.Width/4<<' '<<d.Height/4<<"\n255\n";
+            for(UINT y=0;y<d.Height/4;++y) for(UINT x=0;x<d.Width/4;++x) {
+                const uint32_t c=pixels[size_t(y*4+1)*d.Width+x*4+1];
+                const char rgb8[3]{char(c),char(c>>8),char(c>>16)};
+                out.write(rgb8,3);
+            }
+            require(bool(out),"picture not written");
+        }
     }
 };
 }
@@ -309,18 +334,25 @@ int main(int argc,char** argv) try {
     if(combined) ++start;
     const bool allSky=!compare && argc>start && std::string(argv[start])=="--all-sky";
     if(allSky) ++start;
-    unsigned world=0,display=0;
+    unsigned world=0,display=0,level=0;
+    std::string save;
+    if(argc>=start+2 && std::string(argv[start])=="--level") {
+        level=std::stoul(argv[start+1]);require(level<DynamicLevel::count,"level 0 through 3");
+        start+=2;
+    }
+    if(argc>=start+2 && std::string(argv[start])=="--save") {save=argv[start+1];start+=2;}
     if(argc>=start+3 && std::string(argv[start])=="--scale") {
         world=std::stoul(argv[start+1]);display=std::stoul(argv[start+2]);
         require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
         start+=3;
     }
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--all-sky] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--all-sky] [--level 0..3] [--save picture.ppm] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     Cost app(hardware);
+    app.level=level;app.save=save;
     if(compare) std::printf("variant,specialized,");
     std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
