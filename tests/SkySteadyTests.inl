@@ -225,6 +225,13 @@ void guessedSky(SteadySky& s,unsigned captures) {
     const auto moved=s.measure(s.draw(0,1,16),nullptr);
     std::printf("After 12 s below grey 192 it shows %.1f, after a teleport to grey 64 %.1f.\n",later.mean,moved.mean);
     expect(std::abs(later.mean-192)<=5 && std::abs(moved.mean-64)<=2,"The guessed sky does not follow the scenery");
+    // A tiny patch of real sky between the samples beats the guess at once.
+    plain(0xff404040u);
+    for(UINT y=100;y<108;++y) for(UINT x=246;x<254;++x) {f.rgb[y*W+x]=0xffd0b090u;f.depth[y*W+x]=1;}
+    f.upload();
+    const auto patch=s.measure(s.draw(0,1,16),nullptr);
+    std::printf("After a tiny patch of sky with green 176 it shows %.1f.\n",patch.mean);
+    expect(std::abs(patch.mean-176)<=5,"A guess replaced the only real sky");
     expect(step<=1.01 && sum/(captures-1)<=.3,"The guessed sky flickers while the camera moves");
 }
 // The scene of a single capture could not be separated from its effects.
