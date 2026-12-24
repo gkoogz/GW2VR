@@ -1,5 +1,6 @@
 // Warps a synthetic scene to a new head pose and compares the result with the
-// same scene drawn from that pose. Runs on the software adapter only.
+// same scene drawn from that pose. Runs on the software adapter only, except
+// for --cost, which times 40 pairs at headset size once, by hand.
 #include "EyeWarp.h"
 #include "TestDevice.h"
 #include <d3dcompiler.h>
@@ -45,7 +46,7 @@ struct Rows {float across[4],up[4],back[4],lens[4],size[4];};
 struct Image {
     ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> view;
 };
-constexpr unsigned side=640;
+unsigned side=640;
 struct Bench {
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> cb;
@@ -58,8 +59,8 @@ struct Bench {
            FAILED(d->CreateShaderResourceView(i.texture.Get(),nullptr,&i.view)))throw std::runtime_error("image");
         return i;
     }
-    Bench() {
-        if(FAILED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c)))throw std::runtime_error("device");
+    explicit Bench(D3D_DRIVER_TYPE driver=D3D_DRIVER_TYPE_WARP) {
+        if(FAILED(D3D11CreateDevice(nullptr,driver,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,nullptr,&c)))throw std::runtime_error("device");
         ComPtr<ID3DBlob> v,p,e;
         if(FAILED(D3DCompile(scene,sizeof scene-1,"scene",nullptr,nullptr,"vs","vs_5_0",0,0,&v,&e)) ||
            FAILED(D3DCompile(scene,sizeof scene-1,"scene",nullptr,nullptr,"ps","ps_5_0",0,0,&p,&e)))
@@ -121,8 +122,47 @@ vr::Eye eye(float yaw=0,float pitch=0,float roll=0,float x=0,float y=0,float z=0
     e.left=-1.05f;e.right=.95f;e.down=-1.02f;e.up=.98f;
     return e;
 }
+int cost(bool software) {
+    side=software?640:2125;
+    Bench b(software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
+    const auto from=eye(3,-4,2,.02f,.01f,-.03f);
+    b.render(from,b.color,b.depth,true);
+    ComPtr<ID3D11Query> clock,at[3];
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+    b.d->CreateQuery(&q,&clock);q.Query=D3D11_QUERY_TIMESTAMP;
+    for(auto& t:at)b.d->CreateQuery(&q,&t);
+    std::vector<double> keep,move;
+    for(int i=0;i<40;++i) {
+        const auto to=eye(3+.05f*i,-4,2,.02f+.001f*i,.01f,-.03f);
+        b.c->Begin(clock.Get());b.c->End(at[0].Get());
+        for(int k=0;k<2;++k)b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
+        b.c->End(at[1].Get());
+        for(int k=0;k<2;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from});
+        b.c->End(at[2].Get());b.c->End(clock.Get());b.c->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[3]{};
+        const auto until=GetTickCount64()+500;
+        const auto read=[&](ID3D11Query* query,void* to,UINT size) {
+            while(b.c->GetData(query,to,size,0)!=S_OK)if(GetTickCount64()>until)return false;else Sleep(1);
+            return true;
+        };
+        if(!read(clock.Get(),&f,sizeof f))return 3;
+        for(int k=0;k<3;++k)if(!read(at[k].Get(),&t[k],sizeof t[k]))return 3;
+        if(t[2]<=t[0]) {std::puts("The graphics card returned no times.");return 4;}
+        if(!f.Disjoint && f.Frequency) {keep.push_back(1000.*double(t[1]-t[0])/double(f.Frequency));move.push_back(1000.*double(t[2]-t[1])/double(f.Frequency));}
+        Sleep(15);
+    }
+    if(keep.empty())return 4;
+    std::sort(keep.begin(),keep.end());std::sort(move.begin(),move.end());
+    const auto show=[](const char* name,const std::vector<double>& v) {
+        std::printf("%s, both eyes. Best %.2f, median %.2f, worst %.2f ms.\n",name,v.front(),v[v.size()/2],v.back());
+    };
+    std::printf("%u x %u per eye, %zu pairs.\n",side,side,keep.size());
+    show("Keep depth",keep);show("Move picture",move);
+    return 0;
+}
 }
 int main(int argc,char** argv) try {
+    if(argc>1 && !std::strcmp(argv[1],"--cost"))return cost(argc>2 && !std::strcmp(argv[2],"--warp"));
     if(!vr::test::software(std::min(argc,2),argv))return 77;
     Bench b;
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
