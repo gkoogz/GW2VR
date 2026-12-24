@@ -1410,7 +1410,7 @@ void polishedPart(const Snapshot& solid) {
     expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,&flat,&mask)) &&
            SUCCEEDED(game.gpu->CreateShaderResourceView(mask.Get(),nullptr,&maskView)),"Dye mask");
     d.Width=d.Height=8;d.ArraySize=6;d.MipLevels=4;d.Format=DXGI_FORMAT_BC1_UNORM;
-    d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+    d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;d.Usage=D3D11_USAGE_IMMUTABLE; // as the game's own files are
     // Green at the second level of every face, blue elsewhere.
     const uint8_t green[8]{0xe0,0x07,0xe0,0x07},blue[8]{0x1f,0,0x1f,0};
     uint8_t top[32];for(int i=0;i<4;++i) std::memcpy(top+8*i,blue,8);
@@ -1433,6 +1433,9 @@ void polishedPart(const Snapshot& solid) {
            exact->textures[5] && exact->textures[5]->cubeMips==2,"Solid polished material was simplified");
     auto count=capture.takeSubstitutes();
     expect(count.polished==1 && !count.simple && !count.missed,"Polished draw miscounted");
+    // What the game can't change is read back once, not for every capture.
+    const auto first=capture.keptImages();
+    capture.nextFrame();
     const auto clip=ClipSource::perspective(lens,1,n,f);
     SurfaceMesh mesh;mesh.parts={{0,clip}};
     auto centre=[&](std::shared_ptr<Material> m) {
@@ -1504,6 +1507,10 @@ void polishedPart(const Snapshot& solid) {
         capture.sample(c,pending);
         c->ClearState();game.wait();capture.resolve(c);
         const auto kept=capture.take(c,pending,read);
+        std::printf("The cube of the place: kept images used %zu in the first capture and %zu in the next, %zu bytes not read back again. ",
+                    first,capture.keptImages(),capture.keptBytes());
+        expect(!first && capture.keptImages()==1 && capture.keptBytes()>=6*24 && kept && kept->textures[5]==exact->textures[5],
+               "An environment cube the game can't change was read back again");
         count=capture.takeSubstitutes();
         std::printf("A polished part that reads the light of its view: kept %u, missed %u, simplified %u. ",count.polished,count.missed,count.simple);
         expect(kept && !kept->program->needsDiffuse && kept->program->cubes==(1u<<5) && kept->textures[5] &&

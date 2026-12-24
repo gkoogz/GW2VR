@@ -290,6 +290,10 @@ private:
     std::shared_ptr<TransientImage> cube(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view) {
         if(!view) return {};
         for(auto& p:planes_) if(p.source.Get()==view && p.result->cubeMips) return p.result;
+        // One cube lights every polished part of a place. If the game can't
+        // change it, it is read back once and not for every capture.
+        if(!intervalLimit_) if(auto kept=immutable_.find(view,sceneLimit-std::min(sceneLimit,bytes_+immutable_.saved())))
+            return kept->cubeMips ? kept : nullptr;
         if(planes_.size()>=2048) return {};
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
         if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE || !cubes::supported(srv.Format)) return {};
@@ -316,6 +320,7 @@ private:
         const size_t bytes=size_t(cubes::pitch(srv.Format,side))*rows;
         if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
         Plane p;
+        p.immutable=!intervalLimit_ && d.Usage==D3D11_USAGE_IMMUTABLE;
         d.Width=side;d.Height=packed?4*rows:rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
         d.Format=srv.Format;
         d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -1264,6 +1269,9 @@ public:
         surfaceTiles_.clear();
         positionTiles_.clear();
     }
+    // Images the game can't change that this capture took from an earlier one.
+    size_t keptImages() const noexcept {return immutable_.hits();}
+    size_t keptBytes() const noexcept {return immutable_.saved();}
     void nextFrame() {
         versions_.reset();
         normals_.reset();
