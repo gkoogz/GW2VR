@@ -236,7 +236,9 @@ class Worker{
 
     static uint64_t bytes(uint64_t width,uint64_t height,bool half,bool open) noexcept {
         const uint64_t full=width*height*4,sent=half?full/4:full;
-        return sent*4/3+(open?2*full+2*sent:0); // the headset's copy, the queue of Windows, two slots
+        // The headset's copy and the two slots stay while the window is parked.
+        // Only the queue of Windows goes with the capture.
+        return sent*4/3+2*sent+(open?2*full:0);
     }
     uint64_t used(const Work* except=nullptr) const noexcept {
         uint64_t sum=0;
@@ -348,7 +350,11 @@ class Worker{
             looked_=now;
             for(auto& w:works_) {
                 const bool alive=w.state.alive,iconic=w.state.iconic;
+                const unsigned width=w.state.width,height=w.state.height;
                 w.state=desk_.state(w.want.window,w.want.pid,w.want.tid);
+                // A minimized window reports the size of its stub on the desktop.
+                // Its queue and its pictures keep theirs, and so does the sum.
+                if(w.state.iconic && width && height) {w.state.width=width;w.state.height=height;}
                 // The list tells the others about both.
                 if(alive!=w.state.alive || iconic!=w.state.iconic)core_.wantList=true;
                 auto& why=w.stream->why;

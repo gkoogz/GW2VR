@@ -111,7 +111,8 @@ struct FakeDesktop:feed::Desktop{
     feed::State state(HWND h,DWORD,DWORD) noexcept override {
         std::lock_guard g(lock);
         const auto& w=all[h];
-        return {w.alive,w.iconic,w.guarded,w.width,w.height};
+        // A minimized window is 160 x 28 for Windows, PROBES.md section 1.
+        return {w.alive,w.iconic,w.guarded,w.iconic?160u:w.width,w.iconic?28u:w.height};
     }
     std::unique_ptr<feed::Session> open(HWND,bool&) noexcept override;
     void compose();                        // one refresh of the monitor
@@ -511,7 +512,8 @@ void failures() {
         require(rig.reader.window(1).stale && rig.reader.window(1).view && !rig.reader.window(3).stale,"And keeps its last picture");
     }
 }
-// 900 x 500 is 1.8 MB: 9.6 MB as an open window, 5.1 MB at half the size.
+// 900 x 500 is 1.8 MB: 9.6 MB as an open window, 5.1 MB at half the size,
+// 6 MB while it is parked with its last picture.
 void big(Rig& rig,int count) {
     for(int n=1;n<=count;++n) {auto& w=rig.desk->all[handle(n)];w.width=900;w.height=500;w.colour=0x102030u*unsigned(n);}
 }
@@ -540,6 +542,41 @@ void grown() {
         for(int i=0;i<100;++i)rig.refresh();
         p=rig.reader.window(77);
         require(p.why==Refusal::None && !p.stale && read(rig.card,p).width==900,"It comes back as soon as there is room");
+    }
+}
+void sums() {
+    {
+        // A parked window keeps its last picture and both slots.
+        Rig rig;
+        big(rig,3);
+        rig.desk->budget=22'000'000;
+        rig.wishes={wish(1,30),wish(2,30)};
+        rig.start();
+        for(int i=0;i<40;++i)rig.refresh();
+        require(rig.shows(1,0x102030) && rig.shows(2,0x204060),"Two fit");
+        rig.wishes[0].perSecond=2;
+        rig.refresh();
+        rig.wishes.push_back(wish(3,30));
+        for(int i=0;i<40;++i)rig.refresh();
+        const auto p=rig.reader.window(3);
+        require(rig.reader.window(1).stale && rig.reader.window(1).view && rig.desk->all[handle(1)].open==0,"The one out of view is parked");
+        require(p.view && !p.stale && p.width==900 && read(rig.card,p).width==450,"What a parked window still holds counts: 6 + 9.6 + 9.6 MB are too much");
+    }
+    {
+        // A minimized window in view keeps everything at its old size.
+        Rig rig;
+        big(rig,2);
+        rig.desk->budget=19'000'000;
+        rig.wishes={wish(1,30)};
+        rig.start();
+        for(int i=0;i<40;++i)rig.refresh();
+        rig.desk->all[handle(1)].iconic=true;
+        for(int i=0;i<20;++i)rig.refresh();
+        require(rig.desk->all[handle(1)].open==1 && rig.reader.window(1).stale,"Minimized, its capture stays");
+        rig.wishes.push_back(wish(2,30));
+        for(int i=0;i<40;++i)rig.refresh();
+        const auto p=rig.reader.window(2);
+        require(p.view && !p.stale && p.width==900 && read(rig.card,p).width==450,"A minimized window counts with the size it had, not with 160 x 28");
     }
 }
 void threads() {
@@ -1034,7 +1071,7 @@ int main(int argc,char** argv) {
     rules();recent();passed("which windows, in which order.");
     rates();passed("rates and budget.");
     nothingLost();sizes();pauses();passed("nothing lost, sizes, pauses.");
-    tiles();failures();grown();passed("small pictures, failures, memory.");
+    tiles();failures();grown();sums();passed("small pictures, failures, memory.");
     threads();passed("threads, start and stop.");
     text();passed("text.");
     // --fakes: nothing of the real desktop, for a PC that somebody is using.
