@@ -182,6 +182,39 @@ void pressure() {
     expect(b.percent()==60 && b.world().eye[1]==EyeExtent{1440,1080} &&
            b.world().eye[0]==EyeExtent{1822,1822},"asymmetric FOV lost");
 }
+void keyedSettings() {
+    const auto folder=std::filesystem::current_path()/("keyed-test-"+std::to_string(GetCurrentProcessId()));
+    std::filesystem::create_directories(folder);
+    const auto ini=folder/"settings.ini",old=folder/"settings.txt";
+    expect(!Settings::stored(folder) && Settings::load(folder).mode==Settings{}.mode,"empty folder is not a profile");
+    {std::ofstream(old)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 2 1 1 100 1\n";}
+    auto s=Settings::load(folder);
+    expect(Settings::stored(folder) && s.mode==1 && s.renderScale==.65f && s.arrowTurn,"v3 profile did not migrate");
+    s.mode=0;s.autoStart=true;s.quickMenu=false;s.iconX=-12.5f;s.aimLead=1;s.nameSize=133.25f;
+    s.keys[size_t(KeyAction::StartStop)]={0x11d,KeyChord::shift};
+    s.keys[size_t(KeyAction::NextMode)]={KeyChord::mouse|4,0};
+    s.keys[size_t(KeyAction::Menu)]={};
+    s.unknown.emplace_back("future.option","a=b");
+    expect(s.write(ini),"save keyed settings");
+    auto r=Settings::load(folder);
+    expect(!r.mode && r.autoStart && !r.quickMenu && r.iconX==-12.5f && r.aimLead==1 && r.nameSize==133.25f &&
+           r.keys==s.keys && r.unknown==s.unknown,"keyed settings round trip");
+    expect(Settings::read(old).mode==1,"the old profile was changed");
+    // A damaged value resets only itself.
+    {std::ofstream(ini)<<"gw2vr 9\r\nmode=7\r\nhudSize=wide\r\nautoStart=1\r\nkey.menu=ctrl+sc\r\nkey.recenter=mouse1\r\nnameSize = 120\r\n";}
+    r=Settings::load(folder);
+    expect(r.mode==Settings{}.mode && r.hudSize==100 && r.autoStart && r.nameSize==120 && r.keys==Settings{}.keys,
+           "damaged value spread");
+    // The backup takes over when the file itself is unreadable.
+    expect(s.write(ini) && s.write(ini),"save twice");
+    {std::ofstream blank(ini);}
+    expect(Settings::load(folder).nameSize==133.25f,"backup was not used");
+    for(const char* text:{"sc00","ctrl+","mouse2","alt+sc1ff","win+sc2f","","sc2g"}) {
+        KeyChord c;
+        expect(!KeyChord::parse(text,c),"invalid key accepted");
+    }
+    std::filesystem::remove_all(folder);
+}
 void persistence() {
     const auto path=std::filesystem::current_path()/("eye-test-"+std::to_string(GetCurrentProcessId())+".txt");
     {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1\n";}
@@ -223,6 +256,7 @@ void persistence() {
     expect(s.write(path),"save custom square");
     s=Settings::read(path);
     std::filesystem::remove(path);
+    std::filesystem::remove(path.string()+".bak");
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
@@ -334,6 +368,7 @@ struct Menu {
 
 int main() try {
     persistence();
+    keyedSettings();
     pressure();spikes();severeLoad();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();

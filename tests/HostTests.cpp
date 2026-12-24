@@ -250,20 +250,21 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     def->Unload();
     if (labRetry) {
         // Normal unload flushes the preset even if its save timer hasn't fired.
-        std::ifstream in(settings);
-        int version, cursor, stereo, immersive, hud, lockHeading, surround, desk;
-        float width, distance, height, strength, focus, worldScale, renderScale;
-        check((in >> version >> width >> distance >> height >> cursor >> stereo >> strength >> focus
-                  >> immersive >> worldScale >> renderScale >> hud >> lockHeading >> surround >> desk)
-                  && version == 3, "missing or incomplete third-person settings");
-        check(immersive == 1 && renderScale == (light ? .42f : sharp ? .9f : .65f), "True VR Mode replaced the selected eye resolution");
-        check(lockHeading == 1 && desk == 1,
+        std::ifstream in(settings.parent_path()/"settings.ini");
+        std::string line;
+        std::map<std::string,std::string> saved;
+        check(std::getline(in,line) && line=="gw2vr 4","settings were not saved by name");
+        while(std::getline(in,line)) if(const auto at=line.find('=');at!=line.npos) saved[line.substr(0,at)]=line.substr(at+1);
+        const auto value=[&](const char* key) {
+            check(saved.count(key)!=0,"a setting is missing from the file");
+            return std::strtof(saved[key].c_str(),nullptr);
+        };
+        const float renderScale=value("renderScale");
+        check(value("immersive")==1 && renderScale==(light ? .42f : sharp ? .9f : .65f), "True VR Mode replaced the selected eye resolution");
+        check(value("lockHeading")==1 && value("desk")==1,
               "True VR Mode did not select headset steering with separate desk heading");
-        int horizontal,detail,effects,origin,pointer,turn,wheel;
-        float back,above,sensitivity;
-        check((in >> horizontal >> detail >> back >> above >> effects >> origin >> pointer >> turn >> sensitivity >> wheel)
-              && origin==(light ? 0 : 2) && wheel==1, "Camera choice failed to migrate or lost legacy wheel flag");
-        if(light) check(back==15.3f && above==9.2f && detail==2 && turn==1,"lost legacy camera preferences");
+        check(value("cameraOrigin")==(light ? 0 : 2) && value("wheelZoom")==1, "Camera choice failed to migrate or lost legacy wheel flag");
+        if(light) check(value("behind")==15.3f && value("above")==9.2f && value("detail")==2 && value("arrowTurn")==1,"lost legacy camera preferences");
         std::printf("PASS: Depth Mode and True VR Mode started XR independently. True VR Mode uses automatic steering at %.0f%%.\n",renderScale*100);
     }
     check(render.empty() && keys.empty() && escape.empty() && contextMenus.empty() && events.empty(),

@@ -2,12 +2,154 @@
 #include "EyeResolution.h"
 #include "HudPlacement.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <locale>
+#include <variant>
 #include <windows.h>
 
 namespace vr {
+namespace {
+using Slot=std::variant<bool*,float*,unsigned*,KeyChord*>;
+// The only list of stored names. Reading, writing and defaults follow it.
+template<class Visit> void fields(Settings& s,Visit&& at) {
+    at("mode",&s.mode); at("autoStart",&s.autoStart); at("quickMenu",&s.quickMenu);
+    at("showIcon",&s.showIcon); at("iconPlace",&s.iconPlace); at("iconSlots",&s.iconSlots);
+    at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
+    at("performance",&s.performance); at("focusNotice",&s.focusNotice);
+    at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle);
+    at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery);
+    at("key.menu",&s.keys[size_t(KeyAction::Menu)]);
+    at("key.recenter",&s.keys[size_t(KeyAction::Recenter)]);
+    at("key.startStop",&s.keys[size_t(KeyAction::StartStop)]);
+    at("key.fullScreen",&s.keys[size_t(KeyAction::FullScreen)]);
+    at("key.nextMode",&s.keys[size_t(KeyAction::NextMode)]);
+    at("key.performance",&s.keys[size_t(KeyAction::Performance)]);
+    at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
+    at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
+    at("adaptiveWorld",&s.adaptiveWorld); at("worldScale",&s.worldScale);
+    at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion);
+    at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
+    at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
+    at("menus",&s.menus); at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
+    at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
+    at("horizontal",&s.horizontal);
+    at("keyboard",&s.keyboard); at("keyboard.right",&s.keyboardPlace.right);
+    at("keyboard.forward",&s.keyboardPlace.forward); at("keyboard.down",&s.keyboardPlace.down);
+    at("keyboard.width",&s.keyboardPlace.width);
+    at("screen.width",&s.width); at("screen.distance",&s.distance); at("screen.height",&s.height);
+    at("cursor",&s.cursor); at("hud",&s.hud); at("stereo",&s.stereo);
+    at("strength",&s.strength); at("focus",&s.focus); at("surround",&s.surround);
+    at("lockHeading",&s.lockHeading); at("desk",&s.desk); at("behind",&s.behind);
+    at("above",&s.above); at("wheelZoom",&s.wheelZoom);
+}
+template<class T> bool number(const std::string& text,T& out) {
+    T value{};
+    const auto end=text.data()+text.size();
+    const auto got=std::from_chars(text.data(),end,value);
+    if(got.ec!=std::errc{} || got.ptr!=end) return false;
+    out=value;
+    return true;
+}
+bool assign(const Slot& slot,const std::string& text) {
+    if(auto p=std::get_if<bool*>(&slot)) {
+        if(text!="0" && text!="1") return false;
+        **p=text=="1";
+        return true;
+    }
+    if(auto p=std::get_if<float*>(&slot)) {
+        float value{};
+        if(!number(text,value) || !std::isfinite(value)) return false;
+        **p=value;
+        return true;
+    }
+    if(auto p=std::get_if<unsigned*>(&slot)) return number(text,**p);
+    return KeyChord::parse(text,**std::get_if<KeyChord*>(&slot));
+}
+std::string shown(const Slot& slot) {
+    if(auto p=std::get_if<bool*>(&slot)) return **p?"1":"0";
+    if(auto p=std::get_if<unsigned*>(&slot)) return std::to_string(**p);
+    if(auto p=std::get_if<KeyChord*>(&slot)) return (*p)->text();
+    char text[48];
+    const auto end=std::to_chars(text,text+sizeof text,**std::get_if<float*>(&slot));
+    return {text,end.ptr};
+}
+std::string trimmed(std::string text) {
+    const auto first=text.find_first_not_of(" \t\r");
+    if(first==std::string::npos) return {};
+    return text.substr(first,text.find_last_not_of(" \t\r")-first+1);
+}
+Settings keyed(std::istream& in) {
+    Settings s;
+    std::vector<std::pair<const char*,Slot>> known;
+    fields(s,[&](const char* key,auto* at){known.emplace_back(key,Slot(at));});
+    std::string line;
+    while(std::getline(in,line)) {
+        if(line.size()>512) continue;
+        const auto split=line.find('=');
+        if(split==std::string::npos) continue;
+        const auto key=trimmed(line.substr(0,split)),value=trimmed(line.substr(split+1));
+        const auto found=std::find_if(known.begin(),known.end(),[&](const auto& k){return key==k.first;});
+        // A damaged value keeps the default of that one field.
+        if(found!=known.end()) assign(found->second,value);
+        else if(!key.empty() && s.unknown.size()<256) s.unknown.emplace_back(key,value);
+    }
+    s.clamp();
+    return s;
+}
+bool isKeyed(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    std::string word;
+    return in >> word && word=="gw2vr";
+}
+}
+
+std::string KeyChord::text() const {
+    if(!code) return "none";
+    std::string out;
+    if(mods&ctrl) out+="ctrl+";
+    if(mods&alt) out+="alt+";
+    if(mods&shift) out+="shift+";
+    char key[16];
+    if(code&mouse) std::snprintf(key,sizeof key,"mouse%u",unsigned(code&0xff));
+    else std::snprintf(key,sizeof key,"%s%02x",code&extended?"ex":"sc",unsigned(code&0xff));
+    return out+key;
+}
+
+bool KeyChord::parse(const std::string& text,KeyChord& out) {
+    KeyChord c;
+    if(text=="none") {out=c;return true;}
+    size_t at=0;
+    for(;;) {
+        const auto plus=text.find('+',at);
+        if(plus==std::string::npos) break;
+        const auto word=text.substr(at,plus-at);
+        if(word=="ctrl") c.mods|=ctrl;
+        else if(word=="alt") c.mods|=alt;
+        else if(word=="shift") c.mods|=shift;
+        else return false;
+        at=plus+1;
+    }
+    const auto key=text.substr(at);
+    unsigned value{};
+    const auto digits=[&](size_t skip,int base) {
+        const auto end=key.data()+key.size();
+        const auto got=std::from_chars(key.data()+skip,end,value,base);
+        return key.size()>skip && got.ec==std::errc{} && got.ptr==end && value && value<=0xff;
+    };
+    if(key.rfind("mouse",0)==0) {
+        if(!digits(5,10) || value<3 || value>5) return false; // Never left or right.
+        c.code=uint16_t(mouse|value);
+    } else if(key.rfind("sc",0)==0 || key.rfind("ex",0)==0) {
+        if(!digits(2,16)) return false;
+        c.code=uint16_t((key[0]=='e'?extended:0)|value);
+    } else return false;
+    out=c;
+    return true;
+}
+
 void Settings::clamp() {
     const Settings defaults;
     auto safe = [](float value, float low, float high, float fallback) {
@@ -29,6 +171,13 @@ void Settings::clamp() {
     // Value 1 used to mean a second form of fixed zoom. All old fixed
     // presets now use wheel control. Preserve the v3 fields for rollback.
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
+    if(mode>2) mode=defaults.mode;
+    if(iconPlace>2) iconPlace=defaults.iconPlace;
+    if(!iconSlots || iconSlots>30) iconSlots=defaults.iconSlots;
+    iconX=safe(iconX,-8000.f,8000.f,0.f);
+    iconY=safe(iconY,-8000.f,8000.f,0.f);
+    interfaceScale=safe(interfaceScale,.5f,4.f,1.f);
+    if(aimLead>2) aimLead=defaults.aimLead;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);
     cursorSpeed=safe(cursorSpeed,50.f,300.f,defaults.cursorSpeed);
@@ -39,7 +188,27 @@ void Settings::clamp() {
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
 }
 
+bool Settings::stored(const std::filesystem::path& folder) {
+    std::error_code ec;
+    for(const auto name:{L"settings.ini",L"settings.ini.bak",L"settings.txt"})
+        if(std::filesystem::exists(folder/name,ec)) return true;
+    return false;
+}
+
+Settings Settings::load(const std::filesystem::path& folder) {
+    const auto file=folder/L"settings.ini",backup=folder/L"settings.ini.bak";
+    if(isKeyed(file)) return read(file);
+    if(isKeyed(backup)) return read(backup);
+    return read(folder/L"settings.txt");
+}
+
 Settings Settings::read(const std::filesystem::path& path) {
+    if(isKeyed(path)) {
+        std::ifstream in(path);
+        std::string header;
+        std::getline(in,header);
+        return keyed(in);
+    }
     Settings s;
     std::ifstream in(path);
     in.imbue(std::locale::classic());
@@ -124,6 +293,8 @@ Settings Settings::read(const std::filesystem::path& path) {
         s.skillDrop=HudPlacement::defaultDrop;
         s.hudCurve=HudPlacement::defaultCurve;
     }
+    // Older files do not say whether Depth Mode was used last.
+    s.mode=s.cameraOrigin==2?1:2;
     s.clamp();
     return s;
 }
@@ -134,16 +305,18 @@ bool Settings::write(const std::filesystem::path& path) const {
     tmp += L".tmp";
     std::ofstream out(tmp, std::ios::trunc);
     out.imbue(std::locale::classic());
-    out << "3\n" << width << ' ' << distance << ' ' << height << ' ' << cursor
-        << ' ' << stereo << ' ' << strength << ' ' << focus << '\n'
-        << immersive << ' ' << worldScale << ' ' << renderScale << ' ' << hud << '\n'
-        << lockHeading << ' ' << surround << ' ' << desk << ' ' << horizontal << ' ' << detail
-        << ' ' << behind << ' ' << above << ' ' << effects
-        << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
-        << ' ' << wheelZoom << ' ' << eyePixels << '\n'
-        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << " 1 " << menus << ' ' << cursorSpeed << '\n'
-        << keyboard << ' ' << keyboardPlace.right << ' ' << keyboardPlace.forward << ' ' << keyboardPlace.down << ' ' << keyboardPlace.width << ' ' << smoothMotion << '\n';
+    out << "gw2vr 4\n";
+    auto copy=*this;
+    fields(copy,[&](const char* key,auto* at){out << key << '=' << shown(Slot(at)) << '\n';});
+    for(const auto& [key,value]:unknown) out << key << '=' << value << '\n';
     out.close();
-    return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if(!out) return false;
+    // The previous file stays as a backup in case the new one is damaged.
+    if(isKeyed(path)) {
+        auto backup=path;
+        backup += L".bak";
+        if(ReplaceFileW(path.c_str(),tmp.c_str(),backup.c_str(),REPLACEFILE_IGNORE_MERGE_ERRORS,nullptr,nullptr)) return true;
+    }
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 }

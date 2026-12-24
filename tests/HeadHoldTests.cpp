@@ -56,6 +56,7 @@ void storedGain() {
     settings.turnSensitivity=std::numeric_limits<float>::quiet_NaN();
     settings.clamp();
     require(settings.turnSensitivity==100.f,"Invalid mouse scale");
+    fs::remove(folder/"settings.txt.bak");
     require(fs::remove(path) && fs::remove(folder),"Unable to remove test fixture");
 }
 struct World {

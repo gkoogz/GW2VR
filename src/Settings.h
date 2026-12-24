@@ -1,9 +1,29 @@
 #pragma once
+#include <array>
+#include <cstdint>
 #include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
 #include "HudPlacement.h"
 #include "DeskWindow.h"
 
 namespace vr {
+// One key or side mouse button with modifiers. Scan codes follow the
+// physical key, so a binding survives a keyboard layout change.
+struct KeyChord {
+    static constexpr uint16_t extended=0x100, mouse=0x200; // mouse + 3, 4 or 5
+    static constexpr uint8_t ctrl=1, alt=2, shift=4;
+    uint16_t code{};
+    uint8_t mods{};
+    explicit operator bool() const { return code!=0; }
+    bool operator==(const KeyChord& o) const { return code==o.code && mods==o.mods; }
+    bool operator!=(const KeyChord& o) const { return !(*this==o); }
+    std::string text() const; // "ctrl+alt+sc2f", "none"
+    static bool parse(const std::string&,KeyChord&);
+};
+enum class KeyAction : unsigned { Menu, Recenter, StartStop, FullScreen, NextMode, Performance, Count };
+
 struct Settings {
     float width = 2.8f;    // metres
     float distance = 2.0f;
@@ -44,9 +64,37 @@ struct Settings {
     DeskWindow::Place keyboardPlace;
     bool smoothMotion = true; // Fill the time between two poses of the game.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
+
+    // Version 4 fields, stored by name in settings.ini.
+    unsigned mode = 2;          // Last VR mode: 0 Depth, 1 True VR Orbit, 2 True VR Fixed.
+    bool autoStart = false;     // Start VR in the last mode when a headset is connected.
+    bool quickMenu = true;      // Small start / stop window at character select.
+    bool showIcon = true;
+    unsigned iconPlace = 0;     // 0 below the game's menu icons, 1 after them, 2 custom.
+    unsigned iconSlots = 11;    // Icons in the game's own row, for place 1.
+    float iconX = 0.f, iconY = 0.f; // Offset in pixels at interface scale 1.
+    float interfaceScale = 1.f; // Last scale seen in a world, for character select.
+    bool performance = false;   // Small performance display.
+    bool focusNotice = true;    // Say in the headset that the game lost focus.
+    bool menuGuard = true;      // Pause head steering while a right-click menu is open.
+    unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
+    bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
+    bool headThread = false;    // Experimental: own thread and rate for head motion.
+    bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
+    bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
+    std::array<KeyChord,size_t(KeyAction::Count)> keys{{
+        {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},
+        {0x30,KeyChord::ctrl|KeyChord::alt},{},{}}};
+    std::vector<std::pair<std::string,std::string>> unknown; // Kept for newer builds.
+
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
+    // Reads version 4 or the positional versions 1 to 3.
     static Settings read(const std::filesystem::path&);
+    // settings.ini, its backup, then the settings.txt of older builds, which
+    // is never written again so that an older build still starts with it.
+    static Settings load(const std::filesystem::path& folder);
+    static bool stored(const std::filesystem::path& folder);
     bool write(const std::filesystem::path&) const;
 };
 }

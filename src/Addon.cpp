@@ -1649,8 +1649,8 @@ void load(AddonAPI_t* api) {
             const char* root = api->Paths_GetAddonDirectory("GW2VR");
             if (root && *root) {
                 auto dir = std::filesystem::u8path(root);
-                a.file = dir / "settings.txt";
-                if (std::filesystem::exists(a.file)) a.settings = Settings::read(a.file);
+                a.file = dir / "settings.ini";
+                if (Settings::stored(dir)) a.settings = Settings::load(dir);
                 std::error_code ec;
                 std::filesystem::create_directories(dir, ec);
                 a.saveError = bool(ec);
