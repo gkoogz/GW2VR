@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace vr {
 // The recentred room a pose was measured in.
@@ -54,6 +55,7 @@ struct WorldPair {
     unsigned sequence{};
     bool held{},heading{};
     double started{};
+    double captured{};    // when a live scene was captured, on the clock of started
     StereoPacing::Work::Import packet{}; // measurements of exactly this pair
 };
 
@@ -122,6 +124,15 @@ public:
         std::lock_guard guard(lock_);
         return std::exchange(status_.parts,{});
     }
+    // What came in with one pair, oldest first. Also for a pair that was
+    // overtaken before it could be shown. Ask once per refresh.
+    StereoPacing::Work::Import takeImport() {
+        std::lock_guard guard(lock_);
+        if(imports_.empty())return {};
+        const auto first=imports_.front();
+        imports_.erase(imports_.begin());
+        return first;
+    }
     // Leave more of the GPU to the headset thread, in refreshes per pair.
     void ease(unsigned refreshes) noexcept {ease_=refreshes;}
     // Stop early after a problem. ended() tells when nothing is held any more.
@@ -138,7 +149,7 @@ public:
     bool ended() const noexcept {return ended_;}
     Pairs pairs;
 #ifdef GW2VR_TEST_HANDOFF
-    inline static std::atomic<unsigned> testDelayMs{},testFailAt{};
+    inline static std::atomic<unsigned> testDelayMs{},testFailAt{},testSkipped{};
 #endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
@@ -149,6 +160,7 @@ private:
     std::shared_ptr<const WorldRequest> request_=std::make_shared<const WorldRequest>();
     Status status_{};
     std::string reason_;
+    std::vector<StereoPacing::Work::Import> imports_;
     uint64_t serial_{},revision_{};
     std::atomic<float> measured_{};
     std::atomic<unsigned> ease_{};
@@ -317,6 +329,7 @@ private:
         bool live=false;
         if(q.prepare) {
             live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry) && q.geometry;
+            pair.captured=CameraTrack::now()-lab::ageMs;
             eyes.optics(q.optics);
         }
         {
@@ -353,6 +366,12 @@ private:
         pair.seat=eyes.seat();
         pair.sequence=consumedBatch.load();
         pair.packet=eyes.takeImport();
+        {
+            std::lock_guard guard(lock_);
+            // Pairs come at most every second refresh, so this stays short.
+            if(imports_.size()>=16)imports_.erase(imports_.begin());
+            imports_.push_back(pair.packet);
+        }
         return true;
     }
 };

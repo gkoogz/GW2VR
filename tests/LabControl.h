@@ -670,7 +670,7 @@ struct Control {
     void steer(AddonAPI_t* api,bool worldReady,bool locked,bool visible) {
         const auto now=GetTickCount64();
         if(!headInput.on()) return;
-        const auto age=ageMs.load();
+        const auto age=steeringAge();
         const auto report=surfaceReport.load();
         const auto progress=headInput.autoAim()?CameraDrive::progressAge(now,report.progressedAt,age):age;
         const char* blocked=mapPaused ? (feedGap ? "Waiting for the world." : "Map open.") :

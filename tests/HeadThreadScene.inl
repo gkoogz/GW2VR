@@ -110,6 +110,94 @@ void pace() {
     bool useful=true;
     for(int i=0;i<900 && useful;++i,now+=25)useful=same.shown(now,now,12.5f,true);
     expect(!useful,"A thread without a gain was kept");
+    // The same while another program has the graphics card proves nothing,
+    // but the headset still gets its room. Judge again after the return.
+    HeadPace busy;
+    now=display=1000;
+    for(int i=0;i<900;++i,now+=25)
+        expect(busy.shown(now,display+=25,12.5f,true,false),"Another program's load ended the thread");
+    expect(busy.ease()==2,"The headset got no room under another program's load");
+    int left=0;
+    while(left<900 && busy.shown(now,display+=25,12.5f,true)) {++left;now+=25;}
+    expect(left>390 && left<410,"The thread was not judged on its own time after the return");
+}
+
+// Depth Mode with a capture on its way, as LabControl parks True VR. The
+// producer resumes at once only if that capture is still taken. The picture
+// from before must not come back as the live world.
+void park(Session& session,World& world) {
+    lab::staleAfterMs=650;
+    for(int i=0;i<3;++i) {
+        lab::show=false;
+        session.selectGeometry(false);
+        waitFor(session,[&]{return session.status().projected && !lab::shown;},"Depth Mode did not start");
+        Sleep(60); // the last request for True VR is long gone
+        const auto id=world.next++;
+        world.publish(id);
+        waitFor(session,[&]{return canRecapture(id);},"Depth Mode left a capture behind");
+        Sleep(700);
+        const auto next=world.next++;
+        lab::show=true;
+        session.selectGeometry(true);
+        world.publish(next);
+        waitFor(session,[&] {
+            const auto shown=lab::shown.load();
+            expect(!shown || shown==next,"The world from before Depth Mode came back");
+            return shown==next && session.status().projected;
+        },"A scene was not shown after Depth Mode");
+    }
+    lab::staleAfterMs=60000;
+}
+// The world stops for a while. The age that steering uses goes on.
+void age(Session& session,World& world) {
+    const auto published=GetTickCount64();
+    world.scene(session);
+    WorldThread::testDelayMs=700;
+    unsigned most=0;
+    waitFor(session,[&] {
+        const unsigned started=lab::ageMs,now=lab::steeringAge();
+        const auto real=unsigned(GetTickCount64()-published);
+        expect(now<=real+50,"Steering uses an age before the scene was made");
+        if(lab::ageMs==started && now>started)most=std::max(most,now-started);
+        return most>=400;
+    },"The age of the shown scene stood still with the world");
+    WorldThread::testDelayMs=0;
+    std::printf("A scene grew %u ms older on display within one world pair.\n",most);
+    world.scene(session);
+}
+// Pairs overtaken by the next one while the headset thread is held up. The
+// scenes that came in with them must still be reported, each one once.
+void overtaken(Session& session,World& world) {
+    unsigned serial=session.status().pacing.serial,imports=0,scenes=0,unread=0;
+    const auto window=[&] {
+        const auto p=session.status().pacing;
+        if(!p.serial || p.serial==serial)return false;
+        unread+=p.serial-serial-1; // reports this thread was too late for
+        serial=p.serial;imports+=p.imports;
+        return true;
+    };
+    waitFor(session,window,"No pacing report");
+    imports=unread=0;
+    const unsigned before=WorldThread::testSkipped;
+    WorldThread::testDelayMs=100;
+    for(;scenes<12;++scenes) {
+        const auto id=world.next++;
+        world.publish(id);
+        waitFor(session,[&]{window();return importedBatch==id || consumedBatch==id;},"A scene was not taken");
+        // The pair with this scene is under way. Ask for the next one, then
+        // look away until both are finished.
+        fake::onNextPair([]{fake::onNextPair([]{Sleep(450);});});
+        waitFor(session,[&]{window();return consumedBatch==id;},"A scene was not drawn");
+    }
+    WorldThread::testDelayMs=0;
+    const unsigned lost=WorldThread::testSkipped-before;
+    Sleep(200);
+    window();
+    // One scene is reported per refresh, so a slow display may need another report.
+    for(int i=0;i<3 && (!i || imports<scenes);++i)waitFor(session,window,"No pacing report after the scenes");
+    std::printf("%u scenes, %u pairs overtaken, %u imports reported, %u reports unread.\n",scenes,lost,imports,unread);
+    expect(lost>0,"No pair was overtaken");
+    expect(imports==scenes || (unread && imports<scenes),"The report misses scenes of overtaken pairs");
 }
 
 void step(const char* what) {
@@ -171,6 +259,12 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::printf("%.1f pictures, %.1f worlds per second, age %.0f ms.\n",rate.shown,rate.world,rate.ageMs);
     expect(rate.world>1 && rate.shown>2.5f*rate.world,"The headset waits for the world");
     WorldThread::testDelayMs=0;
+    step("Overtaken pairs");
+    overtaken(session,world);
+    step("Age of a stalled world");
+    age(session,world);
+    step("Depth Mode and back");
+    park(session,world);
     step("Restarts");
     // A new scene while running, then two complete restarts.
     world.scene(session);
@@ -194,6 +288,8 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     settings.immersive=false;session.configure(settings);
     waitFor(session,[]{return !lab::shown && fake::lastFrame().layer==fake::Layer::Mono;},"Screen mode kept the world");
     settings.immersive=true;session.configure(settings);
+    // A scene from before the screen is gone would never be shown.
+    waitFor(session,[]{return fake::lastFrame().layer==fake::Layer::Projection;},"Screen mode did not end");
     Sleep(30);
     world.scene(session);world.scene(session);
     observe(session); // the same centre as before, so later pictures compare

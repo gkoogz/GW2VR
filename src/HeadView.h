@@ -17,8 +17,10 @@ class HeadPace {
 public:
     static constexpr double judgeMs=10000,easeMs=2000;
     // One displayed refresh. Times in milliseconds. False when the headset
-    // hardly shows more pictures than the world delivers.
-    bool shown(double now,double displayAt,float periodMs,bool newPair) noexcept {
+    // hardly shows more pictures than the world delivers. While another
+    // program loads the graphics card that proves nothing about the thread,
+    // but the headset still gets its room.
+    bool shown(double now,double displayAt,float periodMs,bool newPair,bool ownLoad=true) noexcept {
         if(!windowStart_ || now<last_ || now-last_>500) {
             windowStart_=easeStart_=now;shown_=pairs_=missed_=frames_=calm_=0;
         } else if(periodMs>0) {
@@ -34,6 +36,7 @@ public:
             else if(late<.005f && ease_ && ++calm_>=5) {--ease_;calm_=0;}
             easeStart_=now;missed_=frames_=0;
         }
+        if(!ownLoad) {windowStart_=now;shown_=pairs_=0;}
         if(now-windowStart_<judgeMs)return true;
         const bool good=pairs_<20 || shown_>=1.2*pairs_;
         windowStart_=now;shown_=pairs_=0;
@@ -115,6 +118,9 @@ public:
     const WorldPair* newest(WorldThread& world,bool& fresh) {
         int old=-1;
         const int next=world.pairs.take(old);
+#ifdef GW2VR_TEST_HANDOFF
+        WorldThread::testSkipped=unsigned(world.pairs.counts().skipped);
+#endif
         if(old>=0)rests_.push_back({old,unmarked_?marked_+1:marked_});
         fresh=next!=slot_ || old>=0;
         slot_=next;
