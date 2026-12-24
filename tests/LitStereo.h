@@ -2189,7 +2189,9 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     float area=r.dx.x*r.dy.y-r.dy.x*r.dx.y;
     // At a glancing angle a highlight outside says little about inside.
     // Far figures shift by less than a pixel or two between the views.
-    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z));
+    // Grass and feet stand close to the ground they hide. The tiles
+    // around them already know its light.
+    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z))*smoothstep(.7,1.6,z-readZ(uv)*zFar);
     if(abs(area)<1e-4 || strength==0) return estimate;
     float2 a=float2(r.dy.y,-r.dx.y)/area,b=float2(-r.dy.x,r.dx.x)/area;
     float slack=dot(abs(r.slope),1);
@@ -2199,10 +2201,16 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     float3 seen=0,material=0;
     float total=0;
     float2 from=uv*sourceSize-.5;
-    [loop] for(int i=0;i<24;++i) {
-        int ring=i>>3;
+    float share=1;
+    [loop] for(uint i=0;i<12;++i) {
+        uint ring=i>>2;
+        // Look further out only as far as the nearer ring saw no ground.
+        if(i>0 && (i&3)==0) {
+            share=(ring==1?.25:.05)*saturate(1-total);
+            if(share<=0) break;
+        }
         float2 way;
-        sincos((i&7)*.785398+ring*.392699,way.y,way.x);
+        sincos((i&3)*1.570796+ring*.785398,way.y,way.x);
         float2 off=way*(ring==0?2.5:ring==1?6:15);
         float2 tap=uv+off/sourceSize,o=a*off.x+b*off.y;
         float2 eye=(at+.5+o)/targetSize;
@@ -2211,8 +2219,8 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
         float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-d*(1+change));
         if(any(gap>d*(.012+.05*abs(change)+slack))) continue;
         float4 game=gameTap(from+off,z/inverse,dz/inverse);
-        float weight=ring==0?1:ring==1?.25:.05,w=weight*game.a;
-        seen+=weight*game.rgb;
+        float w=share*game.a;
+        seen+=share*game.rgb;
         material+=w/3*(eyeMaterial.SampleLevel(skyLinear,eye,0).rgb+eyeMaterial.SampleLevel(skyLinear,eye-streak,0).rgb+
                        eyeMaterial.SampleLevel(skyLinear,eye+streak,0).rgb);
         total+=w;
@@ -2458,7 +2466,7 @@ R"hlsl(
                 extension=lerp(extension,air.rgb,air.a);
             }
             coarse*=supported;
-            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
+            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ-.7)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
         if(!inside(uv)) return float4(extension,1);
