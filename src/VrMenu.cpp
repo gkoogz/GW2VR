@@ -332,6 +332,8 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     }
     out.changed|=check("Say when the game is not in front",s.focusNotice,
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
+    out.changed|=check("Show the VR notice on the monitor",s.flatNotice,
+        "A card in the middle of the monitor with a button to exit VR. The headset never shows it.");
     section("Keyboard camera");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
@@ -640,6 +642,11 @@ VrMenu::Bar VrMenu::sharedBar(IconRect& at) {
     if(w->LastFrameActive<ImGui::GetFrameCount()-2 || w->Size.x<=0 || w->Size.y<=0) return Bar::Hidden;
     at={w->Pos.x,w->Pos.y,w->Size.x,w->Size.y};
     return Bar::Shown;
+}
+
+bool VrMenu::over(float l,float t,float r,float b) {
+    const auto* w=ImGui::FindWindowByName("GW2 VR");
+    return w && w->Active && w->Pos.x<r && w->Pos.x+w->Size.x>l && w->Pos.y<b && w->Pos.y+w->Size.y>t;
 }
 
 void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWish& out) {

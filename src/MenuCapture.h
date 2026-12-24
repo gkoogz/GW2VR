@@ -14,6 +14,8 @@ public:
     void update(ID3D11Device*,ID3D11DeviceContext*,const ImDrawData*,unsigned width,unsigned height,
                 MenuFeed&,uint64_t now) noexcept;
     void stop(MenuFeed&) noexcept;
+    // Draws straight onto a picture and keeps what is there. No feed involved.
+    void onto(ID3D11Device*,ID3D11DeviceContext*,ID3D11RenderTargetView*,const ImDrawData&,unsigned width,unsigned height) noexcept;
     unsigned updates() const noexcept {return updates_;}
 private:
     static constexpr uint64_t intervalMs=24; // at most about 40 images a second
