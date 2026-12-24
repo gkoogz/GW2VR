@@ -131,6 +131,8 @@ private:
     size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
     std::array<std::atomic<unsigned>,15> simpleWhy_{}; // by Refusal
+    std::array<std::atomic<unsigned>,17> ownLost_{}; // failed tries of polished() by texture slot, 16: another input
+    int lastLost_{-1};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -865,11 +867,13 @@ public:
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
                 MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
         if(!overlay && !surface && polished(c)) {
+            lastLost_=-1;
             sample(c,pending,overlay,surface,programsFrom,pages,true);
             polished(c,bool(pending.data));
             if(pending.data) {++polishedDraws_;return;}
             pending={};
             ++polishedMisses_;
+            ++ownLost_[lastLost_<0 ? 16 : lastLost_];
         }
         sample(c,pending,overlay,surface,programsFrom,pages,false);
     }
@@ -907,9 +911,24 @@ public:
     struct Substitutes {
         unsigned polished{},missed{},simple{};
         std::array<unsigned,refusals> why{};
+        std::array<unsigned,17> lost{}; // missed, by the texture slot that could not be copied
         void add(const Substitutes& more) noexcept {
             polished+=more.polished;missed+=more.missed;simple+=more.simple;
             for(unsigned i=0;i<refusals;++i) why[i]+=more.why[i];
+            for(unsigned i=0;i<lost.size();++i) lost[i]+=more.lost[i];
+        }
+        // "t5 12, another input 1", the most frequent first.
+        void losses(char* out,size_t bytes) const noexcept {
+            if(bytes) *out=0;
+            auto left=lost;
+            for(int n=0;;) {
+                unsigned top=0;
+                for(unsigned i=1;i<left.size();++i) if(left[i]>left[top]) top=i;
+                if(!left[top] || n<0 || size_t(n)+32>bytes) return;
+                if(top<16) n+=std::snprintf(out+n,bytes-n,"%st%u %u",n?", ":"",top,left[top]);
+                else n+=std::snprintf(out+n,bytes-n,"%sanother input %u",n?", ":"",left[top]);
+                left[top]=0;
+            }
         }
         // "loop 2100, cube 40", the most frequent first.
         void causes(char* out,size_t bytes) const noexcept {
@@ -927,6 +946,7 @@ public:
     Substitutes takeSubstitutes() noexcept {
         Substitutes s{polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
         for(unsigned i=0;i<refusals;++i) s.why[i]=simpleWhy_[i].exchange(0);
+        for(unsigned i=0;i<s.lost.size();++i) s.lost[i]=ownLost_[i].exchange(0);
         return s;
     }
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
@@ -1067,7 +1087,7 @@ public:
                     lost(*program,v.Get(),i,surface,!v?2:overlayBytes_>=(15u<<20)?3:4);
 #endif
 #endif
-                    ++lostSlot_[i];return;
+                    ++lostSlot_[i];lastLost_=int(i);return;
                 }
             }
         }

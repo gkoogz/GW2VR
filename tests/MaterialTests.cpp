@@ -1543,6 +1543,9 @@ void polishedPart(const Snapshot& solid) {
     char causes[120];count.causes(causes,sizeof causes);
     std::printf("A polished part without its cube: %s. ",causes);
     expect(!std::strcmp(causes,"exact inputs missing 1"),"Wrong reason for the fallback");
+    char losses[120];count.losses(losses,sizeof losses);
+    std::printf("Its own material failed for: %s. ",losses);
+    expect(!std::strcmp(losses,"t5 1"),"The input that could not be copied is not named");
     // Three tries in a row failed: the next draws don't pay for another.
     for(int i=0;i<4;++i) run(nullptr);
     count=capture.takeSubstitutes();

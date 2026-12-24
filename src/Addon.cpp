@@ -648,6 +648,11 @@ struct Addon {
                     windowStats.serial,m.pairs,float(m.blended)/m.pairs,float(m.seated)/m.pairs,m.snapped,m.carry,m.span/m.pairs,
                     used.polished,used.missed,used.simple);
                 api->Log(LOGL_INFO,title,line);
+                if(used.missed) {
+                    char losses[200];used.losses(losses,sizeof losses);
+                    std::snprintf(line,sizeof line,"Own material missed %u. Tries by the input that could not be copied: %s.",windowStats.serial,losses);
+                    api->Log(LOGL_INFO,title,line);
+                }
                 if(used.simple) {
                     char causes[200];used.causes(causes,sizeof causes);
                     std::snprintf(line,sizeof line,"Simplified materials %u. Draws by the reason their own program was refused: %s.",windowStats.serial,causes);
