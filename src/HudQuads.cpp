@@ -30,7 +30,7 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
        !(vs[0]>0 && vs[5]>0) || !agrees(vs[0]*w,vs[5]*h) ||
        !agrees(vs[1],0) || !agrees(vs[4],0) || !agrees(vs[12],0) || !agrees(vs[13],0) ||
        !agrees(vs[15],1))return no(HudReject::Layout);
-    float metres=0;
+    float metres=0,band=-1;
     if(!combat){
         // Require independent agreement on viewport, projection and clip
         // planes. The masked fill has a fraction before the range pair.
@@ -43,6 +43,7 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
            !(ps[k]>0 && ps[k+1]>=0 && ps[k+1]<=256))return no(HudReject::Range);
         metres=(ps[k]+ps[k+1])*(farMetres/ps[7]);
         if(!(metres>.25f && metres<farMetres))return no(HudReject::Range);
+        band=ps[k+1]*(farMetres/ps[7]);
     }
     for(unsigned i=0;i<4;++i){
         const auto& v=vertex[i];
@@ -80,7 +81,7 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
     }
     auto pixel=[](float p,unsigned n){return unsigned(std::clamp(p,0.f,float(n))+.5f);};
     out={pixel(l,w),pixel(t,h),pixel(r,w),pixel(b,h),metres};
-    out.kind=kind;
+    out.kind=kind;out.band=band;
     out.edges=uint8_t((l<-.5f)|((t<-.5f)<<1)|((r>w+.5f)<<2)|((b>h+.5f)<<3));
     // A number's animation origin differs from its glyph bounds. The
     // game's origin is shared even as the number grows, fades and rises.

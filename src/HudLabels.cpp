@@ -488,7 +488,7 @@ std::vector<Plate> plates(const HudFrame& f) {
     std::vector<Plate> out;
     for(unsigned i=0;i<f.nativeLabels;++i) {
         const auto& a=f.labels[i];
-        if(!a.contact.present())continue;
+        if(!a.contact.present() || a.unseen)continue;
         const Box b=Box{int(a.left/4),int(a.top/4),int((a.right+3)/4),int((a.bottom+3)/4)};
         const int line=a.kind==WorldCaption::Kind::Text ? b.height():0;
         auto known=std::find_if(out.begin(),out.end(),[&](const Plate& p){
@@ -545,6 +545,10 @@ void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
         a.left=unsigned(4*m.l);a.top=unsigned(4*m.t);
         a.right=std::min(f.width,unsigned(4*m.r));a.bottom=std::min(f.height,unsigned(4*m.b));
         a.kind=WorldCaption::Kind::Art;a.region=0;a.isolated=isolated;a.ink={};a.glyphs=0;
+        a.order=WorldCaption::unordered;
+        // Ink of the name pass stood the same test as its name. Other art
+        // may be drawn over everything, and so is ink far from any name.
+        if(!isolated || reach(m,p)>1.e5f)a.band=-1;
         f.labels.push_back(a);
         return true;
     };
@@ -563,7 +567,7 @@ void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
     // on no other plane, so it needs an owner or it would vanish.
     if(mask) {
         std::vector<uint8_t> claimed(size_t(g.w)*g.h);
-        for(const auto& a:f.labels)if(a.isolated)
+        for(const auto& a:f.labels)if(a.isolated && !a.unseen)
             for(unsigned y=a.top/4;y<(a.bottom+3)/4;++y)
                 std::fill(claimed.begin()+size_t(y)*g.w+a.left/4,claimed.begin()+size_t(y)*g.w+(a.right+3)/4,uint8_t(1));
         const auto loose=[&](int x,int y){return (mask[size_t(y)*g.pitch+x]&0xffff)!=0 && !claimed[size_t(y)*g.w+x];};
@@ -752,6 +756,7 @@ void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vecto
         q.right=std::min(f.width,unsigned(4*c.box.r));q.bottom=std::min(f.height,unsigned(4*c.box.b));
         q.metres=c.z;q.tone=cardTone;q.measured=c.measured;
         q.kind=WorldCaption::Kind::Art;q.region=0;q.isolated=false;q.ink={};q.glyphs=0;
+        q.order=WorldCaption::unordered;q.band=-1;
         f.labels.push_back(q);
         for(int y=c.box.t;y<c.box.b;++y)
             std::fill_n(f.coverage.data()+size_t(y)*g.w+c.box.l,c.box.width(),uint8_t(0x80));
@@ -789,7 +794,7 @@ float combatRange(const Mark& m,const HudFrame& f,const Grid& g) {
     const float ry=std::max(m.height()*4.f,f.height*.055f);
     for(unsigned i=0;i<f.nativeLabels;++i){
         const auto& p=f.labels[i];
-        if(!p.isolated || !p.contact.present())continue;
+        if(!p.isolated || p.unseen || !p.contact.present())continue;
         if(surface && std::abs(p.metres-surface)>std::max(1.f,.08f*surface))continue;
         const float u=(x-p.contact.x)/rx,v=(y-p.contact.y)/ry;
         const float score=u*u+v*v-(p.kind==WorldCaption::Kind::Fill?.24f:0.f);
@@ -975,6 +980,8 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         for(int y=box.t;y<box.b;y++)
             std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
     };
+    const bool restore=lab::nameCover.load()==2;
+    unsigned unseen=0;
     for(const auto& q:quads){
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !(q.metres>.25f && q.metres<10000))continue;
@@ -983,6 +990,11 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         const unsigned ink=q.isolated ? printed(q,nameMask,pitch):0;
         if(q.isolated ? ink<4:!visible(box,g)){
             f.tally.hidden+=name;
+            if(!name || !restore || !f.individual(q))continue;
+            f.labels.push_back(q);
+            f.labels.back().unseen=true;
+            ++unseen;
+            if(++f.nativeLabels==192)break;
             continue;
         }
         f.tally.covered+=name && 2*ink<(q.right-q.left)*(q.bottom-q.top);
@@ -991,7 +1003,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         // let a farther submission pull them away from a visible bar.
         if(name){
             auto found=std::find_if(f.labels.begin(),f.labels.end(),[&](const WorldCaption& a){
-                return a.isolated && a.kind==q.kind && a.left==q.left && a.top==q.top &&
+                return a.isolated && !a.unseen && a.kind==q.kind && a.left==q.left && a.top==q.top &&
                        a.right==q.right && a.bottom==q.bottom;
             });
             if(found!=f.labels.end()){
@@ -1004,6 +1016,15 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         // A separate sheet never steals a real control beneath the name.
         if(!q.isolated)detach(box);
         if(++f.nativeLabels==192)break;
+    }
+    // Names behind a hill must not take the room of numbers and icons. The
+    // farthest go first, and all of those before any visible one.
+    while(unseen && f.nativeLabels>128) {
+        auto most=f.labels.end();
+        for(auto a=f.labels.begin();a!=f.labels.end();++a)
+            if(a->unseen && (most==f.labels.end() || a->metres>most->metres))most=a;
+        f.labels.erase(most);
+        --unseen;--f.nativeLabels;
     }
     HudTrack::stabilize(f,previous);
     if(f.nativeLabels==192 || f.modal)return true;

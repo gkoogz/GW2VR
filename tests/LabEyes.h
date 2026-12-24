@@ -250,7 +250,7 @@ class Eyes {
     SceneContinuity continuity_;
     BackgroundAge backgroundAge_;
     SceneGate gate_;
-    bool delayed_{},pointerReady_{};
+    bool delayed_{},pointerReady_{},complete_[2]{};
     unsigned sequence_{}, building_{};
 #ifdef GW2VR_EYE_AUDIT
     EyeAudit audit_;
@@ -1023,10 +1023,11 @@ public:
         Eye placed[2];
         float desk=DeskTurn::unset;
         bool aim{},lit{},delayed{};
+        bool complete[2]{}; // no depth means sky, see HudDraw::Scene
     };
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
-                pointerReady_ && !delayed_,hasLighting && mode_,delayed_};
+                pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]}};
     }
     ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
@@ -1066,6 +1067,7 @@ public:
             eye.position[2]-=advance_*(r[8]-.20f*r[5]);
         }
         placed_[index]=eye;
+        complete_[index]=false;
         const bool solid=mode_==solidSurfaces;
         const bool late=mode_ && overlays_ && live_->overlayDraws();
         if(auto* log=ledger::observer;log && log->recording && !replay_)
@@ -1265,6 +1267,7 @@ public:
             // In shadow mode only shade previous views where depth matches.
             if(combined_ && !solid) scenes_.draw(ctx,rt,w,h,eye,live_->depthView(),mode_==2 && !shadowPair_,soften_,keep);
             stats_.dome=solid && keep && lit_.domeActive();
+            complete_[index]=stats_.dome;
             stats_.sky=stats_.dome?lit_.skyEvidence():LitStereo::SkyEvidence{};
             if(combined_ && solid && keep && soften_ && !stats_.dome) scenes_.sky(ctx,rt,w,h,eye,live_->depthView());
 #ifdef GW2VR_EYE_AUDIT
@@ -1439,8 +1442,9 @@ public:
         // aligned pose for labels. Post-processing is already complete.
         // The registered UI has its own generation, camera and clock.
         // A long scene build must not blink an otherwise current HUD.
+        const HudDraw::Scene surroundings{live_->depthView(),eye,complete_[index]};
         const bool displayed=hud && overlay && deskEye &&
-            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset);
+            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);
         const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
         // A missing panel transfer cannot turn a HUD pick into a
         // terrain ray. Preserve the registered physical sheet.

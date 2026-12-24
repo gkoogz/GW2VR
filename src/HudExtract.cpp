@@ -187,7 +187,7 @@ void HudExtract::collect(uint64_t now) {
                     ++counts_.bars;
                     for(unsigned j=0;j<s.layout->nativeLabels;++j){
                         const auto& b=s.layout->labels[j];
-                        if(b.kind==WorldCaption::Kind::Text && a.metres==b.metres &&
+                        if(!b.unseen && b.kind==WorldCaption::Kind::Text && a.metres==b.metres &&
                            a.contact.x==b.contact.x && a.contact.y==b.contact.y){
                             ++counts_.attached;
                             break;
@@ -202,10 +202,11 @@ void HudExtract::collect(uint64_t now) {
             const auto& tally=s.layout->tally;
             counts_.hiddenText+=tally.hidden;counts_.coveredText+=tally.covered;
             counts_.duplicates+=tally.duplicates;counts_.looseInk+=tally.loose;
-            counts_.nativeLabels+=s.layout->nativeLabels;
             counts_.namePasses+=s.layout->namePass;
             for(unsigned i=0;i<s.layout->nativeLabels;++i){
                 const auto& a=s.layout->labels[i];
+                if(a.unseen)continue;
+                ++counts_.nativeLabels;
                 counts_.isolated+=a.isolated;
                 counts_.textRuns+=a.kind==WorldCaption::Kind::Text;
                 counts_.lettering+=s.layout->individual(a);

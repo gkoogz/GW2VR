@@ -7,8 +7,12 @@ cbuffer Placement:register(b0) {
     float4 atlas; // native height ratio, tail offset, half texel UV
     float4 name;  // name scale, world up in source camera axes
     float4 observer; // shared centre of the eyes in the same axes
+    row_major float4x4 cover; // into the eye that drew the scene's depth
+    float4 coverEye;  // where it was, lab::nameCover or 0 without depth
+    float4 coverSize; // of its picture, then 1 if nothing drawn is sky
 };
 Texture2D<float4> artwork:register(t0);
+Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn
 SamplerState linearClamp:register(s0);
 struct Vertex {
     float4 p:SV_Position;
@@ -16,6 +20,9 @@ struct Vertex {
     nointerpolation float4 box:TEXCOORD1;
     nointerpolation float label:TEXCOORD2;
     nointerpolation float3 sheet:TEXCOORD3;
+    nointerpolation float3 over:TEXCOORD4; // letters over a bar, or with negative opacity under it
+    nointerpolation float2 test:TEXCOORD5; // share of the label's distance or -1, and 1 without own ink
+    float3 spot:TEXCOORD6; // the same point for the eye that drew the depth
 };
 
 float3 tilt(float3 p,float2 sc) {
@@ -39,8 +46,12 @@ float3 deskPoint(float2 uv) {
     return tilt(shell,panelFlat.zw)*shape.z;
 }
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
-          float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5) {
+          float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5,
+          float3 tested:TEXCOORD6,float3 over:TEXCOORD7) {
     Vertex o;
+    o.over=over;
+    o.test=float2(-1,tested.z);
+    o.spot=0;
     o.label=z>0?1:(z==-2?-1:0);
     o.sheet=sheet;
     if(z<=0 && shape.w>0) {
@@ -64,9 +75,19 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         float squared=dot(across,across);
         across=squared>.000001?across*rsqrt(max(squared,.000001)):float3(1,0,0);
         float3 up=cross(forward,across);
+        [branch] if(coverEye.w>0 && tested.x>=0) {
+            // GW2 compares the scene with a point lower on the body, less a
+            // margin. Keep that as a share of the distance, so turning the
+            // head changes nothing and the game's camera gives its answer.
+            float3 sight=pivot-coverEye.xyz;
+            float away=max(length(sight),.001),was=max(length(pivot),.001);
+            float lift=name.w+dot(sight/away-pivot/was,name.yzw);
+            o.test.x=max(0,1-(tested.y*lift+tested.x)*was/(z*away));
+        }
         float2 shift=(o.uv-at)*scale*range*(nameLayer<0?1:name.x);
         pivot+=shift.x*across+shift.y*up;
         o.p=mul(float4(pivot.xy/grid.zw,1,pivot.z),projection);
+        if(o.test.x>=0)o.spot=mul(float4(pivot.xy/grid.zw,1,pivot.z),cover).xyw;
     } else {
         float3 p=deskPoint(o.uv);
         o.p=mul(float4(p.xy,1,p.z),desk);
@@ -78,32 +99,65 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     o.box+=float4(atlas.zw,-atlas.zw);
     return o;
 }
-float4 readInk(float2 uv,Vertex v) {
+struct Ink {float4 seen,whole;}; // as the game showed it, and without its mask
+Ink readInk(float2 uv,Vertex v) {
     uv=clamp(uv,v.box.xy,v.box.zw);
     float4 printed=artwork.SampleLevel(linearClamp,uv,0);
+    Ink ink={printed,printed};
     // A closer name can share a rectangle with a more distant one.
     // Give each its own lettering at its own disparity. Retain the
     // game's per-pixel visibility test, including a partially hidden row.
     [branch] if(v.sheet.z>0){
-        float4 glyph=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0);
-        printed=printed.a>0 ? glyph*v.sheet.z:0;
+        ink.whole=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0)*v.sheet.z;
+        ink.seen=printed.a>0 && v.test.y==0 ? ink.whole:0;
+    } else if(v.over.z!=0){
+        // Take the letters of a name painted later off a bar again, unless
+        // the game had hidden them here. Letters under the bar are part of
+        // it, but where it is clear they are not its own.
+        float4 glyph=artwork.SampleLevel(linearClamp,uv+v.over.xy,0)*abs(v.over.z);
+        [flatten] if(glyph.a>0) {
+            if(v.over.z<0)ink.seen=all(abs(printed-glyph)<.05)?0:printed;
+            else if(all(printed>=glyph-.02))ink.seen=glyph.a<.9?saturate((printed-glyph-.002)/(1-glyph.a)):0; // less half a level of rounding
+        }
     }
-    return printed;
+    return ink;
 }
-float4 filteredInk(Vertex v) {
+Ink filteredInk(Vertex v) {
     // One desktop stroke can be narrower than one eye pixel, especially
     // with a wide headset and a smaller render scale. Average coverage
     // inside the footprint, keeping all taps on this label's artwork.
     float2 dx=ddx(v.uv),dy=ddy(v.uv);
     float2 span=sqrt(dx*dx+dy*dy)*(.5/atlas.zw);
-    float4 result=0;
+    Ink result;
     [branch] if(v.label>0 && any(span>1.05)){
         float2 offset=atlas.zw*min(max(span-1,0),.5*span);
         float2 a=offset,b=float2(offset.x,-offset.y);
-        result=.25*(readInk(v.uv+a,v)+readInk(v.uv-a,v)+
-                    readInk(v.uv+b,v)+readInk(v.uv-b,v));
+        Ink p=readInk(v.uv+a,v),q=readInk(v.uv-a,v),r=readInk(v.uv+b,v),s=readInk(v.uv-b,v);
+        result.seen=.25*(p.seen+q.seen+r.seen+s.seen);
+        result.whole=.25*(p.whole+q.whole+r.whole+s.whole);
     } else result=readInk(v.uv,v);
     return result;
+}
+// How much of this place is free for the eye, and how much is unknown. The
+// step is hard. Four neighbours, weighted by place, keep its edge from
+// jumping a whole pixel while the head moves.
+float2 sightline(Vertex v) {
+    float2 at=float2(v.spot.x,-v.spot.y)/max(v.spot.z,.0001)*.5+.5;
+    if(v.spot.z<=0 || any(at<0) || any(at>1))return float2(0,1);
+    float2 texel=at*coverSize.xy-.5,first=floor(texel),f=texel-first;
+    float4 near=sceneDepth.Gather(linearClamp,(first+1)/coverSize.xy);
+    float4 share=float4((1-f.x)*f.y,f.x*f.y,f.x*(1-f.y),(1-f.x)*(1-f.y));
+    float4 none=near<=0;
+    float4 free=near*(v.test.x*v.spot.z)<=.08;
+    return float2(dot(share,free*(1-none)),dot(share,none));
+}
+float4 visibleInk(Vertex v) {
+    Ink ink=filteredInk(v);
+    [branch] if(v.test.x<0)return ink.seen;
+    float2 view=sightline(v);
+    if(coverEye.w>1 && v.sheet.z>0)
+        return coverSize.z>0 ? ink.whole*(view.x+view.y):ink.whole*view.x+ink.seen*view.y;
+    return ink.seen*(view.x+view.y);
 }
 float3 decode(float3 c) {
     return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));
@@ -111,7 +165,7 @@ float3 decode(float3 c) {
 float4 ps(Vertex v):SV_Target {
     // Pixels hold premultiplied display RGB. Undo premultiplication
     // before decoding for the headset's sRGB render target.
-    float4 ink=filteredInk(v);
+    float4 ink=visibleInk(v);
     if(ink.a<.002) discard;
     [branch] if(v.label<0) {
         // GW2 blends its windows in display RGB. The eye blends in

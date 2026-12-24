@@ -18,8 +18,10 @@ bool HudDraw::init(ID3D11Device* d) {
         {"TEXCOORD",2,DXGI_FORMAT_R32G32_FLOAT,0,20,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",3,DXGI_FORMAT_R32G32B32A32_FLOAT,0,28,D3D11_INPUT_PER_INSTANCE_DATA,1},
         {"TEXCOORD",4,DXGI_FORMAT_R32_FLOAT,0,44,D3D11_INPUT_PER_INSTANCE_DATA,1},
-        {"TEXCOORD",5,DXGI_FORMAT_R32G32B32_FLOAT,0,48,D3D11_INPUT_PER_INSTANCE_DATA,1}};
-    static_assert(sizeof(Rect)==60);
+        {"TEXCOORD",5,DXGI_FORMAT_R32G32B32_FLOAT,0,48,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",6,DXGI_FORMAT_R32G32B32_FLOAT,0,60,D3D11_INPUT_PER_INSTANCE_DATA,1},
+        {"TEXCOORD",7,DXGI_FORMAT_R32G32B32_FLOAT,0,72,D3D11_INPUT_PER_INSTANCE_DATA,1}};
+    static_assert(sizeof(Rect)==84);
     D3D11_BLEND_DESC bd{};auto& b=bd.RenderTarget[0];
     b.BlendEnable=TRUE;b.SrcBlend=b.SrcBlendAlpha=D3D11_BLEND_ONE;
     b.DestBlend=b.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
@@ -70,16 +72,24 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     // bands before projection, retaining the original sampling bounds
     // so filtering across an internal grid line stays continuous.
     std::array<std::vector<Rect>,columns.size()> groups;
-    auto rect=[&](unsigned l,unsigned t,unsigned r,unsigned b,float depth,const WorldCaption* label=nullptr) {
+    const auto sheet=[&](const WorldCaption& a,float& x,float& y,float& opacity) {
+        x=(float(a.ink.x)-a.left)/w;
+        y=(float(a.ink.y)+frame->nameRows-a.top)/frame->rows();
+        opacity=a.ink.opacity;
+    };
+    auto rect=[&](unsigned l,unsigned t,unsigned r,unsigned b,float depth,const WorldCaption* label=nullptr,
+                  const WorldCaption* over=nullptr) {
         if(l>=r || t>=b)return;
         Rect strip{float(l)/w,float(t)/h,float(r)/w,float(b)/h,depth,float(t)/h,float(b)/h};
         if(depth>0){
             if(label && label->isolated)strip.ink=1;
-            if(label && frame->individual(*label)){
-                strip.sheetX=(float(label->ink.x)-label->left)/w;
-                strip.sheetY=(float(label->ink.y)+frame->nameRows-label->top)/frame->rows();
-                strip.opacity=label->ink.opacity;
+            if(label && frame->individual(*label))sheet(*label,strip.sheetX,strip.sheetY,strip.opacity);
+            if(over) {
+                // Negative under the bar instead of over it.
+                sheet(*over,strip.overX,strip.overY,strip.overOpacity);
+                if(over->order<label->order)strip.overOpacity=-strip.overOpacity;
             }
+            if(label){strip.band=label->band;strip.height=label->sight.goal;strip.unseen=label->unseen;}
             if(label && label->kind==WorldCaption::Kind::Number)strip.ink=-1;
             if(label && label->contact.present()){
                 const auto& p=label->contact;
@@ -155,9 +165,9 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     const auto owns=[&](size_t j,size_t i) {
         const auto &a=*labels[j],&b=*labels[i];
         if(a.isolated!=b.isolated || i==j)return false;
-        // Its own text stands at the same place in the world. Nothing
-        // doubles there, and the bar stays whole beneath it.
-        if(frame->individual(a))return !a.sameSpot(b);
+        // Texts with letters of their own can be taken off a bar, below.
+        if(frame->individual(a))return !a.unseen && !a.sameSpot(b) &&
+            (a.order==b.order || a.order==WorldCaption::unordered || b.order==WorldCaption::unordered);
         if(!a.isolated)return j>i;
         const bool word=a.kind==WorldCaption::Kind::Text,other=b.kind==WorldCaption::Kind::Text;
         if(word!=other)return word;
@@ -165,8 +175,21 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         const unsigned own=size(a),theirs=size(b);
         return own!=theirs ? own<theirs:j>i;
     };
-    struct Piece {unsigned left,top,right,bottom;};
+    // Bars and icons share pixels with the letters of other names. Those of
+    // one name can be taken off again. Of two names, neither.
+    struct Piece {unsigned left,top,right,bottom;const WorldCaption* own{};const WorldCaption* other{};bool crowded{};};
     std::vector<Piece> pieces;
+    const auto outside=[&](Piece a,unsigned l,unsigned t,unsigned r,unsigned b) {
+        const auto add=[&](unsigned x0,unsigned y0,unsigned x1,unsigned y1) {
+            auto p=a;
+            p.left=x0;p.top=y0;p.right=x1;p.bottom=y1;
+            pieces.push_back(p);
+        };
+        if(a.top<t)add(a.left,a.top,a.right,t);
+        if(b<a.bottom)add(a.left,b,a.right,a.bottom);
+        if(a.left<l)add(a.left,t,l,b);
+        if(r<a.right)add(r,t,a.right,b);
+    };
     for(size_t i=0;i<labels.size();++i){
         pieces.clear();
         const auto& run=*labels[i];
@@ -184,13 +207,28 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
                 const unsigned t=std::max(a.top,cover.top),b=std::min(a.bottom,cover.bottom);
                 if(l>=r || t>=b)continue;
                 pieces[k-1]=pieces.back();pieces.pop_back();
-                if(a.top<t)pieces.push_back({a.left,a.top,a.right,t});
-                if(b<a.bottom)pieces.push_back({a.left,b,a.right,a.bottom});
-                if(a.left<l)pieces.push_back({a.left,t,l,b});
-                if(r<a.right)pieces.push_back({r,t,a.right,b});
+                outside(a,l,t,r,b);
             }
         }
-        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,run.metres,&run);
+        if(run.isolated && run.order!=WorldCaption::unordered)
+            for(size_t j=0;j<labels.size() && !pieces.empty();++j){
+                const auto& cover=*labels[j];
+                if(!frame->individual(cover) || cover.unseen || cover.order==WorldCaption::unordered ||
+                   cover.order==run.order)continue;
+                for(size_t k=pieces.size();k;--k){
+                    const auto a=pieces[k-1];
+                    const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
+                    const unsigned t=std::max(a.top,cover.top),b=std::min(a.bottom,cover.bottom);
+                    if(l>=r || t>=b)continue;
+                    auto& p=pieces[k-1];
+                    p.left=l;p.top=t;p.right=r;p.bottom=b;
+                    if(cover.sameSpot(run))p.own=&cover;
+                    else {p.crowded=p.other!=nullptr;p.other=&cover;}
+                    outside(a,l,t,r,b);
+                }
+                pieces.erase(std::remove_if(pieces.begin(),pieces.end(),[](const Piece& p){return p.crowded;}),pieces.end());
+            }
+        for(const auto& p:pieces)rect(p.left,p.top,p.right,p.bottom,run.metres,&run,p.other?p.other:p.own);
     }
     // Keep the original game stacking order. Floating hits are painted
     // over names, including when a more distant actor took the hit.
@@ -262,7 +300,7 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
 
 bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
                    const Eye& desk,const Eye& world,const good_render::Camera& anchor,const Pair& pair,
-                   float signedHalfIpd) const noexcept {
+                   float signedHalfIpd,const Scene* scene) const noexcept {
     if(!pair.image || !ready_ || !frame_ || pair.image->hud!=frame_ || !w || !h || !rt || !c)return false;
     Params p{};
     const float rows=float(frame_->rows());
@@ -298,6 +336,24 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         p.name[0]=pair.nameScale;
         p.name[1]=c0.up[2]*c0.front[0]-c0.up[0]*c0.front[2];
         p.name[2]=c0.up[1];p.name[3]=c0.front[1];
+        const unsigned mode=lab::nameCover.load();
+        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+        if(scene && scene->depth && mode)scene->depth->GetDesc(&view);
+        if(view.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D &&
+           eyePointMatrix({frame_->lens,1,0,.08f},scene->eye,p.cover,&delta)) {
+            ComPtr<ID3D11Resource> resource;
+            ComPtr<ID3D11Texture2D> image;
+            scene->depth->GetResource(&resource);
+            if(SUCCEEDED(resource.As(&image))) {
+                D3D11_TEXTURE2D_DESC size{};
+                image->GetDesc(&size);
+                for(int i=0;i<3;++i)for(int j=0;j<3;++j)
+                    p.coverEye[i]+=delta.rotation[3*i+j]*(scene->eye.position[j]*(j==2?-1.f:1.f)-delta.translation[j]);
+                p.coverEye[3]=float(std::min(mode,2u));
+                p.coverSize[0]=float(size.Width);p.coverSize[1]=float(size.Height);
+                p.coverSize[2]=scene->complete;
+            }
+        }
     }
     if(!panel && !labels)return false;
     D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
@@ -312,7 +368,8 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->GSSetShader(nullptr,nullptr,0);
     c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,params_.GetAddressOf());
     c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
-    c->PSSetShaderResources(0,1,pair.image->hudColor.GetAddressOf());
+    ID3D11ShaderResourceView* inputs[]{pair.image->hudColor.Get(),p.coverEye[3]?scene->depth:nullptr};
+    c->PSSetShaderResources(0,2,inputs);
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);
     if(panel){
@@ -325,8 +382,8 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
             }
         }
     }
-    ID3D11ShaderResourceView* empty=nullptr;
-    c->PSSetShaderResources(0,1,&empty);
+    ID3D11ShaderResourceView* empty[2]{};
+    c->PSSetShaderResources(0,2,empty);
     ID3D11Buffer* none=nullptr;
     c->IASetVertexBuffers(0,1,&none,&stride,&offset);c->IASetInputLayout(nullptr);
     c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,~0u);c->RSSetState(nullptr);

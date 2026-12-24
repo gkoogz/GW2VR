@@ -520,6 +520,8 @@ HudQuadData rangeQuad(int l,int t,int r,int b,float z,float scale=1.f){
     }
     return q;
 }
+using Part=WorldCaption::Kind;
+struct NameCover {unsigned before=lab::nameCover.load();~NameCover(){lab::nameCover=before;}};
 void rangeChecks(){
     WorldCaption a{};
     auto label=rangeQuad(-11,231,90,249,36.25f,.9f);
@@ -602,10 +604,64 @@ void emblems(){
            f.over((4*230+1.f)/f.width,(4*130+1.f)/f.height)!=HudPlane::None,"Pointer planes did not follow the emblem");
     std::printf("Emblems. %u beside, %u above and %u from the name pass joined their plates. Controls stayed.\n",star,above,inside);
 }
+// Names that nobody sees are kept for the eyes, but nothing else may lean
+// on them: no icon, no damage number, no visible name at the same place.
+void unseenNames(){
+    NameCover keep;
+    for(unsigned mode:{1u,2u}) {
+        lab::nameCover=mode;
+        constexpr unsigned w=320,h=180;
+        std::vector<uint32_t> cells(w*h),names(w*h);
+        HudFrame f;
+        f.generation=2;f.time=150;f.lens={1,.5625f};f.width=4*w;f.height=4*h;
+        f.nameRows=f.height;f.namePass=true;f.camera.front[2]=f.camera.up[1]=1;
+        f.letterWidth=512;f.letterRows=256;
+        const auto block=[&](std::vector<uint32_t>& to,unsigned l,unsigned t,unsigned r,unsigned b,uint32_t v){
+            for(unsigned y=t;y<b;++y)for(unsigned x=l;x<r;++x)to[y*w+x]=v;
+        };
+        const auto name=[&](unsigned l,unsigned t,unsigned r,unsigned b,float z,uint64_t key,bool drawn){
+            if(drawn)block(names,l,t,r,b,0xffff);
+            WorldCaption q{4*l,4*t,4*r,4*b,z};
+            q.isolated=true;q.region=key;q.contact={2.f*(l+r),4.f*b};q.ink={0,0,1};q.band=1.27f;
+            return q;
+        };
+        std::vector<WorldCaption> quads{name(120,80,150,84,12,7,true),name(139,71,165,75,5,8,false),name(200,120,230,124,6,9,false)};
+        block(cells,130,70,138,77,9u<<16);                              // an icon above the visible name
+        block(names,233,120,236,124,0xffff);                            // ink that belongs to nobody
+        block(cells,212,112,218,118,(12u<<16)|(9u<<21)|(1u<<31));       // damage above the second hidden name
+        WorldCaption digit{4*212,4*112,4*218,4*118,0};
+        digit.kind=Part::Digit;digit.contact={860,500};
+        quads.push_back(digit);
+        expect(HudLabels::separate(f,cells.data(),w,nullptr,quads,names.data()),"Hidden names rejected");
+        unsigned unseen=0,icon=0,loose=0;
+        for(size_t i=0;i<f.labels.size();++i) {
+            const auto& a=f.labels[i];
+            unseen+=a.unseen;
+            if(a.unseen){expect(i<f.nativeLabels && (a.metres==5 || a.metres==6),"Wrong name kept");continue;}
+            expect(a.metres==12,"Something visible leans on a hidden name");
+            icon+=!a.isolated && a.kind==Part::Art;loose+=a.isolated && a.kind==Part::Art;
+            expect(a.kind!=Part::Number,"A number took the range of a hidden name");
+            expect(a.kind!=Part::Art || a.band<0,"Loose art inherited the test of a name");
+        }
+        std::printf("Hidden names, mode %u: %u kept for the eyes, %u icon and %u loose piece with the visible one.\n",mode,unseen,icon,loose);
+        expect(unseen==(mode==2?2u:0u) && icon==1 && loose==1 && f.tally.hidden==2,"Hidden names not kept apart");
+        // A crowd behind a hill leaves room for everything else.
+        f.labels.clear();std::fill(cells.begin(),cells.end(),0);std::fill(names.begin(),names.end(),0);
+        quads.clear();
+        for(unsigned i=0;i<190;++i)
+            quads.push_back(name(20+16*(i%17),20+6*(i/17),30+16*(i%17),23+6*(i/17),10+float(i),100+i,i%3==0));
+        expect(HudLabels::separate(f,cells.data(),w,nullptr,quads,names.data()),"Crowd rejected");
+        unsigned seen=0,farthest=0;
+        for(const auto& a:f.labels)if(a.unseen)farthest=std::max(farthest,unsigned(a.metres));else ++seen;
+        expect(seen==64 && f.nativeLabels==(mode==2?128u:64u) && (mode==1 || farthest<=10+97),"Hidden names took the room of visible ones");
+    }
+}
 // A speech bubble, an interaction prompt and the list of new items. The
 // first two move as one piece at one distance. The list and the party
 // frames are part of the flat interface, letters included.
-void floating(){
+void floating(unsigned mode=1){
+    NameCover keep;
+    lab::nameCover=mode;
     constexpr unsigned w=320,h=180;
     HudFrame prior;
     float first=0;
@@ -625,6 +681,10 @@ void floating(){
         block(names,100,70,130,74,0xffff);
         WorldCaption q{400,280,520,296,12};
         q.isolated=true;q.region=7;q.contact={460,296};
+        // Somebody behind a wall stands closer to the bubble.
+        WorldCaption hidden{400,270,520,278,6};
+        hidden.isolated=true;hidden.region=8;hidden.contact={460,278};hidden.ink={0,0,1};
+        f.letterWidth=512;f.letterRows=256;
         block(cells,92,44,142,64,back);          // bubble
         block(cells,97,48,136,52,letter);block(cells,97,55,120,59,letter);
         block(cells,113,64,117,67,back);         // its tail
@@ -635,7 +695,8 @@ void floating(){
         block(cells,270,94,300,97,letter);
         block(cells,262,102,312,109,back);block(cells,270,104,300,107,letter);
         block(cells,3,80,40,96,back);block(cells,8,84,30,88,letter); // party frame
-        expect(HudLabels::separate(f,cells.data(),w,pass?&prior:nullptr,{q},names.data()),"Floating scene rejected");
+        expect(HudLabels::separate(f,cells.data(),w,pass?&prior:nullptr,{q,hidden},names.data()),"Floating scene rejected");
+        expect(f.nativeLabels==(mode==2?2u:1u),"Hidden name not kept");
         unsigned bubble=0,prompt=0,other=0;
         for(size_t i=f.nativeLabels;i<f.labels.size();++i) {
             const auto& a=f.labels[i];
@@ -996,7 +1057,6 @@ void movingContact(){
     }
 }
 
-using Part=WorldCaption::Kind;
 // Match the native unit-square sprite layout instead of substituting a
 // resized text quad. The animation origin is independent of the quad.
 HudQuadData sprite(Part part,int x,int y,int w,int h,int originX,int originY,float z){
@@ -1390,10 +1450,11 @@ struct Fixture {
         }
     }
     // Exact pixels of one eye with a narrow lens, for small rectangles.
-    std::vector<UINT> look(const Eye& e,const good_render::Camera& anchor,const HudDraw::Pair& pair) {
+    std::vector<UINT> look(const Eye& e,const good_render::Camera& anchor,const HudDraw::Pair& pair,
+                           const HudDraw::Scene* scene=nullptr) {
         const float black[4]{0,0,0,1};
         c->ClearRenderTargetView(rt.Get(),black);
-        expect(draw.draw(c.Get(),rt.Get(),W,H,e,e,anchor,pair),"Nothing drawn");
+        expect(draw.draw(c.Get(),rt.Get(),W,H,e,e,anchor,pair,0,scene),"Nothing drawn");
         c->CopyResource(read.Get(),dst.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read close view");
@@ -1474,6 +1535,256 @@ struct Fixture {
         for(unsigned y=222;y<260;++y)for(unsigned x=492;x<570;++x)marker+=at(seen,x+.5f,y+.5f,25,.6f)==0x0000ff;
         std::printf("Bar under a marker, %u of %u pixels at its own distance, marker %u of %u.\n",whole,13*96,marker,38*78);
         expect(whole==13*96 && marker==38*78,"A marker took part of a farther bar");
+    }
+    // A name of somebody else crosses a bar. Painted later it hides a part
+    // that can be computed again. Painted before, the bar was over it.
+    void foreignNames(){
+        for(unsigned kind=0;kind<3;++kind) {
+            auto hud=nameFrame();
+            hud->labels={plate(430,255,530,268,32,Part::Fill,480,268),plate(440,250,520,266,8,Part::Text,480,266)};
+            hud->labels[0].order=5;hud->labels[1].order=kind==1?2:9;
+            hud->labels[1].ink={16,20,.5f};
+            if(kind==2) {
+                hud->labels.push_back(hud->labels[1]);
+                hud->labels[2].metres=9;hud->labels[2].order=10;
+            }
+            std::vector<UINT> art(960*hud->rows());
+            fill(art,16,540*2+20,96,540*2+36,0xff00ff00);  // the letters, one solid block
+            fill(art,440,540+250,520,540+266,0x80008000);
+            fill(art,430,540+258,530,540+268,0xffff0000);  // three clear rows above the bar
+            if(kind!=1)fill(art,440,540+258,520,540+266,0xff7f8000);
+            const auto pair=present(hud,art);
+            auto side=hud->camera;side.position[0]=.6f;
+            const auto seen=look(narrow(),side,pair);
+            // The near name moved 27 pixels to the left of the bar.
+            unsigned bar=0,ghost=0,name=0;
+            for(unsigned x=496;x<519;++x) {
+                for(unsigned y=258;y<268;++y) {
+                    const UINT p=at(seen,x+.5f,y+.5f,32,.6f);
+                    bar+=(p>>16)>=250 && (p&0xffff)<0x0800;
+                }
+                for(unsigned y=255;y<257 && x>498;++y)ghost+=(at(seen,x+.5f,y+.5f,32,.6f)&0xf8f8f8)!=0;
+            }
+            for(unsigned x=441;x<519;++x)name+=((at(seen,x+.5f,253.5f,8,.6f)>>8)&255)>0x60;
+            std::printf("Bar %s, %u of 230 pixels back, %u ghost letters, name %u of 78.\n",
+                        kind==1?"over another name":kind?"under two names":"under another name",bar,ghost,name);
+            expect(name==78 && !ghost && bar==(kind==2?46u:230u),"A foreign name cut a bar or left its letters on it");
+        }
+    }
+    // Depth of a scene for one eye, from a function of the sight line.
+    template<class Metres> ComPtr<ID3D11ShaderResourceView> scenery(const Eye& e,Metres&& metres,unsigned size=W) {
+        std::vector<float> data(size_t(size)*size);
+        for(unsigned y=0;y<size;++y)for(unsigned x=0;x<size;++x) {
+            const float z=metres(e.left+(x+.5f)/size*(e.right-e.left),e.up+(y+.5f)/size*(e.down-e.up));
+            data[size_t(y)*size+x]=z>0?.08f/z:0;
+        }
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=desc.Height=size;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_R32_FLOAT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA init{data.data(),4*size,0};
+        ComPtr<ID3D11Texture2D> image;ComPtr<ID3D11ShaderResourceView> view;
+        check(d->CreateTexture2D(&desc,&init,&image),"Scene depth");
+        check(d->CreateShaderResourceView(image.Get(),nullptr,&view),"Scene depth view");
+        return view;
+    }
+    static unsigned lit(const std::vector<UINT>& seen) {
+        return unsigned(std::count_if(seen.begin(),seen.end(),[](UINT p){return ((p>>8)&255)>128;}));
+    }
+    // One name at 20 m. GW2 lets scenery cover it from 18.73 m on.
+    std::shared_ptr<HudFrame> plain(Part kind=Part::Text) {
+        auto hud=nameFrame();
+        hud->labels={plate(440,262,520,278,20,kind,480,278)};
+        if(kind==Part::Text)hud->labels[0].ink={16,20,1};
+        hud->labels[0].band=1.27f;
+        return hud;
+    }
+    std::vector<UINT> plainArt(const HudFrame& hud,unsigned from=440) {
+        std::vector<UINT> art(960*hud.rows());
+        fill(art,16,540*2+20,96,540*2+36,0xff00ff00);
+        fill(art,from,540+262,520,540+278,0xff00ff00);
+        return art;
+    }
+    void cover(){
+        NameCover keep;
+        const auto e=narrow();
+        const unsigned whole=80*16*16;
+        const auto about=[&](unsigned n,float share){return std::abs(float(n)/whole-share)<.007f;};
+        const auto count=[&](unsigned mode,const std::shared_ptr<HudFrame>& hud,const std::vector<UINT>& art,
+                             const HudDraw::Scene& scene) {
+            lab::nameCover=mode;
+            return lit(look(scene.eye,hud->camera,present(hud,art),&scene));
+        };
+        auto hud=plain();
+        const auto open=scenery(e,[](float,float){return 60.f;});
+        const auto right=scenery(e,[](float x,float){return x>0?10.f:60.f;});
+        const auto sky=scenery(e,[](float,float){return 0.f;});
+        // The game camera had something in front of the left half.
+        const auto half=plainArt(*hud,480),full=plainArt(*hud);
+        const HudDraw::Scene clear{open.Get(),e,false},behind{right.Get(),e,false},empty{sky.Get(),e,false},blue{sky.Get(),e,true};
+        unsigned a=count(1,hud,half,clear),b=count(2,hud,half,clear),was=count(0,hud,half,clear);
+        std::printf("Cover for the game alone: %u before, %u hiding, %u restoring of %u.\n",was,a,b,whole);
+        expect(about(was,.5f) && about(a,.5f) && about(b,1),"Name still cut by the game's camera");
+        // Something stands before the right half for this eye alone.
+        a=count(1,hud,full,behind);b=count(2,hud,full,behind);was=count(0,hud,full,behind);
+        std::printf("Cover for the eye alone: %u before, %u hiding, %u restoring.\n",was,a,b);
+        expect(about(was,1) && about(a,.5f) && about(b,.5f),"Name shows through what this eye sees");
+        // Nothing drawn is sky only in a complete picture.
+        a=count(1,hud,half,blue);b=count(2,hud,half,blue);
+        const unsigned c0=count(1,hud,half,empty),c1=count(2,hud,half,empty);
+        std::printf("Against the sky: hiding %u, restoring %u. In an incomplete picture %u and %u.\n",a,b,c0,c1);
+        expect(about(a,.5f) && about(b,1) && about(c0,.5f) && about(c1,.5f),"Sky or a missing surface misread");
+        // A name the game hid completely, with ink of others at its place.
+        hud=plain();hud->labels[0].unseen=true;
+        a=count(1,hud,full,clear);b=count(2,hud,full,clear);
+        const unsigned missing=count(2,hud,full,empty),covered=count(2,hud,full,behind);
+        std::printf("Hidden by the game: hiding %u, restoring %u, half covered %u, nothing known %u.\n",a,b,covered,missing);
+        expect(!a && about(b,1) && about(covered,.5f) && !missing,"A name nobody saw is drawn without proof");
+        // A wall that ends 5 m away covers more of the name for one eye.
+        hud=plain();
+        for(unsigned mode:{1u,2u}) {
+            unsigned seen[2]{};
+            for(int i=0;i<2;++i) {
+                auto eye=e;eye.position[0]=i?.032f:-.032f;
+                const auto post=[&](float x,float){const float at=eye.position[0]+5*x;return at>.03f?5.f:60.f;};
+                const auto view=scenery(eye,post);
+                seen[i]=count(mode,hud,full,{view.Get(),eye,false});
+                // The label spans +-1.667 m at 20 m.
+                float open_=0;
+                for(int k=0;k<3200;++k) {
+                    const float x=(-1.6666f+3.3333f*(k+.5f)/3200-eye.position[0])/20;
+                    open_+=post(x,0)>18.7f;
+                }
+                expect(about(seen[i],open_/3200),"Cover of one eye used for the other");
+            }
+            std::printf("Wall before the name: left eye %u, right eye %u of %u.\n",seen[0],seen[1],whole);
+            expect(seen[0]>seen[1]+800,"Both eyes had the same cover");
+        }
+        // The tested point is two metres below the name, and the camera
+        // looks down. Scenery just beyond it must not even dim the name.
+        hud=plain();
+        const float pitch=-.3f;
+        hud->camera.front[1]=std::sin(pitch);hud->camera.front[2]=std::cos(pitch);
+        hud->camera.up[1]=std::cos(pitch);hud->camera.up[2]=-std::sin(pitch);
+        hud->labels[0].sight.goal=2;
+        const float limit=20-2*std::sin(pitch)-1.27f;
+        lab::nameCover=0;
+        const auto reference=look(e,hud->camera,present(hud,full));
+        for(unsigned mode:{1u,2u}) {
+            lab::nameCover=mode;
+            const auto beyond=scenery(e,[&](float,float){return limit+.1f;}),before=scenery(e,[&](float,float){return limit-.1f;});
+            const HudDraw::Scene s0{beyond.Get(),e,true},s1{before.Get(),e,true};
+            expect(look(e,hud->camera,present(hud,full),&s0)==reference,"Scenery behind the tested point dimmed the name");
+            expect(!lit(look(e,hud->camera,present(hud,full),&s1)),"Scenery before the tested point did not hide the name");
+        }
+        // Damage numbers, bubbles and prompts are drawn without that test.
+        const auto wall=scenery(e,[](float,float){return 3.f;});
+        for(unsigned mode:{1u,2u})for(Part kind:{Part::Number,Part::Art}) {
+            hud=plain(kind);hud->labels[0].band=-1;hud->labels[0].isolated=false;
+            auto art=std::vector<UINT>(960*hud->rows());
+            fill(art,440,262,520,278,0xff00ff00);
+            expect(about(count(mode,hud,art,{wall.Get(),e,true}),1),"A number or a prompt behind a wall vanished");
+            hud=plain(Part::Fill);
+            expect(!count(mode,hud,full,{wall.Get(),e,true}),"A bar shows through a wall");
+        }
+        std::puts("Exact at the tested point. Numbers and prompts stay before a wall, bars do not.");
+    }
+    // From the game's own camera, GW2's rule and the eye's must agree. A
+    // rough scene around the test distance, letters all over the name.
+    void sameAsGame(){
+        NameCover keep;
+        auto hud=plain();
+        const float pitch=.2f;
+        hud->camera.front[1]=std::sin(pitch);hud->camera.front[2]=std::cos(pitch);
+        hud->camera.up[1]=std::cos(pitch);hud->camera.up[2]=-std::sin(pitch);
+        hud->labels[0].sight.goal=1.6f;
+        const float limit=20-1.6f*std::sin(pitch)-1.27f;
+        const auto e=narrow();
+        std::vector<float> rough(60*60);
+        uint32_t seed=7;
+        for(auto& z:rough){seed=seed*1664525+1013904223;z=limit+((seed>>16)%400-200.f)*.01f;}
+        const auto metres=[&](float x,float y){
+            const int i=std::clamp(int((x*480+60)/6),0,59),j=std::clamp(int((60-y*480)/6),0,59);
+            return rough[size_t(j)*60+i];
+        };
+        const auto view=scenery(e,metres);
+        auto game=plainArt(*hud);
+        for(unsigned y=262;y<278;++y)for(unsigned x=440;x<520;++x)
+            if(metres((x+.5f-480)/480,(269.5f-y)/480)<limit)game[(540+y)*960+x]=0;
+        lab::nameCover=0;
+        const auto mask=look(e,hud->camera,present(hud,game));
+        lab::nameCover=2;
+        const HudDraw::Scene scene{view.Get(),e,true};
+        const auto mine=look(e,hud->camera,present(hud,plainArt(*hud)),&scene);
+        unsigned wrong=0,tested=0,edge=0;
+        for(unsigned y=262;y<278;++y)for(unsigned x=440;x<520;++x)for(int k=0;k<4;++k) {
+            const float u=x+.375f+.25f*(k&1),v=y+.375f+.25f*(k>>1);
+            const bool a=(at(mask,u,v)>>8&255)>128,b=(at(mine,u,v)>>8&255)>128;
+            // One pixel around an edge depends on filtering.
+            bool even=true;
+            for(int j=-1;j<=1;++j)for(int i=-1;i<=1;++i)
+                even&=(metres((x+i+.5f-480)/480,(269.5f-y-j)/480)<limit)==(metres((x+.5f-480)/480,(269.5f-y)/480)<limit);
+            if(!even){++edge;continue;}
+            ++tested;wrong+=a!=b;
+        }
+        std::printf("From the game's camera %u of %u samples differ from its own mask, %u at edges left out.\n",wrong,tested,edge);
+        expect(tested>400 && wrong*100<=tested,"The eye test is not the game's rule");
+    }
+    // Small head movements around a name. Scenery close to the limit must
+    // not switch it on and off, and a cover's edge must glide.
+    void steadyCover(){
+        NameCover keep;
+        const auto hud=plain();
+        const auto art=plainArt(*hud);
+        const auto pose_=[](unsigned n){
+            const float t=n*.21f;
+            Eye eye=pose(.02f*std::sin(t),2*std::sin(.7f*t),1.5f*std::sin(1.3f*t+1));
+            eye.position[1]=.01f*std::sin(1.7f*t);eye.position[2]=.02f*std::cos(.9f*t);
+            const auto lens=narrow();
+            eye.left=2*lens.left;eye.right=2*lens.right;eye.up=2*lens.up;eye.down=2*lens.down;
+            return eye;
+        };
+        // A wall is level with the game's picture, so for a turned eye its
+        // distance along the sight line changes. Intersect it properly.
+        const auto flat=[](const Eye& eye,float at,float l,float r){
+            const auto& q=eye.orientation;
+            float m[9]{1-2*(q[1]*q[1]+q[2]*q[2]),2*(q[0]*q[1]-q[2]*q[3]),2*(q[0]*q[2]+q[1]*q[3]),
+                       2*(q[0]*q[1]+q[2]*q[3]),1-2*(q[0]*q[0]+q[2]*q[2]),2*(q[1]*q[2]-q[0]*q[3]),
+                       2*(q[0]*q[2]-q[1]*q[3]),2*(q[1]*q[2]+q[0]*q[3]),1-2*(q[0]*q[0]+q[1]*q[1])};
+            return [=](float x,float y){
+                const float dz=m[6]*x+m[7]*y-m[8],dx=m[0]*x+m[1]*y-m[2];
+                const float t=(-at-eye.position[2])/dz,hit=eye.position[0]+t*dx;
+                return t>0 && hit>l && hit<r?t:60.f;
+            };
+        };
+        lab::nameCover=1;
+        const auto pair=present(hud,art);
+        const auto show=[&](const Eye& eye,auto metres){
+            const auto view=scenery(eye,metres);
+            const HudDraw::Scene scene{view.Get(),eye,true};
+            const auto seen=look(eye,hud->camera,pair,&scene);
+            double sum=0;
+            for(UINT p:seen){const float v=((p>>8)&255)/255.f;sum+=v<=.04045f?v/12.92f:std::pow((v+.055f)/1.055f,2.4f);}
+            return sum;
+        };
+        unsigned flips=0;
+        double jump=0,worst=0,last=0;
+        for(unsigned n=0;n<40;++n) {
+            const auto eye=pose_(n);
+            const double open=show(eye,[](float,float){return 60.f;});
+            const double beyond=show(eye,flat(eye,18.73f+.15f,-9,9)),before=show(eye,flat(eye,18.73f-.15f,-9,9));
+            flips+=std::abs(beyond-open)>.001*open;flips+=before>.001*open;
+            // The edge of a post at 5 m, in very small steps.
+            auto step=pose_(0);step.position[0]=-.01f+n*.0005f;
+            const double part=show(step,flat(step,5.f,-9,.02f))/open;
+            const double right=(1.6667-step.position[0])/20,edge=(.02-step.position[0])/5;
+            worst=std::max(worst,std::abs(part-(right-edge)/(3.3333/20)));
+            if(n)jump=std::max(jump,std::abs(part-last));
+            last=part;
+        }
+        std::printf("Moving head: %u changes at a wall 15 cm off the limit. Post edge off by %.4f of the name at most, step %.4f.\n",flips,worst,jump);
+        expect(!flips,"A name flickers when the head moves");
+        // The depth itself moves by whole pixels, one is .0063 here.
+        expect(worst<.009 && jump<.0075,"The edge of a cover jumps");
     }
     // More labels than one draw holds. The farthest stay away, all else shows.
     void tooMany(){
@@ -2175,7 +2486,9 @@ struct Scene {
         c->PSSetShaderResources(0,3,off);
         c->OMSetRenderTargets(0,nullptr,nullptr);
     }
-    void namePass(){
+    void namePass(unsigned mode){
+        NameCover keep;
+        lab::nameCover=mode;
         // The name and an early selection strip have already been
         // painted when an opaque HUD block covers half the name and
         // the entire strip. The level and title use the same range.
@@ -2185,7 +2498,16 @@ struct Scene {
         auto output=create(art.data(),format,&hud);
         ComPtr<ID3D11ShaderResourceView> linear,stamp;
         auto depths=create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
-        auto blank=create(art.data(),DXGI_FORMAT_B4G4R4A4_UNORM,nullptr,&stamp);
+        {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=desc.Height=256;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Format=DXGI_FORMAT_B4G4R4A4_UNORM;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            const std::vector<uint16_t> ink(256*256,0xffff);
+            const D3D11_SUBRESOURCE_DATA first{ink.data(),512,0};
+            Image page;
+            check(d->CreateTexture2D(&desc,&first,&page),"Letter page");
+            check(d->CreateShaderResourceView(page.Get(),nullptr,&stamp),"Letter page view");
+        }
         text(480,192,0xff00ff00);
         text(480,211,0xffffffff);
         for(unsigned y=221;y<227;y++)for(unsigned x=444;x<516;x++)
@@ -2213,7 +2535,13 @@ struct Scene {
             draws.send(rangeQuad(447,202,513,220,12.f),true);
             draws.send(rangeQuad(444,221,516,227,12.f),true);
             draws.send(rangeQuad(516,187,526,197,12.f),true);
-            draws.send(rangeQuad(447,228,513,240,20.f),true); // hidden by game
+            auto hidden=rangeQuad(447,228,513,240,20.f); // hidden by game
+            hidden.ps[0]=hidden.ps[1]=hidden.ps[2]=1;
+            for(unsigned k=0;k<4;++k){
+                hidden.vertex[k][6]=(k&1)*66/256.f;
+                hidden.vertex[k][7]=(k>>1)*12/256.f;
+            }
+            draws.send(hidden,true);
             c->UpdateSubresource(output.Get(),0,nullptr,paint.data(),4*w,0);
             HudQuads::boundary(c);
             c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
@@ -2230,8 +2558,12 @@ struct Scene {
         c->OMSetRenderTargets(0,nullptr,nullptr);
         expect(latest.color && latest.layout && latest.layout->namePass,"Missing separate name artwork");
         const auto& f=*latest.layout;
-        expect(f.nativeLabels==4 && f.labels.size()==4 && f.nameRows==h,"Lost covered label or revived an invisible one");
-        for(const auto& a:f.labels)expect(a.isolated && a.contact.x==480 && a.contact.y==227,
+        // The one nobody saw is kept for the eyes at most, never as visible.
+        const bool kept=mode==2;
+        expect(f.nativeLabels==4u+kept && f.labels.size()==f.nativeLabels && f.nameRows==h &&
+               std::count_if(f.labels.begin(),f.labels.end(),[](auto& a){return a.unseen && a.metres==20;})==int(kept) &&
+               extract.counts().nativeLabels==4*extract.counts().ready,"Lost covered label or revived an invisible one");
+        for(const auto& a:f.labels)if(!a.unseen)expect(a.isolated && a.contact.x==480 && a.contact.y==227,
             "Lost grouping across name, bar, title and badge");
         expect(f.over(501.f/w,191.f/h)==HudPlane::Panel && f.over(451.f/w,192.f/h)==HudPlane::None,
                "A native label stole a control or turned into a button");
@@ -2424,14 +2756,15 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();floating();spriteChecks();
+    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.tooMany();
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.tooMany();f.cover();f.sameAsGame();f.steadyCover();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
-    Scene{f.d.Get(),f.c.Get()}.namePass();
+    Scene{f.d.Get(),f.c.Get()}.namePass(1);
+    Scene{f.d.Get(),f.c.Get()}.namePass(2);
     for(bool late:{false,true}) {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,false,&f);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);

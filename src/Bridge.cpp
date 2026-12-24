@@ -59,7 +59,7 @@ void copyHud(ID3D11DeviceContext* c,ID3D11Texture2D* dst,ID3D11Texture2D* src,
     if(!f.namePass)return;
     UINT l=f.width,t=f.height,r=0,b=0;
     for(const auto& label:f.labels){
-        if(!label.isolated || label.left>=label.right || label.top>=label.bottom ||
+        if(!label.isolated || label.unseen || label.left>=label.right || label.top>=label.bottom ||
            label.right>f.width || label.bottom>f.height)continue;
         l=std::min(l,label.left);t=std::min(t,label.top);
         r=std::max(r,label.right);b=std::max(b,label.bottom);

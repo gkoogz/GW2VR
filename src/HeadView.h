@@ -149,14 +149,19 @@ public:
         for(int k=0;k<3;++k)out.position[k]=placed.position[k]+moved[k];
         return out;
     }
+    // The pose and lens the stored picture and its depth belong to.
+    static Eye drawnFor(const WorldPair& pair,unsigned index) noexcept {
+        auto drawn=pair.seat.placed[index];
+        drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
+        drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
+        return drawn;
+    }
     // One eye of the shown pair from its present pose in the game world.
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const WorldPair& pair,
               unsigned index,Eye eye) noexcept {
         if(slot_<0)return false;
         const auto& side=opened_[unsigned(slot_)].eye[index];
-        auto drawn=pair.seat.placed[index];
-        drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
-        drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
+        const auto drawn=drawnFor(pair,index);
         const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn};
         drawn_=true;
         if(warp_.draw(ctx,rt,w,h,eye,picture))return true;
@@ -170,7 +175,9 @@ public:
                float eyeOffset,float worldScale,uint64_t now) {
         const auto& source=pair.seat.source;
         if(pair.seat.delayed)pointer=nullptr; // as in lab::Eyes::draw()
-        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset);
+        const HudDraw::Scene scene{slot_<0?nullptr:opened_[unsigned(slot_)].eye[index].depth.Get(),drawnFor(pair,index),
+                                   pair.seat.complete[index]};
+        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset,&scene);
         const auto* control=pointer?overlay.control(pointer->info):nullptr;
         const bool surface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
             !pointer || pointer->info.grid.route!=PointerRoute::Panel;

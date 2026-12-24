@@ -144,7 +144,7 @@ int main(int argc,char** argv) try {
     const auto number=[&](int i,float other){return argc>i?float(std::atof(argv[i])):other;};
     const float crop[]{number(3,0),number(4,0),number(5,w),number(6,h)},scale=number(7,1);
     const float step[]{number(8,0),number(9,0),number(10,0)};
-    [[maybe_unused]] const unsigned cover=unsigned(number(11,1));
+    const unsigned cover=unsigned(number(11,1));
     const bool black=number(12,0)!=0;
     if(!test::create(false,nullptr,0,&d,&c))return 77;
     std::ifstream meta(prefix+".txt");
@@ -237,9 +237,7 @@ int main(int argc,char** argv) try {
         const D3D11_BOX box{x,y,0,x+W,y+H,1};
         c->UpdateSubresource(target.Get(),0,&box,from.data()+size_t(y)*w+x,4*w,0);
     };
-#ifdef GW2VR_NAME_COVER
     lab::nameCover=cover;
-#endif
     for(unsigned n=0;n<60 && !latest.color;++n) {
         const auto now=GetTickCount64();
         m.moment=good_render::MOMENT_WORLD_FINISHED;
@@ -325,13 +323,9 @@ int main(int argc,char** argv) try {
     HudDraw draw;
     const auto pair=draw.prepare(c.Get(),sample,s,f.decodedMs);
     if(!pair.names)throw std::runtime_error("Names were not accepted");
-#ifdef GW2VR_NAME_COVER
     Eye whole=eye;whole.left=-tx;whole.right=tx;whole.up=ty;whole.down=-ty;
     const HudDraw::Scene surroundings{eyeView.Get(),whole,true};
     draw.draw(c.Get(),rt.Get(),W,H,eye,eye,camera,pair,0,still?&surroundings:nullptr);
-#else
-    draw.draw(c.Get(),rt.Get(),W,H,eye,eye,camera,pair);
-#endif
     picture->GetDesc(&desc);desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     Texture read;check(d->CreateTexture2D(&desc,nullptr,&read),"Readback");c->CopyResource(read.Get(),picture.Get());
     D3D11_MAPPED_SUBRESOURCE map{};check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map),"Readback");
