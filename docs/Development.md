@@ -25,6 +25,8 @@ cmake --build build --config Release --target $targets
 ctest --test-dir build -C Release --output-on-failure -R '^(LabHost|LabRetry|LabLightStart|StreamReplay|Instance|WalkAnchor|WorldTransitions|HeadHold|Strafe|Material|LitStereo|AuditRun|Registration|Observer|Pacing)$'
 ```
 
+`MenuShots <folder>` draws every page of the menu, the icon and the quick menu into PNG files. Look at them after changing `src/VrMenu.cpp`.
+
 Some checks need a D3D11 hardware adapter. Separate skipped tests from passed tests. For the complete offline group, build the test targets and run `ctest --test-dir build -C Release -L offline-vr --output-on-failure`. For the Python comparisons, install NumPy, SciPy and Pillow in a local Python environment and run `python -B -m unittest discover -s tools -p "Test*.py"`.
 
 ## Read a comparison

@@ -4,19 +4,19 @@ The game HUD and 3D labels start enabled in both **Fixed Mode** and **Orbit mode
 
 ## Adjust the view
 
-Open **Ctrl+Alt+V → Settings → True VR interface**.
+Open **Ctrl+Alt+V → Interface**.
 
 | Setting | What changes |
 | --- | --- |
-| **Show game HUD** | Shows the game controls, including the skill bar. Turn this off to see just the world and any enabled 3D labels. |
-| **HUD size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
-| **HUD curvature** | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
-| **Skill bar angle** | Moves the whole HUD with the bar. The lower center ranges from 32° to 67° below level. Decrease it to raise the controls. Increase it to leave more room for the character. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
-| **Reset HUD position** | Restores size, angle and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
-| **Names and combat text in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
-| **Nameplate size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
+| **Show the game HUD** | Shows the game controls, including the skill bar. Turn this off to see just the world and any enabled 3D labels. |
+| **Size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
+| **HUD curvature** (under **Advanced → Picture details**) | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
+| **Height** | Moves the whole HUD with the bar. The lower center ranges from 32° to 67° below level. Decrease it to raise the controls. Increase it to leave more room for the character. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
+| **Reset HUD size and height** | Restores size, height and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
+| **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
+| **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
-The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.
+The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD size and height**. A wider or narrower desktop can change the angular limits.
 
 Aim with the ring at the far end of the beam. The gold wedge follows the mouse on a smaller surface with the same curvature. A dialog, inventory window or skill icon under the ring leaves the wedge on that same path. Over a visible control the add-on uses the original client pixel for both the hover and the two eyes. Elsewhere it can correct the pointer for the different game and headset cameras. GW2 still determines whether a click hits a button or a target.
 
