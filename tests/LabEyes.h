@@ -6,6 +6,7 @@
 #include "NativeStereo.h"
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
+#include "EdgeSmooth.h"
 #include "SceneAngles.h"
 #include "Heading.h"
 #include "SceneGate.h"
@@ -40,6 +41,10 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
+// Soften the staircases on edges of the finished world, as the game does
+// on the monitor. The counts say whether that really happened.
+inline std::atomic<bool> smoothEdges{};
+inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
 inline std::atomic<bool> scanAllPixels{true};
 // Keep the previous scene while the draws of a new one dispute its camera.
 // Off, because a scene that is never displayed breaks the chain of poses:
@@ -196,6 +201,7 @@ class Eyes {
     Sample lighting_,nextLight_;
     study::Recorder record_;
     LitStereo lit_;
+    EdgeSmooth edges_;
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
@@ -1497,6 +1503,10 @@ public:
             }
         }
         passMark(13,index);
+        // The world is finished and the interface not yet drawn: its
+        // letters must stay as sharp as they are.
+        if(smoothEdges.load(std::memory_order_relaxed))
+            ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");

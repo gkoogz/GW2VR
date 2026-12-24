@@ -417,6 +417,7 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::smoothEdges=settings.smoothEdges;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -692,6 +693,11 @@ struct Addon {
             if(e.kept.scenes) {
                 std::snprintf(line,sizeof line,"Kept scenery %u. Scenes %u. Most surfaces %u, most memory %u MiB. Added %u, gone %u, dropped for space %u.",
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
+                    windowStats.serial,smoothed,refused);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
@@ -1779,6 +1785,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::smoothEdges=a.settings.smoothEdges;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

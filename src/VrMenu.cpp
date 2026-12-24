@@ -506,6 +506,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         constexpr const char* details[]{"Low","Adaptive","High"};
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
         out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");
+        out.changed|=check("Smooth edges",s.smoothEdges,"Softens jagged edges of the world, like the game's own anti-aliasing.");
         out.changed|=slide("HUD curvature",s.hudCurve,0.f,100.f,"%.0f%%","0% is a flat HUD.");
     }
     if(group("Flat game screen")) {

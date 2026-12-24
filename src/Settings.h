@@ -68,6 +68,7 @@ struct Settings {
     DeskWindow::Place keyboardPlace;
     bool keyboardAuto = false; // Find the place from typing hands. The place above holds until then.
     bool smoothMotion = true; // Fill the time between two poses of the game.
+    bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
 
     // Version 4 fields, stored by name in settings.ini.
