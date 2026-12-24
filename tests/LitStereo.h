@@ -146,7 +146,7 @@ private:
         ctx->VSSetConstantBuffers(3,1,&data);
         ctx->VSSetShader(vs_.Get(),nullptr,0);
     }
-    ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_;
+    ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_,solidPS_;
 #ifdef GW2VR_COMPARE_LIGHTING
 public:
     bool useGeneralLighting{},usedOpaqueLighting{};
@@ -257,8 +257,8 @@ private:
         int count{-1};
     } counters_[2],effectCounters_[2];
     ComPtr<ID3D11BlendState> edgeBlend_;
-    ComPtr<ID3D11RenderTargetView> bandsRT_;
-    ComPtr<ID3D11ShaderResourceView> bands_;
+    ComPtr<ID3D11RenderTargetView> bandsRT_,solidRT_;
+    ComPtr<ID3D11ShaderResourceView> bands_,solid_;
     // The first half retains the original filter footprint (24 rows of
     // directional bands and a 64-square sky field). Doubling the height
     // makes the new normalized Y exactly half the old float. Only the
@@ -1609,6 +1609,14 @@ float solidAt(float2 uv,float2 step) {
     }
     return smoothstep(.5,1,sky/all);
 }
+// The two loops below visit fixed points of the picture, 40 x 24 and 48 x 24,
+// for every pixel of their strips. Ask once per capture, side by side.
+float skySolidity(float4 p:SV_Position):SV_Target {
+    int2 at=int2(p.xy);
+    float2 n=at.x<40?float2(40,24):float2(48,24);
+    return solidAt((float2(at.x<40?at.x:at.x-40,at.y)+.5)/n,1/n);
+}
+Texture2D<float> solidity:register(t36);
 // The same for remembered sky, from the area that is known around it.
 float solidKnown(float area) { return smoothstep(.2,.6,area); }
 // Angular field of exterior sky colour. Gather once per scene on a
@@ -1671,7 +1679,7 @@ float4 skyField(float2 pixel) {
         if(!all(isfinite(c))) continue;
         float w=exp2(-2*falloff*(1-cosine));
         float4 add=float4(linearColor(c),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
-        float solid=solidAt(uv,1/float2(nx,ny));
+        float solid=solidity.Load(int3(i%nx,i/nx,0));
         sum+=add*solid;
         sparse+=add*(1-solid);
     }
@@ -1742,7 +1750,7 @@ float4 gatherStrips(float4 p) {
             if(!all(isfinite(c))) continue;
             float rim=exp2(-30*abs(delta));
             float4 add=float4(linearColor(c),1)*(w+.02*rim);
-            float solid=solidAt(uv,1/float2(48,24));
+            float solid=solidity.Load(int3(40+k%48,k/48,0));
             known+=add*solid;
             sparse+=add*(1-solid);
             firm+=float3(w,1,0)*solid;
@@ -3637,6 +3645,8 @@ public:
         } catch(...) {lensVS_.Reset();}
         auto sky=compile("gatherSky","ps_5_0");
         check(device->CreatePixelShader(sky->GetBufferPointer(),sky->GetBufferSize(),nullptr,&skyPS_),"Sky PS");
+        auto solid=compile("skySolidity","ps_5_0");
+        check(device->CreatePixelShader(solid->GetBufferPointer(),solid->GetBufferSize(),nullptr,&solidPS_),"Sky solidity PS");
         auto gain=compile("measureGain","ps_5_0");
         check(device->CreatePixelShader(gain->GetBufferPointer(),gain->GetBufferSize(),nullptr,&gainPS_),"Illumination PS");
         auto response=compile("finishEye","ps_5_0");
@@ -3657,6 +3667,11 @@ public:
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky bands");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&bandsRT_),"Sky target");
         check(device->CreateShaderResourceView(texture.Get(),nullptr,&bands_),"Sky samples");
+        bands.Width=40+48;bands.Height=24;
+        bands.Format=DXGI_FORMAT_R16_UNORM;
+        check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky solidity");
+        check(device->CreateRenderTargetView(texture.Get(),nullptr,&solidRT_),"Sky solidity target");
+        check(device->CreateShaderResourceView(texture.Get(),nullptr,&solid_),"Sky solidity samples");
         D3D11_BLEND_DESC blends{};
         auto& blend=blends.RenderTarget[0];
         blend.BlendEnable=TRUE;
@@ -4581,6 +4596,15 @@ public:
             const bool share=carryLight && measured(frame);
             const UINT bandFlags=data.flags&(4u|64u|256u|2048u|4096u|8192u);
             if(!borrowed && (!share || reference_.bandFlags!=bandFlags)) {
+                // Which samples of the picture lie in sky of one piece: asked
+                // here once, not eight depths for each sample of each pixel.
+                const D3D11_VIEWPORT lattice{0,0,40+48,24,0,1};
+                ctx->RSSetViewports(1,&lattice);
+                ctx->OMSetRenderTargets(1,solidRT_.GetAddressOf(),nullptr);
+                ctx->PSSetShader(solidPS_.Get(),nullptr,0);
+                ctx->Draw(3,0);
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->PSSetShaderResources(36,1,solid_.GetAddressOf());
                 const D3D11_VIEWPORT bands{0,0,float(bandWidth),float(bandRows),0,1};
                 ctx->RSSetViewports(1,&bands);
                 ID3D11RenderTargetView* targets[3]{bandsRT_.Get()};
@@ -4610,6 +4634,7 @@ public:
                 ctx->OMSetRenderTargets(keep?3:1,targets,nullptr);
                 ctx->Draw(3,0);
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->PSSetShaderResources(36,1,none);
                 if(dome_.active) {
                     ctx->PSSetShaderResources(17,1,none);
                     ctx->PSSetShaderResources(34,2,none);
