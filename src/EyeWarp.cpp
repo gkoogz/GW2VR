@@ -11,10 +11,12 @@ cbuffer Warp:register(b0) {
     float4 fresh,drawn;    // left, right, down, up tangents
     float4 size;           // output, source
     float4 limits;         // longest path, edge fade, tile radius, scale
+    float4 clear;          // 1 with `solid`
 };
 Texture2D<float4> picture:register(t0);
 Texture2D<float> depth:register(t1);
 Texture2D<float> nearest:register(t2);
+Texture2D<float> solid:register(t3);
 SamplerState smooth:register(s0);
 
 float4 screen(uint i:SV_VertexID):SV_Position {
@@ -78,7 +80,8 @@ float3 crisp(float2 at) {
     sum+=float4(picture.SampleLevel(smooth,float2(b.x,c.y),0).rgb,1)*(w12.x*w3.y);
     return saturate(sum.rgb/sum.a);
 }
-float4 warp(float4 pos:SV_Position):SV_Target {
+float4 warp(float4 pos:SV_Position,out float reached:SV_Target1):SV_Target0 {
+    reached=-1;
     float2 uv=pos.xy/size.xy;
     float3 ray=float3(lerp(fresh.x,fresh.y,uv.x),lerp(fresh.w,fresh.z,uv.y),-1);
     direction=ray.x*across.xyz+ray.y*up.xyz+ray.z*back.xyz;
@@ -93,7 +96,7 @@ float4 warp(float4 pos:SV_Position):SV_Target {
     float2 at=far;
     bool found=false;
     [branch] if(path<.3) {
-        surface(surface(0,at),at);
+        reached=surface(surface(0,at),at);
         found=true;
     } else {
         // From the nearest possible surface outwards, a pixel at a time.
@@ -128,18 +131,27 @@ float4 warp(float4 pos:SV_Position):SV_Target {
                 float2 q;
                 float v=surface(s,q);
                 at=abs(v-s)<=.04*s+1e-5?q:p;
+                reached=s;
                 found=true;
             }
             front=false;
         }
-        if(!found) at=clamp(floor(filler)+.5,.5,size.zw-.5);
+        if(!found) {at=clamp(floor(filler)+.5,.5,size.zw-.5);reached=emptiest;}
     }
     // Past the edge of the old picture there is nothing. Fade, so a fast
     // turn meets a soft border instead of a hard black one.
     float2 perPixel=float2(drawn.y-drawn.x,drawn.w-drawn.z)/size.zw;
     float2 out2=max(max(-at,at-size.zw),0)*perPixel;
     float share=1-smoothstep(0,limits.y,length(out2));
-    if(share<=0) return float4(0,0,0,1);
+    if(share<=0) {reached=-1;return float4(0,0,0,1);}
+    [branch] if(clear.x>0) {
+        // What stands behind the water in this very pixel. Solve for where
+        // the new sight line gets as far away from the old eye.
+        int3 p=int3(clamp(int2(floor(at)),0,int2(size.zw)-1),0);
+        float behind=solid.Load(p)*limits.w;
+        if(behind<depth.Load(p)*limits.w)reached=max(0,-direction.z*behind/max(1+behind*origin.z,.01));
+    }
+    reached/=limits.w;
     return float4(crisp(clamp(at,.5,size.zw-.5))*share,1);
 }
 )hlsl";
@@ -222,9 +234,11 @@ bool EyeWarp::init(ID3D11Device* device) noexcept {
     return ready_;
 }
 
-void EyeWarp::pass(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,ID3D11PixelShader* ps) noexcept {
+void EyeWarp::pass(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,ID3D11PixelShader* ps,
+                   ID3D11RenderTargetView* second) noexcept {
     const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
-    c->OMSetRenderTargets(1,&rt,nullptr);
+    ID3D11RenderTargetView* targets[]{rt,second};
+    c->OMSetRenderTargets(second?2:1,targets,nullptr);
     c->OMSetBlendState(nullptr,nullptr,~0u);c->OMSetDepthStencilState(nullptr,0);
     c->RSSetViewports(1,&vp);c->RSSetState(raster_.Get());
     c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -232,8 +246,8 @@ void EyeWarp::pass(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
     c->PSSetShader(ps,nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
     c->Draw(3,0);
-    ID3D11ShaderResourceView* empty[3]{};
-    c->PSSetShaderResources(0,3,empty);
+    ID3D11ShaderResourceView* empty[4]{};
+    c->PSSetShaderResources(0,4,empty);
     c->OMSetRenderTargets(0,nullptr,nullptr);
     c->RSSetState(nullptr);
 }
@@ -252,15 +266,22 @@ bool EyeWarp::summarize(ID3D11DeviceContext* c,ID3D11ShaderResourceView* depth,E
 
 bool EyeWarp::store(ID3D11DeviceContext* c,ID3D11ShaderResourceView* depth,EyeExtent size,
                     ID3D11RenderTargetView* copy,ID3D11RenderTargetView* nearest) noexcept {
-    if(!copy || !summarize(c,depth,size,nearest))return false;
+    return copy && summarize(c,depth,size,nearest) && this->copy(c,depth,size,copy);
+}
+
+bool EyeWarp::copy(ID3D11DeviceContext* c,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* to) noexcept {
+    if(!ready_ || !c || !depth || !to || !size.valid())return false;
+    c->OMSetRenderTargets(0,nullptr,nullptr);
     c->PSSetShaderResources(1,1,&depth);
-    pass(c,copy,size.width,size.height,keep_.Get());
+    pass(c,to,size.width,size.height,keep_.Get());
     return true;
 }
 
-bool EyeWarp::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& fresh,const Picture& p) noexcept {
+bool EyeWarp::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& fresh,const Picture& p,
+                   ID3D11RenderTargetView* reached) noexcept {
     Constants data{};
     if(!ready_ || !c || !rt || !p.color || !p.depth || !p.nearest || !constants(fresh,w,h,p.eye,p.size,data))return false;
+    data.clear[0]=reached && p.solid;
     const auto n=tiles(p.size);
     if(!reachView_ || reachSize_!=n) {
         D3D11_TEXTURE2D_DESC d{};
@@ -277,10 +298,10 @@ bool EyeWarp::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->UpdateSubresource(params_.Get(),0,nullptr,&data,0,0);
     c->PSSetShaderResources(2,1,&p.nearest);
     pass(c,reach_.Get(),n.width,n.height,spread_.Get());
-    ID3D11ShaderResourceView* input[]{p.color,p.depth,reachView_.Get()};
-    c->PSSetShaderResources(0,3,input);
+    ID3D11ShaderResourceView* input[]{p.color,p.depth,reachView_.Get(),data.clear[0]?p.solid:nullptr};
+    c->PSSetShaderResources(0,4,input);
     c->PSSetSamplers(0,1,linear_.GetAddressOf());
-    pass(c,rt,w,h,warp_.Get());
+    pass(c,rt,w,h,warp_.Get(),reached);
     return true;
 }
 } // namespace vr

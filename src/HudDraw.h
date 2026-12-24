@@ -3,6 +3,7 @@
 #include "HudPlacement.h"
 #include "Settings.h"
 #include <array>
+#include <atomic>
 
 namespace vr {
 // A single snapshot and rectangle partition for both eyes. Submit after
@@ -12,11 +13,14 @@ class HudDraw {
         float u0,v0,u1,v1,z,clipTop,clipBottom;
         float contactX{},contactY{},dx{},dy{},ink{};
         float sheetX{},sheetY{},opacity{};
+        float band=-1,height{},unseen{};    // the game's own test, see WorldCaption
+        float overX{},overY{},overOpacity{}; // text painted on top of a bar
     };
     struct Params {
         float desk[16],world[16];
         struct Patch {float flat[4],arc[4];} panel;
         float shape[4],grid[4],atlas[4],name[4],observer[4];
+        float cover[16],coverEye[4],coverSize[4];
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_;
@@ -38,6 +42,9 @@ class HudDraw {
     bool init(ID3D11Device*);
     bool partition(ID3D11DeviceContext*,const std::shared_ptr<const HudFrame>&,bool curved);
 public:
+    // Refreshes that wanted the interface and had no current layout.
+    inline static std::atomic<unsigned> without{};
+    static constexpr unsigned mostLabels=192;
     struct Pair {
         const Sample* image{};
         HudPlacement panel{};
@@ -73,12 +80,20 @@ public:
             return image->hud->over(x,y)==HudPlane::None ? nullptr:&panel;
         }
     };
+    // What this eye has in front of it: .08 / metres, 0 where nothing was
+    // drawn, and the eye it was drawn for, in the frame of `world` below.
+    // Without water and glass, as in the depth the game tests names against.
+    struct Scene {
+        ID3D11ShaderResourceView* depth{};
+        Eye eye{};
+        bool complete{}; // nothing drawn means sky, not a missing surface
+    };
     // Submitted area of the HUD mesh relative to one native layer.
     float panelArea() const noexcept {return panelArea_;}
     void interrupt() noexcept {lastFreshPair_=0;}
     Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&,
-              float signedHalfIpd=0) const noexcept;
+              float signedHalfIpd=0,const Scene* scene=nullptr) const noexcept;
 };
 } // namespace vr

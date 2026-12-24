@@ -755,6 +755,12 @@ struct Control {
                     offCameraLight=brightness;
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Adjust the estimate used in place of monitor-space lighting on supported materials.");
             }
+            {
+                static const char* covers[]={"As on the monitor","Also hidden for each eye","Only as each eye sees it"};
+                int cover=int(std::min(nameCover.load(),2u));
+                if(ImGui::Combo("Names behind scenery",&cover,covers,3)) nameCover=unsigned(cover);
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("The last choice also brings back names that only the game's own camera had covered.");
+            }
             if(choice==2 || choice==solidSurfaces) {
                 bool soften=extendSky.load();
                 if(ImGui::Checkbox("Soften view edges",&soften)) extendSky=soften;

@@ -50,7 +50,7 @@ unsigned side=640;
 struct Bench {
     ComPtr<ID3D11Device> d;ComPtr<ID3D11DeviceContext> c;
     ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> cb;
-    Image color,depth,nearest,truth,output,unused,kept;
+    Image color,depth,nearest,truth,output,unused,kept,moved;
     vr::EyeWarp warp;
     Image image(unsigned w,unsigned h,DXGI_FORMAT format) {
         Image i;D3D11_TEXTURE2D_DESC t{};t.Width=w;t.Height=h;t.Format=format;
@@ -71,7 +71,7 @@ struct Bench {
         d->CreateBuffer(&b,nullptr,&cb);
         const auto rgb=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         color=image(side,side,rgb);truth=image(side,side,rgb);output=image(side,side,rgb);
-        depth=image(side,side,DXGI_FORMAT_R32_FLOAT);unused=image(side,side,DXGI_FORMAT_R32_FLOAT);
+        moved=image(side,side,DXGI_FORMAT_R32_FLOAT);depth=image(side,side,DXGI_FORMAT_R32_FLOAT);unused=image(side,side,DXGI_FORMAT_R32_FLOAT);
         const auto n=vr::EyeWarp::tiles({side,side});
         nearest=image(n.width,n.height,DXGI_FORMAT_R32_FLOAT);kept=image(side,side,DXGI_FORMAT_R16_FLOAT);
         if(!warp.init(d.Get()))throw std::runtime_error("warp shaders");
@@ -127,37 +127,49 @@ int cost(bool software) {
     Bench b(software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
     b.render(from,b.color,b.depth,true);
-    ComPtr<ID3D11Query> clock,at[3];
+    ComPtr<ID3D11Query> clock,at[6];
     D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
     b.d->CreateQuery(&q,&clock);q.Query=D3D11_QUERY_TIMESTAMP;
     for(auto& t:at)b.d->CreateQuery(&q,&t);
-    std::vector<double> keep,move;
+    std::vector<double> keep,move,both,extra,wet;
+    const auto solid=b.image(side,side,DXGI_FORMAT_R16_FLOAT);
     for(int i=0;i<40;++i) {
         const auto to=eye(3+.05f*i,-4,2,.02f+.001f*i,.01f,-.03f);
         b.c->Begin(clock.Get());b.c->End(at[0].Get());
         for(int k=0;k<2;++k)b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
         b.c->End(at[1].Get());
-        for(int k=0;k<2;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from});
-        b.c->End(at[2].Get());b.c->End(clock.Get());b.c->Flush();
-        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[3]{};
+        // Take turns, the clock of the card still rises between the two.
+        for(int part=0;part<2;++part) {
+            for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from},(i+part)&1?b.moved.target.Get():nullptr);
+            if(!part)b.c->End(at[2].Get());
+        }
+        b.c->End(at[3].Get());
+        // What a picture with water adds: a second depth, and reading it.
+        for(int k=0;k<2;++k)b.warp.copy(b.c.Get(),b.depth.view.Get(),{side,side},solid.target.Get());
+        b.c->End(at[4].Get());
+        for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from,solid.view.Get()},b.moved.target.Get());
+        b.c->End(at[5].Get());b.c->End(clock.Get());b.c->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[6]{};
         const auto until=GetTickCount64()+500;
         const auto read=[&](ID3D11Query* query,void* to,UINT size) {
             while(b.c->GetData(query,to,size,0)!=S_OK)if(GetTickCount64()>until)return false;else Sleep(1);
             return true;
         };
         if(!read(clock.Get(),&f,sizeof f))return 3;
-        for(int k=0;k<3;++k)if(!read(at[k].Get(),&t[k],sizeof t[k]))return 3;
+        for(int k=0;k<6;++k)if(!read(at[k].Get(),&t[k],sizeof t[k]))return 3;
         if(t[2]<=t[0]) {std::puts("The graphics card returned no times.");return 4;}
-        if(!f.Disjoint && f.Frequency) {keep.push_back(1000.*double(t[1]-t[0])/double(f.Frequency));move.push_back(1000.*double(t[2]-t[1])/double(f.Frequency));}
+        if(!f.Disjoint && f.Frequency) {keep.push_back(1000.*double(t[1]-t[0])/double(f.Frequency));for(int k=0;k<2;++k)((i+k)&1?both:move).push_back(250.*double(t[2+k]-t[1+k])/double(f.Frequency));
+            extra.push_back(1000.*double(t[4]-t[3])/double(f.Frequency));wet.push_back(250.*double(t[5]-t[4])/double(f.Frequency));}
         Sleep(15);
     }
     if(keep.empty())return 4;
-    std::sort(keep.begin(),keep.end());std::sort(move.begin(),move.end());
+    std::sort(keep.begin(),keep.end());std::sort(move.begin(),move.end());std::sort(both.begin(),both.end());std::sort(extra.begin(),extra.end());std::sort(wet.begin(),wet.end());
     const auto show=[](const char* name,const std::vector<double>& v) {
         std::printf("%s, both eyes. Best %.2f, median %.2f, worst %.2f ms.\n",name,v.front(),v[v.size()/2],v.back());
     };
     std::printf("%u x %u per eye, %zu pairs.\n",side,side,keep.size());
-    show("Keep depth",keep);show("Move picture",move);
+    show("Keep depth",keep);show("Move picture",move);show("Move picture and depth",both);
+    show("Keep the depth without water",extra);show("Move picture and the depth without water",wet);
     return 0;
 }
 }
@@ -256,6 +268,33 @@ int main(int argc,char** argv) try {
         std::printf("Edge of the old picture, %u black, %u fading, largest step %.2f.\n",black,ramp,jump);
         need(black>20 && ramp>=4 && !late && jump<.4,"soft edge");
         need(black<side*30/100,"edge is not too wide");
+    }
+    {
+        // The depth that goes with the moved picture.
+        const auto to=eye(4,-4,2,.04f,.01f,-.03f);
+        b.render(from,b.color,b.depth,true);
+        b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
+        b.render(to,b.truth,b.unused,true);
+        const auto values=[&](const Image& i) {
+            const auto raw=b.read(i);std::vector<float> v(raw.size()/4);std::memcpy(v.data(),raw.data(),raw.size());return v;
+        };
+        const auto truth=values(b.unused),still=values(b.depth);
+        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from},b.moved.target.Get());
+        const auto got=values(b.moved);
+        unsigned wrong=0,before=0,n=0;
+        for(unsigned y=32;y<side-32;++y)for(unsigned x=32;x<side-32;++x) {
+            const float t=truth[y*side+x];
+            const auto off=[&](float v){return std::abs(v-t)>.02f*t+1e-5f;};
+            ++n;wrong+=off(got[y*side+x]);before+=off(still[y*side+x]);
+        }
+        const auto away=eye(-17,-4,2,.02f,.01f,-.03f);
+        b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,away,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from},b.moved.target.Get());
+        const auto edge=values(b.moved);
+        const auto picture=b.read(b.output);
+        unsigned unknown=0,mistaken=0;
+        for(size_t i=0;i<edge.size();++i) {const bool gone=!picture[4*i] && !picture[4*i+1] && !picture[4*i+2];unknown+=edge[i]<0;mistaken+=edge[i]<0 && !gone;}
+        std::printf("Moved depth, %.2f%% off by 2%%. Unmoved %.2f%%. Past the edge %u unknown.\n",100.*wrong/n,100.*before/n,unknown);
+        need(wrong*100<n*1.5 && before>3*wrong && unknown>side && !mistaken,"depth of the moved picture");
     }
     {
         vr::EyeWarp::Constants k{};

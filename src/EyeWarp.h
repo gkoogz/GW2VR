@@ -19,12 +19,14 @@ public:
         ID3D11ShaderResourceView* nearest{}; // nearest depth per tile, see summarize()
         EyeExtent size{};
         Eye eye;                             // the eye it was drawn for
+        ID3D11ShaderResourceView* solid{};   // depth without water and glass, null without any
     };
     struct Constants {
         float across[4],up[4],back[4];       // new eye axes in the old eye, w is the new position
         float fresh[4],drawn[4];             // left, right, down, up tangents
         float size[4];                       // output, then source
         float limits[4];                     // longest path, edge fade, tile radius, scale to inverse metres
+        float clear[4];                      // 1 with a depth of what lies behind water and glass
     };
     static_assert(sizeof(Constants)%16==0);
     // Both eyes must be given in the same frame of reference.
@@ -34,11 +36,18 @@ public:
     // Once per picture, on whichever device drew it. store() also keeps the
     // depth itself. Half floats are enough for a tenth of a pixel.
     bool store(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* copy,ID3D11RenderTargetView* nearest) noexcept;
+    bool copy(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* to) noexcept;
     bool summarize(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* nearest) noexcept;
-    bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&) noexcept;
+    // `reached` gets the depth behind every pixel for the new pose, encoded
+    // like Picture::depth, negative past its edge. Whatever is drawn next can
+    // stand in the picture. Water and glass are left out of it, for the game
+    // shows a name through them.
+    bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&,
+              ID3D11RenderTargetView* reached=nullptr) noexcept;
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*) noexcept;
+    void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*,
+              ID3D11RenderTargetView* second=nullptr) noexcept;
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> warp_,tiles_,spread_,keep_;

@@ -137,7 +137,9 @@ void HudExtract::collect(uint64_t now) {
     for(Slot* slot:order) {
         auto& s=*slot;
         if(!s.pending) continue;
-        if(!s.layout->current(now,generation_) || (latest_.layout && s.layout->sequence<=latest_.layout->sequence)){
+        const bool old=latest_.layout && s.layout->sequence<=latest_.layout->sequence;
+        if(old || !s.layout->current(now,generation_)){
+            ++(old?counts_.replaced:counts_.expired);
             s.pending=false;continue;
         }
         D3D11_MAPPED_SUBRESOURCE result{};
@@ -153,10 +155,13 @@ void HudExtract::collect(uint64_t now) {
         std::vector<WorldCaption> labels;
         // The two staging resources form a single frame. A busy quad
         // readback must not publish an empty, detached name layer.
-        if(!s.quads.decode(ctx_.Get(),width_,height_,labels)){
+        HudQuadBatch::Rejects rejects{};
+        if(!s.quads.decode(ctx_.Get(),width_,height_,labels,&rejects)){
             s.pending=true;
             continue;
         }
+        for(size_t i=0;i<rejects.size();++i)counts_.rejects[i]+=rejects[i];
+        counts_.overLimit+=s.quads.over;counts_.lateNames+=s.quads.late;
         for(const auto& q:labels){
             if(q.kind==WorldCaption::Kind::Digit)++counts_.digits;
             else if(q.kind!=WorldCaption::Kind::Accent)++counts_.quads;
@@ -182,7 +187,7 @@ void HudExtract::collect(uint64_t now) {
                     ++counts_.bars;
                     for(unsigned j=0;j<s.layout->nativeLabels;++j){
                         const auto& b=s.layout->labels[j];
-                        if(b.kind==WorldCaption::Kind::Text && a.metres==b.metres &&
+                        if(!b.unseen && b.kind==WorldCaption::Kind::Text && a.metres==b.metres &&
                            a.contact.x==b.contact.x && a.contact.y==b.contact.y){
                             ++counts_.attached;
                             break;
@@ -194,13 +199,21 @@ void HudExtract::collect(uint64_t now) {
                 ++counts_.compasses;
                 counts_.darkCompasses+=s.layout->darkTiles*100u>=s.layout->compassTiles*95u;
             }
-            counts_.nativeLabels+=s.layout->nativeLabels;
+            const auto& tally=s.layout->tally;
+            counts_.hiddenText+=tally.hidden;counts_.coveredText+=tally.covered;
+            counts_.duplicates+=tally.duplicates;counts_.looseInk+=tally.loose;
             counts_.namePasses+=s.layout->namePass;
             for(unsigned i=0;i<s.layout->nativeLabels;++i){
                 const auto& a=s.layout->labels[i];
+                if(a.unseen)continue;
+                ++counts_.nativeLabels;
                 counts_.isolated+=a.isolated;
                 counts_.textRuns+=a.kind==WorldCaption::Kind::Text;
                 counts_.lettering+=s.layout->individual(a);
+                if(a.kind==WorldCaption::Kind::Text) {
+                    counts_.unpaged+=a.isolated && !s.layout->individual(a);
+                    for(int side=0;side<4;++side)counts_.border[side]+=(a.edges>>side)&1;
+                }
                 counts_.tracked+=a.contact.dx!=0 || a.contact.dy!=0;
                 const unsigned h=a.bottom-a.top,w=a.right-a.left;
                 counts_.maxHeight=std::max(counts_.maxHeight,h);
@@ -240,7 +253,10 @@ void HudExtract::collect(uint64_t now) {
             // A full-frame difference can be a map, a fade, or a change
             // of scene colour space. Never place it on the desk.
             latest_={};
-            for(auto& held:slots_)if(held.layout && held.layout->sequence<s.layout->sequence)held.pending=false;
+            for(auto& held:slots_)if(held.layout && held.layout->sequence<s.layout->sequence){
+                counts_.replaced+=held.pending;
+                held.pending=false;
+            }
             return;
         }
     }

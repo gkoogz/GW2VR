@@ -2,12 +2,19 @@
 #include "View.h"
 #include "HudTiles.h"
 #include "good_render.h"
+#include <atomic>
 #include <memory>
 #include <algorithm>
 #include <vector>
 
 struct ID3D11Texture2D;
 namespace vr {
+namespace lab {
+// Which scenery hides a name. 0: only what the game's own camera saw.
+// 1: that and what stands in front of it for this eye. 2: only what this eye
+// sees, which also brings names back that the game's camera had covered.
+inline std::atomic<unsigned> nameCover{1};
+}
 // Every word owns one distance. A sky pixel behind the end of a name must
 // never stretch individual letters across the scene. Rectangles are
 // half-open, in native UI pixels, regardless of scene resolution.
@@ -58,6 +65,16 @@ struct WorldCaption {
         uint16_t x{},y{};
         float opacity{};
     } ink{};
+    static constexpr unsigned unordered=~0u;
+    unsigned order{unordered}; // place among the game's own draws of this frame
+    // GW2 shows a label where the scene is at least this much nearer than the
+    // label, or farther. Negative when it draws the label without that test.
+    float band=-1;
+    bool unseen{}; // none of its ink reached the game's picture
+    uint8_t edges{};  // reaches past the left 1, top 2, right 4 or bottom 8 border
+    bool sameSpot(const WorldCaption& a) const noexcept {
+        return contact.present() && contact.x==a.contact.x && contact.y==a.contact.y && metres==a.metres;
+    }
 };
 struct SkillArea {
     unsigned left{},top{},right{},line{}; // full-width XP strip starts at line
@@ -118,6 +135,9 @@ struct HudFrame {
     }
     unsigned compassTiles{},darkTiles{};
     unsigned rows() const noexcept {return height+extraRows+nameRows+letterRows;}
+    // For the log. Covered is an estimate from how much of a text's
+    // rectangle has ink. An open line fills three fifths or more.
+    struct Tally {unsigned hidden{},covered{},duplicates{},loose{};} tally{};
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
     HudPlane over(float u,float v) const noexcept {

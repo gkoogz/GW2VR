@@ -42,7 +42,11 @@ struct WorldPair {
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
         HANDLE shared{};
     };
-    struct Side {Image color,depth,nearest;} eye[2];
+    struct Side {
+        Image color,depth,nearest;
+        Image solid;  // depth without water and glass, made when it is first needed
+        bool clear{}; // this picture has some
+    } eye[2];
     EyeSizePair size{};
     DXGI_FORMAT format{};
     uint64_t images{};    // changes whenever the textures do
@@ -60,6 +64,7 @@ struct WorldPair {
 };
 
 class WorldThread {
+    friend struct NameCoverTest;
 public:
     using Pairs=PairExchange<WorldPair,3>;
     struct Status {
@@ -201,9 +206,29 @@ private:
             image(device,size.eye[i],format,e.color);
             image(device,size.eye[i],DXGI_FORMAT_R16_FLOAT,e.depth);
             image(device,EyeWarp::tiles(size.eye[i]),DXGI_FORMAT_R32_FLOAT,e.nearest);
+            e.solid={};
         }
         pair.size=size;pair.format=format;
         pair.images=++revision_;
+    }
+    // One eye with its depth, and with the depth without water for the names.
+    void draw(ID3D11Device* device,ID3D11DeviceContext* ctx,lab::Eyes& eyes,EyeWarp& warp,WorldPair& pair,unsigned i,
+              const Eye& eye,float offset,const Settings& s) {
+        auto& out=pair.eye[i];
+        const auto size=pair.size.eye[i];
+        out.clear=false;
+        if(s.worldLabels)eyes.beforeWater=[&](ID3D11ShaderResourceView* depth) {
+            if(!out.solid.texture) {
+                image(device,size,DXGI_FORMAT_R16_FLOAT,out.solid);
+                pair.images=++revision_;
+            }
+            out.clear=warp.copy(ctx,depth,size,out.solid.target.Get());
+        };
+        struct Release {lab::Eyes& e;~Release(){e.beforeWater=nullptr;}} release{eyes};
+        eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,offset,
+                  nullptr,nullptr,nullptr,s.worldScale);
+        if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
+            throw std::runtime_error("Keep world depth");
     }
     static Eye wider(Eye eye) noexcept {
         const auto open=[](float tangent,float by){return std::tan(std::clamp(std::atan(tangent)+by,-1.45f,1.45f));};
@@ -354,12 +379,7 @@ private:
             if(s.lockHeading)pair.heading=eyes.align(eye);
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
-            auto& out=pair.eye[i];
-            const auto size=pair.size.eye[i];
-            eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,i?q.halfIpd:-q.halfIpd,
-                      nullptr,nullptr,nullptr,s.worldScale);
-            if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
-                throw std::runtime_error("Keep world depth");
+            draw(device,ctx,eyes,warp,pair,i,eye,i?q.halfIpd:-q.halfIpd,s);
         }
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);

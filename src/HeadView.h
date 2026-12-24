@@ -53,7 +53,7 @@ class HeadView {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Opened {
         uint64_t images{};
-        struct Side {Ptr<ID3D11ShaderResourceView> color,depth,nearest;} eye[2];
+        struct Side {Ptr<ID3D11ShaderResourceView> color,depth,nearest,solid;} eye[2];
     };
     static constexpr unsigned marks=8;
     Ptr<ID3D11Device> device_;
@@ -70,6 +70,29 @@ class HeadView {
     std::unique_ptr<LitStereo> pointer_;
     PointerPresentation presentation_{};
     PointerPress press_{};
+    // Depth of the picture as this eye sees it now. The names of an eye are
+    // drawn right after its picture, so eyes of one size share an image.
+    struct Reached {
+        Ptr<ID3D11RenderTargetView> target;
+        Ptr<ID3D11ShaderResourceView> view;
+        unsigned w{},h{};
+        ID3D11RenderTargetView* fit(ID3D11Device* device,unsigned width,unsigned height) noexcept {
+            if(w==width && h==height)return target.Get(); // null after a failure, names then show as before
+            *this={};w=width;h=height;
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R16_FLOAT;
+            d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            Ptr<ID3D11Texture2D> image;
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&image)) ||
+               FAILED(device->CreateShaderResourceView(image.Get(),nullptr,&view)) ||
+               FAILED(device->CreateRenderTargetView(image.Get(),nullptr,&target)))target.Reset();
+            return target.Get();
+        }
+    } reached_[2];
+    const Reached* shownDepth_{};
+    Eye shownFrom_{};
+    int reachedBy_=-1;
     bool open(WorldPair& pair,Opened& out) {
         if(out.images==pair.images)return true;
         out={};
@@ -80,13 +103,15 @@ class HeadView {
         };
         for(unsigned i=0;i<2;++i)
             if(!view(pair.eye[i].color.shared,out.eye[i].color) || !view(pair.eye[i].depth.shared,out.eye[i].depth) ||
-               !view(pair.eye[i].nearest.shared,out.eye[i].nearest)) {out={};return false;}
+               !view(pair.eye[i].nearest.shared,out.eye[i].nearest) ||
+               (pair.eye[i].solid.shared && !view(pair.eye[i].solid.shared,out.eye[i].solid))) {out={};return false;}
         out.images=pair.images;
         return true;
     }
 public:
     bool init(ID3D11Device* device) {
         device_=device;
+        reached_[0]=reached_[1]={};reachedBy_=-1;
         if(!warp_.init(device))return false;
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
         for(auto& q:done_)if(FAILED(device->CreateQuery(&d,&q)))return false;
@@ -163,12 +188,19 @@ public:
         auto drawn=pair.seat.placed[index];
         drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
         drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
-        const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn};
-        drawn_=true;
-        if(warp_.draw(ctx,rt,w,h,eye,picture))return true;
-        // Too far to follow. At least keep the direction right.
-        std::copy_n(drawn.position,3,eye.position);
-        return warp_.draw(ctx,rt,w,h,eye,picture);
+        const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn,
+                                       pair.eye[index].clear?side.solid.Get():nullptr};
+        drawn_=true;reachedBy_=-1;
+        auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
+        auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;
+        bool shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
+        if(!shown) {
+            // Too far to follow. At least keep the direction right.
+            std::copy_n(drawn.position,3,eye.position);
+            shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
+        }
+        if(shown && reached) {reachedBy_=int(index);shownFrom_=eye;shownDepth_=&depth;}
+        return shown;
     }
     // HUD, names and pointer, exactly as lab::Eyes::draw adds them.
     void front(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned index,const WorldPair& pair,
@@ -176,7 +208,8 @@ public:
                float eyeOffset,float worldScale,uint64_t now) {
         const auto& source=pair.seat.source;
         if(pair.seat.delayed)pointer=nullptr; // as in lab::Eyes::draw()
-        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset);
+        const HudDraw::Scene scene{reachedBy_==int(index)?shownDepth_->view.Get():nullptr,shownFrom_,pair.seat.complete[index]};
+        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset,&scene);
         const auto* control=pointer?overlay.control(pointer->info):nullptr;
         const bool surface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
             !pointer || pointer->info.grid.route!=PointerRoute::Panel;
