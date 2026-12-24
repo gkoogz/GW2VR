@@ -62,6 +62,13 @@ private:
     unsigned nameRows_{},extraRows_{},letterRows_{};
     Texture grid_;
     ComPtr<ID3D11UnorderedAccessView> gridOut_;
+    // What earlier frames proved about the opacity of each block of fixed
+    // artwork. One is read while the other is written.
+    struct Memory {Texture texture;View view;ComPtr<ID3D11UnorderedAccessView> out;};
+    std::array<Memory,2> proven_{};
+    unsigned provenAt_{};
+    uint64_t provenTime_{};
+    bool provenValid_{};
     std::array<Slot,3> slots_{};
     unsigned width_{},height_{};
     uint64_t generation_{},sequence_{};

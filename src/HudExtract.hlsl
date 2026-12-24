@@ -8,6 +8,11 @@ Texture2D<float4> afterNames:register(t6);
 Texture2D<float4> beforeMoreNames:register(t7);
 Texture2D<float4> afterMoreNames:register(t8);
 Texture2D<float4> lettering:register(t9);
+// What earlier frames proved about each 4x4 block of fixed artwork: the
+// variance of the backdrop, of the result and of both together, and the
+// number of frames in them. Empty on the first frame.
+// Beside them, in the same rows, the mean backdrop and the mean result.
+Texture2D<float4> proven:register(t10);
 SamplerState scaled:register(s0);
 cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
 cbuffer Compass:register(b1) {float4 mapTransform[15];}
@@ -29,6 +34,7 @@ bool compassTile(uint2 at) {
 }
 RWTexture2D<unorm float4> ink:register(u0);
 RWTexture2D<uint> cells:register(u1);
+RWTexture2D<float4> proving:register(u2);
 float peak(float3 c){return max(c.x,max(c.y,c.z));}
 float coverageFloor(float3 a,float3 b){
     // Minimum source coverage consistent with source-over in each
@@ -123,7 +129,50 @@ Evidence conclude(Fit f){
     e.fallback=lerp(e.fallback,1-saturate(f.sums.z/max(f.sums.x,1.e-6)),e.veil);
     return e;
 }
-void measure(int2 tile,uint slot,uint extra){
+// Artwork does not change its opacity when the scenery behind it moves.
+// One frame over flat or dark ground proves little, and its answer follows
+// the ground: that is the shimmer around the skill bar. Keep what earlier
+// frames proved for as long as this frame agrees with it.
+// Scenery that is smooth inside a block still differs from frame to frame
+// while the camera moves. The block's mean colours of the earlier frames
+// are kept beside the sums, and how far this frame's means lie from them
+// is evidence of the same kind as the variance inside the block.
+static const float remembered=.875; // eight frames
+float misfit(float3 sums,float through){return max(0,sums.y+through*(through*sums.x-2*sums.z));}
+struct Proof {float4 sums;float3 back,front;float wobble;};
+Proof recall(Evidence e,float3 back,float3 front,Proof old){
+    Proof p;p.sums=float4(e.backdrop,e.ink,e.both,1);p.back=back;p.front=front;p.wobble=0;
+    if(e.cover<.999 || !(old.sums.w>=1))return p;
+    float3 db=back-old.back,da=front-old.front;
+    const float3 apart=16*float3(dot(db,db),dot(da,da),dot(da,db));
+    float share=remembered*old.sums.w/(remembered*old.sums.w+1);
+    float3 now=p.sums.xyz+share*apart;
+    float through=saturate(old.sums.z/max(old.sums.x,1.e-6)),own=saturate(now.z/max(now.x,1.e-6));
+    // Sixteen texels of three channels, each within a step and a half.
+    const float noise=48*changeFloor()*changeFloor();
+    // Art that changed, a bar that emptied, a box that fades: this frame no
+    // longer lies where the old slope puts it. Start again, or the old
+    // frames outweigh it and the box stays solid while it closes.
+    float was=misfit(old.sums.xyz,through)/old.sums.w,is=misfit(now,through);
+    if(is>2*was+noise || was>2*is+noise)return p;
+    // It fits a slope of its own better than chance allows: forget in
+    // proportion, so that a slow change is followed and not averaged.
+    float best=misfit(now,own);
+    // The art's own texture is in every misfit, but it does not move. How
+    // far the block's mean went from where any slope would put it is free
+    // of it, and tells a change even over flat ground.
+    float moved=share*misfit(apart,own);
+    // Opacity that differs inside the block lets textured ground through
+    // unevenly: allow for that in proportion to the texture.
+    if(moved>4*old.wobble/old.sums.w+noise+.07*(e.backdrop+old.sums.x/old.sums.w))return p;
+    float kept=remembered*(1-smoothstep(.25,1,(is-best)/(2*best+noise)));
+    share=kept*old.sums.w/(kept*old.sums.w+1);
+    p.sums+=float4(share*apart,0)+kept*old.sums;
+    p.back=lerp(back,old.back,share);p.front=lerp(front,old.front,share);
+    p.wobble=moved+kept*old.wobble;
+    return p;
+}
+void measure(int2 tile,uint slot,uint extra,bool keep){
     int2 last=int2((size+3)/4)-1;
     uint2 start=uint2(clamp(tile,0,last))*4;
     Fit hud=(Fit)0,win=(Fit)0;
@@ -138,7 +187,26 @@ void measure(int2 tile,uint slot,uint extra){
         }
         add(hud,a,beneath(p),changeFloor());
     }
-    hudEvidence[slot]=conclude(hud);
+    Evidence fixed=conclude(hud);
+    // The block's own pixels were all changed by the interface before and
+    // are now: only then is it the inside of lasting artwork.
+    // The memory is three grids side by side: sums, mean backdrop, mean result.
+    const int3 at=int3(clamp(tile,0,last),0),beside=int3(last.x+1,0,0);
+    Proof old;
+    float4 place=proven.Load(at+beside);
+    old.sums=proven.Load(at);old.back=place.rgb;old.wobble=place.a;old.front=proven.Load(at+2*beside).rgb;
+    Proof proof=recall(fixed,hud.back/16,hud.front/16,old);
+    float4 sums=proof.sums;
+    // The mean of the frames, not their sum: the same picture shown again
+    // proves nothing new and must leave the answer as it is. What counts is
+    // that a textured backdrop of a moment ago still speaks for a flat one.
+    fixed.backdrop=sums.x/sums.w;fixed.ink=sums.y/sums.w;fixed.both=sums.z/sums.w;
+    if(keep){
+        proving[at.xy]=fixed.cover<.999?0:sums;
+        proving[at.xy+beside.xy]=float4(proof.back,proof.wobble);
+        proving[at.xy+2*beside.xy]=float4(proof.front,0);
+    }
+    hudEvidence[slot]=fixed;
     Evidence pane=(Evidence)0;
     [branch] if(lower)pane=conclude(win);
     windowEvidence[slot]=pane;
@@ -187,7 +255,16 @@ float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold
     // Leave sparse lettering at its measured coverage, or its antialiased
     // edges would turn into hard steps.
     float plain=max(w.fallback,(1-w.veil)*smoothstep(.16,.46,change))*smoothstep(.45,.95,w.dense);
-    float matte=lerp(plain,1-through,trust);
+    // A soft shadow around lettering dims the scenery evenly and has no
+    // colour of its own. Inside a block that also holds a letter it was
+    // taken as solid paint, and carried a patch of the flat picture's sky
+    // around the text over whatever the eyes see there. Such a texel is
+    // exactly as dark as the game made it, whatever its block says: a block
+    // has one answer for the letter and its shadow together.
+    // Only coloured scenery can tell: any grey is a dimmed grey.
+    float dim=dot(a,b)/max(dot(b,b),1.e-6),top=peak(b),hue=(top-min(b.x,min(b.y,b.z)))/max(top,1.e-3);
+    float shade=dim<1?(1-smoothstep(2/255.,4/255.,peak(abs(a-dim*b))))*smoothstep(.10,.20,top)*smoothstep(.15,.30,hue):0;
+    float matte=lerp(plain,1-through,trust)*(1-shade);
     // Inside solid art a texel may equal the ground. Do not punch it out.
     float own=change>threshold?smoothstep(threshold,threshold+6/255.,change):0;
     float gate=max(own,smoothstep(.80,1,w.cover));
@@ -201,14 +278,14 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         const uint room=(flags&64)!=0?size.y:(size.y+2)/3;
         const int2 corner=int2(gid.xy)*groupTiles-2;
         int2 own=int2(lane.xy)+2;
-        measure(corner+own,uint(own.y*sharedTiles+own.x),room);
+        measure(corner+own,uint(own.y*sharedTiles+own.x),room,all(tid.xy*4<size));
         // The first 144 threads also measure the border.
         if(index<144){
             const uint wide=uint(sharedTiles),skip=uint(groupTiles);
             uint row=index/wide,side=(index-80)&3;
             uint2 rim=index<80 ? uint2(index%wide,row<2?row:row+skip) :
                 uint2(side<2?side:side+skip,((index-80)>>2)+2);
-            measure(corner+int2(rim),rim.y*wide+rim.x,room);
+            measure(corner+int2(rim),rim.y*wide+rim.x,room,false);
         }
     }
     GroupMemoryBarrierWithGroupSync();

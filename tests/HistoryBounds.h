@@ -102,6 +102,8 @@ public:
     // program of the scenery at once. Bounds are optional and may arrive a
     // few pairs later: one never-drawn program per packet. Tests raise it.
     static inline unsigned firstUseBudget=1;
+    // For a caller whose bounds are not optional: a whole packet as before.
+    static constexpr unsigned wholePacket=48;
     unsigned firstUses() const noexcept {return firstUses_;}         // since creation
     unsigned mostFirstUses() const noexcept {return mostFirstUses_;} // in one packet
 private:
@@ -258,7 +260,8 @@ public:
                !d.vertexMap.texture && d.measure && d.source.valid() && std::abs(d.source.zBias)>1.e-9f;
     }
     template<class Packet>
-    bool submit(ID3D11DeviceContext* ctx,ID3D11DeviceContext1* ranged,Packet& frame,uint64_t minimum) noexcept {
+    bool submit(ID3D11DeviceContext* ctx,ID3D11DeviceContext1* ranged,Packet& frame,uint64_t minimum,
+                unsigned budget=firstUseBudget) noexcept {
         if(failed_ || pending() || !frame.survey || frame.survey->depleted) return false;
         auto& state=*frame.survey;
         std::array<Info,512> work{};
@@ -274,7 +277,7 @@ public:
             if(pointCount>capacity-points_ || draws_==calls) {more=true;continue;}
             if(!drawnBefore(d.measure.Get())) {
                 // Two draws of one new program cost the driver once.
-                if(fresh>=(std::max)(firstUseBudget,1u)) {more=true;continue;}
+                if(fresh>=(std::max)(budget,1u)) {more=true;continue;}
                 ++fresh;
                 markDrawn(d.measure.Get());
                 FirstUse::count();

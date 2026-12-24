@@ -384,8 +384,11 @@ void crowd() {
 // to the scene before, the frames of a scene still being read ahead and later
 // whole, and the scene itself. Packets then stay on display while a scene comes
 // up. Everything of him shares one swing, so any distance is a split.
-struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{};};
-Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,bool unsheathes=false) {
+struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{},blended{};};
+Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,int sword=0) {
+    // 1: he draws it and puts it away. 2: one of two equal ones, which only
+    // the whole scene can tell apart, so its rows never go ahead.
+    const bool unsheathes=sword==1,equal=sword==2;
     std::vector<Thing> things{
         {"sword",Kind::Rigid,true,true,{.45f,1,0}},
         {"sleeve",Kind::Sparse,true,true,{-.1f,1.1f,0}},
@@ -493,6 +496,10 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
                 for(unsigned k=1;k<e->rows.size();++k) if(e->rows[k].bytes && !s.feed->toPrevious[k]) {e->rows[k]={};--e->count;}
                 e->repack();
             }
+            if(equal) {
+                for(size_t i=0;i<s.draws.size();++i) if(const unsigned k=s.draws[i].animationSlot;k && s.drawn[i]->name=="sword" && e->rows[k].bytes) {e->rows[k]={};--e->count;}
+                e->repack();
+            }
             for(auto& x:e->fromPrevious) if(x && !e->rows[x].bytes) x=0;
             mail.push_back({arrives,e,here-1});
         }
@@ -539,6 +546,7 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
         pair.glide(ctx,base,1000*(t+10),&seat,limbs);
         if(t<1.5) continue;
         ++out.pairs;out.ahead+=pair.travel().earlyPose;out.own+=pair.travel().boundaryPose;out.between+=pair.motion().blended>0;
+        out.blended+=pair.motion().blended;
         out.crossed+=changed && before==unsigned(up) && pair.captured()==showed && pair.motion().blended>0;
         std::vector<uint8_t> live,stream;
         const auto read=[&](ID3D11Buffer* from,std::vector<uint8_t>& bytes) {
@@ -800,6 +808,16 @@ int main() try {
         std::printf("scenes read in %.0f ms, he draws his sword%s: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m from the body, sword being put away %.4f m\n",
                     1000*latency,limbs?"":", raw limbs",r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.stowed);
         expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3]})<.006,"A sword just drawn was beside the hand");
+    }
+    // Its rows never go ahead, so it stands at an older pose until the whole
+    // packet comes: that distance is not cured here. The rest of him must not
+    // lose the way between two poses each time it catches up (7 parts a pair).
+    for(const auto& [latency,limit]:{std::pair{.08,.045},std::pair{.1,.075},std::pair{.14,.215}}) {
+        const auto r=handover(device1,context,latency,0,true,2);
+        std::printf("scenes read in %.0f ms, one of two equal swords: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m from the body, parts between poses %u of %u\n",
+                    1000*latency,r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.blended,7*r.pairs);
+        expect(std::max({r.gap[1],r.gap[2],r.gap[3]})<.006 && r.gap[0]<limit,"One of two equal swords took him apart");
+        expect(r.blended*100>=88u*7*r.pairs,"An equal sword catching up took the way between two poses from all of him");
     }
     for(const auto& [second,third]:{std::pair{1.26,1.28},std::pair{1.36,1.40}}) {
         const auto before=twoUnread(context,second,third,false),now=twoUnread(context,second,third,true);

@@ -648,6 +648,11 @@ struct Addon {
                     windowStats.serial,m.pairs,float(m.blended)/m.pairs,float(m.seated)/m.pairs,m.snapped,m.carry,m.span/m.pairs,
                     used.polished,used.missed,used.simple);
                 api->Log(LOGL_INFO,title,line);
+                if(used.missed) {
+                    char losses[200];used.losses(losses,sizeof losses);
+                    std::snprintf(line,sizeof line,"Own material missed %u. Tries by the input that could not be copied: %s.",windowStats.serial,losses);
+                    api->Log(LOGL_INFO,title,line);
+                }
                 if(used.simple) {
                     char causes[200];used.causes(causes,sizeof causes);
                     std::snprintf(line,sizeof line,"Simplified materials %u. Draws by the reason their own program was refused: %s.",windowStats.serial,causes);
@@ -944,10 +949,11 @@ struct Addon {
                 api->Log(LOGL_INFO,title,msg);
                 {
                     const auto& r=s.markRefused;
-                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u. Draws with a depth test that write no depth %u, of them with a depth bias %u, not made of quads %u.",
                         s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
                         r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
-                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],
+                        s.markTested,s.markBiased,s.markUneven);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
