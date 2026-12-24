@@ -17,6 +17,9 @@
 #include "PerfMonitor.h"
 #include "HudPlacement.h"
 #include "good_render.h"
+#ifdef GW2VR_RIG
+#include "rig/Rig.h" // test rig only: a simulated headset, see tests/rig
+#endif
 #ifdef GW2VR_LAB
 #include "LabControl.h"
 #include "HudExtract.h"
@@ -1175,6 +1178,9 @@ struct Addon {
             tested=recorderStarted=true;
             fake::reset(adapter);
 #endif
+#ifdef GW2VR_RIG
+            rig::beforeSession(adapter);
+#endif
             xr.start(adapter, settings);
             cleanup = true;
             return;
@@ -1481,6 +1487,10 @@ struct Addon {
         v.trueVr=false;
 #endif
         describe(v,current);
+#ifdef GW2VR_RIG
+        v.title="Simulated headset. "+v.title;
+        if(!v.busy && v.tone==MenuView::Tone::Good) v.tone=MenuView::Tone::Warn; // the quick menu shows it while idle too
+#endif
         return v;
     }
     void serve(const MenuWish& w) {
@@ -1547,6 +1557,35 @@ struct Addon {
         serve(wish);
     }
 
+#ifdef GW2VR_RIG
+    // Numbers for the rig's status file. No work beyond copying them.
+    void rigFeed() {
+        rig::Feed f;
+        const auto& c=current;
+        f.active=xr.active();f.capturing=xr.capturing();f.projected=c.projected;f.stage=c.stage;f.asleep=c.asleep;
+        f.headActive=c.head.active;f.headFailed=c.head.failed;f.adaptive=settings.adaptiveWorld;f.immersive=settings.immersive;
+        f.mode=settings.mode;f.dynamicLevel=settings.dynamicLevel;f.detail=settings.detail;f.renderScale=settings.renderScale;
+        f.presented=c.presented;f.projectionPairs=c.projectionPairs;f.stagePairs=c.stagePairs;f.scenes=c.scenes;
+        f.copied=xr.bridge.copied.load();f.skipped=xr.bridge.skipped.load();
+        f.sceneAge=c.sceneAge;f.width=c.width;f.height=c.height;
+        f.worldWidth=c.worldSize.eye[0].width;f.worldHeight=c.worldSize.eye[0].height;
+        f.submittedWidth=c.submitted.eye[0].width;f.submittedHeight=c.submitted.eye[0].height;
+        f.gpuMs=c.gpuMs;f.displayMs=c.displayMs;
+        f.headShown=c.head.shown;f.headWorld=c.head.world;f.headAgeMs=c.head.ageMs;f.headWarpMs=c.head.warpMs;
+        f.headGpuMs=c.head.gpuMs;f.headMissed=c.head.missed;f.headEase=c.head.ease;
+        const auto& w=c.pacing;
+        f.window=w.serial;f.intervals=w.intervals;f.fresh=w.fresh;f.slow=w.slow;f.poseIntervals=w.poseIntervals;
+        f.poseChanges=w.poseChanges;f.predictionGaps=w.predictionGaps;f.elapsedMs=w.elapsedMs;f.p95=w.p95;f.peak=w.peak;
+        f.averageAge=w.averageAge;f.maxAge=w.maxAge;f.averageGpu=w.averageGpu;f.maxGpu=w.maxGpu;
+        f.waitMean=w.wait.mean;f.waitPeak=w.wait.peak;f.eyesMean=w.eyes.mean;f.eyesPeak=w.eyes.peak;
+        f.submitMean=w.submit.mean;f.submitPeak=w.submit.peak;
+#ifdef GW2VR_LAB
+        f.motionPairs=w.evidence.motion.pairs;f.motionSpan=w.evidence.motion.span;
+#endif
+        strncpy_s(f.message,c.message.c_str(),_TRUNCATE);
+        rig::feed(f);
+    }
+#endif
     VrMenu menu;
     GamePhase phase;
     PerfMonitor perf;
@@ -1656,6 +1695,13 @@ struct Addon {
 #ifndef GW2VR_EYE_AUDIT
         AutoStart::Input status;
         status.now=now;status.enabled=settings.autoStart;status.sign=headset.sign();
+#ifdef GW2VR_RIG
+        status.sign=HeadsetSign::Present; // the simulated headset is always there
+        if(rig::takeStart(where==Phase::CharacterSelect || phase.playing()) && !(active && !stopping)) choose(Mode(settings.mode),true);
+        if(rig::takeStop() && active) stopVr();
+        if(rig::takeRecenter()) recenter();
+        rigFeed();
+#endif
         status.ready=where==Phase::CharacterSelect || phase.playing();
         status.foreground=window && GetForegroundWindow()==window;
         status.active=xr.active() || start;status.end=current.end;
@@ -1827,6 +1873,9 @@ void load(AddonAPI_t* api) {
     hotkeys.reset();
     auto& a = *(addon = new Addon);
     a.api = api;
+#ifdef GW2VR_RIG
+    rig::begin([](const char* text){if(addon && addon->api->Log) addon->api->Log(LOGL_WARNING,title,text);});
+#endif
     a.settings.immersive = true;
 #ifdef GW2VR_LAB
     a.settings.lockHeading=a.settings.desk=false;
@@ -1924,6 +1973,9 @@ void unload() {
     good_render::close(a.link);
     a.xr.requestStop();
     a.xr.join();
+#ifdef GW2VR_RIG
+    rig::end();
+#endif
     a.reportGraphicsFailure();
 #ifdef GW2VR_LAB
     a.labControl.unload(api);

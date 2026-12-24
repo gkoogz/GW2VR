@@ -619,6 +619,28 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     set_target_properties(GW2VRCore PROPERTIES OUTPUT_NAME GW2VR
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone")
+    # Test rig, never shipped and never packed by the installer: the same
+    # GW2VR.dll with a simulated headset (tests/FakeXR.cpp) in place of the
+    # OpenXR loader. Control file, status file and saved eye pairs: tests/rig.
+    set(desk_LIBRARIES ${lab_LINK_LIBRARIES})
+    list(REMOVE_ITEM desk_LIBRARIES OpenXR::openxr_loader)
+    add_library(GW2VRDesk SHARED ${lab_SOURCES} tests/FakeXR.cpp tests/rig/Rig.cpp)
+    target_compile_definitions(GW2VRDesk PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE GW2VR_RIG)
+    target_include_directories(GW2VRDesk PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
+    target_compile_options(GW2VRDesk PRIVATE /W4)
+    target_link_libraries(GW2VRDesk PRIVATE GW2VRHost ${desk_LIBRARIES} windowscodecs ole32)
+    add_dependencies(GW2VRDesk FixedStereoShaders)
+    gw2vr_version(GW2VRDesk "GW2VR test rig with a simulated headset" GW2VRDesk.dll)
+    set_target_properties(GW2VRDesk PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig")
+    add_executable(RigHost tests/rig/RigHost.cpp)
+    target_include_directories(RigHost PRIVATE src)
+    target_link_libraries(RigHost PRIVATE d3d11 dxgi user32)
+    target_compile_options(RigHost PRIVATE /W4)
+    add_dependencies(RigHost GW2VRDesk)
+    add_test(NAME RigHost COMMAND RigHost $<TARGET_FILE:GW2VRDesk> "${CMAKE_CURRENT_BINARY_DIR}/rig-test")
+    set_tests_properties(RigHost PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 60 SKIP_RETURN_CODE 77)
     # Our own loader and host, outside the game and without a headset.
     add_library(GW2VRProxyTest SHARED src/host/Proxy.cpp src/host/ProxyStubs.asm src/host/Proxy.def)
     target_compile_definitions(GW2VRProxyTest PRIVATE GW2VR_ANY_PROGRAM)

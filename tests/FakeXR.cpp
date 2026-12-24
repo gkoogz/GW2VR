@@ -21,6 +21,9 @@
 #include "FrameLens.h"
 #endif
 #include <openxr/openxr_platform.h>
+#ifdef GW2VR_RIG
+#include "rig/Rig.h"
+#endif
 
 #include <atomic>
 #include <algorithm>
@@ -62,6 +65,11 @@ constexpr XrDuration period = 3'000'000;
 constexpr int64_t formats[]{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
 #ifdef GW2VR_FRAME_AUDIT
 const XrFovf fovs[2]{vr::audit::frameLenses[0].angles<XrFovf>(), vr::audit::frameLenses[1].angles<XrFovf>()};
+#elif defined(GW2VR_RIG)
+// The lens of the real headset, read from rig::Config for each session.
+XrFovf fovs[2]{};
+rig::Config rigConfig;
+rig::Pose rigHead;
 #elif defined(GW2VR_SIM_EYE_PAIRS)
 // Symmetric lens centers for direct alternation, square pixel pitch.
 constexpr XrFovf fovs[2]{{-.7328151f,.7328151f,.6769149f,-.6769149f},{-.7328151f,.7328151f,.6769149f,-.6769149f}};
@@ -150,11 +158,20 @@ bool poseValid(const XrPosef& pose) {
 
 // Start at the head centre, then rotate the IPD baseline with the head.
 XrPosef trackedPose(float eyeOffset = 0) {
+#ifdef GW2VR_RIG
+    // Any yaw, pitch and roll. The eye sits on the turned head's own right.
+    const auto& q=rigHead.q;
+    const auto& p=rigHead.p;
+    return {{q[0],q[1],q[2],q[3]},
+            {p[0]+(1-2*(q[1]*q[1]+q[2]*q[2]))*eyeOffset,p[1]+2*(q[0]*q[1]+q[2]*q[3])*eyeOffset,
+             p[2]+2*(q[0]*q[2]-q[1]*q[3])*eyeOffset}};
+#else
     const auto& h = runtime.current.head;
     const float sy = std::sin(h.yaw * .5f), cy = std::cos(h.yaw * .5f);
     const float sp = std::sin(h.pitch * .5f), cp = std::cos(h.pitch * .5f);
     return {{cy * sp, sy * cp, -sy * sp, cy * cp},
             {h.x + std::cos(h.yaw) * eyeOffset, h.y, h.z - std::sin(h.yaw) * eyeOffset}};
+#endif
 }
 
 bool matches(const XrCompositionLayerProjectionView& view, const XrView& expected) {
@@ -272,6 +289,9 @@ bool measure(fake::Frame& result, XrSwapchain left, XrSwapchain right) {
 // Errors are sticky so the test also catches failures hidden by recovery code.
 #ifdef GW2VR_SIM
 #define REQUIRE(expr) do { if (!(expr)) { ok = false; return XR_ERROR_VALIDATION_FAILURE; } } while (false)
+#elif defined(GW2VR_RIG)
+#define REQUIRE(expr) do { if (!(expr)) { rig::fault(__func__, __LINE__, #expr); \
+    ok = false; return XR_ERROR_VALIDATION_FAILURE; } } while (false)
 #else
 #define REQUIRE(expr) do { if (!(expr)) { \
     std::fprintf(stderr, "FakeXR %s:%d failed %s\n", __func__, __LINE__, #expr); \
@@ -382,6 +402,10 @@ XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* info, XrInstanc
             std::strcmp(info->enabledExtensionNames[0], XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0);
     runtime.created = true;
     runtime.requirements = false;
+#ifdef GW2VR_RIG
+    rigConfig=rig::config();
+    for(int i=0;i<2;++i) fovs[i]={rigConfig.fov[i][0],rigConfig.fov[i][1],rigConfig.fov[i][2],rigConfig.fov[i][3]};
+#endif
     *out = &runtime.instance;
     ++live;
     return XR_SUCCESS;
@@ -411,7 +435,11 @@ XrResult XRAPI_CALL xrGetSystem(XrInstance instance, const XrSystemGetInfo* info
 XrResult XRAPI_CALL xrGetSystemProperties(XrInstance instance, XrSystemId id, XrSystemProperties* out) {
     REQUIRE(active(instance) && id == systemId && out && out->type == XR_TYPE_SYSTEM_PROPERTIES);
     out->systemId = id;
+#ifdef GW2VR_RIG
+    strcpy_s(out->systemName, "Simulated headset (test rig)");
+#else
     strcpy_s(out->systemName, "Test headset");
+#endif
     out->graphicsProperties = {8192, 8192, 16};
     out->trackingProperties = {XR_TRUE, XR_TRUE};
     return XR_SUCCESS;
@@ -437,6 +465,14 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
     REQUIRE(views);
     for (uint32_t i = 0; i < *count; ++i) {
         REQUIRE(views[i].type == XR_TYPE_VIEW_CONFIGURATION_VIEW);
+#ifdef GW2VR_RIG
+        views[i].recommendedImageRectWidth=rigConfig.width;
+        views[i].recommendedImageRectHeight=rigConfig.height;
+        views[i].maxImageRectWidth=std::min(8192u,2*rigConfig.width);
+        views[i].maxImageRectHeight=std::min(8192u,2*rigConfig.height);
+        views[i].recommendedSwapchainSampleCount = views[i].maxSwapchainSampleCount = 1;
+        continue;
+#endif
 #if defined(GW2VR_SIM_EYE_PAIRS) || defined(GW2VR_EYE_AUDIT)
         views[i].recommendedImageRectWidth = 1120;
         views[i].recommendedImageRectHeight = 1000;
@@ -515,6 +551,9 @@ XrResult XRAPI_CALL xrDestroySession(XrSession session) {
     }
     displayQueue.reset();
     if(!drained) ok=false;
+#endif
+#ifdef GW2VR_RIG
+    rig::sessionClosed();
 #endif
     runtime.device.Reset();
     runtime.events.clear();
@@ -629,6 +668,14 @@ XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* inf
         REQUIRE(views[i].type == XR_TYPE_VIEW);
 #ifdef GW2VR_FRAME_AUDIT
         views[i].pose = trackedPose(vr::audit::frameLenses[i].x);
+#elif defined(GW2VR_RIG)
+        {
+            // A look ahead gets the head as the script will have it then.
+            const auto shown=rigHead;
+            if(info->displayTime!=runtime.predicted) rigHead=rig::headAt(info->displayTime);
+            views[i].pose = trackedPose((i ? .5f : -.5f)*rigConfig.ipd);
+            rigHead=shown;
+        }
 #else
         views[i].pose = trackedPose(i ? .032f : -.032f);
 #endif
@@ -736,7 +783,9 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
 #ifdef GW2VR_TEST_HANDOFF
     if(auto deliver=fake::onWait.exchange(nullptr)) deliver();
 #endif
-#ifdef GW2VR_SIM
+#ifdef GW2VR_RIG
+    const auto rigWake=rig::waitFrame();
+#elif defined(GW2VR_SIM)
     waitDisplay(period);
 #elif defined(GW2VR_EYE_AUDIT)
     auditRun.wait();
@@ -755,7 +804,11 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
     }
     runtime.locatedViews = false;
     runtime.phase = Runtime::Waiting;
-#ifdef GW2VR_EYE_AUDIT
+#ifdef GW2VR_RIG
+    rigHead=rigWake.head;
+    runtime.predicted=std::max<XrTime>(runtime.predicted+1,rigWake.predicted);
+    out->predictedDisplayPeriod=rigWake.period;
+#elif defined(GW2VR_EYE_AUDIT)
     runtime.predicted=std::max<XrTime>(runtime.predicted+1,XrTime(nowMs()*1000000.)+period);
     out->predictedDisplayPeriod=period;
 #else
@@ -805,7 +858,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
             const auto b = layer.views[1].subImage.swapchain;
             REQUIRE(a != b);
             observation.layer = fake::Layer::Projection;
-#ifndef GW2VR_FRAME_AUDIT
+#if !defined(GW2VR_FRAME_AUDIT) && !defined(GW2VR_RIG)
 #ifdef GW2VR_EYE_AUDIT
             // The small test runtime samples actual pixels periodically.
             if((projected.load()%vr::audit::Run::hz)==0)
@@ -844,7 +897,31 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
 #ifdef GW2VR_FRAME_AUDIT
     if(info->layerCount) REQUIRE(displayQueue.released());
 #endif
-#ifndef GW2VR_EYE_AUDIT
+#ifdef GW2VR_RIG
+    {
+        // No read here. The rig copies on the GPU and reads on its own thread.
+        rig::Eye eyes[2]{};
+        unsigned count=0;
+        for(uint32_t i=0;i<info->layerCount && count<2;++i) {
+            const XrSwapchainSubImage* image=nullptr;
+            if(info->layers[i]->type==XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
+                const auto& layer=*reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[i]);
+                for(uint32_t eye=0;eye<2;++eye) {
+                    const auto& sub=layer.views[eye].subImage;
+                    eyes[count++]={sub.swapchain->images[(sub.swapchain->nextImage-1)%2].Get(),sub.imageRect.offset.x,
+                        sub.imageRect.offset.y,unsigned(sub.imageRect.extent.width),unsigned(sub.imageRect.extent.height)};
+                }
+                break;
+            }
+            image=&reinterpret_cast<const XrCompositionLayerQuad*>(info->layers[i])->subImage;
+            const unsigned at=info->layerCount==2 && reinterpret_cast<const XrCompositionLayerQuad*>(info->layers[i])->eyeVisibility==XR_EYE_VISIBILITY_RIGHT;
+            eyes[at]={image->swapchain->images[(image->swapchain->nextImage-1)%2].Get(),image->imageRect.offset.x,
+                image->imageRect.offset.y,unsigned(image->imageRect.extent.width),unsigned(image->imageRect.extent.height)};
+            ++count;
+        }
+        rig::endFrame(runtime.device.Get(),rig::Layer(int(observation.layer)),eyes,count);
+    }
+#elif !defined(GW2VR_EYE_AUDIT)
     if (chains[0] && !runtime.current.head.turnSeconds) REQUIRE(measure(observation, chains[0], chains[1]));
 #endif
     {
@@ -872,3 +949,6 @@ XrResult XRAPI_CALL xrResultToString(XrInstance, XrResult result, char buffer[XR
     return XR_SUCCESS;
 }
 } // extern "C"
+#ifdef GW2VR_RIG
+namespace rig { void beforeSession(LUID adapter) { fake::reset(adapter); } }
+#endif
