@@ -7,13 +7,18 @@
 // --all-sky first looks around, so the sky memory covers all directions.
 // --gpu-spaced isolates successive eyes by two seconds, including warmup.
 // Neither mode measures a complete game frame or headset FPS.
+// Environment: GW2VR_SWITCH_OFF=<live switch> runs with that switch off,
+// GW2VR_COST_HASH=1 prints a hash of the last lit eye on stderr,
+// GW2VR_COST_DUMP=<file> also writes its pixels.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 #define GW2VR_COMPARE_LIGHTING
 #include "LitStereo.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -296,6 +301,21 @@ struct Cost {
             std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
                         double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
         }
+        // GW2VR_COST_HASH: one line on stderr that names the lit picture of
+        // the last eye, so that two builds or two switch states can be
+        // compared exactly. GW2VR_COST_DUMP: its pixels, four bytes each.
+        if(std::getenv("GW2VR_COST_HASH")) {
+            const auto px=image(rt.Get());
+            uint64_t colour=1469598103934665603ull,depth=colour;
+            for(uint32_t v:px) {colour^=v;colour*=1099511628211ull;}
+            for(uint32_t v:image(z.Get())) {depth^=v;depth*=1099511628211ull;}
+            std::fprintf(stderr,"hash pose %u color %016llx depth %016llx\n",id,
+                         static_cast<unsigned long long>(colour),static_cast<unsigned long long>(depth));
+            if(const char* out=std::getenv("GW2VR_COST_DUMP")) {
+                std::ofstream f(out,std::ios::binary);
+                f.write(reinterpret_cast<const char*>(px.data()),std::streamsize(px.size()*4));
+            }
+        }
     }
 };
 }
@@ -320,6 +340,8 @@ int main(int argc,char** argv) try {
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
+    // GW2VR_SWITCH_OFF=name: the cost with one live switch off (src/LiveSwitch.h).
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) require(LiveSwitch::set(off,false),"no live switch of that name");
     Cost app(hardware);
     if(compare) std::printf("variant,specialized,");
     std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
