@@ -77,6 +77,7 @@ public:
         PoseCoverage::Mask moved;
         unsigned groupMoved{},groupTagged{};
         unsigned particleCalls{},particleUpdates{},particleElements{};
+        scenery::PlayerSpread spread;
         uint64_t particleOrdinal{},particleTime{};
         unsigned placed{},mapped{},split{};
 #ifdef GW2VR_FRAME_AUDIT
@@ -130,7 +131,7 @@ private:
         scenery::MotionPermits::Id stationary{};
         unsigned animationSlot{},animationBytes{},animatedVertices{};
         ParticleTag particle;
-        uint8_t poseTag{};
+        uint8_t poseTag{},rider{};
         Ptr<ID3D11GeometryShader> paired,measure;
         bool skinned{};
 #ifdef GW2VR_FRAME_AUDIT
@@ -774,7 +775,7 @@ private:
     // Asking for stream output on this variant leaves the normal shader
     // and the history/transparent paths unaffected.
     void pairShader(const std::vector<uint8_t>& code,Vertex* cached,Call& d) {
-        if(!cached || (!d.skinned && !d.animatedVertices) || !d.animationSlot || d.overlay!=OverlayBlend::None ||
+        if(!cached || (!d.rider && ((!d.skinned && !d.animatedVertices) || !d.animationSlot)) || d.overlay!=OverlayBlend::None ||
            d.surface || d.refractive) return;
         if(!cached->attemptedPair) {
             cached->attemptedPair=true;
@@ -918,6 +919,7 @@ private:
             d.animationSlot=s.animationSlot;
             d.animationBytes=UINT(s.cb.size());d.animatedVertices=s.animatedVertices;
         }
+        if(!interval && !instanced && !s.particle.group) d.rider=s.rider;
         d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal && !s.vertexSample;
         d.instanceCount=s.instanceCount;
         d.instanceStride=s.instanceStride;
@@ -1350,6 +1352,12 @@ public:
         // Unlabelled draws retain normal repair. Never reuse a label for
         // a different draw, even when the animation buffers are shared.
         unsigned label=0;
+        for(auto& d:draws_) {
+            if(!d.rider || d.overlay!=OverlayBlend::None || d.surface || d.refractive) continue;
+            d.poseTag=uint8_t(++label);
+            if(d.paired) poses_.reserve(d.poseTag,d.count);
+            if(label==255) break;
+        }
         for(unsigned pass=0;pass<3 && label<255;++pass) for(auto& d:draws_) {
             if(!d.animationSlot || d.poseTag || !animation_.selected(d.animationSlot)) continue;
             if(!pass && !animation_.priority(d.animationSlot)) continue;
@@ -2177,6 +2185,10 @@ public:
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
               bool tagSource=false) {
+        // The scene itself and everything checked against the game's own
+        // image stay in place. In the eyes the player is at the seat.
+        const auto* ride=(refreshPose || effectsOnly || transmission) && !privateDepth && !reflected && !tagSource ?
+                         animation_.ride() : nullptr;
         refreshPose=refreshPose && animation_.active() && !privateDepth && !reflected &&
                     !transmission && !effectsOnly;
         auto* background=scene.view;
@@ -2424,11 +2436,12 @@ public:
                 // The normal binding deltas describe the original scene.
                 // Consecutive updates can belong to different camera
                 // samples when only part of a pose was refreshed.
-                const auto* refreshedCamera=particle?particles_.camera():updated.camera;
+                const bool rides=ride && call.rider && !merged && !particle && !updated;
+                const auto* refreshedCamera=particle?particles_.camera():rides?ride:updated.camera;
                 const bool retarget=priorPose!=refreshedCamera;
-                const bool paired=!merged && (tagSource || updated) && call.paired &&
+                const bool paired=!merged && (tagSource || updated || rides) && call.paired &&
                                   poses_.records(call.poseTag,tagSource);
-                const bool direct=projected && !merged && !updated && !paired && call.projected.count;
+                const bool direct=projected && !merged && !updated && !rides && !paired && call.projected.count;
                 const bool switchProjection=direct!=priorProjection;
                 // Alternating raster modes must not force a matrix upload
                 // per draw. On the first mismatch fall back to hardware
@@ -2555,6 +2568,9 @@ public:
                         ranged->VSSetConstantBuffers1(0,1,call.cb.GetAddressOf(),call.ranges.first,call.ranges.count);
                     else ctx->VSSetConstantBuffers(0,1,call.cb.GetAddressOf());
                 }
+                if(rides && !effectsOnly && !transmission) submission_.moved.add(call.poseTag);
+                if(call.rider && !merged && (refreshPose || ride)) submission_.spread.add(bool(updated),rides,
+                    animation_.miss(call.animationSlot,updated));
                 const bool changeGS=direct ? (!previous || switchProjection || !reuseState) : (c.gs || switchProjection);
                 auto* gs=direct?nullptr:call.gs.Get();
 #ifdef GW2VR_FRAME_AUDIT

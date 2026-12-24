@@ -25,13 +25,20 @@ class AnimationPair {
     scenery::TravelEvidence travel_{};
     // Follows the display from one complete scene to the next.
     std::shared_ptr<PoseBlend> blend_;
-    std::vector<CameraDelta> seats_; // held pieces of the player
-    std::vector<uint8_t> seatedSlots_;
+    // Pieces of the player that show an older sample.
+    struct Held {CameraDelta camera;scenery::Point feet,raw;enum : uint8_t {None,Carried,Lost} state{};};
+    std::vector<Held> held_;
+    // Everything of his that shows the complete scene itself.
+    WalkAvatar origin_{};
+    CameraDelta ride_{};
+    scenery::Point target_{};
+    scenery::Rigid view_{};
+    bool rides_{},placed_{},refused_{};
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
         kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=observed_=0;
-        blend_.reset();seatedSlots_.clear();
+        blend_.reset();held_.clear();origin_={};rides_=placed_=refused_=false;
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
@@ -70,26 +77,68 @@ public:
         if(!found || !blend_) return found;
         if(!found.retained) {
             if(const auto* seat=blend_->camera(slot)) found.camera=seat;
-        } else if(slot<seatedSlots_.size() && seatedSlots_[slot]) found.camera=&seats_[slot];
+        } else if(slot<held_.size() && held_[slot].state) {
+            // Out of reach. Show the complete scene's piece at the seat.
+            if(held_[slot].state==Held::Lost) return {};
+            found.camera=&held_[slot].camera;
+        }
         return found;
     }
-    PoseBlend::Report motion() const noexcept {return enabled_ && blend_ ? blend_->report() : PoseBlend::Report{};}
+    // For the player's parts without a pose of their own on this pair.
+    const CameraDelta* ride() const noexcept {return rides_?&ride_:nullptr;}
+    // How far a part of the player ends up from the place they all share.
+    // Worked out from what is drawn, so an oversight shows in the log.
+    float miss(unsigned slot,const PoseContinuity::Binding& found) const noexcept {
+        using scenery::Point;
+        if(!placed_) return 0;
+        Point feet=Point::read(origin_.position),moved=rides_?Point::read(ride_.translation):Point{};
+        if(found) {
+            const bool own=found.retained && slot<held_.size() && held_[slot].state==Held::Carried;
+            if(found.retained && !own) return 0; // its place is unknown here
+            feet=own?held_[slot].feet:blend_->feet(slot);
+            moved=view_.rotate(Point::read(found.camera->translation)-(own?held_[slot].raw:Point::read(delta_.translation)));
+        } else moved=view_.rotate(moved);
+        return std::sqrt((feet+moved-target_).norm2());
+    }
+    PoseBlend::Report motion() const noexcept {
+        auto r=enabled_ && blend_ ? blend_->report() : PoseBlend::Report{};
+        r.refused=refused_;r.riding=rides_;
+        return r;
+    }
     // After select(), once per pair. Moves every character between its two
     // newest poses at the headset's rate, and the player's parts with the
     // seat. A clock of zero shows the newest pose as it was captured.
     void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
-        seatedSlots_.clear();
-        if(!ctx || !enabled_ || !frame_ || !(clock>0)) return;
+        held_.clear();rides_=placed_=refused_=false;
+        // A pose from before the setting was changed is no start for a blend.
+        if(!ctx || !(clock>0)) {blend_.reset();return;}
+        view_=scenery::Rigid::from(base);
+        pose(ctx,base,clock,seat);
+        if(!origin_.valid) return;
+        const auto feet=scenery::Point::read(origin_.position);
+        if(enabled_) {
+            if(!blend_ || !blend_->active()) return;
+            target_=blend_->target();refused_=blend_->refused();
+        } else if(seat && seat->valid) target_=scenery::Point::read(seat->position);
+        else return;
+        if(!scenery::nearPoint(target_,feet,PoseBlend::reach)) {refused_=true;return;}
+        placed_=true;
+        ride_={{1,0,0,0,1,0,0,0,1},{}};
+        rides_=PoseBlend::shift(ride_,base,target_-feet);
+    }
+private:
+    void pose(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
+        if(!enabled_ || !frame_) return;
         try {
             if(!blend_) blend_=std::make_shared<PoseBlend>();
-            const bool write=blend_->step(*feed_,frame_,base,delta_,clock,seat);
-            if(kept_ && seat && seat->valid) {
-                seats_.resize(PoseBlend::slots);
-                seatedSlots_.assign(PoseBlend::slots,0);
+            const bool write=blend_->step(*feed_,frame_,base,delta_,clock,seat,&origin_);
+            if(kept_ && blend_->active()) {
+                held_.resize(PoseBlend::slots);
                 kept_->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
                     if(!blend_->follows(slot)) return;
-                    seats_[slot]=camera;
-                    seatedSlots_[slot]=PoseBlend::carry(seats_[slot],actor,base,*seat);
+                    auto& h=held_[slot];
+                    h.camera=camera;h.raw=scenery::Point::read(camera.translation);h.feet=scenery::Point::read(actor.position);
+                    h.state=PoseBlend::carry(h.camera,actor,base,blend_->target()) ? Held::Carried : Held::Lost;
                 });
             }
             if(!write || !buffer_) return;
@@ -126,9 +175,10 @@ public:
             }
         } catch(const std::bad_alloc&) {
             // The captured pose is already on the GPU.
-            blend_.reset();seatedSlots_.clear();
+            blend_.reset();held_.clear();
         }
     }
+public:
     ID3D11Buffer* stream(const AnimationFrame::Slice& slice) const noexcept {
         return enabled_ && slice.vertexBytes && slice.verticesFit(streamBytes_) ? streams_[liveStream_].gpu.Get() : nullptr;
     }
@@ -140,6 +190,7 @@ public:
     void select(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
                 uint64_t start,uint64_t now) noexcept {
         travel_={};
+        origin_=player;
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
             carried_.reset();kept_.reset();incoming_.reset();enabled_=false;checked_=observed_=0;return;
         }

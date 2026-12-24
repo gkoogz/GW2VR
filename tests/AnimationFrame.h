@@ -160,6 +160,9 @@ struct AnimationFeed {
     // scheduling information, never an independent source of geometry.
     std::array<uint8_t,AnimationFrame::maxSlots+1> priority{},streamed{};
     std::array<uint16_t,AnimationFrame::maxSlots+1> cohort{};
+    // What moves with the player. Written by PlayerParts before ready.
+    std::array<uint8_t,AnimationFrame::maxSlots+1> member{};
+    bool sorted{};
     std::vector<PlayerGeometry::Piece> pieces;
     unsigned vertexBudget{};
     const PlayerGeometry::Piece* piece(unsigned slot) const noexcept {
