@@ -20,6 +20,7 @@
 #include <openxr/openxr_platform.h>
 #include "KeyboardSearch.h"
 #include "XrExtensions.h"
+#include "EarlyFlush.h"
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
 #include "PointerPace.h"
@@ -869,6 +870,7 @@ struct Runtime {
             gpuTime.start(ctx.Get(),frame.info.generation,budget.revision(),adaptive?GetTickCount64():0);
 #endif
 #endif
+        float early=0;(void)early;
         for (unsigned i = 0; i < 2; ++i) {
             auto& target = projected[i];
             const unsigned w=target.width,h=target.height;
@@ -921,6 +923,8 @@ struct Runtime {
                 }
             });
             submitEye(views[i],poses[i],target);
+            // The GPU draws the left eye while the right one is recorded.
+            if(!i) early=EarlyFlush::left(ctx.Get());
         }
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
@@ -933,7 +937,7 @@ struct Runtime {
 #endif
         ctx->Flush();
 #ifdef GW2VR_LAB
-        flushMs=float(CameraTrack::now()-drawn);
+        flushMs=float(CameraTrack::now()-drawn)+early;
 #endif
 #ifdef GW2VR_EYE_AUDIT
         timing.afterFlush();

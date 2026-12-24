@@ -231,6 +231,33 @@ inline std::atomic<POINT> lastHover{POINT{-1,-1}};
 inline std::atomic<uint64_t> hoverTravel{}; // of the hand, when that hover left
 // Settings, passed on once per game frame.
 inline std::atomic<bool> menuGuard{true},aimSettle{};
+// Optional, for GW2's Normal ground targeting. The key only shows the ring
+// and the next click places it. The left press that starts our camera drag
+// would be that click, in the middle of the picture. So from a skill key
+// the camera rests until the player clicks, presses that key again, presses
+// Escape, or has waited long enough to have given up.
+struct RingHold {
+    static constexpr ULONGLONG limit=3000,after=150;
+    std::atomic<bool> enabled{};
+    std::atomic<ULONGLONG> until{};
+    std::atomic<WPARAM> code{};
+    std::atomic<unsigned> armed{},placed{},repeated{},refused{};
+    bool holds(ULONGLONG now) const noexcept {return enabled && now<until;}
+    // The cast that ends it still needs its own hover and frame.
+    void end(ULONGLONG now,std::atomic<unsigned>& why) noexcept {
+        if(!holds(now))return;
+        ++why;code=0;
+        if(until>now+after)until=now+after;
+    }
+    void key(const MSG& m,ULONGLONG now) noexcept {
+        if(!enabled || m.message!=WM_KEYDOWN || (m.lParam&(LPARAM(1)<<30)))return;
+        if(m.wParam==VK_ESCAPE || (holds(now) && code==m.wParam)) {end(now,repeated);return;}
+        if(!PointerAction::eligible(m))return;
+        ++armed;code=m.wParam;until=now+limit;
+    }
+    void clear() noexcept {until=0;code=0;}
+};
+inline RingHold ringHold;
 inline PopupGuard popup;
 inline thread_local CastSettle settle{};
 inline std::atomic<ULONGLONG> settleDue{}; // a key waits, for other threads
@@ -971,16 +998,22 @@ struct RightGrip {
     std::atomic<bool> panel{};
     int slack() const noexcept {return panel?48:8;}
     ULONGLONG patience() const noexcept {return panel?600:220;}
-    // A press that never moved asked for no turn, so it may also be slower,
-    // unless the character was already being turned.
+    // A press that never moved asked for no turn. On the desktop it is a
+    // click however long it lasted, and a careful hand in a headset is
+    // slow: 5 of 11 still presses in one session were lost to a time limit.
+    // In the world a long hold can also wait for the head to steer, so it
+    // ends there, and no press is a click once the character was turned.
+    static constexpr ULONGLONG hold=1500;
     bool tap(ULONGLONG now) const noexcept {
         const auto held=now-since.load();
         const int moved=travel.load();
-        return (moved<=slack() && held<patience()) ||
-               (!panel && moved<=3 && held<500 && turns.load()==turnsBefore);
+        if(moved<=slack() && held<patience())return true;
+        if(turns.load()!=turnsBefore)return false;
+        return panel ? moved<=slack() : moved<=3 && held<hold;
     }
     // Aggregates only. Why a released press was not a click.
     std::atomic<unsigned> panels{},worlds{},movedRaw{},movedCursor{},slow{},blocked{},crowded{};
+    std::atomic<unsigned> beside{},unseen{}; // on the interface only by its text nearby, no picture to ask
     std::atomic<unsigned> longest{}; // ms, of a motionless press that was too slow
     void refuse(ULONGLONG now,bool receiving) noexcept {
         if(travel>slack()) {++(byCursor?movedCursor:movedRaw);return;}
@@ -1183,7 +1216,18 @@ inline bool onInterface(HWND w,const MSG& msg) noexcept {
     RECT rc{};
     if(!GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return false;
     const float u=(short(LOWORD(at.lParam))+.5f)/rc.right,v=(short(HIWORD(at.lParam))+.5f)/rc.bottom;
-    return pointerRoute(pointerField.load(),u,v,rc.right,rc.bottom,GetTickCount64(),{})==PointerRoute::Panel;
+    const auto input=pointerField.load();
+    const auto now=GetTickCount64();
+    if(pointerRoute(input,u,v,rc.right,rc.bottom,now,{})==PointerRoute::Panel)return true;
+    // A name in the chat or the party list is thin text without a window
+    // behind it. Between two letters, or on a stroke that fills a third of
+    // a cell, the plane test says world, and the press got the world's
+    // limits: 0 of 18 right presses in one session began "on interface".
+    const auto hud=std::atomic_load(&pointerHud);
+    if(!hud || !hud->current(now,input.generation)) {++grip.unseen;return false;}
+    if(!PopupChange::nearInterface(*hud,u,v))return false;
+    ++grip.beside;
+    return true;
 }
 inline uint64_t steeringStamp() noexcept {
     const uint64_t id=grip.starts.load();
@@ -1650,6 +1694,8 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
     POINT pt{x+dx,y+dy};
     if(!ClientToScreen(window,&pt)) return;
     if((data>>32) && !orbitWindow.load()) {
+        // A start that was already on its way when the ring came up.
+        if(ringHold.holds(GetTickCount64())) {++ringHold.refused;return;}
         CURSORINFO ci{sizeof(ci)};
         if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || GetCapture()) return;
         POINT client=ci.ptScreenPos;
@@ -1906,7 +1952,7 @@ inline void focusLost(HWND w) noexcept {
     popup.clear();
     grip.native=false;grip.allow(false);grip.clear(w);
     if(settle.due)startCast(w);
-    clearField();pendingMouse.abandon();tap.clear();
+    clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
     physicalButtons=pressKeys=0;manualDrag=false;
     turnUntil=retainUntil=0;
     endOrbit();
@@ -1984,6 +2030,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             const bool trackedRelease=msg.message==WM_LBUTTONUP && leftOrbit.mirrored.load()!=0;
             if(press(msg.message) || msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL)
                 actions.clear();
+            if(press(msg.message))ringHold.end(GetTickCount64(),ringHold.placed);
+            else if(msg.message==WM_KEYDOWN && active(window))ringHold.key(msg,GetTickCount64());
             if(splitMessage(window,msg)) return forward();
             if(PointerAction::key(msg.message)) {
                 if(pendingMouse.holding(window) && (pendingMouse.keyboard() || tap.precedes(window,msg))) {
