@@ -1210,7 +1210,11 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
         else fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
         // A post can publish its last pose and switch to a new scene.
         // Follow the producer that issued the draw across that handoff.
-        const auto live=drawsurvey::batch.animation().feed();
+        auto live=drawsurvey::batch.animation().feed();
+        // With overlap the newest scene is replaced before its poses could
+        // be counted here. The scene before it receives them.
+        if(lab::sceneSlots && live && !live->ready.load(std::memory_order_acquire))
+            if(auto before=live->prior.lock()) live=std::move(before);
         h.post(Frame::World);
         if(live && live->ready.load(std::memory_order_acquire)) {
             ++armed;
@@ -1333,6 +1337,15 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
 } // namespace
 
 int main(int argc,char** argv) try {
+    // Any of the runs below with two scenes on their way at once.
+    if(argc>1 && !std::strcmp(argv[argc-1],"--overlap")) {lab::sceneSlots=true;--argc;}
+    struct Flow {
+        ~Flow() {
+            const auto f=vr::scenePipeline.take();
+            std::printf("Scene pipeline%s. Armed %u, published %u, replaced %u, in flight mean %.2f peak %u.\n",
+                lab::sceneSlots?" with overlap":"",f.armed,f.published,f.replaced,f.flight,f.peak);
+        }
+    } flow;
     // WARP-only integration fixture for the actual producer, worker and
     // stereo journal. Refuse reuse of the output directory.
     const bool journal=(argc==4 || argc==5) && !std::strcmp(argv[1],"--warp") &&

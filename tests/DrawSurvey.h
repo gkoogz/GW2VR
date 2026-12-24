@@ -1,7 +1,7 @@
 #pragma once
 
 #include "DrawCensus.h"
-#include "DrawBatch.h"
+#include "CaptureRing.h"
 #include "../src/host/Abi.h"
 #include "VertexSignature.h"
 #ifdef GW2VR_LAB
@@ -37,7 +37,7 @@ inline void* pixelAddress{};
 using CreateLayout = HRESULT (STDMETHODCALLTYPE*)(ID3D11Device*,const D3D11_INPUT_ELEMENT_DESC*,UINT,const void*,SIZE_T,ID3D11InputLayout**);
 inline CreateLayout originalLayout{};
 inline void* layoutAddress{};
-inline vr::DrawBatch batch;
+inline vr::CaptureRing batch;
 inline std::atomic<unsigned> captureErrors{};
 inline void* drawAddress{};
 inline void* createAddress{};
@@ -173,8 +173,10 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
 }
 inline void afterBridge() {
     auto* ctx=arming.load();
-    if(!ctx || GetCurrentThreadId()!=renderThread || inDraw || phase!=Phase::Off || afterOpaque) return;
+    if(!ctx || GetCurrentThreadId()!=renderThread || inDraw) return;
     Drawing scope;
+    if(batch.ready()) batch.pickup(ctx);
+    if(phase!=Phase::Off || afterOpaque) return;
     batch.afterBridge(ctx);
 }
 inline void surfaceEnd() noexcept {
@@ -242,6 +244,9 @@ inline HRESULT STDMETHODCALLTYPE layout(ID3D11Device* device,const D3D11_INPUT_E
 inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copies=0,UINT start=0,bool direct=false) {
     bool staged=false;
     if (c==arming.load() && GetCurrentThreadId()==renderThread && !inDraw) {
+        // The first draw after the GPU finished takes the scene. Reading
+        // finished staging memory leaves the game's pipeline state alone.
+        if(batch.ready()) {Drawing scope;batch.pickup(c);}
         if(direct && phase!=Phase::Color) return false;
         Drawing scope;
         if(phase==Phase::Off && !afterOpaque) batch.nextDraw(c);
@@ -501,6 +506,7 @@ inline void poll() {
     auto ctx=arming.load();
     if(ctx && GetCurrentThreadId()==renderThread) {
         batch.post(ctx);
+        batch.frame();
 #ifdef GW2VR_LAB
         batch.animation().poll(ctx);
         // Prepare outside the scene so no private OM target bind can

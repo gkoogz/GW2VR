@@ -44,8 +44,6 @@ class MaterialCapture {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         bool light{},immutable{},busy{};
     };
-    std::mutex guard_;
-    std::unordered_map<ID3D11PixelShader*,Entry> programs_;
     // Single worker, between launch and join. These are immutable CPU programs
     // from the shader registries, never game COM objects. Cache misses that
     // fail compilation too, so unsupported signatures are tried only once.
@@ -53,7 +51,25 @@ class MaterialCapture {
         std::shared_ptr<Program> vs;
         std::shared_ptr<PixelProgram> source,replacement;
     };
-    std::vector<DiffusePair> diffusePairs_;
+public:
+    // The game's pixel programs outlive a single scene. A second capture
+    // lane reads the same directory, and one worker at a time adds pairs.
+    struct Directory {
+        std::mutex guard;
+        std::unordered_map<ID3D11PixelShader*,Entry> programs;
+        std::vector<DiffusePair> pairs;
+        size_t codeBytes{},diffuse{};
+        unsigned registered{},unsupported{};
+    };
+private:
+    std::shared_ptr<Directory> directory_=std::make_shared<Directory>();
+    std::mutex& guard_=directory_->guard;
+    std::unordered_map<ID3D11PixelShader*,Entry>& programs_=directory_->programs;
+    std::vector<DiffusePair>& diffusePairs_=directory_->pairs;
+    size_t& codeBytes_=directory_->codeBytes;
+    size_t& diffusePrograms_=directory_->diffuse;
+    unsigned& registered_=directory_->registered;
+    unsigned& unsupported_=directory_->unsupported;
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
@@ -104,9 +120,8 @@ class MaterialCapture {
         }
     };
     std::shared_ptr<Scratch> scratch_=std::make_shared<Scratch>();
-    size_t codeBytes_{}, bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
-    unsigned registered_{},unsupported_{};
-    size_t diffusePrograms_{},diffuseDraws_{},diffuseStaged_{};
+    size_t bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
+    size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
@@ -483,6 +498,8 @@ class MaterialCapture {
         return img;
     }
 public:
+    MaterialCapture()=default;
+    explicit MaterialCapture(std::shared_ptr<Directory> programs):directory_(std::move(programs)) {}
     // A high-detail map can introduce over a thousand small PS variants
     // before the first camera revolution. Budget the actual code, with
     // a separate bound on retained COM references for tiny programs.

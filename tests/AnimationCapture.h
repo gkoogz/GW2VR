@@ -110,7 +110,8 @@ class AnimationCapture {
         bool filtered{};
         unsigned vertexBytes{},reservedRows{},reservedBytes{};
         std::array<Need,AnimationFrame::maxSlots+1> need{};
-        bool compact{},opening{},preview{};
+        bool compact{},opening{},preview{},across{};
+        bool ordinary{}; // an opening pose of a scene that is still unread
         unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
@@ -124,7 +125,7 @@ class AnimationCapture {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
             nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
             bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
-            seen.fill(0);hits.fill(0);need.fill(Optional);compact=opening=preview=false;
+            seen.fill(0);hits.fill(0);need.fill(Optional);compact=opening=preview=across=ordinary=false;
             vertexBytes=reservedRows=reservedBytes=0;
         }
         void release() noexcept {clear();ready.Reset();opaqueReady.Reset();pool.clear();constants.clear();}
@@ -132,6 +133,7 @@ class AnimationCapture {
     };
     std::unordered_map<Mesh,Binding,Hash> entries_,previous_;
     std::shared_ptr<AnimationFeed> previousFeed_;
+    std::shared_ptr<AnimationFeed> olderFeed_; // only while captures overlap
     std::shared_ptr<AnimationFeed> source_;
     std::array<Pending,regularSlots+2> ring_;
     Ptr<ID3D11Device> device_;
@@ -188,7 +190,7 @@ class AnimationCapture {
             p.partial->camera=p.camera;p.partial->player=p.player;
             p.partial->compact=p.compact;
             using Capture=AnimationFrame::Capture;
-            p.partial->capture=p.opening ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
+            p.partial->capture=p.opening && !p.ordinary ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
             p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
@@ -199,8 +201,14 @@ class AnimationCapture {
         // The new table only contains unambiguous direct links until
         // its own anchors arrive. Read a streamed piece against the last
         // complete scene, including the live indices and player bounds.
-        const auto front=p.preview ? p.feed->prior.lock() : nullptr;
+        auto front=p.preview ? p.feed->prior.lock() : nullptr;
+        const auto between=p.preview && p.across ? front : nullptr;
+        if(between) front=between->prior.lock();
         if(p.preview && !front) return S_FALSE;
+        const auto earlier=[&](unsigned slot) {
+            slot=p.feed->toPrevious[slot];
+            return between ? between->toPrevious[slot] : slot;
+        };
         auto& fresh=p.partial;
         fresh->retried=p.retried;
         fresh->earlyFence=p.early();
@@ -216,7 +224,7 @@ class AnimationCapture {
                 auto result=input.get(row.constants,cb);
                 if(result!=S_OK) return result;
                 if(!row.geometry) fresh->place(row.slot,cb,row.bytes);
-                else if(const auto* part=front ? front->piece(p.feed->toPrevious[row.slot]) : p.feed->piece(row.slot);
+                else if(const auto* part=front ? front->piece(earlier(row.slot)) : p.feed->piece(row.slot);
                         part && part->vertexBytes==row.vertexBytes) {
                     D3D11_MAPPED_SUBRESOURCE stream{};
                     result=ctx->Map(row.geometry.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&stream);
@@ -300,14 +308,16 @@ class AnimationCapture {
         const PlayerGeometry::Piece* part=nullptr;
         if(!it->first.vb) {
             part=p.feed->piece(entry.slot);
-            if(!part && !p.feed->origin && previousFeed_)
-                part=previousFeed_->piece(p.feed->toPrevious[entry.slot]);
+            if(unsigned old=entry.slot;!part && !p.feed->origin)
+                if(const auto* front=known(*p.feed,old)) part=front->piece(old);
             if(!part) return;
         }
+        unsigned before=entry.slot;
+        const auto* settled=filtered_ ? nullptr : known(*p.feed,before);
         if((filtered_ && !entry.wanted(*p.feed)) ||
-           (!filtered_ && !entry.skin && previousFeed_ && p.feed->toPrevious[entry.slot] &&
-            previousFeed_->ready.load(std::memory_order_acquire) &&
-            !previousFeed_->selected[p.feed->toPrevious[entry.slot]])) {++p.staticSkipped;return;}
+           (!filtered_ && !entry.skin && settled && before &&
+            settled->ready.load(std::memory_order_acquire) &&
+            !settled->selected[before])) {++p.staticSkipped;return;}
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         c->IAGetPrimitiveTopology(&topology);
         if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) return;
@@ -368,16 +378,18 @@ class AnimationCapture {
 public:
     void cancel() noexcept {
         writing_=nullptr;armed_=false;
-        entries_.clear();previous_.clear();source_.reset();previousFeed_.reset();
+        entries_.clear();previous_.clear();source_.reset();previousFeed_.reset();olderFeed_.reset();
         for(auto& p:ring_) p.release();
         ctx1_.Reset();device_.Reset();
     }
-    void scene(ID3D11Device* device,unsigned sequence,bool active,ClipSource reference) noexcept {
+    void scene(ID3D11Device* device,unsigned sequence,bool active,ClipSource reference,bool overlapped=false) noexcept {
         if(!device || !active) {cancel();return;}
         if(device_.Get()!=device) {cancel();device_=device;}
         if(writing_) {writing_->clear();writing_=nullptr;}
         armed_=false;
-        previous_.clear();previousFeed_.reset();
+        previous_.clear();
+        olderFeed_=overlapped && sequence_+1==sequence ? std::move(previousFeed_) : nullptr;
+        previousFeed_.reset();
         triedOpening_=false;priorOrdinal_=ordinal_;
         if(sequence_+1==sequence) {
             entries_.swap(previous_);
@@ -391,9 +403,16 @@ public:
             source_->reference=reference;
             if(previousFeed_) source_->metric=previousFeed_->metric;
             source_->prior=previousFeed_;
+            source_->overlapped=overlapped && previousFeed_;
+            if(source_->overlapped) previousFeed_->lastOrdinal=priorOrdinal_;
         } catch(...) {}
     }
     const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
+    // The poses of one particular scene. Two can be on their way at once.
+    std::shared_ptr<AnimationFeed> feed(unsigned scene) const noexcept {
+        for(const auto& f:{source_,previousFeed_}) if(f && f->scene==scene) return f;
+        return {};
+    }
     bool reserveInspection(UINT& prefix,UINT whole,size_t spare) noexcept {
         return source_ && inspection_.reserve(prefix,whole,spare);
     }
@@ -471,13 +490,21 @@ private:
                 // Use the normal table for short transfers. If scenery
                 // is still pending, a complete actor can take the direct
                 // links on the preceding table instead.
-                if(p.feed && p.feed==source_ && !p.feed->origin &&
+                const bool latest=p.feed && p.feed==source_;
+                if(p.feed && (latest || (olderFeed_ && p.feed==previousFeed_)) && !p.feed->origin &&
                    (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) {
-                    if(!p.vertexBytes || !p.animated || !previousFeed_ || !p.feed->began ||
-                       GetTickCount64()-p.feed->began<AnimationFrame::earlyAfter ||
-                       !previousFeed_->ready.load(std::memory_order_acquire) ||
-                       previousFeed_->pieces.empty())continue;
-                    p.preview=true;
+                    // With both captures still unread the headset shows
+                    // the scene before them. Age counts from the first.
+                    const bool across=latest && olderFeed_ && previousFeed_ &&
+                        !previousFeed_->ready.load(std::memory_order_acquire);
+                    const auto& front=latest && !across?previousFeed_:olderFeed_;
+                    const auto began=across?previousFeed_->began:p.feed->began;
+                    if(!p.vertexBytes || !p.animated || !front || !began ||
+                       GetTickCount64()-began<AnimationFrame::earlyAfter ||
+                       !front->ready.load(std::memory_order_acquire) ||
+                       front->pieces.empty())continue;
+                    if(p.preview && p.across!=across) {p.partial.reset();p.nextCopy=0;}
+                    p.preview=true;p.across=across;
                 } else if(p.preview) {
                     // A retry straddled scene completion. The staged
                     // copies still belong to this poll, so recheck the
@@ -499,30 +526,46 @@ public:
     bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
     bool active() const noexcept {return writing_!=nullptr;}
 private:
+    // The nearest earlier scene whose roster is known, and this binding in
+    // it. With overlapping captures the previous one can still be unread.
+    const AnimationFeed* known(const AnimationFeed& feed,unsigned& slot) const noexcept {
+        slot=feed.toPrevious[slot];
+        if(&feed==previousFeed_.get()) return olderFeed_.get();
+        if(previousFeed_ && !previousFeed_->origin && olderFeed_) {
+            slot=previousFeed_->toPrevious[slot];
+            return olderFeed_.get();
+        }
+        return previousFeed_.get();
+    }
     void begin(ID3D11DeviceContext* c,uint64_t opening=0) noexcept {
         const auto& table=opening?previous_:entries_;
         const auto& owner=opening?previousFeed_:source_;
         if(!c || !owner || table.empty() || writing_) return;
         // A separate compact transfer only helps if the last scene has
         // lasted beyond a normal pose interval. Keep the ring bounded.
-        if(opening && (!owner->origin || opening<=owner->origin ||
-           opening-owner->origin<=AnimationFrame::lifetime ||
-           opening-owner->origin>AnimationFrame::liveSpan ||
-           !owner->ready.load(std::memory_order_acquire) || owner->pieces.empty()))return;
+        // If that scene is still unread the one before it is on display,
+        // and this is simply one more pose of the unread one.
+        const bool unread=opening && olderFeed_ && !owner->ready.load(std::memory_order_acquire);
+        const auto& resident=unread?olderFeed_:owner;
+        if(opening && (!resident->origin || opening<=resident->origin ||
+           opening-resident->origin<=AnimationFrame::lifetime ||
+           opening-resident->origin>AnimationFrame::liveSpan ||
+           !resident->ready.load(std::memory_order_acquire) || resident->pieces.empty()))return;
         if(!ctx1_ && FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx1_)))) return;
         for(size_t index=0;index<ring_.size();++index) {
             auto& p=ring_[index];
             if(p.waiting)continue;
             const bool compact=opening!=0 || index>=regularSlots;
-            if(compact && owner->pieces.empty() &&
-               (owner->origin || !previousFeed_ || previousFeed_->pieces.empty())) return;
+            unsigned none=0;
+            const auto* before=owner->origin ? nullptr : known(*owner,none);
+            if(compact && owner->pieces.empty() && (!before || before->pieces.empty())) return;
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.constants.reset();p.feed=owner;p.time=opening?opening:GetTickCount64();
             p.clock=CameraTrack::now()-double(GetTickCount64()-p.time);
             p.sequence=owner->scene;
             p.ordinal=opening ? priorOrdinal_+1 : ++ordinal_;
-            p.opening=opening!=0;
+            p.opening=opening!=0;p.ordinary=unread;
             p.compact=compact;
             filtered_=owner->ready.load(std::memory_order_acquire);
             arguments_={};
@@ -536,8 +579,8 @@ private:
                 bool protect=false;
                 for(unsigned j=0;j<m.count && !protect;++j) {
                     const auto k=m.slot[j];
-                    protect=owner->priority[k] || (!owner->origin && previousFeed_ &&
-                        previousFeed_->priority[owner->toPrevious[k]]);
+                    unsigned old=k;
+                    protect=owner->priority[k] || (!owner->origin && known(*owner,old) && before->priority[old]);
                 }
                 if(compact && !protect) {
                     if(witnesses>=Pending::viewRows || !item.immutable || m.count!=1 ||

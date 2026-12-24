@@ -243,6 +243,7 @@ struct Control {
         sweep.clearCandidate();
         drawsurvey::stop(false);
     }
+    bool scanning() const {return scanSequence && scanSequence==captures;}
     bool established() const {
         return walking() && (captures>1 || canRecapture(1));
     }
@@ -390,7 +391,7 @@ struct Control {
             deadline=now+timeout();
         }
         if(frontStopped) {
-            if(std::atomic_load(&queuedBatch)) takeBatch();
+            if(std::atomic_load(&queuedBatch)) clearBatches();
             return;
         }
         // The worker can acknowledge between two game posts. Let the
@@ -444,10 +445,15 @@ struct Control {
             request=false;
         }
         if(liveFront && !atStart) request=false;
-        if(captures && !waiting && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
+        // With overlapping captures the next scene may start while the last
+        // one is still on its way. Only in plain walking mode, never around
+        // a map, a learning scan or shadow recovery.
+        const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
+            !scanning() && now>=earliest && drawsurvey::batch.canOverlap();
+        if(captures && (!waiting || overlap) && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
            captures<5 && sweep.ready && now-sweep.last<180) request=true;
-        if(request && !waiting) {
+        if(request && (!waiting || overlap)) {
             sweep.clearCandidate();
             request=false;
             if(!captures) {
@@ -456,6 +462,9 @@ struct Control {
                 if(!drawsurvey::start(device.Get(),swap,autoRefresh && !merge && continuous)) {
                     end("Could not start True VR. Restart GW2.");return;
                 }
+            } else if(overlap) {
+                // Only an extra. The scene under way still arrives.
+                if(!drawsurvey::refresh()) {drawsurvey::poll();return;}
             } else if(!drawsurvey::refresh(merge && !liveFront,learnNext && walking())) {
                 captureFailed("Refresh unavailable. Returning to Depth Mode.");return;
             }
@@ -519,7 +528,7 @@ struct Control {
             const auto last=surfaceReport.load().id;
             const bool queued=walking() && last>mapThrough.load() && GeometryStart::queued(captures,
                 drawsurvey::batch.readyForImport(),last,consumedBatch.load(),importedBatch.load());
-            const bool pending=drawsurvey::batch.waitingForGpu() || processing || queued;
+            const bool pending=drawsurvey::batch.waitingForGpu() || processing || queued || drawsurvey::batch.backlog();
             deadline+=startup.queueGrace(captures,timeout(),pending);
             if(now>=deadline) {
                 // A queued packet behind a slow initial compilation is not
@@ -878,7 +887,7 @@ struct Control {
         headInput.stop();
         preferShadows=shadowScenery=false;
         drawsurvey::unload(api);
-        takeBatch();
+        clearBatches();
     }
 };
 } // namespace vr::lab

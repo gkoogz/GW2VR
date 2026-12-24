@@ -8,9 +8,12 @@
 #include "WalkAnchor.h"
 #include "SceneryCatalog.h"
 #include "AnimationFrame.h"
+#include "ScenePipeline.h"
+#include "SceneSlots.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <utility>
 namespace vr {
 #if defined(GW2VR_LAB)
 namespace lab { inline std::atomic<bool> shadowScenery{false}, wideCapture{false}; }
@@ -64,6 +67,8 @@ struct CapturedBatch {
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     double began{}, readMs{}, stagingMs{};
     double sealedAt{},readAt{},publishedAt{};
+    unsigned lane{}; // which set of shared surfaces carries this scene
+    double gpuDoneAt{}; // zero when the driver offers no completion signal
 };
 // An atomic single-consumer handoff. No game objects are in this packet.
 inline std::shared_ptr<CapturedBatch> queuedBatch;
@@ -72,12 +77,19 @@ inline std::shared_ptr<CapturedBatch> queuedBatch;
 // No resource destruction, copying, rendering, or runtime call under it.
 inline std::mutex batchMutex;
 inline std::condition_variable batchChanged;
-inline void publishBatch(std::shared_ptr<CapturedBatch> packet) {
+// Only with overlapping captures. A finished scene waits here until the
+// reader has taken the one before it, so none is lost or overtaken.
+inline std::shared_ptr<CapturedBatch> followingBatch; // under batchMutex
+inline void publishBatch(std::shared_ptr<CapturedBatch> packet,bool inOrder=false) {
     std::shared_ptr<CapturedBatch> previous;
     {
         std::lock_guard lock(batchMutex);
-        previous=std::atomic_exchange(&queuedBatch,std::move(packet));
+        if(inOrder && (followingBatch || std::atomic_load(&queuedBatch)))
+            previous=std::exchange(followingBatch,std::move(packet));
+        else previous=std::atomic_exchange(&queuedBatch,std::move(packet));
     }
+    scenePipeline.published();
+    if(previous) scenePipeline.replaced();
     batchChanged.notify_all();
 }
 // importedBatch permits one more capture after every shared surface
@@ -88,7 +100,13 @@ inline std::atomic<unsigned> consumedBatch{},importedBatch{};
 inline bool canRecapture(unsigned id) {
     return id && (consumedBatch.load()==id || importedBatch.load()==id);
 }
-inline std::shared_ptr<CapturedBatch> takeBatch() {
-    return std::atomic_exchange(&queuedBatch,std::shared_ptr<CapturedBatch>{});
+// With two captures the acknowledgement can already belong to a newer scene.
+inline bool wasTaken(unsigned id) {
+    return id && (consumedBatch.load()>=id || importedBatch.load()>=id);
 }
+inline std::shared_ptr<CapturedBatch> takeBatch() {
+    std::lock_guard lock(batchMutex);
+    return std::atomic_exchange(&queuedBatch,std::exchange(followingBatch,{}));
+}
+inline void clearBatches() {while(takeBatch()) {}}
 }

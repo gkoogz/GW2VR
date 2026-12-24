@@ -85,7 +85,10 @@ class FramePublisher {
                 ComPtr<ID3D11Device> owner;
                 target->GetDevice(&owner);
                 if(owner.Get()==dev && old.Width==d.Width && old.Height==d.Height && old.Format==d.Format &&
-                   mutex && handle && mutex->AcquireSync(0,0)==S_OK) return true;
+                   mutex && handle && (mutex->AcquireSync(0,0)==S_OK ||
+                   // A frame that nobody read still holds the reader's key. Take it
+                   // back instead of creating two full-size textures again.
+                   mutex->AcquireSync(1,0)==S_OK)) return true;
             }
             *this={};
             tag=std::make_shared<const int>(0);
