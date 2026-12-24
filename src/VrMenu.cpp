@@ -341,11 +341,21 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         note("The headset does not offer its cameras to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
     else if(s.keyboard) {
         auto& k=s.keyboardPlace;
-        out.changed|=slide("Distance",k.forward,.1f,1.f,"%.2f m in front",nullptr);
-        out.changed|=slide("Below eyes",k.down,.15f,1.f,"%.2f m",nullptr);
-        out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
+        out.changed|=check("Find my keyboard automatically",s.keyboardAuto,
+            "Uses the headset's hand tracking while you type and follows the keyboard when it moves. Nothing you type is kept or logged.");
+        if(!s.keyboardAuto) {
+            out.changed|=slide("Distance",k.forward,.1f,1.f,"%.2f m in front",nullptr);
+            out.changed|=slide("Below eyes",k.down,.15f,1.f,"%.2f m",nullptr);
+            out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
+        } else if(v.busy) {
+            using State=KeyFinder::Report::State;
+            const auto state=v.state.keys.state;
+            if(state==State::Found) note("Found.");
+            else if(state==State::NoHands) note("The headset does not send your hands right now.",amber);
+            else note("Looking. Press a few keys.");
+        }
         out.changed|=slide("Width",k.width,.25f,1.2f,"%.2f m",nullptr);
-        if(ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
+        if(!s.keyboardAuto && ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
     }
     section("VR icon");
     const auto& key=s.keys[size_t(KeyAction::Menu)];

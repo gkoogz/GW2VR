@@ -535,6 +535,11 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_executable(DeskWindowTests tests/DeskWindowTests.cpp)
     target_link_libraries(DeskWindowTests PRIVATE video)
     add_test(NAME DeskWindow COMMAND DeskWindowTests --warp)
+    # The place of the keyboard from presses and made-up hands.
+    add_executable(KeyFinderTests tests/KeyFinderTests.cpp)
+    target_link_libraries(KeyFinderTests PRIVATE video)
+    target_compile_options(KeyFinderTests PRIVATE /W4)
+    add_test(NAME KeyFinder COMMAND KeyFinderTests)
     add_executable(HudTests tests/HudTests.cpp)
     target_link_libraries(HudTests PRIVATE video)
     add_test(NAME HudHardware COMMAND HudTests)

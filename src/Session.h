@@ -3,6 +3,7 @@
 #include "EyeResolution.h"
 #include "FocusNotice.h"
 #include "HeadSample.h"
+#include "KeyFinder.h"
 #include "LensBands.h"
 #include "MenuFeed.h"
 #include "SessionEnd.h"
@@ -45,6 +46,7 @@ struct Status {
     StereoPacing::Report pacing{};
     StereoGpuTime::Counts gpuQueries{};
     bool passthrough=false; // the runtime can blend its camera view
+    KeyFinder::Report keys{};
     // For the performance display and the automatic start.
     float gpuMs=0;         // both eyes, smoothed
     float displayMs=0;     // fastest display period of this session
