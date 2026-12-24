@@ -1440,9 +1440,10 @@ float4 broadSky();
 // comes the last tint of this map, then its farthest visible scenery.
 float4 skyTint() {
     float4 tint=broadSky();
-    if(tint.a!=0 || (flags&320u)!=320u) return tint;
+    if(tint.a!=0 || (flags&64u)==0) return tint;
     float4 last=lastTint.Load(int3(0,0,0));
     if(last.a!=0 && last.a>-1.001) return float4(last.rgb,-1);
+    if((flags&256u)==0) return 0;
     float range=0;
     [loop] for(int i=0;i<576;++i) {
         float z=readZ((float2(i%32,i/32)+.5)/float2(32,18));
@@ -2420,7 +2421,7 @@ float4 ps(float4 p:SV_Position):SV_Target {
                 return float4(displayColor(revealed.rgb),1);
             }
             float4 sky=skyEstimate(ray,map);
-            if(sky.w==0 && (flags&320u)==320u) {
+            if(sky.w==0 && (flags&64u)!=0) {
                 float4 prior=skyBands.Load(int3(0,3,0));
                 if(prior.w<0)
                     sky=float4(prior.rgb,smoothstep(.01,.15,dot(normalize(float3(ray.xy,-ray.z)),worldUp)));
@@ -4283,8 +4284,8 @@ public:
                 ctx->Draw(3,0);
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
                 if(dome_.active) ctx->PSSetShaderResources(17,1,none);
-                // Without a separated scene the shader looks for no tint in
-                // the memory, and its zero must not replace the known one.
+                // An image with its effects is no source for a lasting tint,
+                // and a zero must not replace the known one.
                 if((data.flags&320u)==320u) {
                     ComPtr<ID3D11Resource> drawn;
                     bands_->GetResource(&drawn);

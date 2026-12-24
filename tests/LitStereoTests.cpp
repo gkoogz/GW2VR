@@ -579,7 +579,10 @@ void lastingSky(Fixture& f) {
         expect(off(above,evening)<=6,"The last tint of the sky was forgotten");
     }
     // One capture without a separated scene while no sky is in memory.
-    f.frame.separated=false;step(100);render(turned(0));
+    f.frame.separated=false;step(100);
+    above=render(turned(0)).at(250,20);
+    std::printf("Unseparated capture %06x, last tint %06x.\n",above&0xffffffu,evening&0xffffffu);
+    expect(off(above,evening)<=6,"An unseparated capture left the known tint out");
     f.frame.separated=true;step(100);
     expect(off(render(turned(0)).at(250,20),evening)<=6,"An unseparated capture erased the last tint of the sky");
     // A new map must not show the evening sky of the last one.
