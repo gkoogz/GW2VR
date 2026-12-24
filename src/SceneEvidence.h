@@ -42,6 +42,9 @@ struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
     float displacement{},degrees{};
     TravelEvidence travel;
+    // The draws agree on a view that the reported camera cannot explain, and
+    // how many of those scenes were not shown.
+    unsigned conflict{},withheld{};
 };
 // One outcome per attempted vertex texture binding. A successful copy
 // for a depth-fit probe is not yet a submitted mesh.
@@ -123,3 +126,4 @@ struct Evidence {
     }
 };
 }
+        fit.conflict+=e.fit.conflict;fit.withheld+=e.fit.withheld;

@@ -540,8 +540,8 @@ struct Addon {
             }
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;
-            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
-                windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,
+            std::snprintf(line,sizeof line,"Scene evidence %u. Rigid %u, matrices %u, global votes %u, local votes %u, agreed scenes %u, corrected %u, peak %.4f m %.4f deg, disputed %u, withheld %u. Scenery observations %u, confirmed %u, retired %u, missing outside view %u, retained %u, before angle threshold %u. Wide views stable %u, absent %u, replayed %u. Texture transfers %u, sharper %u, staged %u, pressure frames %u.",
+                windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,f.conflict,f.withheld,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {

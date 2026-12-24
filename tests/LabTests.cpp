@@ -848,10 +848,42 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     std::printf("End-paced launches %u/12, immediately following pair %u.\n",launched,readyNext);
     expect(launched && readyNext,"No overlap with a blocked EndFrame");
 #endif
-    auto expiredScene=walkingPanel(87,8.f);
+    // A scene drawn half a metre from where the camera says it is. Keep the
+    // previous pair, but never for more than two scenes in a row.
+    unsigned scene=100;
+    const auto send=[&](bool disputed) {
+        auto p=walkingPanel(++scene,8.f);
+        // Off to one side of the character, so the picture moves too.
+        if(disputed) p->camera.position[0]+=.5f;
+        p->evidence.fit.conflict=disputed;
+        const auto id=scene;
+        std::atomic_store(&queuedBatch,std::move(p));
+        waitFor(session,[&]{return importedBatch==id && (lab::shown==id || lab::surfaceReport.load().id!=id);},
+                "A disputed scene blocked the producer");
+        // The import is acknowledged before a slow build is adopted.
+        const auto until=GetTickCount64()+400;
+        while(lab::shown!=id && GetTickCount64()<until) Sleep(2);
+        return lab::shown==id;
+    };
+    expect(send(false),"Undisputed scene withheld");
+    const auto agreed=observe(session);
+    expect(send(false) && !send(true),"Disputed scene was displayed");
+    const auto keptPair=observe(session);
+    expect(keptPair.left==agreed.left && keptPair.right==agreed.right && lab::avatarActive,
+           "Withholding a scene changed the previous pair");
+    unsigned shownScenes=0,skipped=0;
+    for(unsigned i=0;i<12;++i) {
+        if(send(true)) {++shownScenes;skipped=0;}
+        else expect(++skipped<2 && !shownScenes,"A lasting dispute froze the view");
+    }
+    const auto newer=observe(session);
+    expect(shownScenes>=11 && newer.left!=agreed.left,"Disputed scenes never reached the display");
+    expect(send(false) && !send(true) && send(false),"Later dispute was not withheld");
+    std::printf("PASS: disputed scene withheld, then %u of 12 shown.\n",shownScenes);
+    auto expiredScene=walkingPanel(187,8.f);
     expiredScene->time-=3000;
     std::atomic_store(&queuedBatch,std::move(expiredScene));
-    waitFor(session,[]{return consumedBatch==87 && !lab::shown && !lab::avatarActive;},
+    waitFor(session,[]{return consumedBatch==187 && !lab::shown && !lab::avatarActive;},
             "Geometry beyond the display deadline did not retire");
     session.selectGeometry(false);
     lab::staleAfterMs=4000;
