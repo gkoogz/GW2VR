@@ -37,14 +37,24 @@ class WorldSurface {
     DXGI_FORMAT format_{};
     EyeSizePair sizes_{};
     bool valid_{};
+    unsigned refused_{},attempts_{};
 public:
+    // Calls that return a remembered refusal before the next real attempt:
+    // once or twice per pair of eyes, so 2.5 to 5 s at 80 Hz.
+    static constexpr unsigned retryAfter=400;
+    unsigned attempts() const noexcept {return attempts_;}
     bool prepare(ID3D11Device* device,DXGI_FORMAT format,const EyeSizePair& sizes) noexcept {
         if(!device || (format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
                       format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))return false;
-        if(device_==device && format_==format && sizes_.sameSize(sizes))return valid_;
+        // A refusal is remembered, but not for the whole session: another
+        // program can hold the card's memory for a while (the owner makes
+        // images beside the game). Ask again every few seconds.
+        if(device_==device && format_==format && sizes_.sameSize(sizes) && (valid_ || ++refused_<retryAfter))return valid_;
         // Release large allocations before changing either eye. Cache a
         // failed request as well. Rendering directly remains available.
+        const unsigned tried=attempts_+1;
         *this={};
+        attempts_=tried;
         device_=device;format_=format;sizes_=sizes;
         if(!layer_[0].create(device,format,sizes.eye[0]) ||
            (sizes.eye[0]!=sizes.eye[1] && !layer_[1].create(device,format,sizes.eye[1]))) {

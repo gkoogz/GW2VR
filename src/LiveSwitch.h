@@ -39,7 +39,7 @@ public:
         for(auto* s=first_.load();s;s=s->next_) f(s->name_,s->on());
     }
 };
-namespace live {
+namespace switches {
 // Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
 inline LiveSwitch earlyFlush{"early-flush"};
 // Commit fda7c03: display-encoded materials drawn through a second view of
@@ -51,5 +51,9 @@ inline LiveSwitch ownPicture{"own-picture"};
 // Commit d5adeff: shiny parts (armour, metal, mounts) keep the game's own
 // material. Off: one texture and the add-on's plain light, as before.
 inline LiveSwitch ownMaterial{"own-material"};
-} // namespace live
+// With "Faster world updates" (two capture lanes): on, a new scene starts no
+// sooner than two game frames after the last, as before. Off, it may start
+// in the very next game frame when the other lane is free.
+inline LiveSwitch captureSpacing{"capture-spacing"};
+} // namespace switches
 } // namespace vr

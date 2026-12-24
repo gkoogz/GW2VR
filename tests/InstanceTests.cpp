@@ -4,6 +4,7 @@
 #include "FrameLens.h"
 #include "CalibrationCache.h"
 #include "LitStereo.h"
+#include "WorldSurface.h"
 #include <DirectXMath.h>
 #include "MaterialCapture.h"
 #include "WarpReplay.h"
@@ -592,6 +593,22 @@ Eye plainEye() {
 }
 // The scratch target and its copy of the whole eye are only for a picture
 // of a fixed type. Both ways must leave the same bytes in the picture.
+// A picture the card refused is asked for again after a while, and a
+// picture that exists is never made twice.
+void refusedPicture(Renderer& r) {
+    vr::WorldSurface none,made;
+    const vr::EyeSizePair impossible{{{vr::maxEyeSide+1,64},{vr::maxEyeSide+1,64}}},fine{{{64,48},{64,48}}};
+    const auto type=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    for(unsigned i=0;i<2*vr::WorldSurface::retryAfter+1;++i)
+        expect(!none.prepare(r.device.Get(),type,impossible) && !none.get(0).view,"An impossible picture was made");
+    expect(none.attempts()==3,"A refused picture was not asked for again, or on every call");
+    for(unsigned i=0;i<3*vr::WorldSurface::retryAfter;++i)
+        expect(made.prepare(r.device.Get(),type,fine) && made.get(0).view,"A made picture was refused");
+    expect(made.attempts()==1,"A picture that exists was made again");
+    // What was refused once is there as soon as it can be made.
+    for(unsigned i=0;i<vr::WorldSurface::retryAfter-1;++i) none.prepare(r.device.Get(),type,impossible);
+    expect(none.prepare(r.device.Get(),type,fine) && none.get(0).size.width==64,"No picture after a refusal");
+}
 void plainTarget(Renderer& r,uint32_t centre) {
     Picture fixed(r.device.Get(),false,width,height),open(r.device.Get(),true,width,height);
     const auto eye=plainEye();
@@ -719,6 +736,8 @@ void replay(Renderer& r,bool nearLast) {
     r.verify(-1,false,mid);
     r.verify(1,false,mid);
     plainTarget(r,mid);
+    refusedPicture(r);
+    std::puts("PASS: a picture the card refused is asked for again after a while.");
     draw.instances.pop_back();
     r.native.init(r.device.Get(),{draw},mesh);
     expect(!r.native.count(),"Accepted truncated instance buffer");

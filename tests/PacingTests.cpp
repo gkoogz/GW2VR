@@ -6,6 +6,7 @@
 #include "WorldPace.h"
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
+#include "FirstUse.h"
 #include <string>
 #include <iostream>
 namespace {
@@ -185,13 +186,21 @@ bool liveSwitches() {
     vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
     if(vr::LiveSwitch::set("no such switch",false) || vr::LiveSwitch::set(nullptr,false)) return false;
-    if(!vr::live::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::live::earlyFlush.on()) return false;
+    if(!vr::switches::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::switches::earlyFlush.on()) return false;
     // Switched off, the left eye is not handed over early: the context is not touched.
     struct Trap {} trap;
     const bool untouched=vr::EarlyFlush::left(reinterpret_cast<ID3D11DeviceContext*>(&trap))==0;
     bool listedOff=false;
     vr::LiveSwitch::each([&](const char* name,bool on){if(!std::strcmp(name,"early-flush")) listedOff=!on;});
-    return untouched && listedOff && vr::LiveSwitch::set("early-flush",true) && vr::live::earlyFlush.on();
+    return untouched && listedOff && vr::LiveSwitch::set("early-flush",true) && vr::switches::earlyFlush.on();
+}
+// A session that starts later does not report the programs made before it.
+bool firstUseStart() {
+    vr::FirstUse::count();vr::FirstUse::count();
+    vr::FirstUse later;
+    if(later.take()!=0) return false;
+    vr::FirstUse::count();
+    return later.take()==1 && later.take()==0;
 }
 bool stepTimes() {
     vr::StereoPacing p;
@@ -269,6 +278,7 @@ int main() {
     if(!boundedWait())return 35;
     if(!stepTimes())return 36;
     if(!liveSwitches())return 46;
+    if(!firstUseStart())return 47;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;

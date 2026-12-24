@@ -13,6 +13,7 @@ struct GroundMarks {
     enum Refusal : unsigned {Target, View, Vertex, Program, DepthInput, Camera, Limit, Copy, Refusals};
     std::array<MatchedFrame,limit> runs;
     unsigned count{},draws{};
+    unsigned copies{}; // whole pictures copied for the runs, two for each
     // A ring can also be a thin sheet laid on the ground: tested against the
     // depth, writing none, pushed towards the eye so that it does not fight
     // the ground. Such draws take the way of every see-through effect and

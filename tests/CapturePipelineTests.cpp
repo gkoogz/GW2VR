@@ -3,6 +3,7 @@
 #include "DrawSurvey.h"
 #include "DrawFixture.h"
 #include "TestDevice.h"
+#include "LiveSwitch.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -313,6 +314,41 @@ void overlap() {
     }
     expect(rate[1]>1.25*rate[0],"Overlapping captures are not faster than single ones");
 }
+// How often a scene can start when the card finishes one within a few game
+// frames, as in the real game with room on the card: one lane, two lanes
+// two game frames apart, two lanes that may start in the very next frame.
+void everyFrame() {
+    double rate[3]{};
+    for(unsigned mode=0;mode<3;++mode) {
+        Game g;
+        g.calibrate();
+        vr::lab::sceneSlots=mode!=0;
+        vr::LiveSwitch::set("capture-spacing",mode<2);
+        // A game frame here is about 16 ms: the card needs a little more
+        // than one, so one lane is free again for every second frame.
+        vr::test::sceneDelayMs=20;
+        vr::scenePipeline.take();
+        Loop loop(g);
+        while(loop.next<6) loop.frame(15);
+        const auto first=loop.next,started=loop.frames;
+        loop.run(150);
+        rate[mode]=double(loop.next-first)/(loop.frames-started);
+        loop.drain();
+        loop.ordered();
+        const auto flow=vr::scenePipeline.take();
+        expect(flow.armed==flow.published && !flow.replaced,"A finished scene was thrown away");
+        expect(loop.peak<=2,"More than two scenes in flight");
+        std::printf("%s: %.3f scenes per game frame.\n",
+                    mode==0?"One lane":mode==1?"Two lanes, two frames apart":"Two lanes, next frame allowed",rate[mode]);
+        // Back to one lane, so the next test starts from the ordinary state.
+        vr::lab::sceneSlots=false;
+        loop.run(30);loop.drain();loop.ordered();
+        expect(g.batch.slots()==1,"Overlap did not end");
+    }
+    vr::LiveSwitch::set("capture-spacing",true);
+    vr::lab::sceneSlots=false;
+    expect(rate[2]>1.2*rate[1],"Starting in the next game frame did not deliver more scenes");
+}
 void workerTail() {
     // The headset can import a scene before its worker has ended. The next
     // capture still has to start, or the control ends True VR. One slot, two
@@ -487,6 +523,8 @@ int main(int argc,char** argv) try {
     std::puts("PASS: the scene on display keeps receiving poses two captures later.");
     overlap();
     std::puts("PASS: overlapping scenes arrive complete, in order, identical for a static view, and more often.");
+    everyFrame();
+    std::puts("PASS: two lanes allowed to start in the next game frame stay complete and in order.");
     fullCard();
     std::puts("PASS: a full graphics card keeps the single capture.");
     stalledHeadset();
