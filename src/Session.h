@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "StereoPacing.h"
 #include "StereoGpuTime.h"
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -42,6 +43,7 @@ struct Status {
     bool passthrough=false; // the runtime can blend its camera view
     GpuParts gpuParts{};
     int gpuPriority=0;
+    std::shared_ptr<const std::string> extensions; // names the runtime offers, set once per session
 };
 
 class Session {

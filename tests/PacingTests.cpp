@@ -43,6 +43,21 @@ bool importTiming() {
     if(!opportunity(2,2) || opportunity())return false;
     return !q.open(0,ms,12.5f,1,1) && !q.open(4,ms,0,1,1);
 }
+bool stepTimes() {
+    vr::StereoPacing p;
+    vr::StereoPacing::Report r;
+    for(unsigned i=0;i<=100;++i) {
+        vr::StereoPacing::Work w{};
+        w.wait=2;w.begin=.5f;w.prepare=1;w.eyes=4;w.flush=.25f;w.acquire=.125f;
+        // One bad frame decides the peak and hardly moves the mean.
+        w.submit=i==50?61.f:11.f;
+        w.held=i==20?7.f:0.f;
+        if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
+    }
+    return r.submit.mean==11.5f && r.submit.peak==61 && r.maxSubmit==61 && r.wait.mean==2 && r.begin.peak==.5f &&
+        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.mean==.25f && r.acquire.peak==.125f &&
+        r.heldPairs==1 && r.maxHeld==7;
+}
 bool holdDetails() {
     // A 400 ms absence from the display and eight short repeated pairs
     // have the same total duration but different causes.
@@ -83,6 +98,7 @@ bool cadence() {
 }
 int main() {
     if(!importTiming())return 31;
+    if(!stepTimes())return 36;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;

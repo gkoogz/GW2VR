@@ -23,6 +23,7 @@
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
 #include "XrVisibility.h"
+#include "XrExtensions.h"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -97,6 +98,7 @@ struct Target {
     XrSwapchain swap = XR_NULL_HANDLE;
     std::vector<ComPtr<ID3D11RenderTargetView>> rt;
     unsigned width = 0, height = 0;
+    float acquiredMs = 0; // taking the last image, including its wait
 
     Target()=default;
     Target(const Target&)=delete;
@@ -141,6 +143,7 @@ struct Target {
 
     template<class Draw> void draw(Draw render) {
         uint32_t i = 0;
+        const auto asked=CameraTrack::now();
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
         xr(xrAcquireSwapchainImage(swap, &ai, &i), "Acquire XR texture");
         XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
@@ -151,6 +154,7 @@ struct Target {
         if (waited == XR_TIMEOUT_EXPIRED)
             throw std::runtime_error("Timed out waiting for a headset image. Restart VR.");
         xr(waited, "Wait for XR texture");
+        acquiredMs=float(CameraTrack::now()-asked);
         render(rt.at(i).Get());
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xr(xrReleaseSwapchainImage(swap, &ri), "Release XR texture");
@@ -188,6 +192,7 @@ struct Runtime {
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
     double locateAt{};
+    float flushMs{};
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
 #endif
@@ -674,7 +679,13 @@ struct Runtime {
 #ifdef GW2VR_EYE_AUDIT
         timing.beforeFlush();
 #endif
+#ifdef GW2VR_LAB
+        const auto drawn=CameraTrack::now();
+#endif
         ctx->Flush();
+#ifdef GW2VR_LAB
+        flushMs=float(CameraTrack::now()-drawn);
+#endif
 #ifdef GW2VR_EYE_AUDIT
         timing.afterFlush();
 #endif
@@ -742,6 +753,9 @@ void Session::run(LUID adapter) {
             state_.headset = r.props.systemName;
             state_.eyeLimits = r.eyeLimits;
             state_.passthrough = r.passthrough;
+#ifdef GW2VR_LAB
+            state_.extensions = extensionNames(xrEnumerateInstanceExtensionProperties);
+#endif
             s = settings_;
         }
         r.prepare(s);
@@ -826,6 +840,8 @@ void Session::run(LUID adapter) {
             r.timing.startFrame();
 #endif
 #ifdef GW2VR_LAB
+            StereoPacing::Work work;
+            const auto asked=CameraTrack::now();
             const auto allowImport=[&] {
                 return s.immersive && !s.demo && geometrySelected_.load() && presenting &&
                     !closing && !stop_ && !center_ && r.materialEyes.acceptsEarlyPacket();
@@ -837,11 +853,16 @@ void Session::run(LUID adapter) {
             XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
             xr(xrWaitFrame(r.session, &wait, &time), "Wait for display");
 #endif
+#ifdef GW2VR_LAB
+            const auto woken=CameraTrack::now();
+            work.wait=float(woken-asked);
+#endif
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
             xr(xrBeginFrame(r.session, &begin), "Begin XR frame");
 #ifdef GW2VR_LAB
             r.locateAt=0;
             const auto begun=CameraTrack::now();
+            work.begin=float(begun-woken);
 #endif
             XrCompositionLayerQuad quads[2]{};
             XrCompositionLayerProjectionView views[2]{};
@@ -1026,7 +1047,6 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
             // Both swapchain images have been released. Detach this
             // pair's counters before a new packet can populate the next.
-            StereoPacing::Work work;
             work.packet=r.materialEyes.takeImport();
             const auto rendered=CameraTrack::now();
             auto submitting=rendered;
@@ -1055,6 +1075,8 @@ void Session::run(LUID adapter) {
                 work.prepare=float(r.locateAt-begun);
                 work.eyes=float(rendered-r.locateAt);
                 work.submit=float(submitted-submitting);
+                work.flush=r.flushMs;
+                work.acquire=r.projected[0].acquiredMs+r.projected[1].acquiredMs;
             }
 #ifndef GW2VR_EYE_AUDIT
             importWindow.finish(submitted,work.submit,work.launch);

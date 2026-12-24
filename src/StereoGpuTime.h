@@ -30,6 +30,10 @@ struct GpuParts {
         "source end","mirror depth","solid","sky","recovery","light setup","light","background","mirror","glass",
         "effects","late setup","late","resolve","interface","last"};
     std::array<float,limit> ms{};
+    // The cheapest pair of the window for each stage that ran. Another
+    // program can use the GPU between two stamps, so mean minus quiet
+    // estimates that share. It is not an exact cost of the stage.
+    std::array<float,limit> quiet{};
     unsigned pairs{};
 };
 // One query set on the private headset device. Time only commands for
@@ -53,6 +57,7 @@ private:
     unsigned used_{};
     ID3D11DeviceContext* recording_{};
     GpuParts parts_{};
+    std::array<bool,GpuParts::limit> seen_{};
     inline static thread_local StereoGpuTime* current_{};
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
@@ -85,13 +90,22 @@ private:
         UINT64 before=first;
         bool whole=used_>0;
         std::array<float,GpuParts::limit> span{};
+        std::array<bool,GpuParts::limit> ran{};
         for(unsigned i=0;i<used_ && whole;++i) {
             UINT64 at{};
             whole=ctx->GetData(mark_[i].Get(),&at,sizeof at,flags)==S_OK && at>=before;
-            if(whole) {span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));before=at;}
+            if(whole) {
+                span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));
+                ran[part_[i]]=true;
+                before=at;
+            }
         }
         if(whole) {
-            for(unsigned i=0;i<GpuParts::limit;++i) parts_.ms[i]+=span[i];
+            for(unsigned i=0;i<GpuParts::limit;++i) if(ran[i]) {
+                parts_.ms[i]+=span[i];
+                parts_.quiet[i]=seen_[i] ? std::min(parts_.quiet[i],span[i]) : span[i];
+                seen_[i]=true;
+            }
             ++parts_.pairs;
         }
         measuredTag_=tag_;
@@ -130,6 +144,7 @@ public:
     }
     GpuParts takeParts() noexcept {
         auto out=std::exchange(parts_,{});
+        seen_={};
         if(out.pairs) for(auto& v:out.ms) v/=float(out.pairs);
         return out;
     }
