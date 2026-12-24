@@ -318,9 +318,9 @@ struct Addon {
                 const auto& g=axis::grip;
                 char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u (beside its text %u, no picture to ask %u), world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (of these beside its text %u), world %u (of these with no picture to ask %u). Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.beside.load(),g.unseen.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.worlds.load(),g.unseen.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
@@ -697,8 +697,8 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
-                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
-                    windowStats.serial,smoothed,refused);
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
+                    windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
