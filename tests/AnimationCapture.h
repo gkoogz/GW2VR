@@ -539,8 +539,12 @@ private:
                         if(publish(ctx,p)==DXGI_ERROR_WAS_STILL_DRAWING) {p.retried=true;continue;}
                     } catch(...) {}
                     p.released=way;
-                    if(!p.compact) {p.restart();continue;}
-                    p.clear();continue;
+                    // A small packet is done once it was taken. The new
+                    // scene may still accept one that the old one could not.
+                    const auto taken=std::atomic_load(&(across?previousFeed_:p.feed)->standby);
+                    if(p.compact && taken && taken->game==p.game) p.clear();
+                    else p.restart();
+                    continue;
                 }
                 // A retry can straddle scene completion. The staged copies
                 // still belong to this poll, so recheck the entire packet
