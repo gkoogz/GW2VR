@@ -119,15 +119,27 @@ inline std::atomic<bool> level{true};
 inline std::atomic<HWND> pendingHold{},heldWindow{};
 inline std::atomic<ULONGLONG> holdThrough{};
 inline std::atomic<LPARAM> releasePoint{};
-// Releases of our own that are on their way through the queue. The game is
-// owed them, also while the player holds left on a floating window.
-inline std::atomic<unsigned> ownUps{};
+// A release of our own that is on its way through the queue. The game is
+// owed it, also while the player holds left on a floating window. One for
+// each place that posts, as each has only one under way.
+struct OwnUp {
+    std::atomic<LPARAM> point{};
+    std::atomic<ULONGLONG> until{};
+    void post(HWND w,LPARAM p) noexcept {
+        point=p;until=GetTickCount64()+5000;
+        if(!PostMessageW(w,WM_LBUTTONUP,0,p))until=0;
+    }
+    bool take(const MSG& m) noexcept { // message thread, for every release, window or not
+        return until && m.message==WM_LBUTTONUP && !m.wParam && m.lParam==point && GetTickCount64()<=until.exchange(0);
+    }
+};
+inline OwnUp ownLook,ownOrbit;
 inline void releaseLook() noexcept {
     pendingHold=nullptr;
     if(HWND w=heldWindow.exchange(nullptr)) {
         if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId())
             SendMessageW(w,WM_LBUTTONUP,0,releasePoint.load());
-        else {++ownUps;PostMessageW(w,WM_LBUTTONUP,0,releasePoint.load());}
+        else ownLook.post(w,releasePoint.load());
     }
 }
 inline bool keepLook(HWND window) noexcept {
@@ -1333,7 +1345,7 @@ inline void endOrbit(bool unhook=false) noexcept {
     }
     if(finishOrbit(w)) {
         if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId()) SendMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
-        else {++ownUps;PostMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());}
+        else ownOrbit.post(w,orbitPoint.load());
     }
 }
 inline bool orbitReady(HWND w) noexcept {
@@ -2022,10 +2034,6 @@ inline bool surfaceMessage(HWND w,MSG& msg) noexcept {
         surface.message(WM_NULL,msg.wParam,surfaceScene,{});
         return false;
     }
-    if(code==WM_LBUTTONUP && ownUps && !msg.wParam && (msg.lParam==releasePoint || msg.lParam==orbitPoint)) {
-        --ownUps;
-        return false;
-    }
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
     pane::hub.scene.load(surfaceScene);
     const auto a=around(w,false,&msg);
@@ -2169,7 +2177,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         }
         bool directPress=false;
         if(window && msg.hwnd==window) {
-            if(!resumed && surfacesOpen() && surfaceMessage(window,msg))return forward();
+            const bool owed=!resumed && (ownLook.take(msg) || ownOrbit.take(msg));
+            if(!resumed && surfacesOpen() && !owed && surfaceMessage(window,msg))return forward();
             if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
             if(!resumed && msg.message==WM_LBUTTONUP)gameLeft&=~2u;
             if(!resumed && queueBehindCast(window,msg))return forward();

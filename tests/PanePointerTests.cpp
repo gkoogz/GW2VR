@@ -768,6 +768,27 @@ void owedRelease() {
     expectIn(r.game.up==1 && r.shelf.dragging() && !r.count(Event::Kind::Release),"The game gets the release it is owed, the drag goes on");
     r.left(false);r.frame();
     expectIn(r.game.up==1 && !r.shelf.dragging(),"The player's own release ends the drag");
+    // Such releases also come while no window is open. None may be left over
+    // for the player's own release, even on the very same pixel.
+    r.shelf.close(id,clockMs);
+    for(int i=0;i<40;++i) {r.frame();r.move(i%2?1:-1,0);}
+    during="Owed releases without a window";
+    expectIn(!surface.engaged(),"The last window is closed");
+    r.game={};
+    for(int i=0;i<3;++i) {
+        heldWindow=w;releasePoint=MAKELPARAM(300,301);
+        std::thread([] {releaseLook();}).join();
+        r.run();
+    }
+    expectIn(r.game.up==3,"The game gets each of them");
+    const auto next=r.window(1.6f,.2f);
+    r.pointAt(next,Part::Bar);
+    r.left(true);r.frame();r.game={};
+    const auto at=client(cursorPos);
+    releasePoint=MAKELPARAM(at.x,at.y);
+    physicalLeft=false;r.message(WM_LBUTTONUP);r.frame();
+    expectIn(r.game.up==0 && !r.shelf.dragging(),"The player's own release is not one of them");
+    r.raw(0,0,RI_MOUSE_LEFT_BUTTON_UP);r.frame();
 }
 
 // The hand does not move. A window opens under it, or glides there.
