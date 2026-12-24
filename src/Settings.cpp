@@ -30,7 +30,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
     at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
-    at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion);
+    at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion); at("smoothEdges",&s.smoothEdges);
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);

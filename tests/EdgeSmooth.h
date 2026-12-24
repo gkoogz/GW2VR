@@ -53,10 +53,11 @@ public:
         ctx->HSSetShader(nullptr,nullptr,0);
         ctx->DSSetShader(nullptr,nullptr,0);
         ctx->GSSetShader(nullptr,nullptr,0);
-        ctx->RSSetState(raster_.Get());
+        // The same plain state the passes before and after this one use.
+        ctx->RSSetState(nullptr);
         ctx->RSSetViewports(1,&vp);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
-        ctx->OMSetDepthStencilState(noDepth_.Get(),0);
+        ctx->OMSetDepthStencilState(nullptr,0);
         auto pass=[&](ID3D11PixelShader* ps,ID3D11RenderTargetView* to,ID3D11ShaderResourceView* a,
                       ID3D11ShaderResourceView* b,ID3D11ShaderResourceView* c) {
             ID3D11ShaderResourceView* in[3]{a,b,c};
@@ -88,7 +89,7 @@ private:
     }
     void release() noexcept {
         releaseSize();
-        device_.Reset();vs_.Reset();find_.Reset();follow_.Reset();mix_.Reset();raster_.Reset();noDepth_.Reset();
+        device_.Reset();vs_.Reset();find_.Reset();follow_.Reset();mix_.Reset();
     }
     static Ptr<ID3DBlob> compile(const char* entry,const char* profile) noexcept {
         // The steps of an edge are found in the encoded picture, because
@@ -212,20 +213,11 @@ float4 mix(float4 at:SV_Position):SV_Target {
             if(broken_==device) return false;
             const auto v=compile("corner","vs_5_0"),a=compile("find","ps_5_0"),b=compile("follow","ps_5_0"),
                        c=compile("mix","ps_5_0");
-            D3D11_RASTERIZER_DESC raster{};
-            raster.FillMode=D3D11_FILL_SOLID;
-            raster.CullMode=D3D11_CULL_NONE;
-            raster.DepthClipEnable=TRUE;
-            D3D11_DEPTH_STENCIL_DESC depth{};
-            depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
-            depth.DepthFunc=D3D11_COMPARISON_ALWAYS;
             if(!v || !a || !b || !c ||
                FAILED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs_)) ||
                FAILED(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&find_)) ||
                FAILED(device->CreatePixelShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&follow_)) ||
-               FAILED(device->CreatePixelShader(c->GetBufferPointer(),c->GetBufferSize(),nullptr,&mix_)) ||
-               FAILED(device->CreateRasterizerState(&raster,&raster_)) ||
-               FAILED(device->CreateDepthStencilState(&depth,&noDepth_))) {
+               FAILED(device->CreatePixelShader(c->GetBufferPointer(),c->GetBufferSize(),nullptr,&mix_))) {
                 release();
                 broken_=device;
                 return false;
@@ -257,8 +249,6 @@ float4 mix(float4 at:SV_Position):SV_Target {
     ID3D11Device* broken_{};
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> find_,follow_,mix_;
-    Ptr<ID3D11RasterizerState> raster_;
-    Ptr<ID3D11DepthStencilState> noDepth_;
     Ptr<ID3D11Texture2D> copy_;
     Ptr<ID3D11ShaderResourceView> copyView_,edgeView_,shareView_;
     Ptr<ID3D11RenderTargetView> edgeTarget_,shareTarget_;

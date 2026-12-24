@@ -369,6 +369,7 @@ if(BUILD_TESTING)
     target_link_libraries(WorldTransitionTests PRIVATE imgui video)
     add_test(NAME WorldTransitions COMMAND WorldTransitionTests)
     add_test(NAME PlayerPipelineSoftware COMMAND WorldTransitionTests --warp --player)
+    add_test(NAME PlayerEdgesSoftware COMMAND WorldTransitionTests --warp --player-edges)
     add_test(NAME PlayerHudSoftware COMMAND WorldTransitionTests --warp --player-hud)
     add_test(NAME PlayerStrafeSoftware COMMAND WorldTransitionTests --warp --strafe)
     add_test(NAME PlayerStrafeControlSoftware COMMAND WorldTransitionTests --warp --strafe-control)
@@ -385,7 +386,7 @@ if(BUILD_TESTING)
     add_test(NAME PlayerBusyHudSoftware COMMAND WorldTransitionTests --warp --strafe-busy-hud 68 31 --timeline)
     add_test(NAME PlayerSlowGameSoftware COMMAND WorldTransitionTests --warp --strafe-layered 400 60 --game-hz 10 --timeline)
     add_test(NAME PlayerVisibleSoftware COMMAND WorldTransitionTests --warp --visible-player)
-    set_tests_properties(PlayerPipelineSoftware PlayerHudSoftware PlayerStrafeSoftware PlayerStrafeControlSoftware
+    set_tests_properties(PlayerPipelineSoftware PlayerEdgesSoftware PlayerHudSoftware PlayerStrafeSoftware PlayerStrafeControlSoftware
         PlayerStrafeDelayedSoftware PlayerPendingSceneSoftware PlayerMotionHudSoftware PlayerPendingHudSoftware
         PlayerLayeredOutfitSoftware PlayerArmedSoftware PlayerHeavyOutfitSoftware PlayerSparseOutfitSoftware
         PlayerBusySceneSoftware PlayerSaturatedSceneSoftware PlayerBusyHudSoftware PlayerSlowGameSoftware PlayerVisibleSoftware
