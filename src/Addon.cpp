@@ -316,11 +316,11 @@ struct Addon {
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
                 const auto& g=axis::grip;
-                char note[420];
+                char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (beside its text %u, no picture to ask %u), world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.unseen.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
