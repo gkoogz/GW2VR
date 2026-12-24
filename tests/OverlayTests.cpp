@@ -225,6 +225,7 @@ struct Fixture {
         ctx->ClearRenderTargetView(target.Get(),particle);
         const auto& marks=batch.marks();
         expect(marks.draws==2 && marks.count==1,"Two consecutive marks did not form one run");
+        expect(marks.copies==2,"A run of marks copied the picture more than twice");
         expect(marks.tested==1 && !marks.biased && !marks.uneven,"A depth-tested draw was not counted once");
         {
             // A sheet laid on the ground is pushed towards the eye. Only counted.
