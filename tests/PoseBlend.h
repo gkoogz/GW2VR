@@ -355,10 +355,11 @@ private:
         player_=Point::read(f.player.position);
         return true;
     }
-    // Clothing and the body under it must share one time.
+    // Clothing, the body under it and whatever follows him, such as a weapon,
+    // must share one time.
     void group(const AnimationFeed& feed,const AnimationFrame& f) noexcept {
         for(unsigned i=1;i<slots;++i) if(feed.cohort[i] && !parts_[i].blend && source(f,feed.scene,i).bytes) {
-            for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i]) parts_[j].blend=false;
+            for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i] || parts_[j].follow>0) parts_[j].blend=false;
         }
     }
     void adopt(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,double clock,bool smooth) {
