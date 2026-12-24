@@ -206,7 +206,9 @@ void PaneRoom::take(const Event& e,const Pair& p) {
             shut(p.now);
         } else if(opening_.on)opening_.chosen=true;
         return;
-    case Kind::Close:if(open || opening_.on)shut(p.now);return;
+    // A choice that waits for the first list is made. The input thread sees
+    // a row that nobody holds and closes it after 300 ms: that must not undo it.
+    case Kind::Close:if(open || (opening_.on && !opening_.chosen))shut(p.now);return;
     case Kind::Wheel:
         if(!open)break;
         for(wheel_+=e.amount;std::abs(wheel_)>=WHEEL_DELTA;) {

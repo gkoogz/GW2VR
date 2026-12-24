@@ -46,12 +46,14 @@ struct FakeDesktop:feed::Desktop{
     static constexpr int most=3;
     std::atomic<uint32_t> colour[most]{0x20a0e0,0xc040c0,0x5060d0};
     std::atomic<bool> gone{};              // the first one was closed
+    std::atomic<unsigned> slow{};          // ms that Windows takes for the list
     std::map<uint32_t,ComPtr<ID3D11Texture2D>> images;
     ComPtr<ID3D11Device> device;
     bool begin(ID3D11Device* d) noexcept override {device=d;return true;}
     void end() noexcept override {images.clear();device.Reset();}
     std::vector<HWND> windows() override {
         std::vector<HWND> all;
+        if(const unsigned ms=slow)Sleep(ms);
         for(int i=gone?1:0;i<most;++i)all.push_back(handle(i));
         return all;
     }
@@ -642,6 +644,24 @@ void trouble(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     hub.panelAsked=false;
 }
 
+// Alt+Tab let go at once, before the first list of the session has come. From
+// then on nobody holds the row, and the input thread closes such a row after
+// 300 ms. The choice still counts.
+void quick(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    Rig r(device,ctx,Way::Stage,true);
+    r.until([&]{return hub.awake.load();},"The windows never got ready");
+    desktop->slow=700;
+    Event e;e.kind=Event::Kind::Open;r.send(e);
+    e.kind=Event::Kind::Tap;r.send(e);
+    r.until([&]{return hub.panel.load();},"Alt+Tab opened nothing");
+    const auto from=GetTickCount64();
+    r.until([&]{return !hub.panel;},"The row never closed");
+    const auto took=GetTickCount64()-from;
+    r.pause(100);
+    std::printf("          the row was held for %llu ms, %u open\n",took,r.xr.status().panes.open);
+    expect(r.xr.status().panes.open==1,"A quick Alt+Tab before the first list was thrown away");
+}
+
 // The end of VR in every state, and the switch.
 void stops(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     for(int state=0;state<4;++state) {
@@ -682,7 +702,7 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
-    // One part only: sums, places, menus, notice, trouble or stops. "plain"
+    // One part only: sums, places, menus, notice, trouble, quick or stops. "plain"
     // prints the sums without the setting, to compare with another build.
     const std::string only=argc>1?argv[1]:"";
     const auto wanted=[&](const char* part) {return only.empty() || only==part;};
@@ -694,6 +714,7 @@ int main(int argc,char** argv) try {
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}
     for(const auto way:{Way::Stage,Way::Thread})if(wanted("trouble")) {step("A game that hangs, and an error");trouble(device.Get(),ctx.Get(),way);}
+    if(wanted("quick")) {step("A quick Alt+Tab before the first list");quick(device.Get(),ctx.Get());}
     if(wanted("stops")) {step("The end");stops(device.Get(),ctx.Get());}
     step("PASS: same place in both eyes on every way, nothing without the setting, clean ends.");
     return 0;
