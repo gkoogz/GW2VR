@@ -3,6 +3,7 @@
 // query without waiting. The game thread only hands over numbers.
 #include "Rig.h"
 #include "host/SystemD3D.h"
+#include "LiveSwitch.h"
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wincodec.h>
@@ -505,6 +506,11 @@ bool command(const std::vector<std::string>& t) {
         return true;
     }
     if(word=="stats") {statsNow=true;return true;}
+    if(word=="flag") {
+        // flag <name> 0|1: turns one of the add-on's live speed switches off or on (src/LiveSwitch.h).
+        if(i+2>=t.size() || !number(t,i+2,a)) return false;
+        return vr::LiveSwitch::set(t[i+1].c_str(),a!=0);
+    }
     if(word=="start") {(i+1<t.size() && t[i+1]=="now"?wishStartNow:wishStart)=true;return true;}
     if(word=="stop") {wishStop=true;return true;}
     if(word=="recenter") {wishRecenter=true;return true;}
@@ -650,6 +656,11 @@ void writeStatus(double now) {
     add("frames on which the copy queue was busy and nothing was copied or polled: %llu",static_cast<unsigned long long>(busySkips.load()));
     add("control file: read at %s, %u commands applied, %u not understood%s%s",*c.at?c.at:"never",c.applied,c.errors,
         c.errors?": ":"",c.lastError);
+    {
+        std::string switches;
+        vr::LiveSwitch::each([&](const char* name,bool on) {switches+=name;switches+=on?"=1 ":"=0 ";});
+        add("live switches (control file: flag <name> 0|1): %s",switches.empty()?"none":switches.c_str());
+    }
     add("faults of the add-on against the simulated OpenXR rules: %llu%s%s",static_cast<unsigned long long>(faults.load()),
         faults.load()?", first ":"",firstFault);
     marks=m;
