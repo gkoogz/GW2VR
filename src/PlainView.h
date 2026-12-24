@@ -15,7 +15,7 @@ inline Microsoft::WRL::ComPtr<ID3D11RenderTargetView> plainView(ID3D11Device* de
                                                                 DXGI_FORMAT plain) noexcept {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> out;
-    if(!live::plainView.on()) return {};
+    if(!switches::plainView.on()) return {};
     if(!device || !picture || FAILED(picture->QueryInterface(IID_PPV_ARGS(&texture)))) return {};
     const auto family=plain==DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_TYPELESS :
                       plain==DXGI_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_B8G8R8A8_TYPELESS : DXGI_FORMAT_UNKNOWN;

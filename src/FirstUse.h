@@ -38,6 +38,7 @@ struct FirstUse {
         float mean() const noexcept {return pairs?sum/float(pairs):0.f;}
     };
 private:
-    unsigned seen_{};
+    // Programs made before this session began are not this session's.
+    unsigned seen_{made.load(std::memory_order_relaxed)};
 };
 } // namespace vr

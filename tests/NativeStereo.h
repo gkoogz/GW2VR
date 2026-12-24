@@ -1514,7 +1514,10 @@ public:
                 auto probe=still_.probe();
                 Ptr<ID3D11DeviceContext1> ranged;
                 if(probe.packed) ctx->QueryInterface(IID_PPV_ARGS(&ranged));
-                if(bounds_->submit(ctx,ranged.Get(),probe,3)) return;
+                // Kept scenery without a measured size is let go after
+                // 1.6 s (StillScenery.h): its survey cannot wait a pair per
+                // new program. Experimental option, off unless chosen.
+                if(bounds_->submit(ctx,ranged.Get(),probe,3,scenery::HistoryBounds::wholePacket)) return;
             }
             for(size_t i=0;i<rolling_.used;++i)
                 if(rolling_.frames[i].visible && measure(rolling_.frames[i])) return;
