@@ -145,7 +145,7 @@ struct Result {
     std::map<std::string,double> gap;
     std::map<std::string,std::pair<unsigned,unsigned>> listed;
 };
-struct Options {double scene{.1},latency{.05},packets{1};bool exact{true},smooth{true},packetsOn{true},riders{true};double seconds{5},ignore{0};FILE* trace{};};
+struct Options {double scene{.1},latency{.05},packets{1};bool exact{true},smooth{true},packetsOn{true},riders{true},limbs{true},apart{};double seconds{5},ignore{0};FILE* trace{};};
 
 Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thing>& things,const Track& w,const Options& o,PlayerParts* keep=nullptr,double offset=0) {
     Result out;
@@ -222,12 +222,15 @@ Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thin
             auto f=std::make_shared<AnimationFrame>();
             f->time=ms(p);f->clock=1000*(p+offset+10);f->scene=scene;f->ordinal=++ordinal;f->registered=true;f->offeredAt=ms(t);
             f->camera=w.view(p);w.feet(p).write(f->player.position);f->player.valid=true;
-            for(size_t i=0;i<draws.size();++i) if(draws[i].animationSlot) {
+            // Every second packet can hold the player alone.
+            const bool his=o.apart && ordinal%2==0;
+            f->compact=his;
+            for(size_t i=0;i<draws.size();++i) if(draws[i].animationSlot && (!his || drawn[i]->mine)) {
                 const auto cb=constants(*drawn[i],w,p);
                 const auto vb=drawn[i]->kind==Kind::Cloth?cloth(*drawn[i],w,p):std::vector<uint8_t>{};
                 expect(f->place(draws[i].animationSlot,cb.data(),UINT(cb.size()),vb.empty()?nullptr:vb.data(),UINT(vb.size())),"Pose fixture");
             }
-            if(f->count) std::atomic_store(&feed->latest,std::shared_ptr<const AnimationFrame>(f));
+            if(f->count) std::atomic_store(his?&feed->completePlayer:&feed->latest,std::shared_ptr<const AnimationFrame>(f));
         }
         const auto base=w.view(sceneTime);
         WalkAvatar origin{},seat{};
@@ -237,7 +240,7 @@ Result run(ID3D11Device* device,ID3D11DeviceContext1* ctx,const std::vector<Thin
         if(!scenery::nearPoint(w.feet(seatTime),w.feet(sceneTime),std::min(8.f,.5f+40*float(seatTime-sceneTime)))) seatTime=sceneTime;
         w.feet(seatTime).write(seat.position);seat.valid=true;
         pair.select(ctx,base,origin,ms(sceneTime),ms(t));
-        pair.glide(ctx,base,o.smooth?1000*(t+offset+10):0,&seat);
+        pair.glide(ctx,base,o.smooth?1000*(t+offset+10):0,&seat,o.limbs);
         if(t<=w.start*.5) continue;
         ++out.pairs;out.seated+=pair.motion().seated || pair.motion().riding;out.blended+=pair.motion().blended>0;
         const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
@@ -377,6 +380,207 @@ void crowd() {
     std::printf("6000 draws, up to %u near the player: mean %.2f ms, worst %.2f ms, taken %u\n",close,sum/8,worst,members);
     expect(!members,"Somebody in the crowd was taken for the player");
 }
+// His poses in the order the capture sends them: the scene's own frame ahead
+// to the scene before, the frames of a scene still being read ahead and later
+// whole, and the scene itself. Packets then stay on display while a scene comes
+// up. Everything of him shares one swing, so any distance is a split.
+struct Handover {double gap[4]{},bent{},seat{};unsigned pairs{},ahead{},own{},crossed{},between{};};
+Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs) {
+    std::vector<Thing> things{
+        {"sword",Kind::Rigid,true,true,{.45f,1,0}},
+        {"sleeve",Kind::Sparse,true,true,{-.1f,1.1f,0}},
+        {"cape",Kind::Cloth,true,true,{0,1.1f,0}},
+        {"skirt",Kind::Cloth,true,true,{0,.6f,0}},
+        {"body",Kind::Skin,true,true,{0,.9f,0}},
+        {"staff",Kind::Columns,true,false,{.1f,1.3f,0}},
+        {"other body",Kind::Skin,false,true,{0,.9f,0},false,false,1},
+        {"companion",Kind::Skin,false,true,{0,.9f,0},false,false,3},
+        {"crate",Kind::Rigid,false,false,{1.2f,.4f,-1.4f},false,false,1}};
+    for(auto& a:things) if(a.mine && a.bound) {a.swing=.35f;if(a.kind==Kind::Cloth || a.kind==Kind::Skin) a.group=1;}
+    Track w;w.speed=6.5f;w.turn=turn;
+    // The skirt's position lies behind two other numbers of its vertex.
+    const auto offset=[](const Thing& a){return a.name=="skirt"?8u:0u;};
+    const auto vertices=[&](const Thing& a,double t) {
+        const auto v=cloth(a,w,t);
+        std::vector<uint8_t> out(v.size());
+        for(int i=0;i<4;++i) std::memcpy(&out[20*i+offset(a)],&v[20*i],12);
+        return out;
+    };
+    struct Scene {
+        std::shared_ptr<AnimationFeed> feed;std::vector<Snapshot> draws;std::vector<const Thing*> drawn;
+        double at{},due{};std::vector<std::shared_ptr<AnimationFrame>> later;
+    };
+    struct Packet {double due;std::shared_ptr<AnimationFrame> frame;size_t to;};
+    std::vector<Scene> scenes;scenes.reserve(100);
+    std::vector<Packet> mail;
+    std::shared_ptr<Program> programs[2];
+    for(unsigned i=0;i<2;++i) {programs[i]=std::make_shared<Program>();programs[i]->code.assign(64,uint8_t(i+1));}
+    const auto material=std::make_shared<Material>();
+    const auto ms=[](double t){return uint64_t(std::llround(1000*(t+10)));};
+    using Capture=AnimationFrame::Capture;
+    const auto pose=[&](const Scene& s,double p,bool his,Capture kind,unsigned scene,unsigned ordinal,double arrives) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->time=ms(p);f->clock=1000*(p+10);f->registered=true;f->offeredAt=ms(arrives);
+        f->camera=w.view(p);w.feet(p).write(f->player.position);f->player.valid=true;
+        f->capture=kind;f->scene=scene;f->ordinal=ordinal;f->compact=kind==Capture::Boundary;
+        for(size_t i=0;i<s.draws.size();++i) if(s.draws[i].animationSlot && (!his || s.drawn[i]->mine)) {
+            const auto& a=*s.drawn[i];
+            const auto cb=constants(a,w,p);
+            const auto vb=a.kind==Kind::Cloth?vertices(a,p):std::vector<uint8_t>{};
+            expect(f->place(s.draws[i].animationSlot,cb.data(),UINT(cb.size()),vb.empty()?nullptr:vb.data(),UINT(vb.size())),"Handover fixture");
+        }
+        return f;
+    };
+    PlayerParts parts;AnimationPair pair;
+    Handover out;
+    ComPtr<ID3D11Buffer> staging;
+    size_t up=0;            // scenes read so far
+    unsigned frame=0,ordinal=1;
+    double next=0;
+    const double gaps[]{.0333,.0333,.0407,.0333,.0333,.0333,.0363};
+    for(double t=0;t<6;t+=1/72.) {
+        while(next<=t) {
+            const double p=next,arrives=p+.035;next+=gaps[frame%7];
+            if(frame++%3==0) {
+                const unsigned id=unsigned(scenes.size())+1;
+                auto* prev=scenes.empty()?nullptr:&scenes.back();
+                Scene s;s.at=p;s.due=p+latency;s.feed=std::make_shared<AnimationFeed>();
+                auto& feed=*s.feed;
+                feed.scene=id;feed.reference=clip;if(prev) feed.prior=prev->feed;
+                unsigned slot=id%3;
+                for(size_t n=0;n<things.size();++n) {
+                    const auto& a=things[(n*5+id)%things.size()];
+                    const unsigned mesh=100+unsigned(&a-things.data());
+                    const bool skin=a.kind==Kind::Skin||a.kind==Kind::Sparse;
+                    Snapshot q;q.vs=programs[skin];q.stride=20;q.material=material;
+                    q.layout.push_back({"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,offset(a),0});
+                    if(skin) q.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,12,0,0});
+                    for(unsigned i=0;i<12;++i) q.indices.push_back(i<3?i:(mesh>>(i%8))&3);
+                    q.vb.assign(20*(4+mesh),0);q.cb=constants(a,w,p);
+                    if(a.kind==Kind::Cloth) {q.vb=vertices(a,p);q.transientGeometry=true;}
+                    if(a.bound) {
+                        q.animationSlot=++slot;feed.cohort[slot]=uint16_t(a.group);feed.selected[slot]=1;feed.sourceImage[slot]=uint16_t(mesh);
+                        if(a.kind==Kind::Cloth) {
+                            q.animatedVertices=80;feed.streamed[slot]=1;
+                            PlayerGeometry::Piece z;z.slot=slot;z.stride=20;z.offset=offset(a);z.vertexBytes=80;feed.pieces.push_back(z);
+                        }
+                        if(prev) for(unsigned j=1;j<=AnimationFrame::maxSlots;++j) if(prev->feed->sourceImage[j]==mesh) feed.link(slot,j);
+                    }
+                    s.draws.push_back(std::move(q));s.drawn.push_back(&a);
+                }
+                if(prev) {
+                    auto f=pose(*prev,p,true,Capture::Boundary,id-1,++ordinal,arrives);f->instant=id;
+                    mail.push_back({arrives,f,scenes.size()-1});
+                }
+                ordinal=1;scenes.push_back(std::move(s));
+                continue;
+            }
+            auto& s=scenes.back();
+            const size_t here=scenes.size()-1;
+            const unsigned id=unsigned(here)+1,n=++ordinal;
+            auto f=pose(s,p,false,Capture::Update,id,n,std::max(arrives,s.due));
+            f->fromPrevious=s.feed->fromPrevious;
+            if(arrives>=s.due) {mail.push_back({arrives,f,here});continue;}
+            s.later.push_back(f);
+            if(!here) continue;
+            auto e=pose(s,p,true,Capture::Early,id,n,arrives);
+            e->fromPrevious=s.feed->fromPrevious;e->liveOrigin=ms(scenes[here-1].at);
+            for(auto& x:e->fromPrevious) if(x && !e->rows[x].bytes) x=0;
+            mail.push_back({arrives,e,here-1});
+        }
+        // Packets and scenes come up in the order they are ready.
+        const unsigned before=pair.active() ? pair.sceneId() : 0;
+        const uint64_t showed=pair.captured();
+        bool changed=false;
+        for(;;) {
+            size_t m=mail.size();double first=1e9;
+            for(size_t i=0;i<mail.size();++i) if(mail[i].due<first) {first=mail[i].due;m=i;}
+            const double due=up<scenes.size()?scenes[up].due:1e9;
+            if(std::min(first,due)>t) break;
+            if(first<due) {
+                const auto letter=mail[m];mail.erase(mail.begin()+m);
+                auto& feed=*scenes[letter.to].feed;
+                feed.accept(letter.frame);
+                // An early one also waits for the scene it was drawn in.
+                if(letter.frame->capture==Capture::Early) scenes[letter.to+1].feed->wait(letter.frame);
+                continue;
+            }
+            auto& s=scenes[up++];
+            s.feed->origin=ms(s.at);
+            SurfaceMesh mesh;for(size_t i=0;i<s.draws.size();++i) mesh.parts.push_back({UINT(i),clip});
+            WalkAvatar feet{};w.feet(s.at).write(feet.position);feet.valid=true;
+            std::vector<Snapshot> none;
+            parts.update(w.view(s.at),feet,s.draws,none,mesh,s.feed.get(),true);
+            auto base=pose(s,s.at,false,Capture::Base,unsigned(up),1,s.due);
+            base->instant=unsigned(up);base->fromPrevious=s.feed->fromPrevious;
+            s.feed->base=base;
+            s.feed->ready.store(true);
+            if(const auto early=std::atomic_exchange(&s.feed->standby,std::shared_ptr<const AnimationFrame>{})) s.feed->accept(early);
+            for(const auto& f:s.later) s.feed->accept(f);
+            const auto old=pair;
+            pair.scene(s.feed);pair.inherit(old);changed=true;
+        }
+        if(!up) continue;
+        const auto& s=scenes[up-1];
+        const auto base=w.view(s.at);
+        WalkAvatar origin{},seat{};
+        w.feet(s.at).write(origin.position);origin.valid=true;
+        const double seatTime=std::max(s.at,t-.012);
+        w.feet(seatTime).write(seat.position);seat.valid=true;
+        pair.select(ctx,base,origin,ms(s.at),ms(t));
+        pair.glide(ctx,base,1000*(t+10),&seat,limbs);
+        if(t<1.5) continue;
+        ++out.pairs;out.ahead+=pair.travel().earlyPose;out.own+=pair.travel().boundaryPose;out.between+=pair.motion().blended>0;
+        out.crossed+=changed && before==unsigned(up) && pair.captured()==showed && pair.motion().blended>0;
+        std::vector<uint8_t> live,stream;
+        const auto read=[&](ID3D11Buffer* from,std::vector<uint8_t>& bytes) {
+            if(!from || !bytes.empty()) return;
+            D3D11_BUFFER_DESC d{};from->GetDesc(&d);
+            d.Usage=D3D11_USAGE_STAGING;d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            expect(SUCCEEDED(device->CreateBuffer(&d,nullptr,staging.ReleaseAndGetAddressOf())),"Read-back buffer");
+            ctx->CopyResource(staging.Get(),from);
+            D3D11_MAPPED_SUBRESOURCE m{};
+            expect(SUCCEEDED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)),"Read back");
+            const auto* p=static_cast<const uint8_t*>(m.pData);bytes.assign(p,p+d.ByteWidth);
+            ctx->Unmap(staging.Get(),0);
+        };
+        const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+        std::map<std::string,Point> at;
+        for(size_t i=0;i<s.draws.size();++i) {
+            const auto& d=s.draws[i];const auto& a=*s.drawn[i];
+            const auto found=pair.lookup(d.animationSlot,UINT(d.cb.size()));
+            const CameraDelta* camera=&same;
+            const uint8_t *cb=d.cb.data(),*vb=d.vb.data();
+            if(found) {
+                pair.bind(ctx,*found.slice);
+                ComPtr<ID3D11Buffer> buffer;UINT start=0,count=0;
+                ctx->VSGetConstantBuffers1(0,1,&buffer,&start,&count);
+                read(buffer.Get(),live);cb=live.data()+16*start;
+                if(a.kind==Kind::Cloth) {read(pair.stream(*found.slice),stream);expect(!stream.empty(),"Cloth without vertices");vb=stream.data()+found.slice->vertexOffset;}
+                camera=found.camera;
+            } else if(d.rider && pair.ride()) camera=pair.ride();
+            if(a.kind!=Kind::Cloth) {at[a.name]=shown(a,cb,vb,*camera,base);continue;}
+            std::vector<uint8_t> plain(80);
+            for(int k=0;k<4;++k) std::memcpy(&plain[20*k],vb+20*k+offset(a),12);
+            const auto middle=at[a.name]=shown(a,cb,plain.data(),*camera,base);
+            // No corner may move by itself either.
+            const Point corner[]{{-.2f,0,0},{.2f,0,0},{0,.3f,0},{0,-.3f,0}};
+            float m[16];std::memcpy(m,cb+96,sizeof m);
+            for(int k=0;k<4;++k) {
+                float v[3];std::memcpy(v,&plain[20*k],12);
+                out.bent=std::max(out.bent,double(std::abs(std::sqrt((unproject(m,Point::read(v),*camera,base)-middle).norm2())-std::sqrt(corner[k].norm2()))));
+            }
+        }
+        for(int k=0;k<4;++k) {
+            const auto d=at[things[k].name]-at["body"],want=things[k].place-things[4].place;
+            const double gap=turn==0 ? std::sqrt((d-want).norm2()) : std::abs(std::sqrt(d.norm2())-std::sqrt(want.norm2()));
+            out.gap[k]=std::max(out.gap[k],gap);
+        }
+        // The swing is along z, so look at the others.
+        if(turn==0) {const auto d=at["body"]-w.feet(seatTime);out.seat=std::max(out.seat,double(std::hypot(d.x,d.y-.9f)));}
+    }
+    return out;
+}
 }
 int main() try {
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> plain;ComPtr<ID3D11DeviceContext1> ctx;
@@ -401,6 +605,14 @@ int main() try {
         if(speed) expect(r.blended>.5,"The body no longer moves between two poses");
     }
     Track run6;run6.speed=6.5f;
+    for(float speed:{6.5f,14.f}) for(float turn:{0.f,.9f}) for(bool limbs:{true,false}) for(bool apart:{true,false}) if(apart || !limbs) {
+        // His poses between those of the others, and without smoothing.
+        Track w;w.speed=speed;w.turn=turn;
+        Options o;o.apart=apart;o.limbs=limbs;
+        char title[80];std::snprintf(title,sizeof title,"%.1f m/s%s%s%s",speed,turn?", turning":"",apart?", his own packets":"",limbs?"":", raw limbs");
+        const auto r=check(title,all,w,o);
+        expect(r.seated>r.pairs/2 && (limbs ? r.blended>.5 : !r.blended),"Smoothing his limbs decided about his place");
+    }
     {
         // The same pictures without the list. The test has to see the gap.
         Options o;o.riders=false;
@@ -474,6 +686,16 @@ int main() try {
         v.push_back({"anvil",Kind::Rigid,false,false,{-.6f,.4f,.8f},false,false,1});
         Track w=run6;
         check("starting beside an anvil",v,w,{});
+    }
+    for(double latency:{.05,.08,.1}) for(float turn:{0.f,.9f}) for(bool limbs:{true,false}) {
+        const auto r=handover(device1,context,latency,turn,limbs);
+        char title[80];std::snprintf(title,sizeof title,"scenes read in %.0f ms%s%s",1000*latency,turn?", turning":"",limbs?"":", raw limbs");
+        std::printf("%-42s from the body: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m, cloth bent %.4f m, body from the seat %.4f m."
+                    " Of %u pairs %u took an early pose, %u a scene's own, %u kept one across a scene, %u between poses\n",
+                    title,r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.bent,r.seat,r.pairs,r.ahead,r.own,r.crossed,r.between);
+        expect(std::max({r.gap[0],r.gap[1],r.gap[2],r.gap[3],r.bent,r.seat})<.006,std::string(title)+": he came apart");
+        expect(r.own>20 && (latency<.07 || r.ahead>20) && (limbs ? r.between>r.pairs/2 && (latency!=.08 || r.crossed>5) : !r.between),
+               std::string(title)+": the packets did not take their ways");
     }
     crowd();
     std::puts("PASS: one place for body, weapons, clothes and mount. Crates, people and their gear stay.");

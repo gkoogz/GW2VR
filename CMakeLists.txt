@@ -420,6 +420,9 @@ if(BUILD_TESTING)
     set_tests_properties(HeadThreadWorldSoftware HeadThreadPlayerSoftware HeadThreadHudSoftware
         PROPERTIES SKIP_RETURN_CODE 77 LABELS "offline-vr" TIMEOUT 240 RUN_SERIAL TRUE)
     add_test(NAME PlayerPipelineHardware COMMAND WorldTransitionTests --player-hardware)
+    add_test(NAME PlayerLiveHardware COMMAND WorldTransitionTests --player-live 100 34 32 16)
+    add_test(NAME PlayerLiveRawHardware COMMAND WorldTransitionTests --player-live 45 34 32 16 raw)
+    set_tests_properties(PlayerLiveHardware PlayerLiveRawHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
     set_tests_properties(PlayerPipelineHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30 RUN_SERIAL TRUE)
     set_tests_properties(WorldTransitions PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 50)
     # This label is self-contained. It never needs a headset, Steam or a

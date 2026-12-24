@@ -8,7 +8,9 @@
 namespace vr {
 // A whole pose sample is latched on the private graphics thread before
 // either eye. One DISCARD upload per pair holds all matching vertex
-// uniforms, already moved between two poses if there are two.
+// uniforms, already moved between two poses if there are two. The player
+// and everybody else are latched apart. His poses arrive more often and
+// earlier, and must neither hold theirs back nor stop them halfway.
 // Never mutate the base scene, its lighting reference, or saved views.
 class AnimationPair {
     Microsoft::WRL::ComPtr<ID3D11Buffer> buffer_;
@@ -17,53 +19,90 @@ class AnimationPair {
     struct Stream {Microsoft::WRL::ComPtr<ID3D11Buffer> gpu;UINT capacity{};};
     std::array<Stream,2> streams_{};
     unsigned liveStream_{},streamBytes_{};
-    unsigned capacity_{},ordinal_{};
-    bool pending_{},mixed_{}; // latched but not written, holds a pose in between
+    unsigned capacity_{};
     float ms_{};
     std::shared_ptr<AnimationFeed> feed_;
-    std::shared_ptr<const AnimationFrame> frame_,carried_;
-    CameraDelta delta_{};
-    std::shared_ptr<const PoseContinuity> kept_,incoming_;
-    bool enabled_{};
-    uint64_t checked_{},observed_{};
-    scenery::TravelEvidence travel_{};
-    // Follows the display from one complete scene to the next.
-    std::shared_ptr<PoseBlend> blend_;
+    using Lane=AnimationFeed::Lane;
     // Pieces of the player that show an older sample.
     struct Held {CameraDelta camera;scenery::Point feet,raw;enum : uint8_t {None,Carried,Lost} state{};};
-    std::vector<Held> held_;
+    struct Side {
+        Lane lane;
+        std::shared_ptr<const AnimationFrame> frame,carried;
+        CameraDelta delta{};
+        std::shared_ptr<const PoseContinuity> kept,incoming;
+        // Follows the display from one complete scene to the next.
+        std::shared_ptr<PoseBlend> blend;
+        std::vector<Held> held;
+        uint64_t observed{};
+        bool enabled{};
+        bool pending{},moved{},mixed{}; // latched but not written, needs its own constants, holds a pose in between
+        explicit Side(Lane l) noexcept:lane(l) {}
+        void drop() noexcept {
+            carried.reset();kept.reset();incoming.reset();enabled=pending=false;observed=0;
+        }
+        bool blending() const noexcept {return blend && blend->active();}
+        // With the setting off a pose between two samples may not stay.
+        bool undo() const noexcept {return mixed && !(blend && blend->blending());}
+        PoseContinuity::Binding find(unsigned scene,unsigned slot,UINT size=0) const noexcept {
+            return enabled ? PoseContinuity::lookup(*frame,delta,kept.get(),scene,slot,size) : PoseContinuity::Binding{};
+        }
+    };
+    Side others_{Lane::Others},player_{Lane::Player};
+    // Where the last upload put each row of the scene.
+    std::array<AnimationFrame::Slice,AnimationFrame::maxSlots+1> placedRows_{};
+    uint64_t checked_{};
+    scenery::TravelEvidence travel_{};
+    const Side& side(unsigned slot) const noexcept {
+        return feed_ && slot<=AnimationFrame::maxSlots && feed_->his(slot) ? player_ : others_;
+    }
+    const Side& first() const noexcept {return player_.enabled ? player_ : others_;}
     // Everything of his that shows the complete scene itself.
     WalkAvatar origin_{};
     CameraDelta ride_{};
     scenery::Point target_{};
     scenery::Rigid view_{};
     bool rides_{},placed_{},refused_{};
+    // The moment the last pair showed, to measure how evenly he moves.
+    scenery::ShownEvidence shown_{};
+    double content_{},pairClock_{};
+    void measure(double clock,bool smooth) noexcept {
+        shown_={};
+        if(!(clock>0) || !feed_) return;
+        const auto& p=player_;
+        const bool own=p.enabled && (feed_->pieces.empty() || feed_->joined(*p.frame));
+        const double newest=own ? p.frame->clock : feed_->clock;
+        if(feed_->journal) feed_->journal->shown(own?p.frame->game:feed_->game,clock-newest);
+        if(!(newest>0)) return;
+        const double content=p.enabled && p.blending() ? p.blend->content() : newest;
+        shown_.note(clock-content,clock-newest,smooth);
+        if(pairClock_>0 && clock>pairClock_ && clock-pairClock_<250) shown_.step(content-content_,clock-pairClock_);
+        content_=content;pairClock_=clock;
+    }
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
-        feed_=std::move(feed);frame_.reset();carried_.reset();
-        kept_.reset();incoming_.reset();enabled_=pending_=false;ordinal_=0;checked_=observed_=0;
-        blend_.reset();held_.clear();origin_={};rides_=placed_=refused_=false;
+        feed_=std::move(feed);
+        for(auto* s:{&others_,&player_}) *s=Side(s->lane);
+        placedRows_.fill({});checked_=0;
+        origin_={};rides_=placed_=refused_=false;
+        shown_={};content_=pairClock_=0;
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
     // scene's own sample, never a mesh or pose from the preceding world.
     void inherit(const AnimationPair& old) noexcept {
+        content_=old.content_;pairClock_=old.pairClock_;
+        if(feed_ && feed_->journal) feed_->journal->adopted(feed_->game);
         if(!feed_ || !old.feed_ || old.feed_->scene+1!=feed_->scene ||
            old.feed_!=feed_->prior.lock())return;
         // A new scene must not erase the previous display check. Its
         // first complete pose can have finished readback during that pair,
         // even if no animation was eligible on the outgoing scene.
         checked_=old.checked_;
-        blend_=old.blend_;
-        if(blend_) blend_->rebase(*feed_);
-        observed_=old.observed_;
-        if(old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene && feed_->confirmed(*old.frame_)) {
-            carried_=old.frame_;
-            incoming_=old.kept_;
-        }
+        inherit(others_,old.others_);
+        inherit(player_,old.player_);
     }
     const scenery::TravelEvidence& travel() const noexcept {return travel_;}
-    bool active() const noexcept {return enabled_;}
+    bool active() const noexcept {return others_.enabled || player_.enabled;}
     bool selected(unsigned slot) const noexcept {
         return feed_ && slot && slot<=AnimationFrame::maxSlots &&
                feed_->ready.load(std::memory_order_acquire) && feed_->selected[slot];
@@ -72,19 +111,27 @@ public:
         return feed_ && slot && slot<=AnimationFrame::maxSlots && feed_->priority[slot];
     }
     unsigned group(unsigned slot) const noexcept {return priority(slot)?feed_->cohort[slot]:0;}
-    unsigned ordinal() const noexcept {return enabled_?ordinal_:0;}
-    unsigned sceneId() const noexcept {return enabled_?frame_->scene:0;}
-    uint64_t captured() const noexcept {return enabled_?frame_->time:0;}
+    // His sample if there is one.
+    unsigned ordinal() const noexcept {return active()?first().frame->ordinal:0;}
+    unsigned sceneId() const noexcept {return active()?first().frame->scene:0;}
+    uint64_t captured() const noexcept {return active()?first().frame->time:0;}
+    const AnimationFrame* sample(unsigned slot) const noexcept {
+        const auto& s=side(slot);
+        return s.enabled ? s.frame.get() : nullptr;
+    }
     PoseContinuity::Binding lookup(unsigned slot,UINT size) const noexcept {
-        if(!enabled_) return {};
-        auto found=PoseContinuity::lookup(*frame_,delta_,kept_.get(),feed_->scene,slot,size);
-        if(!found || !blend_) return found;
+        if(!feed_ || !slot || slot>AnimationFrame::maxSlots) return {};
+        const auto& s=side(slot);
+        auto found=s.find(feed_->scene,slot,size);
+        if(!found || placedRows_[slot].bytes!=found.slice->bytes) return {};
+        found.slice=&placedRows_[slot];
+        if(!s.blend) return found;
         if(!found.retained) {
-            if(const auto* seat=blend_->camera(slot)) found.camera=seat;
-        } else if(slot<held_.size() && held_[slot].state) {
+            if(const auto* seat=s.blend->camera(slot)) found.camera=seat;
+        } else if(slot<s.held.size() && s.held[slot].state) {
             // Out of reach. Show the complete scene's piece at the seat.
-            if(held_[slot].state==Held::Lost) return {};
-            found.camera=&held_[slot].camera;
+            if(s.held[slot].state==Held::Lost) return {};
+            found.camera=&s.held[slot].camera;
         }
         return found;
     }
@@ -97,39 +144,54 @@ public:
         if(!placed_) return 0;
         Point feet=Point::read(origin_.position),moved=rides_?Point::read(ride_.translation):Point{};
         if(found) {
-            const bool own=found.retained && slot<held_.size() && held_[slot].state==Held::Carried;
-            if(found.retained && !own) return 0; // its place is unknown here
-            feet=own?held_[slot].feet:blend_->feet(slot);
-            moved=view_.rotate(Point::read(found.camera->translation)-(own?held_[slot].raw:Point::read(delta_.translation)));
+            const auto& s=side(slot);
+            const bool own=found.retained && slot<s.held.size() && s.held[slot].state==Held::Carried;
+            if(!s.blend || (found.retained && !own)) return 0; // its place is unknown here
+            feet=own?s.held[slot].feet:s.blend->feet(slot);
+            moved=view_.rotate(Point::read(found.camera->translation)-(own?s.held[slot].raw:Point::read(s.delta.translation)));
         } else moved=view_.rotate(moved);
         return std::sqrt((feet+moved-target_).norm2());
     }
     PoseBlend::Report motion() const noexcept {
-        auto r=enabled_ && blend_ ? blend_->report() : PoseBlend::Report{};
+        auto r=player_.enabled && player_.blend ? player_.blend->report() : PoseBlend::Report{};
+        if(others_.enabled && others_.blend) {
+            const auto& o=others_.blend->report();
+            if(!player_.enabled || !player_.blend) r.span=o.span;
+            r.blended+=o.blended;r.seated+=o.seated;r.snapped+=o.snapped;
+        }
         r.refused=refused_;r.riding=rides_;r.ms=ms_;
         return r;
     }
+    const scenery::ShownEvidence& shown() const noexcept {return shown_;}
     // Always after select(), once per pair. Moves every character between its two
     // newest poses at the headset's rate, and the player's parts with the
-    // seat. A clock of zero shows the newest pose as it was captured.
-    void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
-        held_.clear();rides_=placed_=refused_=false;
+    // seat. Without smoothing the newest pose is shown, still at the seat.
+    // A clock of zero shows it as it was captured.
+    void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth=true) noexcept {
+        place(ctx,base,clock,seat,smooth);
+        measure(clock,smooth);
+    }
+private:
+    void place(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth) noexcept {
+        rides_=placed_=refused_=false;
         const auto began=std::chrono::steady_clock::now();
-        // A pose from before the setting was changed is no start for a blend.
-        if(!(clock>0)) blend_.reset();
-        const bool moved=clock>0 && pose(base,clock,seat);
-        if(!upload(ctx,moved)) {
+        for(auto* s:{&others_,&player_}) {
+            s->held.clear();
+            if(!(clock>0)) s->blend.reset();
+            s->moved=clock>0 && pose(*s,base,clock,seat,smooth);
+        }
+        if(!upload(ctx)) {
             // Nothing was written. All of the player shows the scene.
-            enabled_=false;held_.clear();blend_.reset();
+            for(auto* s:{&others_,&player_}) {s->enabled=false;s->held.clear();s->blend.reset();}
         }
         ms_=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-began).count();
         if(!(clock>0)) return;
         view_=scenery::Rigid::from(base);
         if(!origin_.valid) return;
         const auto feet=scenery::Point::read(origin_.position);
-        if(enabled_) {
-            if(!blend_ || !blend_->active()) return;
-            target_=blend_->target();refused_=blend_->refused();
+        if(player_.enabled) {
+            if(!player_.blending()) return;
+            target_=player_.blend->target();refused_=player_.blend->refused();
         } else if(seat && seat->valid) target_=scenery::Point::read(seat->position);
         else return;
         if(!scenery::nearPoint(target_,feet,PoseBlend::reach)) {refused_=true;return;}
@@ -137,25 +199,33 @@ public:
         ride_={{1,0,0,0,1,0,0,0,1},{}};
         rides_=PoseBlend::shift(ride_,base,target_-feet);
     }
-private:
+    void inherit(Side& s,const Side& old) noexcept {
+        s.blend=old.blend;
+        if(s.blend) s.blend->rebase(*feed_);
+        s.observed=old.observed;
+        if(old.enabled && old.frame && old.frame->scene==feed_->scene && feed_->confirmed(*old.frame)) {
+            s.carried=old.frame;
+            s.incoming=old.kept;
+        }
+    }
     // True if this pair needs constants of its own.
-    bool pose(const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
-        if(!enabled_ || !frame_) return false;
+    bool pose(Side& s,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth) noexcept {
+        if(!s.enabled || !s.frame) return false;
         try {
-            if(!blend_) blend_=std::make_shared<PoseBlend>();
-            const bool write=blend_->step(*feed_,frame_,base,delta_,clock,seat,&origin_);
-            if(kept_ && blend_->active()) {
-                held_.resize(PoseBlend::slots);
-                kept_->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
-                    if(!blend_->follows(slot)) return;
-                    auto& h=held_[slot];
+            if(!s.blend) s.blend=std::make_shared<PoseBlend>(s.lane);
+            const bool write=s.blend->step(*feed_,s.frame,base,s.delta,clock,seat,&origin_,smooth);
+            if(s.kept && s.blend->active()) {
+                s.held.resize(PoseBlend::slots);
+                s.kept->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
+                    if(!s.blend->follows(slot)) return;
+                    auto& h=s.held[slot];
                     h.camera=camera;h.raw=scenery::Point::read(camera.translation);h.feet=scenery::Point::read(actor.position);
-                    h.state=PoseBlend::carry(h.camera,actor,base,blend_->target()) ? Held::Carried : Held::Lost;
+                    h.state=PoseBlend::carry(h.camera,actor,base,s.blend->target()) ? Held::Carried : Held::Lost;
                 });
             }
             return write;
         } catch(const std::bad_alloc&) {
-            blend_.reset();held_.clear();
+            s.blend.reset();s.held.clear();
             return false;
         }
     }
@@ -171,41 +241,61 @@ private:
         gpu=std::move(buffer);capacity=d.ByteWidth;
         return true;
     }
-    bool upload(ID3D11DeviceContext* ctx,bool moved) noexcept {
-        // With the setting off a pose between two samples may not stay.
-        const bool undo=mixed_ && !(blend_ && blend_->blending());
-        if(!enabled_ || (!pending_ && !moved && !undo)) return true;
-        const auto& f=*frame_;
-        auto& stream=streams_[1-liveStream_];
-        const UINT bytes=UINT(f.data.size())+(kept_?kept_->bytes():0);
-        if(!ctx || !reserve(ctx,buffer_,capacity_,bytes,D3D11_BIND_CONSTANT_BUFFER) ||
-           (streamBytes_ && !reserve(ctx,stream.gpu,stream.capacity,streamBytes_,D3D11_BIND_VERTEX_BUFFER))) return false;
-        uint8_t* vertices=nullptr;
-        D3D11_MAPPED_SUBRESOURCE target{},geometry{};
-        if(streamBytes_) {
-            if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&geometry))) return false;
-            vertices=static_cast<uint8_t*>(geometry.pData);
-            if(!f.vertices.empty()) std::memcpy(vertices,f.vertices.data(),f.vertices.size());
-            if(kept_) kept_->appendVertices(vertices);
+    // Every row either side shows, each once, whichever packet holds it.
+    bool upload(ID3D11DeviceContext* ctx) noexcept {
+        if(!active()) return true;
+        if(!others_.pending && !player_.pending && !others_.moved && !player_.moved &&
+           !others_.undo() && !player_.undo()) return true;
+        std::array<PoseContinuity::Binding,AnimationFrame::maxSlots+1> rows;
+        UINT bytes=0,vertexBytes=0;
+        for(unsigned i=1;i<rows.size();++i) {
+            placedRows_[i]={};
+            const auto& found=rows[i]=side(i).find(feed_->scene,i);
+            if(!found) continue;
+            if(vertexBytes+found.slice->vertexBytes>PlayerGeometry::maxBytes) {rows[i]={};continue;}
+            placedRows_[i]={bytes,found.slice->bytes,vertexBytes,found.slice->vertexBytes};
+            bytes+=AnimationFrame::rounded(found.slice->bytes);vertexBytes+=found.slice->vertexBytes;
         }
-        const bool mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
-        if(mapped) {
-            std::memcpy(target.pData,f.data.data(),f.data.size());
-            if(kept_) kept_->append(target.pData);
-            if(moved) blend_->write(target.pData,vertices,feed_->scene);
-            ctx->Unmap(buffer_.Get(),0);
+        bool mapped=!bytes;
+        if(bytes) {
+            auto& stream=streams_[1-liveStream_];
+            if(!ctx || !reserve(ctx,buffer_,capacity_,bytes,D3D11_BIND_CONSTANT_BUFFER) ||
+               (vertexBytes && !reserve(ctx,stream.gpu,stream.capacity,vertexBytes,D3D11_BIND_VERTEX_BUFFER))) return false;
+            uint8_t* vertices=nullptr;
+            D3D11_MAPPED_SUBRESOURCE target{},geometry{};
+            if(vertexBytes) {
+                if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&geometry))) return false;
+                vertices=static_cast<uint8_t*>(geometry.pData);
+            }
+            mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
+            if(mapped) {
+                auto* out=static_cast<uint8_t*>(target.pData);
+                for(unsigned i=1;i<rows.size();++i) if(rows[i]) {
+                    const auto& s=side(i);
+                    const auto& to=placedRows_[i];
+                    std::memcpy(out+to.first,PoseContinuity::bytes(*s.frame,s.kept.get(),rows[i],i),AnimationFrame::rounded(to.bytes));
+                    if(to.vertexBytes) std::memcpy(vertices+to.vertexOffset,PoseContinuity::vertices(*s.frame,s.kept.get(),rows[i]),to.vertexBytes);
+                }
+                // What stands between two samples has to be written again
+                // even if only the other side moved on this pair.
+                for(auto* s:{&others_,&player_}) if(s->enabled && s->blending() && s->blend->between())
+                    s->blend->write(target.pData,vertices,feed_->scene,placedRows_);
+                ctx->Unmap(buffer_.Get(),0);
+            }
+            if(vertexBytes) {
+                ctx->Unmap(stream.gpu.Get(),0);
+                if(mapped) {liveStream_=1-liveStream_;streamBytes_=vertexBytes;}
+            }
         }
-        if(streamBytes_) {
-            ctx->Unmap(stream.gpu.Get(),0);
-            if(mapped) liveStream_=1-liveStream_;
+        for(auto* s:{&others_,&player_}) {
+            s->pending=!mapped;
+            s->mixed=mapped && s->enabled && s->blend && s->blend->between();
         }
-        pending_=!mapped;
-        mixed_=mapped && moved && blend_->between();
         return mapped;
     }
 public:
     ID3D11Buffer* stream(const AnimationFrame::Slice& slice) const noexcept {
-        return enabled_ && slice.vertexBytes && slice.verticesFit(streamBytes_) ? streams_[liveStream_].gpu.Get() : nullptr;
+        return active() && slice.vertexBytes && slice.verticesFit(streamBytes_) ? streams_[liveStream_].gpu.Get() : nullptr;
     }
     void bind(ID3D11DeviceContext1* ctx,const AnimationFrame::Slice& slice) const noexcept {
         const UINT offset=slice.first/16;
@@ -217,15 +307,26 @@ public:
         travel_={};
         origin_=player;
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
-            carried_.reset();kept_.reset();incoming_.reset();enabled_=pending_=false;checked_=observed_=0;return;
+            others_.drop();player_.drop();checked_=0;return;
         }
+        travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
+        const Look look{base,player,start,now,std::exchange(checked_,now)};
+        select(others_,look);
+        select(player_,look);
+    }
+private:
+    struct Look {
+        const good_render::Camera& base;
+        const WalkAvatar& player;
+        uint64_t start,now,checked;
+    };
+    void select(Side& s,const Look& at) noexcept {
+        const auto start=at.start,now=at.now,checked=at.checked;
         // Expiry closes admission. An already latched pose lasts exactly
         // as long as its scene. Returning to the base pose would rewind it.
-        travel_.withheld=feed_->withheld.exchange(0,std::memory_order_relaxed);
         auto candidate=std::atomic_load(&feed_->latest);
         CameraDelta delta;
-        const auto checked=std::exchange(checked_,now);
-        const auto priorPacket=observed_;
+        const auto priorPacket=s.observed;
         const auto relative=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform,bool shown) {
             const bool late=now>f->time && now-f->time>AnimationFrame::lifetime;
             using Proof=AnimationFrame::Proof;
@@ -238,58 +339,66 @@ public:
             // inboxes are ordered by scene and then draw ordinal. A
             // second look at the same packet cannot earn another poll.
             const uint64_t packet=(uint64_t(f->scene)<<32)|f->ordinal;
-            if(!shown)observed_=std::max(observed_,packet);
-            return f->relative(base,player,start,now,transform,shown,proof,checked,!shown && packet>priorPacket);
+            if(!shown)s.observed=std::max(s.observed,packet);
+            return f->relative(at.base,at.player,start,now,transform,shown,proof,checked,!shown && packet>priorPacket);
         };
         const auto admissible=[&](const std::shared_ptr<const AnimationFrame>& f,CameraDelta& transform) {
-            return f && (!frame_ || f->newerThan(*frame_)) &&
+            return f && (!s.frame || f->newerThan(*s.frame)) &&
                 (f->scene==feed_->scene || f->scene==feed_->scene+1) &&
-                (!carried_ || f->newerThan(*carried_)) &&
+                (!s.carried || f->newerThan(*s.carried)) &&
                 relative(f,transform,false);
         };
+        const bool his=s.lane==Lane::Player;
         const bool usable=admissible(candidate,delta);
+        const bool whole=usable && feed_->joined(*candidate);
         bool inherited=false,rescued=false;
-        if(!usable || !feed_->joined(*candidate)) {
+        if(his || !usable) {
             auto complete=std::atomic_load(&feed_->completePlayer);
             CameraDelta alternate{};
-            if(complete && complete!=candidate && admissible(complete,alternate)) {
+            // The others only take a packet that was drawn for everybody.
+            if(complete && complete!=candidate && (his || !complete->playerOnly()) &&
+               (!whole || complete->newerThan(*candidate)) && admissible(complete,alternate)) {
                 candidate=std::move(complete);
                 delta=alternate;
-                rescued=true;
+                rescued=!whole;
             } else if(!usable) {
-                candidate=carried_;
+                candidate=s.carried;
                 inherited=true;
+                // A new scene can come up before any later pose. Let its
+                // own frame be the next step, not a leap ahead and back.
+                if(!candidate && !s.enabled && s.blending()) candidate=feed_->base;
                 if(!candidate || !relative(candidate,delta,true)) return;
             }
         }
         std::shared_ptr<const PoseContinuity> kept;
         try {
-            if(enabled_) {
-                kept=PoseContinuity::prepare(*feed_,*candidate,*frame_,delta_,kept_.get());
-            } else if(carried_ && (!inherited || incoming_)) {
+            if(s.enabled) {
+                kept=PoseContinuity::prepare(*feed_,*candidate,*s.frame,s.delta,s.kept.get(),nullptr,s.lane);
+            } else if(s.carried && (!inherited || s.incoming)) {
                 CameraDelta shown;
-                if(relative(carried_,shown,true)) {
-                    PoseContinuity::Handoff handoff{base,player,start,now};
-                    kept=PoseContinuity::prepare(*feed_,*candidate,*carried_,shown,incoming_.get(),&handoff);
+                if(relative(s.carried,shown,true)) {
+                    PoseContinuity::Handoff handoff{at.base,at.player,start,now};
+                    kept=PoseContinuity::prepare(*feed_,*candidate,*s.carried,shown,s.incoming.get(),&handoff,s.lane);
                 }
             }
         } catch(const std::bad_alloc&) {
             // Preserve the last good pair under allocation pressure.
             return;
         }
-        const auto vertexBytes=UINT(candidate->vertices.size())+(kept?kept->vertexBytes():0);
-        if(vertexBytes>PlayerGeometry::maxBytes) return;
         // Latched here and written once by glide(), when it is known
         // whether this pair shows the pose itself or one on the way to it.
-        pending_=true;
-        streamBytes_=vertexBytes;
-        carried_.reset();incoming_.reset();
-        kept_=std::move(kept);
-        delta_=delta;
+        s.pending=true;
+        s.carried.reset();s.incoming.reset();
+        s.kept=std::move(kept);
+        s.delta=delta;
         // Count an adopted pose once, even when several headset
-        // frames (or a scene handoff) reuse its constants.
+        // frames (or a scene handoff) reuse its constants. His counts
+        // before theirs.
         if(!inherited) {
+            const auto withheld=travel_.withheld,continued=travel_.continued;
+            travel_={};
             travel_.add(candidate->travel);
+            travel_.withheld=withheld;
             travel_.rescued=rescued;
             travel_.bridged=candidate->time-start>AnimationFrame::lifetime;
             travel_.lastChance=now-candidate->time>AnimationFrame::lifetime;
@@ -304,12 +413,11 @@ public:
             travel_.clockTie=travel_.afterRead && candidate->offeredAt==checked;
             travel_.recovered=candidate->retried;
             travel_.earlyFence=candidate->earlyFence;
-            travel_.continued=kept_ ? kept_->count() : 0;
+            travel_.continued=continued+(s.kept ? s.kept->count() : 0);
             travel_.freshOnOlderScene=now-start>AnimationFrame::lifetime;
         }
-        frame_=candidate;
-        ordinal_=candidate->ordinal;
-        enabled_=true;
+        s.frame=candidate;
+        s.enabled=true;
     }
 };
 } // namespace vr

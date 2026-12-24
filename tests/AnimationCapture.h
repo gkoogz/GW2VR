@@ -11,7 +11,20 @@ namespace vr {
 namespace test {
 // Simulate pending queries in WorldTransitionTests only. No CPU sleep,
 // GPU work or command-line timing override in the add-on.
-inline unsigned sceneDelayMs{},poseDelayMs{};
+inline unsigned sceneDelayMs{},poseDelayMs{},decodeDelayMs{};
+// CPU time of the pose capture on the game's thread. Tests only.
+struct Producer {
+    static inline double ms{},cycles{}; // the second leaves out other programs
+    static inline unsigned depth{};
+    static ULONG64 spent() noexcept {ULONG64 n{};QueryThreadCycleTime(GetCurrentThread(),&n);return n;}
+    const bool outer=!depth++;
+    const double began=outer?CameraTrack::now():0;
+    const ULONG64 first=outer?spent():0;
+    ~Producer() {
+        --depth;
+        if(outer) {cycles+=double(spent()-first);ms+=CameraTrack::now()-began;}
+    }
+};
 }
 #endif
 // On intervening frames refresh vertex constants and a bounded set of
@@ -112,9 +125,24 @@ class AnimationCapture {
         std::array<Need,AnimationFrame::maxSlots+1> need{};
         bool compact{},opening{},preview{},across{};
         bool ordinary{}; // an opening pose of a scene that is still unread
+        uint8_t released{}; // his parts went ahead of an unread scene, 2 across two
+        unsigned views{};   // witnesses in the packet that goes ahead
+        // Once nobody reads the copies any more. A packet that only went
+        // ahead can still be needed for its own scene, with its cloth.
+        void recycle() {
+            for(auto& row:copies) if(row.geometry) pool.recycle(row.geometry);
+            pool.nextFrame();
+        }
+        // The same copies can be read twice, his parts first.
+        void restart() noexcept {partial.reset();nextCopy=0;views=0;preview=false;}
+        bool ahead(const Copy& row) const noexcept {
+            if(row.grouped) return false;
+            if(need[row.slot]==Body) return true;
+            return feed->witness[row.slot].binding && views<viewRows;
+        }
         unsigned rowLimit() const noexcept { return compact?bodyRows:AnimationFrame::maxRows; }
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
-        unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
+        unsigned sequence{},ordinal{},game{},instant{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
         double clock{};
         good_render::Camera camera{};
@@ -123,8 +151,8 @@ class AnimationCapture {
         bool waiting{},retried{};
         void clear() noexcept {
             waiting=retried=false;copies.clear();feed.reset();view.reset();
-            nextCopy=fencedCopies=0;partial.reset();opaque={};filtered=false;
-            bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
+            fencedCopies=0;opaque={};filtered=false;released=0;instant=0;restart();
+            game=bytes=verified=animated=requested=skinned=immutable=staticSkipped=0;
             seen.fill(0);hits.fill(0);need.fill(Optional);compact=opening=preview=across=ordinary=false;
             vertexBytes=reservedRows=reservedBytes=0;
         }
@@ -143,6 +171,7 @@ class AnimationCapture {
     PlayerGeometry::Inspection inspection_;
     bool streamKeys_{},triedOpening_{};
     unsigned priorOrdinal_{};
+    std::shared_ptr<PoseJournal> journal_=std::make_shared<PoseJournal>();
     bool building_{};
     void finishGroups() noexcept {
         if(!source_ || !building_) return;
@@ -180,8 +209,12 @@ class AnimationCapture {
     template<class Context>
     static HRESULT publish(Context* ctx,Pending& p) {
         if(!p.feed || !p.player.valid) return S_FALSE;
-        const auto prior=std::atomic_load(&p.feed->latest);
-        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) return S_FALSE;
+        const bool his=p.compact || p.preview;
+        const auto prior=std::atomic_load(his ? &p.feed->completePlayer : &p.feed->latest);
+        if(prior && (prior->scene>p.sequence || (prior->scene==p.sequence && prior->ordinal>=p.ordinal))) {
+            if(his && p.feed->journal) p.feed->journal->mark(p.game,PoseJournal::Overtook);
+            return S_FALSE;
+        }
         // Retain completed *copies*, never mapped resources. If a late
         // vertex range is busy, retry that row on the next nonblocking
         // poll without re-reading hundreds of preceding constant buffers.
@@ -191,10 +224,11 @@ class AnimationCapture {
             p.partial->compact=p.compact;
             using Capture=AnimationFrame::Capture;
             p.partial->capture=p.opening && !p.ordinary ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
-            p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;
+            p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;p.partial->game=p.game;
+            p.partial->instant=p.instant;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
-            p.partial->data.reserve(p.bytes);
+            p.partial->data.reserve(p.preview ? std::min(p.bytes,Pending::bodyBytes) : p.bytes);
             p.partial->vertices.reserve(p.vertexBytes);
             p.filtered=p.feed->ready.load(std::memory_order_acquire);
         }
@@ -213,9 +247,14 @@ class AnimationCapture {
         fresh->retried=p.retried;
         fresh->earlyFence=p.early();
         const bool filtered=p.filtered;
+        const auto whole=[&](const auto& row) {
+            return !his || row.grouped || p.need[row.slot]==Pending::Body ||
+                (front ? front->his(earlier(row.slot)) : !filtered || p.feed->his(row.slot));
+        };
         ConstantReadback::Reader<Context> input(ctx);
         for(;p.nextCopy<p.copies.size();++p.nextCopy) {
             auto& row=p.copies[p.nextCopy];
+            if(p.preview && !p.compact && !p.ahead(row)) continue;
             // For shared meshes this slot names a staging position.
             // Filtering it as a character before matching loses the
             // update whenever two actors trade submission order.
@@ -223,7 +262,9 @@ class AnimationCapture {
                 const uint8_t* cb=nullptr;
                 auto result=input.get(row.constants,cb);
                 if(result!=S_OK) return result;
-                if(!row.geometry) fresh->place(row.slot,cb,row.bytes);
+                // A witness only testifies to the camera. In a packet of his
+                // nothing else of it is ever drawn, so the matrix will do.
+                if(!row.geometry) fresh->place(row.slot,cb,whole(row) ? row.bytes : std::min(row.bytes,scenery::Placement::searched));
                 else if(const auto* part=front ? front->piece(earlier(row.slot)) : p.feed->piece(row.slot);
                         part && part->vertexBytes==row.vertexBytes) {
                     D3D11_MAPPED_SUBRESOURCE stream{};
@@ -237,13 +278,11 @@ class AnimationCapture {
                     }
                 }
                 if(result!=S_OK) return result;
+                p.views+=p.need[row.slot]!=Pending::Body;
             }
         }
         // No checkout may be reused until the complete packet was read.
-        for(auto& row:p.copies) {
-            if(row.geometry) p.pool.recycle(row.geometry);
-        }
-        p.pool.nextFrame();
+        if(!p.preview) p.recycle();
         p.feed->resolve(*fresh,filtered);
 #ifdef GW2VR_FRAME_AUDIT
         FILE* file=nullptr;
@@ -400,6 +439,7 @@ public:
         try {
             source_=std::make_shared<AnimationFeed>();
             source_->scene=sequence_;
+            source_->journal=journal_;
             source_->reference=reference;
             if(previousFeed_) source_->metric=previousFeed_->metric;
             source_->prior=previousFeed_;
@@ -408,6 +448,7 @@ public:
         } catch(...) {}
     }
     const std::shared_ptr<AnimationFeed>& feed() const noexcept {return source_;}
+    PoseJournal& journal() noexcept {return *journal_;}
     // The poses of one particular scene. Two can be on their way at once.
     std::shared_ptr<AnimationFeed> feed(unsigned scene) const noexcept {
         for(const auto& f:{source_,previousFeed_}) if(f && f->scene==scene) return f;
@@ -418,7 +459,7 @@ public:
     }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
-                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0) noexcept {
+                  UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0,double clock=0) noexcept {
         if(!source_ || !vb || !ib || !vs || !input || !bytes || bytes%16 || bytes>65536 ||
            s.transientGeometry!=streamed || s.instanceStride || s.instanceCount!=1 || s.surfaceOnly ||
            s.overlay!=OverlayBlend::None || !s.stride) return;
@@ -427,10 +468,13 @@ public:
             // The full-scene frame would otherwise have no independent
             // pose. Reuse its already observed draw arguments. The old
             // table stays alive through this draw interval only.
+#ifdef GW2VR_TEST_DELAY
+            const test::Producer timed;
+#endif
             if(began && !triedOpening_) {
                 triedOpening_=true;
-                source_->began=began;
-                begin(c,began);
+                source_->began=began;source_->clock=clock;
+                begin(c,began,clock);
             }
             if(writing_ && writing_->opening && arguments_.possible(count,first,base)) {
                 try {stage(c,mesh);}
@@ -487,9 +531,9 @@ private:
             if(hr==S_FALSE) continue;
             const auto expiry=p.animated && p.vertexBytes ? AnimationFrame::lastChance:AnimationFrame::lifetime;
             if(hr==S_OK && GetTickCount64()-p.time<=expiry) {
-                // Use the normal table for short transfers. If scenery
-                // is still pending, a complete actor can take the direct
-                // links on the preceding table instead.
+                // While the scenery is still pending his complete group
+                // takes the direct links on the preceding table at once.
+                // Everybody else waits for the scene with the same copies.
                 const bool latest=p.feed && p.feed==source_;
                 if(p.feed && (latest || (olderFeed_ && p.feed==previousFeed_)) && !p.feed->origin &&
                    (!p.feed->repeated.empty() || streamKeys_ || p.vertexBytes)) {
@@ -498,31 +542,51 @@ private:
                     const bool across=latest && olderFeed_ && previousFeed_ &&
                         !previousFeed_->ready.load(std::memory_order_acquire);
                     const auto& front=latest && !across?previousFeed_:olderFeed_;
-                    const auto began=across?previousFeed_->began:p.feed->began;
-                    if(!p.vertexBytes || !p.animated || !front || !began ||
-                       GetTickCount64()-began<AnimationFrame::earlyAfter ||
+                    const uint8_t way=across?2:1;
+                    if(p.released==way) continue;
+                    if(!p.vertexBytes || !p.animated || !front ||
                        !front->ready.load(std::memory_order_acquire) ||
-                       front->pieces.empty())continue;
-                    if(p.preview && p.across!=across) {p.partial.reset();p.nextCopy=0;}
+                       front->pieces.empty()) {journal_->mark(p.game,PoseJournal::Waited);continue;}
+                    const auto began=across?previousFeed_->began:p.feed->began;
+                    if(GetTickCount64()-began<AnimationFrame::splitAfter && p.feed->splits(*front)) {
+                        journal_->mark(p.game,PoseJournal::Waited);continue;
+                    }
+                    if(p.preview && p.across!=across) p.restart();
                     p.preview=true;p.across=across;
-                } else if(p.preview) {
-                    // A retry straddled scene completion. The staged
-                    // copies still belong to this poll, so recheck the
-                    // entire packet against the now authoritative table.
-                    p.preview=false;p.partial.reset();p.nextCopy=0;
+                    try {
+                        if(publish(ctx,p)==DXGI_ERROR_WAS_STILL_DRAWING) {p.retried=true;continue;}
+                    } catch(...) {}
+                    p.released=way;
+                    // A small packet is done once it was taken. The new
+                    // scene may still accept one that the old one could not.
+                    const auto taken=std::atomic_load(&(across?previousFeed_:p.feed)->standby);
+                    if(p.compact && taken && taken->game==p.game) {
+                        try {p.recycle();} catch(...) {}
+                        p.clear();
+                    } else p.restart();
+                    continue;
                 }
+                // A retry can straddle scene completion. The staged copies
+                // still belong to this poll, so recheck the entire packet
+                // against the now authoritative table.
+                if(p.preview) p.restart();
                 // A nonblocking read can be busy even after the event.
                 // Keep this packet intact for the next normal poll, with
                 // its original expiry and sequence. Newer frames can win.
                 try {
                     if(publish(ctx,p)==DXGI_ERROR_WAS_STILL_DRAWING) {p.retried=true;continue;}
                 } catch(...) {}
-            }
+            } else journal_->mark(p.game,PoseJournal::Late);
             p.clear();
         }
     }
 public:
-    void poll(ID3D11DeviceContext* ctx) noexcept {collect(ctx);}
+    void poll(ID3D11DeviceContext* ctx) noexcept {
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
+        collect(ctx);
+    }
     bool available() const noexcept {return armed_ && source_ && !entries_.empty();}
     bool active() const noexcept {return writing_!=nullptr;}
 private:
@@ -537,22 +601,23 @@ private:
         }
         return previousFeed_.get();
     }
-    void begin(ID3D11DeviceContext* c,uint64_t opening=0) noexcept {
+    void begin(ID3D11DeviceContext* c,uint64_t opening=0,double clock=0) noexcept {
         const auto& table=opening?previous_:entries_;
         const auto& owner=opening?previousFeed_:source_;
         if(!c || !owner || table.empty() || writing_) return;
-        // A separate compact transfer only helps if the last scene has
-        // lasted beyond a normal pose interval. Keep the ring bounded.
-        // If that scene is still unread the one before it is on display,
+        // His pose in the new scene's own frame would travel with all of
+        // it and arrive after the next two. A compact copy goes to the last
+        // scene. If that is still unread the one before it is on display,
         // and this is simply one more pose of the unread one.
         const bool unread=opening && olderFeed_ && !owner->ready.load(std::memory_order_acquire);
         const auto& resident=unread?olderFeed_:owner;
         if(opening && (!resident->origin || opening<=resident->origin ||
-           opening-resident->origin<=AnimationFrame::lifetime ||
            opening-resident->origin>AnimationFrame::liveSpan ||
            !resident->ready.load(std::memory_order_acquire) || resident->pieces.empty()))return;
         if(!ctx1_ && FAILED(c->QueryInterface(IID_PPV_ARGS(&ctx1_)))) return;
-        for(size_t index=0;index<ring_.size();++index) {
+        for(size_t n=0;n<ring_.size();++n) {
+            // Leave the large slots to the packets that need them.
+            const size_t index=opening ? ring_.size()-1-n : n;
             auto& p=ring_[index];
             if(p.waiting)continue;
             const bool compact=opening!=0 || index>=regularSlots;
@@ -562,12 +627,17 @@ private:
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.constants.reset();p.feed=owner;p.time=opening?opening:GetTickCount64();
-            p.clock=CameraTrack::now()-double(GetTickCount64()-p.time);
+            p.clock=clock>0 ? clock : CameraTrack::now()-double(GetTickCount64()-p.time);
+            p.instant=opening ? sequence_ : 0;
             p.sequence=owner->scene;
             p.ordinal=opening ? priorOrdinal_+1 : ++ordinal_;
             p.opening=opening!=0;p.ordinary=unread;
             p.compact=compact;
             filtered_=owner->ready.load(std::memory_order_acquire);
+            const auto his=[&](const AnimationFeed& feed,unsigned slot) {
+                const bool known=feed.ready.load(std::memory_order_acquire);
+                return compact && known ? feed.his(slot) : feed.priority[slot] || (known && feed.member[slot]);
+            };
             arguments_={};
             unsigned witnesses=0;
             // Hold space until each player binding arrives. A repeated
@@ -580,7 +650,7 @@ private:
                 for(unsigned j=0;j<m.count && !protect;++j) {
                     const auto k=m.slot[j];
                     unsigned old=k;
-                    protect=owner->priority[k] || (!owner->origin && known(*owner,old) && before->priority[old]);
+                    protect=his(*owner,k) || (!owner->origin && known(*owner,old) && his(*before,old));
                 }
                 if(compact && !protect) {
                     if(witnesses>=Pending::viewRows || !item.immutable || m.count!=1 ||
@@ -612,10 +682,16 @@ private:
 public:
     void start(ID3D11DeviceContext* c) noexcept {
         if(!c || !available() || writing_) return;
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         poll(c);
         begin(c);
     }
     void observe(ID3D11DeviceContext* c,UINT count,UINT first,INT base) noexcept {
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         try {copy(c,count,first,base);}
         catch(...) {if(writing_) writing_->clear();writing_=nullptr;}
     }
@@ -643,7 +719,13 @@ public:
     void end(const good_render::Moment& m,bool walking,const WalkAvatar& player,
              const DrawCamera::Ticket& view={}) noexcept {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
+#ifdef GW2VR_TEST_DELAY
+        const test::Producer timed;
+#endif
         armed_=walking && m.context && m.camera && !m.map && m.linear_depth;
+        const unsigned game=armed_ && player.valid ? journal_->open(*m.camera,player,CameraTrack::now()) : 0;
+        // The pose of a scene's own frame travels with the whole scene.
+        if(source_ && building_) {source_->game=game;journal_->mark(game,PoseJournal::Copied|PoseJournal::Waited);}
         finishGroups();
         previous_.clear();
         poll(m.context);
@@ -651,7 +733,8 @@ public:
         writing_=nullptr;
         if(!p) return;
         if(!armed_ || !p->feed || p->copies.empty()) {p->clear();return;}
-        p->camera=*m.camera;p->player=player;p->view=view;
+        p->camera=*m.camera;p->player=player;p->view=view;p->game=game;
+        journal_->mark(game,PoseJournal::Copied);
         if(!p->early()) m.context->End(p->ready.Get());
         p->waiting=true;
     }

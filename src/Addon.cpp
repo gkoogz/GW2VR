@@ -652,6 +652,17 @@ struct Addon {
                     windowStats.serial,s.parts/eyes,s.bound/eyes,s.riding/eyes,s.split,m.refused,m.ms/m.pairs,m.sway[0]/std::max(1u,m.swayed),m.sway[1]/std::max(1u,m.swayed),p.members,p.close,p.fresh,p.unplaced);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto& s=windowStats.evidence.motion.shown;s.pairs) {
+                std::snprintf(line,sizeof line,"Player motion %u. Smoothing on for %u of %u pairs. Shown at an age of %.0f ms, p90 %.0f, newest pose %.0f. Speed deviation %.2f, pictures without motion %u of %u.",
+                    windowStats.serial,s.smooth,s.pairs,s.age/s.pairs,s.p90(),s.newest/s.pairs,s.deviation(),s.repeated,s.steps);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto lane=drawsurvey::batch.animation().journal().take(CameraTrack::now());lane.total() || lane.dispute.count) {
+                const int head=std::snprintf(line,sizeof line,"Player frames %u. ",windowStats.serial);
+                lane.describe(line+head,sizeof line-head);
+                api->Log(LOGL_INFO,title,line);
+                if(lane.dispute.count) {lane.explain(line+head,sizeof line-head);api->Log(LOGL_INFO,title,line);}
+            }
             const auto& times=display.gpuQueries;
             std::snprintf(line,sizeof line,"GPU query totals %u. Submitted %u, delivered %u, pending frequency / stamp polls %u/%u, disjoint / old / invalid / failed %u/%u/%u/%u.",
                 windowStats.serial,times.submitted,times.delivered,times.waitingClock,times.waitingStamp,

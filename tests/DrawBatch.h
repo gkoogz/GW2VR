@@ -1044,6 +1044,9 @@ class DrawBatch {
                 finishedParts_=unsigned(frame->mesh.parts.size());
                 completed_=true;
                 frame->publishedAt=monotonicMs();
+#ifdef GW2VR_TEST_DELAY
+                if(test::decodeDelayMs) Sleep(test::decodeDelayMs); // the worker, never the game
+#endif
                 if(publish) publishBatch(std::move(frame),inOrder);
 #ifdef GW2VR_TEST_SIGNAL
                 if(const auto ms=test::holdWorkerMs.load()) {
@@ -2124,7 +2127,7 @@ public:
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
            p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
-                                !inspectVertices,inspectVertices,time_);
+                                !inspectVertices,inspectVertices,time_,startMs_);
 #endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {
             ++overlays_.staged;
