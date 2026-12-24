@@ -187,6 +187,85 @@ class DrawBatch {
     FramePublisher surfaces_;
     Ptr<ID3D11Texture2D> opaqueColor_;
     bool haveOpaque_{};
+    // The scene target is held only between the first and last mark of a run.
+    GroundMarks marks_;
+    std::array<FramePublisher,GroundMarks::limit> markSurfaces_;
+    Ptr<ID3D11Texture2D> markColor_,markTarget_;
+    bool beginMarks(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
+        if(!camera_) {++marks_.refused[GroundMarks::Camera];return false;}
+        if(marks_.count>=GroundMarks::limit) {++marks_.refused[GroundMarks::Limit];return false;}
+        Ptr<ID3D11Resource> res;
+        Ptr<ID3D11Texture2D> tex;
+        rt->GetResource(&res);
+        ++marks_.refused[GroundMarks::Copy];
+        if(!res || FAILED(res.As(&tex))) return false;
+        D3D11_TEXTURE2D_DESC d{},prev{};
+        tex->GetDesc(&d);
+        if(d.Width!=w || d.Height!=h || d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1) return false;
+        if(markColor_) markColor_->GetDesc(&prev);
+        if(prev.Width!=d.Width || prev.Height!=d.Height || prev.Format!=d.Format) {
+            Ptr<ID3D11Device> dev;
+            tex->GetDevice(&dev);
+            d.Usage=D3D11_USAGE_DEFAULT;
+            d.BindFlags=d.MiscFlags=d.CPUAccessFlags=0;
+            markColor_.Reset();
+            if(FAILED(dev->CreateTexture2D(&d,nullptr,&markColor_))) return false;
+        }
+        --marks_.refused[GroundMarks::Copy];
+        ctx->CopyResource(markColor_.Get(),tex.Get());
+        markTarget_=std::move(tex);
+        return true;
+    }
+    void endMarks(ID3D11DeviceContext* ctx) {
+        if(!markTarget_) return;
+        const auto target=std::move(markTarget_);
+        FrameInfo f{};
+        f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=camera_->width;f.height=camera_->height;
+        f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
+        const auto i=marks_.count;
+        if(markSurfaces_[i].capture(ctx,markColor_.Get(),target.Get(),f,marks_.runs[i],true)) ++marks_.count;
+        else ++marks_.refused[GroundMarks::Copy];
+    }
+    void clearMarks() noexcept {marks_={};markTarget_.Reset();}
+    // Only a volume placed by a known vertex transform qualifies. A pass over
+    // the whole screen has no such transform and stays out.
+    bool groundMark(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
+        Ptr<ID3D11DepthStencilState> state;
+        c->OMGetDepthStencilState(&state,nullptr);
+        if(!state) return false;
+        D3D11_DEPTH_STENCIL_DESC z{};
+        state->GetDesc(&z);
+        if(z.DepthEnable && (z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO ||
+           z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
+        Ptr<ID3D11BlendState> bs;
+        UINT mask{};
+        c->OMGetBlendState(&bs,nullptr,&mask);
+        if(!bs) return false;
+        D3D11_BLEND_DESC blend{};
+        bs->GetDesc(&blend);
+        const auto& b=blend.RenderTarget[0];
+        if(!b.BlendEnable || !(mask&1u) || !(b.RenderTargetWriteMask&7)) return false;
+        const auto refuse=[&](GroundMarks::Refusal why) {++marks_.refused[why];return false;};
+        Ptr<ID3D11RenderTargetView> rt;
+        c->OMGetRenderTargets(1,&rt,nullptr);
+        if(!rt || overlays_.color!=reinterpret_cast<uintptr_t>(rt.Get())) return refuse(GroundMarks::Target);
+        D3D11_VIEWPORT vp{};
+        UINT count=1;
+        c->RSGetViewports(&count,&vp);
+        if(direct || n<6 || count!=1 || vp.TopLeftX || vp.TopLeftY || vp.Width!=w || vp.Height!=h)
+            return refuse(GroundMarks::View);
+        Ptr<ID3D11VertexShader> vs;
+        c->VSGetShader(&vs,nullptr,nullptr);
+        {
+            std::lock_guard guard(registry_);
+            if(!programs_.count(vs.Get()) && !exactOnly_.count(vs.Get())) return refuse(GroundMarks::Vertex);
+        }
+        const auto depth=materials_.readsSceneDepth(c,w,h);
+        if(depth!=MaterialCapture::DepthUse::Ready)
+            return refuse(depth==MaterialCapture::DepthUse::NoProgram?GroundMarks::Program:GroundMarks::DepthInput);
+        ++marks_.draws;
+        return markTarget_ || beginMarks(c,rt.Get(),w,h);
+    }
     EffectLayer::Background background_{};
     struct CoverageBudget {
         UINT candidates{},count{},elements{},stored{};
@@ -701,6 +780,7 @@ class DrawBatch {
         frame->stagingMs=stageMs_;
         frame->matched=matched_;
         frame->fx=fx_;
+        frame->marks=marks_;
         frame->fxStart=fxStart_;
         frame->fxSingle=layer_.single;
         frame->fxResult=layer_.result;
@@ -1080,6 +1160,7 @@ public:
         pages_.clearGpu();
         materials_.clearGpu();
         shared_={};layer_={};fx_={};surfaces_={};opaqueColor_.Reset();haveOpaque_=false;
+        clearMarks();markColor_.Reset();markSurfaces_={};
         matched_={};
     }
     // A stopped producer and a retired XR reader can start a new calibration
@@ -1184,7 +1265,7 @@ public:
         missingCalibration_=published_=false;
         finishedDraws_=finishedParts_=changedProjection_=0;
         emptyScene_=false;
-        layer_.reset();fx_={};fxStart_=0;allowFx_=haveOpaque_=false;
+        layer_.reset();fx_={};fxStart_=0;allowFx_=haveOpaque_=false;clearMarks();
         // A retry at the depth marker can start after PostRender. Choose
         // the capture path from this device even on that first interval.
         layer_.single=(dev->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)!=0;
@@ -1485,9 +1566,10 @@ public:
                 if(FAILED(layer_.result=dev->CreateTexture2D(&d,nullptr,&opaqueColor_))) return;
             }
             ctx->CopyResource(opaqueColor_.Get(),tex.Get());
-            haveOpaque_=true;
+            haveOpaque_=true;clearMarks();
             background_.begin(reinterpret_cast<uintptr_t>(rt));
         } else {
+            endMarks(ctx);
             FrameInfo f{};
             f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=width;f.height=height;
             f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
@@ -1506,6 +1588,14 @@ public:
         m.context->OMGetRenderTargets(1,&rt,nullptr);
         if(rt) surfaceTarget(m.context,rt.Get(),m.width,m.height,false);
     }
+    // Called ahead of every draw of the colour pass. Marks painted before the
+    // first blend already belong to the incident colour. Two consecutive marks
+    // share one pair of copies.
+    void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
+        if(!orderedSurfaces()) return;
+        if(!groundMark(c,w,h,n,direct)) endMarks(c);
+    }
+    const GroundMarks& marks() const noexcept {return marks_;}
     // Freeze the incident color before qualifying material replay. An
     // unsupported submission can still change the same target.
     void observeBlend(ID3D11DeviceContext* ctx,UINT w,UINT h) {
@@ -1575,6 +1665,7 @@ public:
         // in the new background. Retire their replay and depth together so
         // we cannot apply them twice. Leave all byte budgets charged.
         haveOpaque_=false;
+        clearMarks();
         fxStart_=0;
         materials_.restartSurface();
         work_.erase(std::remove_if(work_.begin(),work_.end(),

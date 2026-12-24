@@ -2,6 +2,7 @@
 #include "Snapshot.h"
 #include "BetweenFrames.h"
 #include "MatchedFrame.h"
+#include "GroundMarks.h"
 #include <chrono>
 #include "SurfaceMesh.h"
 #include "good_render.h"
@@ -61,6 +62,7 @@ struct CapturedBatch {
     ULONGLONG supplementTime{};
     std::string supplementStatus;
     MatchedFrame matched,fx;
+    GroundMarks marks;
     unsigned fxSeen{},fxDraws{},fxAdd{},fxSolid{},fxStart{};
     bool fxSingle{};
     HRESULT fxResult{};

@@ -1818,6 +1818,21 @@ void mountedGlass(Fixture& f) {
                "Near-coplanar native glass was also left on the receiver or a decal was lost");
         expect(im.at(400)==green,"An occluded pane erased colour from the wall in front");
     }
+    // A ring painted on the wall during the transparent pass must survive a
+    // native particle in front of it, without the particle's own colour.
+    {
+        std::vector<uint32_t> painted(W*H,gray);
+        for(UINT y=0;y<H;++y) for(UINT x=60;x<90;++x) painted[y*W+x]=blue;
+        f.frame=sources;
+        f.frame.markBefore[0]=sources.opaqueColor;
+        f.frame.markAfter[0]=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        f.frame.marks=1;
+        expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.3f,z.Get()),"Ground mark separation failed");
+        for(float x:{-.03f,.03f}) {
+            const auto im=f.render(pose(x),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
+            expect(im.at(75)==blue && im.at(130)==gray,"A mark on the ground vanished behind a particle, or spread");
+        }
+    }
     // A scene reader sits in front of the exported opaque depth. A
     // different reader behind the wall cannot erase the true wall decal.
     for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x)

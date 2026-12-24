@@ -65,6 +65,9 @@ struct SurfaceReport {
     bool fxSingle{};
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
+    unsigned marksRead{};
+    unsigned markRuns{},markDraws{};
+    std::array<unsigned,GroundMarks::Refusals> markRefused{};
     bool fxSent{},fxRead{};
     bool fxLoaded{},fxLeft{},fxRight{};
     int fxPixels[2]{-1,-1};
@@ -199,6 +202,7 @@ class Eyes {
     SceneAngles scenes_;
     // Overlapping captures alternate between two sets of shared surfaces.
     std::array<MatchedFrame::Imports,2> imports_,fxImports_;
+    std::array<std::array<MatchedFrame::Imports,GroundMarks::limit>,2> markImports_;
     std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
@@ -365,6 +369,8 @@ class Eyes {
         incomingStats_.fxSingle=batch->fxSingle;incomingStats_.fxResult=batch->fxResult;
         incomingStats_.fxReadOnly=batch->fxReadOnly;incomingStats_.fxBlendable=batch->fxBlendable;
         incomingStats_.fxEligible=batch->fxEligible;incomingStats_.fxSent=bool(batch->fx.color);
+        incomingStats_.markRuns=batch->marks.count;incomingStats_.markDraws=batch->marks.draws;
+        incomingStats_.markRefused=batch->marks.refused;
         incomingStats_.fxAdd=batch->fxAdd;incomingStats_.fxSolid=batch->fxSolid;
         refreshing_=liveFront.load() && panorama.load() && !batch->mergeAngle;
         incoming_=batch->camera;
@@ -396,6 +402,15 @@ class Eyes {
                     if(batch->fx.colorPair) {
                         nextLight_.opaqueColor=std::move(effect.opaqueColor);
                         nextLight_.surfaceColor=std::move(effect.surfaceColor);
+                        for(unsigned i=0;i<batch->marks.count;++i) {
+                            Sample mark;
+                            if(batch->marks.runs[i].info.sequence!=batch->matched.info.sequence ||
+                               !batch->marks.runs[i].read(device,ctx,mark,&markImports_[lane][i])) continue;
+                            const auto at=nextLight_.marks++;
+                            nextLight_.markBefore[at]=std::move(mark.opaqueColor);
+                            nextLight_.markAfter[at]=std::move(mark.surfaceColor);
+                        }
+                        incomingStats_.marksRead=nextLight_.marks;
                     } else {
                     // Derive the game depth curve from the current
                     // calibrated meshes. Good Render's near and far
@@ -616,7 +631,7 @@ public:
         resetShadows();
         record_.abort();
         solid_.Reset();solidView_.Reset();clear_=false;
-        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};
+        live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
