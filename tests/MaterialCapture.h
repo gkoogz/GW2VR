@@ -123,6 +123,7 @@ private:
     size_t bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
     size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
+    std::array<std::atomic<unsigned>,13> simpleWhy_{}; // by Refusal
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -185,10 +186,17 @@ private:
         mask|=1u<<n;
         return true;
     }
-    static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false) {
-        if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return false;
+    // Why a program is drawn with the simplified material, which shows a
+    // dyed part's channel mask. Counted per draw so a session names the cause.
+    enum Refusal : uint8_t {Accepted,Bytecode,Cube,Volume,Array,Kind,Slot,Flow,Loop,DepthOutput,Inputs,Plain,Budget,refusals};
+    static constexpr const char* refusalNames[refusals]{"exact inputs missing","bytecode","cube","volume texture","texture array",
+        "other texture kind","slot","call","loop","depth output","inputs","no texture","budget"};
+    static_assert(refusals==13); // simpleWhy_
+    static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false,uint8_t* why=nullptr) {
+        const auto no=[&](Refusal cause) {if(why) *why=cause;return false;};
+        if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return no(Bytecode);
         Ptr<ID3DBlob> blob;
-        if(FAILED(D3DDisassemble(code,len,0,nullptr,&blob))) return false;
+        if(FAILED(D3DDisassemble(code,len,0,nullptr,&blob))) return no(Bytecode);
         std::istringstream in(std::string(static_cast<const char*>(blob->GetBufferPointer()),blob->GetBufferSize()));
         bool body=false,fixedCoverage=true;
         ViewportUse use;
@@ -205,19 +213,23 @@ private:
             }
             if(line.find("dcl_resource")!=std::string::npos) {
                 const bool cube=allowCube && line.find("dcl_resource_texturecube ")!=std::string::npos;
-                if((!cube && line.find("dcl_resource_texture2d ")==std::string::npos) ||
-                   !slot(line," t",16,result.textures)) return false;
-                if(cube && !slot(line," t",16,result.cubes)) return false;
+                if(!cube && line.find("dcl_resource_texture2d ")==std::string::npos)
+                    return no(line.find("texturecube ")!=std::string::npos ? Cube : line.find("texture3d")!=std::string::npos ? Volume :
+                              line.find("array")!=std::string::npos ? Array : Kind);
+                if(!slot(line," t",16,result.textures)) return no(Slot);
+                if(cube && !slot(line," t",16,result.cubes)) return no(Slot);
             } else if(line.find("dcl_sampler")!=std::string::npos) {
-                if(!slot(line," s",16,result.samplers)) return false;
+                if(!slot(line," s",16,result.samplers)) return no(Slot);
             } else if(line.find("dcl_constantbuffer")!=std::string::npos) {
                 // The register prefix is upper or lower case, by compiler version.
-                if(!slot(line," CB",4,result.constants) && !slot(line," cb",4,result.constants)) return false;
-            } else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
-                      line.find("dcl_function")!=std::string::npos || line.find("loop")!=std::string::npos ||
-                      line.find("call")!=std::string::npos || line.find("oDepth")!=std::string::npos) return false;
+                if(!slot(line," CB",4,result.constants) && !slot(line," cb",4,result.constants)) return no(Slot);
+            } else if(line.find("loop")!=std::string::npos) return no(Loop);
+            else if(line.find("oDepth")!=std::string::npos) return no(DepthOutput);
+            else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
+                    line.find("dcl_function")!=std::string::npos || line.find("call")!=std::string::npos) return no(Flow);
         }
-        if(!body || !supportsMaterialInputs(code,len)) return false;
+        if(!body) return no(Bytecode);
+        if(!supportsMaterialInputs(code,len)) return no(Inputs);
         if(!result.textures) {
             // Procedural colour and vertex tint need no diffuse binding.
             // Exclude screen-generated masks and depth-only programs.
@@ -228,11 +240,11 @@ private:
                FAILED(shader->GetDesc(&desc)) || desc.OutputParameters!=1 ||
                FAILED(shader->GetOutputParameterDesc(0,&output)) || output.Register ||
                output.SystemValueType!=D3D_NAME_TARGET || (output.Mask&7)!=7 ||
-               output.ComponentType!=D3D_REGISTER_COMPONENT_FLOAT32) return false;
+               output.ComponentType!=D3D_REGISTER_COMPONENT_FLOAT32) return no(Plain);
             for(UINT i=0;i<desc.InputParameters;++i) {
                 D3D11_SIGNATURE_PARAMETER_DESC input{};
                 if(FAILED(shader->GetInputParameterDesc(i,&input)) ||
-                   (input.SystemValueType==D3D_NAME_POSITION && input.ReadWriteMask)) return false;
+                   (input.SystemValueType==D3D_NAME_POSITION && input.ReadWriteMask)) return no(Plain);
             }
             result.colorOnly=true;
         }
@@ -616,7 +628,9 @@ public:
         std::shared_ptr<PixelProgram> surface;
         if(!good) {
             auto exact=std::make_shared<PixelProgram>();
-            if(describe(bytes,len,*exact,true) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+            uint8_t why=Budget;
+            if(describe(bytes,len,*exact,true,&why) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+                why=Accepted;
                 exact->code.assign(code,code+len);
                 codeBytes_+=len;
 #ifdef GW2VR_EYE_AUDIT
@@ -624,6 +638,7 @@ public:
 #endif
                 surface=std::move(exact);
             }
+            item->refusal=why;
         }
         programs_[ps]={ps,item,surface};
         if(!good) ++diffusePrograms_;
@@ -853,9 +868,30 @@ public:
         return it!=programs_.end() && it->second.program->needsDiffuse && it->second.surface &&
                !(it->second.surface->screenSamples&(Material::softDepth|Material::background));
     }
-    struct Substitutes {unsigned polished{},missed{},simple{};};
+    struct Substitutes {
+        unsigned polished{},missed{},simple{};
+        std::array<unsigned,refusals> why{};
+        void add(const Substitutes& more) noexcept {
+            polished+=more.polished;missed+=more.missed;simple+=more.simple;
+            for(unsigned i=0;i<refusals;++i) why[i]+=more.why[i];
+        }
+        // "loop 2100, cube 40", the most frequent first.
+        void causes(char* out,size_t bytes) const noexcept {
+            if(bytes) *out=0;
+            auto left=why;
+            for(int n=0;;) {
+                unsigned top=0;
+                for(unsigned i=1;i<refusals;++i) if(left[i]>left[top]) top=i;
+                if(!left[top] || n<0 || size_t(n)+40>bytes) return;
+                n+=std::snprintf(out+n,bytes-n,"%s%s %u",n?", ":"",refusalNames[top],left[top]);
+                left[top]=0;
+            }
+        }
+    };
     Substitutes takeSubstitutes() noexcept {
-        return {polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
+        Substitutes s{polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
+        for(unsigned i=0;i<refusals;++i) s.why[i]=simpleWhy_[i].exchange(0);
+        return s;
     }
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
                 MaterialCapture* programsFrom,ConstantReadback* pages,bool exact) {
@@ -895,7 +931,7 @@ public:
         const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
         if(refractive) program=std::move(opaque);
         ++matched_;
-        if(program->needsDiffuse) {++diffuseDraws_;++simpleDraws_;}
+        if(program->needsDiffuse) {++diffuseDraws_;++simpleDraws_;++simpleWhy_[program->refusal<refusals?program->refusal:0];}
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;

@@ -21,6 +21,7 @@ struct PixelProgram {
     // translated, unknown or manually constructed pixel shaders.
     bool fixedCoverage{};
     bool colorOnly{}; // Verified RGB shader without sampled resources.
+    uint8_t refusal{}; // why it is drawn simplified, MaterialCapture::Refusal
 #ifdef GW2VR_EYE_AUDIT
     unsigned serial{};
     std::shared_ptr<PixelProgram> original;

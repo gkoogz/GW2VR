@@ -164,7 +164,7 @@ public:
         auto total=DrawBatch::substitutes();
         if(second_) {
             const auto more=second_->substitutes();
-            total.polished+=more.polished;total.missed+=more.missed;total.simple+=more.simple;
+            total.add(more);
         }
         return total;
     }

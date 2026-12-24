@@ -1417,6 +1417,25 @@ void polishedPart(const Snapshot& solid) {
     expect(count.missed==1 && count.simple==1,"Fallback miscounted");
     shown=centre(simple);
     expect(std::abs(int(shown.r)-int(shown.b))<8 && shown.r>40,"Dye mask is still red");
+    // The log of a session has to say why a part is drawn simplified.
+    char causes[120];count.causes(causes,sizeof causes);
+    std::printf("A polished part without its cube: %s. ",causes);
+    expect(!std::strcmp(causes,"exact inputs missing 1"),"Wrong reason for the fallback");
+    auto looped=compile(R"(
+        Texture2D<float4> mask:register(t0);
+        SamplerState s:register(s0);
+        cbuffer lights:register(b0) {uint count;float3 tint[8];}
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float3 sum=0;
+            [loop] for(uint i=0;i<count;++i) sum+=tint[i]*mask.SampleLevel(s,uv+i,0).rgb;
+            return float4(sum,1);
+        })","ps_5_0");
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(looped->GetBufferPointer(),looped->GetBufferSize(),nullptr,ps.ReleaseAndGetAddressOf())),"Looped shader");
+    capture.program(ps.Get(),looped->GetBufferPointer(),looped->GetBufferSize());
+    run(nullptr);run(nullptr);
+    capture.takeSubstitutes().causes(causes,sizeof causes);
+    std::printf("Two draws of a program with a loop: %s.\n",causes);
+    expect(!std::strcmp(causes,"loop 2"),"A program with a loop is not named as the reason");
     std::puts("PASS: solid polished part keeps its shader and compressed cube, and a mask never reads as red.");
 }
 
