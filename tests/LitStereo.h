@@ -1674,9 +1674,10 @@ float4 gatherSky(float4 p:SV_Position):SV_Target {
         }
         if(!(edges.a>0)) return 0;
         known+=float4(sum,weight)+.02*edges;
-        // The last remains of a fading memory hand over to the last tint.
+        // The last remains of a fading memory hand over to the last tint,
+        // but the smallest patch of real sky is better than a guess.
         float4 last=lastTint.Load(int3(0,0,0));
-        float share=last.a!=0 ? smoothstep(0,1,evidence) : 1;
+        float share=last.a!=0 && last.a>-1.001 ? smoothstep(0,1,evidence) : 1;
         return float4(lerp(last.rgb,known.rgb/known.a,share),max(smoothstep(.01,2,weight),.001));
     }
     if(edge>=4 && edge<20) {
