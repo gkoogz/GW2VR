@@ -1000,9 +1000,6 @@ struct RightGrip {
     // even from an unsteady hand. In the world the same movement may
     // already be a turn, so there the limits stay close to a real tap.
     std::atomic<bool> panel{};
-    // Only text nearby, no window under the hand. It may be a name, and it
-    // may be the ground between two names: room to wobble, the world's times.
-    std::atomic<bool> byText{};
     int slack() const noexcept {return panel?48:8;}
     ULONGLONG patience() const noexcept {return panel && !byText?600:220;}
     // A press that never moved asked for no turn. On the desktop it is a
@@ -1022,6 +1019,9 @@ struct RightGrip {
     // Aggregates only. Why a released press was not a click.
     std::atomic<unsigned> panels{},worlds{},movedRaw{},movedCursor{},slow{},blocked{},crowded{};
     std::atomic<unsigned> beside{},unseen{}; // on the interface only by its text nearby, no picture to ask
+    // Only text nearby, no window under the hand. It may be a name, and it
+    // may be the ground between two names: room to wobble, the world's times.
+    std::atomic<bool> byText{};
     std::atomic<unsigned> longest{}; // ms, of a motionless press that was too slow
     void refuse(ULONGLONG now,bool receiving) noexcept {
         if(travel>slack()) {++(byCursor?movedCursor:movedRaw);return;}
@@ -1167,9 +1167,10 @@ struct RightGrip {
         if(owns(w)) clear(w);
         original=msg;horizontal=travel=0;drag=false;movedAt=strokeAt=0;
         screenDown=msg.pt;turnsBefore=turns;byCursor=false;
-        const auto where=under(w,msg);
-        panel=where>=Under::Beside;byText=where==Under::Beside;
+        panel=onInterface(w,msg);
         ++(panel?panels:worlds);
+        const auto where=under(w,msg);
+        byText=panel && where==Under::Beside;
         if(byText)++beside;
         else if(where==Under::Unseen)++unseen;
         since=GetTickCount64();
