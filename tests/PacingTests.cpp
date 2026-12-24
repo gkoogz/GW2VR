@@ -185,11 +185,16 @@ bool stepTimes() {
         // One bad frame decides the peak and hardly moves the mean.
         w.submit=i==50?61.f:11.f;
         w.held=i==20?7.f:0.f;
+        // Two pairs drew programs new to the driver. Their Flush is kept apart.
+        if(i==30) {w.newPrograms=3;w.flush=76.f;}
+        if(i==31) {w.newPrograms=1;w.flush=24.f;}
+        if(i==70) w.flush=6.f;
         if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
     }
     return r.submit.mean==11.5f && r.submit.peak==61 && r.maxSubmit==61 && r.wait.mean==2 && r.begin.peak==.5f &&
-        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.mean==.25f && r.acquire.peak==.125f &&
-        r.heldPairs==1 && r.maxHeld==7;
+        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.peak==76 && r.acquire.peak==.125f &&
+        r.heldPairs==1 && r.maxHeld==7 &&
+        r.firstUse.pairs==2 && r.firstUse.programs==4 && r.firstUse.mean()==50 && r.firstUse.peak==76 && r.firstUse.other==6;
 }
 bool holdDetails() {
     // A 400 ms absence from the display and eight short repeated pairs

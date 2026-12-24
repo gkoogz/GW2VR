@@ -25,6 +25,7 @@
 #include "LateTrace.h"
 #include "OrbitCapture.h"
 #include "PlainView.h"
+#include "FirstUse.h"
 #include "good_render.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -763,6 +764,7 @@ private:
             if(links_->get(code.data(),code.size(),link,kind))
                 check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
                                                     link.bytecode->GetBufferSize(),nullptr,&stage));
+            if(stage) FirstUse::count();
             return stage;
         };
         if(use==LinkUse::CurrentOnly) try {
@@ -795,6 +797,7 @@ private:
                 const UINT stride=16;
                 device_->CreateGeometryShaderWithStreamOutput(link.bytecode->GetBufferPointer(),
                     link.bytecode->GetBufferSize(),&entry,1,&stride,1,0,nullptr,&cached->paired);
+                if(cached->paired) FirstUse::count();
             } catch(...) {} // Ordinary rendering remains available.
         }
         d.paired=cached->paired;
