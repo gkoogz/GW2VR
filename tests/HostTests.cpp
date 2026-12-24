@@ -228,7 +228,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         const HANDLE running=CreateMutexW(nullptr,FALSE,name.c_str());
         check(running && GetLastError()!=ERROR_ALREADY_EXISTS,"the last cycle kept its claim on the process");
         def->Load(&api);
-        check(render.empty() && keys.empty() && escape.empty() && events.empty(),"a second copy of GW2VR started");
+        check(render.empty() && windowProcs.empty() && escape.empty() && events.empty(),"a second copy of GW2VR started");
         def->Unload();
         CloseHandle(running);
     }

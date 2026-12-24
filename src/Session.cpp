@@ -1540,10 +1540,10 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
                 if(work.gpu>0) state_.gpuMs=state_.gpuMs>0 ? state_.gpuMs+.2f*(work.gpu-state_.gpuMs) : work.gpu;
                 if(projected && geometrySelected) {
-                    state_.sceneAge=float(work.age);
+                    state_.sceneAge=unsigned(work.age);
 #ifdef GW2VR_HEAD_THREAD
                     // The scene was that old when its pair was started.
-                    if(threaded && r.pair)state_.sceneAge+=float(submitted-r.pair->started);
+                    if(threaded && r.pair)state_.sceneAge+=unsigned(submitted-r.pair->started);
 #endif
                     if(const unsigned scene=lab::shown.load();scene && scene!=lastScene) {lastScene=scene;++state_.scenes;}
                 }

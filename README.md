@@ -1,8 +1,8 @@
 # GW2VR
 
-**0.9.50.26** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It runs inside Nexus. The playable build is **GW2VRLab.dll**.
+**0.9.51.0** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
 
-**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions 0.9.50.4 through 0.9.50.26 omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
+**Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
 [Steam Frame](docs/SteamFrame.md) · [Quest 3S](docs/Quest.md) · [Mouse and movement](docs/Desk.md) · [HUD and labels](docs/Interface.md) · [0.9.50.26 character motion, bubbles and clicks](docs/Release5026.md) · [0.9.50.25 turning, pointer and names](docs/Release5025.md) · [0.9.50.24 map, loading and Nexus windows](docs/Release5024.md) · [0.9.50.23 scenery and resolution](docs/Release5023.md) · [0.9.50.22 movement and aim](docs/Release5022.md) · [0.9.50.21 cursor recovery](docs/Release5021.md) · [0.9.50.20 fast turns and ground aim](docs/Release5020.md) · [0.9.50.19 pointer through turns](docs/Release5019.md) · [0.9.50.18 ground targeting](docs/Release5018.md) · [0.9.50.17 clicks, framing and HUD](docs/Release5017.md) · [0.9.50.16 pointer and turning tests](docs/Release5016.md) · [0.9.50.15 continuous HUD](docs/Release5015.md) · [0.9.50.14 sky and GPU timings](docs/Release5014.md) · [0.9.50.13 visibility and timing](docs/Release5013.md) · [0.9.50.12 motion tests](docs/Release5012.md) · [0.9.50.11 character motion](docs/Release5011.md) · [GPU timing](docs/Release509.md) · [Earlier measurements](docs/Release5010.md) · [Rendering tests](docs/Review49.md)
 
@@ -16,7 +16,7 @@ Names and damage numbers with a reliable depth estimate appear in stereo near th
 
 ## Choose a view
 
-Click the headset icon below the game's own icons, or press **Ctrl+Alt+V**. The three buttons on **Start** switch the mode and start VR if it is off.
+Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. The three buttons on **Start** switch the mode and start VR if it is off.
 
 | Mode | What you see |
 | --- | --- |
@@ -42,23 +42,12 @@ When looking up, GW2 can place its camera below the character while the headset 
 
 In **True VR Mode**, [independent animation updates](docs/Animation.md) can refresh characters and moving parts between full scenes. Unchanged mesh data can remain on the GPU. Both features work automatically. While walking or strafing, both updates check whether the game camera and the objects it drew came from different steps. The player gets priority when the pose queue is busy. Verified moving attachments share a pose with their connected body parts. When filling gaps in the scene, the renderer checks whether a newer pose has already replaced that part of the character. See the [player tests](docs/Review49.md#movement-and-resolution-in-094926) and the [offscreen test setup](docs/IsolatedTesting.md).
 
-## Build the headset add-on
+## Install and play
 
-Use Windows x64, Visual Studio 2022 with Desktop development with C++, the Windows SDK, and CMake 3.24 or later. Run these commands from the checkout in PowerShell.
-
-```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
-cmake --build build --config Release --target GW2VRLab HeadsetCheck
-```
-
-The first configure downloads a pinned OpenXR SDK. The loader is linked into the DLL. Keep `BUILD_TESTING` enabled because the material renderer and its shared test infrastructure live together. The smaller `GW2VR` target and the simulated headset targets have different capabilities and share the Nexus signature.
-
-## Start a session
-
-1. Connect your headset to a PC OpenXR runtime that supports Direct3D 11. You can run `build/Release/HeadsetCheck.exe` to check the display in a standalone courtyard. Close it before starting the game.
-2. With GW2 closed, install [Nexus](https://raidcore.gg/Nexus) and [GW2 Good Render](https://github.com/HasKha/gw2-good-render). Keep a backup of any previous version outside the game folder. Copy only `build/Release/GW2VRLab.dll` into the game’s `addons` directory. Leave the Nexus loader in place.
-3. Launch GW2 with Good Render and **GW2 VR Material Lab** enabled from startup. Enter the world, face your keyboard, press **Ctrl+Alt+V** and choose a mode. If you just enabled an add-on, restart the client so the renderer sees shaders as they load.
-4. **Ctrl+Alt+C** recenters the headset. **Ctrl+Alt+B** brings up a screen for menus. Use **Stop VR** in **Ctrl+Alt+V** to end the session. To remove the add-on, exit GW2 and move its DLL out of `addons`.
+1. Close GW2 and run **GW2VR-Setup.exe**. [Install](docs/Install.md) explains what it changes and how to remove it.
+2. Connect your headset to a PC OpenXR runtime that supports Direct3D 11.
+3. Start GW2, face your keyboard, press **Ctrl+Alt+V** and choose a mode.
+4. **Ctrl+Alt+C** recenters the headset. **Ctrl+Alt+B** brings up a screen for menus. **Stop VR** ends the session.
 
 In True VR Mode, left drag looks around your character. Right drag steers while you move. Independent strafing expects A/D to strafe and the left/right arrow keys to turn. The headset can look sideways while your character continues moving. See the [desk controls](docs/Desk.md) for the settings and current limitations.
 
@@ -67,6 +56,17 @@ In True VR Mode, left drag looks around your character. Right drag steers while 
 This is an independent prototype. It intercepts graphics calls, uses camera and depth data from Good Render and can send camera and steering input to GW2. Review [ArenaNet’s third-party program policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs) before using it. It has no endorsement from ArenaNet.
 
 GW2 decides what to draw for a single camera. True VR Mode replays available geometry, steers that camera and can retain recent stationary scenery. Distant objects can still disappear and fast effects can be missing or misplaced. A fresh headset pose can use an older world capture. During [map travel](docs/MapTravel.md), the headset holds GW2’s loading artwork while both eyes prepare. The full map and interruptions can still use a panel. Native headset performance, all graphics settings and all maps remain open test cases.
+
+## Build the headset add-on
+
+Use Windows x64, Visual Studio 2022 with Desktop development with C++, the Windows SDK, and CMake 3.24 or later. Run these commands from the checkout in PowerShell.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+cmake --build build --config Release --target GW2VR-Setup HeadsetCheck
+```
+
+The first configure downloads a pinned OpenXR SDK. `GW2VR-Setup.exe` contains the loader, GW2VR and Good Render. Keep `BUILD_TESTING` enabled because the material renderer and its shared test infrastructure live together. `HeadsetCheck.exe` shows a standalone courtyard to check the headset without the game. `GW2VRLab.dll` is the same add-on for people who already use another add-on loader. Use one or the other: a second copy stays off.
 
 ## Development
 

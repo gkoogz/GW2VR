@@ -4,7 +4,7 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 
 ## First turn
 
-1. Start with the headset connected to your OpenXR runtime. Launch GW2 with **Good Render** and **GW2 VR Material Lab** enabled in Nexus from startup. If you enabled either during play, restart GW2. Late loading can miss shaders needed to reconstruct geometry.
+1. Start with the headset connected to your OpenXR runtime. Then start GW2. [Install](Install.md) covers the setup.
 2. Stand still on foot in a quiet public area. Zoom out and press **Ctrl+Alt+V**.
 3. Face your keyboard and select **True VR Mode**. The panel closes when the first third-person pair is ready. Look to the side. The game camera should follow your head.
 4. Right-drag to turn the world. An active right-drag over the game closes the VR settings panel. With independent strafing enabled, you can keep looking around throughout the turn. Use **Ctrl+Alt+C** to recenter.

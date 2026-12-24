@@ -605,7 +605,11 @@ public:
                 // A reference draw runs once per adopted source. Wait for that
                 // draw when saving the lighting inputs, so offline playback
                 // receives the same neutral image and depth as the eye pass.
+#ifdef GW2VR_FRAME_AUDIT
                 const bool referencePair=skyline && !visibility && allStages_ && samplePasses();
+#else
+                constexpr bool referencePair=false;
+#endif
                 // A stationary zoom test leaves time to switch focus and
                 // return within the same bounded process and camera.
                 const auto due=(fixedHead || handTest)?Check::times[n]*5/3:Check::times[n];

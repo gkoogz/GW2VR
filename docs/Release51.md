@@ -1,0 +1,38 @@
+# 0.9.51.0
+
+This version has passed no headset test yet. Everything below was checked with automated tests and pretend games only.
+
+## Runs by itself
+
+GW2VR has its own loader and its own Windows installer. Good Render is included unchanged. No other add-on manager is needed, and existing ones stay as they are. See [Install](Install.md) and [how the loader works](Standalone.md).
+
+## Menu
+
+- The headset icon sits in the row of icons at the top of the game screen. Hold Shift and drag to move it.
+- The menu has six tabs. **Keys** changes every shortcut.
+- A quick menu appears at character select. You can turn it off.
+- **Start VR when a headset is connected** starts the last mode. It is off by default.
+- One page shows the headset, world and game rates together.
+
+## Fixes
+
+- **Right clicks** on chat names and party members wait until the game has the pointer in the right place. A short still press counts as a click. An open context menu holds the head camera for a moment so that the menu stays open.
+- **Lost focus.** When another window has the focus, a "!" with a spinner appears in front of you, because GW2 then ignores the camera steering.
+- **Smooth character motion** moves weapons, back items and cloth together with the body.
+- Short interruptions no longer lower the world resolution.
+
+## Off by default
+
+These need a headset test first.
+
+| Setting | What it does |
+| --- | --- |
+| Smooth head motion | Turns the last finished picture to your newest head position on every headset refresh |
+| Faster world updates | Captures two scenes at a time |
+| Keep scenery outside the view | Draws still scenery that has left the game's own view for up to 12 seconds |
+| Ground skill aim, Settle the camera before a skill | Correct ground targets for the camera's delay |
+
+## Known gaps
+
+- Windows of other add-ons are not shown in the headset, unlike in earlier versions.
+- The installer and loader are not signed, so Windows may warn about them.
