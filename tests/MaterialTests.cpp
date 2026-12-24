@@ -556,6 +556,10 @@ void diffuseFallback(const Snapshot& original) {
     // Alpha on the green panel is zero. The opaque fallback must preserve
     // the panel, while a shader with an explicit discard should expose red.
     for(UINT x=0;x<image->w;++x) image->pixels[x*4+3]=0;
+    // Pure colours in a first texture count as dye channels and fade to grey
+    // (see polishedPart), so a stand-in for real artwork must be paler.
+    for(size_t i=0;i<image->pixels.size();++i) if(i%4!=3 && !image->pixels[i]) image->pixels[i]=128;
+    const auto pale=[](unsigned v){return v>=120 && v<=124;}; // 128*.9+6.4
     expect(diffuseShader({}).empty() && diffuseShader(original.material->program->code).empty(),
            "Accepted missing or non-vertex bytecode");
     program->code=diffuseShader(s.vs->code);
@@ -564,9 +568,11 @@ void diffuseFallback(const Snapshot& original) {
     for(float offset:{-.032f,.032f}) {
         const auto pixels=opaque.draw(offset,false);
         const auto a=pixels[w*150+100],b=pixels[w*150+250],c=pixels[w*150+400];
-        expect(a.r>220 && a.g<16 && a.b<16 && c.b>220 && c.r<16 && c.g<16,
-               "Diffuse fallback lost t0, wrap sampler or UV linkage");
-        expect(b.g>220 && b.r<16 && b.b<16 && b.a==255,
+        if(!(a.r>220 && pale(a.g) && pale(a.b) && c.b>220 && pale(c.r) && pale(c.g))) {
+            std::printf("Left %u/%u/%u, right %u/%u/%u\n",a.r,a.g,a.b,c.r,c.g,c.b);
+            throw std::runtime_error("Diffuse fallback lost t0, wrap sampler or UV linkage");
+        }
+        expect(b.g>220 && pale(b.r) && pale(b.b) && b.a==255,
                "Opaque diffuse fallback discarded gloss alpha");
     }
     // The exact same valid bytecode is now cached. A pending translation
@@ -609,8 +615,8 @@ void diffuseFallback(const Snapshot& original) {
     Replay cutout({batch.front()});
     const auto pixels=cutout.draw(0,false);
     const auto centrePixel=pixels[w*150+250],rightPixel=pixels[w*150+400];
-    expect(centrePixel.r>220 && centrePixel.g<16 && centrePixel.b<16 &&
-           rightPixel.b>220 && rightPixel.g<16 && rightPixel.r<16,
+    expect(centrePixel.r>220 && pale(centrePixel.g) && pale(centrePixel.b) &&
+           rightPixel.b>220 && pale(rightPixel.g) && pale(rightPixel.r),
            "Packed diffuse UVs or alpha cutout changed");
 }
 
@@ -1687,7 +1693,9 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     feed->select(actors,mesh,{});
     expect(feed->selected[2] && feed->selected[3] && feed->cohort[2] &&
            feed->cohort[2]==feed->cohort[3] && feed->pieces.size()==1,"Unverified player group");
-    Replay xr({base},device),oracle({base});
+    // Rebuild the reference on the same device. A graphics card and WARP
+    // can place the corner of one identical triangle a pixel apart.
+    Replay xr({base},device),oracle({base},device);
     xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
     expect(xr.native.count()==3,"Missing actor draws");
     PlayerPresentation monitor;

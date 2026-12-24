@@ -682,13 +682,19 @@ struct Host {
         const auto world=worlds();
         const int mono=fake::monoFrames(),stereo=fake::stereoFrames();
         // Let the pane finish fading, then require a stable picture that
-        // still follows the head in both eyes.
+        // still follows the head in both eyes. The fade follows a clock with
+        // ticks of up to 16 ms, so two pictures of one tick are equal in the
+        // middle of it. Compare across several ticks.
         auto a=covered(frame);
-        for(int i=0;i<40;++i) {
+        const auto begun=GetTickCount64();
+        auto changed=begun;
+        for(int i=0;i<40 || GetTickCount64()-begun<4*VrStage::fadeMs;++i) {
+            const auto asked=GetTickCount64();
             const auto next=covered(frame);
             const bool same=next.left==a.left && next.right==a.right;
             a=next;
-            if(same && i>2) break;
+            if(!same) changed=GetTickCount64();
+            else if(asked-changed>=VrStage::fadeMs/4) break;
         }
         const auto b=covered(frame,{.31f,-.18f,.12f});
         expect(a.left && a.left!=b.left && a.left!=a.right && !control.canSteer(true),
@@ -866,8 +872,14 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     const auto empty=fake::emptyFrames();
     Sleep(1150);
     const auto frozen=h.look();
-    expect(frozen.layer==fake::Layer::Projection && h.xr.status().stage && frozen.left==loading && fake::emptyFrames()==empty &&
-           !h.xr.status().worldReady && !c.canSteer(true),"A stalled load blanked the map or exposed depth");
+    const auto stalled=h.xr.status();
+    if(frozen.layer!=fake::Layer::Projection || !stalled.stage || frozen.left!=loading || fake::emptyFrames()!=empty ||
+       stalled.worldReady || c.canSteer(true)) {
+        std::printf("Stalled load. Layer %d, stage %d, same picture %d, empty frames %d, world %d, steering %d\n",
+                    int(frozen.layer),int(stalled.stage),int(frozen.left==loading),fake::emptyFrames()-empty,
+                    int(stalled.worldReady),int(c.canSteer(true)));
+        throw std::runtime_error("A stalled load blanked the map or exposed depth");
+    }
     const auto projected=h.worlds();
     h.until(Frame::World,[&]{return c.captures==1;},"No calibration after loading");
     expect(h.xr.status().worldReady && !h.xr.status().projected && h.worlds()==projected,
