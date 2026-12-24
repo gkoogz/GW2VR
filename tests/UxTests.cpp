@@ -91,6 +91,26 @@ void hotkeys() {
     keys.typing(true);
     require(!keys.message(WM_KEYDOWN,'N',position(0x31),0) && !keys.take(),"A bare key must stay a letter while typing");
     require(keys.message(WM_KEYDOWN,'C',position(0x2e),ca) && keys.take(),"A chord must work while typing");
+    // AltGr arrives as left Ctrl and right Alt together. With C it is a letter
+    // on a Polish keyboard. Set the key state of this thread only.
+    {
+        BYTE before[256]{},state[256]{};
+        require(GetKeyboardState(before)!=0,"Reading this thread's keys");
+        state[VK_CONTROL]=state[VK_LCONTROL]=state[VK_MENU]=state[VK_RMENU]=0x80;
+        require(SetKeyboardState(state)!=0,"Setting this thread's keys");
+        require(!keys.message(WM_KEYDOWN,'C',position(0x2e)) && !keys.take() && !keys.message(WM_CHAR,0x107,position(0x2e)),
+                "A letter typed with AltGr must reach the chat");
+        keys.message(WM_KEYUP,'C',position(0x2e,false,false,true));
+        keys.typing(false);
+        require(keys.message(WM_KEYDOWN,'C',position(0x2e)) && keys.take()==Hotkeys::bit(KeyAction::Recenter),"AltGr still is Ctrl+Alt while playing");
+        keys.message(WM_KEYUP,'C',position(0x2e,false,false,true));
+        keys.typing(true);
+        state[VK_RMENU]=0;state[VK_LMENU]=0x80;
+        SetKeyboardState(state);
+        require(keys.message(WM_KEYDOWN,'C',position(0x2e)) && keys.take(),"The left Alt key makes no letter");
+        keys.message(WM_KEYUP,'C',position(0x2e,false,false,true));
+        SetKeyboardState(before);
+    }
     keys.typing(false);
     require(keys.message(WM_KEYDOWN,'N',position(0x31),0) && keys.take()==Hotkeys::bit(KeyAction::StartStop),"A bare key must work while playing");
     require(keys.message(WM_XBUTTONDOWN,MAKEWPARAM(0,XBUTTON1),0,0) && keys.message(WM_XBUTTONUP,MAKEWPARAM(0,XBUTTON1),0,0) &&
@@ -218,6 +238,25 @@ void automatic() {
             s.end(SessionEnd::NoHeadset);
         }
         require(s.starts==AutoStart::maxTries && at[1]>=12000 && at[1]<16000 && at[2]>=22000 && at[2]<26000 && at[4]>=62000,"Waits 10, 20, 40 and 60 s, then gives up");
+    }
+    {
+        // The link keeps breaking while the compositor stays up.
+        Sim s;
+        const auto lose=[&](uint64_t ran) {
+            const auto before=s.starts;
+            for(unsigned i=0;i<30 && s.starts==before;++i) s.run(1000);
+            if(s.starts==before) return false;
+            s.run(ran);s.end(SessionEnd::Lost);
+            return true;
+        };
+        unsigned n=0;
+        while(n<20 && lose(2000)) ++n;
+        require(n==AutoStart::maxTries,"A session that is lost again and again must not restart forever");
+        s.run(600000);
+        require(s.starts==n && !s.a.countdown(s.in.now),"After that VR waits for the player");
+        s.in.sign=HeadsetSign::Absent;s.run(11000);s.in.sign=HeadsetSign::Present;
+        // A long evening with a loss now and then is another matter.
+        for(unsigned i=0;i<12;++i) require(lose(i%3==2?90000:1000),"A session that ran well starts the count again");
     }
     {
         Sim s;s.run(9000);s.end(SessionEnd::NoRuntime);s.run(600000);

@@ -243,6 +243,8 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     check(render.count(RT_Render) && render.count(RT_OptionsRender), "missing menu or options registration");
     check(render.count(RT_PreRender) || render.count(RT_PostRender), "no capture callback");
     check(windowProcs.size() == 1, "no window callback for the shortcuts");
+    for (UINT code : {WM_KILLFOCUS, WM_CANCELMODE})
+        check((*windowProcs.begin())(GetDesktopWindow(), code, 0, 0) == code, "the game must still hear that it lost the focus");
     frame(); frame();
     check(!menuOpen(), "menu should start closed");
     check(key('V', 0x2f, false), "the game also received the menu key");

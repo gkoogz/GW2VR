@@ -11,7 +11,7 @@ enum class HeadsetSign : unsigned { Checking, Absent, Present, Unknown };
 // player stopped it. No calls to anything, only decisions.
 class AutoStart {
 public:
-    static constexpr uint64_t settleMs=5000,countdownMs=3000,absentMs=10000;
+    static constexpr uint64_t settleMs=5000,countdownMs=3000,absentMs=10000,healthyMs=60000;
     static constexpr unsigned maxTries=5;
     struct Input {
         uint64_t now{};
@@ -25,7 +25,7 @@ public:
 private:
     enum class State { Watching, Countdown, Running, Held, Blocked };
     State state_{State::Watching};
-    uint64_t loaded_{},until_{},retry_{},absentSince_{};
+    uint64_t loaded_{},until_{},retry_{},absentSince_{},since_{};
     unsigned failures_{};
     bool tried_{},mine_{},enabled_{};
     void ended(const Input& in) noexcept {
@@ -38,7 +38,12 @@ private:
             else retry_=in.now+waits[std::min(failures_-1,3u)];
             break;
         }
-        case SessionEnd::Lost: retry_=in.now+10000; break;
+        case SessionEnd::Lost:
+            // Losses far apart are separate accidents, not a broken link.
+            if(in.now-since_>=healthyMs) failures_=0;
+            if(++failures_>=maxTries) state_=State::Held;
+            else retry_=in.now+10000;
+            break;
         // Closed from the headset, or another VR program took over.
         case SessionEnd::None: case SessionEnd::Stopped: case SessionEnd::Closed: state_=State::Held; break;
         default: state_=State::Blocked; break; // a retry cannot help
@@ -69,7 +74,10 @@ public:
             if(state_!=State::Running) state_=State::Watching;
         }
         if(in.active) {
-            if(state_!=State::Held && state_!=State::Blocked) state_=State::Running;
+            if(state_!=State::Held && state_!=State::Blocked) {
+                if(state_!=State::Running || !since_) since_=in.now;
+                state_=State::Running;
+            }
             return false;
         }
         if(state_==State::Running) ended(in);
@@ -80,6 +88,7 @@ public:
         if(state_==State::Watching) {state_=State::Countdown;until_=in.now+countdownMs;return false;}
         if(in.now<until_) return false;
         state_=State::Running;
+        since_=in.now;
         mine_=true;
         tried_|=in.sign==HeadsetSign::Unknown;
         return true;
@@ -87,7 +96,7 @@ public:
     // The player pressed Stop or Cancel. Holds until the headset was away.
     void stopped() noexcept {state_=State::Held;}
     // The player started VR. Forgets every earlier refusal.
-    void started() noexcept {state_=State::Running;mine_=false;failures_=0;retry_=0;}
+    void started() noexcept {state_=State::Running;mine_=false;failures_=0;retry_=since_=0;}
     bool mine() const noexcept {return mine_;} // the last start was automatic
     bool wantsWatch(bool active) const noexcept {return !active && state_!=State::Blocked;}
     float countdown(uint64_t now) const noexcept {

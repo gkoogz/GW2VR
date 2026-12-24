@@ -49,7 +49,14 @@ using namespace vr;
 constexpr char title[] = "GW2 VR";
 // Fed on the thread of the game window, so it outlives the add-on object.
 Hotkeys hotkeys;
-UINT message(HWND,UINT msg,WPARAM w,LPARAM l) {return hotkeys.message(msg,w,l) ? 0 : msg;}
+UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
+#ifdef GW2VR_LAB
+    axis::windowMessage(window,msg);
+#else
+    (void)window;
+#endif
+    return hotkeys.message(msg,w,l) ? 0 : msg;
+}
 
 struct Addon {
 #ifdef GW2VR_LAB

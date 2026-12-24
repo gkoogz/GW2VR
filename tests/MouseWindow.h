@@ -47,6 +47,18 @@ static UINT sink(UINT n,INPUT* m,int bytes){
 #undef GetCursorInfo
 #undef GetForegroundWindow
 
+// Windows sends the loss of the focus straight to the window procedure. It
+// never enters the queue, so a message hook cannot see it. This procedure
+// passes it on as the add-on's window callback does.
+inline WNDPROC plainProcedure{};
+inline LRESULT CALLBACK gameProcedure(HWND w,UINT code,WPARAM a,LPARAM b){
+    vr::axis::windowMessage(w,code);
+    return CallWindowProcW(plainProcedure,w,code,a,b);
+}
+inline void likeTheGame(HWND w){
+    plainProcedure=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(w,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(&gameProcedure)));
+    if(!plainProcedure)std::abort();
+}
 static void check(bool ok,int line){
     if(!ok){std::fprintf(stderr,"Mouse queue check failed at line %d, error %lu\n",line,GetLastError());std::exit(1);}
 }

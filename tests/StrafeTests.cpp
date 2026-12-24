@@ -765,7 +765,7 @@ static void guardCases() {
         case 0: r.ui|=1;break;                         // world map
         case 1: io.WantTextInput=true;break;            // chat
         case 2: io.WantCaptureMouse=true;break;         // panel
-        case 3: g.focus=false;event(WM_KILLFOCUS);break;
+        case 3: g.focus=false;ax::windowMessage(window,WM_KILLFOCUS);break; // sent, never queued
         case 4: r.published=false;vr::headSample.invalidate();break;
         case 5: g.escape=true;event(WM_KEYDOWN,VK_ESCAPE);break;
         case 6: r.ui|=32u;break;                       // Mumble chat focus

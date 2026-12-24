@@ -4,6 +4,7 @@ int main(){
     const HWND w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline mouse queue",WS_POPUP,
         25,37,1280,743,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     REQUIRE(w);
+    likeTheGame(w);
     focus=w;enableFor(w);target=reinterpret_cast<void*>(uintptr_t(1));
     REQUIRE(messages && hookThread==GetCurrentThreadId());
     auto drain=[&](){
@@ -548,7 +549,7 @@ int main(){
                 case 4:
                     focus=nullptr;
                     REQUIRE(!restorePosition(reset.x,reset.y));
-                    REQUIRE(PostMessageW(w,WM_KILLFOCUS,0,0));
+                    SendMessageW(w,WM_KILLFOCUS,0,0);
                     drain();focus=w;
                     pointAt(reset,reset);
                     break;
@@ -1187,7 +1188,7 @@ int main(){
             keys[1].message==WM_KEYUP && keys[2].message==WM_KEYDOWN && keys[2].wParam==VK_RIGHT);
         if(pass%6>=4) {
             focus=nullptr;
-            push(WM_KILLFOCUS,0);
+            SendMessageW(w,WM_KILLFOCUS,0,0);
             focus=w;physicalRight=false;
         } else {
             physicalRight=false;

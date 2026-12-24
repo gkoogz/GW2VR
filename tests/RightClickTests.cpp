@@ -1,6 +1,5 @@
 // A right click on a chat name or a party member, from the hand to the
 // game's message queue. Mocked mouse and focus, the shipping window hook.
-// Builds against the older headers too, to show what they lost.
 #include "MouseWindow.h"
 #include <algorithm>
 #include <memory>
@@ -275,7 +274,7 @@ void nothingLost() {
         enableFor(w);worldPointer=true;frames(got,2);
         compare(got,whole,"map opened");
         got=pending(left);
-        focus=nullptr;pickFrame(w,GetTickCount64());push(WM_KILLFOCUS);focus=w;frames(got,3);
+        focus=nullptr;pickFrame(w,GetTickCount64());SendMessageW(w,WM_KILLFOCUS,0,0);focus=w;frames(got,3);
         compare(got,"","another window in front");
     }
     auto got=pending(false);
@@ -373,6 +372,152 @@ void cursorPolls() {
     expect(up.size()==1 && up[0].lParam==MAKELPARAM(hand0.x,hand0.y) && gameCursor(&q) && same(q,screen(hand0)),
            "Native right release at the wrong place");
 }
+// Alt-tab with a button down. It comes up over another window, so the game's
+// window never hears of it, and the player returns without a click.
+void leave(UINT code,bool twice) {
+    focus=nullptr;
+    SendMessageW(w,code,0,0);
+    if(twice) {
+        SendMessageW(w,code,0,0);
+        REQUIRE(PostMessageW(w,code,0,0)); // a posted copy goes past the hook
+    }
+    pickFrame(w,GetTickCount64());drain();
+    physicalRight=physicalLeft=hide=false;
+}
+void comeBack() {
+    focus=w;enableFor(w);grip.allow(true);
+    publish(client(cursorPos),false);
+    manualUntil=turnUntil=aimUntil=0;
+}
+// The pointer, the raw counts and the head's own camera all work again.
+void usable(const char* what) {
+    char text[160];
+    const auto also=[&](bool ok,const char* detail) {
+        snprintf(text,sizeof text,"%s: %s",what,detail);expect(ok,text);
+    };
+    also(!grip.owns(w) && !grip.native && !manualDrag && !physicalButtons && !pressKeys,"a button is still held");
+    also(!orbitWindow && !releaseQueued && !pendingMouse.first.hwnd && !tap.down.hwnd,"the camera or a click is still held");
+    cursorPos.x+=9;publish(client(cursorPos),false);
+    const auto moved=push(WM_MOUSEMOVE);
+    also(moved.size()==1 && moved[0].message==WM_MOUSEMOVE && !same(lastHover.load(),client(cursorPos)),"hover is not projected");
+    also(orbit(w,4,1,true),"the head cannot turn the camera");
+    const auto turned=drain();
+    also(turned.size()==2 && turned[0].message==WM_LBUTTONDOWN,"the head camera did not start");
+    endOrbit();drain();
+}
+void focusLoss() {
+    for(UINT code:{UINT(WM_KILLFOCUS),UINT(WM_CANCELMODE)})for(bool twice:{false,true}) {
+        // The add-on keeps this press for itself, see splitMessage.
+        for(bool owned:{false,true}) {
+            reset(hand0,false);
+            if(owned) {camera();grip.allow(true);}
+            physicalRight=true;
+            packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+            REQUIRE(push(WM_RBUTTONDOWN,MK_RBUTTON).empty() && grip.owns(w));
+            leave(code,twice);comeBack();
+            usable(owned?"reserved right hold with the head camera":"reserved right hold");
+        }
+        // An ordinary camera drag, which belongs to the game.
+        for(bool left:{false,true}) {
+            reset(hand0,false);
+            grip.allow(false);
+            (left?physicalLeft:physicalRight)=true;
+            push(left?WM_LBUTTONDOWN:WM_RBUTTONDOWN,left?MK_LBUTTON:MK_RBUTTON);
+            hide=true;
+            for(int i=0;i<4;++i)packet(9,0);
+            REQUIRE(manualDrag && physicalButtons);
+            leave(code,twice);comeBack();
+            usable(left?"left drag":"right drag");
+        }
+    }
+}
+// The map opens in the middle of a drag and the button comes up there. No
+// focus is lost, only the next free move can tell. The same must hold if
+// the release is missed in any other way.
+void lostRelease() {for(bool map:{true,false}) {
+    reset(hand0,false);
+    grip.allow(false);physicalRight=true;
+    push(WM_RBUTTONDOWN,MK_RBUTTON);
+    hide=true;
+    for(int i=0;i<4;++i)packet(9,0);
+    REQUIRE(manualDrag);
+    // Our own camera packets carry no button and prove nothing.
+    extra=LPARAM(CameraPackets::prefix|1);push(WM_MOUSEMOVE);extra=0;
+    expect(manualDrag && physicalButtons==MK_RBUTTON,"A camera packet ended the player's drag");
+    physicalRight=hide=false;
+    if(map) {enableFor(nullptr);push(WM_RBUTTONUP);}
+    comeBack();
+    cursorPos.x+=5;publish(client(cursorPos),false);
+    push(WM_MOUSEMOVE);
+    expect(!same(lastHover.load(),client(cursorPos)),"The first free move after a lost release is not projected");
+    usable(map?"release on the map":"missed release");
+}}
+// A press that had to wait behind the end of the head camera, one queue
+// record at a time.
+void reserved() {
+    std::vector<MSG> got;
+    const auto one=[&] {
+        MSG m{};
+        REQUIRE(PeekMessageW(&m,w,0,0,PM_REMOVE));
+        if(m.message!=WM_NULL)got.push_back(m);
+    };
+    const auto real=[&] {
+        std::string s;
+        for(const auto& m:got)if(m.message==WM_RBUTTONDOWN)s+="R";else if(m.message==WM_RBUTTONUP)s+="r";
+        return s;
+    };
+    const auto start=[&](bool up) {
+        got.clear();
+        reset(hand0,false);camera();
+        grip.allow(false);
+        const auto at=client(cursorPos);
+        const auto take=[&](UINT code,WPARAM keys) {
+            MSG m{w,code,keys,MAKELPARAM(at.x,at.y),1,cursorPos};
+            cameraMessage(HC_ACTION,PM_REMOVE,LPARAM(&m));
+            got.push_back(m);
+        };
+        physicalRight=true;take(WM_RBUTTONDOWN,MK_RBUTTON);
+        REQUIRE(got[0].message==WM_LBUTTONUP && pendingMouse.first.hwnd);
+        hide=false;
+        if(up) {physicalRight=false;take(WM_RBUTTONUP,0);}
+    };
+    // The game let go of the window first. It is still owed both events.
+    start(true);
+    enableFor(nullptr);
+    for(const auto& m:drain())got.push_back(m);
+    expect(real()=="Rr" && !pendingMouse.first.hwnd,"A reserved click was stranded when the map opened");
+    comeBack();
+    const auto next=push(WM_MOUSEMOVE);
+    expect(next.size()==1 && next[0].message==WM_MOUSEMOVE,"The mouse stayed one message behind");
+    // Another window comes to the front. Either the focus message or the
+    // queued wake-up can be the first to notice.
+    for(bool told:{true,false})for(bool seen:{true,false}) {
+        start(true);
+        if(seen)while(real()!="R")one();
+        else REQUIRE(real().empty());
+        focus=nullptr;
+        if(told) {SendMessageW(w,WM_KILLFOCUS,0,0);SendMessageW(w,WM_KILLFOCUS,0,0);}
+        for(const auto& m:drain())got.push_back(m);
+        char text[120];
+        snprintf(text,sizeof text,"%s, press %s: the game saw %s",told?"focus message":"wake-up only",
+                 seen?"delivered":"still waiting",real().c_str());
+        expect(real()==(seen?"Rr":"") && !pendingMouse.first.hwnd && !physicalButtons,text);
+        focus=w;
+    }
+    // Keys wait in the same two places. Only the one the game saw go down
+    // comes up.
+    reset(hand0,false);
+    const MSG q{w,WM_KEYDOWN,'Q',0x100001},qUp{w,WM_KEYUP,'Q',LPARAM(0xc0100001)},eUp{w,WM_KEYUP,'E',LPARAM(0xc0120001)};
+    REQUIRE(pendingMouse.reserve(w,q) && pendingMouse.reserve(w,qUp));
+    focus=nullptr;SendMessageW(w,WM_KILLFOCUS,0,0);
+    expect(drain().empty(),"A key the game never saw came up");
+    focus=w;enableFor(w);
+    REQUIRE(pendingMouse.reserve(w,q) && pendingMouse.reserve(w,eUp));
+    focus=nullptr;SendMessageW(w,WM_KILLFOCUS,0,0);
+    const auto keys=drain();
+    expect(keys.size()==1 && keys[0].message==WM_KEYUP && keys[0].wParam=='E',"A held key stayed down for the game");
+    focus=w;
+}
 #ifdef GW2VR_RIGHT_CLICK
 void menus() {
     const auto tapNow=[&](bool panel) {
@@ -417,11 +562,12 @@ int main() {
     w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline right click",WS_POPUP,
         25,37,width,height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     REQUIRE(w);
+    likeTheGame(w);
     first=0;limit=UINTPTR_MAX;original=mockRead;previousPosition=mockPosition;previousRead=readOS;
     target=reinterpret_cast<void*>(uintptr_t(1));
     focus=w;enableFor(w);
     REQUIRE(messages && hookThread==GetCurrentThreadId());
-    classification();settling();nothingLost();revoked();cursorPolls();
+    classification();settling();nothingLost();revoked();cursorPolls();focusLoss();lostRelease();reserved();
 #ifdef GW2VR_RIGHT_CLICK
     menus();reasons();
 #endif
@@ -429,5 +575,5 @@ int main() {
     if(messages)UnhookWindowsHookEx(messages);
     DestroyWindow(w);
     if(failed) {std::printf("%u checks failed.\n",failed);return 1;}
-    std::puts("PASS: right clicks with a relative and an absolute mouse, camera idle and held, wobble, late frames, order, cursor polls and menus.");
+    std::puts("PASS: right clicks with a relative and an absolute mouse, camera idle and held, wobble, late frames, order, cursor polls, lost focus, lost releases and menus.");
 }
