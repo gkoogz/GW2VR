@@ -628,24 +628,26 @@ void unseenNames(){
         };
         std::vector<WorldCaption> quads{name(120,80,150,84,12,7,true),name(139,71,165,75,5,8,false),name(200,120,230,124,6,9,false)};
         block(cells,130,70,138,77,9u<<16);                              // an icon above the visible name
-        block(names,233,120,236,124,0xffff);                            // ink that belongs to nobody
+        block(names,230,120,236,124,0xffff);                            // ink that belongs to nobody,
+        block(names,228,121,230,122,1);                                 // with two pixels inside the hidden name
         block(cells,212,112,218,118,(12u<<16)|(9u<<21)|(1u<<31));       // damage above the second hidden name
         WorldCaption digit{4*212,4*112,4*218,4*118,0};
         digit.kind=Part::Digit;digit.contact={860,500};
         quads.push_back(digit);
         expect(HudLabels::separate(f,cells.data(),w,nullptr,quads,names.data()),"Hidden names rejected");
-        unsigned unseen=0,icon=0,loose=0;
+        unsigned unseen=0,icon=0,loose=0,intact=0;
         for(size_t i=0;i<f.labels.size();++i) {
             const auto& a=f.labels[i];
             unseen+=a.unseen;
             if(a.unseen){expect(i<f.nativeLabels && (a.metres==5 || a.metres==6),"Wrong name kept");continue;}
             expect(a.metres==12,"Something visible leans on a hidden name");
             icon+=!a.isolated && a.kind==Part::Art;loose+=a.isolated && a.kind==Part::Art;
+            intact+=a.isolated && a.kind==Part::Art && a.left<=4*228 && a.right>=4*236;
             expect(a.kind!=Part::Number,"A number took the range of a hidden name");
             expect(a.kind!=Part::Art || a.band<0,"Loose art inherited the test of a name");
         }
         std::printf("Hidden names, mode %u: %u kept for the eyes, %u icon and %u loose piece with the visible one.\n",mode,unseen,icon,loose);
-        expect(unseen==(mode==2?2u:0u) && icon==1 && loose==1 && f.tally.hidden==2,"Hidden names not kept apart");
+        expect(unseen==(mode==2?2u:0u) && icon==1 && loose==1 && intact==1 && f.tally.hidden==2,"Hidden names not kept apart");
         // A crowd behind a hill leaves room for everything else.
         f.labels.clear();std::fill(cells.begin(),cells.end(),0);std::fill(names.begin(),names.end(),0);
         quads.clear();
@@ -1680,6 +1682,24 @@ struct Fixture {
             expect(look(e,hud->camera,present(hud,full),&s0)==reference,"Scenery behind the tested point dimmed the name");
             expect(!lit(look(e,hud->camera,present(hud,full),&s1)),"Scenery before the tested point did not hide the name");
         }
+        // Four metres ahead of the game's camera the same point counts.
+        hud=plain();
+        auto ahead=e;ahead.position[2]=-4;
+        for(float off:{-.1f,.1f}) {
+            const auto view=scenery(ahead,[&](float,float){return 16-1.27f+off;});
+            lab::nameCover=1;
+            const HudDraw::Scene from{view.Get(),ahead,true};
+            expect((lit(look(ahead,hud->camera,present(hud,full),&from))>0)==(off>0),"The place of the eye is not used in full");
+        }
+        // From 20 m to the side the margin is a smaller share of the way.
+        // The plate faces the eye, so a flat wall there cuts it in half.
+        auto aside=e;aside.position[0]=20;aside.left-=1;aside.right-=1;
+        hud->labels[0].sight.goal=0;
+        const auto wide=scenery(aside,[](float,float){return 60.f;});
+        const auto level=scenery(aside,[](float,float){return 20*(1-1.27f/std::hypot(20.f,20.f));});
+        const float all=float(count(1,hud,full,{wide.Get(),aside,true})),part=float(count(1,hud,full,{level.Get(),aside,true}));
+        std::printf("From the side %.3f of the name stands before the wall.\n",part/all);
+        expect(all>1000 && std::abs(part/all-.5f)<.07f,"A step to the side counts wrongly");
         // Damage numbers, bubbles and prompts are drawn without that test.
         const auto wall=scenery(e,[](float,float){return 3.f;});
         for(unsigned mode:{1u,2u})for(Part kind:{Part::Number,Part::Art}) {
