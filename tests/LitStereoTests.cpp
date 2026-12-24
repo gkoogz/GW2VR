@@ -1316,7 +1316,8 @@ void rememberedEdge(Fixture& f) {
 // A figure stands in a narrow dark band on a bright wall and hides its
 // middle from the game. The eye sees past it. The figure's outline must
 // not show on the wall as a jump to the brighter light of the tiles.
-void hiddenOutline(Fixture& f) {
+// A nose or sleeve does the same from close by to its own body.
+void hiddenOutline(Fixture& f,float figureZ) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -1330,7 +1331,7 @@ void hiddenOutline(Fixture& f) {
     for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
         const auto i=y*W+x;
         const bool figure=x>=242 && x<258,band=x>=236 && x<264;
-        const float z=figure?2.f:9.f;
+        const float z=figure?figureZ:9.f;
         f.depth[i]=z/info.zFar;reference[i]=.08f/z;
         f.rgb[i]=figure?0xff40c0f0:band?0xff484848:0xffb0b0b0;
         material[i]=(x&1)?0xff484848:0xff585858;
@@ -1354,7 +1355,7 @@ void hiddenOutline(Fixture& f) {
     };
     // The outline falls at eye columns 226 and 274.
     const double left=mean(217),right=mean(278),inLeft=mean(229),inRight=mean(266),middle=mean(247);
-    std::printf("Hidden wall %.0f | %.0f %.0f %.0f | %.0f.\n",left,inLeft,middle,inRight,right);
+    std::printf("Hidden wall %.1f m behind, %.0f | %.0f %.0f %.0f | %.0f.\n",9-figureZ,left,inLeft,middle,inRight,right);
     // The tiles alone give a jump of 70. The deep middle may approach
     // the bright wall, but nothing may leave the range of the two.
     expect(std::abs(left-inLeft)<25 && std::abs(right-inRight)<25,"A figure left its outline on the wall behind it");
@@ -4477,7 +4478,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4591,7 +4592,7 @@ int main(int argc,char** argv) try {
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
-    hiddenOutline(f);
+    hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);
     stereoSilhouette(f);

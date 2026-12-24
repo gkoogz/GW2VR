@@ -2190,8 +2190,11 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     // At a glancing angle a highlight outside says little about inside.
     // Far figures shift by less than a pixel or two between the views.
     // Grass and feet stand close to the ground they hide. The tiles
-    // around them already know its light.
-    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z))*smoothstep(.7,1.6,z-readZ(uv)*zFar);
+    // around them already know its light. A body hiding part of itself
+    // is just as close, so ask this of level ground only.
+    float strength=smoothstep(.08,.18,r.incidence)*(1-smoothstep(25,40,z));
+    float level=smoothstep(.7,.9,abs(dot(r.normal,float3(worldUp.xy,-worldUp.z))));
+    strength*=1-level*(1-smoothstep(.7,1.6,z-readZ(uv)*zFar));
     if(abs(area)<1e-4 || strength==0) return estimate;
     float2 a=float2(r.dy.y,-r.dx.y)/area,b=float2(-r.dy.x,r.dx.x)/area;
     float slack=dot(abs(r.slope),1);
@@ -2466,7 +2469,7 @@ R"hlsl(
                 extension=lerp(extension,air.rgb,air.a);
             }
             coarse*=supported;
-            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ-.7)
+            [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
         if(!inside(uv)) return float4(extension,1);
