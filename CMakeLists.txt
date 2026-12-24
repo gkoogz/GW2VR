@@ -507,3 +507,6 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME HostUnit COMMAND HostUnitTests)
     set_tests_properties(HostUnit PROPERTIES LABELS "offline-vr" TIMEOUT 30)
 endif()
+
+# Keep this last. It packs GW2VRProxy and GW2VRCore when they exist above.
+add_subdirectory(installer)
