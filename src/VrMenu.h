@@ -57,6 +57,7 @@ public:
     // has none here: it is absent, or it draws with its own copy.
     enum class Bar { Unknown, Hidden, Shown };
     static Bar sharedBar(IconRect&);
+    static bool over(float l,float t,float r,float b); // the main window touches this area
     void newWorld() noexcept {quickClosed_=false;}
     void cancelSizes() noexcept {resolution_.cancel();}
 private:

@@ -79,6 +79,7 @@ struct Settings {
     float interfaceScale = 1.f; // Last scale seen in a world, for character select.
     bool performance = false;   // Small performance display.
     bool focusNotice = true;    // Say in the headset that the game lost focus.
+    bool flatNotice = true;     // Say on the monitor that VR runs.
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
     unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.

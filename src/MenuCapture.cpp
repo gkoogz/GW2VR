@@ -163,17 +163,22 @@ void MenuCapture::update(ID3D11Device* device,ID3D11DeviceContext* ctx,const ImD
     if(!target) {next_=now;return;} // the headset is reading, try on the next frame
     {
         SavedState saved(ctx);
+        constexpr float clear[4]{};
+        ctx->ClearRenderTargetView(target,clear);
         if(upload(ctx,*data))draw(ctx,target,*data,width,height);
-        else {
-            constexpr float clear[4]{};
-            ctx->ClearRenderTargetView(target,clear);
-        }
     }
     feed.end(ctx,bounds);
     hash_=digest.value;
     refresh_=now+refreshMs;
     shown_=true;
     ++updates_;
+} catch(...) {}
+
+void MenuCapture::onto(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,const ImDrawData& data,
+                       unsigned width,unsigned height) noexcept try {
+    if(!device || !ctx || !target || !drawable(&data) || !initialize(device))return;
+    SavedState saved(ctx);
+    if(upload(ctx,data))draw(ctx,target,data,width,height);
 } catch(...) {}
 
 bool MenuCapture::initialize(ID3D11Device* device) {
@@ -248,8 +253,6 @@ bool MenuCapture::upload(ID3D11DeviceContext* ctx,const ImDrawData& data) {
 }
 
 void MenuCapture::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* target,const ImDrawData& data,unsigned w,unsigned h) {
-    constexpr float clear[4]{};
-    c->ClearRenderTargetView(target,clear);
     const float scale[]{2/data.DisplaySize.x,-2/data.DisplaySize.y,
                         -1-2*data.DisplayPos.x/data.DisplaySize.x,1+2*data.DisplayPos.y/data.DisplaySize.y};
     c->UpdateSubresource(params_.Get(),0,nullptr,scale,0,0);

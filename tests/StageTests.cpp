@@ -1,6 +1,7 @@
 // The map, loading pictures and Nexus windows inside the headset. Uses two
 // software devices and no headset, game or Nexus.
 #include "CurvedScreen.h"
+#include "FlatNotice.h"
 #include "MenuCapture.h"
 #include "MenuFeed.h"
 #include "VrStage.h"
@@ -238,11 +239,12 @@ void testRoom(Gpu& gpu) {
 
 struct Gui {
     ComPtr<ID3D11ShaderResourceView> font;
-    explicit Gui(Gpu& gpu,float w,float h) {
+    explicit Gui(Gpu& gpu,float w,float h,const char* face=nullptr) {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         auto& io=ImGui::GetIO();
         io.IniFilename=nullptr;io.DisplaySize={w,h};io.DeltaTime=1.f/60;
+        if(face && std::ifstream(face).good()) io.Fonts->AddFontFromFileTTF(face,17.f);
         unsigned char* data;int fw,fh;
         io.Fonts->GetTexDataAsRGBA32(&data,&fw,&fh);
         const auto atlas=gpu.texture(unsigned(fw),unsigned(fh),DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,data);
@@ -389,12 +391,44 @@ void picture(Gpu& gpu,Gpu& headset,const char* path) {
         out.write(rgb,3);
     }
 }
+// The card on the monitor, painted over a finished picture by the real painter.
+void testCard(Gpu& gpu,const char* path) {
+    constexpr unsigned w=1920,h=1080;
+    Gui gui(gpu,float(w),float(h),"C:\\Windows\\Fonts\\segoeui.ttf"); // the font of our own host
+    gui.frame([]{});
+    const auto before=chart(w,h);
+    const auto back=gpu.texture(w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET,before.data());
+    struct To {Gpu& gpu;ID3D11Texture2D* back;MenuCapture painter;} to{gpu,back.Get(),{}};
+    FlatNotice card;
+    card.draw(float(w),float(h),[](void* with,const ImDrawData& data) {
+        auto& t=*static_cast<To*>(with);
+        ComPtr<ID3D11RenderTargetView> view;
+        expect(SUCCEEDED(t.gpu.device->CreateRenderTargetView(t.back,nullptr,&view)),"Card target");
+        t.painter.onto(t.gpu.device.Get(),t.gpu.ctx.Get(),view.Get(),data,w,h);
+    },&to);
+    const auto after=gpu.read(back.Get());
+    const auto& c=card.card();
+    unsigned inside=0,outside=0;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)if(after[size_t(y)*w+x]!=before[size_t(y)*w+x])
+        ++(c.has(float(x),float(y))?inside:outside);
+    expect(!outside && inside>.9f*(c.r-c.l)*(c.b-c.t),"The card is missing or changed the rest of the picture");
+    const auto red=after[size_t(card.button().t+6)*w+size_t(card.button().l+12)];
+    expect(channel(red,0)>110 && channel(red,0)>channel(red,1)+60,"The button is not red");
+    if(path) {
+        std::ofstream out(path,std::ios::binary);
+        out<<"P6\n"<<w<<' '<<h<<"\n255\n";
+        for(auto p:after) {const char rgb[]{char(channel(p,0)),char(channel(p,1)),char(channel(p,2))};out.write(rgb,3);}
+    }
+    std::puts("PASS: The card covers only the middle of the monitor picture.");
+}
 } // namespace
 
 int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--logic")) {testLogic();return 0;}
     Gpu game,headset;
     if(argc==3 && !std::strcmp(argv[1],"--picture")) {picture(game,headset,argv[2]);return 0;}
+    if(argc==3 && !std::strcmp(argv[1],"--card")) {testCard(game,argv[2]);return 0;}
+    testCard(game,nullptr);
     testLogic();
     testPlacement(headset);
     testRoom(headset);

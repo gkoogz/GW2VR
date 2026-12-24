@@ -73,6 +73,7 @@ public:
     void requestStop() { stop_ = true; headSample.invalidate(); }
     void join();
     bool active() const { return active_; }
+    bool running() const { return active_ && !stop_; } // also while the headset sleeps
     bool capturing() const { return capture_ && !stop_; }
     void recenter() { center_ = true; headSample.invalidate(); }
     void configure(const Settings&);

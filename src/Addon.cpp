@@ -20,6 +20,7 @@
 #include "LabControl.h"
 #include "HudExtract.h"
 #include "MenuCapture.h"
+#include "FlatNotice.h"
 #include "DragAxis.h"
 #include "PointerAim.h"
 #include "PointerDepth.h"
@@ -50,8 +51,12 @@ using namespace vr;
 constexpr char title[] = "GW2 VR";
 // Fed on the thread of the game window, so it outlives the add-on object.
 Hotkeys hotkeys;
+#ifdef GW2VR_LAB
+FlatNotice flatNotice;
+#endif
 UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
 #ifdef GW2VR_LAB
+    flatNotice.message(msg,l);
     axis::windowMessage(window,msg);
 #else
     (void)window;
@@ -124,6 +129,63 @@ struct Addon {
             loggedMenus=true;
             if(api->Log) api->Log(LOGL_INFO,title,"Menus and add-on windows are drawn in the headset.");
         }
+    }
+    // The card on the monitor. Only after capture(), when the headset has its
+    // copy of this picture. The game paints the next one from scratch.
+    MenuCapture cardPainter;
+    void showCard() {
+#ifndef GW2VR_EYE_AUDIT
+        const auto& io=ImGui::GetIO();
+        FlatNotice::Input in;
+        in.shown=settings.flatNotice && xr.running() && !stopping && current.presented;
+        auto* swap=static_cast<IDXGISwapChain*>(api->SwapChain);
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if(in.shown && (!swap || FAILED(swap->GetDesc(&desc)))) in.shown=false;
+        if(in.shown && visible) {
+            // Never on top of our own menu. That one has its own button.
+            const auto& c=flatNotice.card();
+            in.shown=!VrMenu::over(c.l,c.t,c.r,c.b);
+        }
+        if(in.shown) {
+            CURSORINFO cursor{sizeof(CURSORINFO)};
+            if(GetCursorInfo(&cursor) && ScreenToClient(desc.OutputWindow,&cursor.ptScreenPos)) {
+                in.cursor=(cursor.flags&CURSOR_SHOWING)!=0;
+                in.x=float(cursor.ptScreenPos.x);in.y=float(cursor.ptScreenPos.y);
+                in.ready=GetForegroundWindow()==desc.OutputWindow && !io.WantCaptureMouse;
+            }
+            const auto down=[](int key) {return (GetAsyncKeyState(key)&0x8000)!=0;};
+            const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
+            in.down=down(swapped?VK_RBUTTON:VK_LBUTTON);
+            in.other=down(swapped?VK_LBUTTON:VK_RBUTTON) || down(VK_MBUTTON);
+            in.now=GetTickCount64();
+        }
+        if(flatNotice.step(in)) {
+            if(api->Log) api->Log(LOGL_INFO,title,"VR was stopped with the button on the monitor.");
+            stopVr();
+            return;
+        }
+        if(!in.shown) return;
+        ComPtr<ID3D11Texture2D> back;
+        ComPtr<ID3D11Device> owner;
+        if(FAILED(swap->GetBuffer(0,IID_PPV_ARGS(&back)))) return;
+        back->GetDevice(&owner);
+        struct Target {
+            MenuCapture& painter;
+            ID3D11Device* device;
+            ID3D11Texture2D* picture;
+        } to{cardPainter,owner.Get(),back.Get()};
+        flatNotice.draw(io.DisplaySize.x,io.DisplaySize.y,[](void* with,const ImDrawData& data) {
+            auto& t=*static_cast<Target*>(with);
+            ComPtr<ID3D11RenderTargetView> view;
+            ComPtr<ID3D11DeviceContext> context;
+            if(FAILED(t.device->CreateRenderTargetView(t.picture,nullptr,&view))) return;
+            t.device->GetImmediateContext(&context);
+            D3D11_TEXTURE2D_DESC size{};
+            t.picture->GetDesc(&size);
+            const drawsurvey::Drawing own; // never part of the game's scene
+            t.painter.onto(t.device,context.Get(),view.Get(),data,size.Width,size.Height);
+        },&to);
+#endif
     }
     // Without a live world the headset shows the map or a loading picture
     // on the pane. Report how long each of these lasted.
@@ -1546,6 +1608,7 @@ void post() {
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
+    try { addon->showCard(); } catch(...) {}
     if(ledger::observer) {
         auto& c=addon->labControl;
         const bool idleXR=!addon->xr.active() && !addon->xr.capturing() && !addon->start;
