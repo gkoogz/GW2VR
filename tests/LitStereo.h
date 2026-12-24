@@ -832,11 +832,13 @@ static const uint faceSize=1024;
 cbuffer SkyBlocks:register(b4) { uint4 skyBlocks[1536]; }
 uint skyBlock(uint i) { return skyBlocks[i>>2][i&3]; }
 // Labels 1 to 120 count 100 ms, for the fades of a fresh observation.
-// Before they wrap paintSky moves them to 121 to 255, which count 2 s.
+// Before they wrap paintSky moves them to 121 to 255, which name the
+// nearest step of 2 s. The age itself never moves in steps, or tiles
+// visited a moment apart would look like different observations.
 static const uint SKY_LIFE=2400;
 uint skyAge(uint label) {
     uint tick=uint(axisX.w);
-    return label<=120 ? (tick+121-label)%120 : (tick/20+256-label)%135*20;
+    return label<=120 ? (tick+121-label)%120 : (tick+5120-20*label)%2700;
 }
 // Day, night and weather go on where nobody looks. The directions seen
 // again tell how far the sky has changed since each 2 s step.
@@ -853,7 +855,7 @@ uint keepSky(uint v,out bool aged) {
     uint age=skyAge(label);
     if(age>=SKY_LIFE) return 0;
     if(label<=120 && age>=90) {
-        label=121+(uint(axisX.w)+5400-age)/20%135;
+        label=121+(uint(axisX.w)+5410-age)/20%135;
         v=(v&0xffffffu)|(label<<24);
     }
     aged=label>120 && age>=100;
@@ -980,7 +982,9 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
             // Ticks are modular and a ray may cross a wrap while retained.
             // Logarithmic age distinguishes adjacent fresh captures without
             // over-weighting a sparse, much older part of the hemisphere.
-            float age=log2(1.+float(skyAge(v>>24)));
+            // Counted from the middle of the range the squares stay small.
+            // Otherwise their rounding alone looks like a mixture of ages.
+            float age=log2(1.+float(skyAge(v>>24)))-6;
             moments+=support*float2(age,age*age);
             sum+=float4(linearColor(skyColor(v)),1)*support;
         }
@@ -1150,8 +1154,8 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     [branch] if(neighbourhood.a>.05) {
         float2 m=skyTime.SampleLevel(skyLinear,d,4)/neighbourhood.a;
         float spread=max(0,m.y-m.x*m.x);
-        // The two channels are half precision. Allow for cancellation
-        // when the entire neighbourhood is equally old.
+        // The support is half precision. Allow for cancellation when
+        // the entire neighbourhood is equally old.
         float mixed=smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
@@ -1558,18 +1562,18 @@ float4 skyField(float2 p) {
     // or before. Its share falls with the distance, so no edge is left
     // where the estimate from this scene ends.
     float4 beyond=0;
-    float nearest=-1;
     [loop] for(uint j=0;j<4*128+256;++j) {
         uint side=min(j/128,4);
         float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
         float4 known=radiance.SampleLevel(skyLinear,dir,4);
-        if(known.a<.02) continue;
-        float cosine=dot(d,normalize(dir));
-        nearest=max(nearest,cosine);
-        beyond+=known*exp2(-14*acos(clamp(cosine,-1,1)));
+        float inverse=rsqrt(dot(dir,dir)); // cubed, the solid angle of the cell
+        beyond+=known*exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
     }
-    if(beyond.a>0) beyond=float4(beyond.rgb/beyond.a,1)*exp2(-2.5*acos(clamp(nearest,-1,1)));
+    // The sum itself tells the distance: about 4.3 inside the known sky
+    // and 14 powers of two less per radian. A cell that just comes into
+    // view adds its share smoothly instead of moving the nearest edge.
+    if(beyond.a>0) beyond=float4(beyond.rgb/beyond.a,1)*pow(saturate(beyond.a/4.3),2.5/14);
     if(any(abs(local.xy)-local.z*lens>.46*sqrt(1+lens*lens))) return beyond;
     const int nx=40,ny=24;
     const float falloff=64;
@@ -3676,7 +3680,13 @@ public:
             srv.Format=fmt;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
             srv.TextureCube.MipLevels=d.MipLevels;
             check(device_->CreateShaderResourceView(field.Get(),&srv,&dome_.radiance),"Sky radiance");
-            d.Format=base.Format=srv.Format=DXGI_FORMAT_R16G16_FLOAT;
+            // The spread is a small difference of large squares, so half
+            // precision is only for a device that cannot filter more.
+            constexpr auto precise=DXGI_FORMAT_R32G32_FLOAT;
+            constexpr UINT needed=D3D11_FORMAT_SUPPORT_MIP_AUTOGEN|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|
+                D3D11_FORMAT_SUPPORT_TEXTURECUBE|D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW;
+            const bool fine=SUCCEEDED(device_->CheckFormatSupport(precise,&support)) && (support&needed)==needed;
+            d.Format=base.Format=srv.Format=fine?precise:DXGI_FORMAT_R16G16_FLOAT;
             field.Reset();
             check(device_->CreateTexture2D(&d,nullptr,&field),"Sky time distribution");
             check(device_->CreateUnorderedAccessView(field.Get(),&base,&dome_.timeBase),"Sky time output");
@@ -4272,8 +4282,10 @@ public:
                 if(dome_.active) ctx->PSSetShaderResources(17,1,dome_.lastTintView.GetAddressOf());
                 ctx->Draw(3,0);
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
-                if(dome_.active) {
-                    ctx->PSSetShaderResources(17,1,none);
+                if(dome_.active) ctx->PSSetShaderResources(17,1,none);
+                // Without a separated scene the shader looks for no tint in
+                // the memory, and its zero must not replace the known one.
+                if((data.flags&320u)==320u) {
                     ComPtr<ID3D11Resource> drawn;
                     bands_->GetResource(&drawn);
                     const D3D11_BOX tint{0,3,0,1,4,1};

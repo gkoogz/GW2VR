@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <sstream>
 #include <filesystem>
@@ -360,7 +361,8 @@ void skyTiles(Fixture& f) {
             check(f.device->CreateTexture2D(&d,nullptr,&scratch[i]),"Create sky comparison");
             c->CopyResource(scratch[i].Get(),texture.Get());
         }
-        const unsigned stride=desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u;
+        const bool wide=desc.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format==DXGI_FORMAT_R32G32_FLOAT;
+        const unsigned stride=wide ? 8u : 4u;
         for(unsigned index=0;index<desc.ArraySize*desc.MipLevels;++index) {
             const unsigned mip=index%desc.MipLevels;
             const unsigned rows=std::max(1u,desc.Height>>mip),w=std::max(1u,desc.Width>>mip);
@@ -576,6 +578,10 @@ void lastingSky(Fixture& f) {
         above=render(turned(side)).at(250,20);
         expect(off(above,evening)<=6,"The last tint of the sky was forgotten");
     }
+    // One capture without a separated scene while no sky is in memory.
+    f.frame.separated=false;step(100);render(turned(0));
+    f.frame.separated=true;step(100);
+    expect(off(render(turned(0)).at(250,20),evening)<=6,"An unseparated capture erased the last tint of the sky");
     // A new map must not show the evening sky of the last one.
     v.map=50;step(100);
     above=render(turned(0)).at(250,20);
@@ -638,6 +644,7 @@ void lastingSky(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: sky without observation, lasting tint, new map, nightfall behind the camera and the zenith.");
 }
+#include "SkySteadyTests.inl"
 void transparentGeometry(Fixture& f) {
     const auto saved=f.frame;
     constexpr char vs[]=R"(
@@ -4455,6 +4462,7 @@ int main(int argc,char** argv) try {
         lastingSky(f);
         return 0;
     }
+    if(command=="--sky-steady") {steadySky(f,gpu);return 0;}
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);

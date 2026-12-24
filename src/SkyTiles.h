@@ -14,12 +14,14 @@ public:
     static constexpr unsigned edge=1024, block=32, side=edge/block;
     static constexpr unsigned capacity=6*side*side;
     // Of 100 ms. paintSky keeps 120 steps of 2 s. An observation can be
-    // almost one step older than its own label.
+    // half a step older than its own label.
     static constexpr unsigned expiryTicks=2420;
-    // A direction out of view only ages. Two seconds after it was seen it
+    // A direction out of view only ages. Four seconds after it was seen it
     // is refreshed every 0.4 to 0.7 s, not on every capture. The tiles
-    // take turns. paintSky needs a visit within 3 s to change the label.
-    static constexpr unsigned settled=20,pace=4;
+    // take turns. Any earlier the shader would take the delay between two
+    // tiles for two observations and blur the sky where they meet.
+    // paintSky needs a visit within 3 s to change the label.
+    static constexpr unsigned settled=40,pace=4;
     static constexpr uint32_t historyBit=0x80000000u;
     using Commands=std::array<uint32_t,capacity>;
 private:
@@ -90,11 +92,21 @@ static_assert(sizeof(SkyTiles::Commands)==1536*16);
 // factor on encoded colour. The factors come from directions seen twice.
 struct SkyGain {
     static constexpr unsigned steps=135,cycle=steps*2*20; // of 2 s and of 100 ms
-    std::array<std::array<float,4>,steps> table;
-    uint64_t step{};
-    SkyGain() noexcept {for(auto& row:table) row.fill(1.f);}
+    static constexpr float lagMs=4000;
+    using Table=std::array<std::array<float,4>,steps>;
+    Table table,goal; // in use, and where the last measurement leads
+    uint64_t step{},last{};
+    SkyGain() noexcept {for(auto* t:{&table,&goal}) for(auto& row:*t) row.fill(1.f);}
+    // Move there over some seconds. A step would light the whole sky up at
+    // once, and what single clouds add has evened out by then.
     void advance(uint64_t clockMs) noexcept {
-        for(const auto now=clockMs/2000;step<now;) table[++step%steps].fill(1.f);
+        const float share=1.f-std::exp(-float(clockMs-last)/lagMs);
+        last=clockMs;
+        for(unsigned k=0;k<steps;++k) for(unsigned i=0;i<3;++i) table[k][i]+=(goal[k][i]-table[k][i])*share;
+        for(const auto now=clockMs/2000;step<now;) {
+            ++step;
+            table[step%steps].fill(1.f);goal[step%steps].fill(1.f);
+        }
     }
     // The change is spread evenly over the measured time. Older steps get
     // all of it, younger ones their part. A few samples, or one passing
@@ -109,11 +121,12 @@ struct SkyGain {
         for(unsigned back=1;back<steps && back<=now;++back) {
             const float part=std::min(1.f,back*20.f/time);
             for(unsigned i=0;i<3;++i) {
-                auto& gain=table[(now-back)%steps][i];
-                gain=std::clamp(gain*std::exp(part*change[i]),.05f,8.f);
+                // The comparison already contained the factor in use.
+                const auto at=(now-back)%steps;
+                goal[at][i]=std::clamp(table[at][i]*std::exp(part*change[i]),.05f,8.f);
             }
         }
     }
 };
-static_assert(sizeof(SkyGain::table)==SkyGain::steps*16);
+static_assert(sizeof(SkyGain::Table)==SkyGain::steps*16);
 }
