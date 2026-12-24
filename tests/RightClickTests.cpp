@@ -57,11 +57,14 @@ void packet(int x,int y,USHORT buttons=0,bool absolute=false) {
     REQUIRE(readMouse(nullptr,RID_INPUT,&raw,&bytes,sizeof(RAWINPUTHEADER))==sizeof(raw));
 }
 uint64_t pictures{};
+// A name in the chat: strokes two cells apart on two rows, nothing behind.
+bool thinText{};
 std::shared_ptr<HudFrame> interfacePicture(uint8_t cell=16) {
     auto f=std::make_shared<HudFrame>();
     f->width=width;f->height=height;f->generation=21;f->sequence=++pictures;
     f->time=GetTickCount64();f->lens={1.12f,.63f};
-    f->coverage.resize(320*186,cell);f->skills=SkillArea::fallback(width,height);
+    f->coverage.resize(320*186,thinText?uint8_t(0):cell);f->skills=SkillArea::fallback(width,height);
+    if(thinText)for(int y=90;y<92;++y)for(int x=96;x<120;x+=2)f->coverage[size_t(y)*320+x]=9;
     return f;
 }
 void publish(POINT p,bool panel,float yaw=0) {
@@ -152,7 +155,7 @@ std::vector<MSG> click(const Move& move,bool absolute) {
     return got;
 }
 void classification() {
-    struct Case {const char* name;bool panel,absolute,owned;Move move;bool clicks;};
+    struct Case {const char* name;bool panel,absolute,owned;Move move;bool clicks;bool text{};};
     const Case cases[]{
         {"relative mouse, chat, camera idle",true,false,false,{},true},
         {"relative mouse, world, camera idle",false,false,false,{},true},
@@ -163,8 +166,14 @@ void classification() {
         {"relative mouse, world, 12 counts is steering",false,false,false,{12},false},
         {"relative mouse, world, still for 300 ms",false,false,false,{0,0,300},true},
         {"relative mouse, world, 5 counts for 300 ms is steering",false,false,false,{5,0,300},false},
-        {"relative mouse, world, still for 700 ms is a hold",false,false,false,{0,0,700},false},
-        {"relative mouse, chat, 700 ms is a hold",true,false,false,{0,0,700},false},
+        {"relative mouse, world, still for 700 ms",false,false,false,{0,0,700},true},
+        {"relative mouse, world, still for 2 s is a hold",false,false,false,{0,0,2000},false},
+        {"relative mouse, chat, 700 ms",true,false,false,{0,0,700},true},
+        {"relative mouse, chat, 20 counts of wobble in 3 s",true,false,false,{20,0,3000},true},
+        {"relative mouse, chat, 60 counts in 3 s is steering",true,false,false,{60,0,3000},false},
+        {"relative mouse, between the letters of a name, 20 counts of wobble",true,false,false,{20},true,true},
+        {"relative mouse, between the letters of a name, 700 ms",true,false,false,{0,0,700},true,true},
+        {"relative mouse, between the letters of a name, camera held",true,false,true,{},true,true},
         {"absolute device, chat, repeated position",true,true,false,{},true},
         {"absolute device, world, repeated position",false,true,false,{},true},
         {"absolute device, chat, camera held",true,true,true,{},true},
@@ -174,6 +183,8 @@ void classification() {
     };
     for(const auto& c:cases) {
         POINT at=hand0;
+        thinText=c.text;
+        const auto watched=popup.armed.load();
         if(c.absolute) {
             // The game has put the Windows cursor back at an old camera
             // site. The ring, and so the click, is still at the hand.
@@ -184,6 +195,8 @@ void classification() {
         const auto got=inspect(click(c.move,c.absolute),at);
         expect(got.downs==unsigned(c.clicks) && got.ups==got.downs && got.ordered && got.placed,c.name);
         expect(!orbitWindow && !grip.owns(w) && !pickDue && !pendingMouse.first.hwnd,"State left behind");
+        if(c.text)expect(popup.armed==watched+1,"No watch for a menu after a click on a name");
+        thinText=false;
     }
 }
 // GW2 has to see our camera button come up, take a tick, and find the
@@ -545,8 +558,8 @@ void reasons() {
     const auto raw=g.movedRaw.load(),cursor=g.movedCursor.load(),slow=g.slow.load();
     relativeHand(false);click({12},false);
     reset(hand0,true);click({0,30},true);
-    relativeHand(false);click({0,0,700},false);
-    expect(g.movedRaw==raw+1 && g.movedCursor==cursor+1 && g.slow==slow+1 && g.longest>=700,"Reasons for refused clicks");
+    relativeHand(false);click({0,0,2000},false);
+    expect(g.movedRaw==raw+1 && g.movedCursor==cursor+1 && g.slow==slow+1 && g.longest>=2000,"Reasons for refused clicks");
     // A still hold that was already turning the character is not a click.
     relativeHand(false);
     physicalRight=true;

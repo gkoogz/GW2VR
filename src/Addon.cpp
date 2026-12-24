@@ -316,11 +316,11 @@ struct Addon {
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
                 const auto& g=axis::grip;
-                char note[420];
+                char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (beside its text %u, no picture to ask %u), world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.unseen.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
@@ -822,6 +822,7 @@ struct Addon {
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
+        axis::ringHold.enabled=settings.aimHold;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -971,6 +972,11 @@ struct Addon {
                         snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
                             menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
                             a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(const auto& ring=axis::ringHold;ring.armed) {
+                        snprintf(msg,sizeof msg,"Ring holds. Skill keys that rested the camera %u, ended by a click %u, by the same key or Escape %u, camera starts held back %u.",
+                            ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(castDrift.lag[0].count) {

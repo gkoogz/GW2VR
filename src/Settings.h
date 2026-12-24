@@ -85,6 +85,7 @@ struct Settings {
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
     unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
+    bool aimHold = false;       // Rest the camera from a skill key until its ring is placed.
     bool headThread = false;    // Experimental: own thread and rate for head motion.
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.
