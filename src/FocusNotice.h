@@ -1,4 +1,5 @@
 #pragma once
+#include "FocusWatch.h"
 #include "View.h"
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -7,39 +8,6 @@
 #include <cstdint>
 
 namespace vr {
-// What Windows says about the foreground. These reads never send a message,
-// so a game that has stopped answering cannot hold up the headset.
-struct Foreground {
-    bool window{};    // some window has the foreground
-    bool ours{};      // it belongs to the game's process
-    bool minimised{}; // the game window is an icon
-    static Foreground read(HWND game) noexcept;
-};
-
-// Did the game lose the foreground? Runs on the headset thread, because a
-// game in the background may stop presenting altogether.
-class FocusWatch {
-public:
-    // Windows has no foreground window for a moment on every switch.
-    static constexpr uint64_t graceMs=1000;
-    struct State {bool lost{},minimised{};};
-    State step(bool known,const Foreground& f,uint64_t now) noexcept {
-        if(!known) {*this={};return {};}
-        if(f.window) {
-            nobodySince_=0;
-            state_.lost=!f.ours;
-        } else {
-            if(!nobodySince_ || now<nobodySince_)nobodySince_=now;
-            if(now-nobodySince_>graceMs)state_.lost=true;
-        }
-        state_.minimised=state_.lost && f.minimised;
-        return state_;
-    }
-private:
-    State state_{};
-    uint64_t nobodySince_{};
-};
-
 // When the notice shows and where it hangs. Positions are metres in the
 // recentred seat, right, up and back. No graphics state lives here.
 class FocusNotice {

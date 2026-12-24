@@ -871,6 +871,7 @@ void Session::run(LUID adapter) {
             const auto focusNow=GetTickCount64();
             const auto focus=r.focusWatch.step(gameWindow!=nullptr,gameWindow?Foreground::read(gameWindow):Foreground{},focusNow);
             focus_=focus;
+            if(const auto watchdog=focusWatchdog.load())watchdog(focusNow);
             if(focus.lost)focusLostAt=focusNow;
 #ifdef GW2VR_LAB
             lab::backgroundGame=focus.lost;
