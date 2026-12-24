@@ -1561,6 +1561,24 @@ void polishedPart(const Snapshot& solid) {
     std::printf("The cube is back in the capture after: kept %u, simplified %u.\n",count.polished,count.simple);
     expect(back && !back->program->needsDiffuse && count.polished==1 && !count.simple && !count.missed,
            "A polished part stayed simplified after its cube was back");
+    // A rig compares both looks and their cost in the same minute. The
+    // switch is read where a capture begins.
+    expect(LiveSwitch::set("own-material",false),"The game's own material has no switch");
+    auto during=run(cubeView.Get());
+    capture.nextFrame();
+    auto plain=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    LiveSwitch::set("own-material",true);
+    auto stillPlain=run(cubeView.Get());
+    capture.nextFrame();
+    auto own=run(cubeView.Get());
+    const auto after=capture.takeSubstitutes();
+    std::printf("Switch \"own-material\" off: kept %u, tried %u, simplified %u. On again: kept %u, simplified %u.\n",
+                count.polished,count.missed,count.simple,after.polished,after.simple);
+    expect(during && !during->program->needsDiffuse && plain && plain->program->needsDiffuse && count.polished==1 &&
+           count.simple==1 && !count.missed,"The switch did not choose the plain material from the next capture on");
+    expect(stillPlain && stillPlain->program->needsDiffuse && own && !own->program->needsDiffuse && after.polished==1 &&
+           after.simple==1 && !after.missed,"The switch did not bring the game's own material back");
     auto looped=compile(R"(
         Texture2D<float4> mask:register(t0);
         SamplerState s:register(s0);

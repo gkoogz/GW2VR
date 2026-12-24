@@ -13,6 +13,7 @@
 #include "StagePool.h"
 #include "ImmutableImages.h"
 #include "EyeInputs.h"
+#include "LiveSwitch.h"
 #include <wrl/client.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -75,6 +76,7 @@ private:
     unsigned& registered_=directory_->registered;
     unsigned& unsupported_=directory_->unsupported;
     unsigned capture_{1};
+    bool own_{true}; // live::ownMaterial, read once per capture
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
@@ -872,6 +874,7 @@ public:
         sample(c,pending,overlay,surface,programsFrom,pages,false);
     }
     bool polished(ID3D11DeviceContext* c) {
+        if(!own_) return false;
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
@@ -1284,6 +1287,7 @@ public:
     size_t keptBytes() const noexcept {return immutable_.saved();}
     void nextFrame() {
         capture_=++directory_->captures;
+        own_=live::ownMaterial.on();
         versions_.reset();
         normals_.reset();
 #ifdef GW2VR_EYE_AUDIT
