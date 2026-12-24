@@ -1126,6 +1126,94 @@ void orderedEmission(const Snapshot& solid,const Snapshot& pane) {
     std::puts("PASS: emission order, both eyes, original pose, no double ownership and transient expiry.");
 }
 
+// A mount's shiny part: solid, with a dye mask first and a compressed
+// environment cube. It must keep its own shader, and fall back only when
+// the cube is missing. The fallback must not show the mask as red.
+void polishedPart(const Snapshot& solid) {
+    Device game;
+    MaterialCapture capture;
+    auto code=compile(R"(
+        Texture2D<float4> mask:register(t0);
+        TextureCube<float4> env:register(t5);
+        SamplerState s:register(s0);
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float4 m=mask.Sample(s,uv);
+            return float4(env.SampleLevel(s,float3(uv.x-1.5,0,1),1).rgb*m.r,1);
+        })","ps_5_0");
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),"Polished shader");
+    capture.program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    ComPtr<ID3D11SamplerState> sampler;
+    expect(SUCCEEDED(game.gpu->CreateSamplerState(&solid.material->samplers[2],&sampler)),"Polished sampler");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=4;d.ArraySize=d.MipLevels=1;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    std::array<UINT,16> red;red.fill(0xff0000ffu);
+    D3D11_SUBRESOURCE_DATA flat{red.data(),16,0};
+    ComPtr<ID3D11Texture2D> mask,cube;
+    ComPtr<ID3D11ShaderResourceView> maskView,cubeView;
+    expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,&flat,&mask)) &&
+           SUCCEEDED(game.gpu->CreateShaderResourceView(mask.Get(),nullptr,&maskView)),"Dye mask");
+    d.Width=d.Height=8;d.ArraySize=6;d.MipLevels=4;d.Format=DXGI_FORMAT_BC1_UNORM;
+    d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+    // Green at the second level of every face, blue elsewhere.
+    const uint8_t green[8]{0xe0,0x07,0xe0,0x07},blue[8]{0x1f,0,0x1f,0};
+    uint8_t top[32];for(int i=0;i<4;++i) std::memcpy(top+8*i,blue,8);
+    D3D11_SUBRESOURCE_DATA faces[24]{};
+    for(UINT i=0;i<24;++i) faces[i]={i%4==0?top:i%4==1?green:blue,i%4==0?16u:8u,0};
+    expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,faces,&cube)) &&
+           SUCCEEDED(game.gpu->CreateShaderResourceView(cube.Get(),nullptr,&cubeView)),"Compressed cube");
+    auto* c=game.ctx.Get();
+    auto run=[&](ID3D11ShaderResourceView* env) {
+        c->PSSetShader(ps.Get(),nullptr,0);c->PSSetSamplers(0,1,sampler.GetAddressOf());
+        c->PSSetShaderResources(0,1,maskView.GetAddressOf());
+        c->PSSetShaderResources(5,1,&env);
+        MaterialCapture::Pending pending;
+        capture.sample(c,pending);
+        c->ClearState();game.wait();capture.resolve(c);
+        return capture.take(c,pending,read);
+    };
+    auto exact=run(cubeView.Get());
+    expect(exact && !exact->program->needsDiffuse && exact->program->cubes==(1u<<5) &&
+           exact->textures[5] && exact->textures[5]->cubeMips==2,"Solid polished material was simplified");
+    auto count=capture.takeSubstitutes();
+    expect(count.polished==1 && !count.simple && !count.missed,"Polished draw miscounted");
+    const auto clip=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;mesh.parts={{0,clip}};
+    auto centre=[&](std::shared_ptr<Material> m) {
+        auto part=solid;part.material=std::move(m);
+        // Sample the middle of the environment's front face.
+        std::vector<Snapshot> batch{part};
+        capture.finishDiffuse(batch);
+        Replay xr({solid});
+        xr.native.init(xr.gpu.Get(),batch,mesh);
+        expect(xr.native.count()==1 && !xr.native.failed(),"Polished part was rejected");
+        Eye eye;eye.up=1;eye.down=-1;
+        auto* ctx=xr.ctx.Get();
+        xr.native.draw(ctx,xr.target.Get(),w,h,eye);
+        ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read polished part");
+        Pixel best{};unsigned seen=0;
+        for(UINT y=0;y<h;++y) for(UINT x=0;x<w;++x) {
+            const auto p=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+y*data.RowPitch)[x];
+            if(p.r+p.g+p.b>30) {best=p;++seen;}
+        }
+        ctx->Unmap(xr.stage.Get(),0);
+        expect(seen>50,"Polished part is missing");
+        return best;
+    };
+    auto shown=centre(exact);
+    expect(shown.g>200 && shown.r<20 && shown.b<20,"Wrong level or colour from the compressed cube");
+    auto simple=run(nullptr);
+    expect(simple && simple->program->needsDiffuse,"No fallback without the cube");
+    count=capture.takeSubstitutes();
+    expect(count.missed==1 && count.simple==1,"Fallback miscounted");
+    shown=centre(simple);
+    expect(std::abs(int(shown.r)-int(shown.b))<8 && shown.r>40,"Dye mask is still red");
+    std::puts("PASS: solid polished part keeps its shader and compressed cube, and a mask never reads as red.");
+}
+
 void transparentPane(const Snapshot& solid) {
     // All vertices are outside the desktop projection, above its top
     // plane. A wider headset must still see the correct reflection mip.
@@ -1946,6 +2034,60 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     }
 }
 
+// Draw the real thing between two poses. The picture has to sit between
+// them, end exactly on the newer one, and follow the seat when it is the
+// player's own part. 20 pixels are .16 m at this depth.
+void betweenPoses(const Snapshot& base) {
+    auto actor=base;
+    actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+    actor.animationSlot=3;
+    actor.cb.resize(512);
+    SurfaceMesh mesh;
+    mesh.parts={{0,ClipSource::perspective(lens,1,n,f)}};
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->reference=mesh.parts[0].source;
+    feed->select({actor},mesh,{});
+    feed->cohort[3]=1;
+    Replay xr({base});
+    xr.native.init(xr.gpu.Get(),{actor},mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
+    const auto center=centre(xr.draw(0,false),true);
+    good_render::Camera camera{};
+    camera.front[2]=1;camera.up[1]=1;camera.aspect=float(w)/h;camera.fov=2*std::atan(lens.tanY);
+    auto update=[&](float x,unsigned ordinal,uint64_t time,float orbit) {
+        auto pose=std::make_shared<AnimationFrame>();
+        pose->time=time;pose->clock=double(time);pose->ordinal=ordinal;
+        pose->player={{x,0,2},true};pose->camera=camera;pose->camera.position[0]=orbit;
+        auto constants=actor.cb;
+        const auto projection=DirectX::XMMatrixPerspectiveFovLH(camera.fov,camera.aspect,n,f);
+        DirectX::XMFLOAT4X4 moved;
+        DirectX::XMStoreFloat4x4(&moved,DirectX::XMMatrixTranslation(x-orbit,0,0)*projection);
+        std::memcpy(constants.data(),&moved,sizeof moved);
+        expect(pose->place(3,constants.data(),UINT(constants.size())),"Pack a moving pose");
+        std::atomic_store(&feed->latest,std::shared_ptr<const AnimationFrame>(pose));
+    };
+    const WalkAvatar start{{0,0,2},true};
+    auto at=[&] {return centre(xr.draw(0,false,nullptr,true),true)-center;};
+    update(0,1,1010,.3f);
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1020,1020);
+    expect(std::abs(at())<.05,"First pose moved");
+    update(.16f,2,1050,-.2f);
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1060,1060);
+    const float span=xr.native.poseMotion().span;
+    expect(xr.native.poseMotion().blended==1 && span>10 && span<100 && std::abs(at())<.05,"Did not start from the shown pose");
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1070,1060+span/2);
+    expect(std::abs(at()-10)<.05,"Not halfway between the two poses");
+    // The seat of this pair is 8 cm further than the shown body.
+    const WalkAvatar seat{{.16f,0,2},true};
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1070,1060+span/2,&seat);
+    expect(std::abs(at()-20)<.05,"The player's body left the seat");
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1115,1061+span);
+    expect(std::abs(at()-20)<.05,"Did not finish on the captured pose");
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1116,1200,&seat);
+    expect(std::abs(at()-20)<.05,"A resting body was displaced");
+    expect(std::abs(centre(xr.draw(0,false),true)-center)<.05,"Blending changed the reference scene");
+    std::puts("PASS: rendered pose between two samples, exact end, player on the seat, original reference.");
+}
+
 void betweenScenes(const Snapshot& base) {
     auto actor=base;
     actor.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
@@ -2050,6 +2192,8 @@ void run() {
     streamedActor(draws.front());
     particleMotion(draws.front());
     transparentPane(draws.front());
+    polishedPart(draws.front());
+    betweenPoses(draws.front());
     lightDepth(draws.front());
     Replay replay(draws);
     const auto left=replay.draw(-.032f,false);
@@ -2090,6 +2234,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
+    if(argc==2 && !std::strcmp(argv[1],"--polished")) {polishedPart(fixture());betweenPoses(fixture());return 0;}
     if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");

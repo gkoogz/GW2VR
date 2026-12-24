@@ -1,6 +1,8 @@
 #pragma once
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <utility>
 
@@ -20,6 +22,16 @@ public:
         return true;
     }
 };
+// Which part of a pair uses the GPU. The same timed pairs carry a stamp
+// between their stages. Both eyes add up. Reported as the mean per pair.
+struct GpuParts {
+    static constexpr unsigned limit=23;
+    static constexpr const char* names[limit]{"other","acquire","source view","light match","light tiles","planes 1","planes 2",
+        "source end","mirror depth","solid","sky","recovery","light setup","light","background","mirror","glass",
+        "effects","late setup","late","resolve","interface","last"};
+    std::array<float,limit> ms{};
+    unsigned pairs{};
+};
 // One query set on the private headset device. Time only commands for
 // the two eye draws, including any GPU scheduling gap between them.
 // Skip a sample if the previous result isn't ready. Never wait or flush.
@@ -35,6 +47,13 @@ private:
     StereoSampleInterval interval_;
     bool unavailable_{},pending_{},active_{};
     float measured_{};
+    static constexpr unsigned marks=48;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Query>,marks> mark_;
+    std::array<uint8_t,marks> part_{};
+    unsigned used_{};
+    ID3D11DeviceContext* recording_{};
+    GpuParts parts_{};
+    inline static thread_local StereoGpuTime* current_{};
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
         ctx->GetDevice(&dev);
@@ -63,6 +82,18 @@ private:
         if(b!=S_OK) {++counts_.failed;return;}
         if(generation!=generation_) {++counts_.old;return;}
         if(last<=first) {++counts_.invalid;return;}
+        UINT64 before=first;
+        bool whole=used_>0;
+        std::array<float,GpuParts::limit> span{};
+        for(unsigned i=0;i<used_ && whole;++i) {
+            UINT64 at{};
+            whole=ctx->GetData(mark_[i].Get(),&at,sizeof at,flags)==S_OK && at>=before;
+            if(whole) {span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));before=at;}
+        }
+        if(whole) {
+            for(unsigned i=0;i<GpuParts::limit;++i) parts_.ms[i]+=span[i];
+            ++parts_.pairs;
+        }
         measuredTag_=tag_;
         measured_=float(1000.*double(last-first)/double(freq.Frequency));
         ++counts_.delivered;
@@ -79,8 +110,32 @@ public:
         ++counts_.submitted;
         ctx->Begin(clock_.Get());
         ctx->End(start_.Get());
+        used_=0;recording_=ctx;current_=this;
+    }
+    // The stage that just ended. Free unless this very pair is timed.
+    static void mark(unsigned part) noexcept {
+        if(auto* t=current_) t->stamp(part);
+    }
+    void stamp(unsigned part) noexcept {
+        if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
+        auto& q=mark_[used_];
+        if(!q) {
+            Microsoft::WRL::ComPtr<ID3D11Device> dev;
+            recording_->GetDevice(&dev);
+            const D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP,0};
+            if(FAILED(dev->CreateQuery(&d,&q))) return;
+        }
+        recording_->End(q.Get());
+        part_[used_++]=uint8_t(part);
+    }
+    GpuParts takeParts() noexcept {
+        auto out=std::exchange(parts_,{});
+        if(out.pairs) for(auto& v:out.ms) v/=float(out.pairs);
+        return out;
     }
     void finish(ID3D11DeviceContext* ctx) noexcept {
+        if(current_==this) current_=nullptr;
+        recording_=nullptr;
         if(!active_) return;
         ctx->End(end_.Get());
         ctx->End(clock_.Get());

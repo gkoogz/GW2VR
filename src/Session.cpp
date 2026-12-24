@@ -5,6 +5,8 @@
 #include "Heading.h"
 #include "Surround.h"
 #include "Scene.h"
+#include "VrStage.h"
+#include "DeskWindow.h"
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
@@ -16,6 +18,7 @@
 #include <openxr/openxr_platform.h>
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
+#include "PointerPace.h"
 #include "ImportWindow.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
@@ -166,6 +169,14 @@ struct Runtime {
     Project project;
     Heading heading;
     Surround surround;
+    INT gpuPriority{};
+    DeskWindow deskWindow;
+    bool passthrough{};
+    unsigned openings{}; // eyes of this pair with the opening
+    void openDesk(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
+        if(s.keyboard && passthrough && deskWindow.init(device.Get()))
+            openings+=deskWindow.draw(ctx.Get(),rt,w,h,seat,s.worldScale,s.keyboardPlace);
+    }
 #ifdef GW2VR_SIM
     ProbeEyes probe;
 #elif defined(GW2VR_LAB)
@@ -189,6 +200,13 @@ struct Runtime {
     Scene scene;
     bool sceneReady = false, projectReady = false;
     XrViewConfigurationView sizes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    // Curved panes in the headset. The pane picture is a private copy, so
+    // it survives while the game's own image changes underneath.
+    CurvedScreen screen;
+    ScreenImage pane;
+    MenuFeed::Reader windows;
+    uint64_t paneSequence=0;
+    float paneX=-1,paneY=-1;
     EyeLimits eyeLimits{};
     EyeSizePair submitted{}, rejected{};
     Target eyes[2];
@@ -240,6 +258,13 @@ struct Runtime {
         xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
             2, &viewCount, sizes), "Get headset eye dimensions");
         if (viewCount != 2) throw std::runtime_error("This build requires two headset views.");
+        {
+            XrEnvironmentBlendMode modes[8]{};
+            uint32_t count=0;
+            passthrough=XR_SUCCEEDED(xrEnumerateEnvironmentBlendModes(instance,sys,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                                                     8,&count,modes)) &&
+                std::find(modes,modes+std::min(count,8u),XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND)!=modes+std::min(count,8u);
+        }
         for(unsigned i=0;i<2;++i) {
             const auto& v=sizes[i];
             const auto& g=props.graphicsProperties;
@@ -274,6 +299,12 @@ struct Runtime {
             D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4, D3D11_SDK_VERSION, &device, &level, &ctx),
             "Create private headset device");
         if (level < req.minFeatureLevel) throw std::runtime_error("GPU feature level below headset minimum.");
+        // The game and the headset share one GPU. The game waits at its own
+        // frame limit, while a late eye is seen at once as a stutter. Ask
+        // for the eyes to go first. A driver may refuse, that is harmless.
+        ComPtr<IDXGIDevice> scheduler;
+        if(SUCCEEDED(device.As(&scheduler)) && SUCCEEDED(scheduler->SetGPUThreadPriority(5)))
+            scheduler->GetGPUThreadPriority(&gpuPriority);
         blit.init(device.Get());
         XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
         binding.device = device.Get();
@@ -361,10 +392,101 @@ struct Runtime {
         headSample.publish(ticket,stamp,anchor.yaw,q.x,q.y,q.z,q.w,when);
     }
 
+    // Everything that belongs in front of the finished world, for one eye.
+    // Same sheet and seat as the game HUD, whatever the scene is doing.
+    void foreground(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& settings,
+               VrStage::View stage,bool menus) {
+        if(!stage.covered() && !menus) return;
+        if(!screen.init(device.Get())) return;
+        CurvedScreen::Sheet sheet;
+        const auto place=[&] {
+            sheet.panel=HudPlacement::fit(float(sheet.width)/sheet.height,settings.hudSize,settings.skillDrop,settings.hudCurve);
+            sheet.scale=settings.worldScale;
+        };
+        if(menus && stage.pane<1 && windows.sheet(sheet)) {
+            place();
+            sheet.opacity=1-stage.pane;
+            screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
+        }
+        screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
+        if(stage.pane>0 && pane) {
+            // These pictures already include the game's UI and Nexus.
+            sheet={};
+            sheet.image=pane.view();sheet.width=pane.width();sheet.height=pane.height();
+            place();
+            sheet.opacity=stage.pane;
+            sheet.cursorX=paneX;sheet.cursorY=paneY;
+            screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
+        }
+    }
+    static void submitEye(XrCompositionLayerProjectionView& out,const XrView& view,const Target& target) {
+        out.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+        // The compositor needs the actual predicted LOCAL poses, even
+        // though the renderer uses the recentered game coordinate system.
+        out.pose = view.pose;
+        out.fov = view.fov;
+        out.subImage.swapchain = target.swap;
+        out.subImage.imageRect.extent = {int32_t(target.width), int32_t(target.height)};
+    }
+
     enum class Views { LostTracking, WaitingForPair, Projected };
+    // A head-tracked pair with no live world. The last scene is drawn again
+    // at the new pose when it is still valid, otherwise only the room is.
+    // This never feeds the camera, the pointer or the geometry handshake.
+    Views renderStage(XrTime when,const Anchor& anchor,const Settings& settings,VrStage::View stage,
+                      XrCompositionLayerProjectionView (&views)[2]) {
+        prepareProjection(settings);
+        XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
+        locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        locate.displayTime=when;
+        locate.space=local;
+        XrViewState flags{XR_TYPE_VIEW_STATE};
+        XrView poses[2]{{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
+        uint32_t count=0;
+        xr(xrLocateViews(session,&locate,&flags,2,&count,poses),"Locate eyes");
+        constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
+        if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
+        const Eye seats[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
+        // The room hides an exact amount of the scene. Skip a scene that
+        // could not be seen at all, for example under a loading picture.
+        bool scene=false;
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+        scene=stage.room<1 && materialEyes.hold(seats[0],seats[1]);
+        const bool adaptive=scene && settings.adaptiveWorld && materialEyes.canResolveWorld();
+        const bool scaled=adaptive && budget.percent()<100 && budget.world().eye[0].valid() &&
+            sceneBuffer.prepare(device.Get(),format,budget.world());
+#endif
+        if(!scene) stage.room=1;
+        for(unsigned i=0;i<2;++i) {
+            auto& target=projected[i];
+            const unsigned w=target.width,h=target.height;
+            target.draw([&](ID3D11RenderTargetView* rt) {
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                if(scene) {
+                    auto eye=seats[i];
+                    if(settings.lockHeading) materialEyes.align(eye);
+                    materialEyes.lensCover(i,adaptive ? visibility.forEye(session,i,poses[i].fov):nullptr);
+                    materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
+                                      scaled?sceneBuffer.get(i):WorldSurface::Target{});
+                } else
+#endif
+                {
+                    constexpr float black[]{0,0,0,1};
+                    ctx->ClearRenderTargetView(rt,black);
+                }
+                foreground(rt,w,h,seats[i],settings,stage,false);
+                openDesk(rt,w,h,seats[i],settings);
+            });
+            submitEye(views[i],poses[i],target);
+        }
+        ctx->Flush();
+        return Views::Projected;
+    }
+
     Views renderViews(XrTime when, const Anchor& anchor, const Settings& settings, Sample& frame,Bridge& bridge,
                      XrCompositionLayerProjectionView (&views)[2], float& coverage, uint64_t ticket,
-                     [[maybe_unused]] bool geometrySelected) {
+                     [[maybe_unused]] bool geometrySelected,
+                     [[maybe_unused]] VrStage::View stage={}) {
         // Import the previous frame and adopt prepared resources before
         // locating the eyes, so rendering uses the latest predicted pose.
 #ifdef GW2VR_SIM
@@ -443,6 +565,15 @@ struct Runtime {
             pointerRig.store(rig);
             if(settings.worldCursor) {
                 pointer.info=frame.info;
+                // The game samples its mouse once per frame. Read the hand
+                // again for this pair, so the pointer keeps the headset's
+                // rate. Clicks still use the game's own queue.
+                float u,v;
+                const auto now=livePointer.load();
+                if(now && pointer.info.mapped && pointer.info.grid &&
+                   now(pointer.info.generation,u,v)) {
+                    pointer.info.grid.x=u;pointer.info.grid.y=v;
+                }
                 // The original hand owns GUI pixels. A panel can be
                 // clickable even when the projected terrain is behind
                 // the eye or no longer has a valid depth sample.
@@ -519,6 +650,8 @@ struct Runtime {
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
+                    foreground(rt,w,h,recordedEye,settings,stage,settings.menus);
+                    openDesk(rt,w,h,recordedEye,settings);
                     return;
                 }
 #endif
@@ -533,14 +666,7 @@ struct Runtime {
 #endif
                 }
             });
-            auto& out = views[i];
-            out.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
-            // The compositor needs the actual predicted LOCAL poses, even
-            // though the renderer uses the recentered game coordinate system.
-            out.pose = poses[i].pose;
-            out.fov = poses[i].fov;
-            out.subImage.swapchain = target.swap;
-            out.subImage.imageRect.extent = {int32_t(w), int32_t(h)};
+            submitEye(views[i],poses[i],target);
         }
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
@@ -565,6 +691,7 @@ void Session::start(LUID adapter, const Settings& settings) {
     join();
     headSample.invalidate();
     bridge.reset();
+    menus.reset();
     configure(settings);
     {
         std::lock_guard guard(lock_);
@@ -599,6 +726,9 @@ void Session::message(const std::string& m, bool error) {
 
 void Session::run(LUID adapter) {
     try {
+        // Mostly waiting. When a display slot opens it must not queue
+        // behind the game's worker threads.
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST);
         Runtime r;
         r.init(adapter);
 #ifdef GW2VR_LAB
@@ -611,6 +741,7 @@ void Session::run(LUID adapter) {
             std::lock_guard guard(lock_);
             state_.headset = r.props.systemName;
             state_.eyeLimits = r.eyeLimits;
+            state_.passthrough = r.passthrough;
             s = settings_;
         }
         r.prepare(s);
@@ -619,6 +750,8 @@ void Session::run(LUID adapter) {
         auto deadline = std::chrono::steady_clock::time_point::max();
         Bridge::Reader reader;
         TravelScreen travel;
+        VrStage stage;
+        bool wasLive=false,entered=false;
         Anchor anchor;
         uint64_t lastSequence = 0, lastWorldGeneration = 0;
         Settings previous{};
@@ -713,7 +846,10 @@ void Session::run(LUID adapter) {
             XrCompositionLayerQuad quads[2]{};
             XrCompositionLayerProjectionView views[2]{};
             XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-            bool projected = false, trackingLost = false, waitingForGame = false;
+            // projected means a live world. staged is a head-tracked pair
+            // that shows the map, a loading picture or a held scene.
+            bool projected = false, staged = false, trackingLost = false, waitingForGame = false;
+            r.openings=0;
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
             bool worldReady=false;
             float coverage = 0;
@@ -761,10 +897,34 @@ void Session::run(LUID adapter) {
 #endif
                 }
                 lastWorldGeneration=frame.info.generation;
+                VrStage::View look{};
+                if(geometrySelected && anchor.valid) {
+                    const auto now=GetTickCount64();
+                    bool scene=false;
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                    scene=r.materialEyes.canHold();
+                    r.windows.update(menus,r.device.Get(),r.ctx.Get());
+#endif
+                    look=stage.step({frame.info.panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
+                                     wasLive,scene,now});
+                    if(stage.takesImage()) {
+                        if(r.paneSequence!=frame.info.sequence && r.pane.store(r.device.Get(),r.ctx.Get(),frame.color.Get())) {
+                            r.paneSequence=frame.info.sequence;
+                            if(frame.info.panel==GamePanel::Loading)
+                                travel.presented(frame.info.width,frame.info.height,frame.info.sequence,now);
+                        }
+                        r.paneX=frame.info.cursorX;r.paneY=frame.info.cursorY;
+                    } else r.paneX=r.paneY=-1;
+                } else {
+                    stage.reset();
+                    r.pane.reset();
+                    r.paneSequence=0;
+                    entered=false;
+                }
                 if (anchor.valid && (s.demo || (s.immersive && frame.info.lens.valid() &&
                     frame.info.zFar > 0 && source))) {
                     const auto result=r.renderViews(end.displayTime,anchor,s,reader.frame,bridge,views,coverage,ticket,
-                                                    geometrySelected);
+                                                    geometrySelected,look);
                     trackingLost=result==Runtime::Views::LostTracking;
                     projected=result==Runtime::Views::Projected;
                     worldReady=!trackingLost && !s.demo;
@@ -783,19 +943,36 @@ void Session::run(LUID adapter) {
 #endif
                 const bool hold=travel.hold(geometrySelected,ready,!!frame.color,
                                             frame.info.panel,GetTickCount64(),materialsReady);
-                if (hold) projected=false;
-                if (projected) {
+                // The live pair is complete but still covered by the loading
+                // picture. Nothing may treat it as visible.
+                if (hold && projected) {projected=false;staged=true;}
+                // Once there was something to see, never leave the headset
+                // empty while the game stalls or changes worlds.
+                entered=geometrySelected && (entered || projected || staged || r.pane);
+                if (entered && !projected && !staged && !trackingLost && anchor.valid) {
+                    const auto result=r.renderStage(end.displayTime,anchor,s,look,views);
+                    trackingLost=result==Runtime::Views::LostTracking;
+                    staged=result==Runtime::Views::Projected;
+                }
+                wasLive=projected;
+                if (projected || staged) {
                     projection.space = r.local;
                     projection.viewCount = 2;
                     projection.views = views;
+                    // Blend only when both eyes of this very pair carry the
+                    // opening. Every other picture stays opaque.
+                    if(r.openings==2) {
+                        projection.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                        end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+                    }
                     layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
                     end.layerCount = 1;
                 }
-                if (!projected && !trackingLost && anchor.valid && (frame.color || hold)) {
-                    headSample.invalidate();
+                if (!projected) headSample.invalidate();
+                if (!projected && !staged && !geometrySelected && !trackingLost && anchor.valid && frame.color) {
                     const auto& lim = r.props.graphicsProperties;
                     const auto& f = frame.info;
-                    const unsigned width=hold?travel.width:f.width, height=hold?travel.height:f.height;
+                    const unsigned width=f.width, height=f.height;
                     const float scale = std::min({1.f, float(lim.maxSwapchainImageWidth) / width,
                                                    float(lim.maxSwapchainImageHeight) / height});
                     const unsigned w = std::max(1u, unsigned(width * scale));
@@ -803,9 +980,9 @@ void Session::run(LUID adapter) {
                     bool stereo = !s.immersive && s.stereo && s.strength > 0 && f.zFar > 0 && lim.maxLayerCount >= 2;
                     // The compositor can reuse the last released images between game frames.
                     // Placement changes need only new poses, not another shader pass.
-                    bool redraw = !hold && (lastSequence != f.sequence || wasStereo != stereo ||
+                    bool redraw = lastSequence != f.sequence || wasStereo != stereo ||
                                   previous.cursor != s.cursor || previous.strength != s.strength ||
-                                  previous.focus != s.focus);
+                                  previous.focus != s.focus;
                     end.layerCount = stereo ? 2 : 1;
                     for (uint32_t i = 0; i < end.layerCount; ++i) {
                         auto& eye = r.eyes[i];
@@ -837,14 +1014,10 @@ void Session::run(LUID adapter) {
                     }
                     if (redraw) {
                         r.ctx->Flush();
-                        if(geometrySelected && f.panel==GamePanel::Loading)
-                            travel.presented(width,height,f.sequence,GetTickCount64());
                         lastSequence = f.sequence;
                         previous = s;
                         wasStereo = stereo;
                     }
-                } else if (!projected) {
-                    headSample.invalidate();
                 }
             }
 #ifdef GW2VR_EYE_AUDIT
@@ -900,26 +1073,27 @@ void Session::run(LUID adapter) {
             if(!time.shouldRender && !closing) {
                 std::lock_guard guard(lock_);
                 state_.message="Headset display paused";
-                state_.worldReady=state_.projected=state_.stereo=state_.headingActive=false;
+                state_.worldReady=state_.projected=state_.stereo=state_.stage=state_.headingActive=false;
                 state_.remembered=0;
                 state_.coverage=0;
                 continue;
             }
 #endif
-            if (trackingLost || !anchor.valid || waitingForGame) {
+            if (trackingLost || !anchor.valid || (waitingForGame && !staged)) {
                 std::lock_guard guard(lock_);
                 state_.message = waitingForGame ? "Waiting for a fresh game frame..." : "Waiting for headset tracking...";
-                state_.worldReady = state_.projected = state_.stereo = false;
+                state_.worldReady = state_.projected = state_.stereo = state_.stage = false;
                 state_.headingActive = false;
                 state_.remembered = 0;
                 state_.coverage = 0;
             } else if (end.layerCount) {
                 std::lock_guard guard(lock_);
                 state_.projected = projected;
+                state_.stage = staged;
                 state_.worldReady = worldReady;
                 state_.headingActive = projected && r.headingActive;
                 state_.remembered = projected ? r.surround.count() : 0;
-                state_.stereo = projected || end.layerCount == 2;
+                state_.stereo = projected || staged || end.layerCount == 2;
                 state_.coverage = coverage;
                 const Lens lens = reader.frame.info.lens;
                 state_.horizontalFov = 114.59156f * std::atan(lens.tanX);
@@ -932,6 +1106,8 @@ void Session::run(LUID adapter) {
                     state_.pacing=window;
 #ifndef GW2VR_EYE_AUDIT
                     state_.gpuQueries=r.gpuTime.counts();
+                    state_.gpuParts=r.gpuTime.takeParts();
+                    state_.gpuPriority=r.gpuPriority;
 #endif
                 }
                 if(!geometrySelected || !projected) state_.pacing={};
@@ -942,10 +1118,17 @@ void Session::run(LUID adapter) {
                     state_.headingActive=state_.headingActive && lab::avatarActive;
                 }
 #endif
-                const auto& output = projected ? r.projected[0] : r.eyes[0];
+                const auto& output = projected || staged ? r.projected[0] : r.eyes[0];
                 state_.width = output.width;
                 state_.height = output.height;
                 ++state_.presented;
+                if (staged) {
+                    ++state_.stagePairs;
+                    for (const auto& view:views) {
+                        const auto size=view.subImage.imageRect.extent;
+                        state_.stagePixels+=uint64_t(size.width)*uint64_t(size.height);
+                    }
+                }
                 if (projected) {
                     state_.submitted=r.submitted;
 #ifdef GW2VR_LAB

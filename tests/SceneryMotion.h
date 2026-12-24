@@ -9,19 +9,30 @@ namespace vr::scenery {
 // The scene builder gets only short-lived permits, never uniform data.
 struct MotionPermits {
     using Id=uint64_t;
-    struct Entry {Id id{};bool used{};};
+    struct Entry {Id id{};bool used{},resident{};};
     std::vector<Id> tags;
     std::vector<Entry> absent;
     bool active{};
     static constexpr unsigned duration=12000;
     Id tag(unsigned i) const noexcept {return i<tags.size()?tags[i]:0;}
-    bool claim(Id id) noexcept {
-        if(!id) return false;
+    Entry* find(Id id) noexcept {
+        if(!id) return nullptr;
         auto it=std::lower_bound(absent.begin(),absent.end(),id,
             [](const Entry& e,Id key){return e.id<key;});
-        if(it==absent.end() || it->id!=id || it->used) return false;
-        it->used=true;
+        return it!=absent.end() && it->id==id ? &*it : nullptr;
+    }
+    bool claim(Id id) noexcept {
+        auto* e=find(id);
+        if(!e || e->used) return false;
+        e->used=true;
         return true;
+    }
+    // Decide which missing surfaces no saved view can supply, before
+    // spending memory on another one.
+    void resident(Id id) noexcept {if(auto* e=find(id)) e->resident=true;}
+    bool needs(Id id) noexcept {
+        const auto* e=find(id);
+        return e && !e->resident;
     }
 };
 
@@ -73,7 +84,7 @@ class MotionHistory {
     // A group with too many otherwise indistinguishable placements is
     // live-only. This bounds all matching work even in a crowd.
     static constexpr unsigned groupLimit=32;
-    static constexpr unsigned capacity=3840;
+    static constexpr unsigned capacity=3840,replacementMs=1600;
     struct Record {
         Id shape{},id{};
         ObjectSpace pose{};
@@ -93,6 +104,9 @@ class MotionHistory {
     };
     std::vector<Record> before_,after_;
     std::vector<Item> samples_;
+    struct Placed {const RigidBlock* block{};uint64_t first{};bool present{};};
+    std::vector<Placed> placed_;
+    std::vector<unsigned> missing_;
     uint64_t previous_{},nextId_{};
     unsigned sequence_{};
     Point previousFeet_{};
@@ -114,6 +128,23 @@ class MotionHistory {
         if(a.pose.row!=b.pose.row) return 0;
         return a.matches & (unsigned(a.pose.a==b.pose.a) | (unsigned(a.pose.b==b.pose.b)<<1));
     }
+    // A changed level of detail is a new shape at exactly the same
+    // placement. Showing both would make the surface flicker. Geometry
+    // baked in world space shares one placement, which proves nothing.
+    static bool placed(const RigidBlock& b) noexcept {return b.translation().norm2()>1.f;}
+    static bool blockLess(const Placed& a,const Placed& b) noexcept {return a.block->data<b.block->data;}
+    static const RigidBlock& still(const Record& r) noexcept {return r.matches==1?r.pose.a:r.pose.b;}
+    bool replaced(const Record& r) const noexcept {
+        const auto& block=still(r);
+        if(!placed(block)) return false;
+        const auto range=std::equal_range(placed_.begin(),placed_.end(),Placed{&block},blockLess);
+        // Many surfaces at one origin are parts of a building or a map
+        // tile. One entering the view says nothing about another.
+        if(range.second-range.first>4) return false;
+        return std::any_of(range.first,range.second,[&](const Placed& p){
+            return p.present && p.first+replacementMs>=r.seen;
+        });
+    }
 public:
     void reset() noexcept {
         previous_=sequence_=0;
@@ -133,10 +164,9 @@ public:
         }
         if(sequence!=sequence_+1 || now<previous_ || now-previous_>400 ||
            !nearPoint(feet,previousFeet_,6.f)) reset();
-        const auto prior=previous_;
         previous_=now;sequence_=sequence;previousFeet_=feet;
         out.tags.resize(draws.size());
-        after_.clear();samples_.clear();
+        after_.clear();samples_.clear();placed_.clear();missing_.clear();
         for(const auto& part:mesh.parts) {
             if(part.draw>=draws.size()) continue;
             const auto& s=draws[part.draw];
@@ -186,9 +216,10 @@ public:
                     next=before_[found];
                     next.matches=bits;
                     next.baseline|=!nearPoint(next.eye,view.p,.09f) || !nearPoint(next.direction,view.z,.006f);
-                    // A returning object must never revive a copy made
-                    // before it disappeared, even if it came to rest again.
-                    if(next.seen!=prior) next.id=++nextId_;
+                    // GW2 can drop and restore the same surface several
+                    // times in one turn. Its matrix still matches exactly,
+                    // so copies saved before the gap have the right shape
+                    // and place. Any other matrix starts a new identity.
                 }
                 next.seen=now;next.feet=feet;
                 ++next.samples;
@@ -201,9 +232,24 @@ public:
                 const auto& r=before_[j];
                 if(!r.ready() || now-r.seen>MotionPermits::duration || !nearPoint(r.feet,feet,25.f) ||
                    after_.size()>=capacity) continue;
+                missing_.push_back(unsigned(after_.size()));
                 after_.push_back(r);
-                out.absent.push_back({r.id});
             }
+        }
+        if(!missing_.empty()) {
+            // Until the camera has moved, either block of a new surface
+            // can be the one that stays still.
+            for(const auto& r:after_) for(unsigned k=0;k<2;++k) if(r.matches&(1u<<k)) {
+                const auto& block=k?r.pose.b:r.pose.a;
+                if(placed(block)) placed_.push_back({&block,r.first,r.seen==now});
+            }
+            std::sort(placed_.begin(),placed_.end(),blockLess);
+            for(auto i:missing_) {
+                if(replaced(after_[i])) after_[i].samples=0; // retire below
+                else out.absent.push_back({after_[i].id});
+            }
+            after_.erase(std::remove_if(after_.begin(),after_.end(),[](const Record& r){return !r.samples;}),after_.end());
+            placed_.clear();
         }
         before_.swap(after_);
         std::sort(out.absent.begin(),out.absent.end(),[](auto& l,auto& r){return l.id<r.id;});

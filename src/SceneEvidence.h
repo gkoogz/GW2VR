@@ -89,7 +89,17 @@ struct InputEvidence {
         }
     }
 };
+// How characters moved between the game's own poses.
+struct MotionEvidence {
+    unsigned pairs{},blended{},seated{},snapped{};
+    float carry{},span{};
+    void add(const MotionEvidence& m) noexcept {
+        pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
+        carry=std::max(carry,m.carry);span+=m.span;
+    }
+};
 struct Evidence {
+    MotionEvidence motion;
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
@@ -98,7 +108,7 @@ struct Evidence {
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
-        fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
+        motion.add(e.motion);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;

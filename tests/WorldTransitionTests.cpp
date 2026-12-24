@@ -5,6 +5,7 @@
 #include "TestDevice.h"
 #include "SessionResources.h"
 #include "FakeXR.h"
+#include "VrStage.h"
 #include "LabControl.h"
 #include "DrawFixture.h"
 #include <dxgi1_2.h>
@@ -449,6 +450,7 @@ struct Host {
         takeBatch();
         drawsurvey::batch.releaseExports();
     }
+    float mapOpen=1;
     void geometry() {control.selectGeometry();xr.selectGeometry(control.wantsGeometry());}
     void depth() {control.selectDepth();xr.selectGeometry(control.wantsGeometry());}
     void post(Frame frame) {
@@ -554,6 +556,7 @@ struct Host {
         }
         if(control.pendingStart) xr.bridge.recenterDesk();
         ViewMotion motion{};
+        motion.panelOpen=mapOpen;
         if(playerHud && control.currentPair() && display.projected) {
             motion.nativePair=true;
             motion.hud=playerHud->next(scene.camera,xr.bridge.generation());
@@ -630,22 +633,57 @@ struct Host {
         fake::Frame result;
         until(frame,[&]{
             result=fake::lastFrame();
-            return result.token==token && result.layer==layer;
+            // A projection can also carry the map or a loading picture.
+            return result.token==token && result.layer==layer &&
+                   (layer!=fake::Layer::Projection || (xr.status().projected && !xr.status().stage));
         },"Requested image missing",selected);
+        return result;
+    }
+    // Live world pairs only, never the map or a loading picture.
+    uint64_t worlds() {return xr.status().projectionPairs;}
+    // The current headset image at a pose, without another game frame.
+    fake::Frame look(fake::Head pose={}) {
+        const int token=fake::setHead(pose);
+        const auto start=GetTickCount64();
+        fake::Frame result;
+        do {
+            expect(GetTickCount64()-start<5500 && fake::valid(),"The headset stopped with the game");
+            Sleep(4);
+            result=fake::lastFrame();
+        } while(result.token!=token);
+        return result;
+    }
+    fake::Frame covered(Frame frame,fake::Head pose={}) {
+        const int token=fake::setHead(pose);
+        fake::Frame result;
+        until(frame,[&]{
+            result=fake::lastFrame();
+            return result.token==token && result.layer==fake::Layer::Projection && xr.status().stage;
+        },"No head-tracked map or loading picture");
         return result;
     }
     uint64_t flat(Frame frame) {
         const auto previous=xr.bridge.copied.load();
         until(frame,[&]{return xr.bridge.copied>=previous+2 && !xr.status().projected && !lab::shown &&
-                              fake::lastFrame().layer==fake::Layer::Mono;},
+                              xr.status().stage && fake::lastFrame().layer==fake::Layer::Projection;},
               "Did not enter the map or loading screen");
-        const int projected=fake::projectionFrames(), stereo=fake::stereoFrames();
-        auto a=picture(frame,fake::Layer::Mono);
-        auto b=picture(frame,fake::Layer::Mono,{.31f,-.18f,.12f});
-        expect(a.left && a.left==b.left && !control.canSteer(true),"Game screen or steering moved under map");
-        expect(fake::projectionFrames()==projected && fake::stereoFrames()==stereo,
-               "A world projection slipped through the map");
-        return a.left;
+        const auto world=worlds();
+        const int mono=fake::monoFrames(),stereo=fake::stereoFrames();
+        // Let the pane finish fading, then require a stable picture that
+        // still follows the head in both eyes.
+        auto a=covered(frame);
+        for(int i=0;i<40;++i) {
+            const auto next=covered(frame);
+            const bool same=next.left==a.left && next.right==a.right;
+            a=next;
+            if(same && i>2) break;
+        }
+        const auto b=covered(frame,{.31f,-.18f,.12f});
+        expect(a.left && a.left!=b.left && a.left!=a.right && !control.canSteer(true),
+               "Map lost head tracking or kept steering");
+        expect(worlds()==world && fake::monoFrames()==mono && fake::stereoFrames()==stereo,
+               "A world projection or a flat screen slipped through the map");
+        return covered(frame).left;
     }
     void play(unsigned minimum=1) {
         until(Frame::World,[&]{
@@ -710,8 +748,8 @@ void travelSoak(ID3D11Device* gpu) {
     h.xr.requestStop();h.xr.join();
     const auto totals=h.xr.status();
     expect(!totals.error && fake::clean(),"Travel loop left an XR object");
-    expect(totals.projectionPairs==uint64_t(fake::projectionFrames()) &&
-           totals.projectionPixels==fake::projectionPixels() && totals.presented>totals.projectionPairs,
+    expect(totals.projectionPairs+totals.stagePairs==uint64_t(fake::projectionFrames()) &&
+           totals.projectionPixels+totals.stagePixels==fake::projectionPixels() && totals.presented>totals.projectionPairs,
            "Map or loading screen counted as a projection");
     std::printf("PASS: 40 world loads, %u calibrations, %u posts, %d headset frames.\n",h.visits,h.serial,fake::frames());
 }
@@ -755,8 +793,8 @@ void idleSoak(ID3D11Device* gpu) {
     h.xr.requestStop();h.xr.join();
     const auto totals=h.xr.status();
     expect(!totals.error && fake::clean(),"Idle loop left an XR object");
-    expect(totals.projectionPairs==uint64_t(fake::projectionFrames()) &&
-           totals.projectionPixels==fake::projectionPixels() && totals.projectionPixels>0,
+    expect(totals.projectionPairs+totals.stagePairs==uint64_t(fake::projectionFrames()) &&
+           totals.projectionPixels+totals.stagePixels==fake::projectionPixels() && totals.projectionPixels>0,
            "Stationary projection totals lost or wrapped");
     std::printf("PASS: %u stationary captures, %u calibrations, %u posts, %d projections, %llu ms.\n",
                 finalCount,h.visits,h.serial,fake::projectionFrames()-before,GetTickCount64()-started);
@@ -812,14 +850,14 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     // The retained screen has no pose, depth, steering or stale world.
     const auto empty=fake::emptyFrames();
     Sleep(1150);
-    const auto frozen=fake::lastFrame();
-    expect(frozen.layer==fake::Layer::Mono && frozen.left==loading && fake::emptyFrames()==empty &&
+    const auto frozen=h.look();
+    expect(frozen.layer==fake::Layer::Projection && h.xr.status().stage && frozen.left==loading && fake::emptyFrames()==empty &&
            !h.xr.status().worldReady && !c.canSteer(true),"A stalled load blanked the map or exposed depth");
-    const int projected=fake::projectionFrames();
+    const auto projected=h.worlds();
     h.until(Frame::World,[&]{return c.captures==1;},"No calibration after loading");
-    expect(h.xr.status().worldReady && !h.xr.status().projected && fake::projectionFrames()==projected,
+    expect(h.xr.status().worldReady && !h.xr.status().projected && h.worlds()==projected,
            "Initial calibration briefly entered Live Depth");
-    expect(fake::lastFrame().layer==fake::Layer::Mono && fake::lastFrame().left==loading,
+    expect(h.look().left==loading && h.xr.status().stage,
            "Flat gameplay replaced the loading picture before calibration");
     h.post(Frame::Opening);
     expect(c.closed && c.pendingStart,"Map cancelled initial calibration");
@@ -833,7 +871,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.panelDraws=draws;
         h.until(Frame::World,[&]{return h.visits>attempt && c.pendingStart;},"Sparse arrival did not wait for scenery");
         expect(c.closed && !lab::shown && !lab::failed && !lab::basicGeometry &&
-               fake::projectionFrames()==projected,"Unusable first frame flashed or disabled optional effects");
+               h.worlds()==projected,"Unusable first frame flashed or disabled optional effects");
     }
     h.panelDraws=3;
     h.play(3);
@@ -857,7 +895,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         return true;
     },"No fresh moving stream before heartbeat test");
     const auto first=h.visits;
-    const auto monoCount=fake::monoFrames(), viewCount=fake::projectionFrames();
+    const auto panes=h.xr.status().stagePairs, viewCount=h.worlds();
     const auto dip=GetTickCount64();
     do {
         h.post(Frame::NoHeartbeat);
@@ -866,7 +904,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         postInterval();
     } while(GetTickCount64()-dip<105);
     h.play(3);
-    expect(fake::monoFrames()==monoCount && fake::projectionFrames()>viewCount,
+    expect(!fake::monoFrames() && h.xr.status().stagePairs==panes && h.worlds()>viewCount,
            "Short heartbeat loss flashed a panel or stopped projection");
     h.until(Frame::NoHeartbeat,[&]{return c.mapPaused;},"Long heartbeat loss never suspended");
     h.flat(Frame::Covered); h.play(3);
@@ -898,6 +936,34 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         expect(first==h.visits && !c.pendingStart,"Same map discarded its calibration");
     }
     std::puts("PASS: opening, map bit, missing camera/depth, lost heartbeat and fully covered world.");
+    // While the map swoops up the last scene stands still in the world and
+    // follows the head. It is the same picture that was live a moment ago.
+    // The pane of the previous map must have faded completely first.
+    const auto faded=GetTickCount64()+4*VrStage::fadeMs;
+    h.until(Frame::World,[&]{return GetTickCount64()>=faded && h.xr.status().projected;},"World lost after the map");
+    const auto live=h.picture(Frame::World,fake::Layer::Projection);
+    const int flats=fake::monoFrames()+fake::stereoFrames(),gaps=fake::emptyFrames();
+    h.mapOpen=0;
+    const auto still=h.covered(Frame::Opening);
+    const auto turned=h.covered(Frame::Opening,{.2f,-.1f,.05f});
+    std::printf("Held scene under the map. Live %.4f %.4f, held %.4f %.4f lit and stereo.\n",
+                live.lit,live.changed,still.lit,still.changed);
+    expect(std::abs(still.lit-live.lit)<.02f && std::abs(still.changed-live.changed)<.03f &&
+           std::abs(still.meanDifference-live.meanDifference)<.01f && still.left!=still.right && turned.left!=still.left,
+           "The held scene lost its stereo view or head tracking");
+    h.mapOpen=1;
+    const auto open=h.flat(Frame::Covered);
+    expect(open!=still.left,"The map never arrived on the pane");
+    // The game stops completely with the map open.
+    Sleep(700);
+    expect(h.look().left==open,"A stall removed the open map");
+    h.mapOpen=0;
+    h.covered(Frame::Closing);
+    h.mapOpen=1;
+    h.play(2);
+    expect(fake::monoFrames()+fake::stereoFrames()==flats && fake::emptyFrames()==gaps && first==h.visits,
+           "Closing the map showed a flat screen, an empty headset or a new calibration");
+    std::puts("PASS: held scene, open map, stalled game and return without a flat screen.");
     h.post(Frame::Opening);
     const auto travel=h.flat(Frame::Loading);
     // Cross the bridge's idle trim threshold to exercise the replacement
@@ -907,9 +973,9 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     lab::levelHorizon=false;
     ++h.map;
     h.until(Frame::World,[&]{return c.pendingStart && h.xr.status().worldReady;},"No new world arriving");
-    expect(h.picture(Frame::World,fake::Layer::Mono,{.14f,.1f}).left==travel,
+    expect(h.covered(Frame::World).left==travel,
            "Arrival showed the desktop before the first pair");
-    const auto previous=fake::projectionFrames();
+    const auto previous=h.worlds();
     for(int i=0;i<4;++i) {
         ++h.instance;
         h.post(Frame::World);
@@ -917,9 +983,9 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     }
     h.until(Frame::World,[&]{return c.walking();},"Map change did not rearm capture");
     expect(c.captures==1 && !lab::shown && !lab::historyViews && !lab::shadowLayers &&
-           !lab::historyDraws && !lab::hasLighting && !lab::mapThrough && fake::projectionFrames()==previous,
+           !lab::historyDraws && !lab::hasLighting && !lab::mapThrough && h.worlds()==previous,
            "A previous world or Live Depth reached the next calibration");
-    expect(fake::lastFrame().left==travel && fake::lastFrame().layer==fake::Layer::Mono,
+    expect(h.look().left==travel && h.xr.status().stage,
            "Unstable arrival replaced the original map artwork");
     h.play(3);
     expect(!lab::levelHorizon && c.refreshHz==37,"New calibration overwrote user preferences");
@@ -989,7 +1055,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     const auto initialFov=h.scene.camera.fov;
     const unsigned beforeLobby=h.visits;
     h.until(Frame::World,[&]{return c.pendingStart && c.arrival.first;},"Missing arrival window");
-    const auto afterLoad=fake::projectionFrames();
+    const auto afterLoad=h.worlds();
     const auto begin=GetTickCount64();
     for(unsigned step=1;GetTickCount64()-begin<470;++step) {
         h.scene.camera.fov=initialFov*(step%2 ? .89f : .96f);
@@ -1005,8 +1071,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
         h.until(Frame::World,[&]{return c.pendingStart;},"A second incompatible refresh cancelled Geometry");
         expect(c.closed && !c.startup.recovered && !lab::basicGeometry && !c.canSteer(true),
             "A changed lens was mistaken for an effects failure");
-        expect(h.picture(Frame::World,fake::Layer::Mono,{zoom-.9f,-.03f}).left==lobby &&
-               fake::projectionFrames()==afterLoad,"An interrupted calibration flashed flat gameplay");
+        expect(h.covered(Frame::World).left==lobby && h.worlds()==afterLoad,"An interrupted calibration flashed flat gameplay");
     }
     h.play(4);
     expect(h.visits==beforeLobby+3 && !c.startup.basic && !c.pendingStart &&
@@ -1320,6 +1385,7 @@ int main(int argc,char** argv) try {
         vr::test::poseDelayMs=60;
         vr::test::observePlayerTiming=&observePair;
         visible.enabled=true;
+        vr::lab::smoothCharacters=false; // compare each picture with one captured pose
         outfit={7,4};
         postHz=15;
         fake::observePixels([](unsigned eye,const uint8_t* bytes,unsigned w,unsigned h,unsigned pitch) noexcept {

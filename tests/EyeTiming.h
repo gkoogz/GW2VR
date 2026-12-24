@@ -165,10 +165,19 @@ inline void eyeState(unsigned scene,unsigned change) {
 }
 }
 #else
+#include "StereoGpuTime.h"
 namespace vr::lab {
 inline void stage(unsigned) {}
-inline void eyeMark(unsigned) {}
+// Each marker closes the stage before it. In the add-on they feed a rare,
+// non-blocking GPU breakdown, so a log can say where a slow pair went.
+inline void eyeMark(unsigned i) {
+    constexpr uint8_t part[]{1,8,9,11,13,17,21};
+    if(i>=3 && i<17) StereoGpuTime::mark(part[(i-3)%7]);
+}
 inline void eyeState(unsigned,unsigned) {}
-inline void passMark(unsigned,unsigned=0) {}
+inline void passMark(unsigned phase,unsigned=0) {
+    constexpr uint8_t part[]{2,3,4,5,6,7,10,12,14,15,16,18,19,20};
+    if(phase<sizeof part) StereoGpuTime::mark(part[phase]);
+}
 }
 #endif

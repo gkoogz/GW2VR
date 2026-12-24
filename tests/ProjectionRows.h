@@ -55,7 +55,7 @@ struct ProjectionRows {
                 shader=true;
                 continue;
             }
-            if(consume(s,"dcl_constantbuffer CB0[")) {
+            if(consume(s,"dcl_constantbuffer CB0[") || consume(s,"dcl_constantbuffer cb0[")) {
                 if(size || !number(s,size,65) || size<4 || s!="], immediateIndexed") return {};
                 continue;
             }

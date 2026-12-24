@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include "HudPlacement.h"
+#include "DeskWindow.h"
 
 namespace vr {
 struct Settings {
@@ -38,6 +39,11 @@ struct Settings {
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
     float nameSize = 100.f;
     bool adaptiveWorld = true; // Preserve full-resolution controls at every setting.
+    float cursorSpeed = 125.f; // Percent. Slow aim stays precise at any value.
+    bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
+    DeskWindow::Place keyboardPlace;
+    bool smoothMotion = true; // Fill the time between two poses of the game.
+    bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
     static Settings read(const std::filesystem::path&);

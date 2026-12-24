@@ -1,5 +1,5 @@
 #pragma once
-#include "PoseContinuity.h"
+#include "PoseBlend.h"
 #include <d3d11_1.h>
 #include <utility>
 #include <wrl/client.h>
@@ -23,10 +23,15 @@ class AnimationPair {
     bool enabled_{};
     uint64_t checked_{},observed_{};
     scenery::TravelEvidence travel_{};
+    // Follows the display from one complete scene to the next.
+    std::shared_ptr<PoseBlend> blend_;
+    std::vector<CameraDelta> seats_; // held pieces of the player
+    std::vector<uint8_t> seatedSlots_;
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
         kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=observed_=0;
+        blend_.reset();seatedSlots_.clear();
     }
     // On the presentation thread only. The outgoing view may already
     // have shown an update from the incoming scene. Carry only that
@@ -38,6 +43,8 @@ public:
         // first complete pose can have finished readback during that pair,
         // even if no animation was eligible on the outgoing scene.
         checked_=old.checked_;
+        blend_=old.blend_;
+        if(blend_) blend_->rebase(*feed_);
         observed_=old.observed_;
         if(old.enabled_ && old.frame_ && old.frame_->scene==feed_->scene && feed_->confirmed(*old.frame_)) {
             carried_=old.frame_;
@@ -59,7 +66,68 @@ public:
     uint64_t captured() const noexcept {return enabled_?frame_->time:0;}
     PoseContinuity::Binding lookup(unsigned slot,UINT size) const noexcept {
         if(!enabled_) return {};
-        return PoseContinuity::lookup(*frame_,delta_,kept_.get(),feed_->scene,slot,size);
+        auto found=PoseContinuity::lookup(*frame_,delta_,kept_.get(),feed_->scene,slot,size);
+        if(!found || !blend_) return found;
+        if(!found.retained) {
+            if(const auto* seat=blend_->camera(slot)) found.camera=seat;
+        } else if(slot<seatedSlots_.size() && seatedSlots_[slot]) found.camera=&seats_[slot];
+        return found;
+    }
+    PoseBlend::Report motion() const noexcept {return enabled_ && blend_ ? blend_->report() : PoseBlend::Report{};}
+    // After select(), once per pair. Moves every character between its two
+    // newest poses at the headset's rate, and the player's parts with the
+    // seat. A clock of zero shows the newest pose as it was captured.
+    void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
+        seatedSlots_.clear();
+        if(!ctx || !enabled_ || !frame_ || !(clock>0)) return;
+        try {
+            if(!blend_) blend_=std::make_shared<PoseBlend>();
+            const bool write=blend_->step(*feed_,frame_,base,delta_,clock,seat);
+            if(kept_ && seat && seat->valid) {
+                seats_.resize(PoseBlend::slots);
+                seatedSlots_.assign(PoseBlend::slots,0);
+                kept_->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
+                    if(!blend_->follows(slot)) return;
+                    seats_[slot]=camera;
+                    seatedSlots_[slot]=PoseBlend::carry(seats_[slot],actor,base,*seat);
+                });
+            }
+            if(!write || !buffer_) return;
+            const auto& f=*frame_;
+            uint8_t* vertices=nullptr;
+            auto& stream=streams_[1-liveStream_];
+            if(streamBytes_ && stream.capacity<streamBytes_) {
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                ctx->GetDevice(&device);
+                D3D11_BUFFER_DESC d{};
+                d.Usage=D3D11_USAGE_DYNAMIC;d.ByteWidth=(streamBytes_+65535u)&~65535u;
+                d.BindFlags=D3D11_BIND_VERTEX_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+                Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+                if(FAILED(device->CreateBuffer(&d,nullptr,&buffer))) return;
+                stream.gpu=std::move(buffer);stream.capacity=d.ByteWidth;
+            }
+            D3D11_MAPPED_SUBRESOURCE target{},geometry{};
+            if(streamBytes_) {
+                if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&geometry))) return;
+                vertices=static_cast<uint8_t*>(geometry.pData);
+                if(!f.vertices.empty()) std::memcpy(vertices,f.vertices.data(),f.vertices.size());
+                if(kept_) kept_->appendVertices(vertices);
+            }
+            const bool mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
+            if(mapped) {
+                std::memcpy(target.pData,f.data.data(),f.data.size());
+                if(kept_) kept_->append(target.pData);
+                blend_->write(target.pData,vertices,feed_->scene);
+                ctx->Unmap(buffer_.Get(),0);
+            }
+            if(streamBytes_) {
+                ctx->Unmap(stream.gpu.Get(),0);
+                if(mapped) liveStream_=1-liveStream_;
+            }
+        } catch(const std::bad_alloc&) {
+            // The captured pose is already on the GPU.
+            blend_.reset();seatedSlots_.clear();
+        }
     }
     ID3D11Buffer* stream(const AnimationFrame::Slice& slice) const noexcept {
         return enabled_ && slice.vertexBytes && slice.verticesFit(streamBytes_) ? streams_[liveStream_].gpu.Get() : nullptr;

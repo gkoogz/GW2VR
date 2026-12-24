@@ -36,10 +36,6 @@ float coverageFloor(float3 a,float3 b){
     float3 d=a-b;
     return saturate(peak(max(d/max(1-b,.004),-d/max(b,.004))));
 }
-float4 separate(float3 a,float3 b,float change){
-    float alpha=max(coverageFloor(a,b),smoothstep(.16,.46,change));
-    return float4(clamp(a-b*(1-alpha),0,alpha),alpha);
-}
 // At each changed name pixel use the real result of GW2's depth test
 // and antialiasing. The minimum source-over alpha recovers dark outlines
 // without promoting colour from the terrain between thin strokes.
@@ -71,52 +67,158 @@ uint dimmer(float3 sums) {
     if(sums.x<.03 || k<.04 || k>.975 || error>.00052+.00015*sums.x)return 0;
     return clamp(uint(k*31+.5),1u,31u);
 }
-// A window can cover a bright spell or a label with a nearly black
-// background. Per-pixel opacity bounds alone turn that background into
-// transparent speckles. Fit one transmitted fraction over each interior
-// tile. When the foreground varies more than the signal in the backdrop
-// (icons or lettering), favour the measured coverage instead.
-uint fitWindow(uint2 start,uint extra) {
-    float3 back=0,front=0,sums=0;
-    float minimum=0;
-    [loop] for(uint i=0;i<16;i++){
-        uint2 p=start+uint2(i&3,i>>2);
-        float3 a=after.Load(int3(p,0)).rgb;
-        float3 b=fixedHud.Load(int3(p,0)).rgb;
-        back+=b;front+=a;
-        sums+=float3(dot(b,b),dot(a,a),dot(a,b));
-        minimum=max(minimum,coverageFloor(a,b));
+// Opacity is a property of the artwork, and artwork is smooth where it is
+// translucent: a flame behind the skill bar, a glow, a tinted panel. Fit
+// output = ink + transmission * backdrop over overlapping neighbourhoods
+// and blend their evidence for every pixel. One answer per 4x4 block made
+// such art look like bricks. The group shares its samples, so a border of
+// two blocks costs half as much again, not nine times.
+static const int groupTiles=16,sharedTiles=groupTiles+4;
+struct Evidence {
+    float backdrop,ink,both; // variance about each block's own mean
+    float cover;             // fraction of the block this layer changed
+    float fallback;          // opacity where the backdrop is featureless
+    float veil;              // a neutral dimmer explains the whole block
+};
+groupshared Evidence hudEvidence[sharedTiles*sharedTiles];
+groupshared Evidence windowEvidence[sharedTiles*sharedTiles];
+float changeFloor(){return (flags&1)!=0?1.5/255.:4.5/255.;}
+bool windowRow(uint y,uint extra){return y+extra>=size.y;}
+// The picture under the current layer. Controls stay on their own plane
+// even where they cover a complete nameplate.
+float3 beneath(uint2 p){
+    float3 b=background(p);
+    [branch] if((flags&8)!=0){
+        float3 under=beforeNames.Load(int3(p,0)).rgb,printed=afterNames.Load(int3(p,0)).rgb;
+        if(peak(abs(under-printed))>.5/255.)b=printed;
+        [branch] if((flags&16)!=0){
+            float3 prior=beforeMoreNames.Load(int3(p,0)).rgb,next=afterMoreNames.Load(int3(p,0)).rgb;
+            if(peak(abs(next-prior))>.5/255.)b=next;
+        }
     }
-    float bg=max(0,sums.x-dot(back,back)/16);
-    float fg=max(0,sums.y-dot(front,front)/16);
-    float cov=sums.z-dot(front,back)/16;
-    float through=saturate(cov/max(bg,1.e-6));
-    float residual=max(0,fg+through*(through*bg-2*cov));
-    float confidence=bg/(bg+residual+.0004);
-    float matte=lerp(minimum,1-through,confidence);
-    uint dim=dimmer(sums);
-    // Quantization can swamp the covariance of smooth terrain. For a
-    // neutral veil, use its fitted gain rather than per-tile gradients.
-    if(dim && bg<.002)matte=1-saturate(sums.z/sums.x);
-    [loop] for(uint j=0;j<16;j++){
-        uint2 p=start+uint2(j&3,j>>2);
-        float3 a=after.Load(int3(p,0)).rgb;
-        float3 b=fixedHud.Load(int3(p,0)).rgb;
-        float alpha=max(matte,coverageFloor(a,b));
-        ink[p+uint2(0,extra)]=float4(clamp(a-b*(1-alpha),0,alpha),alpha);
-    }
-    return dim?dim+32:0;
+    return b;
 }
-[numthreads(8,8,1)]
-void cs(uint3 tid:SV_DispatchThreadID){
+struct Fit {
+    float3 back,front,sums;
+    float tallest;
+    uint covered,distinct;
+};
+void add(inout Fit f,float3 a,float3 b,float threshold){
+    f.back+=b;f.front+=a;
+    f.sums+=float3(dot(b,b),dot(a,a),dot(a,b));
+    float change=peak(abs(a-b));
+    if(change>threshold){f.covered++;f.tallest=max(f.tallest,coverageFloor(a,b));}
+    if(change>.027)f.distinct++;
+}
+Evidence conclude(Fit f){
+    Evidence e;
+    e.backdrop=max(0,f.sums.x-dot(f.back,f.back)/16);
+    e.ink=max(0,f.sums.y-dot(f.front,f.front)/16);
+    e.both=f.sums.z-dot(f.front,f.back)/16;
+    e.cover=f.covered/16.*smoothstep(1,6,float(f.distinct));
+    // Skill icons and portraits are opaque. A neutral veil is not, even
+    // over a flat sky, and its gain follows from the brightness alone.
+    e.fallback=max(f.tallest,smoothstep(.0004,.0016,e.ink));
+    e.veil=dimmer(f.sums)?1-smoothstep(.001,.003,e.backdrop):0;
+    e.fallback=lerp(e.fallback,1-saturate(f.sums.z/max(f.sums.x,1.e-6)),e.veil);
+    return e;
+}
+void measure(int2 tile,uint slot,uint extra){
+    int2 last=int2((size+3)/4)-1;
+    uint2 start=uint2(clamp(tile,0,last))*4;
+    Fit hud=(Fit)0,win=(Fit)0;
+    const bool lower=(flags&4)!=0 && windowRow(start.y+3,extra);
+    [loop] for(uint i=0;i<16;i++){
+        uint2 p=min(start+uint2(i&3,i>>2),size-1);
+        float3 a=after.Load(int3(p,0)).rgb;
+        [branch] if(lower){
+            float3 bar=fixedHud.Load(int3(p,0)).rgb;
+            add(win,a,bar,2./255.);
+            if(windowRow(p.y,extra))a=bar;
+        }
+        add(hud,a,beneath(p),changeFloor());
+    }
+    hudEvidence[slot]=conclude(hud);
+    Evidence pane=(Evidence)0;
+    [branch] if(lower)pane=conclude(win);
+    windowEvidence[slot]=pane;
+}
+struct Weighted {float3 fit;float count,cover,dense,fallback,veil;};
+void gather(inout Weighted w,Evidence e,float wide,float close){
+    // Blocks beyond the edge of the artwork know nothing about it. Weigh
+    // them out, or the rim of every icon and window would turn soft.
+    wide*=e.cover;
+    w.fit+=wide*float3(e.backdrop,e.ink,e.both);
+    w.count+=wide;
+    w.cover+=close*e.cover;
+    if(close>.0001)w.dense=max(w.dense,e.cover);
+    close*=e.cover;
+    w.fallback+=close*e.fallback;
+    w.veil+=close*e.veil;
+}
+// Combine a cone of blocks around this pixel. The three-by-three spread
+// steadies the regression, the bilinear step removes every block edge.
+float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold){
+    float2 at=(float2(p)-float2(origin)+.5)/4+1.5;
+    int2 cell=int2(floor(at));
+    float2 f=at-cell;
+    Weighted w=(Weighted)0;
+    [loop] for(int y=-1;y<=2;y++) [loop] for(int x=-1;x<=2;x++){
+        // [1 2 1]/4 convolved with [1-f f]
+        float2 near=float2(x==0?1-f.x:(x==1?f.x:0),y==0?1-f.y:(y==1?f.y:0));
+        float wx=x==-1?1-f.x:(x==0?2-f.x:(x==1?1+f.x:f.x));
+        float wy=y==-1?1-f.y:(y==0?2-f.y:(y==1?1+f.y:f.y));
+        int2 c=clamp(cell+int2(x,y),0,sharedTiles-1);
+        uint slot=uint(c.y*sharedTiles+c.x);
+        if(window)gather(w,windowEvidence[slot],wx*wy*.25,near.x*near.y);
+        else gather(w,hudEvidence[slot],wx*wy*.25,near.x*near.y);
+    }
+    float back=w.fit.x,front=w.fit.y,both=w.fit.z,near=max(w.cover,.001);
+    w.fallback/=near;w.veil/=near;
+    float through=saturate(both/max(back,1.e-6));
+    float residual=max(0,front+through*(through*back-2*both));
+    // Standard error of the fraction. Correlation that chance explains is
+    // no transparency, and a featureless backdrop proves nothing.
+    float error=sqrt((residual/max(48*w.count,1)+3.e-6)/max(back,1.e-7));
+    through*=smoothstep(1,3,through/max(error,1.e-4));
+    float trust=(1-smoothstep(.10,.30,error))*(1-smoothstep(.5,1,w.veil));
+    float lower=coverageFloor(a,b),change=peak(abs(a-b));
+    // Flat paint over a flat backdrop gives no other clue than contrast.
+    // Leave sparse lettering at its measured coverage, or its antialiased
+    // edges would turn into hard steps.
+    float plain=max(w.fallback,(1-w.veil)*smoothstep(.16,.46,change))*smoothstep(.45,.95,w.dense);
+    float matte=lerp(plain,1-through,trust);
+    // Inside solid art a texel may equal the ground. Do not punch it out.
+    float own=change>threshold?smoothstep(threshold,threshold+6/255.,change):0;
+    float gate=max(own,smoothstep(.80,1,w.cover));
+    return change>threshold ? max(lower,matte*gate) : matte*smoothstep(.80,1,w.cover);
+}
+[numthreads(16,16,1)]
+void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex){
     uint2 start=tid.xy*4;
+    const uint2 origin=gid.xy*(groupTiles*4);
+    {
+        const uint room=(flags&64)!=0?size.y:(size.y+2)/3;
+        const int2 corner=int2(gid.xy)*groupTiles-2;
+        int2 own=int2(lane.xy)+2;
+        measure(corner+own,uint(own.y*sharedTiles+own.x),room);
+        // The first 144 threads also measure the border.
+        if(index<144){
+            const uint wide=uint(sharedTiles),skip=uint(groupTiles);
+            uint row=index/wide,side=(index-80)&3;
+            uint2 rim=index<80 ? uint2(index%wide,row<2?row:row+skip) :
+                uint2(side<2?side:side+skip,((index-80)>>2)+2);
+            measure(corner+int2(rim),rim.y*wide+rim.x,room);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
     if(any(start>=size))return;
     uint extra=(flags&64)!=0?size.y:(size.y+2)/3;
     uint count=0,hue=0,votes=0,tags=0,baseCount=0,veil=0;
     float strong=0;
-    float3 bs=0,asum=0,moments=0;
+    float3 moments=0;
     float strongest=0;
-    uint covered=0,distinct=0,nameMask=0,laterMask=0,windowCount=0;
+    uint covered=0,distinct=0,nameMask=0,windowCount=0;
     bool layered=false;
     bool compass=compassTile(start);
     uint2 depthSize;geometry.GetDimensions(depthSize.x,depthSize.y);
@@ -169,7 +271,6 @@ void cs(uint3 tid:SV_DispatchThreadID){
                         layered=true;
                     } else first=letter(next,under);
                     printed=next;
-                    laterMask|=bit;
                     changed=first.a>0;
                 }
             }
@@ -186,7 +287,12 @@ void cs(uint3 tid:SV_DispatchThreadID){
         bool window=delta>2./255.;
         if(window){tags|=2;windowCount++;}
         if(p.y+extra>=size.y){
-            ink[p+uint2(0,extra)]=window?separate(a,fixedColor,delta):0;
+            float4 pane=0;
+            [branch] if(window || windowEvidence[(lane.y+2)*sharedTiles+lane.x+2].cover>.9){
+                float alpha=opacity(p,origin,a,fixedColor,true,2./255.);
+                pane=float4(clamp(a-fixedColor*(1-alpha),0,alpha),alpha);
+            }
+            ink[p+uint2(0,extra)]=pane;
             a=fixedColor;
         }
         if(compass){
@@ -199,8 +305,9 @@ void cs(uint3 tid:SV_DispatchThreadID){
         float change=peak(abs(a-b));
         float threshold=(flags&1)!=0?1.5/255.:4.5/255.;
         float4 color=0;
-        [branch] if(change>threshold) {
-            color=separate(a,b,change);
+        [branch] if(change>threshold || hudEvidence[(lane.y+2)*sharedTiles+lane.x+2].cover>.9) {
+            float alpha=opacity(p,origin,a,b,false,threshold);
+            color=float4(clamp(a-b*(1-alpha),0,alpha),alpha);
             if(change>.038){
                 uint k=pigment(a);
                 if(k){
@@ -215,7 +322,6 @@ void cs(uint3 tid:SV_DispatchThreadID){
             color+=between*(1-color.a);
             tags|=2;
         }
-        bs+=b;asum+=a;
         moments+=float3(dot(b,b),dot(a,a),dot(a,b));
         strongest=max(strongest,color.a);
         if(change>threshold)covered++;
@@ -224,45 +330,19 @@ void cs(uint3 tid:SV_DispatchThreadID){
         if(change>.027 || color.a>.1 || window)count++;
         ink[p]=color;
     }
-    // For a run of fully changed texels fit the transmitted fraction
-    // from spatial variation: output = ink + transmission * background.
-    // A skill icon often has exactly the same value as the ground in
-    // one channel. Per-pixel lower bounds alone would punch holes in it.
-    // Smooth chat tints follow the background and retain their opacity.
-    // A small resize or rounding difference on textured ground also
-    // touches every pixel. Do not amplify it into a solid foreground tile.
-    [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size)){
+    // The CPU looks for a modal dimmer in these votes.
+    [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size))
         veil=dimmer(moments);
-        float bg=max(0,moments.x-dot(bs,bs)/16);
-        float fg=max(0,moments.y-dot(asum,asum)/16);
-        float cov=moments.z-dot(asum,bs)/16;
-        float through=saturate(cov/max(bg,1.e-6));
-        float residual=max(0,fg+through*(through*bg-2*cov));
-        float matte=0;
-        if(veil && bg<.002)
-            matte=1-saturate(moments.z/moments.x);
-        else if(bg>.00038 && residual<.00025+.028*fg)
-            matte=1-through;
-        else if(fg>.0007 || (bg>.001 && fg<.00032))
-            matte=1;
-        else
-            matte=strongest;
-        [branch] if(matte>.03) {
-            [loop] for(uint j=0;j<4;j++) [loop] for(uint i=0;i<4;i++) {
-                uint2 p=start+uint2(i,j);
-                float3 a=((flags&4)!=0 && p.y+extra>=size.y) ?
-                    fixedHud.Load(int3(p,0)).rgb:after.Load(int3(p,0)).rgb;
-                uint bit=1u<<(4*j+i);
-                float3 b=(nameMask&bit)!=0 ?
-                    ((laterMask&bit)!=0?afterMoreNames.Load(int3(p,0)).rgb:
-                                       afterNames.Load(int3(p,0)).rgb):background(p);
-                float opacity=max(matte,coverageFloor(a,b));
-                ink[p]=float4(clamp(a-b*(1-opacity),0,opacity),opacity);
-            }
+    [branch] if(!compass && windowCount>=15 && windowRow(start.y,extra) && all(start+3<size)){
+        float3 pane=0;
+        [loop] for(uint i=0;i<16;i++){
+            uint2 p=start+uint2(i&3,i>>2);
+            float3 a=after.Load(int3(p,0)).rgb,b=fixedHud.Load(int3(p,0)).rgb;
+            pane+=float3(dot(b,b),dot(a,a),dot(a,b));
         }
+        uint dim=dimmer(pane);
+        veil=dim?dim+32:0;
     }
-    [branch] if(!compass && windowCount>=15 && start.y+extra>=size.y && all(start+3<size))
-        veil=fitWindow(start,extra);
     // The high half has room for exact control coverage in addition
     // to 0..16 ordinary changed texels. Count dark blocks separately.
     if(compass)count=strongest>.04?17:18;

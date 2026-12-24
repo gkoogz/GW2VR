@@ -202,6 +202,57 @@ void rebindTracking() {
                 firstMiss,second,lost,badKey,wrongStep,stale);
     REQUIRE(!firstMiss && !second && !lost && !badKey && !wrongStep && !stale);
 }
+// The headset shows travel that Windows already has and the game has not
+// read yet. When the queued counts arrive, the hand is already there.
+void headsetRate() {
+    reset({400,360});
+    hand.pace.speed=1.f;
+    float u,v;
+    packet(0,1);send(WM_MOUSEMOVE);
+    double worst=0,travelled=0,slowGain=0;
+    unsigned frames=0;
+    // A steady stroke: Windows moves the cursor every step, the game
+    // reads its queue on every fourth.
+    for(int i=0;i<120;++i) {
+        POINT due{};
+        for(int k=0;k<4;++k) {cursorPos.x+=(i<60?2:-2);due.x+=(i<60?2:-2);}
+        Sleep(8);enableFor(w);
+        REQUIRE(livePointerNow(21,u,v));
+        const double shown=u*width-.5;
+        const auto before=poll();
+        packet(due.x,0);
+        const auto now=poll();
+        send(WM_MOUSEMOVE);
+        if(i>8 && i!=60) {
+            worst=std::max(worst,std::abs(shown-now.x));
+            travelled+=std::abs(now.x-before.x);++frames;
+        }
+        REQUIRE(livePointerNow(21,u,v) && std::abs(u*width-.5-poll().x)<1.01);
+    }
+    // At rest nothing drifts, and a grip or another world shows no guess.
+    Sleep(30);enableFor(w);
+    REQUIRE(livePointerNow(21,u,v) && std::abs(u*width-.5-poll().x)<1.01 && !livePointerNow(22,u,v));
+    physicalRight=true;
+    cursorPos.x+=70;
+    REQUIRE(livePointerNow(21,u,v) && std::abs(u*width-.5-poll().x)<1.01);
+    physicalRight=false;cursorPos.x-=70;
+    // A game warp is not travel.
+    cursorPos.x-=90;hand.warped(cursorPos);
+    REQUIRE(livePointerNow(21,u,v) && std::abs(u*width-.5-poll().x)<1.01);
+    // Pace alone: exact for slow aim, further for a quick stroke.
+    PointerPace pace;pace.speed=1.f;
+    long sum=0;uint64_t t=1000;
+    for(int i=0;i<400;++i) {long x=i%4==0,y=0;pace.scale(t+=5,x,y);sum+=x;}
+    slowGain=sum/100.;
+    pace.reset();sum=0;
+    for(int i=0;i<40;++i) {long x=40,y=0;pace.scale(t+=8,x,y);sum+=x;}
+    std::printf("Headset-rate pointer. %u frames, %.0f px, prediction error max %.2f px. Slow gain %.2f, quick gain %.2f.\n",
+                frames,travelled,worst,slowGain,sum/1600.);
+    REQUIRE(worst<4 && travelled>700 && std::abs(slowGain-1)<.02 && sum/1600.>2 && sum/1600.<=2.41);
+    long x=-1,y=3;PointerPace still;still.scale(5,x,y);
+    REQUIRE(x==-1 && y==3);
+    hand.pace.speed=0;hand.pace.reset();
+}
 // Only the registered hand survives a pose reset. The next camera
 // and its new generation must still provide a valid world contact.
 void registrationLimits() {
@@ -229,7 +280,7 @@ void registrationLimits() {
 // both directions of lateral travel, click, wheel and raw coalescing.
 void afterDrag() {
     unsigned tapMiss=0,rightMiss=0,queryMiss=0,wheelMiss=0,afterWheel=0,afterClick=0,afterSkill=0;
-    unsigned wrongPan=0,afterLeft=0,postLeft=0,missedPanel=0,preKey=0;
+    unsigned wrongPan=0,shakyMiss=0,afterLeft=0,postLeft=0,missedPanel=0,preKey=0;
     for(int k=0;k!=64;++k) {
         POINT p{517+LONG(k),377-LONG(k)};
         reset(p);
@@ -287,6 +338,18 @@ void afterDrag() {
         const auto r=send(WM_RBUTTONUP);
         if(r.size()!=2 || r[0].message!=WM_RBUTTONDOWN || r[1].message!=WM_RBUTTONUP ||
            r[0].lParam!=MAKELPARAM(p.x,p.y) || r[1].lParam!=r[0].lParam)++rightMiss;
+        // The hand is rarely still. A click on an item must open its menu
+        // all the same. In the world this much travel is a turn.
+        physicalRight=true;
+        packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+        send(WM_RBUTTONDOWN,MK_RBUTTON);
+        packet(9,4);packet(-6,-3);
+        physicalRight=false;
+        packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP);
+        const auto shaky=send(WM_RBUTTONUP);
+        const bool menu=shaky.size()==2 && shaky[0].message==WM_RBUTTONDOWN && shaky[1].message==WM_RBUTTONUP &&
+            shaky[0].lParam==MAKELPARAM(p.x,p.y) && shaky[1].lParam==shaky[0].lParam;
+        if(menu!=panel)++shakyMiss;
         REQUIRE(PostMessageW(w,WM_KEYDOWN,'E',0x120001));drain();
         if(!gameCursor(&query) || !same(query,screen(aim)))++preKey;
         REQUIRE(PostMessageW(w,WM_KEYUP,'E',0xc0120001));drain();
@@ -315,10 +378,10 @@ void afterDrag() {
         if(!same(poll(),p))++postLeft;
     }
     std::printf("After 64 drags. Bad left edges %u, right taps %u, game reads %u, wheel %u, after wheel %u, after click %u, "
-                "hover %u, E query %u, after E %u, lost native pan %u, after left %u, first motion %u.\n",
-                tapMiss,rightMiss,queryMiss,wheelMiss,afterWheel,afterClick,missedPanel,preKey,afterSkill,wrongPan,afterLeft,postLeft);
+                "hover %u, E query %u, after E %u, lost native pan %u, after left %u, first motion %u, unsteady menu click %u.\n",
+                tapMiss,rightMiss,queryMiss,wheelMiss,afterWheel,afterClick,missedPanel,preKey,afterSkill,wrongPan,afterLeft,postLeft,shakyMiss);
     REQUIRE(!tapMiss && !rightMiss && !queryMiss && !wheelMiss && !afterWheel && !afterClick &&
-            !missedPanel && !preKey && !afterSkill && !wrongPan && !afterLeft && !postLeft);
+            !missedPanel && !preKey && !afterSkill && !wrongPan && !afterLeft && !postLeft && !shakyMiss);
 }
 // Optional local 2560 x 1440 trace from an existing input audit. Only
 // mouse rows are read. Reconstruct the button edges from the raw flags.
@@ -409,6 +472,7 @@ int main(int argc,char** argv){
         afterDrag();
         rebindTracking();
         registrationLimits();
+        headsetRate();
     }
     enableFor(nullptr);
     if(messages)UnhookWindowsHookEx(messages);

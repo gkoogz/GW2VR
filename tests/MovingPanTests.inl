@@ -90,7 +90,7 @@ static void movingPan(bool traceMotion) {
                                     std::fprintf(f,"%d %d %d %d %d %.5f %.5f %.5f %.5f %.5f %.5f %.4f %.4f %.5f %.5f %d\n",
                                         int(left),bodyHz,seed,delay,eye,target(float(eye)),desk,delta(r.body,initial),
                                         delta(r.source,initial),h[0],h[1],v,expected,delta(r.desk.yaw/rad,initial),
-                                        r.control.turnOffset()/rad,int(r.control.mousePan()));
+                                        0.f,int(r.control.mousePan()));
                                 }
                                 velocity=v;lastTime=eye;last=desk;
                             }

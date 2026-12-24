@@ -41,7 +41,9 @@ static void leftRelease() {
         if(g.downs<=prior)std::printf("round %d, starts %d %d claimed %d key %d state %s\n",i,g.received,g.attempted,ax::grip.owns(window),g.key,r.control.message());
         check(g.downs>prior && g.right && ax::grip.owns(window),"right regrip after left drag");
         r.step(gaze,false,0,0);
-        check(!g.key && !g.right,"right turn did not stop");
+        check(!g.right,"right turn did not release");
+        for(int j=0;j<40;++j) r.step(gaze,false,0,0);
+        check(!g.key && std::abs(delta(r.body,r.desk.yaw/rad))<5,"right turn did not finish");
     }
     r.finish();
 }

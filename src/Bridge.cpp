@@ -405,6 +405,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     out->info.edge=pointer_.at(now);
     out->info.mapped=mapped;
     out->info.panel=stereo?GamePanel::Ordinary:panel;
+    out->info.panelOpen=std::isfinite(motion.panelOpen)?std::clamp(motion.panelOpen,0.f,1.f):1.f;
     out->info.cameraOnly=camera;
     if(pointing) out->info.pointerTile=tile;
     out->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};

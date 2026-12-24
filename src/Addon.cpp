@@ -10,6 +10,7 @@
 #ifdef GW2VR_LAB
 #include "LabControl.h"
 #include "HudExtract.h"
+#include "MenuCapture.h"
 #include "DragAxis.h"
 #include "PointerAim.h"
 #include "PointerDepth.h"
@@ -79,6 +80,57 @@ struct Addon {
 #endif
     }
     PresentBudget presentBudget;
+    MenuCapture menuCapture;
+    float mapOpen=1; // progress reported by the last map callback of this frame
+    // Nexus has just drawn its windows on the desktop. Repeat them for the
+    // headset, and mark the real mouse position while it belongs to them.
+    // Outside True VR the full game picture already contains both.
+    void showMenus(ID3D11Device* device,ID3D11Texture2D* back,IDXGISwapChain* swap,bool live) {
+        if(!settings.menus || !settings.immersive || settings.demo || !live ||
+           !labControl.walking() || !labControl.currentPair()) {
+            menuCapture.stop(xr.menus);
+            return;
+        }
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(&context);
+        D3D11_TEXTURE2D_DESC size{};
+        back->GetDesc(&size);
+        {
+            const drawsurvey::Drawing own; // never part of the game's scene
+            menuCapture.update(device,context.Get(),ImGui::GetDrawData(),size.Width,size.Height,xr.menus,GetTickCount64());
+        }
+        const auto& io=ImGui::GetIO();
+        float x=-1,y=-1;
+        CURSORINFO cursor{sizeof(CURSORINFO)};
+        DXGI_SWAP_CHAIN_DESC desc{};
+        RECT client{};
+        if((visible || io.WantCaptureMouse || io.WantTextInput) && GetCursorInfo(&cursor) &&
+           (cursor.flags & CURSOR_SHOWING) && SUCCEEDED(swap->GetDesc(&desc)) &&
+           desc.OutputWindow==GetForegroundWindow() && ScreenToClient(desc.OutputWindow,&cursor.ptScreenPos) &&
+           GetClientRect(desc.OutputWindow,&client) && client.right>0 && client.bottom>0) {
+            x=(float(cursor.ptScreenPos.x)+.5f)/client.right;
+            y=(float(cursor.ptScreenPos.y)+.5f)/client.bottom;
+        }
+        xr.menus.pointer(x,y);
+        if(menuCapture.updates() && !loggedMenus) {
+            loggedMenus=true;
+            if(api->Log) api->Log(LOGL_INFO,title,"Nexus windows are drawn in the headset.");
+        }
+    }
+    // Without a live world the headset shows the map or a loading picture
+    // on the pane. Report how long each of these lasted.
+    void reportStage(bool shown,uint64_t now) {
+        if(shown && !stageSince) stageSince=now;
+        else if(!shown && stageSince) {
+            char msg[128];
+            snprintf(msg,sizeof msg,"Back in the live world after %.1f s of map, loading or waiting in VR.",
+                     double(now-stageSince)*.001);
+            if(api->Log) api->Log(LOGL_INFO,title,msg);
+            stageSince=0;
+        }
+    }
+    bool loggedMenus{};
+    uint64_t stageSince{};
 #ifdef GW2VR_FRAME_AUDIT
     audit::PointerAudit pointerAudit;
     audit::ViewTiming viewTiming;
@@ -240,6 +292,32 @@ struct Addon {
     ViewWatch watch;
     Settings settings;
     EyeResolutionControl resolution;
+    // Frame rate decides how head motion, the mouse and names feel. Say it
+    // in plain words where the player looks, with one button that fixes it.
+    uint64_t rateFrom{},ratePairs{};
+    float pairRate{};
+    void smoothness(const Status& state,const ImVec4& good,const ImVec4& bad,bool& changed) {
+        const auto now=GetTickCount64();
+        if(!rateFrom || now-rateFrom>2600 || state.projectionPairs<ratePairs) {
+            rateFrom=now;ratePairs=state.projectionPairs;pairRate=0;
+        } else if(now-rateFrom>=1200) {
+            pairRate=1000.f*float(state.projectionPairs-ratePairs)/float(now-rateFrom);
+            rateFrom=now;ratePairs=state.projectionPairs;
+        }
+        if(pairRate<=0)return;
+        const bool slow=pairRate<36;
+        ImGui::TextColored(slow?bad:good,"Headset   %.0f images per second%s",pairRate,slow?"  |  choppy":"");
+        const bool light=settings.adaptiveWorld && !settings.eyePixels && settings.renderScale<=.71f;
+        if(!slow || light)return;
+        if(ImGui::Button("Make it smooth",{-1,ImGui::GetFrameHeight()*1.4f})) {
+            settings.adaptiveWorld=true;settings.eyePixels=0;
+            settings.renderScale=std::min(settings.renderScale,.70f);
+            resolution.cancel();
+            rateFrom=0;
+            changed=true;
+        }
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Sets eye resolution to 70%% and lets the world resolution follow the graphics card.\nUndo it under Settings at any time.");
+    }
     std::filesystem::path file;
     good_render::Link link;
     good_render::Slot* slot = nullptr;
@@ -277,6 +355,7 @@ struct Addon {
 #ifdef GW2VR_LAB
         textureQuality=settings.detail;
         captureOverlays=settings.effects;
+        lab::smoothCharacters=settings.smoothMotion;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
         xr.configure(settings);
@@ -398,6 +477,7 @@ struct Addon {
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
         const bool projected=inWorld && display.projected;
+        if(projected || display.stage || !xr.capturing()) reportStage(display.stage,GetTickCount64());
         // Sample even during calibration and loading, when a stereo
         // coverage report is unavailable. Do no work while VR is off.
         if(!xr.capturing()) lastResources=0;
@@ -408,8 +488,8 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
             // Use the same clock and counters across runtimes. Screen
             // submissions during map travel do not add projection pixels.
-            std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu.",
-                lastResources,display.presented,display.projectionPairs,display.projectionPixels);
+            std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s.",
+                lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered");
             api->Log(LOGL_INFO,title,line);
         }
         const auto& windowStats=display.pacing;
@@ -430,6 +510,19 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
+            if(const auto& parts=display.gpuParts;parts.pairs) {
+                int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
+                for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
+                    n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.ms[i]);
+                api->Log(LOGL_INFO,title,line);
+            }
+            if(const auto& m=windowStats.evidence.motion;m.pairs) {
+                const auto used=drawsurvey::batch.substitutes();
+                std::snprintf(line,sizeof line,"Character motion %u. Moved between poses on %u pairs, parts per pair %.1f, with the seat %.1f, not paired %u. Largest carry %.2f m, mean blend %.0f ms. Polished parts kept / missed %u/%u, simplified %u.",
+                    windowStats.serial,m.pairs,float(m.blended)/m.pairs,float(m.seated)/m.pairs,m.snapped,m.carry,m.span/m.pairs,
+                    used.polished,used.missed,used.simple);
+                api->Log(LOGL_INFO,title,line);
+            }
             const auto& times=display.gpuQueries;
             std::snprintf(line,sizeof line,"GPU query totals %u. Submitted %u, delivered %u, pending frequency / stamp polls %u/%u, disjoint / old / invalid / failed %u/%u/%u/%u.",
                 windowStats.serial,times.submitted,times.delivered,times.waitingClock,times.waitingStamp,
@@ -559,6 +652,7 @@ struct Addon {
         if(!head.autoAim() && labControl.walking() && !labControl.closed) applyTurning();
         head.levelMouse(settings.horizontal);
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
+        axis::hand.pace.speed=settings.cursorSpeed*.01f;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -653,8 +747,8 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u.",
                         c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight,c.lettering,c.textRuns);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u.",
-                        c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews);
+                    snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u, steadied by names %u. Text trails picture by %u%% of a frame.",
+                        c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews,c.registeredViews,c.textLagPercent);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
@@ -770,6 +864,7 @@ struct Addon {
 #ifdef GW2VR_LAB
             presentBudget.clear();
             hud.reset();
+            menuCapture.stop(xr.menus);
 #endif
             xr.bridge.discardWorld();
             return;
@@ -946,6 +1041,8 @@ struct Addon {
         }
         drag=steering();
         panel=labControl.gamePanel(!info || info->IsGameplay);
+        // No callback arrives while the map covers the whole window.
+        motion.panelOpen=std::exchange(mapOpen,1.f);
         // A missing gameplay heartbeat can be shorter than one capture.
         // Control validates map identity before allowing a paused run to
         // resume. Keep desk yaw until a real stop or an explicit recenter.
@@ -960,7 +1057,6 @@ struct Addon {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
             if(motion.nativePair && wantsHud())
                 motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
-            motion.turn=head.turnOffset();
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
@@ -970,6 +1066,9 @@ struct Addon {
         const double sourceMs=CameraTrack::now();
         const auto sourceTick=GetTickCount64();
         const auto packet=xr.bridge.pickSource();
+#endif
+#ifdef GW2VR_LAB
+        showMenus(current.Get(),back.Get(),swap,projected);
 #endif
         xr.bridge.publish(back.Get(), x, y,drag,registered,contact,motion,panel);
 #ifdef GW2VR_FRAME_AUDIT
@@ -1099,6 +1198,7 @@ struct Addon {
                                    settings.cameraOrigin==2 ? "Orbit mode" : "Fixed Mode");
             if(labControl.startup.basic) ImGui::TextColored(amber,"Recovery mode  |  Extra effects and sky extension paused");
             ImGui::TextWrapped("Right-drag to turn. Press Ctrl+Alt+B for the full menu screen.");
+            smoothness(state,mint,amber,changed);
         } else if(wanted) {
             if(labControl.sceneryDelay>lab::WorldArrival::settleMs) {
                 ImGui::TextColored(mint,"True VR Mode  |  Waiting for scenery");
@@ -1153,6 +1253,9 @@ struct Addon {
         changed|=ImGui::Checkbox("Adapt world resolution to GPU load",&settings.adaptiveWorld);
         if(ImGui::IsItemHovered())
             ImGui::SetTooltip("When rendering falls behind, lower the world resolution in both eyes.\nMenus, names and the pointer keep the selected resolution.");
+        changed|=ImGui::Checkbox("Smooth character motion",&settings.smoothMotion);
+        if(ImGui::IsItemHovered())
+            ImGui::SetTooltip("The game animates more slowly than the headset draws. Fills the time in between\nand keeps your character with the view while he runs.");
         if(settings.adaptiveWorld && active && state.projected && state.worldSize.eye[0].valid()) {
             const auto& world=state.worldSize.eye[0];
             ImGui::TextDisabled("World   %u x %u     Interface   %u x %u",world.width,world.height,state.width,state.height);
@@ -1162,6 +1265,22 @@ struct Addon {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(mint,"True VR interface");
+        changed|=ImGui::Checkbox("Show Nexus and add-on windows",&settings.menus);
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Shows this menu, the Nexus bar and other add-on windows in the headset.\nThey share the size, curvature and angle of the game HUD.");
+        {
+            changed|=ImGui::Checkbox("Show my keyboard (experimental)",&settings.keyboard);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("Opens a window below the skill bar to the headset's own cameras.\nYour keyboard and hands appear where they really are. Recenter with Ctrl+Alt+C while facing your desk.");
+            if(settings.keyboard && active && !state.passthrough)
+                ImGui::TextWrapped("The headset software does not offer its camera view to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
+            else if(settings.keyboard) {
+                auto& k=settings.keyboardPlace;
+                changed|=ImGui::SliderFloat("Keyboard distance",&k.forward,.1f,1.f,"%.2f m in front",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Keyboard height",&k.down,.15f,1.f,"%.2f m below eyes",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Keyboard sideways",&k.right,-.6f,.6f,"%.2f m",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Keyboard window",&k.width,.25f,1.2f,"%.2f m wide",ImGuiSliderFlags_AlwaysClamp);
+                if(ImGui::SmallButton("Reset keyboard window")) {k={};changed=true;}
+            }
+        }
         changed|=ImGui::Checkbox("Show game HUD",&settings.gameHud);
         if(settings.gameHud) {
             changed|=ImGui::SliderFloat("HUD size",&settings.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
@@ -1184,6 +1303,10 @@ struct Addon {
         ImGui::Separator();
         changed|=ImGui::Checkbox("3D mouse pointer and gold beam",&settings.worldCursor);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Move the mouse to aim the ring at the end of the beam. A silver back edge means uncertain depth. Check the game highlight before clicking.");
+        if(settings.worldCursor) {
+            changed|=ImGui::SliderFloat("Pointer speed",&settings.cursorSpeed,50.f,300.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::IsItemHovered()) ImGui::SetTooltip("How far the headset pointer travels. Fast strokes reach further, slow aim stays precise.");
+        }
         changed|=ImGui::Checkbox("Strafe with independent head look",&settings.arrowTurn);
         if(ImGui::IsItemHovered()) ImGui::SetTooltip("Requires Left/Right arrows bound to Turn Left/Right and A/D bound to Strafe.\nHold right and move the mouse to turn. Look around freely with the headset.");
         if(settings.arrowTurn) {
@@ -1372,6 +1495,8 @@ void world(const good_render::Moment* moment) {
     if (!moment) return;
 #ifdef GW2VR_LAB
     if(!a.labControl.acceptsWorld(*moment)) return;
+    if(moment->map)
+        a.mapOpen=moment->map->transition==good_render::MAP_OPEN ? 1.f : moment->map->progress;
 #endif
     try {
         if (a.survey.armed()) a.survey.observe(*moment);
@@ -1546,6 +1671,7 @@ void load(AddonAPI_t* api) {
     textureQuality=a.settings.detail;
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
+    lab::smoothCharacters=a.settings.smoothMotion;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT
@@ -1564,6 +1690,7 @@ void load(AddonAPI_t* api) {
     a.visible=false;
 #endif
     axis::attach(api);
+    livePointer=&axis::livePointerNow;
 #endif
     if (a.link.block) a.slot = good_render::subscribe(*a.link.block, world, 0);
     api->GUI_Register(RT_Render, draw);
@@ -1583,6 +1710,7 @@ void unload() {
     auto* api = a.api;
     a.xr.requestStop();
 #ifdef GW2VR_LAB
+    livePointer=nullptr;
     axis::detach(api);
 #endif
     if (api->InputBinds_Deregister) {
@@ -1613,11 +1741,11 @@ void unload() {
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
-        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 22}, "Garret",
+        0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 26}, "Garret",
         "Experimental OpenXR support. Press Ctrl+Alt+V to choose Depth Mode or True VR Mode.",
         load, unload, AF_DisableHotloading, UP_None, ""
 #else
-        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 22}, "Garret",
+        0x47575652, NEXUS_API_VERSION, title, {0, 9, 50, 26}, "Garret",
         "Head-tracked OpenXR projection with optional GW2 Good Render. Ctrl+Alt+V opens settings.",
         load, unload, AF_None, UP_None, ""
 #endif

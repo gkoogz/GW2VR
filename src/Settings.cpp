@@ -31,6 +31,11 @@ void Settings::clamp() {
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);
+    cursorSpeed=safe(cursorSpeed,50.f,300.f,defaults.cursorSpeed);
+    keyboardPlace.right=safe(keyboardPlace.right,-.6f,.6f,0.f);
+    keyboardPlace.forward=safe(keyboardPlace.forward,.1f,1.f,.42f);
+    keyboardPlace.down=safe(keyboardPlace.down,.15f,1.f,.42f);
+    keyboardPlace.width=safe(keyboardPlace.width,.25f,1.2f,.56f);
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
 }
 
@@ -87,6 +92,21 @@ Settings Settings::read(const std::filesystem::path& path) {
                                             if(in >> adaptive) {
                                                 s.adaptiveWorld=adaptive;
                                                 in >> layoutRevision;
+                                                bool windows;
+                                                if(in >> windows) {
+                                                    s.menus=windows;
+                                                    float pace;
+                                                    if(in >> pace) {
+                                                        s.cursorSpeed=pace;
+                                                        bool keys;
+                                                        DeskWindow::Place at;
+                                                        if(in >> keys >> at.right >> at.forward >> at.down >> at.width) {
+                                                            s.keyboard=keys;s.keyboardPlace=at;
+                                                            bool smooth;
+                                                            if(in >> smooth)s.smoothMotion=smooth;
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -121,7 +141,8 @@ bool Settings::write(const std::filesystem::path& path) const {
         << ' ' << behind << ' ' << above << ' ' << effects
         << ' ' << cameraOrigin << ' ' << worldCursor << ' ' << arrowTurn << ' ' << turnSensitivity
         << ' ' << wheelZoom << ' ' << eyePixels << '\n'
-        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << " 1\n";
+        << gameHud << ' ' << worldLabels << ' ' << hudSize << ' ' << skillDrop << ' ' << hudCurve << ' ' << nameSize << ' ' << adaptiveWorld << " 1 " << menus << ' ' << cursorSpeed << '\n'
+        << keyboard << ' ' << keyboardPlace.right << ' ' << keyboardPlace.forward << ' ' << keyboardPlace.down << ' ' << keyboardPlace.width << ' ' << smoothMotion << '\n';
     out.close();
     return out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }

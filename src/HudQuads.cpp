@@ -202,7 +202,9 @@ bool HudQuads::capture(INT base) noexcept {
             // Inline sprites (for example the badge between two names)
             // can use the same packed page as lettering. These still
             // use the range-tested unit quad and sprite transform.
-            const bool badge=stride==56 && page==DXGI_FORMAT_B4G4R4A4_UNORM;
+            // A completion star or an emblem can use any color format. Its
+            // own range test, checked when decoding, is what identifies it.
+            const bool badge=stride==56 && page!=DXGI_FORMAT_UNKNOWN;
             if((page!=DXGI_FORMAT_BC3_UNORM && !badge) ||
                (stride==80 && format(1)!=DXGI_FORMAT_BC1_UNORM))return false;
             kind=stride==80?Kind::Fill:Kind::Art;

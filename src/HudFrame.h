@@ -44,6 +44,9 @@ struct WorldCaption {
             }
         } total{},vertical{},step{};
         float weight=1,goal{};
+        float layer{};   // stable stacking order, in metres
+        float trail[2]{}; // pixels it moves between this frame's camera and the last
+        float unrest{}; // pixels this name usually disagrees with the crowd
         float below{}; // original pivot relative to the leading text row
         // The presentation offset eases a revised height estimate.
         // It never enters association or the next measurement.
@@ -85,6 +88,14 @@ struct HudFrame {
     // governs expiry, and sequence distinguishes frames within a tick.
     double capturedSeconds{};
     good_render::Camera camera{};
+    // The camera above is confirmed by this frame's own draws, and it was
+    // refined further from names which do not move.
+    bool viewKnown{},registered{};
+    // Fraction of a frame by which the game's text trails its picture,
+    // measured from the names themselves, with the evidence for it.
+    good_render::Camera drawn{};
+    float textLag{},lagTop{},lagBase{};
+    float drift[5]{}; // slow part of that refinement, yaw, pitch, metres
     Lens lens{};
     std::vector<WorldCaption> labels;
     unsigned nativeLabels{}; // First entries have a validated per-draw range.

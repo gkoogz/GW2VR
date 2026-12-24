@@ -46,6 +46,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     if(frame->labels.size()>192)return false;
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
+    std::vector<float> layers; // stacking key of each label rectangle
     float panelArea=0;
     std::vector<unsigned> rows{0,h};
     std::vector<const WorldCaption*> labels;
@@ -79,6 +80,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
                 strip.dx=p.dx/w;strip.dy=p.dy/h;
             }
             quads.push_back(strip);
+            layers.push_back(label && label->sight.layer>0 ? label->sight.layer:depth);
             return;
         }
         constexpr unsigned mesh=columns.back();
@@ -170,11 +172,17 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     }
     // Keep the original game stacking order. Floating hits are painted
     // over names, including when a more distant actor took the hit.
-    std::stable_sort(quads.begin()+panels,quads.end(),[](const Rect& a,const Rect& b){
-        const bool aHit=a.ink<0,bHit=b.ink<0;
+    std::vector<unsigned> order(layers.size());
+    for(unsigned i=0;i<order.size();++i)order[i]=i;
+    std::stable_sort(order.begin(),order.end(),[&](unsigned a,unsigned b){
+        const bool aHit=quads[panels+a].ink<0,bHit=quads[panels+b].ink<0;
         if(aHit!=bHit)return bHit;
-        return a.z>b.z;
+        return layers[a]>layers[b];
     });
+    std::vector<Rect> stacked;
+    stacked.reserve(order.size());
+    for(const auto i:order)stacked.push_back(quads[panels+i]);
+    std::copy(stacked.begin(),stacked.end(),quads.begin()+panels);
     if(quads.empty()) return false;
     if(capacity_<quads.size()) {
         unsigned capacity=std::max(256u,unsigned(quads.size()*3/2));

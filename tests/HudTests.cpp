@@ -560,6 +560,174 @@ void rangeChecks(){
            !f.nativeLabels && f.over(.86f,.31f)==HudPlane::Panel,"Stole a window pixel");
 }
 
+// The game draws a completion star, a quest icon and some emblems with
+// other shaders than the name. They must ride along with their plate, and
+// nothing that merely stands near a name may be pulled off the interface.
+void emblems(){
+    constexpr unsigned w=320,h=180;
+    std::vector<uint32_t> cells(w*h),names(w*h);
+    HudFrame f;
+    f.generation=2;f.time=150;f.lens={1,.5625f};f.width=4*w;f.height=4*h;
+    f.nameRows=f.height;f.namePass=true;f.camera.front[2]=f.camera.up[1]=1;
+    const auto block=[&](std::vector<uint32_t>& to,unsigned l,unsigned t,unsigned r,unsigned b,uint32_t v){
+        for(unsigned y=t;y<b;++y)for(unsigned x=l;x<r;++x)to[y*w+x]=v;
+    };
+    const auto name=[&](unsigned l,unsigned t,unsigned r,unsigned b,float z,uint64_t key){
+        block(names,l,t,r,b,0xffff);
+        WorldCaption q{4*l,4*t,4*r,4*b,z};
+        q.isolated=true;q.region=key;q.contact={2.f*(l+r),4.f*b};
+        return q;
+    };
+    std::vector<WorldCaption> quads{name(120,80,150,84,12,7),name(196,100,220,104,20,8)};
+    const uint32_t paint=(9u<<16),solid=(16u<<16);
+    block(cells,152,79,156,84,paint);     // a star right after the name
+    block(cells,130,70,138,77,paint);     // an icon centred above it
+    block(names,222,100,225,104,0xffff);  // an emblem inside the name pass
+    block(cells,196,120,260,150,solid);   // a panel under the second name
+    block(cells,100,60,104,64,paint);     // an unrelated speck
+    block(cells,80,78,117,90,solid);      // a wide control beside the name
+    expect(HudLabels::separate(f,cells.data(),w,nullptr,quads,names.data()),"Emblem scene rejected");
+    unsigned star=0,above=0,inside=0;
+    for(size_t i=f.nativeLabels;i<f.labels.size();++i) {
+        const auto& a=f.labels[i];
+        const auto on=[&](unsigned x,unsigned y){return a.left<=4*x && a.right>=4*x+4 && a.top<=4*y && a.bottom>=4*y+4;};
+        const auto& first=f.labels[0];
+        if(on(153,81)) {star++;expect(a.metres==first.metres && a.contact.x==first.contact.x && a.contact.y==first.contact.y && !a.isolated,"Star left its name");}
+        if(on(133,73)) {above++;expect(a.metres==first.metres && !a.isolated,"Icon above left its name");}
+        if(on(223,101)) {inside++;expect(a.metres==f.labels[1].metres && a.isolated,"Emblem of the name pass got lost");}
+        expect(!on(230,130) && !on(101,61) && !on(100,84),"Pulled a control out of the interface");
+    }
+    expect(f.nativeLabels==2 && star==1 && above==1 && inside==1,"An emblem stayed on the flat interface");
+    expect(f.over((4*153+1.f)/f.width,(4*81+1.f)/f.height)==HudPlane::None &&
+           f.over((4*230+1.f)/f.width,(4*130+1.f)/f.height)!=HudPlane::None,"Pointer planes did not follow the emblem");
+    std::printf("Emblems. %u beside, %u above and %u from the name pass joined their plates. Controls stayed.\n",star,above,inside);
+}
+// A speech bubble, an interaction prompt and the list of new items. The
+// first two move as one piece at one distance. The list and the party
+// frames are part of the flat interface, letters included.
+void floating(){
+    constexpr unsigned w=320,h=180;
+    HudFrame prior;
+    float first=0;
+    for(unsigned pass=0;pass<4;++pass) {
+        std::vector<uint32_t> cells(w*h),names(w*h);
+        HudFrame f;
+        f.generation=2;f.time=150+30*pass;f.lens={1,.5625f};f.width=4*w;f.height=4*h;
+        f.nameRows=f.height;f.namePass=true;f.camera.front[2]=f.camera.up[1]=1;f.camera.aspect=16/9.f;f.camera.fov=2*std::atan(.5625f);
+        const auto half=[](float z){uint32_t x;std::memcpy(&x,&z,4);return uint32_t((((x>>23)-112)<<10)|((x>>13)&1023));};
+        const auto block=[&](std::vector<uint32_t>& to,unsigned l,unsigned t,unsigned r,unsigned b,uint32_t v){
+            for(unsigned y=t;y<b;++y)for(unsigned x=l;x<r;++x)to[y*w+x]=v|(to[y*w+x]&0x2000ffffu);
+        };
+        for(auto& c:cells)c=half(18.f);
+        // The player stands below the middle, unless this frame misses him.
+        if(pass!=2)for(unsigned y=100;y<150;++y)for(unsigned x=168;x<182;++x)cells[y*w+x]=half(4.f)|(1u<<29);
+        const uint32_t back=16u<<16,letter=(16u<<16)|(6u<<21)|(5u<<26)|(1u<<31),thin=(9u<<16)|(5u<<21)|(4u<<26)|(1u<<31);
+        block(names,100,70,130,74,0xffff);
+        WorldCaption q{400,280,520,296,12};
+        q.isolated=true;q.region=7;q.contact={460,296};
+        block(cells,92,44,142,64,back);          // bubble
+        block(cells,97,48,136,52,letter);block(cells,97,55,120,59,letter);
+        block(cells,113,64,117,67,back);         // its tail
+        block(cells,164,84,174,90,back);         // a key
+        block(cells,166,86,171,88,letter);
+        for(unsigned x=178;x<204;x+=3)block(cells,x,85,x+2,89,thin); // words without a background
+        block(cells,262,92,312,99,back);         // new items
+        block(cells,270,94,300,97,letter);
+        block(cells,262,102,312,109,back);block(cells,270,104,300,107,letter);
+        block(cells,3,80,40,96,back);block(cells,8,84,30,88,letter); // party frame
+        expect(HudLabels::separate(f,cells.data(),w,pass?&prior:nullptr,{q},names.data()),"Floating scene rejected");
+        unsigned bubble=0,prompt=0,other=0;
+        for(size_t i=f.nativeLabels;i<f.labels.size();++i) {
+            const auto& a=f.labels[i];
+            const auto on=[&](unsigned l,unsigned t,unsigned r,unsigned b){return a.left<=4*l && a.right>=4*r && a.top<=4*t && a.bottom>=4*b;};
+            if(on(92,44,142,67)) {++bubble;expect(a.metres==f.labels[0].metres && a.contact.x==f.labels[0].contact.x,"Bubble left its speaker");}
+            else if(on(164,84,204,90)) {
+                ++prompt;
+                if(!pass)first=a.metres;
+                expect(std::abs(first-4)<.3f && std::abs(a.metres-first)<.15f,"Prompt changed its distance");
+            } else ++other;
+        }
+        if(bubble!=1 || prompt!=1 || other)for(const auto& a:f.labels)std::printf("label %u %u %u %u at %.2f\n",a.left/4,a.top/4,a.right/4,a.bottom/4,a.metres);
+        expect(bubble==1 && prompt==1 && !other,"A floating card was split, lost or joined by the flat interface");
+        expect(f.over((4*280+1.f)/f.width,(4*95+1.f)/f.height)==HudPlane::Panel,"New items left the interface");
+        prior=f;
+    }
+    std::puts("Floating cards. Bubble with its speaker, prompt in one piece, new items and party frames flat.");
+}
+// A crowd of names while the wearer looks around. The camera is reported
+// a tick late now and then, the text can trail the picture slightly, and
+// a third of the crowd walks. Fixed names must stay still in the world.
+void headShake(){
+    struct Actor {float x,y,z,vx,vz;};
+    std::vector<Actor> crowd;
+    for(int i=0;i<18;++i)crowd.push_back({-14.f+float((i*37)%29),1.6f+.3f*float(i%5),9.f+float((i*53)%31),
+        i%3==1?3.f*float(i%2?1:-1):0.f,i%3==1?float(i%4)-1.5f:0.f});
+    for(int kind=0;kind<4;++kind) {
+        const bool late=kind==1 || kind==3,trailing=kind>=2;
+        double total=0,worst=0,steps=0;unsigned count=0,refined=0;
+        std::vector<std::array<float,2>> before(crowd.size(),{1.e9f,0});
+        HudFrame old;
+        const auto camera=[&](float i){
+            const float t=i/30.f,yaw=.36f*std::sin(5.1f*t),pitch=-.12f+.09f*std::sin(7.3f*t);
+            good_render::Camera c{};
+            c.front[0]=std::sin(yaw)*std::cos(pitch);c.front[1]=std::sin(pitch);c.front[2]=std::cos(yaw)*std::cos(pitch);
+            c.up[0]=-std::sin(yaw)*std::sin(pitch);c.up[1]=std::cos(pitch);c.up[2]=-std::cos(yaw)*std::sin(pitch);
+            // The boom swings around the player, who also runs.
+            c.position[0]=-7*std::sin(yaw);c.position[1]=3;c.position[2]=-7*std::cos(yaw)+2.f*t;
+            return c;
+        };
+        for(int i=0;i<300;++i) {
+            HudFrame f;
+            f.width=2560;f.height=1440;f.generation=2;f.time=1000+33*i;f.sequence=i+1;f.capturedSeconds=1+i/30.;
+            f.lens=Lens::perspective(1.22f,16/9.f);
+            const bool miss=late && (i*7)%13<2;
+            const auto drawn=camera(trailing?std::max(0.f,i-.25f):float(i));
+            f.camera=camera(float(miss?i-1:i));
+            f.viewKnown=!miss;
+            std::vector<int> who;
+            for(size_t k=0;k<crowd.size();++k) {
+                const auto& a=crowd[k];
+                const float t=i/30.f,p[3]{a.x+a.vx*std::sin(t)-drawn.position[0],a.y-drawn.position[1],a.z+a.vz*std::sin(t)-drawn.position[2]};
+                float side[3];for(int j=0;j<3;++j){const int m=(j+1)%3,n=(j+2)%3;side[j]=drawn.up[m]*drawn.front[n]-drawn.up[n]*drawn.front[m];}
+                const auto dot=[&](const float* v){return p[0]*v[0]+p[1]*v[1]+p[2]*v[2];};
+                const float z=dot(drawn.front),u=(1+dot(side)/(z*f.lens.tanX))*1280,v=(1-dot(drawn.up)/(z*f.lens.tanY))*720;
+                if(!(z>1 && u>80 && u<2480 && v>40 && v<1400))continue;
+                const unsigned l=unsigned(std::round(u)),b=unsigned(std::round(v)),half=30+unsigned(k);
+                WorldCaption q{l-half,b-15,l+half,b,z};
+                q.region=500+k;q.kind=WorldCaption::Kind::Text;q.isolated=true;
+                f.labels.push_back(q);who.push_back(int(k));
+            }
+            f.nativeLabels=unsigned(f.labels.size());
+            HudTrack::stabilize(f,i?&old:nullptr);
+            refined+=f.registered;
+            // Where does each fixed name appear to a seat that does not move?
+            const float eye[3]{0,3.2f,-7+2.f*i/30.f};
+            for(size_t n=0;n<who.size();++n) {
+                const auto k=size_t(who[n]);const auto& a=crowd[k];
+                if(a.vx || a.vz)continue;
+                const auto& q=f.labels[n];const auto& c=f.camera;
+                const float x=(2*(q.contact.x+q.contact.dx)/f.width-1)*f.lens.tanX*q.metres;
+                const float y=(1-2*(q.contact.y+q.contact.dy)/f.height)*f.lens.tanY*q.metres;
+                float w[3];
+                for(int j=0;j<3;++j){const int m=(j+1)%3,o=(j+2)%3;w[j]=c.position[j]+x*(c.up[m]*c.front[o]-c.up[o]*c.front[m])+y*c.up[j]+q.metres*c.front[j]-eye[j];}
+                const float truth[3]{a.x-eye[0],a.y-eye[1],a.z-eye[2]};
+                const float du=57.3f*(std::atan2(w[0],w[2])-std::atan2(truth[0],truth[2]));
+                const float dv=57.3f*(std::atan2(w[1],std::hypot(w[0],w[2]))-std::atan2(truth[1],std::hypot(truth[0],truth[2])));
+                if(i>20) {
+                    total+=du*du+dv*dv;worst=std::max<double>(worst,std::hypot(du,dv));
+                    if(before[k][0]<1.e8f)steps+=std::pow(du-before[k][0],2)+std::pow(dv-before[k][1],2);
+                    ++count;
+                }
+                before[k]={du,dv};
+            }
+            old=std::move(f);
+        }
+        const double rms=std::sqrt(total/count),step=std::sqrt(steps/count);
+        std::printf("Head sweep %s%s. Fixed names off by %.3f deg RMS, %.3f peak, shaking %.3f deg per frame. Refined %u/300.\n",
+                    late?"with late camera reports":"with exact reports",trailing?", text a quarter frame behind":"",rms,worst,step,refined);
+        expect(trailing || (rms<.03 && step<.01),"Names shake with the headset");
+    }
+}
 void turning(){
     // Keep one world point fixed while GW2 yaws, pitches, dollies,
     // zooms and rounds every label to whole desktop pixels. Measure
@@ -1474,6 +1642,102 @@ struct Scene {
             if(tagged)mask[j*w+i]=5u<<24;
         }
     }
+    // Class art behind the skill bar: tongues of flame with soft edges and
+    // varying colour, a glow, a tinted panel, icons on top. Recover the
+    // opacity, then move the world and compare with the true picture.
+    void softArt() {
+        Target start,hud,full;
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        const auto hash=[](int x,int y){unsigned n=unsigned(x)*374761393u+unsigned(y)*668265263u;n=(n^(n>>13))*1274126177u;return float((n^(n>>16))&0xffff)/65535.f;};
+        const auto value=[&](float x,float y){
+            const int i=int(std::floor(x)),j=int(std::floor(y));float u=x-i,v=y-j;
+            u=u*u*(3-2*u);v=v*v*(3-2*v);
+            return (hash(i,j)*(1-u)+hash(i+1,j)*u)*(1-v)+(hash(i,j+1)*(1-u)+hash(i+1,j+1)*u)*v;
+        };
+        const auto ground=[&](unsigned x,unsigned y,int k){
+            const float n=.45f*value(x/23.f+k,y/19.f)+.35f*value(x/6.f,y/5.f+k)+.2f*value(x/2.1f+9*k,y/1.9f);
+            return std::clamp((k==0?.18f:k==1?.32f:.12f)+.42f*(n-.3f),0.f,1.f);
+        };
+        std::vector<float> alpha(w*h),ink(3*w*h);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            float a=0,c[3]{};
+            const auto over=[&](float r,float g,float b,float o){const float v[3]{r,g,b};for(int k=0;k<3;++k)c[k]=v[k]*o+c[k]*(1-o);a=o+a*(1-o);};
+            if(y>330 && y<520 && x>200 && x<760) {
+                const float n=value(x/34.f,y/46.f)*.6f+value(x/11.f,y/17.f)*.4f;
+                const float t=std::clamp((y-335.f-60*value(x/27.f,3))/110.f,0.f,1.f);
+                const float side=std::clamp(std::min(x-200.f,760.f-x)/40.f,0.f,1.f);
+                over(.85f*(.5f+n),.35f*(.4f+n),.45f*(1.2f-n),std::clamp(1.3f*t-.9f*(1-n),0.f,1.f)*side*.9f);
+            }
+            if(x>60 && x<180 && y>60 && y<140)over(.06f,.05f,.09f,.5f*std::min(1.f,std::min({x-60.f,180.f-x,y-60.f,140.f-y})/16.f));
+            for(int i=0;i<6;++i)if(x>=unsigned(270+i*74) && x<unsigned(322+i*74) && y>=440 && y<492) {
+                const float n=value(x/7.f+i,y/7.f);over(.2f+.6f*n,.25f+.5f*(1-n),.1f*i+.3f*n,1);
+            }
+            alpha[y*w+x]=a;for(int k=0;k<3;++k)ink[3*(y*w+x)+k]=c[k];
+        }
+        const auto paint=[&](bool art_) {
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                UINT v=0xff000000;
+                for(int k=0;k<3;++k) {
+                    float b=std::round(255*ground(x,y,k))/255;
+                    if(art_)b=ink[3*(y*w+x)+k]+b*(1-alpha[y*w+x]);
+                    v|=UINT(std::lround(255*std::clamp(b,0.f,1.f)))<<(8*k);
+                }
+                art[y*w+x]=v;
+            }
+        };
+        paint(false);create(art.data(),format,&start);
+        paint(true);create(art.data(),format,&hud);create(art.data(),format,&full);
+        ComPtr<ID3D11ShaderResourceView> linear;
+        create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;HudExtract extract;
+        for(unsigned i=0;i<36 && !extract.counts().ready;++i){
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;bridge.onWorld(m);extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,hud.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,full.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,1000+i);
+            c->Flush();Sleep(1);
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        const auto latest=extract.current(1040,bridge.generation());
+        expect(latest.color && latest.layout,"No capture of soft art");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image read;check(d->CreateTexture2D(&desc,nullptr,&read),"Art transfer");
+        c->CopyResource(read.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Art read");
+        const auto pixel=[&](unsigned x,unsigned y){return reinterpret_cast<const UINT*>(static_cast<const uint8_t*>(data.pData)+data.RowPitch*y)[x];};
+        double wrong=0,opacity=0,solid=0,seam=0,inside=0;unsigned n=0,solidN=0,seams=0,others=0,bad=0;
+        const unsigned extra=latest.layout->extraRows;
+        const auto at=[&](unsigned x,unsigned y,int k){
+            // Compose the two rows like the headset does.
+            const UINT low=pixel(x,y),high=extra && y+extra>=h ? pixel(x,y+extra):0;
+            const float ha=(high>>24)/255.f,a=(low>>24)/255.f;
+            if(k==3)return ha+a*(1-ha);
+            return ((high>>(8*k))&255)/255.f+((low>>(8*k))&255)/255.f*(1-ha);
+        };
+        for(unsigned y=40;y<530;++y)for(unsigned x=40;x<800;++x) {
+            const float a=alpha[y*w+x],got=at(x,y,3);
+            if(a<=0 && got<=0)continue;
+            float error=0;
+            for(int k=0;k<3;++k) {
+                const float moved=ground((x+137)%w,(y+211)%h,k);
+                error=std::max(error,std::abs(at(x,y,k)+moved*(1-got)-ink[3*(y*w+x)+k]-moved*(1-a)));
+            }
+            wrong+=error;opacity+=std::abs(got-a);++n;bad+=error>.1f;
+            if(a>.999f) {solid+=error;++solidN;}
+            const float jump=std::abs((at(x+1,y,3)-alpha[y*w+x+1])-(got-a));
+            if(x%4==3) {seam+=jump;++seams;} else {inside+=jump;++others;}
+        }
+        c->Unmap(read.Get(),0);
+        const double ratio=(seam/seams)/std::max(1e-6,inside/others);
+        std::printf("Soft art, %u texels. Picture error %.4f, opacity error %.4f, icons %.4f, visibly wrong %.2f%%, block seams %.2f of 1.\n",
+                    n,wrong/n,opacity/n,solid/solidN,100.*bad/n,ratio);
+        expect(wrong/n<.013 && solid/solidN<.012 && bad*50<n && ratio<1.35,"Translucent art lost its shape or shows blocks");
+    }
     void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
         // Draw a textured scene, a skill strip, then a modal dimmer and
         // its buttons. Verify both possible sides of BEFORE_WINDOWS.
@@ -1950,11 +2214,12 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();spriteChecks();
+    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();floating();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
     f.run();f.billboard();f.minification();f.lettering();
+    Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.namePass();
     for(bool late:{false,true}) {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,false,&f);

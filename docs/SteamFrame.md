@@ -47,7 +47,7 @@ Going from 100% to 200% quadruples pixel count. Changing eye size does not chang
 
 ## Quick visual check
 
-Open and close the full map. It should stay on a stationary panel, followed by a return to stereo. Travel to another zone and allow time for the new scene to load. In a quiet spot, look up at the sky, then lean sideways while looking at a reflection near a bank. The reflection should change with your viewpoint. Gaps remain possible where the game has supplied no surface behind an object.
+Open and close the full map. It should appear on the curved HUD sheet with the last scene dimmed behind it, and return to stereo without a flat screen. Travel to another zone and allow time for the new scene to load. In a quiet spot, look up at the sky, then lean sideways while looking at a reflection near a bank. The reflection should change with your viewpoint. Gaps remain possible where the game has supplied no surface behind an object.
 
 For controls, switching modes and the optional independent strafe setting, see [Turning at your desk](Desk.md).
 

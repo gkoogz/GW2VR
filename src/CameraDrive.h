@@ -542,7 +542,7 @@ struct CameraDrive {
             // desk and XR pose used by the renderer and the input controller.
             // Mouse deltas describe travel across a game update. Center
             // their lead on that interval so we do not count it twice.
-            const double pan=std::clamp(deskRate*std::max(0.,panTime-.5*interval),-12*rad,12*rad);
+            const double pan=std::clamp(deskRate*std::max(0.,panTime-.5*interval),-20*rad,20*rad);
             target.yawError=wrap(h.yaw+lead+pan-(yaw-origin));
             target.pitch=h.pitch+lift;
         }

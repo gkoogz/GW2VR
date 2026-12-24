@@ -9,7 +9,7 @@ Press **Ctrl+Alt+V** and click **True VR Mode** for the third-person view. Choos
 3. Face your keyboard and select **True VR Mode**. The panel closes when the first third-person pair is ready. Look to the side. The game camera should follow your head.
 4. Right-drag to turn the world. An active right-drag over the game closes the VR settings panel. With independent strafing enabled, you can keep looking around throughout the turn. Use **Ctrl+Alt+C** to recenter.
 
-When you steer with the right button, the view follows the horizontal mouse movement between character turn updates. GW2 still controls your facing and your path. Fixed Mode also follows new character positions between scenery updates. If tracking briefly pauses during a drag, the view can still finish the part of the turn GW2 already made. Tracking must return before another turn can start. These changes are automatic. Rapid mouse travel can still outrun the game's turn speed.
+When you steer with the right button, the view follows the mouse one to one and your character turns to face it. GW2 still controls his turning speed and your path, so after a fast flick he needs a moment to catch up. Fixed Mode also follows new character positions between scenery updates.
 
 ## Health, skills and names
 
@@ -52,7 +52,7 @@ Face your desk and press **Ctrl+Alt+C** to place the screen in front of your sea
 2. Move the mouse horizontally during the hold to steer. The add-on translates horizontal mouse movement into game-window arrow input. The desk follows the measured character turn. GW2’s key turn speed limits fast swipes. A quick stationary right tap goes to the game on release. A hold takes effect after 120 ms or on movement. While strafing, the camera can prepare for the hold after 64 ms. Preparation alone cannot turn the character. Use the wheel to zoom without releasing right.
 3. Release right. The add-on releases any turn it started. Headset free look can continue. Map, chat, menu, stale tracking and loss of focus suspend input. The option does not apply to Depth Mode.
 
-**Right-drag sensitivity** starts at 100% and ranges from 25% to 200%. At 100%, the mouse requests about 0.22° of turn per horizontal count. Lower it if you tend to steer past a target. GW2 applies keyboard turns in steps, so the smallest visible turn can exceed the amount requested. The view can start to move before the first turn step arrives, then reconciles the preview with the direction GW2 reports. A fast flick can still outrun the game’s turn speed, especially at low frame rates. See [the steering measurements](Release5016.md). After a left orbit, you can steer with the right button from the angle you chose. Pause the mouse and keep holding right to ease the view back behind your character. Moving the mouse interrupts that return. You can still look to either side with the headset.
+**Right-drag sensitivity** starts at 100% and ranges from 25% to 200%. At 100%, the mouse requests about 0.22° of turn per horizontal count. Lower it if you tend to steer past a target. The view takes every count. GW2 turns the character in steps of several degrees, so he can rest a few degrees away from the exact view. See [the steering measurements](Release5025.md). After a left orbit, holding right turns your character to the angle you chose. You can still look to either side with the headset.
 
 **Right hold alignment** in the Nexus log reports the worst and final angle between the desk and character. It also reports how far the most recently sampled scene faced away from either eye, including pitch. The central overlap estimates how much of a 40° square at 20 m fell inside GW2’s source view, using the weaker result of the two eyes. The capture age reported here is capped at 250 ms. These are samples from the game thread. Even 100% overlap can include an object the engine left out.
 
@@ -102,7 +102,7 @@ Choose **True VR Mode**. Automatic recovery starts on. Face a fence, crowd or gr
 
 Choose **True VR Mode** once. The panel can show **Waiting for the world**, **Waiting for scenery** or **Preparing both eyes**. It changes to **True VR Mode active** once the first stereo pair is displayed. Optional effects capture starts after the initial frames.
 
-Open the world map as usual. The map and loading screens appear on a fixed panel in front of your seat. Automatic camera control and world targeting pause. The normal screen cursor can be used on the map with the cursor setting enabled. On return to the same instance, the add-on reuses a healthy calibration and waits for a new pair. A different zone, shard or instance clears the old scene and triggers a new calibration. The loading artwork stays on the panel while the new scene prepares. Gameplay can already be running on the desktop. Wait for True VR Mode to return before moving. You can leave the world map open as long as you like.
+Open the world map as usual. The map and loading screens appear on the curved HUD sheet. The last scene stays still and dimmed behind the map. Automatic camera control and world targeting pause. The normal screen cursor can be used on the map with the cursor setting enabled. On return to the same instance, the add-on reuses a healthy calibration and waits for a new pair. A different zone, shard or instance clears the old scene and triggers a new calibration. The loading artwork stays on the panel while the new scene prepares. Gameplay can already be running on the desktop. Wait for True VR Mode to return before moving. You can leave the world map open as long as you like.
 
 **Depth Mode** and **Stop VR** cancel automatic recovery. Manually frozen scenes and panoramas stay tied to their original world. Your selection lasts for the current VR session.
 
@@ -128,7 +128,7 @@ Open **Settings → Advanced True VR Mode controls** to find these options.
 |---|---|
 | **True VR Mode · Fixed Mode / Orbit mode** | Two eye views replay game geometry. The observer sits behind your character along the desk direction. The HUD faces your seat and supported labels sit near their subjects. |
 | **Depth Mode active** | Reprojects the game camera’s image and depth into two eyes. A rectangle surrounded by black and a flat HUD are possible. Right drag still updates the neutral view. |
-| **True VR Mode · World map** | The map appears on a panel with steering suspended. Close it for automatic return to True VR Mode. |
+| **True VR Mode · World map** | The map appears on the curved HUD sheet with the last scene behind it and steering suspended. Close it for automatic return to True VR Mode. |
 | **Screen** | The full monitor image for menus. **Ctrl+Alt+B** toggles it. If you change zones in Screen, toggle back for a fresh capture. |
 
 **Remember scenery for 12 seconds** supplements the depth view with older images. It cannot make GW2 submit fresh scenery behind you. True VR Mode mode also has its own short history. Neither provides complete 360° visibility. For capture errors, the panel and Nexus log now show the fallback reason and the log includes shader and draw counts.

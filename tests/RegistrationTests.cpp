@@ -760,14 +760,51 @@ void testSavedMotion() {
         expect(missing.claim(c.tag(0)) && !missing.claim(c.tag(0)) &&
                !missing.claim(c.tag(5)) && missing.absent.size()==1,"Missing or duplicated edge surface");
         auto back=step(5,true,true);
-        expect(back.tag(0)!=c.tag(0) && !back.claim(c.tag(0)),"Returned object revived history");
-        auto shifted=step(6,true,true,true);
+        expect(back.tag(0)==c.tag(0) && !back.claim(c.tag(0)),"Unmoved object lost its identity or doubled its live draw");
+        // The copy saved before the first gap has the same exact pose.
+        auto again=step(6,false,true);
+        expect(again.needs(c.tag(0)) && again.claim(c.tag(0)) && !again.claim(c.tag(0)),
+               "A surface dropped twice in one turn could not use its saved copy");
+        again.resident(c.tag(0));
+        expect(!again.needs(c.tag(0)),"A supplied surface asked for another saved view");
+        back=step(7,true,true);
+        auto shifted=step(8,true,true,true);
         expect(!shifted.tag(0) && !shifted.claim(back.tag(0)),"Moved object kept a historical copy");
-        for(unsigned t=7;t<=9;++t) step(t,true,true,true);
-        auto invalid=step(10,true,true,true,true);
+        for(unsigned t=9;t<=11;++t) step(t,true,true,true);
+        auto invalid=step(12,true,true,true,true);
         expect(!invalid.tag(0) && invalid.absent.empty(),"Invalid placement treated as offscreen");
-        auto gap=step(18,false,true);
+        auto gap=step(20,false,true);
         expect(!history.size() || (gap.absent.empty() && !gap.tag(5)),"Catalog crossed a skipped world");
+        // A new level of detail takes over at the same placement. Parts of
+        // a larger group sharing one origin must not retire each other.
+        for(unsigned copies:{1u,6u}) {
+            Scene swap;
+            swap.draws.resize(copies+1);
+            MotionHistory lod;
+            MotionPermits::Id original{};
+            for(unsigned i=1;i<=6;++i) {
+                const auto camera=orbit(.02f*i,.1f);
+                swap.mesh.parts.clear();
+                for(unsigned k=0;k<=copies;++k) {
+                    // Draw 0 leaves as the last draw arrives.
+                    if((k==0 && i>=5) || (k==copies && i<5)) continue;
+                    auto& s=swap.draws[k];
+                    s.indices.assign(60+6*k,0);
+                    s.cb.assign(16*16,0);
+                    const Point p{40,8,345};
+                    const auto projection=matrix(.02f*i,{}),world=matrix(0,p),
+                               view=matrix(.02f*i,Rigid::from(camera).local(p));
+                    std::memcpy(s.cb.data()+4*16,projection.data(),64);
+                    std::memcpy(s.cb.data()+8*16,order?view.data():world.data(),64);
+                    std::memcpy(s.cb.data()+12*16,order?world.data():view.data(),64);
+                    swap.mesh.parts.push_back({k,clip});
+                }
+                auto permits=lod.update(camera,avatar,swap.draws,swap.mesh,i,i*50);
+                if(i==4) {original=permits.tag(0);expect(original!=0,"Level of detail fixture");}
+                if(i>=5) expect(permits.claim(original)==(copies>1),
+                                copies>1?"A shared origin retired unrelated scenery":"Two levels of detail drawn together");
+            }
+        }
         history.reset();
         for(unsigned i=1;i<=4;++i) {
             auto& s=d.draws[0];

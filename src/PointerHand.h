@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "PointerPace.h"
 #include "PointerRig.h"
 #include <algorithm>
 #include <atomic>
@@ -40,6 +41,27 @@ class PointerHand {
     };
     std::atomic<State> state_{};
     std::atomic<uint64_t> downAt_{};
+    // Windows moves its own cursor between the game's frames, even while
+    // the game is busy and its raw counts are still queued. Remember where
+    // it was when the hand last moved. The difference since then is fresh
+    // travel the headset can already show. The queued counts still decide.
+    struct Anchor {POINT os{};uint64_t at{};};
+    std::atomic<Anchor> anchor_{};
+    std::atomic<float> ratio_{1.f};
+    float handSum_{},osSum_{};
+    static bool inside(const RECT& r,POINT p) noexcept {
+        return p.x>r.left+2 && p.x<r.right-3 && p.y>r.top+2 && p.y<r.bottom-3;
+    }
+    void pair(const State& hand,POINT os,LONG dx,LONG dy) noexcept {
+        const auto now=GetTickCount64();
+        const auto old=anchor_.load();
+        if(old.at && now-old.at<200 && inside(hand.box,os) && inside(hand.box,old.os)) {
+            handSum_=.92f*handSum_+std::hypot(float(dx),float(dy));
+            osSum_=.92f*osSum_+std::hypot(float(os.x-old.os.x),float(os.y-old.os.y));
+            if(osSum_>24)ratio_=std::clamp(handSum_/osSum_,.3f,4.f);
+        }
+        anchor_=Anchor{os,now};
+    }
     static bool bounds(HWND w,RECT& box) noexcept {
         RECT client{};
         POINT origin{};
@@ -65,6 +87,34 @@ class PointerHand {
 public:
     std::atomic<uint64_t> travel{};
     std::atomic<unsigned> restores{},corrections{},recoveries{},presses{},rightTaps{};
+    PointerPace pace;
+    // Counts that belong to a camera drag, and cursor moves by the game,
+    // are not travel of the hand.
+    void ignore() noexcept {
+        CURSORINFO ci{sizeof(ci)};
+        if(state_.load().relative && GetCursorInfo(&ci))anchor_=Anchor{ci.ptScreenPos,GetTickCount64()};
+    }
+    void warped(POINT p) noexcept {if(anchor_.load().at)anchor_=Anchor{p,GetTickCount64()};}
+    // Any thread. Never changes the registered hand.
+    bool live(uint64_t generation,bool moving,float& u,float& v) const noexcept {
+        const auto hand=state_.load();
+        const float width=float(hand.box.right-hand.box.left),height=float(hand.box.bottom-hand.box.top);
+        if(!hand.window || !hand.relative || hand.generation!=generation || !(width>0 && height>0))return false;
+        float x=hand.point.x-hand.box.left+.5f,y=hand.point.y-hand.box.top+.5f;
+        const auto from=anchor_.load();
+        CURSORINFO ci{sizeof(ci)};
+        if(moving && from.at && GetTickCount64()-from.at<400 && GetCursorInfo(&ci) &&
+           inside(hand.box,ci.ptScreenPos) && inside(hand.box,from.os)) {
+            const auto os=ci.ptScreenPos;
+            const float ratio=ratio_.load();
+            const float dx=ratio*(os.x-from.os.x),dy=ratio*(os.y-from.os.y);
+            // A larger jump in one game frame is a warp, not a wrist.
+            if(std::hypot(dx,dy)<.30f*width) {x+=dx;y+=dy;}
+        }
+        u=std::clamp(x/width,.5f/width,1.f-.5f/width);
+        v=std::clamp(y/height,.5f/height,1.f-.5f/height);
+        return true;
+    }
     void reset() noexcept {clear();grid_=Grid{};}
     void clear() noexcept {state_=State{};downAt_=0;}
     bool engaged() const noexcept {return state_.load().window!=nullptr;}
@@ -196,14 +246,16 @@ public:
             state_.compare_exchange_strong(hand,State{});
             return;
         }
+        const LONG rawX=dx,rawY=dy;
+        if(hand.relative)pace.scale(GetTickCount64(),dx,dy);
         // Devices without a registered relative stream can resume
         // Windows ballistics. A confirmed stream never compares hand
         // motion with the unrelated distance to the desktop edge.
         const auto plausible=[](LONG from,LONG to,LONG delta) {
             return std::abs(int64_t(to)-from)<=12+8*std::abs(int64_t(delta));
         };
-        if(!hand.relative && !hand.detached && plausible(hand.point.x,ci.ptScreenPos.x,dx) &&
-                             plausible(hand.point.y,ci.ptScreenPos.y,dy)) {
+        if(!hand.relative && !hand.detached && plausible(hand.point.x,ci.ptScreenPos.x,rawX) &&
+                             plausible(hand.point.y,ci.ptScreenPos.y,rawY)) {
             state_.compare_exchange_strong(hand,State{});
             return;
         }
@@ -215,6 +267,7 @@ public:
                     shift(hand.point.y,dy,hand.box.top,hand.box.bottom)};
         next.detached=true;
         if(!next.relative && next.point.x==ci.ptScreenPos.x && next.point.y==ci.ptScreenPos.y)next={};
+        if(hand.relative)pair(hand,ci.ptScreenPos,dx,dy);
         if(state_.compare_exchange_strong(hand,next) && !hand.detached && !hand.relative)++recoveries;
     }
 };

@@ -83,11 +83,11 @@ int main(int argc,char** argv) try {
     for(unsigned t=0;t<=MotionCheck::duration;t+=10) {
         const auto view=MotionCheck::head(t,true);
         expect(MotionCheck::head(t,false).x==0.f && std::abs(view.yaw)<1,"Invalid combined view");
-        const auto step=pan.advance(t);
+        pan.advance(t);
         lateral=std::max(lateral,std::abs(view.x));
         minDesk=std::min(minDesk,pan.body);maxDesk=std::max(maxDesk,pan.body);
         expect(pan.advance(t).desk==0.f,"Spent a pan more than once");
-        if(step.direction) ++turns;
+        if(pan.requested) ++turns;
         if(count<int(MotionCheck::snapshots) && t>=schedule[count]) ++count;
     }
     expect(minDesk<-.19f && maxDesk>.19f && lateral>.69f && turns>90 && !pan.requested &&
@@ -100,7 +100,7 @@ int main(int argc,char** argv) try {
         for(unsigned t=10;t<=MotionCheck::duration;t+=10) {
             if(t>hold && t<hold+gap) continue;
             shown+=delayed.advance(t).desk;
-            expect(std::abs(shown-delayed.body)<.0001f,"Pan lost confirmed character motion across a display gap");
+            expect(std::abs(shown-delayed.view)<.0001f,"Pan lost mouse motion across a display gap");
         }
     }
     unsigned full=0;

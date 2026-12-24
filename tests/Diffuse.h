@@ -122,7 +122,14 @@ inline std::vector<uint8_t> diffuseShader(const std::vector<uint8_t>& vertexCode
     // Approximate only explicit cutout shaders. Opaque materials often
     // store gloss in alpha and must remain opaque.
     if(uv.cutout) src+="clip(c.a-0.35);\n";
-    src+="return float4(saturate(c.rgb*0.90+0.025),1.0); }";
+    // Some programs keep dye channels in the first texture instead of a
+    // colour. Those read as pure red (or magenta and yellow) blocks. An
+    // authored albedo is rarely that saturated, so fade it to its grey.
+    src+=R"(
+            const float high=max(c.r,max(c.g,c.b)),low=min(c.r,min(c.g,c.b));
+            const float coded=smoothstep(.55,.85,(high-low)/max(high,.05))*smoothstep(.12,.3,high);
+            c.rgb=lerp(c.rgb,(.35*high+.15).xxx,coded);
+            return float4(saturate(c.rgb*0.90+0.025),1.0); })";
     ComPtr<ID3DBlob> code;
     if(FAILED(D3DCompile(src.data(),src.size(),nullptr,nullptr,nullptr,"main","ps_5_0",
         D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,nullptr)) || !code) return {};

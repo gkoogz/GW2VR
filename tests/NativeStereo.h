@@ -351,10 +351,14 @@ private:
         bool visible{},seeded{},maskAvatar{},edgeOnly{},locatedExpired{};
     };
     struct Rolling {
-        std::array<Keyframe,3> frames;
+        // Up to three wide views, plus recent narrow ones that only fill
+        // the gaps between them. A narrow view never displaces a wide one.
+        static constexpr size_t wide=3,narrow=4;
+        std::array<Keyframe,wide+narrow> frames;
         size_t used{},bytes{},views{},draws{};
         size_t instanceCalls{},instanceIndices{},suppressed{},budgetDrops{};
         unsigned located{},early{},locatedIndices{},stationary{};
+        unsigned narrowCalls{},narrowIndices{};
         bool packed{};
     } rolling_;
     std::unique_ptr<scenery::HistoryBounds> bounds_;
@@ -655,14 +659,13 @@ private:
         D3D11_SUBRESOURCE_DATA data{t.pixels.data(),t.pitch,0};
         std::vector<D3D11_SUBRESOURCE_DATA> faces;
         if(t.cubeMips) {
-            if(t.w!=t.h || t.w>512 || t.pitch!=4*t.w || t.cubeMips>10 || !(t.w>>(t.cubeMips-1)) ||
-               (t.format!=DXGI_FORMAT_B8G8R8A8_UNORM && t.format!=DXGI_FORMAT_R8G8B8A8_UNORM &&
-                t.format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && t.format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))
+            if(t.w!=t.h || t.w>512 || !cubes::supported(t.format) || t.pitch!=cubes::pitch(t.format,t.w) ||
+               t.cubeMips>10 || !(t.w>>(t.cubeMips-1)))
                 throw std::runtime_error("Invalid reflection texture");
             d.MipLevels=t.cubeMips;d.ArraySize=6;d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
             size_t offset=0;
             for(UINT face=0;face<6;++face) for(UINT level=0;level<t.cubeMips;++level) {
-                const size_t size=size_t(t.pitch)*(t.h>>level);
+                const size_t size=size_t(t.pitch)*cubes::rows(t.format,t.h>>level);
                 if(size>t.pixels.size()-offset) throw std::runtime_error("Incomplete reflection texture");
                 faces.push_back({t.pixels.data()+offset,t.pitch,0});
                 offset+=size;
@@ -1429,9 +1432,11 @@ public:
     // Take one time sample for the pair so an effect never expires
     // between the left and right draw calls.
     const scenery::TravelEvidence& poseTravel() const noexcept {return animation_.travel();}
+    PoseBlend::Report poseMotion() const noexcept {return animation_.motion();}
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
-                 uint64_t start,uint64_t now) noexcept {
+                 uint64_t start,uint64_t now,double clock=0,const WalkAvatar* seat=nullptr) noexcept {
         animation_.select(ctx,base,player,start,now);
+        animation_.glide(ctx,base,now?clock:0,seat);
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
@@ -1487,6 +1492,7 @@ public:
             if(now && !frame.seeded && (now<frame.time || now-frame.time>scenery::MotionPermits::duration))
                 frame.visible=false;
             frame.locatedExpired|=now<frame.time || now-frame.time>scenery::Fringe::maxAge;
+            if(frame.edgeOnly && frame.locatedExpired) frame.visible=false;
         }
         if(!now || !intervalCount_) return;
         if(!firstPair_) firstPair_=now;
@@ -1665,7 +1671,7 @@ public:
             for(size_t i=0;i<old.saved_.used;++i) if(candidates[i].count) {
                 const auto& a=old.saved_.angles[i];
                 const auto used=draws_.size()+rolling_.draws;
-                if(rolling_.used>=rolling_.frames.size() || used>rollingDrawLimit ||
+                if(rolling_.used>=Rolling::wide || used>rollingDrawLimit ||
                    candidates[i].count>rollingDrawLimit-used || !fitsRolling(payload_+rolling_.bytes,a.bytes)) {
                     ++dropped;
                     candidates[i].count=0;
@@ -1723,10 +1729,11 @@ public:
 
         // Preserve the first sample across many small steps, even while it
         // is too close to submit. Start a new one after enough travel or yaw.
-        std::array<CameraDelta,3> poses{};
-        std::array<float,3> travel{};
-        std::array<bool,3> valid{};
-        std::array<bool,3> replace{};
+        constexpr size_t views=Rolling::wide+Rolling::narrow;
+        std::array<CameraDelta,views> poses{};
+        std::array<float,views> travel{};
+        std::array<bool,views> valid{};
+        std::array<bool,views> replace{};
         const auto qualified=[](const Call& d) {return d.retainable && d.stationary!=0;};
         const bool measured=std::any_of(old.draws_.begin(),old.draws_.end(),qualified);
         bool distinct=true;
@@ -1745,7 +1752,9 @@ public:
             }
             if(valid[i] && frame.edgeOnly) {
                 valid[i]=currentMs-frame.time<=scenery::Fringe::maxAge &&
-                    std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& d){return fringe_.available(d.token);});
+                    std::any_of(frame.draws.begin(),frame.draws.end(),[&](const auto& d){
+                        return d.stationary || fringe_.available(d.token);
+                    });
             }
             if(valid[i] && !frame.edgeOnly && relativeCamera(frame.camera,previous,prior) && !ViewHistory::distinct(prior)) {
                 // The first view can predate motion classification. A packet
@@ -1769,18 +1778,22 @@ public:
         };
         auto keep=[&](const Call& d) {
             if(d.token!=scenery::unlocated) return permitted(d);
-            return distinct && d.retainable && (!d.perInstance || groups.contains(d));
+            if(!d.retainable) return false;
+            // A narrow view keeps every verified still surface. One that
+            // is visible now may be the next to go missing.
+            return distinct ? !d.perInstance || groups.contains(d) : d.stationary!=0;
         };
         // Charge the full packet bytes even after filtering. Shared streams,
         // constants and block leases can span many calls. Include dormant
         // and duplicate-suppressed calls in the 3,840 record limit.
-        size_t records=draws_.size(),charged=payload_,slots=0,dropped=0;
-        auto reserve=[&](size_t n,size_t bytes) {
-            if(slots>=rolling_.frames.size() || records>rollingDrawLimit || n>rollingDrawLimit-records ||
+        size_t records=draws_.size(),charged=payload_,dropped=0;
+        size_t slots[2]{};
+        auto reserve=[&](size_t n,size_t bytes,bool edge=false) {
+            if(slots[edge]>=(edge?Rolling::narrow:Rolling::wide) || records>rollingDrawLimit || n>rollingDrawLimit-records ||
                !fitsRolling(charged,bytes)) {++dropped;return false;}
             records+=n;
             charged+=bytes;
-            ++slots;
+            ++slots[edge];
             return true;
         };
         auto activate=[&](Keyframe& frame,const CameraDelta& pose) {
@@ -1806,6 +1819,12 @@ public:
                     ++rolling_.located;
                     rolling_.early+=!broad;
                     rolling_.locatedIndices+=call.count;
+                } else if(call.stationary && frame.edgeOnly) {
+                    call.hidden=rolling_.narrowCalls>=256 || call.count>600000-rolling_.narrowIndices ||
+                                !fringe_.motion.claim(call.stationary);
+                    if(call.hidden) continue;
+                    ++rolling_.narrowCalls;
+                    rolling_.narrowIndices+=call.count;
                 } else if(call.stationary ? !fringe_.motion.claim(call.stationary) : !broad) {
                     // A current permit confirms both a stable pose and
                     // absence in this frame. A small turn can expose that
@@ -1834,17 +1853,19 @@ public:
                 rolling_.packed|=frame.packed;
             }
         };
-        // A narrow packet must not compete with a different heading
-        // when an existing packet can already supply all these objects.
+        // Skip the narrow packet when an existing one can already supply
+        // everything that just went missing.
         bool needNarrow=false;
-        if(!distinct && !fringe_.missing.empty()) {
+        if(!distinct && (!fringe_.missing.empty() || !fringe_.motion.absent.empty())) {
             for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
                 const auto& frame=old.rolling_.frames[i];
+                for(const auto& d:frame.draws) if(d.retainable) fringe_.motion.resident(d.stationary);
                 if(!frame.locatedExpired && currentMs-frame.time<=scenery::Fringe::maxAge)
                     for(const auto& d:frame.draws) if(d.token>scenery::liveOnly) fringe_.resident(d.token);
             }
             needNarrow=std::any_of(old.draws_.begin(),old.draws_.end(),[&](const auto& d) {
-                return d.retainable && d.token>scenery::liveOnly && fringe_.needs(d.token);
+                return d.retainable && (d.token>scenery::liveOnly ? fringe_.needs(d.token) :
+                                        fringe_.motion.needs(d.stationary));
             });
         }
         const auto eligible=(distinct || needNarrow)?
@@ -1852,7 +1873,7 @@ public:
         // The transient draws are removed below. Their private leases
         // must not displace a valid historical angle from the byte budget.
         const size_t keptBytes=old.payload_-std::min(old.payload_,old.fieldPayload_);
-        if(eligible && reserve(size_t(eligible),keptBytes)) {
+        auto adopt=[&] {
             auto& frame=rolling_.frames[rolling_.used++];
             frame.edgeOnly=!distinct;
             frame.camera=previous;
@@ -1871,7 +1892,8 @@ public:
             activate(frame,step);
             if(distinct) for(size_t i=0;i<old.rolling_.used;++i)
                 if(replace[i]) valid[i]=false;
-        }
+        };
+        if(distinct && eligible && reserve(size_t(eligible),keptBytes)) adopt();
         // Under pressure the newest two observations often contain nearly
         // identical geometry. Reserve room first for a different heading,
         // then for a farther view along the path. Favor a fresher alternative
@@ -1879,18 +1901,18 @@ public:
         // A newly adopted packet is often too close to draw. Keep the
         // neighbour that covers an exposed edge before a redundant rear
         // view. Deduct rays the other selected views already cover.
-        std::array<ViewHistory::Fringe,3> edges{};
+        std::array<ViewHistory::Fringe,views> edges{};
         ViewHistory::Fringe covered;
         if(rolling_.used && !rolling_.frames[0].edgeOnly && rolling_.frames[0].visible)
             covered=ViewHistory::fringe(current,previous,step,optics);
         for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
                                                     ViewHistory::visible(poses[i]))
             edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
-        std::array<bool,3> selected{};
+        std::array<bool,views> selected{};
         for(size_t pick=0;pick<old.rolling_.used;++pick) {
             float best=-1.f;
             size_t chosen=0;
-            for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
+            for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].edgeOnly) {
                 const auto& d=poses[i];
                 const float distance=travel[i];
                 const bool nearLimit=distance>22.f || currentMs-old.rolling_.frames[i].time>10500;
@@ -1906,6 +1928,11 @@ public:
             selected[chosen]=reserve(frame.draws.size(),frame.bytes);
             if(selected[chosen]) covered|=edges[chosen];
         }
+        // Wide views have taken their share. Narrow ones use what is left,
+        // newest first, so the youngest copy of a surface wins its permit.
+        if(!distinct && eligible && reserve(size_t(eligible),keptBytes,true)) adopt();
+        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && old.rolling_.frames[i].edgeOnly)
+            selected[i]=reserve(old.rolling_.frames[i].draws.size(),old.rolling_.frames[i].bytes,true);
         for(size_t i=0;i<old.rolling_.used;++i) {
             auto& prior=old.rolling_.frames[i];
             if(!selected[i]) continue;

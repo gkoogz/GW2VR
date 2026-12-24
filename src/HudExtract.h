@@ -17,7 +17,7 @@ public:
         unsigned quads{},nativeLabels{},namePasses{},isolated{},tracked{},groups{};
         unsigned bars{},attached{},digits{},numbers{},placedDigits{},resumed{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
-        unsigned matchedViews{},correctedViews{},compasses{},darkCompasses{};
+        unsigned matchedViews{},correctedViews{},registeredViews{},textLagPercent{},compasses{},darkCompasses{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
     };
 private:

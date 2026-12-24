@@ -178,6 +178,10 @@ bool fixed(Box b,const Grid& g){
         (b.cx()<g.w*28/100 && b.b>g.h*71/100) ||
         (b.cx()>g.w*81/100 && b.b>g.h*66/100) ||
         (b.cx()>g.w*79/100 && b.t<g.h*47/100) ||
+        // Party frames and lists lean on an edge of the screen.
+        b.l<g.w*5/100 || b.r>g.w*95/100 ||
+        // New items scroll by above the compass, between the two.
+        (b.cx()>g.w*76/100 && b.r>g.w*82/100 && b.b>g.h*36/100) ||
         (b.cx()<g.w*21/100 && b.t<g.h*28/100) ||
         (b.l<g.w*64/100 && b.r>g.w*36/100 && b.t<g.h*14/100) ||
         (b.l<g.w*68/100 && b.r>g.w*32/100 && b.b>g.h*85/100);
@@ -409,6 +413,8 @@ float anchor(const Mark& m,const Grid& g) {
 // only ink that's actually present in this frame, never re-draw an old
 // word. Bring the old 3D anchor into the new source camera first, so a
 // camera turn or a zoom is not mistaken for migration of a label.
+// A prompt or a speech bubble keeps its distance for longer than a word.
+constexpr int cardTone=8;
 struct Prediction {
     float x,y,width,height,z;
     int tone;
@@ -419,13 +425,13 @@ std::vector<Prediction> history(const HudFrame* previous,const HudFrame& f) {
     std::vector<Prediction> tracks;
     if(!previous || previous->generation!=f.generation || !previous->time ||
        previous->width!=f.width || previous->height!=f.height ||
-       f.time<previous->time || f.time-previous->time>100 ||
+       f.time<previous->time || f.time-previous->time>(f.namePass?250:100) ||
        !previous->lens.valid() || !f.lens.valid() || previous->labels.size()>192)return tracks;
     CameraDelta delta{};
     if(!relativeCamera(previous->camera,f.camera,delta) ||
        std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])>4)return tracks;
     for(const auto& a:previous->labels){
-        if(!a.measured || a.measured>f.time || f.time-a.measured>260 || !a.tone)continue;
+        if(!a.measured || a.measured>f.time || f.time-a.measured>(a.tone==cardTone?1500:260) || !a.tone)continue;
         const auto x=(float(a.left+a.right)/f.width-1)*previous->lens.tanX*a.metres;
         const auto y=(1-float(a.top+a.bottom)/f.height)*previous->lens.tanY*a.metres;
         auto point=[&](int i){
@@ -440,7 +446,9 @@ std::vector<Prediction> history(const HudFrame* previous,const HudFrame& f) {
     }
     return tracks;
 }
+thread_local float lastMatch{}; // distance of the track used by the last call
 float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uint64_t& measured){
+    lastMatch=0;
     const float x=(m.l+m.r)*.5f,y=(m.t+m.b)*.5f;
     float best=1.f;
     Prediction* match=nullptr;
@@ -458,6 +466,7 @@ float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uin
     }
     if(!match)return observed;
     match->used=true;
+    lastMatch=match->z;
     if(!observed){
         measured=match->measured;
         return match->z;
@@ -467,6 +476,286 @@ float associate(const Mark& m,std::vector<Prediction>& tracks,float observed,uin
     if(std::abs(match->z-observed)<std::min(.23f,.024f*observed))
         return .5f*(match->z+observed);
     return observed;
+}
+// A plate can carry more than its text: a completion star, a guild or
+// commander emblem, a merchant's or a quest icon. GW2 draws some of them
+// with other shaders, in other passes. Wherever they came from, small art
+// that touches a plate belongs to that plate, at its depth and its motion.
+struct Plate:Box {
+    unsigned lead{};
+    int line{}; // height of its tallest text row, in blocks
+};
+std::vector<Plate> plates(const HudFrame& f) {
+    std::vector<Plate> out;
+    for(unsigned i=0;i<f.nativeLabels;++i) {
+        const auto& a=f.labels[i];
+        if(!a.contact.present())continue;
+        const Box b=Box{int(a.left/4),int(a.top/4),int((a.right+3)/4),int((a.bottom+3)/4)};
+        const int line=a.kind==WorldCaption::Kind::Text ? b.height():0;
+        auto known=std::find_if(out.begin(),out.end(),[&](const Plate& p){
+            const auto& q=f.labels[p.lead];
+            return q.contact.x==a.contact.x && q.contact.y==a.contact.y && q.metres==a.metres;
+        });
+        if(known==out.end())out.push_back({b,i,line});
+        else {known->extend(b);known->line=std::max(known->line,line);}
+    }
+    return out;
+}
+// How far a mark is from a plate in units of its text height, or a large
+// number when its place does not make sense for an emblem.
+float reach(const Box& m,const Plate& p) {
+    const float h=float(std::max(3,p.line));
+    const float dx=float(std::max({0,m.l-p.r,p.l-m.r})),dy=float(std::max({0,m.t-p.b,p.t-m.b}));
+    // A control that covers a plate is not part of it.
+    const int w=std::min(m.r,p.r)-std::max(m.l,p.l),v=std::min(m.b,p.b)-std::max(m.t,p.t);
+    if(w>0 && v>0 && 3*w*v>m.area())return 1.e6f;
+    const bool beside=m.t<p.b+1 && m.b>p.t-1;
+    if(beside)return dx<=1.15f*h+1 ? dx/h:1.e6f;
+    // Above, icons are centred over the name. Below, only right under it.
+    const float centre=std::abs(.5f*(m.l+m.r)-.5f*(p.l+p.r));
+    if(dx>0 || centre>std::max(.30f*p.width(),1.2f*h))return 1.e6f;
+    return m.b<=p.t ? (dy<=1.9f*h ? .2f+dy/h:1.e6f) : (dy<=.6f*h ? .3f+dy/h:1.e6f);
+}
+template<class Occupied>
+bool component(int x,int y,const Grid& g,std::vector<uint8_t>& seen,int most,Occupied&& occupied,Box& out) {
+    // Walk all of it, even when it is far too large. A remainder must not
+    // look like a smaller piece of its own.
+    static thread_local std::vector<std::pair<short,short>> stack;
+    stack.assign(1,{short(x),short(y)});
+    seen[size_t(y)*g.w+x]=1;
+    out={x,y,x+1,y+1};
+    while(!stack.empty()) {
+        const auto [i,j]=stack.back();
+        stack.pop_back();
+        out.extend({i,j,i+1,j+1});
+        for(int v=j-1;v<=j+1;++v)for(int u=i-1;u<=i+1;++u) {
+            if(u<0 || v<0 || u>=g.w || v>=g.h || seen[size_t(v)*g.w+u] || !occupied(u,v))continue;
+            seen[size_t(v)*g.w+u]=1;
+            stack.push_back({short(u),short(v)});
+        }
+    }
+    return out.width()<=most && out.height()<=most;
+}
+void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
+    const auto list=plates(f);
+    if(list.empty())return;
+    std::vector<uint8_t> seen(size_t(g.w)*g.h);
+    const auto attach=[&](const Box& m,const Plate& p,bool isolated) {
+        if(f.labels.size()>=192)return false;
+        WorldCaption a=f.labels[p.lead];
+        a.left=unsigned(4*m.l);a.top=unsigned(4*m.t);
+        a.right=std::min(f.width,unsigned(4*m.r));a.bottom=std::min(f.height,unsigned(4*m.b));
+        a.kind=WorldCaption::Kind::Art;a.region=0;a.isolated=isolated;a.ink={};a.glyphs=0;
+        f.labels.push_back(a);
+        return true;
+    };
+    const auto nearest=[&](const Box& m,bool any) {
+        const Plate* best=nullptr;
+        float least=1.e5f;
+        for(const auto& p:list) {
+            float d=reach(m,p);
+            if(any && d>1.e5f)d=100+std::hypot(.5f*(m.l+m.r-p.l-p.r),.5f*(m.t+m.b-p.t-p.b));
+            // In a stack the closer character wears the emblem in between.
+            if(d<least-.05f || (d<least+.05f && best && f.labels[p.lead].metres<f.labels[best->lead].metres)){least=d;best=&p;}
+        }
+        return best;
+    };
+    // Ink inside the isolated pass that no recognised draw claimed. It is
+    // on no other plane, so it needs an owner or it would vanish.
+    if(mask) {
+        std::vector<uint8_t> claimed(size_t(g.w)*g.h);
+        for(const auto& a:f.labels)if(a.isolated)
+            for(unsigned y=a.top/4;y<(a.bottom+3)/4;++y)
+                std::fill(claimed.begin()+size_t(y)*g.w+a.left/4,claimed.begin()+size_t(y)*g.w+(a.right+3)/4,uint8_t(1));
+        const auto loose=[&](int x,int y){return (mask[size_t(y)*g.pitch+x]&0xffff)!=0 && !claimed[size_t(y)*g.w+x];};
+        const int most=std::max(24,g.h/5);
+        for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x) {
+            if(seen[size_t(y)*g.w+x] || !loose(x,y))continue;
+            Box m{};
+            component(x,y,g,seen,most,loose,m);
+            const auto* p=nearest(m,true);
+            if(p && !attach(m,*p,true))return;
+        }
+        std::fill(seen.begin(),seen.end(),uint8_t(0));
+    }
+    // Ordinary interface ink, but small and leaning on a plate.
+    const auto painted=[&](int x,int y) {
+        const auto a=g(x,y);
+        return coverage(a)>=1 && coverage(a)<=16 && !(a&window) && !g.reserved(x,y);
+    };
+    for(const auto& p:list) {
+        const int h=std::max(3,p.line),most=std::clamp(16*h/5+2,10,std::max(12,g.h/12));
+        const Box around{std::max(0,p.l-2*h-1),std::max(0,p.t-2*h-1),std::min(g.w,p.r+2*h+1),std::min(g.h,p.b+h)};
+        for(int y=around.t;y<around.b;++y)for(int x=around.l;x<around.r;++x) {
+            if(seen[size_t(y)*g.w+x] || !painted(x,y))continue;
+            Box m{};
+            if(!component(x,y,g,seen,most,painted,m) || m.width()<2 || m.height()<2 || fixed(m,g) ||
+               f.skills.covers(4*m.cx(),4*(m.b-1)))continue;
+            const auto* owner=nearest(m,false);
+            if(!owner)continue;
+            // Include the faint rim, unless something else is right there.
+            const Box rim=m.grow(1,g);
+            bool clear=true;
+            for(int v=rim.t;v<rim.b && clear;++v)for(int u=rim.l;u<rim.r;++u)
+                if((g(u,v)&window) || coverage(g(u,v))>16 || g.reserved(u,v)){clear=false;break;}
+            const Box& area=clear?rim:m;
+            if(!attach(area,*owner,false))return;
+            for(int v=area.t;v<area.b;++v)
+                std::fill_n(f.coverage.data()+size_t(v)*g.w+area.l,area.width(),uint8_t(0x80));
+        }
+    }
+}
+// Speech bubbles, interaction prompts and similar things float over the
+// world without a range of their own. They have a background, a picture, a
+// key and several words. Move all of it together, or none of it. Taking
+// only the words leaves an empty bubble behind, and one distance per word
+// tears a prompt apart.
+struct Cards {
+    std::vector<int> id;          // cell to part, or -1
+    struct Part:Box {int cells{};bool solid{};};
+    std::vector<Part> parts;
+    Cards(const Grid& g):id(size_t(g.w)*g.h,-1) {
+        const auto painted=[&](int x,int y) {
+            const auto a=g(x,y);
+            return coverage(a)>=2 && coverage(a)<=16 && !(a&window) && !g.reserved(x,y);
+        };
+        std::vector<std::pair<short,short>> stack;
+        for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x) {
+            if(id[size_t(y)*g.w+x]>=0 || !painted(x,y))continue;
+            const int n=int(parts.size());
+            Part p;static_cast<Box&>(p)={x,y,x+1,y+1};
+            stack.assign(1,{short(x),short(y)});
+            id[size_t(y)*g.w+x]=n;
+            while(!stack.empty()) {
+                const auto [i,j]=stack.back();
+                stack.pop_back();
+                ++p.cells;
+                p.extend({i,j,i+1,j+1});
+                for(int v=std::max(0,j-1);v<=std::min(g.h-1,j+1);++v)for(int u=std::max(0,i-1);u<=std::min(g.w-1,i+1);++u) {
+                    if(id[size_t(v)*g.w+u]>=0 || !painted(u,v))continue;
+                    id[size_t(v)*g.w+u]=n;
+                    stack.push_back({short(u),short(v)});
+                }
+            }
+            p.solid=p.cells*2>=p.area();
+            parts.push_back(p);
+            if(parts.size()>6000)return;
+        }
+    }
+};
+struct Card {
+    Box box{};
+    float z{};
+    uint64_t measured{};
+    const Plate* owner{};
+};
+int distanceX(const Box& a,const Box& b){return std::max({0,a.l-b.r,b.l-a.r});}
+int distanceY(const Box& a,const Box& b){return std::max({0,a.t-b.b,b.t-a.b});}
+// The nearest solid thing around the edge. Used only when nobody stands
+// below, so that a prompt never sits behind the object it belongs to.
+float backing(const Box& b,const Grid& g) {
+    std::vector<float> found;
+    const Box around=b.grow(2,g);
+    const auto take=[&](int x,int y){if(const float z=depth(g(x,y)))found.push_back(z);};
+    for(int x=around.l;x<around.r;x+=2){take(x,around.t);take(x,around.b-1);}
+    for(int y=around.t;y<around.b;y+=2){take(around.l,y);take(around.r-1,y);}
+    if(found.size()<6)return 0;
+    const auto at=found.begin()+found.size()/5;
+    std::nth_element(found.begin(),at,found.end());
+    return std::clamp(*at,1.5f,30.f);
+}
+void floatingCards(HudFrame& f,const Grid& g,std::vector<Mark>& marks,std::vector<Prediction>& tracks) {
+    const Cards map(g);
+    if(map.parts.size()>6000)return;
+    const int wide=g.w*32/100,tall=g.h*32/100;
+    // Text that is part of a larger panel stays with that panel.
+    struct Unit:Box {bool solid{};};
+    std::vector<Unit> units;
+    const auto unit=[&](const Box& b,bool solid){Unit u;static_cast<Box&>(u)=b;u.solid=solid;units.push_back(u);};
+    std::vector<uint8_t> taken(map.parts.size());
+    for(size_t i=0;i<map.parts.size();++i) {
+        const auto& p=map.parts[i];
+        if(p.solid && p.width()>=10 && p.height()>=5 && p.width()<=wide && p.height()<=tall) {
+            unit(p,true);taken[i]=1;
+        }
+    }
+    for(auto& m:marks) {
+        // Which part carries most of this text?
+        const Cards::Part* host=nullptr;
+        bool card=false;
+        for(int y=m.t;y<m.b && !host;++y)for(int x=m.l;x<m.r;++x) {
+            const int n=map.id[size_t(y)*g.w+x];
+            if(n<0)continue;
+            const auto& p=map.parts[n];
+            if(p.solid && p.width()>=m.width()+2 && p.height()>=m.height()+2) {host=&p;card=taken[n]!=0;break;}
+        }
+        if(!host)unit(m,false);
+        else if(!card)m.ink=0; // on a fixed or very large panel
+    }
+    // Join a key, its picture and the words next to it.
+    for(size_t i=0;i<units.size();++i)for(size_t j=0;j<i;) {
+        auto& a=units[i];
+        auto& b=units[j];
+        if(!b.area()){++j;continue;}
+        const int h=std::max(3,std::min({a.height(),b.height(),g.h/30}));
+        const int overlapY=std::min(a.b,b.b)-std::max(a.t,b.t),overlapX=std::min(a.r,b.r)-std::max(a.l,b.l);
+        const bool row=2*overlapY>=std::min(a.height(),b.height()) && distanceX(a,b)<=std::max(3,3*h/2);
+        const bool column=4*overlapX>=std::min(a.width(),b.width()) && distanceY(a,b)<=std::max(1,h/2);
+        Box all=a;all.extend(b);
+        if((row || column || a.hits(b)) && all.width()<=wide && all.height()<=tall){static_cast<Box&>(a)=all;a.solid|=b.solid;b={};j=0;}
+        else ++j;
+    }
+    const auto list=plates(f);
+    std::vector<Card> cards;
+    for(const auto& raw:units) {
+        if(!raw.area() || fixed(raw,g) || f.skills.covers(4*raw.cx(),4*(raw.b-1)))continue;
+        // Include the soft edge. Give the whole thing up when a control
+        // or a window reaches into it, a hole would be worse.
+        Box box=raw;
+        bool clear=true;
+        for(int grow=2;grow>=0;--grow) {
+            box=raw.grow(grow,g);
+            clear=true;
+            for(int y=box.t;y<box.b && clear;++y)for(int x=box.l;x<box.r;++x)
+                if((g(x,y)&window) || coverage(g(x,y))>16 || g.reserved(x,y)){clear=false;break;}
+            if(clear)break;
+        }
+        if(!clear)continue;
+        Card c;c.box=box;c.measured=f.time;
+        // A bubble hangs over the name of the character who speaks.
+        int best=std::max(10,g.h/14);
+        for(const auto& p:list) {
+            const int centre=(p.l+p.r)/2,below=p.t-raw.b;
+            if(centre<raw.l-2 || centre>raw.r+2 || below<-3)continue;
+            if(below<best){best=below;c.owner=&p;}
+        }
+        if(c.owner)c.z=f.labels[c.owner->lead].metres;
+        else {
+            Mark foot;static_cast<Box&>(foot)=raw;
+            foot.t=std::max(raw.t,raw.b-std::max(4,std::min(raw.height(),g.h/24)));
+            foot.tone=cardTone;
+            Mark whole=foot;whole.t=raw.t;
+            const float seen=anchor(foot,g);
+            c.z=associate(whole,tracks,seen,c.measured);
+            // Ease towards a new reading. A prompt that hops between the
+            // object and the wall behind it is worse than either.
+            if(seen && c.z && lastMatch>0)c.z=1.f/(1.f/lastMatch+.18f*(1.f/seen-1.f/lastMatch));
+            if(!c.z && raw.solid){c.z=backing(raw,g);c.measured=f.time;}
+        }
+        if(c.z)cards.push_back(c);
+    }
+    for(const auto& c:cards) {
+        if(f.labels.size()>=192)return;
+        WorldCaption q;
+        if(c.owner)q=f.labels[c.owner->lead];
+        q.left=unsigned(4*c.box.l);q.top=unsigned(4*c.box.t);
+        q.right=std::min(f.width,unsigned(4*c.box.r));q.bottom=std::min(f.height,unsigned(4*c.box.b));
+        q.metres=c.z;q.tone=cardTone;q.measured=c.measured;
+        q.kind=WorldCaption::Kind::Art;q.region=0;q.isolated=false;q.ink={};q.glyphs=0;
+        f.labels.push_back(q);
+        for(int y=c.box.t;y<c.box.b;++y)
+            std::fill_n(f.coverage.data()+size_t(y)*g.w+c.box.l,c.box.width(),uint8_t(0x80));
+    }
 }
 // Reconstruct a combat event before running the general stroke detector.
 // GW2 animates several quads from a single origin. The position belongs
@@ -713,6 +1002,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     if(f.nativeLabels==192 || f.modal)return true;
     auto tracks=history(previous,f);
     combatText(f,g,quads,tracks);
+    emblems(f,g,f.namePass?nameMask:nullptr);
     if(f.labels.size()>=192)return true;
     std::vector<Mark> marks;
     for(const auto& b:words(g)){
@@ -730,6 +1020,13 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
             a.ink+=b.ink;
             a.extend(b);b.ink=0;j=0;
         }
+    }
+    if(f.namePass) {
+        // Names arrive in their own pass here. What is left are things
+        // that must stay in one piece.
+        marks.erase(std::remove_if(marks.begin(),marks.end(),[](const Mark& m){return !m.ink;}),marks.end());
+        floatingCards(f,g,marks,tracks);
+        return true;
     }
     std::vector<Mark> pieces;
     pieces.reserve(marks.size());

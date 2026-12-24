@@ -4,202 +4,129 @@
 #include <cstdint>
 
 namespace vr {
-// Only physical mouse X supplies turn intent. There is deliberately no
-// headset or camera angle in this interface. The game controls WASD and
-// the character's actual angular speed. Desk yaw follows the portion of
-// that measured body motion that belongs to a requested turn.
+// The mouse owns the view, one to one, on every frame of a right hold.
+// This controller only makes the character's body follow it, the way a
+// native right drag does. The game accepts a turn key, not an angle, so
+// it turns at its own speed and in steps. Nothing here can move the view:
+// a slow, coarse or blocked body never holds back or rewinds the player.
+// There is deliberately no headset angle in this interface.
 struct SplitTurn {
     static constexpr float rad=.017453292519943295f;
+    static constexpr float whole=6.28318530718f;
     static float strokeAngle(int x,float degreesPerCount) noexcept {
         return -float(x)*std::clamp(degreesPerCount,.02f,.50f)*rad;
     }
-    struct Step { int direction{}; float desk{}; bool following{}; float rate{}; float stroke{}; };
-    // Movement can arrive after key-up, or across a long render frame.
-    // Keep measured travel separate from the state that can request a key.
-    // The two directions may both have a response pending after a reversal.
-    struct Travel {
-        static constexpr uint64_t limit=265;
-        float previous{};
-        uint64_t last{},released[2]{};
-        unsigned frames[2]{};
-        void release(uint64_t now,int key) noexcept {
-            if(key) {released[key>0]=now;frames[key>0]=0;}
-        }
-        float sample(uint64_t now,float body,int held) noexcept {
-            const auto gap=now-last;
-            const float change=std::remainder(body-previous,6.28318530718f);
-            const bool fresh=last && now>=last && gap<=limit;
-            if(!fresh) *this={};
-            previous=body;
-            last=now;
-            if(!fresh) return 0;
-            const int side=change>0;
-            const auto age=now-released[side];
-            const bool due=released[side] && (age<=85 ||
-                (frames[side]<2 && age<=125+gap));
-            for(auto& n:frames) if(n<2) ++n;
-            // Allow more than two movement ticks only when a long frame
-            // could actually contain them. Reject unrelated facing changes.
-            const float bound=std::clamp(.15f*float(gap)+5.f,12.f,36.f);
-            if(change*held>0 && std::abs(change)<std::max(22.f,bound)*rad) return change;
-            return due && std::abs(change)<=bound*rad ? change:0.f;
-        }
-    } travel;
-    float remaining{};
-    double stamp{},pressed{};
-    uint64_t motionAt{},responseAt{};
-    int down{},intent{},clippedTail{};
-    float quantum{};
-    float reportedTail{},sincePress{};
-    int waitingFor{};
-    // A forecast for the source camera only. Keyboard turns are pulses,
-    // so use the physical stroke velocity while the game confirms travel.
+    struct Step { int direction{}; bool following{}; float rate{}; };
+    // Key to first visible turn, and the turning speed. Both depend on
+    // the frame rate, the mount and the connection, so measure them.
+    float lag=.070f,speed=120.f*rad;
+    // Smoothed mouse speed, a forecast for the source camera only.
     float strokeRate{};
-    uint64_t acknowledged{};
-    uint64_t failedAt{};
-    int denied{};
-    float reversal{};
-    bool failed{},limited{};
-
-    Step update(uint64_t now,float body,bool grip,int x,float degreesPerCount,double seconds=0) noexcept {
-        if(!std::isfinite(body) || !std::isfinite(degreesPerCount) || !(degreesPerCount>0)) {
-            *this={};return {};
+    int down{};
+    bool blocked{};
+private:
+    int side{},strokeSide{};
+    double pressed{},released{},responded{},began{},stamp{},retry{};
+    float previous{},travelled{};
+    bool answered{},armed{},clean{};
+    double settled{};
+    unsigned measured{},turnedBack{};
+    // Travel of the shortest press the game answered. A slow frame rate
+    // or a fast mount makes this much larger than one keyboard step.
+    float tap=4.8f*rad,burst{};
+    bool brief{};
+    // Turning already requested but not yet visible in the measured body.
+    float pending(double now) const noexcept {
+        if(!side)return 0;
+        const double end=down?now:released;
+        return speed*float(std::max(0.,end-std::max(pressed,now-lag)));
+    }
+    void release(double now) noexcept {down=0;released=now;}
+public:
+    void halt() noexcept {down=0;strokeRate=0;side=strokeSide=0;blocked=answered=armed=brief=false;turnedBack=0;stamp=retry=settled=0;}
+    // A new right hold lines the body up with the view, once. Afterwards
+    // only the mouse asks for more. A skill, a mount or a cutscene can
+    // turn the character by itself. Never wrestle the game over that.
+    void engage() noexcept {armed=true;settled=0;}
+    // Seconds are the monotonic frame clock. Angles are absolute.
+    Step update(double now,float body,float view,bool permitted,float stroke) noexcept {
+        if(!std::isfinite(now) || !std::isfinite(body) || !std::isfinite(view) || !std::isfinite(stroke)) {
+            halt();return {};
         }
-        const auto then=travel.last;
-        const float desk=travel.sample(now,body,down);
-        if(!then || now<then || now-then>125) {
-            auto measured=travel;
-            if(then && now>=then && now-then<=Travel::limit) measured.release(now,down);
-            *this={};
-            travel=measured;
+        const double gap=stamp?now-stamp:0;
+        if(gap<0 || gap>.265)halt();
+        const float dt=stamp?float(now-stamp):0.f;
+        const float change=stamp?std::remainder(body-previous,whole):0.f;
+        stamp=now;previous=body;
+        if(dt>0) {
+            const float amount=stroke/dt;
+            const float keep=amount*strokeRate<0 ? .006f : std::abs(amount)<.5f*std::abs(strokeRate) ? .012f : .030f;
+            strokeRate=std::clamp((strokeRate*keep+stroke)/(keep+dt),-6.f,6.f);
         }
-        if(!(seconds>0)) seconds=.001*now;
-        const float dt=stamp && seconds>stamp && seconds-stamp<.125 ? float(seconds-stamp) : 0;
-        stamp=seconds;
-        const bool attributed=desk!=0;
-        if(attributed && desk*waitingFor>.05f*rad) waitingFor=0;
-        if(attributed && desk*down>.05f*rad) responseAt=now;
-        if(attributed && std::abs(desk)>.15f*rad) {
-            if(down*desk>0) sincePress+=std::abs(desk);
-            const float tick=std::min(std::abs(desk),6.f*rad);
-            // Quantify only turns that arrived after key-up.
-            if(desk*down<=0) reportedTail+=.35f*(tick-reportedTail);
-            quantum=quantum ? quantum+.20f*(tick-quantum) : tick;
+        if(stroke) {
+            engage();
+            strokeSide=stroke>0?1:-1;
+            turnedBack=0;
+            // Fresh intent may try again after a stun or a cast.
+            if(blocked && now>=retry-.34)blocked=false;
         }
-        // One keyboard tick is usually larger than one mouse sample.
-        // Remember overtravel against the next request in that direction.
-        // A negative balance can never press the opposite key.
-        if(intent && desk && desk*clippedTail<=0) {
-            remaining=std::clamp(remaining-desk,-15.f*rad,15.f*rad);
-            clippedTail=0;
+        if(blocked && now>=retry)blocked=false;
+        if(side && change*side>0)burst+=std::abs(change);
+        if(brief && side && !down && now-released>=lag+.075) {
+            tap+=.5f*(std::clamp(burst,2.f*rad,20.f*rad)-tap);
+            brief=false;
         }
-        if(!grip) {remaining=0;intent=waitingFor=0;failed=false;}
-        if((down || waitingFor) && grip && now-responseAt>200) {
-            failed=true;failedAt=now;denied=down ? down : waitingFor;reversal=0;
-            waitingFor=0;
-        }
-        // New mouse counts on a slow frame are still part of this stroke.
-        // Without counts a held turn retains the shorter stop deadline.
-        if(!motionAt || now-motionAt>(down && !x ? 88u:140u)) {remaining=0;intent=waitingFor=0;}
-        // A blocked character must stop turning. Demand fresh physical
-        // motion plus a pause, deliberate reversal, or proof the previous
-        // turn completed late in that direction. Never replay a backlog.
-        const float amount=strokeAngle(x,degreesPerCount);
-        if(failed && grip && x) {
-            reversal=amount*denied<0 ? reversal+std::abs(amount) : 0.f;
-            const bool late=now-failedAt<=125 && desk*denied>.05f*rad && amount*denied>0;
-            if(!down && (late || (motionAt && now-motionAt>=160) ||
-                         (now-failedAt>=80 && reversal>=1.25f*rad))) failed=false;
-            remaining=0;intent=0;motionAt=now;
-        }
-        if(!intent || failed) {strokeRate=0;acknowledged=0;limited=false;clippedTail=0;}
-        if(desk*intent>.05f*rad) acknowledged=now;
-        if(grip && x && !failed) {
-            if(amount*intent<0) {
-                // If the mouse outran the maximum turn rate we already
-                // discarded part of the stroke. Do not spend its clipped
-                // balance fighting the next deliberate counter-stroke.
-                clippedTail=limited && remaining*intent>0 ? intent : 0;
-                if(clippedTail) remaining=0;
-                strokeRate=0;acknowledged=0;limited=false;
+        if(side && change*side>.05f*rad) {
+            if(down && !answered) {
+                // Only a press from rest has an unambiguous first answer.
+                if(clean) {
+                    const float share=std::max(.30f,1.f/float(++measured));
+                    lag+=share*(std::clamp(float(now-pressed)-.35f*dt,.012f,.230f)-lag);
+                }
+                answered=true;travelled=0;began=now;
+            } else if(down) {
+                travelled+=std::abs(change);
+                const double held=now-began;
+                if(held>.11)speed+=.30f*(std::clamp(travelled/float(held),40.f*rad,200.f*rad)-speed);
             }
-            intent=amount>0?1:-1;
-            // A flick cannot leave a long queue of key turns.
-            if((remaining+amount)*intent>15.f*rad) limited=true;
-            remaining=std::clamp(remaining+amount,-15.f*rad,15.f*rad);
-            motionAt=now;
+            responded=now;
         }
-        const float half=quantum ? std::clamp(.5f*quantum,.35f*rad,2.5f*rad) : 1.25f*rad;
-        const float threshold=acknowledged ? half : std::min(.85f*rad,half);
-        // A small correction needs at most one game turn step. Leave
-        // time for a 40 ms poll plus a coarse clock tick, then release
-        // instead of stacking more travel while its feedback is in flight.
-        // Never issue a key press off an old balance without a new delta.
-        const bool outstanding=waitingFor && waitingFor==intent && seconds-pressed>=.040-1e-6;
-        const float due=outstanding ? (quantum ? quantum : 4.8f*rad) :
-            (acknowledged && down*intent>0 && !waitingFor && dt>0 ?
-               reportedTail*std::clamp((dt-.012f)/.026f,0.f,1.f) : 0.f);
-        const float tick=quantum?quantum:4.8f*rad;
-        const float inFlight=down==intent && down && seconds>pressed ?
-            std::clamp(std::floor(float((seconds-pressed+1e-6)/.040))*tick-sincePress,0.f,2*tick) : 0.f;
-        const float reserved=seconds-pressed<.040-1e-6?due:std::max(due,inFlight);
-        const int requested=grip && !failed && (down || x) && remaining*intent>threshold+reserved ? intent : 0;
-        if(requested!=down) {
-            travel.release(now,down);
-            down=requested;
-            if(down) {pressed=seconds;sincePress=0;}
-            if(down && down!=waitingFor) {waitingFor=down;responseAt=now;}
+        if(!permitted || !armed) {
+            if(down)release(now);
+            return {0,following(now),strokeRate};
         }
-        if(dt>0 && grip && !failed) {
-            const float lag=std::abs(amount)<.5f*std::abs(strokeRate)*dt ? .012f : .035f;
-            strokeRate=std::clamp((strokeRate*lag+amount)/(lag+dt),-3.2f,3.2f);
+        float error=std::remainder(view-body,whole);
+        // Half way round, either direction is right. Keep the one chosen.
+        const int prefer=down?down:strokeSide;
+        if(prefer && std::abs(error)>150.f*rad && error*prefer<0)error+=whole*prefer;
+        const float left=error-side*pending(now);
+        if(down) {
+            // A blocked character must stop turning, but the view does not.
+            if(now-std::max(pressed,responded)>.30) {
+                release(now);blocked=true;retry=now+.50;
+            } else if(now-pressed>=.040-1e-6 && left*down<=std::max(.8f*rad,.5f*speed*dt))
+                {release(now);brief=clean && now-pressed<.040+1.5*dt;}
+        } else if(!blocked) {
+            const int want=left>0?1:-1;
+            // The body turns in steps of several degrees. Accept the
+            // remainder instead of twitching the character back and forth.
+            const bool back=side && want!=side && want!=strokeSide;
+            const float needed=back ? std::max(7.f*rad,.85f*tap) : std::max(2.4f*rad,.53f*tap);
+            const bool landed=!side || now-released>=lag+.075;
+            const bool sure=landed || (std::abs(left)>6.f*rad && (want==side || want==strokeSide));
+            if(std::abs(left)>needed && sure && back && ++turnedBack>2)armed=false;
+            else if(std::abs(left)>needed && sure) {
+                clean=landed;brief=false;burst=0;
+                down=side=want;pressed=now;answered=false;travelled=0;
+            }
+            if(down || !landed || std::abs(left)>needed)settled=now;
+            else if(!settled)settled=now;
+            else if(now-settled>.25)armed=false;
         }
-        const bool live=grip && !failed && acknowledged && now-acknowledged<70 && now-motionAt<48;
-        const auto releasedAt=std::max(travel.released[0],travel.released[1]);
-        return {down,desk,down!=0 || (releasedAt && now-releasedAt<=65),live?strokeRate:0.f,grip && !failed ? amount:0.f};
+        return {down,following(now),strokeRate};
     }
-};
-
-// A preceding left orbit can leave the desk and body facing different
-// directions. Close that initial offset once on a new, deliberate grip.
-// Only the view moves. Never turn the avatar to "correct" a strafe, copy
-// the user's head yaw, or chase later animation or movement changes.
-struct GripAlignment {
-    float left{},from{},rate{};
-    double last{},elapsed{};
-    void start(double seconds,float body,float desk) noexcept {
-        *this={};
-        last=seconds;
-        left=std::isfinite(desk) ? std::remainder(body-desk,6.28318530718f) : 0.f;
-        if(std::abs(left)<.35f*SplitTurn::rad) left=0;
-        elapsed=-.100;
-    }
-    // The mouse owns the entire pan. Even same-direction correction
-    // would change its sensitivity every time GW2 pulses a turn key.
-    // Return only on a quiet right hold, with a smooth velocity ramp at
-    // both ends. Use the frame clock so coarse input ticks cannot jerk it.
-    float advance(double seconds,bool quiet) noexcept {
-        rate=0;
-        if(!left || !std::isfinite(seconds)) return 0;
-        const double dt=seconds-last;
-        last=seconds;
-        if(!quiet || dt<0 || dt>.085) {elapsed=-.115;from=0;return 0;}
-        elapsed+=dt;
-        if(dt<=0 || elapsed<=0) return 0;
-        if(!from) from=left;
-        constexpr float speed=94.f*SplitTurn::rad,ramp=.135f;
-        const float length=std::abs(from);
-        const float rise=std::min(ramp,std::sqrt(length*ramp/speed));
-        const float top=rise*(speed/ramp);
-        const float end=rise+length/top;
-        const float t=std::min(float(elapsed),end);
-        const float remaining=t<rise ? length-.5f*top*t*t/rise :
-            (t<end-rise ? top*(end-t-.5f*rise) : .5f*top*(end-t)*(end-t)/rise);
-        const float next=std::copysign(std::clamp(remaining,0.f,std::abs(left)),left);
-        const float delta=left-next;
-        left=next;
-        rate=std::copysign(top*std::min({1.f,t/rise,(end-t)/rise}),from);
-        return delta;
+    bool following(double now) const noexcept {
+        return down!=0 || (side && now-released<=lag+.12);
     }
 };
 

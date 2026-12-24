@@ -34,6 +34,7 @@ struct ViewMotion {
     HudSource hud{};
     bool mousePan{};
     float confirmed{};
+    float panelOpen=1; // the game's own map animation, 0 closed to 1 open
 };
 
 struct FrameInfo {
@@ -50,6 +51,7 @@ struct FrameInfo {
     bool mapped{};
     PointerContact cursorContact{};
     GamePanel panel=GamePanel::Ordinary;
+    float panelOpen=1;
     // The native world has its own paired material packet. This path
     // carries the camera, an optional pointer tile and isolated UI.
     bool cameraOnly{};

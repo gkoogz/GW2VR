@@ -185,6 +185,9 @@ public:
         return out;
     }
     unsigned count() const noexcept {return unsigned(rows_.size());}
+    template<class Visit> void each(Visit&& visit) const {
+        for(const auto& row:rows_) visit(row.slot,row.camera,row.actor);
+    }
     UINT bytes() const noexcept {return UINT(data_.size());}
     UINT vertexBytes() const noexcept {return UINT(vertices_.size());}
     void appendVertices(void* mapped) const noexcept {

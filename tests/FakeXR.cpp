@@ -415,6 +415,17 @@ XrResult XRAPI_CALL xrGetSystemProperties(XrInstance instance, XrSystemId id, Xr
     return XR_SUCCESS;
 }
 
+XrResult XRAPI_CALL xrEnumerateEnvironmentBlendModes(XrInstance instance, XrSystemId id,
+        XrViewConfigurationType type, uint32_t capacity, uint32_t* count, XrEnvironmentBlendMode* modes) {
+    REQUIRE(active(instance) && id == systemId && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && count);
+    *count = 2;
+    if (!capacity) return XR_SUCCESS;
+    if (capacity < *count) return XR_ERROR_SIZE_INSUFFICIENT;
+    modes[0] = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    modes[1] = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+    return XR_SUCCESS;
+}
+
 XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSystemId id,
         XrViewConfigurationType type, uint32_t capacity, uint32_t* count, XrViewConfigurationView* views) {
     REQUIRE(active(instance) && id == systemId && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && count);
@@ -766,7 +777,9 @@ XrResult XRAPI_CALL xrBeginFrame(XrSession session, const XrFrameBeginInfo* info
 
 XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
     REQUIRE(active(session) && runtime.phase == Runtime::Drawing && info && info->type == XR_TYPE_FRAME_END_INFO);
-    REQUIRE(info->displayTime == runtime.predicted && info->environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE);
+    REQUIRE(info->displayTime == runtime.predicted && (info->environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE ||
+             (info->environmentBlendMode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND && info->layerCount == 1 &&
+              (info->layers[0]->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT))));
     REQUIRE(info->layerCount <= 2 && (!info->layerCount || info->layers));
     REQUIRE(!info->layerCount || (runtime.current.head.valid && info->layers[0]));
     fake::Frame observation{runtime.current.token};

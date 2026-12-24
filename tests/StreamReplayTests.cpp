@@ -286,6 +286,105 @@ void compareCatalog(Device& eyes,Target& target,const Scene& scene,bool stall) {
     expect(verified==6,"Not all missing edge views tested");
     std::puts("PASS: early edge retention matched uncropped color and depth in both eyes with a live actor, a despawned actor and gear, and a destroyed prop.");
 }
+// GW2 bakes most scenery into world coordinates. Every such draw shares
+// one placement at the map origin, so only its exact matrix and shape can
+// identify it. The source drops the red post, restores it, then drops it
+// again, all within one small turn and after the only wide view was saved.
+void compareStill(Device& eyes,Target& target,const Scene& scene) {
+    auto vs=std::make_shared<Program>();
+    vs->code=compile(R"(
+        cbuffer Camera : register(b0) {
+            row_major float4x4 wvp; float4 world[4],view[4]; float4 shade,spare[3];
+        };
+        struct V {float4 pos:SV_Position; float2 uv:TEXCOORD0;};
+        V main(float3 p:POSITION) {
+            V o; o.pos=mul(float4(p,1),wvp); o.uv=shade.xy; return o;
+        })","vs_5_0");
+    const auto clip=ClipSource::perspective({1,1},1,.1f,100);
+    auto material=std::make_shared<Material>(*scene.draws[0].material);
+    material->program=std::make_shared<PixelProgram>(*material->program);
+    material->program->fixedCoverage=true;
+    const auto baked=[&](unsigned color,float x,float z,const good_render::Camera& camera,unsigned rows) {
+        auto s=scene.draws.at(color);
+        s.vs=vs;s.material=material;
+        s.indices.clear();s.vb.clear();
+        for(unsigned j=0;j<=rows;++j) {
+            const float y=2+float(j)*2/rows-1,row[]={x-.3f,y,z,x+.3f,y,z};
+            const auto* bytes=reinterpret_cast<const uint8_t*>(row);
+            s.vb.insert(s.vb.end(),bytes,bytes+sizeof row);
+            if(j) for(unsigned k:{0u,2u,1u,1u,2u,3u}) s.indices.push_back((j-1)*2+k);
+        }
+        const float* c=camera.position;
+        const float cb[]={1,0,0,0, 0,1,0,0, 0,0,clip.zScale,1, -c[0],-c[1],-c[2]*clip.zScale+clip.zBias,-c[2],
+                          1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1,
+                          1,0,0,-c[0], 0,1,0,-c[1], 0,0,1,-c[2], 0,0,0,1,
+                          (color+.5f)/3,.5f,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0};
+        s.cb.resize(sizeof cb);
+        std::memcpy(s.cb.data(),cb,sizeof cb);
+        return s;
+    };
+    scenery::CameraFit fit;
+    scenery::Catalog catalog;
+    scenery::MotionHistory motion;
+    std::unique_ptr<NativeStereo> live;
+    good_render::Camera previous{};
+    const WalkAvatar avatar{{30,0,73},true};
+    struct Step {float x;bool post,held;};
+    const Step steps[]={{.60f,false,false},{.48f,true,false},{.36f,true,false},{.24f,true,false},{.12f,true,false},
+                        {-.60f,false,true},{-.66f,false,true},{.10f,true,false},{-.62f,false,true},{-.70f,false,true}};
+    unsigned verified=0;
+    for(unsigned i=0;i<std::size(steps);++i) {
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;
+        camera.aspect=1;camera.fov=1.5707963268f;
+        camera.position[0]=30+steps[i].x;camera.position[1]=2;camera.position[2]=70;
+        const uint64_t time=1000+90*i;
+        std::vector<Snapshot> draws{baked(1,26,78,camera,7),baked(2,30,76,camera,8)};
+        SurfaceMesh mesh;
+        mesh.parts={{0,clip},{1,clip}};
+        const auto post=baked(0,39.75f,80,camera,6);
+        if(steps[i].post) {draws.push_back(post);mesh.parts.push_back({2,clip});}
+        scenery::Evidence evidence;
+        evidence.fit=fit.update(camera,avatar,draws,mesh,i+1,time);
+        auto fringe=catalog.update(camera,avatar,draws,fit.landmarks(),i+1,time,evidence,fit.actors());
+        expect(!evidence.candidates,"Shared world placement mistaken for an object position");
+        fringe.motion=motion.update(camera,avatar,draws,mesh,i+1,time);
+        auto current=std::make_unique<NativeStereo>();
+        current->init(eyes.dev.Get(),draws,mesh,{},true,nullptr,{},nullptr,nullptr,std::move(fringe));
+        if(live) current->rollAngles(*live,previous,time-90,camera,time,avatar,avatar);
+        current->beginPair(time+12);
+        if(steps[i].held) {draws.push_back(post);mesh.parts.push_back({2,clip});}
+        NativeStereo reference;
+        reference.init(eyes.dev.Get(),draws,mesh);
+        for(float x:{-.032f,.032f}) {
+            const auto truth=target.render(reference,x,false,true,false,false,false,1.25f);
+            const auto actual=target.render(*current,x,false,true,false,true,false,1.25f);
+            if(steps[i].held) expect(std::count(actual.color.begin(),actual.color.end(),colors[0])>100,
+                                     "World space scenery disappeared during a small turn");
+            // World coordinates pass through a second camera transform.
+            // Allow rounding in depth and a texel along the silhouette.
+            unsigned colour=0,depth=0;
+            for(size_t k=0;k<truth.color.size();++k) {
+                colour+=actual.color[k]!=truth.color[k];
+                float a,b;
+                std::memcpy(&a,&actual.depth[k],4);std::memcpy(&b,&truth.depth[k],4);
+                depth+=actual.color[k]==truth.color[k] && std::abs(a-b)>.00002f*std::max(a,b);
+            }
+            if(colour || depth) std::printf("Step %u eye %.3f | colour %u depth %u\n",i,x,colour,depth);
+            expect(colour<=8 && !depth,"Retained world space scenery differs from the original");
+            verified+=steps[i].held;
+        }
+        if(i+1==std::size(steps)) {
+            // Last seen at step 7. Repeating a pair cannot extend it.
+            current->beginPair(1000+90*7+scenery::Fringe::maxAge+1);
+            const auto stale=target.render(*current,0,false,true,false,true,false,1.25f);
+            expect(!std::count(stale.color.begin(),stale.color.end(),colors[0]),"Narrow view outlived its limit");
+        }
+        previous=camera;live=std::move(current);
+    }
+    expect(verified==8,"Not all world space gaps tested");
+    std::puts("PASS: world space scenery stayed in both eyes through two source culls between wide views, then expired.");
+}
 // Optional hardware measurement. Only this fixture waits for counters.
 // The headset's timing queries never block submission.
 int sceneryCost(Device& device) {
@@ -1081,6 +1180,16 @@ int main(int argc,char** argv) try {
     check(game.dev.As(&dxgi),"source DXGI device");
     check(dxgi->GetAdapter(&adapter),"source adapter");
     expect(eyes.create(adapter.Get()),"second device unavailable");
+    if(argc==2 && std::string_view(argv[1])=="--history") {
+        // These cases need no tiled resources.
+        Scene scene;
+        Target output(eyes);
+        compareStill(eyes,output,scene);
+        for(bool stall:{false,true}) compareCatalog(eyes,output,scene,stall);
+        compareGearHistory(eyes,output,scene);
+        compareFreshSurface(eyes,output,scene);
+        return 0;
+    }
     if(!StreamPublisher::supported(game.dev.Get()) || !StreamPublisher::supported(eyes.dev.Get())) {
         std::puts("SKIP: tiled resources unavailable");return 77;
     }
@@ -1093,6 +1202,7 @@ int main(int argc,char** argv) try {
     Target target(eyes);
     compareSubmission(eyes,target,host);
     compareMerged(eyes,target,host);
+    compareStill(eyes,target,host);
     for(bool stall:{false,true}) compareCatalog(eyes,target,host,stall);
     compareFreshSurface(eyes,target,host);
     compareGearHistory(eyes,target,host);

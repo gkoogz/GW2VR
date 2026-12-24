@@ -1,0 +1,78 @@
+#pragma once
+#include "TravelScreen.h"
+#include <algorithm>
+#include <cstdint>
+
+namespace vr {
+// What True VR shows while the game has no live pair of its own. The
+// headset always receives a head-tracked view. A curved pane carries the
+// game's map, loading or startup picture. Behind it is either the last
+// scene, held still, or a quiet dark room. No graphics state lives here.
+class VrStage {
+public:
+    // Opacity of the pane, and of the room drawn between it and the world.
+    struct View {
+        float pane{},room{};
+        bool covered() const noexcept {return pane>0 || room>0;}
+    };
+    struct Input {
+        GamePanel panel=GamePanel::Ordinary;
+        bool color{};  // a complete game image is available
+        float open=1;  // progress of the game's own map animation
+        bool travel{}; // a loading picture is held until the world is ready
+        bool live{};   // the previous headset frame showed a live pair
+        bool scene{};  // the last pair can be drawn again at a new pose
+        uint64_t now{};
+    };
+    static constexpr uint64_t fadeMs=220;
+    // A closed map normally resumes within a few captures. If the world
+    // does not return, show the game itself instead of a still scene.
+    static constexpr uint64_t patienceMs=1500;
+    static constexpr float mapRoom=.62f;
+
+    void reset() noexcept {*this={};}
+
+    View step(const Input& in) noexcept {
+        const bool waiting=!in.live && !in.travel && in.panel==GamePanel::Ordinary && in.scene;
+        if(!waiting)waitingSince_=0;
+        else if(!waitingSince_ || in.now<waitingSince_)waitingSince_=in.now;
+        const bool overdue=waiting && in.now-waitingSince_>=patienceMs;
+        const bool ordinary=in.color && in.panel==GamePanel::Ordinary && !in.travel && !in.live &&
+                            (!in.scene || overdue);
+        takes_=in.color && (in.panel!=GamePanel::Ordinary || ordinary);
+
+        View goal{};
+        if(in.panel==GamePanel::WorldMap && in.color) {
+            // GW2 swoops from the character up to the map. Let the pane
+            // arrive during the second half, once the map is in place,
+            // and leave as soon as the way back begins.
+            const float t=std::clamp((in.open-.45f)/.5f,0.f,1.f);
+            goal.pane=t*t*(3-2*t);
+            goal.room=mapRoom*goal.pane;
+        } else if((in.panel==GamePanel::Loading && in.color) || in.travel) goal={1,1};
+        else if(!in.live && !in.scene) goal={1,1};
+        else if(overdue) goal={1,mapRoom};
+
+        // One bounded fade. A long gap between headset frames advances
+        // by a single ordinary step, never by a visible jump.
+        const float step=last_ && in.now>last_ ?
+            float(std::min<uint64_t>(in.now-last_,34))/float(fadeMs) : 0.f;
+        last_=in.now;
+        const auto ease=[step](float& value,float target) {
+            value=value<target ? std::min(target,value+step) : std::max(target,value-step);
+        };
+        ease(pane_,goal.pane);
+        ease(room_,goal.room);
+        // With nothing to stand in, the room is all there is.
+        if(!in.live && !in.scene)room_=1;
+        return {pane_,room_};
+    }
+    // Whether the image of this step belongs on the pane. A departing
+    // pane keeps its last picture and never flashes the flat world.
+    bool takesImage() const noexcept {return takes_;}
+private:
+    float pane_{},room_{};
+    uint64_t last_{},waitingSince_{};
+    bool takes_{};
+};
+} // namespace vr

@@ -50,7 +50,8 @@ inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=
     auto first=text.find("\nvs_");
     if(first==std::string::npos) return VertexUse::Unsupported;
     text.erase(0,first);
-    if(text.find("dcl_constantbuffer CB0[")==std::string::npos ||
+    if((text.find("dcl_constantbuffer CB0[")==std::string::npos &&
+        text.find("dcl_constantbuffer cb0[")==std::string::npos) ||
        text.find("dcl_constantbuffer",text.find("dcl_constantbuffer")+1)!=std::string::npos) return VertexUse::Unsupported;
     for(auto test:{"dcl_uav","dcl_interface","dcl_function","dcl_thread_group",
                    "vertex_id","instance_id","dcl_input_sgv","dcl_input_siv","\ncall"})

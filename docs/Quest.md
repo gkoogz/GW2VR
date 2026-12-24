@@ -33,7 +33,7 @@ Optional check before GW2 — run **HeadsetCheck.exe** from the extracted packag
 - **Camera is not turning** · Check that the game has focus, mouse buttons are up, and no panel covers the center of the screen. The Nexus log records camera feedback.
 - **True VR Mode falls back** · Choose **True VR Mode** once and wait for startup or a recovery attempt. See [True VR Mode recovery](Desk.md#recover-true-vr-mode) for the status messages.
 - **Slow scene updates** · Try 50% eye resolution. Leave shadow capture off. Use **Depth Mode** to pause geometry, then **True VR Mode** to resume.
-- **World change** · Keep True VR Mode selected. The full map and loading screens appear on a stationary panel. A change of map or instance automatically starts fresh calibration. Headset steering resumes when a new character view is available.
+- **World change** · Keep True VR Mode selected. The full map and loading screens appear on the curved HUD sheet. A change of map or instance automatically starts fresh calibration. Headset steering resumes when a new character view is available.
 
 ## What has been verified
 

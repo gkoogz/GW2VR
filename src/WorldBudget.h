@@ -1,5 +1,6 @@
 #pragma once
 #include "EyeResolution.h"
+#include <array>
 
 namespace vr {
 // Single writer on the OpenXR device. Adapt the two world passes together.
@@ -7,12 +8,27 @@ namespace vr {
 // Remember the fastest valid period so missed frames don't raise our budget.
 class WorldBudget {
     EyeSizePair output_{},world_{};
-    unsigned percent_=100,minimum_=100,high_{},low_{};
+    unsigned percent_=100,minimum_=100,high_{};
     uint64_t generation_{},revision_{},lastPair_{},lastSample_{},changed_{},quiet_{};
+    float severe_{};
+    // Recent timings at the current size. Shader compiles, map streaming
+    // and driver work make isolated samples several times the usual cost.
+    // Judge the typical pair, so a few spikes can neither lower the world
+    // size nor keep it at the floor.
+    static constexpr unsigned recentSize=12;
+    std::array<float,recentSize> recent_{};
+    unsigned count_{};
     unsigned unanswered_{};
     float period_=0;
     bool enabled_{};
-    void clearVotes() noexcept { high_=low_=0; quiet_=0; }
+    void clearRecent() noexcept { count_=0; quiet_=0; }
+    void clearVotes() noexcept { high_=0; clearRecent(); }
+    float typical(unsigned n) const noexcept {
+        std::array<float,recentSize> sorted{};
+        for(unsigned i=0;i<n;++i)sorted[i]=recent_[(count_-1-i)%recentSize];
+        std::sort(sorted.begin(),sorted.begin()+n);
+        return sorted[n/2];
+    }
     void select(unsigned percent,uint64_t now) noexcept {
         clearVotes();
         lastPair_=lastSample_=0;
@@ -76,26 +92,38 @@ public:
         if(lastSample_ && now-lastSample_>1200) {
             // Never raise resolution on sparse evidence. Keep at most
             // one earlier overload vote for a bounded number of pairs.
-            low_=0;quiet_=0;
+            clearRecent();
             if(unanswered_>8 || now-lastSample_>4200)high_=0;
         }
         unanswered_=0;
         lastSample_=now;
         const float budget=.74f*period_;
-        if(gpuMs>1.12f*budget) {
-            low_=0;quiet_=0;
-            if(percent_<=minimum_ || ++high_<2 || now-changed_<330)return;
-            const float factor=std::clamp(std::sqrt(budget/gpuMs),.55f,.94f);
+        const auto reduce=[&](float cost){
+            const float factor=std::clamp(std::sqrt(budget/cost),.55f,.94f);
             select(unsigned(std::floor(percent_*factor/5.f))*5,now);
-        } else {
-            high_=0;
-            // Require sustained headroom, including the *next* step. Avoid
-            // pumping texture LOD when a scene is close to the threshold.
-            const float step=float(percent_+5)/percent_;
-            if(percent_==100 || gpuMs*step*step>.88f*budget){quiet_=0;low_=0;return;}
-            if(!quiet_)quiet_=now;
-            if(++low_>=10 && now-quiet_>=2700 && now-changed_>=3500)select(percent_+5,now);
+        };
+        if(!count_)quiet_=now;
+        recent_[count_++%recentSize]=gpuMs;
+        // Two consecutive pairs far over budget need a prompt answer, even
+        // when a struggling runtime returns only a few timings per second.
+        // Size the step from the cheaper one.
+        if(gpuMs>2.f*budget) {
+            severe_=high_ ? std::min(severe_,gpuMs) : gpuMs;
+            if(++high_>=2 && percent_>minimum_ && now-changed_>=330) {reduce(severe_);return;}
+        } else high_=0;
+        constexpr unsigned few=5;
+        if(count_>=few && percent_>minimum_ && now-changed_>=330) {
+            const float cost=typical(few);
+            if(cost>1.12f*budget) {reduce(cost);return;}
         }
+        // Raise one step after sustained headroom, including the *next*
+        // step. Most recent pairs must fit, so a load close to the limit
+        // does not pump texture LOD.
+        if(percent_==100 || count_<recentSize || now-quiet_<2700 || now-changed_<3500)return;
+        const float step=float(percent_+5)/percent_;
+        unsigned fits=0;
+        for(float ms:recent_)fits+=ms*step*step<=.88f*budget;
+        if(fits*4>=recentSize*3)select(percent_+5,now);
     }
 };
 } // namespace vr

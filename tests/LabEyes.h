@@ -34,6 +34,7 @@ inline std::atomic<bool> retired{};
 inline std::atomic<bool> basicGeometry{};
 inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
+inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> scanAllPixels{true};
 struct SurfaceReport {
     unsigned id{},eligible{},unknown{},staged{},inputs{},fitted{},prepared{},failed{};
@@ -193,6 +194,21 @@ class Eyes {
     ULONGLONG pairTime_{};
     PlayerPresentation playerPresentation_;
     unsigned shadowPair_{};
+    // The complete decision behind the last displayed pair. While the map
+    // covers the game its scene can be drawn again at a new head pose.
+    // Nothing here reaches input, camera feedback or the producer.
+    struct Held {
+        unsigned sequence{};
+        bool manual{},history{},combined{},overlays{},level{},recover{},dense{},soften{},aerial{};
+        unsigned mode{},shadowPair{};
+        float advance{},deskYaw=DeskTurn::unset;
+        ULONGLONG time{};
+        WalkObserver observer{};
+        OrbitSample orbit{};
+        WalkingPosition offset{};
+        Heading heading{};
+    } held_{};
+    bool replay_{};
     void resetShadows() {
         pendingShadow_.reset();
         casters_.reset();
@@ -545,7 +561,7 @@ public:
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
                  unsigned cameraOrigin=0,bool preferSubmission=false) {
         presentation_.begin();
-        importedThisFrame_=false;
+        importedThisFrame_=replay_=false;
         if(discard.load()) {
             retireIfClosed();
             return false;
@@ -793,6 +809,9 @@ public:
                           show && !blocked && !failed && !discard;
         delayed_=continuity_.bridge(active,fresh.generation,late,liveTime_,stats_.adoptedAt,now);
         const bool stale=continuous && !manual && (blocked || (late && !delayed_));
+        // A held scene keeps the timing of its last live pair. Starting a
+        // null pair would expire objects that are still on display.
+        const bool holding=stale && canHold();
         if(!chase || !lockHeading || !player_.valid) walkAnchor_.reset();
 #ifdef GW2VR_EYE_AUDIT
         cameraOrigin=audit_.cameraMode(cameraOrigin);
@@ -844,17 +863,22 @@ public:
         fittedHeight=observer_.valid ? observer_.pos[1]-observer_.avatar[1] : 0.f;
         sourceFov=observer_.valid ? anchor_.fov*57.2957795f : 0.f;
         pairTime_=now;
-        if(live_) {
+        if(live_ && !holding) {
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
+            const double glide=smoothCharacters.load() ? CameraTrack::now() : 0;
 #ifdef GW2VR_FRAME_AUDIT
             static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
-            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair);
+            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr);
 #else
-            live_->animate(ctx,anchor_,player_,liveTime_,pair);
+            live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr);
 #endif
         }
-        if(live_) lastImport_.evidence.poses=live_->poseTravel();
+        if(live_) {
+            lastImport_.evidence.poses=live_->poseTravel();
+            if(const auto m=live_->poseMotion();m.blended || m.seated)
+                lastImport_.evidence.motion={1,m.blended,m.seated,m.snapped,m.carry,m.span};
+        }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
         if(!allowShadows && (casters_.count() || pendingShadow_)) resetShadows();
@@ -899,6 +923,28 @@ public:
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;
         } else releaseHeading();
+        held_={sequence_,manual_,history_,combined_,overlays_,level_,recover_,dense_,soften_,aerial_,
+               mode_,shadowPair_,advance_,pairDeskYaw_,pairTime_,observer_,pairOrbit_,offset_,heading_};
+        return true;
+    }
+    // The previous scene is complete, belongs to this visit and has not
+    // been replaced or retired since it was last displayed.
+    bool canHold() const noexcept {
+        return held_.sequence && held_.sequence==sequence_ && live_ && live_->count() && show && !failed &&
+               !discard && !panorama && continuous && rememberTurns;
+    }
+    // Restore that decision for one pair. Follow with align() and draw().
+    bool hold(const Eye& left,const Eye& right) {
+        if(!canHold()) return false;
+        manual_=held_.manual;history_=held_.history;combined_=held_.combined;overlays_=held_.overlays;
+        level_=held_.level;recover_=held_.recover;dense_=held_.dense;soften_=held_.soften;aerial_=held_.aerial;
+        mode_=held_.mode;shadowPair_=held_.shadowPair;advance_=held_.advance;pairDeskYaw_=held_.deskYaw;
+        pairTime_=held_.time;observer_=held_.observer;pairOrbit_=held_.orbit;offset_=held_.offset;heading_=held_.heading;
+        // Optional shadow layers can be released while the map is open.
+        if(shadowPair_ && !casters_.count()) {shadowPair_=0;history_=true;}
+        aligned_=false;
+        delayed_=replay_=true;
+        locateOrbit(left,right);
         return true;
     }
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
@@ -939,7 +985,7 @@ public:
         }
         const bool solid=mode_==solidSurfaces;
         const bool late=mode_ && overlays_ && live_->overlayDraws();
-        if(auto* log=ledger::observer;log && log->recording)
+        if(auto* log=ledger::observer;log && log->recording && !replay_)
             record_.begin(ctx,log->recording,lighting_,eye,index,solid && hasLighting && !menuActive_,
                           stats_.fxStart,pairTime_);
 #ifdef GW2VR_EYE_AUDIT
@@ -1022,7 +1068,7 @@ public:
         }
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
-        playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
+        if(!replay_) playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
         {
             const auto& eyeWork=live_->submission();
             lastImport_.evidence.inputs.eye[index]={eyeWork.placed,eyeWork.mapped,eyeWork.split,
@@ -1335,7 +1381,7 @@ public:
 #endif
         stage(14+index);
         eyeMark(step+6);
-        if(index==1) {
+        if(index==1 && !replay_) {
             eyeMark(17);
             stats_.sceneClock={liveTime_,-std::atan2(anchor_.front[0],anchor_.front[2]),
                                std::asin(std::clamp(anchor_.front[1],-1.f,1.f))};

@@ -1,6 +1,7 @@
 #pragma once
 #include "AnimationFrame.h"
 #include "ConstantReadback.h"
+#include "CameraTrack.h"
 #include "StagePool.h"
 #include <d3d11_1.h>
 #include <unordered_map>
@@ -114,6 +115,7 @@ class AnimationCapture {
         unsigned byteLimit() const noexcept { return compact?bodyBytes:AnimationFrame::maxBytes; }
         unsigned sequence{},ordinal{},bytes{},verified{},animated{},requested{},skinned{},immutable{},staticSkipped{};
         uint64_t time{};
+        double clock{};
         good_render::Camera camera{};
         DrawCamera::Ticket view;
         WalkAvatar player{};
@@ -187,7 +189,7 @@ class AnimationCapture {
             p.partial->compact=p.compact;
             using Capture=AnimationFrame::Capture;
             p.partial->capture=p.opening ? Capture::Boundary : p.preview ? Capture::Early : Capture::Update;
-            p.partial->time=p.time;p.partial->ordinal=p.ordinal;
+            p.partial->time=p.time;p.partial->clock=p.clock;p.partial->ordinal=p.ordinal;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
             p.partial->data.reserve(p.bytes);
@@ -517,6 +519,7 @@ private:
             const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
             if(!p.ready && FAILED(device_->CreateQuery(&query,&p.ready))) return;
             p.clear();p.constants.reset();p.feed=owner;p.time=opening?opening:GetTickCount64();
+            p.clock=CameraTrack::now()-double(GetTickCount64()-p.time);
             p.sequence=owner->scene;
             p.ordinal=opening ? priorOrdinal_+1 : ++ordinal_;
             p.opening=opening!=0;

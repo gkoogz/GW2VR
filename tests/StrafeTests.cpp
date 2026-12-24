@@ -76,7 +76,8 @@ static LRESULT gameKey(HWND w,UINT code,WPARAM k,LPARAM) {
     check(w==window && (k==VK_LEFT || k==VK_RIGHT),"unexpected key");
     const int sign=k==VK_LEFT?1:-1;
     if(code==WM_KEYDOWN) {
-        check(!g.key && g.right && !g.left && g.focus && g.hidden && g.look && !g.escape &&
+        // A released grip may finish the turn it already asked for.
+        check(!g.key && !g.left && g.focus && g.hidden && g.look && !g.escape && !g.physicalArrow &&
               !io.WantCaptureMouse && !io.WantTextInput,"turn outside a verified hold");
         g.key=sign;++g.downs;
     } else {
@@ -384,7 +385,7 @@ struct Rig {
         const auto mode=vr::DeskTurn::mode(true,ax::grip.holding(window) || control.handlesLeft(),
                                              ax::turning(),control.holdsHeading());
         const float front[]{-std::sin(source*rad),0,std::cos(source*rad)};
-        const auto shown=desk.present(mode,front,control.takeDeskMotion(),control.turnOffset(),control.mousePan());
+        const auto shown=desk.present(mode,front,control.takeDeskMotion(),0.f,control.mousePan());
         const float position[]{x,0,z};
         tracker.record(1,time,position,shown.angle,-1,-1,position,time,nullptr,shown.pan);
         seenDesk=tracker.at(1,time).desk/rad;
@@ -559,12 +560,17 @@ static void entry() {
     const float begin=r.body;
     while(r.next()<2400) {
         const int t=r.next();
-        r.step(gaze,t>=500,t>=850 && t<1750?-7:0,t%740<370?-1:1);
-        if(t<850) check(r.body==begin,"turned because of previous orbit");
+        const float view=r.desk.yaw;
+        r.step(gaze,t>=500,t>=1400 && t<1850?-7:0,t%740<370?-1:1);
+        // As in the game itself, right hold turns the character to where
+        // the player already looks. The picture must not swing to him.
+        if(t<500) check(r.body==begin,"left orbit turned the character");
+        if(t<1400) expect(std::abs(delta(r.desk.yaw/rad,view/rad))<.02f,"right hold swung the view");
+        if(t>=1300 && t<1400) expect(std::abs(delta(r.desk.yaw/rad,r.body))<5,"body did not turn to the view");
     }
     r.finish();
     std::printf("mismatch after a left drag: %.2f deg\n",delta(r.desk.yaw/rad,r.body));
-    expect(std::abs(delta(r.desk.yaw/rad,r.body))<.05f,"offset from previous left drag");
+    expect(std::abs(delta(r.desk.yaw/rad,r.body))<5,"offset from previous left drag");
 }
 static void recorded() {
     // Relative X counts binned to 80 source frames of one 1.33 s drag.
@@ -615,11 +621,15 @@ static void recorded() {
         angle.push_back(sign*(r.body-begin));
         diffs.push_back(std::abs(delta(r.desk.yaw/rad,r.body)));
         r.finish();
-        admitted+=g.received;attempts+=g.attempted;responded+=g.downs && angle.back()>25;
+        admitted+=g.received;attempts+=g.attempted;responded+=g.downs && angle.back()>150;
     }
     std::printf("field %d/%d accepted %d responded, turn %.1f..%.1f, desk drift %.2f, scene p95 %.2f peak %.2f\n",
         admitted,attempts,responded,quantile(angle,0),quantile(angle,1),quantile(diffs,1),quantile(errors,.95f),peak);
-    expect(admitted==60 && responded==60 && quantile(diffs,1)<.05f && quantile(errors,.95f)<22,"recorded drag replay");
+    // Every count of this stroke arrives: about 192 degrees in 1.3 s. The
+    // former body-led view stopped near 110. The picture trails a flick of
+    // up to 500 degrees per second, but not a deliberate turn.
+    expect(admitted==60 && responded==60 && quantile(angle,0)>185 && quantile(angle,1)<205 &&
+           quantile(diffs,1)<5.f && quantile(errors,.95f)<45,"recorded drag replay");
 }
 // Sweep the phase between input and a 40 ms body update. A one-frame
 // correction must also work when no movement arrives after the first packet.
@@ -644,12 +654,14 @@ static void smallAdjustments() {
         r.finish();
         ++total;
         const float travel=sign*(start-r.body);
-        if(travel<.1f) ++lost;
+        // The view takes every count. The body may ignore a nudge smaller
+        // than one of its own steps.
+        if(std::abs(sign*delta(start,r.desk.yaw/rad)-previous*sign*.22f)>.02f || (degrees==4 && travel<.1f)) ++lost;
         largest=std::max(largest,travel);
         drift=std::max(drift,std::abs(delta(r.desk.yaw/rad,r.body)));
     }
     std::printf("small pans %d/%d, wrong direction %d, max %.2f, desk error %.2f deg\n",total-lost,total,opposite,largest,drift);
-    expect(!lost && !opposite && largest<9.61f && drift<.05f,"short correction dropped or overshot");
+    expect(!lost && !opposite && largest<9.61f && drift<6.1f,"short correction dropped or overshot");
 }
 static void matrix(bool calibrated=false) {
     std::printf("Controller matrix, %s. Comparing body angle and position every tick.\n",calibrated?"Frame":"neutral");
@@ -678,7 +690,8 @@ static void matrix(bool calibrated=false) {
         strokes,engaged,answered,different);
     expect(attempts==accepted && !resets && !lost && !errors,"capture lost during combined route");
     expect(strokes==engaged && strokes==answered && !different,"hold missed or head changed the strafe");
-    expect(quantile(drift,1)<.05f && quantile(finalDrift,1)<.05f,"delayed body tick went missing");
+    // The view leads during a stroke. The body closes up when it ends.
+    expect(quantile(drift,1)<25.f && quantile(finalDrift,1)<7.5f,"body was left behind the view");
     expect(quantile(p95,.5f)<12 && quantile(p95,1)<40,"camera delay outside regression limits");
 }
 // Pair each irregular game loop with the same timestamps, mouse and
@@ -739,7 +752,7 @@ static void irregular() {
     }
     std::printf("jitter: missed %d, changed %d, drop %d, restart %d, desk %.2f, source p95/peak %.2f/%.2f, scene p95/peak %.2f/%.2f\n",
         missed,changed,dropped,stale,worstDrift,quantile(errors,.95f),quantile(errors,1),quantile(delay,.95f),quantile(delay,1));
-    expect(!missed && !changed && !dropped && !stale && worstDrift<.05f,"irregular pan lost grip or mixed head with steering");
+    expect(!missed && !changed && !dropped && !stale && worstDrift<30.f,"irregular pan lost grip or mixed head with steering");
     expect(quantile(errors,.95f)<12.f && quantile(delay,.95f)<18.f && quantile(delay,1)<45.f,"irregular game camera delay");
 }
 static void guardCases() {
@@ -776,9 +789,11 @@ static void guardCases() {
         right(false);
         const auto downs=g.downs;
         right(true);raw(0,18); // new vertical-only drag with no intervening frame
-        for(int i=0;i<25;++i) r.step(gaze,true,0,i<10?-1:1);
-        std::printf("regrip stale turns %d\n",g.downs-downs);
-        expect(g.downs==downs,"turn crossed into another grip");
+        const float view=r.desk.yaw;
+        for(int i=0;i<45;++i) r.step(gaze,true,0,i<10?-1:1);
+        std::printf("regrip turns %d, body %.2f from the view\n",g.downs-downs,delta(r.body,r.desk.yaw/rad));
+        expect(r.desk.yaw==view && g.downs<=downs+2 && std::abs(delta(r.body,view/rad))<5,
+               "A new grip moved the view or left the body behind");
         r.finish();
     }
     {
@@ -809,7 +824,7 @@ static void guardCases() {
         r.silent=false;
         while(r.next()<1420) r.step(still,true,r.next()<1170?-13:0,-1);
         std::printf("reversal after silence: new turns %d\n",g.downs-downs);
-        expect(g.downs>downs && r.body>175,"reversal ignored on resumed movement");
+        expect(g.downs>downs && std::abs(delta(r.body,r.desk.yaw/rad))<8,"Body did not catch up after an interruption");
         r.finish();
     }
     {
@@ -818,87 +833,117 @@ static void guardCases() {
         g.physicalArrow=true;
         for(int i=0;i<15;++i) r.step(gaze,true,-18,i<7?1:-1);
         g.physicalArrow=false;
-        for(int i=0;i<12;++i) r.step(gaze,true,0,-1);
-        expect(!g.downs,"real arrow overridden or queued steering replayed");
-        for(int i=0;i<10;++i) r.step(gaze,true,12,1);
-        expect(g.downs && r.body<169,"no steering after physical arrow release");
+        expect(!g.downs,"real arrow overridden");
+        for(int i=0;i<60;++i) r.step(gaze,true,0,-1);
+        expect(g.downs && std::abs(delta(r.body,r.desk.yaw/rad))<5,"no steering after physical arrow release");
         r.finish();
     }
     std::puts("gates: map, text entry, mouse capture, focus, missing headset, Escape");
 }
-// A right drag has to feel immediate even in the interval between
-// proving there is bare world and GW2 hiding its cursor. The first
-// stroke may move the view once. It cannot turn the avatar early.
+// A right drag has to feel immediate even before GW2 hides its cursor or
+// while no clear world pixel is free. The view answers the hand at once.
+// The avatar turns only inside a confirmed capture.
 static void firstStroke() {
     for(int hz : {30,60,90,120})for(int sign : {-1,1})for(int mode : {0,1,2,3}){
         Rig r({"first",hz});
         while(r.next()<500) r.step(still,false,0,0);
         g.physicalArrow=mode==1;
         r.clear=mode!=2;
+        const float start=r.desk.yaw/rad;
         const int dx=sign*(mode==3?2:8);
         r.step(still,true,dx,sign);
-        const float moved=r.control.turnOffset()/rad;
-        const float expected=mode==0?-.22f*dx:0.f;
-        if(std::abs(moved-expected)>.001f || g.downs)
+        const auto moved=[&]{return delta(r.desk.yaw/rad,start);};
+        // Two counts can still be a tap with an unsteady hand.
+        const float expected=mode==3?0.f:-.22f*dx;
+        if(std::abs(moved()-expected)>.01f || g.downs)
             std::printf("first %d mode %d dx %d expected %.2f actual %.2f downs %d\n",
-                        hz,mode,dx,expected,moved,g.downs);
-        expect(std::abs(moved-expected)<.001f && !g.downs,
-               "Press preview lost an initial drag or bypassed the camera gate");
+                        hz,mode,dx,expected,moved(),g.downs);
+        expect(std::abs(moved()-expected)<.01f && !g.downs,
+               "First stroke was late, lost or turned the avatar early");
         if(!mode){
             r.step(still,true,0,sign);
-            expect(std::abs(r.control.turnOffset()/rad-expected)<.11f,
-                   "First delta was spent twice on camera acquisition");
+            expect(std::abs(moved()-expected)<.01f,"First delta was spent twice on camera acquisition");
+        }
+        if(mode==2) {
+            for(int i=0;i<40;++i)r.step(still,true,dx*4,sign);
+            expect(std::abs(moved())<=30.02f && !g.downs,"View ran away from a camera that cannot follow");
         }
         g.physicalArrow=false;
         r.finish();
     }
 }
-static void preview() {
-    vr::PresentedTurn view;
-    // Start a small drag after a long idle and withhold body feedback.
-    view.sample(55,.88f*rad,0);
-    expect(std::abs(view.bias()-.88f*rad)<1e-6f,"Lost first mouse movement");
-    const float first=view.bias();
-    view.sample(55,0,0);
-    expect(first==view.bias() && !view.speed(0),"Patch retry spent a turn or forecast without confirmation");
-    view.sample(55.016,.88f*rad,0);
-    const float old=view.bias();
-    view.sample(55.032,.88f*rad,4.8f*rad);
-    expect(view.bias()<0 && std::abs(view.bias()+4.8f*rad-old-.88f*rad)<.12f*rad,
-            "Confirmed tick duplicated a mouse stroke");
-    expect(view.speed(.1f)>0 && !view.speed(-.1f),"Opposite movement used a previous forecast");
-    for(int i=3;i<=25;++i) view.sample(55+.016*i,0,0);
-    expect(!view.bias() && !view.speed(.1f),"Preview survived release");
-    for(int i=26;i<90;++i) {
-        view.sample(55+.016*i,.5f,0);
-        expect(std::abs(view.bias())<=4.801f*rad,"Unconfirmed input ran away");
+// The controller alone against a body which answers late and in steps.
+// Follow slow pans, flicks, reversals and half-turns without hunting,
+// and never leave the body behind once the hand rests.
+static void followBody() {
+    float worst=0,longest=0;int hunts=0,most=0;
+    for(int hz:{20,30,45,60,90,120})for(int wait:{15,45,80,130})for(int tick:{0,33,40})
+    for(float turnRate:{51.f,120.f,180.f})for(int shape=0;shape<6;++shape) {
+        vr::SplitTurn turn;
+        turn.engage();
+        std::deque<std::pair<double,int>> keys;
+        double now=10;
+        float body=170,view=170;
+        int held=0,changes=0,side=0,flips=0;
+        double carry=0,alignedAt=0,rest=0;
+        const auto path=[&](double t)->float {
+            switch(shape) {
+            case 0:return float(18*std::min(t,2.));
+            case 1:return 90*float(std::clamp(t/.18,0.,1.));
+            case 2:return float(60*std::sin(std::min(t,3.1415926)*2));
+            case 3:return 175*float(std::clamp(t/.4,0.,1.));
+            case 4:return 2.f*float(t>.1);
+            default:return 0;
+            }
+        };
+        const double stop=shape==0?2.:shape==1?.18:shape==2?3.1415926:shape==3?.4:.1;
+        if(shape==5)body-=40;          // a left orbit came first
+        float last=0;
+        for(int i=0;i<hz*8;++i) {
+            const double dt=1./hz;
+            now+=dt;
+            // Body steps on its own clock, after a transport delay.
+            keys.push_back({now+wait*.001,held});
+            static int active;if(!i)active=0;
+            while(!keys.empty() && keys.front().first<=now){active=keys.front().second;keys.pop_front();}
+            carry+=dt;
+            if(!tick){body+=active*turnRate*float(dt);carry=0;}
+            else while(carry>=tick*.001){body+=active*turnRate*tick*.001f;carry-=tick*.001;}
+            const float next=path(now-10);
+            const float stroke=next-last;last=next;
+            view+=stroke;
+            const auto step=turn.update(now,std::remainder(body,360.f)*rad,std::remainder(view,360.f)*rad,true,stroke*rad);
+            if(step.direction!=held) {
+                if(step.direction) {++changes;if(side && side!=step.direction && now-10>stop+.3)++flips;side=step.direction;}
+                held=step.direction;
+            }
+            const float error=std::abs(delta(view,body));
+            if(now-10>stop) {
+                if(error>8)alignedAt=0;
+                else if(!alignedAt)alignedAt=now-10-stop;
+            }
+            rest=error;
+        }
+        worst=std::max(worst,float(rest));hunts+=flips>1;most=std::max(most,flips);
+        const float distance=shape==3?175.f:shape==1?90.f:40.f;
+        if(alignedAt)longest=std::max(longest,float(alignedAt)-distance/turnRate);
+        if(turnRate<150 && (rest>9 || flips>2 || !alignedAt))
+            std::printf("follow hz %d wait %d tick %d rate %.0f shape %d rest %.2f flips %d changes %d\n",
+                hz,wait,tick,turnRate,shape,rest,flips,changes);
+        // GW2 turns at 120 degrees per second on foot. Bound the faster and
+        // laggier combinations too, but they may need another look.
+        expect(turnRate>150 ? rest<=18 && flips<=5 && !held : rest<=10.5f && flips<=3 && alignedAt>0 && !held,
+               "Body hunted or never reached the view");
     }
-    view.sample(57,0,0);
-    expect(!view.bias(),"Preview crossed a tracking interruption");
-    view.sample(58,.01f,0);
-    view.sample(58.01,NAN,0);
-    expect(!view.bias(),"Invalid input contaminated the view");
-    view.sample(59,.88f*rad,0);
-    expect(std::abs(view.bias()-.88f*rad)<1e-6f,"First fresh mouse movement discarded after a gap");
-    for(int i=1;i<=15;++i) {
-        view.sample(59+.016*i,1.8f*rad,(i%3==0)?1.7f*rad:0);
-        if(i<=7) expect(view.bias()<=4.801f*rad,"First tick expanded a short flick");
-    }
-    expect(view.bias()>5*rad && view.bias()<=8.401f*rad,
-           "Confirmed drag lost its reserve between body ticks");
-    for(int i=16;i<=30;++i) view.sample(59+.016*i,1.8f*rad,0);
-    expect(view.bias()<=4.801f*rad,"No response restored the unconfirmed limit");
-    view.sample(59.22,.8f*rad,0);
-    expect(!view.bias(),"A reversed clock replayed a turn");
-
-    // A brief interruption must not resurrect the clipped part of
-    // a stroke when a smaller movement arrives after the brake.
-    for(int i=0;i<30;++i)
-        view.sample(61+.016*i,3.5f*rad,i%3?0:4.8f*rad);
-    for(int i=30;i<=40;++i) view.sample(61+.016*i,0,0);
-    expect(!view.bias() && !view.speed(1.f),"Clipped drag left a visible tail");
-    view.sample(61+.016*41,-.22f*rad,0);
-    expect(std::abs(view.bias()+.22f*rad)<1e-6f,"New movement inherited old mouse counts");
+    std::printf("body follow: rest error max %.2f deg, extra time %.2f s, repeated reversals %d (most %d)\n",worst,longest,hunts,most);
+    // Blocked character: release, wait, then try again only while wanted.
+    vr::SplitTurn turn;turn.engage();
+    double now=5;int down=0,presses=0;
+    for(int i=0;i<180;++i) {now+=1./60;const auto s=turn.update(now,0,60*rad,true,0);presses+=s.direction && !down;down+=s.direction!=0;if(!s.direction)down=0;expect(down*1000/60<=400,"Held a key against a blocked body");}
+    expect(presses>=2 && presses<=5,"Blocked turn did not retry sparingly");
+    // Something else turns the character while the hand rests.
+    turn.halt();
+    for(int i=0;i<60;++i) {now+=1./60;const auto s=turn.update(now,i*rad,0,true,0);expect(!s.direction,"Fought a turn the player did not ask for");}
 }
 // Exercise the real queue, the private left capture, split steering
 // and the head controller together. No Windows or game input is sent.
@@ -956,7 +1001,7 @@ static void castDuringStrafe() {
 static void run() {
     castDuringStrafe();
     firstStroke();
-    preview();
+    followBody();
     guardCases();
     lossCases();
     smallAdjustments();

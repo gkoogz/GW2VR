@@ -27,6 +27,33 @@ struct PixelProgram {
 #endif
     std::vector<uint8_t> diffuseSource;
 };
+// Environment cubes can be plain or block compressed. One stacked image
+// holds six faces of successively smaller levels at the top level's pitch.
+namespace cubes {
+inline UINT block(DXGI_FORMAT f) noexcept {
+    switch(f) {
+    case DXGI_FORMAT_BC1_UNORM:case DXGI_FORMAT_BC1_UNORM_SRGB: return 8;
+    case DXGI_FORMAT_BC2_UNORM:case DXGI_FORMAT_BC2_UNORM_SRGB:
+    case DXGI_FORMAT_BC3_UNORM:case DXGI_FORMAT_BC3_UNORM_SRGB:
+    case DXGI_FORMAT_BC7_UNORM:case DXGI_FORMAT_BC7_UNORM_SRGB:
+    case DXGI_FORMAT_BC6H_UF16:case DXGI_FORMAT_BC6H_SF16: return 16;
+    default:return 0;
+    }
+}
+inline UINT texel(DXGI_FORMAT f) noexcept {
+    switch(f) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return 4;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return 8;
+    default:return 0;
+    }
+}
+inline bool supported(DXGI_FORMAT f) noexcept {return block(f) || texel(f);}
+inline UINT pitch(DXGI_FORMAT f,UINT side) noexcept {
+    return block(f)?((side+3)/4)*block(f):side*texel(f);
+}
+inline UINT rows(DXGI_FORMAT f,UINT side) noexcept {return block(f)?(side+3)/4:side;}
+}
 struct TransientImage {
     UINT w{},h{},pitch{},level{};
     DXGI_FORMAT format{};

@@ -47,6 +47,7 @@ struct AnimationFrame {
     good_render::Camera camera{};
     WalkAvatar player{};
     uint64_t time{},offeredAt{},liveOrigin{};
+    double clock{}; // the same instant on the fine clock, to pace motion only
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     scenery::TravelEvidence travel;
@@ -514,12 +515,12 @@ struct AnimationFeed {
     // primary uniforms have arrived, ahead of shader and texture import.
     void refreshPrior(const std::vector<Snapshot>& draws,const good_render::Camera& camera,
                       const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr,
-                      const DrawCamera::Ticket& view={}) {
+                      const DrawCamera::Ticket& view={},double clock=0) {
         const auto front=prior.lock();
         locate(draws,time,front.get());
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
         auto f=std::make_shared<AnimationFrame>();
-        f->time=time;f->ordinal=1;f->camera=camera;f->player=avatar;
+        f->time=time;f->clock=clock;f->ordinal=1;f->camera=camera;f->player=avatar;
         size_t bytes{};
         auto wanted=[&](const Snapshot& d) {
             return d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&

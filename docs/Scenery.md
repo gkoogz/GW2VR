@@ -1,5 +1,7 @@
 # What the renderer can keep during a head turn
 
+[0.9.50.23](Release5023.md) changes which still surfaces can be reused between wide saved views. Where the two pages differ, the newer one applies.
+
 In [0.9.50.13](Release5013.md), the renderer can exclude a retained mesh from one eye while keeping it in the other. Skipping a submission leaves the mesh in the catalog for the next head movement. The eligibility and expiry rules below remain in effect.
 
 The headset can see past the edges of GW2’s desktop view. A previous capture sometimes contains the missing geometry. Starting with 0.9.49.5, **True VR Mode** can select individual stationary objects during a small turn, before a whole saved angle would normally be useful. Live players, creatures and mounts continue to use the current world capture. They can still pop out if GW2 culls them.

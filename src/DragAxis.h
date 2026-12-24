@@ -386,6 +386,7 @@ inline void handPacket(HWND w,const RAWMOUSE& m,bool steering=false) noexcept {
         if(splitHand==w || (steering && worldPointer && actions.gameplay) || tail) {
             if(m.usButtonFlags)actions.clear();
             if(!tail && worldPointer && actions.gameplay && !hand.relative())hand.track(w);
+            hand.ignore();
             return;
         }
     }
@@ -398,6 +399,7 @@ inline void handPacket(HWND w,const RAWMOUSE& m,bool steering=false) noexcept {
        (travel || down) && !(m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_DOWN))hand.track(w);
     if(hand.relative() && physicalButtons && !orbitWindow && hidden()) {
         hand.park(w,pressClient);
+        hand.ignore();
         return;
     }
     if(travel)++hand.travel;
@@ -613,7 +615,20 @@ inline BOOL WINAPI restorePosition(int x,int y) {
         SetLastError(err);
         if(stale) {++keptPoints;return TRUE;}
     }
-    return previousPosition(x,y);
+    const BOOL done=previousPosition(x,y);
+    if(done) {
+        const auto err=GetLastError();
+        hand.warped({x,y});
+        SetLastError(err);
+    }
+    return done;
+}
+// Headset thread. A camera drag or a grip parks the hand where it was.
+inline bool livePointerNow(uint64_t generation,float& u,float& v) noexcept {
+    const auto w=gameWindow.load();
+    if(!worldPointer || !w || !active(w))return false;
+    const bool moving=!manualDrag && !splitHand.load() && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !held(VK_MBUTTON);
+    return hand.live(generation,moving,u,v);
 }
 inline constexpr WPARAM resumeMouse=~WPARAM(0);
 // Reserve a return slot before substituting a message. A click during
@@ -825,10 +840,20 @@ inline bool press(UINT message) noexcept {
 // A physical right hold belongs to the player, not the automatic
 // camera. During a split hold GW2 sees free look only. Do not submit
 // overlapping left/right game buttons (the game's run chord).
+inline bool onInterface(HWND w,const MSG& msg) noexcept;
 struct RightGrip {
+    // Counts survive one slow game frame. Dropping them felt like a sticky
+    // mouse, exactly when the frame rate was already low.
+    static constexpr ULONGLONG staleMotion=250;
     std::atomic<HWND> window{};
     std::atomic<ULONGLONG> through{},since{};
     std::atomic<bool> drag{},native{};
+    // A click on an item, a skill or a name in chat has to reach the game
+    // even from an unsteady hand. In the world the same movement may
+    // already be a turn, so there the limits stay close to a real tap.
+    std::atomic<bool> panel{};
+    int slack() const noexcept {return panel?48:8;}
+    ULONGLONG patience() const noexcept {return panel?600:220;}
     std::atomic<unsigned> refused{},busy{},other{},foreign{};
     std::atomic<int> horizontal{},travel{};
     std::atomic<ULONGLONG> movedAt{},strokeAt{};
@@ -903,7 +928,7 @@ struct RightGrip {
         return owns(w) && allowed(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000);
     }
     bool confirmed(HWND w) const noexcept {
-        return holding(w) && (drag || GetTickCount64()-since.load()>=120);
+        return holding(w) && (drag || (!panel && GetTickCount64()-since.load()>=120));
     }
     void allow(bool on) noexcept {
         through=on ? GetTickCount64()+110 : 0;
@@ -923,6 +948,20 @@ struct RightGrip {
     // Send only to the Nexus host. Never take over a physical arrow.
     void turn(HWND w,int direction,unsigned id) noexcept {
         if(direction && !canTurn(w,id)) direction=0;
+        press(w,direction);
+    }
+    // Letting go of the button ends the player's stroke, not the turn it
+    // already asked for. The view is there. Bring the body along, within
+    // the same private free look and never against any other input.
+    bool canFinish(HWND w) const noexcept {
+        return !owns(w) && isolated(w) && !(GetAsyncKeyState(VK_RBUTTON)&0x8000) && hidden() &&
+               orbitWindow.load()==w && !releaseQueued && !held(VK_LEFT) && !held(VK_RIGHT);
+    }
+    void finish(HWND w,int direction) noexcept {
+        if(direction && !canFinish(w)) direction=0;
+        press(w,direction);
+    }
+    void press(HWND w,int direction) noexcept {
         const int old=pressed.exchange(direction);
         if(old==direction) return;
         if(old && !held(old>0?VK_LEFT:VK_RIGHT)) message(w,old,false);
@@ -947,11 +986,12 @@ struct RightGrip {
         native=false;
         if(owns(w)) clear(w);
         original=msg;horizontal=travel=0;drag=false;movedAt=strokeAt=0;
+        panel=onInterface(w,msg);
         since=GetTickCount64();
         relativeDown=initial.owner==w && initial.permit==revoked.load() && since.load()-initial.when<=50;
         if(relativeDown &&
            initial.distance && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) {
-            horizontal=initial.x;travel=initial.distance;drag=initial.distance>3;
+            horizontal=initial.x;travel=initial.distance;drag=initial.distance>(panel?slack():3);
             if(initial.x) movedAt=strokeAt=initial.when;
             ++rawMoves;
         }
@@ -981,26 +1021,29 @@ struct RightGrip {
         if(dx) {
             const auto now=GetTickCount64();
             const auto previous=movedAt.exchange(now);
-            if(!previous || now-previous>88) horizontal=0;
+            if(!previous || now-previous>staleMotion) horizontal=0;
             if(!previous || now-previous>=140) strokeAt=now;
             horizontal.fetch_add(int(dx));
         }
         const int distance=int(std::abs(dx)+std::abs(dy));
-        if(!drag && travel.fetch_add(distance)+distance>3) drag=true;
-    }
-    // A peek is visual only. A press must have crossed the real drag
-    // threshold. The normal takeMotion exchange still owns the input.
-    int pendingMotion(HWND w,unsigned id) const noexcept {
-        if(!drag || !holding(w) || releaseQueued || held(VK_LEFT) || held(VK_RIGHT)) return 0;
-        const auto x=horizontal.load();
-        return x && GetTickCount64()-movedAt.load()<=88 && starts.load()==id ? x : 0;
+        if(travel.fetch_add(distance)+distance>(panel?slack():3)) drag=true;
     }
     int takeMotion() noexcept {
         const int x=horizontal.exchange(0);
-        return GetTickCount64()-movedAt.load()<=88 ? x : 0;
+        return GetTickCount64()-movedAt.load()<=staleMotion ? x : 0;
     }
 };
 inline RightGrip grip;
+// Is this press on the game's own interface? Ask the picture the wearer
+// is looking at, at the hand he is pointing with.
+inline bool onInterface(HWND w,const MSG& msg) noexcept {
+    MSG at=msg;
+    if(hand.relative())hand.message(w,at);
+    RECT rc{};
+    if(!GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return false;
+    const float u=(short(LOWORD(at.lParam))+.5f)/rc.right,v=(short(HIWORD(at.lParam))+.5f)/rc.bottom;
+    return pointerRoute(pointerField.load(),u,v,rc.right,rc.bottom,GetTickCount64(),{})==PointerRoute::Panel;
+}
 inline uint64_t steeringStamp() noexcept {
     const uint64_t id=grip.starts.load();
     return (id<<1) | unsigned(splitHand.load()!=nullptr);
@@ -1195,7 +1238,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     if(code==WM_RBUTTONUP) {grip.native=false;grip.leading={};}
     if(!grip.owns(w)) return false;
     if(code==WM_RBUTTONUP) {
-        const bool click=!grip.drag && GetTickCount64()-grip.since.load()<120 &&
+        const bool click=grip.travel.load()<=grip.slack() && GetTickCount64()-grip.since.load()<grip.patience() &&
             grip.receiving(w) && !pendingMouse.first.hwnd;
         grip.clear(w);
         if(!click) return eat();
@@ -1220,8 +1263,9 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         // cursor hides. Only raw physical counts prove travel in this
         // state. Keep the pixel fallback for a normal visible pointer.
         if(orbitWindow.load()!=w && !hidden() && !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
-           (std::abs(msg.pt.x-grip.original.pt.x)>3 || std::abs(msg.pt.y-grip.original.pt.y)>3))
-            grip.drag=true;
+           (std::abs(msg.pt.x-grip.original.pt.x)>grip.slack()/2 || std::abs(msg.pt.y-grip.original.pt.y)>grip.slack()/2)) {
+            grip.drag=true;grip.travel=std::max(grip.travel.load(),grip.slack()+1);
+        }
         return eat();
     }
     if(code==WM_MOUSEWHEEL || code==WM_MOUSEHWHEEL) {

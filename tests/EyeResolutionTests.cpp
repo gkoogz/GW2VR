@@ -105,6 +105,31 @@ void severeLoad() {
     for(unsigned i=1;i<=32;++i)b.sample(25700+500*i,500.f,100.f,tag);
     expect(b.percent()==55,"Pressured a new size with delayed results");
 }
+// A steady scene with isolated slow pairs, as recorded on a Steam Frame.
+// Those spikes used to hold the world at its floor with time to spare.
+void spikes() {
+    const auto limits=frameLimits();
+    for(unsigned every:{0u,33u,12u}) {
+        WorldBudget b;
+        b.configure(limits.resolve(1.f),limits,true,51,0);
+        // Shader preparation when a map opens.
+        for(unsigned i=1;i<=8;++i)b.sample(i*90,12.5f,60.f,b.revision());
+        expect(b.percent()<=55,"Ignored a sustained overload at map start");
+        unsigned lowest=100,changes=0;
+        auto revision=b.revision();
+        for(unsigned i=9;i<4000;++i) {
+            const float scale=b.percent()*.01f;
+            const float cost=(3.f+11.f*scale*scale)*(every && i%every==0?2.4f:1.f);
+            b.sample(i*90,12.5f,cost,b.revision());
+            if(i<700)revision=b.revision();
+            else {lowest=std::min(lowest,b.percent());changes+=revision!=b.revision();revision=b.revision();}
+        }
+        std::printf("World load. Slow pair every %u, settled at %u%%, lowest %u%%, %u later changes.\n",
+                    every,b.percent(),lowest,changes);
+        expect(lowest>=60 && b.percent()<=75,"Isolated spikes held the world size down");
+        expect(changes<=2,"World size oscillated under a steady load");
+    }
+}
 void pressure() {
     auto limits=frameLimits();
     const auto output=limits.resolve(1.f);
@@ -123,9 +148,7 @@ void pressure() {
     expect(b.percent()==55,"delayed results changed a different size");
     for(unsigned i=25;i<40;++i)b.sample(i*100,37.5f,16.f,b.revision());
     expect(b.percent()==40 && b.world().eye[0].width==1214,"GPU overload floor");
-    for(unsigned i=40;i<60;++i)b.sample(i*100,12.5f,5.f,b.revision());
-    b.sample(6100,12.5f,9.f,b.revision());
-    for(unsigned i=62;i<80;++i)b.sample(i*100,12.5f,5.f,b.revision());
+    for(unsigned i=40;i<80;++i)b.sample(i*100,12.5f,i%2?9.f:5.f,b.revision());
     expect(b.percent()==40,"oscillation during marginal headroom");
     for(unsigned i=80;i<100;++i)b.sample(i*100,12.5f,5.f,b.revision());
     expect(b.percent()==45,"failed to recover after sustained headroom");
@@ -166,7 +189,7 @@ void persistence() {
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==51.5f && s.hudCurve==40.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
-    expect(s.adaptiveWorld,"adaptive default missing for v3 profiles");
+    expect(s.adaptiveWorld && s.menus,"adaptive or window default missing for v3 profiles");
     const auto legacy=[&](float size) {
         {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1 0\n"
                             <<"1 1 "<<size<<" 58.5 100 115 0\n";}
@@ -181,8 +204,9 @@ void persistence() {
     migrated.skillDrop=58.5f;migrated.hudCurve=100;
     expect(migrated.write(path) && Settings::read(path).skillDrop==58.5f &&
            Settings::read(path).hudCurve==100,"Explicit legacy layout migrated twice");
-    s.adaptiveWorld=false;
-    s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;
+    s.adaptiveWorld=s.menus=false;
+    s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
+    s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f};
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
         expect(s.write(path),"save scale");
@@ -202,7 +226,9 @@ void persistence() {
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
-    expect(!s.adaptiveWorld,"adaptive opt-out lost");
+    expect(!s.adaptiveWorld && !s.menus && s.cursorSpeed==185.f,"adaptive or window opt-out lost");
+    expect(!s.smoothMotion && s.keyboard && s.keyboardPlace.right==-.1f && s.keyboardPlace.forward==.5f &&
+           s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f,"keyboard window lost");
     auto limits=frameLimits();
     expect(limits.resolve(.65f).eye[0]==EyeExtent{1973,1973},"existing Frame size");
     expect(limits.resolve(2.f).eye[0]==EyeExtent{6072,6072},"200% size");
@@ -308,7 +334,7 @@ struct Menu {
 
 int main() try {
     persistence();
-    pressure();severeLoad();lensMask();
+    pressure();spikes();severeLoad();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

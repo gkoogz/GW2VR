@@ -17,6 +17,7 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <cstring>
+#include <atomic>
 #include <sstream>
 #include <mutex>
 #include <unordered_map>
@@ -106,6 +107,7 @@ class MaterialCapture {
     size_t codeBytes_{}, bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
     unsigned registered_{},unsupported_{};
     size_t diffusePrograms_{},diffuseDraws_{},diffuseStaged_{};
+    std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -194,7 +196,8 @@ class MaterialCapture {
             } else if(line.find("dcl_sampler")!=std::string::npos) {
                 if(!slot(line," s",16,result.samplers)) return false;
             } else if(line.find("dcl_constantbuffer")!=std::string::npos) {
-                if(!slot(line," CB",4,result.constants)) return false;
+                // The register prefix is upper or lower case, by compiler version.
+                if(!slot(line," CB",4,result.constants) && !slot(line," cb",4,result.constants)) return false;
             } else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
                       line.find("dcl_function")!=std::string::npos || line.find("loop")!=std::string::npos ||
                       line.find("call")!=std::string::npos || line.find("oDepth")!=std::string::npos) return false;
@@ -259,35 +262,42 @@ class MaterialCapture {
         for(auto& p:planes_) if(p.source.Get()==view && p.result->cubeMips) return p.result;
         if(planes_.size()>=2048) return {};
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
-        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE ||
-           (srv.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM &&
-            srv.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) return {};
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE || !cubes::supported(srv.Format)) return {};
         Ptr<ID3D11Resource> res;view->GetResource(&res);
         Ptr<ID3D11Texture2D> tex;
         if(!res || FAILED(res.As(&tex))) return {};
         D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
-        const UINT top=srv.TextureCube.MostDetailedMip,levels=d.MipLevels;
+        UINT top=srv.TextureCube.MostDetailedMip;
+        const UINT levels=d.MipLevels;
+        const UINT last=top<levels?top+std::min(levels-top,srv.TextureCube.MipLevels):top;
+        // Reflections on a curved surface don't need more than 256 texels.
+        while(top+1<last && (d.Width>>top)>256) ++top;
         if(top>=levels || !d.Width || d.Width!=d.Height || d.ArraySize!=6 ||
            d.SampleDesc.Count!=1 || !(d.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE) ||
            d.BindFlags!=D3D11_BIND_SHADER_RESOURCE) return {};
-        const UINT side=std::max(1u,d.Width>>top),mips=std::min(levels-top,srv.TextureCube.MipLevels);
-        if(side>512 || !mips) return {};
+        const UINT side=std::max(1u,d.Width>>top);
+        UINT mips=last-top;
+        const bool packed=cubes::block(srv.Format)!=0;
+        // Compressed levels smaller than a block have no whole-texture copy.
+        if(packed) while(mips>1 && (side>>(mips-1))<4) --mips;
+        if(side>512 || !mips || (packed && (side<4 || side%4))) return {};
         UINT rows=0;
-        for(UINT l=0;l<mips;++l) rows+=6*std::max(1u,side>>l);
-        const size_t bytes=size_t(side)*4*rows;
+        for(UINT l=0;l<mips;++l) rows+=6*cubes::rows(srv.Format,std::max(1u,side>>l));
+        const size_t bytes=size_t(cubes::pitch(srv.Format,side))*rows;
         if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
         Plane p;
-        d.Width=side;d.Height=rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
+        d.Width=side;d.Height=packed?4*rows:rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
+        d.Format=srv.Format;
         d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         Ptr<ID3D11Device> dev;c->GetDevice(&dev);
         if(!pool_.texture(dev.Get(),d,bytes,p.staging)) return {};
         auto img=std::make_shared<TransientImage>();
-        img->cubeMips=mips;img->format=srv.Format;img->w=img->h=side;img->pitch=side*4;
+        img->cubeMips=mips;img->format=srv.Format;img->w=img->h=side;img->pitch=cubes::pitch(srv.Format,side);
         p.result=img;p.source=view;p.rows=rows;
         UINT row=0;
         for(UINT face=0;face<6;++face) for(UINT l=0;l<mips;++l) {
             c->CopySubresourceRegion(p.staging.Get(),0,0,row,0,tex.Get(),face*levels+top+l,nullptr);
-            row+=std::max(1u,side>>l);
+            row+=packed?4*cubes::rows(srv.Format,std::max(1u,side>>l)):std::max(1u,side>>l);
         }
         bytes_+=bytes;overlayBytes_+=bytes;
         planes_.push_back(std::move(p));
@@ -779,8 +789,34 @@ public:
         return out;
     }
     void limitInterval(size_t bytes) noexcept {intervalLimit_=bytes;}
+    // Polished armour and many mounts mix an environment cube into their
+    // solid pass. Prefer the original program. The simplified material
+    // shows the first texture as it is stored, and on dyed parts that is a
+    // channel mask (mostly red). Use it only if an input can't be copied.
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
                 MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
+        if(!overlay && !surface && polished(c)) {
+            sample(c,pending,overlay,surface,programsFrom,pages,true);
+            if(pending.data) {++polishedDraws_;return;}
+            pending={};
+            ++polishedMisses_;
+        }
+        sample(c,pending,overlay,surface,programsFrom,pages,false);
+    }
+    bool polished(ID3D11DeviceContext* c) {
+        Ptr<ID3D11PixelShader> ps;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        std::lock_guard guard(guard_);
+        const auto it=programs_.find(ps.Get());
+        return it!=programs_.end() && it->second.program->needsDiffuse && it->second.surface &&
+               !(it->second.surface->screenSamples&(Material::softDepth|Material::background));
+    }
+    struct Substitutes {unsigned polished{},missed{},simple{};};
+    Substitutes takeSubstitutes() noexcept {
+        return {polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
+    }
+    void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
+                MaterialCapture* programsFrom,ConstantReadback* pages,bool exact) {
 #ifdef GW2VR_EYE_AUDIT
         if(surface) ++audit_.attempted;
 #endif
@@ -797,7 +833,7 @@ public:
             if(surface && it==owner.programs_.end()) ++audit_.missing;
 #endif
             if(it==owner.programs_.end()) {++missingProgram_;return;}
-            program=surface && it->second.surface ? it->second.surface : it->second.program;
+            program=(surface || exact) && it->second.surface ? it->second.surface : it->second.program;
             if(!overlay && !surface) opaque=it->second.surface ? it->second.surface : program;
 #ifdef GW2VR_EYE_AUDIT
             if(!overlay && program->needsDiffuse) inspectBindings(c,*program,it->second.surface.get());
@@ -817,7 +853,7 @@ public:
         const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
         if(refractive) program=std::move(opaque);
         ++matched_;
-        if(program->needsDiffuse) ++diffuseDraws_;
+        if(program->needsDiffuse) {++diffuseDraws_;++simpleDraws_;}
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
@@ -1008,9 +1044,9 @@ public:
                 image.pixels.assign(bytes,0);
                 UINT y=0;
                 for(UINT face=0;face<6;++face) for(UINT level=0;level<image.cubeMips;++level)
-                    for(UINT r=0;r<(image.h>>level);++r,++y)
+                    for(UINT r=0;r<cubes::rows(image.format,image.h>>level);++r,++y)
                         std::memcpy(image.pixels.data()+size_t(y)*image.pitch,first+size_t(y)*p.mapped.RowPitch,
-                                    (image.w>>level)*4);
+                                    cubes::pitch(image.format,image.w>>level));
             }
             else if(p.mapped.RowPitch==image.pitch) image.pixels.assign(first,first+bytes);
             else {

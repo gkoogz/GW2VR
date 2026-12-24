@@ -698,7 +698,7 @@ class DrawBatch {
                 });
             }
             frame->animation->prioritize(batch,frame->camera,frame->avatar,inputs);
-            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs,fullView_);
+            frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs,fullView_,frame->began);
         } catch(...) {} // A missed pose may never invalidate the complete scene.
         frame->readMs=monotonicMs()-frame->readAt;
         delivered_=true;
@@ -1125,6 +1125,7 @@ public:
     // A completed but unmatched view can be surveyed again. A driver,
     // map/readback or software replay exception must keep its error path.
     bool needsNewView() const noexcept {return completed_.load() && emptyScene_;}
+    MaterialCapture::Substitutes substitutes() noexcept {return materials_.takeSubstitutes();}
     bool projectionChanged() const noexcept {return needsNewView() && changedProjection_!=0;}
     bool waitingForGpu() const noexcept {return sealed_ && !delivered_ && fenceStatus_==S_FALSE;}
     // Between GPU readback and publication the packet belongs to the

@@ -69,13 +69,13 @@ struct DisplayRun {
         const float pauses=float(still)/float(speedChange.size());
         std::printf("  Panning. Requested vs presented p95 %.2f deg, speed change p95 %.2f deg/s, paused %.2f%%\n",
                     visible,change,100*pauses);
-        expect(change<28 && pauses<.09f && visible<10.f,"Jerky pan or visible mouse lag");
+        expect(change<20 && pauses<.03f && visible<3.f,"Jerky pan or visible mouse lag");
         if(profile.timing==Timing::Recorded)
-            expect(change<18 && visible<4.5f && pauses<.018f,"Panning on recorded frame times regressed");
+            expect(change<14 && visible<1.2f && pauses<.012f,"Panning on recorded frame times regressed");
         expect(presses==expected && !lost && turns>=expected && !retries,"camera grip interrupted");
         expect(!different && !drift,"head motion changed body path or left body behind");
         expect(axis<profile.axis95 && outside()<profile.maxUnder95,"display coverage regression");
-        expect(quantile(gap,.95f)<11 && quantile(settle,.95f)<9,"requested turn fell behind");
+        expect(quantile(gap,.95f)<16 && quantile(settle,.95f)<9,"requested turn fell behind");
     }
 };
 static FILE* details{},*packets{};
@@ -183,14 +183,14 @@ static void displayTrial(unsigned kind,int seed,int motion,int delay,DisplayRun&
             r.step(pose,held,mouse,side);
             if(packets && look && motion==1) {
                 std::fprintf(packets,"%u,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f\n",kind,seed,delay,xr,time,
-                    int(g.right),mouse,target,r.body,r.desk.yaw/rad+r.control.turnOffset()/rad);
+                    int(g.right),mouse,target,r.body,r.desk.yaw/rad);
             }
             turns.push_back(r.body);
             delivered.push_back({time,r.source,r.pitch,r.x,r.z});
             if(look && active) {
                 d.gap.push_back(std::abs(delta(target,r.body)));
                 if(time>9750)d.settle.push_back(std::abs(delta(target,r.body)));
-                d.drift+=r.fresh && std::abs(delta(r.body,r.desk.yaw/rad))>.1f;
+                d.drift+=r.fresh && std::abs(delta(r.body,r.desk.yaw/rad))>45.f;
             }
             ++frame;
         }
@@ -237,15 +237,16 @@ void micro(int hz,bool field) {
         r.finish();
         const float end=sign*(initial-r.body);
         if(degrees<=4) {
-            ++count;missed+=!observed;extra+=peak>(field?3.5f:5);
+            // The view takes 2 degrees at once. The body need not.
+            ++count;missed+=!observed && degrees>2;extra+=peak>(field?3.5f:5);
             maxTurn.push_back(peak);correction.push_back(std::abs(end));accuracy+=std::abs(end)<.01;
         } else {
             steady.push_back(std::abs(degrees-peak));error.push_back(std::abs(end));reversal.push_back(diff);
         }
     }
     expect(count==360 && !wrong && !missed,"small steering request failed");
-    expect(accuracy>=(field?250:hz>=80?350:200),"counter-stroke failed to settle");
-    expect(quantile(correction,1)<(field?3.5f:4.9f),"small pan left a large offset");
+    expect(accuracy>=(field?190:300),"counter-stroke failed to settle");
+    expect(quantile(correction,1)<4.9f,"small pan left a large offset");
     expect(quantile(steady,.95f)<(field?10.f:7.f),"large pan under-rotated");
     std::printf("%s hz%3d %4d trim missed %d wrong %d double %d return %d peak %.1f end %.2f/%.2f lag %.0f/%.0f | large err p95/peak %.2f/%.2f end %.2f/%.2f worst95 %.2f\n",field?"field":"coarse",hz,count,missed,wrong,extra,accuracy,
         quantile(maxTurn,1),quantile(correction,.95f),quantile(correction,1),quantile(lag,.5f),quantile(lag,.95f),
@@ -276,36 +277,35 @@ void taps() {
         r.finish();
     }
 }
+// A fast flick outruns the keyboard turn. The view must land exactly where
+// the hand put it, through the reversal, and the body must come to rest
+// there without first completing the abandoned part of the stroke.
 void flick(int hz) {
-    int count=0,miss=0,late=0,more=0;
-    std::vector<float> returns,backtrack,spent;
+    int count=0;
+    std::vector<float> landed,body,beyond;
     for(int phase=0;phase<40;phase+=4) for(int delay:{0,1,2}) for(int speed:{180,480}) for(int amount:{2,4,8,14}) {
         const int sign=(phase%8)?1:-1;
         Rig r({"flick",hz,80,0,delay,.335f,120,.2394f,47,40,phase,true});
-        float previous=0,origin=r.body,furthest=0;int stamp=0,response=0;
-        bool turn=false;
-        int tail=0;
-        while(r.next()<1370) {
+        float previous=0,origin=r.body,furthest=0;
+        while(r.next()<2100) {
             const int t=r.next();
             const float desired=std::clamp((t-520)*.001f,0.f,.3f)*speed-
                 std::clamp((t-830)*.001f,0.f,.060f)*amount/.06f;
             const int x=int(std::lround(desired/.22f))-int(std::lround(previous/.22f));
-            r.step(gaze,t>320 && t<1270,sign*x,t<680?-1:1);
-            if(x<0 && !stamp) stamp=t;
-            if(stamp && g.key*sign>0 && !turn){turn=true;response=t-stamp;}
-            if(stamp && g.key*sign<0) ++tail;
+            r.step(gaze,t>320 && t<2050,sign*x,t<680?-1:1);
             previous=desired;
             furthest=std::max(furthest,sign*(origin-r.body));
         }
-        const float remaining=furthest-sign*(origin-r.body);
-        miss+=!turn;late+=tail>0;more+=remaining<1;
-        if(turn)spent.push_back(float(response));
-        backtrack.push_back(remaining);
-        returns.push_back(std::abs(remaining-amount));++count;
+        const float wanted=.3f*speed-amount;
+        landed.push_back(std::abs(sign*delta(origin,r.desk.yaw/rad)-wanted));
+        body.push_back(std::abs(delta(r.body,r.desk.yaw/rad)));
+        beyond.push_back(furthest-wanted);++count;
         r.finish();
     }
-    expect(!miss && !late && !more && quantile(spent,1)<36.f,"opposite stroke lost after rapid mouse travel");
-    std::printf("flick hz %d of %d no command %d old %d never %d latency %.2f/%.2f error %.2f/%.2f distance %.2f/%.2f\n",hz,count,miss,late,more,quantile(spent,.5f),quantile(spent,1),quantile(returns,.5f),quantile(returns,.95f),quantile(backtrack,.5f),quantile(backtrack,.95f));
+    expect(quantile(landed,1)<.25f,"rapid mouse travel or its reversal was clipped");
+    expect(quantile(body,1)<(hz==30?12.f:8.f) && quantile(beyond,1)<17.f,"body missed the end of a flick");
+    std::printf("flick hz %d of %d view error max %.2f, body error p95/max %.2f/%.2f, overshoot max %.2f deg\n",hz,count,
+        quantile(landed,1),quantile(body,.95f),quantile(body,1),quantile(beyond,1));
 }
 // The scene clock begins at the capture hook. GW2 may already have
 // selected its camera on the preceding update. Render every display

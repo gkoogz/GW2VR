@@ -2,6 +2,7 @@
 #include "Bridge.h"
 #include "EyeResolution.h"
 #include "HeadSample.h"
+#include "MenuFeed.h"
 #include "Settings.h"
 #include "StereoPacing.h"
 #include "StereoGpuTime.h"
@@ -33,8 +34,14 @@ struct Status {
     // Successful two-view projection submissions. Count both submitted
     // rectangles at their actual sizes, across resizes and screen changes.
     uint64_t projectionPairs = 0, projectionPixels = 0;
+    // Head-tracked pairs without a live world: the map, loading, startup.
+    bool stage = false;
+    uint64_t stagePairs = 0, stagePixels = 0;
     StereoPacing::Report pacing{};
     StereoGpuTime::Counts gpuQueries{};
+    bool passthrough=false; // the runtime can blend its camera view
+    GpuParts gpuParts{};
+    int gpuPriority=0;
 };
 
 class Session {
@@ -50,6 +57,7 @@ public:
     void selectGeometry(bool wanted) { geometrySelected_ = wanted; }
     Status status();
     Bridge bridge;
+    MenuFeed menus; // add-on windows, drawn over the live world only
 private:
     void run(LUID);
     void message(const std::string&, bool error = false);

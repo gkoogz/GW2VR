@@ -168,9 +168,12 @@ void HudExtract::collect(uint64_t now) {
         // Resolve before computing a single world contact. No published
         // layout is ever revised as another worker finishes a later frame.
         const auto view=s.view ? s.view->apply(s.layout->camera):DrawCamera::Result::Unavailable;
+        s.layout->viewKnown=view!=DrawCamera::Result::Unavailable;
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
             counts_.matchedViews+=view!=DrawCamera::Result::Unavailable;
             counts_.correctedViews+=view==DrawCamera::Result::Corrected;
+            counts_.registeredViews+=s.layout->registered;
+            counts_.textLagPercent=unsigned(100*s.layout->textLag+.5f);
             for(const auto& a:s.layout->labels){
                 if(a.kind==WorldCaption::Kind::Number){
                     ++counts_.numbers;
@@ -343,7 +346,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};
         c->CSSetConstantBuffers(0,2,buffers);
         c->CSSetSamplers(0,1,linear_.GetAddressOf());
-        c->Dispatch((width_+31)/32,(height_+31)/32,1);
+        c->Dispatch((width_+63)/64,(height_+63)/64,1); // 16 blocks of 4 pixels
     }
     c->CopyResource(slot->read.Get(),grid_.Get());
     native_.transfer(c,view.farMetres,slot->quads);
