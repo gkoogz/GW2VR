@@ -118,7 +118,8 @@ bool HudExtract::resize(unsigned w,unsigned h) {
     if(FAILED(d->CreateTexture2D(&map,nullptr,&grid_)) ||
        FAILED(d->CreateUnorderedAccessView(grid_.Get(),nullptr,&gridOut_)))return false;
     auto memory=map;
-    memory.Height=(h+3)/4;memory.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    // Sums, mean backdrop and mean result of every block, side by side.
+    memory.Width*=3;memory.Height=(h+3)/4;memory.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
     memory.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
     provenValid_=false;
     for(auto& m:proven_) {
