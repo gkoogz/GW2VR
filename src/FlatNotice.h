@@ -5,17 +5,19 @@
 
 struct ImDrawData;
 namespace vr {
-// The card in the middle of the monitor while VR runs. It is drawn into the
+// The card on the monitor while VR runs, in the middle from left to right
+// and in the upper third, clear of the game's own boxes. It is drawn into the
 // finished picture after the headset has its copy, and is no ImGui window, so
 // no window list, capture or HUD pass can pick it up.
 //
-// The player in VR uses the same mouse, and the cursor crosses the middle all
+// The player in VR uses the same mouse, and the cursor crosses the card all
 // the time. So the card never takes a message from the game. Its button
 // answers only to a press that starts on it and stays there for a second with
 // the hand at rest. A click, a camera drag or a chord never stops VR.
 class FlatNotice {
 public:
     static constexpr uint64_t holdMs=1000;
+    static constexpr float above=.30f; // its middle, as a part of the picture's height
     struct Input {
         bool shown{},ready{};  // on the picture, and the game is in front with no add-on window under the cursor
         bool down{},other{};   // the main button, any other button

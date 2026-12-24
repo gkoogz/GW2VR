@@ -75,6 +75,7 @@ struct SurfaceReport {
     unsigned marksRead{};
     unsigned markRuns{},markDraws{};
     std::array<unsigned,GroundMarks::Refusals> markRefused{};
+    unsigned markTested{},markBiased{},markUneven{};
     bool fxSent{},fxRead{};
     bool fxLoaded{},fxLeft{},fxRight{};
     int fxPixels[2]{-1,-1};
@@ -381,6 +382,8 @@ class Eyes {
         incomingStats_.fxEligible=batch->fxEligible;incomingStats_.fxSent=bool(batch->fx.color);
         incomingStats_.markRuns=batch->marks.count;incomingStats_.markDraws=batch->marks.draws;
         incomingStats_.markRefused=batch->marks.refused;
+        incomingStats_.markTested=batch->marks.tested;incomingStats_.markBiased=batch->marks.biased;
+        incomingStats_.markUneven=batch->marks.uneven;
         incomingStats_.fxAdd=batch->fxAdd;incomingStats_.fxSolid=batch->fxSolid;
         refreshing_=liveFront.load() && panorama.load() && !batch->mergeAngle;
         incoming_=batch->camera;

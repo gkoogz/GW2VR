@@ -8,6 +8,10 @@ Texture2D<float4> afterNames:register(t6);
 Texture2D<float4> beforeMoreNames:register(t7);
 Texture2D<float4> afterMoreNames:register(t8);
 Texture2D<float4> lettering:register(t9);
+// What earlier frames proved about each 4x4 block of fixed artwork: the
+// variance of the backdrop, of the result and of both together, and the
+// number of frames in them. Empty on the first frame.
+Texture2D<float4> proven:register(t10);
 SamplerState scaled:register(s0);
 cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
 cbuffer Compass:register(b1) {float4 mapTransform[15];}
@@ -29,6 +33,7 @@ bool compassTile(uint2 at) {
 }
 RWTexture2D<unorm float4> ink:register(u0);
 RWTexture2D<uint> cells:register(u1);
+RWTexture2D<float4> proving:register(u2);
 float peak(float3 c){return max(c.x,max(c.y,c.z));}
 float coverageFloor(float3 a,float3 b){
     // Minimum source coverage consistent with source-over in each
@@ -123,7 +128,24 @@ Evidence conclude(Fit f){
     e.fallback=lerp(e.fallback,1-saturate(f.sums.z/max(f.sums.x,1.e-6)),e.veil);
     return e;
 }
-void measure(int2 tile,uint slot,uint extra){
+// Artwork does not change its opacity when the scenery behind it moves.
+// One frame over flat or dark ground proves little, and its answer follows
+// the ground: that is the shimmer around the skill bar. Keep what earlier
+// frames proved for as long as this frame agrees with it. A block whose
+// art changed no longer fits the old slope and starts again.
+static const float remembered=.875; // eight frames
+float misfit(float3 sums,float through){return max(0,sums.y+through*(through*sums.x-2*sums.z));}
+float4 recall(Evidence e,float4 old){
+    float4 now=float4(e.backdrop,e.ink,e.both,1);
+    if(e.cover<.999 || !(old.w>=1))return now;
+    float through=saturate(old.z/max(old.x,1.e-6));
+    // Sixteen texels of three channels, each within a step and a half.
+    const float noise=48*(1.5/255.)*(1.5/255.);
+    float was=misfit(old.xyz,through)/old.w,is=misfit(now.xyz,through);
+    if(is>2*was+noise || was>2*is+noise)return now;
+    return now+remembered*old;
+}
+void measure(int2 tile,uint slot,uint extra,bool keep){
     int2 last=int2((size+3)/4)-1;
     uint2 start=uint2(clamp(tile,0,last))*4;
     Fit hud=(Fit)0,win=(Fit)0;
@@ -138,7 +160,16 @@ void measure(int2 tile,uint slot,uint extra){
         }
         add(hud,a,beneath(p),changeFloor());
     }
-    hudEvidence[slot]=conclude(hud);
+    Evidence fixed=conclude(hud);
+    // The block's own pixels were all changed by the interface before and
+    // are now: only then is it the inside of lasting artwork.
+    float4 sums=recall(fixed,proven.Load(int3(clamp(tile,0,last),0)));
+    // The mean of the frames, not their sum: the same picture shown again
+    // proves nothing new and must leave the answer as it is. What counts is
+    // that a textured backdrop of a moment ago still speaks for a flat one.
+    fixed.backdrop=sums.x/sums.w;fixed.ink=sums.y/sums.w;fixed.both=sums.z/sums.w;
+    if(keep)proving[uint2(tile)]=fixed.cover<.999?0:sums;
+    hudEvidence[slot]=fixed;
     Evidence pane=(Evidence)0;
     [branch] if(lower)pane=conclude(win);
     windowEvidence[slot]=pane;
@@ -201,14 +232,14 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         const uint room=(flags&64)!=0?size.y:(size.y+2)/3;
         const int2 corner=int2(gid.xy)*groupTiles-2;
         int2 own=int2(lane.xy)+2;
-        measure(corner+own,uint(own.y*sharedTiles+own.x),room);
+        measure(corner+own,uint(own.y*sharedTiles+own.x),room,all(tid.xy*4<size));
         // The first 144 threads also measure the border.
         if(index<144){
             const uint wide=uint(sharedTiles),skip=uint(groupTiles);
             uint row=index/wide,side=(index-80)&3;
             uint2 rim=index<80 ? uint2(index%wide,row<2?row:row+skip) :
                 uint2(side<2?side:side+skip,((index-80)>>2)+2);
-            measure(corner+int2(rim),rim.y*wide+rim.x,room);
+            measure(corner+int2(rim),rim.y*wide+rim.x,room,false);
         }
     }
     GroupMemoryBarrierWithGroupSync();
