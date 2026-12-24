@@ -44,10 +44,11 @@ struct DynamicLevel {
     }
 };
 // For a test rig: each saving of the levels can be taken away while the game
-// runs, to read its worth in the same minute. Both start on.
+// runs, to read its worth in the same minute. All start on.
 namespace levelSwitch {
 inline LiveSwitch rim{"level-rim"};     // off: every level shades the whole eye picture
 inline LiveSwitch share{"level-share"}; // off: every level waits for 74 % of a refresh, as Light does
+inline LiveSwitch pack{"cover-pack"};   // off: a cover goes to the card as 64 rows, as before
 }
 inline float budgetShare(const DynamicLevel& level) noexcept {
     return levelSwitch::share.on() ? level.share : DynamicLevel::plainShare;
@@ -92,7 +93,7 @@ private:
             sum+=(r-l)*float(bottom-top)/n;
         };
         bands_.rows.fill({});
-        if(core<4) {
+        if(core<4 || !levelSwitch::pack.on()) {
             for(unsigned i=0;i<n;++i) put(spans_[i].l,i,spans_[i].r,i+1);
         } else {
             put(left,a,right,b);
@@ -115,7 +116,13 @@ public:
     const LensBands* select(const DynamicLevel& level,float left,float right,float down,float up,
                             const LensBands* visible) noexcept {
         if(level.rim<=0 || !levelSwitch::rim.on() || !(right>left && up>down) ||
-           !std::isfinite(right-left) || !std::isfinite(up-down)) return visible;
+           !std::isfinite(right-left) || !std::isfinite(up-down)) {
+            // No circle: the headset's own cover, in fewer rectangles.
+            if(!visible || !levelSwitch::pack.on()) return visible;
+            for(unsigned i=0;i<LensBands::count;++i) spans_[i]={visible->rows[i].l,visible->rows[i].r};
+            pack();
+            return bands_.active() ? &bands_ : visible;
+        }
         const float reach=level.rim*std::max({std::abs(left),std::abs(right),std::abs(down),std::abs(up)});
         float sum=0;
         for(unsigned i=0;i<LensBands::count;++i) {

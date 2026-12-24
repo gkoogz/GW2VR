@@ -646,11 +646,54 @@ void levels() {
     const auto* both=rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow);
     expect(both && both!=&narrow && rim.spans()[32].l==.1f && rim.spans()[32].r==.9f && both->fraction<.8f,
            "The headset's own cover was lost");
-    expect(rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)==&narrow,"Level 0 changed the headset's cover");
+    // Without a circle the headset's cover keeps its pixels, in fewer
+    // rectangles: here one, where 64 rows as wide as the eye were drawn.
+    const auto same=[&](const LensBands* packed) {
+        if(!packed || packed==&narrow || std::abs(packed->fraction-.8f)>.001f) return false;
+        unsigned pieces=0;
+        for(const auto& r:packed->rows) pieces+=r.r>r.l;
+        return pieces==1 && packed->rows[0].l==.1f && packed->rows[0].r==.9f && packed->rows[0].t==0 && packed->rows[0].b==1;
+    };
+    expect(same(rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)),"Level 0 changed the headset's cover");
+    expect(!rim.select(DynamicLevel::of(0),-1,1,-1,1,nullptr),"A cover from nothing");
     levelSwitch::rim.set("level-rim",false);
-    expect(rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow)==&narrow && !rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr),
+    expect(same(rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow)) && !rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr),
            "The rim switch does nothing");
     levelSwitch::rim.set("level-rim",true);
+    // The rig can have the rows back, for the circle and for the headset's cover.
+    levelSwitch::pack.set("cover-pack",false);
+    const auto* rows=rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr);
+    unsigned wideRows=0;
+    for(const auto& r:rows->rows) wideRows+=r.r-r.l>.5f;
+    expect(wideRows>40 && rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)==&narrow,"The pack switch does nothing");
+    levelSwitch::pack.set("cover-pack",true);
+    // A real lens shape from the runtime's mesh: every pixel of its rows is
+    // still drawn, none twice, and at most a few rectangles are wide.
+    struct Corner {float x,y;};
+    Corner ring[24];
+    std::vector<uint32_t> fan;
+    for(unsigned i=0;i<24;++i) {
+        const float angle=6.2831853f*i/24;
+        ring[i]={.95f*std::cos(angle),.95f*std::sin(angle)};
+        if(i>1) fan.insert(fan.end(),{0u,i-1,i});
+    }
+    const auto lens=LensBands::project(ring,24,fan.data(),unsigned(fan.size()),-1,1,-1,1);
+    const auto* packed=rim.select(DynamicLevel::of(0),-1,1,-1,1,&lens);
+    expect(lens.active() && packed && packed!=&lens,"The runtime's cover was not packed");
+    unsigned holes=0,twice=0,wide=0,was=0;
+    for(unsigned y=0;y<512;++y) for(unsigned x=0;x<512;++x) {
+        const float u=(x+.5f)/512,v=(y+.5f)/512;
+        unsigned hits=0;
+        for(const auto& r:packed->rows) hits+=u>=r.l && u<r.r && v>=r.t && v<r.b;
+        const auto& row=lens.rows[unsigned(v*LensBands::count)];
+        holes+=u>=row.l && u<row.r && !hits;
+        twice+=hits>1;
+    }
+    for(const auto& r:packed->rows) wide+=r.r-r.l>.5f;
+    for(const auto& r:lens.rows) was+=r.r-r.l>.5f;
+    std::printf("Headset cover: %u rectangles wider than half the eye, %u before. Area %.1f %%, %.1f %% before.\n",
+                wide,was,100*packed->fraction,100*lens.fraction);
+    expect(!holes && !twice && wide*2<was && packed->fraction<lens.fraction+.03f,"The packed cover lost pixels or saves nothing");
     // Edge smoothing ends at Strong only.
     expect(DynamicLevel::of(0).smoothEdges && DynamicLevel::of(1).smoothEdges && DynamicLevel::of(2).smoothEdges &&
            !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");
