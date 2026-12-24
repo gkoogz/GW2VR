@@ -2580,7 +2580,11 @@ R"hlsl(
                 // edge between them shows.
                 [branch] if(coarse>0) {
                     float3 gap=abs(extension-rgb)/(extension+rgb+.012);
-                    coarse*=1-smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
+                    // On a silhouette the pixel is partly another surface.
+                    float whole=1-smoothstep(.002,.007,abs(sourceZ*zFar-centerZ)/centerZ);
+                    float2 span=clamp(sqrt(dx*dx+dy*dy),1.,3.);
+                    whole*=smoothstep(.6,1,samples.a/(span.x*span.y));
+                    coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
             }

@@ -1153,11 +1153,13 @@ void stretchedPixel(Fixture& f) {
     f.frame.separated=true;
     auto eye=pose();eye.position[2]=-8.7f;
     // Eye column 250+30x sees source column 250+x.
-    std::vector<float> reference(W*H,.08f/9),eyeZ(W*H,.08f/.3f);
+    // Left of it a bright post ends, and the wall's first pixel is half post.
+    std::vector<float> reference(W*H),eyeZ(W*H,.08f/.3f);
     std::vector<uint32_t> neutral(W*H,0xff505050);
     for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
-        f.depth[y*W+x]=9/info.zFar;
-        f.rgb[y*W+x]=x>=248 && x<251?0xff484848:0xff909090;
+        const float z=x<242?8.f:9.f;
+        reference[y*W+x]=.08f/z;f.depth[y*W+x]=z/info.zFar;
+        f.rgb[y*W+x]=x<242?0xfff0f0f0:x==242?0xffd0d0d0:x>=248 && x<251?0xff484848:0xff909090;
     }
     f.upload();
     auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
@@ -1172,9 +1174,11 @@ void stretchedPixel(Fixture& f) {
     const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
                               false,true,false,true,0,false,neutral.data());
     const int dark=image.at(220,150)&255,open=image.at(400,150)&255;
-    std::printf("Stretched pixel. Shadow %d of 72, light %d of 144.\n",dark,open);
+    const int outline=image.at(12,150)&255;
+    std::printf("Stretched pixel. Shadow %d of 72, light %d of 144, outline %d.\n",dark,open,outline);
     // The coarse light may stay where it is within eight percent.
     expect(std::abs(dark-72)<8 && std::abs(open-144)<16,"The coarse light replaced a measured shadow");
+    expect(outline<175,"A pixel on an outline was taken for the wall");
     f.frame=saved;
 }
 // A folded hillside behind a near post and a turned facet of a round body.
