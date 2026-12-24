@@ -37,12 +37,14 @@ using namespace std::chrono_literals;
 
 void xr(XrResult result, const char* operation) {
     if (result == XR_ERROR_RUNTIME_UNAVAILABLE)
-        throw std::runtime_error("No active OpenXR runtime. Start SteamVR and set it as the OpenXR runtime.");
+        throw SessionFailure(SessionEnd::NoRuntime, "No active OpenXR runtime. Start SteamVR and set it as the OpenXR runtime.");
     if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
-        throw std::runtime_error("Headset unavailable. Connect it to the PC, wake it, then try again.");
+        throw SessionFailure(SessionEnd::NoHeadset, "Headset unavailable. Connect it to the PC, wake it, then try again.");
     if (result == XR_ERROR_EXTENSION_NOT_PRESENT)
         throw std::runtime_error("The current OpenXR runtime lacks D3D11 support. Try SteamVR.");
-    if (XR_FAILED(result) || result == XR_SESSION_LOSS_PENDING)
+    if (result == XR_ERROR_SESSION_LOST || result == XR_ERROR_INSTANCE_LOST || result == XR_SESSION_LOSS_PENDING)
+        throw SessionFailure(SessionEnd::Lost, std::string(operation) + " (OpenXR " + std::to_string(result) + ")");
+    if (XR_FAILED(result))
         throw std::runtime_error(std::string(operation) + " (OpenXR " + std::to_string(result) + ")");
 }
 constexpr XrPosef identity{{0, 0, 0, 1}, {0, 0, 0}};
@@ -281,7 +283,7 @@ struct Runtime {
         XrGraphicsRequirementsD3D11KHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
         xr(reqFn(instance, sys, &req), "Get required graphics adapter");
         if (!sameAdapter(gameAdapter, req.adapterLuid))
-            throw std::runtime_error("Run Guild Wars 2 and the headset on the same GPU.");
+            throw SessionFailure(SessionEnd::WrongGpu, "Run Guild Wars 2 and the headset on the same GPU.");
 
         ComPtr<IDXGIFactory1> factory;
         ComPtr<IDXGIAdapter1> adapter;
@@ -718,10 +720,11 @@ Status Session::status() {
     std::lock_guard guard(lock_);
     return state_;
 }
-void Session::message(const std::string& m, bool error) {
+void Session::message(const std::string& m, bool error, SessionEnd end) {
     std::lock_guard guard(lock_);
     state_.message = m;
     state_.error = error;
+    state_.end = end;
 }
 
 void Session::run(LUID adapter) {
@@ -735,6 +738,7 @@ void Session::run(LUID adapter) {
         lab::DisplayWait displayWait; // joined before Runtime releases the session
         StereoPacing stereoPacing;
         [[maybe_unused]] ImportWindow importWindow;
+        unsigned lastScene=0;
 #endif
         Settings s;
         {
@@ -763,7 +767,7 @@ void Session::run(LUID adapter) {
                 if (result == XR_EVENT_UNAVAILABLE) break;
                 xr(result, "Poll headset");
                 if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
-                    throw std::runtime_error("OpenXR closed. Reconnect your headset and try again.");
+                    throw SessionFailure(SessionEnd::Lost, "OpenXR closed. Reconnect your headset and try again.");
                 if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) recenter();
 #ifdef GW2VR_LAB
                 if(event.type==XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR) {
@@ -799,7 +803,7 @@ void Session::run(LUID adapter) {
                     done = true;
                     break;
                 case XR_SESSION_STATE_EXITING: done = true; break;
-                case XR_SESSION_STATE_LOSS_PENDING: throw std::runtime_error("Headset disconnected. Start VR again.");
+                case XR_SESSION_STATE_LOSS_PENDING: throw SessionFailure(SessionEnd::Lost, "Headset disconnected. Start VR again.");
                 default: break;
                 }
             }
@@ -1073,6 +1077,7 @@ void Session::run(LUID adapter) {
             if(!time.shouldRender && !closing) {
                 std::lock_guard guard(lock_);
                 state_.message="Headset display paused";
+                state_.asleep=true;
                 state_.worldReady=state_.projected=state_.stereo=state_.stage=state_.headingActive=false;
                 state_.remembered=0;
                 state_.coverage=0;
@@ -1081,6 +1086,7 @@ void Session::run(LUID adapter) {
 #endif
             if (trackingLost || !anchor.valid || (waitingForGame && !staged)) {
                 std::lock_guard guard(lock_);
+                state_.asleep = false;
                 state_.message = waitingForGame ? "Waiting for a fresh game frame..." : "Waiting for headset tracking...";
                 state_.worldReady = state_.projected = state_.stereo = state_.stage = false;
                 state_.headingActive = false;
@@ -1088,6 +1094,7 @@ void Session::run(LUID adapter) {
                 state_.coverage = 0;
             } else if (end.layerCount) {
                 std::lock_guard guard(lock_);
+                state_.asleep = false;
                 state_.projected = projected;
                 state_.stage = staged;
                 state_.worldReady = worldReady;
@@ -1122,6 +1129,15 @@ void Session::run(LUID adapter) {
                 state_.width = output.width;
                 state_.height = output.height;
                 ++state_.presented;
+                if(const float ms=float(time.predictedDisplayPeriod)*1.e-6f; ms>1 && ms<100)
+                    state_.displayMs=state_.displayMs>0 ? std::min(state_.displayMs,ms) : ms;
+#ifdef GW2VR_LAB
+                if(work.gpu>0) state_.gpuMs=state_.gpuMs>0 ? state_.gpuMs+.2f*(work.gpu-state_.gpuMs) : work.gpu;
+                if(projected && geometrySelected) {
+                    state_.sceneAge=work.age;
+                    if(const unsigned scene=lab::shown.load();scene && scene!=lastScene) {lastScene=scene;++state_.scenes;}
+                }
+#endif
                 if (staged) {
                     ++state_.stagePairs;
                     for (const auto& view:views) {
@@ -1147,11 +1163,13 @@ void Session::run(LUID adapter) {
                 }
             }
         }
-        message("Stopped");
+        message("Stopped", false, stop_ ? SessionEnd::Stopped : SessionEnd::Closed);
+    } catch (const SessionFailure& e) {
+        message(e.what(), true, e.end);
     } catch (const std::exception& e) {
-        message(e.what(), true);
+        message(e.what(), true, SessionEnd::Failed);
     } catch (...) {
-        message("Unexpected headset failure", true);
+        message("Unexpected headset failure", true, SessionEnd::Failed);
     }
     capture_ = false;
     active_ = false;

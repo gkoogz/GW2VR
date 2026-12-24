@@ -12,6 +12,7 @@ int main() {
         auto status = session.status();
         std::printf("Missing runtime attempt %d: %s\n", i + 1, status.message.c_str());
         if (!status.error || session.active() || session.capturing() ||
+            status.end != vr::SessionEnd::NoRuntime ||
             status.message.find("No active OpenXR runtime") == std::string::npos) return 1;
     }
     return 0;

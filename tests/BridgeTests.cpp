@@ -857,6 +857,7 @@ int main(int argc,char** argv) try {
     session.start(id, settings);
     session.join();
     expect(session.status().error && fake::valid() && fake::clean(), "GPU mismatch not handled");
+    expect(session.status().end == SessionEnd::WrongGpu, "GPU mismatch would be retried");
     for (int round = 0; round < 2; ++round) {
         fake::reset(id);
         session.start(id, settings);
@@ -879,6 +880,7 @@ int main(int argc,char** argv) try {
         session.requestStop();
         session.join();
         expect(!session.status().error && !session.active() && fake::valid() && fake::clean(), "XR cleanup failure");
+        expect(session.status().end == SessionEnd::Stopped && session.status().displayMs > 1, "wrong end or display period");
         std::printf("Simulated runtime round %d: %d frames, %d mono, %d stereo\n",
                     round + 1, fake::frames(), fake::monoFrames(), fake::stereoFrames());
     }

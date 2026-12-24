@@ -3,6 +3,7 @@
 #include "EyeResolution.h"
 #include "HeadSample.h"
 #include "MenuFeed.h"
+#include "SessionEnd.h"
 #include "Settings.h"
 #include "StereoPacing.h"
 #include "StereoGpuTime.h"
@@ -40,6 +41,13 @@ struct Status {
     StereoPacing::Report pacing{};
     StereoGpuTime::Counts gpuQueries{};
     bool passthrough=false; // the runtime can blend its camera view
+    // For the performance display and the automatic start.
+    float gpuMs=0;         // both eyes, smoothed
+    float displayMs=0;     // fastest display period of this session
+    unsigned sceneAge=0;   // ms, of the world in the last pair
+    uint64_t scenes=0;     // different worlds shown
+    bool asleep=false;     // the headset asks for no images
+    SessionEnd end=SessionEnd::None;
     GpuParts gpuParts{};
     int gpuPriority=0;
 };
@@ -60,7 +68,7 @@ public:
     MenuFeed menus; // add-on windows, drawn over the live world only
 private:
     void run(LUID);
-    void message(const std::string&, bool error = false);
+    void message(const std::string&, bool error = false, SessionEnd end = SessionEnd::None);
     std::thread worker_;
     std::mutex lock_;
     Settings settings_;
