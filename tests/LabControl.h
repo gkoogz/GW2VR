@@ -365,7 +365,7 @@ struct Control {
             pauseWorld(true);
             if(api->Log) {
                 char line[160];
-                snprintf(line,sizeof line,"Geometry paused at %u. Nexus gameplay %u, world age %llu ms.",
+                snprintf(line,sizeof line,"Geometry paused at %u. In the world %u, world age %llu ms.",
                     captures,unsigned(gameplay),now>=lastWorld ? now-lastWorld : 0ULL);
                 api->Log(LOGL_INFO,"GW2 VR",line);
             }
@@ -454,7 +454,7 @@ struct Control {
                 startMarkers=drawsurvey::markers;
                 startEligible=drawsurvey::eligible;
                 if(!drawsurvey::start(device.Get(),swap,autoRefresh && !merge && continuous)) {
-                    end("Could not start True VR Mode. Check Nexus and Good Render.");return;
+                    end("Could not start True VR Mode. Restart the game and try again.");return;
                 }
             } else if(!drawsurvey::refresh(merge && !liveFront,learnNext && walking())) {
                 captureFailed("Refresh unavailable. Returning to Depth Mode.");return;
@@ -698,7 +698,7 @@ struct Control {
             if(!pendingStart && reason) ImGui::TextWrapped("%s Select True VR Mode to retry.",reason);
             return;
         }
-        if(!drawsurvey::installed) {ImGui::TextDisabled("Waiting for Nexus draw hooks");return;}
+        if(!drawsurvey::installed) {ImGui::TextDisabled("Waiting for the game's first pictures");return;}
         if(!ready) {
             if(headInput.on()) headInput.panel(false);
             ImGui::TextWrapped("%s",captures ? "Waiting for the headset and world view." :

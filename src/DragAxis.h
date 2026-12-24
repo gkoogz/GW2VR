@@ -90,7 +90,7 @@ struct DragPitch {
 } // namespace vr
 
 #if defined(GW2VR_LAB) && !defined(GW2VR_OFFLINE_HEAD_TEST)
-#include "Nexus.h"
+#include "host/Abi.h"
 #include <intrin.h>
 #include <psapi.h>
 namespace vr::axis {

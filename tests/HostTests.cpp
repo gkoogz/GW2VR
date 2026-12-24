@@ -212,6 +212,16 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
         out.close();
         check(out.good(), "cannot seed old Lab settings");
     }
+    {
+        // While our own host runs GW2VR in this process, this copy stays off.
+        const auto name=L"Local\\GW2VR.instance."+std::to_wstring(GetCurrentProcessId());
+        const HANDLE running=CreateMutexW(nullptr,FALSE,name.c_str());
+        check(running && GetLastError()!=ERROR_ALREADY_EXISTS,"the last cycle kept its claim on the process");
+        def->Load(&api);
+        check(render.empty() && keys.empty() && escape.empty() && events.empty(),"a second copy of GW2VR started");
+        def->Unload();
+        CloseHandle(running);
+    }
     def->Load(&api);
     if(inactive) {
         check(render.empty() && keys.empty() && escape.empty() && contextMenus.empty() && events.empty(),
