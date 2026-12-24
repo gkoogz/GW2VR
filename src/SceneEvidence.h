@@ -114,11 +114,12 @@ struct MotionEvidence {
     unsigned pairs{},blended{},seated{},snapped{};
     float carry{},span{};
     unsigned refused{};
+    float ms{};
     PlayerSpread spread;
     void add(const MotionEvidence& m) noexcept {
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
-        refused+=m.refused;spread.add(m.spread);
+        refused+=m.refused;ms+=m.ms;spread.add(m.spread);
     }
 };
 struct Evidence {

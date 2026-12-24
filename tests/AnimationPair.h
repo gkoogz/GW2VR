@@ -1,12 +1,14 @@
 #pragma once
 #include "PoseBlend.h"
+#include <chrono>
 #include <d3d11_1.h>
 #include <utility>
 #include <wrl/client.h>
 
 namespace vr {
 // A whole pose sample is latched on the private graphics thread before
-// either eye. One DISCARD upload holds all matching vertex uniforms.
+// either eye. One DISCARD upload per pair holds all matching vertex
+// uniforms, already moved between two poses if there are two.
 // Never mutate the base scene, its lighting reference, or saved views.
 class AnimationPair {
     Microsoft::WRL::ComPtr<ID3D11Buffer> buffer_;
@@ -16,6 +18,8 @@ class AnimationPair {
     std::array<Stream,2> streams_{};
     unsigned liveStream_{},streamBytes_{};
     unsigned capacity_{},ordinal_{};
+    bool pending_{},mixed_{}; // latched but not written, holds a pose in between
+    float ms_{};
     std::shared_ptr<AnimationFeed> feed_;
     std::shared_ptr<const AnimationFrame> frame_,carried_;
     CameraDelta delta_{};
@@ -37,7 +41,7 @@ class AnimationPair {
 public:
     void scene(std::shared_ptr<AnimationFeed> feed) noexcept {
         feed_=std::move(feed);frame_.reset();carried_.reset();
-        kept_.reset();incoming_.reset();enabled_=false;ordinal_=0;checked_=observed_=0;
+        kept_.reset();incoming_.reset();enabled_=pending_=false;ordinal_=0;checked_=observed_=0;
         blend_.reset();held_.clear();origin_={};rides_=placed_=refused_=false;
     }
     // On the presentation thread only. The outgoing view may already
@@ -102,18 +106,25 @@ public:
     }
     PoseBlend::Report motion() const noexcept {
         auto r=enabled_ && blend_ ? blend_->report() : PoseBlend::Report{};
-        r.refused=refused_;r.riding=rides_;
+        r.refused=refused_;r.riding=rides_;r.ms=ms_;
         return r;
     }
-    // After select(), once per pair. Moves every character between its two
+    // Always after select(), once per pair. Moves every character between its two
     // newest poses at the headset's rate, and the player's parts with the
     // seat. A clock of zero shows the newest pose as it was captured.
     void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
         held_.clear();rides_=placed_=refused_=false;
+        const auto began=std::chrono::steady_clock::now();
         // A pose from before the setting was changed is no start for a blend.
-        if(!ctx || !(clock>0)) {blend_.reset();return;}
+        if(!(clock>0)) blend_.reset();
+        const bool moved=clock>0 && pose(base,clock,seat);
+        if(!upload(ctx,moved)) {
+            // Nothing was written. All of the player shows the scene.
+            enabled_=false;held_.clear();blend_.reset();
+        }
+        ms_=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-began).count();
+        if(!(clock>0)) return;
         view_=scenery::Rigid::from(base);
-        pose(ctx,base,clock,seat);
         if(!origin_.valid) return;
         const auto feet=scenery::Point::read(origin_.position);
         if(enabled_) {
@@ -127,8 +138,9 @@ public:
         rides_=PoseBlend::shift(ride_,base,target_-feet);
     }
 private:
-    void pose(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
-        if(!enabled_ || !frame_) return;
+    // True if this pair needs constants of its own.
+    bool pose(const good_render::Camera& base,double clock,const WalkAvatar* seat) noexcept {
+        if(!enabled_ || !frame_) return false;
         try {
             if(!blend_) blend_=std::make_shared<PoseBlend>();
             const bool write=blend_->step(*feed_,frame_,base,delta_,clock,seat,&origin_);
@@ -141,42 +153,55 @@ private:
                     h.state=PoseBlend::carry(h.camera,actor,base,blend_->target()) ? Held::Carried : Held::Lost;
                 });
             }
-            if(!write || !buffer_) return;
-            const auto& f=*frame_;
-            uint8_t* vertices=nullptr;
-            auto& stream=streams_[1-liveStream_];
-            if(streamBytes_ && stream.capacity<streamBytes_) {
-                Microsoft::WRL::ComPtr<ID3D11Device> device;
-                ctx->GetDevice(&device);
-                D3D11_BUFFER_DESC d{};
-                d.Usage=D3D11_USAGE_DYNAMIC;d.ByteWidth=(streamBytes_+65535u)&~65535u;
-                d.BindFlags=D3D11_BIND_VERTEX_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-                Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
-                if(FAILED(device->CreateBuffer(&d,nullptr,&buffer))) return;
-                stream.gpu=std::move(buffer);stream.capacity=d.ByteWidth;
-            }
-            D3D11_MAPPED_SUBRESOURCE target{},geometry{};
-            if(streamBytes_) {
-                if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&geometry))) return;
-                vertices=static_cast<uint8_t*>(geometry.pData);
-                if(!f.vertices.empty()) std::memcpy(vertices,f.vertices.data(),f.vertices.size());
-                if(kept_) kept_->appendVertices(vertices);
-            }
-            const bool mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
-            if(mapped) {
-                std::memcpy(target.pData,f.data.data(),f.data.size());
-                if(kept_) kept_->append(target.pData);
-                blend_->write(target.pData,vertices,feed_->scene);
-                ctx->Unmap(buffer_.Get(),0);
-            }
-            if(streamBytes_) {
-                ctx->Unmap(stream.gpu.Get(),0);
-                if(mapped) liveStream_=1-liveStream_;
-            }
+            return write;
         } catch(const std::bad_alloc&) {
-            // The captured pose is already on the GPU.
             blend_.reset();held_.clear();
+            return false;
         }
+    }
+    static bool reserve(ID3D11DeviceContext* ctx,Microsoft::WRL::ComPtr<ID3D11Buffer>& gpu,UINT& capacity,UINT bytes,UINT bind) noexcept {
+        if(capacity>=bytes) return true;
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        D3D11_BUFFER_DESC d{};
+        d.Usage=D3D11_USAGE_DYNAMIC;d.ByteWidth=(bytes+65535u)&~65535u;
+        d.BindFlags=bind;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+        if(!device || FAILED(device->CreateBuffer(&d,nullptr,&buffer))) return false;
+        gpu=std::move(buffer);capacity=d.ByteWidth;
+        return true;
+    }
+    bool upload(ID3D11DeviceContext* ctx,bool moved) noexcept {
+        // With the setting off a pose between two samples may not stay.
+        const bool undo=mixed_ && !(blend_ && blend_->blending());
+        if(!enabled_ || (!pending_ && !moved && !undo)) return true;
+        const auto& f=*frame_;
+        auto& stream=streams_[1-liveStream_];
+        const UINT bytes=UINT(f.data.size())+(kept_?kept_->bytes():0);
+        if(!ctx || !reserve(ctx,buffer_,capacity_,bytes,D3D11_BIND_CONSTANT_BUFFER) ||
+           (streamBytes_ && !reserve(ctx,stream.gpu,stream.capacity,streamBytes_,D3D11_BIND_VERTEX_BUFFER))) return false;
+        uint8_t* vertices=nullptr;
+        D3D11_MAPPED_SUBRESOURCE target{},geometry{};
+        if(streamBytes_) {
+            if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&geometry))) return false;
+            vertices=static_cast<uint8_t*>(geometry.pData);
+            if(!f.vertices.empty()) std::memcpy(vertices,f.vertices.data(),f.vertices.size());
+            if(kept_) kept_->appendVertices(vertices);
+        }
+        const bool mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
+        if(mapped) {
+            std::memcpy(target.pData,f.data.data(),f.data.size());
+            if(kept_) kept_->append(target.pData);
+            if(moved) blend_->write(target.pData,vertices,feed_->scene);
+            ctx->Unmap(buffer_.Get(),0);
+        }
+        if(streamBytes_) {
+            ctx->Unmap(stream.gpu.Get(),0);
+            if(mapped) liveStream_=1-liveStream_;
+        }
+        pending_=!mapped;
+        mixed_=mapped && moved && blend_->between();
+        return mapped;
     }
 public:
     ID3D11Buffer* stream(const AnimationFrame::Slice& slice) const noexcept {
@@ -192,7 +217,7 @@ public:
         travel_={};
         origin_=player;
         if(!now || !feed_ || !ctx || !player.valid || !start || now<start) {
-            carried_.reset();kept_.reset();incoming_.reset();enabled_=false;checked_=observed_=0;return;
+            carried_.reset();kept_.reset();incoming_.reset();enabled_=pending_=false;checked_=observed_=0;return;
         }
         // Expiry closes admission. An already latched pose lasts exactly
         // as long as its scene. Returning to the base pose would rewind it.
@@ -252,48 +277,11 @@ public:
             // Preserve the last good pair under allocation pressure.
             return;
         }
-        const UINT bytes=UINT(candidate->data.size())+(kept?kept->bytes():0);
-        Microsoft::WRL::ComPtr<ID3D11Buffer> larger;
-        const UINT required=(bytes+65535u)&~65535u;
-        if(capacity_<bytes) {
-            Microsoft::WRL::ComPtr<ID3D11Device> device;
-            ctx->GetDevice(&device);
-            D3D11_BUFFER_DESC d{};
-            d.Usage=D3D11_USAGE_DYNAMIC;
-            d.ByteWidth=required;
-            d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-            if(!device || FAILED(device->CreateBuffer(&d,nullptr,&larger))) return;
-        }
         const auto vertexBytes=UINT(candidate->vertices.size())+(kept?kept->vertexBytes():0);
         if(vertexBytes>PlayerGeometry::maxBytes) return;
-        if(vertexBytes) {
-            auto& stream=streams_[1-liveStream_];
-            if(stream.capacity<vertexBytes) {
-                Microsoft::WRL::ComPtr<ID3D11Device> device;
-                ctx->GetDevice(&device);
-                D3D11_BUFFER_DESC d{};
-                d.Usage=D3D11_USAGE_DYNAMIC;d.ByteWidth=(vertexBytes+65535u)&~65535u;
-                d.BindFlags=D3D11_BIND_VERTEX_BUFFER;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-                Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
-                if(!device || FAILED(device->CreateBuffer(&d,nullptr,&buffer))) return;
-                stream.gpu=std::move(buffer);stream.capacity=d.ByteWidth;
-            }
-            D3D11_MAPPED_SUBRESOURCE payload{};
-            if(FAILED(ctx->Map(stream.gpu.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&payload))) return;
-            if(!candidate->vertices.empty())
-                std::memcpy(payload.pData,candidate->vertices.data(),candidate->vertices.size());
-            if(kept) kept->appendVertices(payload.pData);
-            ctx->Unmap(stream.gpu.Get(),0);
-        }
-        auto* target=larger?larger.Get():buffer_.Get();
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if(FAILED(ctx->Map(target,0,D3D11_MAP_WRITE_DISCARD,0,&mapped))) return;
-        std::memcpy(mapped.pData,candidate->data.data(),candidate->data.size());
-        if(kept) kept->append(mapped.pData);
-        ctx->Unmap(target,0);
-        // Commit offsets, storage and cameras only after a successful upload.
-        if(larger) {capacity_=required;buffer_=std::move(larger);}
-        if(vertexBytes) liveStream_=1-liveStream_;
+        // Latched here and written once by glide(), when it is known
+        // whether this pair shows the pose itself or one on the way to it.
+        pending_=true;
         streamBytes_=vertexBytes;
         carried_.reset();incoming_.reset();
         kept_=std::move(kept);

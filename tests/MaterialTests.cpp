@@ -2082,6 +2082,9 @@ void betweenPoses(const Snapshot& base) {
     const WalkAvatar seat{{.16f,0,2},true};
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1070,1060+span/2,&seat);
     expect(std::abs(at()-20)<.05,"The player's body left the seat");
+    // Switched off halfway. The captured pose has to come back at once.
+    xr.native.animate(xr.ctx.Get(),camera,start,1000,1072,0,&seat);
+    expect(std::abs(at()-20)<.05 && !xr.native.poseMotion().blended && !xr.native.poseMotion().seated,"Half a pose stayed with the setting off");
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1115,1061+span);
     expect(std::abs(at()-20)<.05,"Did not finish on the captured pose");
     xr.native.animate(xr.ctx.Get(),camera,start,1000,1116,1200,&seat);

@@ -19,7 +19,7 @@ public:
     using Point=scenery::Point;
     using Slice=AnimationFrame::Slice;
     static constexpr unsigned slots=AnimationFrame::maxSlots+1;
-    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{};bool refused{},riding{};};
+    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{};bool refused{},riding{};};
 private:
     struct Part {
         UINT first{},bytes{},vertexFirst{},vertexBytes{};
@@ -263,6 +263,7 @@ public:
         rebased_=false;
         return write;
     }
+    bool between() const noexcept {return blending() && shown_<1;}
     bool blending() const noexcept {return span_>0 && !from_.empty();}
     void write(void* data,void* stream,unsigned base) const noexcept {
         write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),*goal_,base,shown_);
