@@ -31,6 +31,13 @@ struct GpuParts {
         "effects","late setup","late","resolve","interface","last"};
     std::array<float,limit> ms{};
     unsigned pairs{};
+    // Stages whose recorded cost follows the number of world pixels. The
+    // final resolve always covers the full display size.
+    static float pixels(const std::array<float,limit>& ms) noexcept {
+        float sum=0;
+        for(unsigned i:{4u,11u,13u,14u,15u,19u}) sum+=ms[i];
+        return sum;
+    }
 };
 // One query set on the private headset device. Time only commands for
 // the two eye draws, including any GPU scheduling gap between them.
@@ -46,7 +53,7 @@ private:
     uint64_t generation_{},tag_{},measuredTag_{};
     StereoSampleInterval interval_;
     bool unavailable_{},pending_{},active_{};
-    float measured_{};
+    float measured_{},pixels_{};
     static constexpr unsigned marks=48;
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>,marks> mark_;
     std::array<uint8_t,marks> part_{};
@@ -94,6 +101,7 @@ private:
             for(unsigned i=0;i<GpuParts::limit;++i) parts_.ms[i]+=span[i];
             ++parts_.pairs;
         }
+        pixels_=whole?GpuParts::pixels(span):0;
         measuredTag_=tag_;
         measured_=float(1000.*double(last-first)/double(freq.Frequency));
         ++counts_.delivered;
@@ -143,6 +151,8 @@ public:
         active_=false;
     }
     uint64_t tag() const noexcept {return measuredTag_;}
+    // Of the pair returned by take(). 0 when its stages were not all ready.
+    float pixels() const noexcept {return pixels_;}
     float take() noexcept {return std::exchange(measured_,0.f);}
 };
 } // namespace vr

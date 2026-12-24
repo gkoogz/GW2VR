@@ -6,7 +6,9 @@
 #include "XrVisibility.h"
 #include "imgui_internal.h"
 #include <windows.h>
+#include <cstring>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -129,6 +131,105 @@ void spikes() {
         expect(lowest>=60 && b.percent()<=75,"Isolated spikes held the world size down");
         expect(changes<=2,"World size oscillated under a steady load");
     }
+}
+// Costs from a recorded session on the owner's headset, the median over all
+// reporting windows of one world size. "Pixels" are light, light tiles,
+// recovery, background, mirror and late.
+struct Recorded {unsigned side;float whole,pixels;};
+constexpr Recorded recorded[]{{1214,10.9f,4.75f},{2125,19.9f,10.32f},{3036,32.7f,18.25f}};
+// Windows 162 to 180. The game and the system took the GPU away for a while,
+// with an unchanged world size. Mean and peak span of each window.
+constexpr float interrupted[][2]{{9.27f,37.92f},{20.54f,63.88f},{27.11f,54.53f},{23.39f,73.51f},{23.42f,55.73f},
+    {24.03f,65.63f},{34.99f,138.95f},{26.16f,96.96f},{36.34f,151.34f},{20.13f,44.65f},{24.13f,95.9f},
+    {42.24f,208.37f},{23.07f,64.01f},{9.71f,39.16f}};
+void stageCosts() {
+    std::array<float,GpuParts::limit> ms{};
+    for(auto& v:ms) v=1;
+    expect(GpuParts::pixels(ms)==6,"Wrong number of pixel stages");
+    const char* counted[]{"light tiles","recovery","light","background","mirror","late"};
+    for(unsigned i=0;i<GpuParts::limit;++i) {
+        ms={};ms[i]=2;
+        const bool pixel=std::any_of(std::begin(counted),std::end(counted),[&](auto* n){return !std::strcmp(n,GpuParts::names[i]);});
+        expect(GpuParts::pixels(ms)==(pixel?2.f:0.f),"A stage counts for the wrong cost");
+    }
+    const auto limits=frameLimits();
+    // Lowering the size saves about 1.4 of 20 ms in the first case.
+    for(bool heavy:{false,true}) {
+        WorldBudget b;
+        b.configure(limits.resolve(1.f),limits,true,61,0);
+        for(unsigned i=1;i<600;++i)b.sample(i*90,12.5f,20.f,b.revision(),heavy?14.f:2.f);
+        expect(heavy ? b.percent()<100 : b.percent()==100,heavy?"Ignored a pixel load":"Lowered the size without a benefit");
+    }
+    // The size a real overload settles at is steady, and the recorded large
+    // sizes still come down.
+    const auto load=[](float side) {
+        unsigned i=side<=recorded[1].side?0:1;
+        const auto& a=recorded[i];
+        const auto& b=recorded[i+1];
+        const float t=(side*side-float(a.side)*a.side)/(float(b.side)*b.side-float(a.side)*a.side);
+        return std::array<float,2>{a.whole+t*(b.whole-a.whole),a.pixels+t*(b.pixels-a.pixels)};
+    };
+    for(float period:{12.5f,25.f}) {
+        WorldBudget b;
+        b.configure(limits.resolve(1.f),limits,true,62,0);
+        unsigned changes=0;
+        for(unsigned i=1;i<4000;++i) {
+            const auto cost=load(float(b.world().eye[0].width));
+            const auto was=b.revision();
+            b.sample(i*90,period==25.f && i==1?25.f:period,cost[0],b.revision(),cost[1]);
+            changes+=i>1500 && was!=b.revision();
+        }
+        std::printf("Recorded load at %.1f ms settled at %u%%.\n",b.period(),b.percent());
+        expect(b.percent()<=65 && !changes,"Recorded overload kept or oscillated");
+    }
+    // A pair is interrupted for a random time, in whichever stage it was. The
+    // quiet cost fits, so the size has to stay. Judging the whole time alone
+    // takes it to the smallest one.
+    unsigned finalSize[2]{};
+    for(bool stages:{false,true}) {
+        WorldBudget b;
+        const auto output=limits.resolve(1.f,1821);
+        b.configure(output,limits,true,63,0);
+        std::mt19937 random(11);
+        std::uniform_real_distribution<float> unit(0,1);
+        unsigned lowest=100,i=0;
+        for(const auto& w:interrupted) for(unsigned n=0;n<48;++n) {
+            const float side=float(b.world().eye[0].width);
+            // Cheap enough for the 16.7 ms display used here.
+            const float pixels=recorded[0].pixels*.5f*side*side/(1214.f*1214.f),rest=recorded[0].whole-recorded[0].pixels*.9f;
+            float gap=0;
+            if(unit(random)<.6f) gap=std::min(w[1],-std::log(1-.98f*unit(random))*std::max(0.f,w[0]-9.f)/.6f);
+            const bool hit=unit(random)*(pixels+rest)<pixels;
+            b.sample(++i*100,16.67f,pixels+rest+gap,b.revision(),stages?pixels+(hit?gap:0.f):0.f);
+            lowest=std::min(lowest,b.percent());
+        }
+        finalSize[stages]=lowest;
+    }
+    std::printf("Interrupted GPU. Lowest world size %u%% by whole time, %u%% by stage.\n",finalSize[0],finalSize[1]);
+    expect(finalSize[0]<=70 && finalSize[1]>=95,"Interruptions lowered the world size");
+    // Reduced for a good reason before. The size returns once it stops
+    // helping, even while every pair is still late.
+    WorldBudget b;
+    b.configure(limits.resolve(1.f),limits,true,64,0);
+    unsigned t=0;
+    for(;t<60;++t)b.sample(++t*90,12.5f,60.f,b.revision(),45.f);
+    expect(b.percent()<=55,"Severe pixel load");
+    unsigned changes=0;
+    for(unsigned i=0;i<4000;++i) {
+        const float scale=b.percent()*.01f;
+        const auto was=b.percent();
+        b.sample((t+=1)*90,12.5f,18.f+3.f*scale*scale,b.revision(),3.f*scale*scale);
+        expect(b.percent()>=was || i<100,"Size went down and up again");
+        changes+=was!=b.percent();
+    }
+    expect(b.percent()>=80 && changes<=12,"A size that saves nothing was kept");
+    // Pairs without stage times neither vote nor stop the control for good.
+    WorldBudget mixed;
+    mixed.configure(limits.resolve(1.f),limits,true,65,0);
+    for(unsigned i=1;i<200;++i)mixed.sample(i*90,12.5f,20.f,mixed.revision(),i%3?2.f:0.f);
+    expect(mixed.percent()==100,"A pair without stage times lowered the size");
+    for(unsigned i=200;i<300;++i)mixed.sample(i*90,12.5f,20.f,mixed.revision());
+    expect(mixed.percent()<100,"Losing stage times disabled the control");
 }
 void pressure() {
     auto limits=frameLimits();
@@ -369,7 +470,7 @@ struct Menu {
 int main() try {
     persistence();
     keyedSettings();
-    pressure();spikes();severeLoad();lensMask();
+    pressure();spikes();stageCosts();severeLoad();lensMask();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

@@ -1060,7 +1060,7 @@ void Session::run(LUID adapter) {
             importWindow.finish(submitted,work.submit,work.launch);
             work.gpu=r.gpuTime.take();
             if(projected && geometrySelected && r.worldSize.sameSize(r.budget.world()))
-                r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag());
+                r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag(),r.gpuTime.pixels());
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
