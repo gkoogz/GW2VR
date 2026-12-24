@@ -58,6 +58,11 @@ struct WorldCaption {
         uint16_t x{},y{};
         float opacity{};
     } ink{};
+    unsigned order{}; // place among the game's own draws of this frame
+    uint8_t edges{};  // reaches past the left 1, top 2, right 4 or bottom 8 border
+    bool sameSpot(const WorldCaption& a) const noexcept {
+        return contact.present() && contact.x==a.contact.x && contact.y==a.contact.y && metres==a.metres;
+    }
 };
 struct SkillArea {
     unsigned left{},top{},right{},line{}; // full-width XP strip starts at line
@@ -118,6 +123,9 @@ struct HudFrame {
     }
     unsigned compassTiles{},darkTiles{};
     unsigned rows() const noexcept {return height+extraRows+nameRows+letterRows;}
+    // For the log. Covered is an estimate from how much of a text's
+    // rectangle has ink. An open line fills three fifths or more.
+    struct Tally {unsigned hidden{},covered{},duplicates{},loose{};} tally{};
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
     HudPlane over(float u,float v) const noexcept {

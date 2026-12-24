@@ -1,4 +1,5 @@
 // Nexus v6 entry points and ImGui setup adapted from Garret's TexRip.
+#include "HudDraw.h"
 #include "Session.h"
 #include "Survey.h"
 #include "ViewWatch.h"
@@ -815,15 +816,18 @@ struct Addon {
             const auto s=lab::surfaceReport.load();
             if(s.id && s.id==lab::shown.load()) {
                 lastCoverage=GetTickCount64();
-                char msg[560];
+                char msg[1024];
                 if(wantsHud()) {
                     const auto c=hud.counts();
                     snprintf(msg,sizeof msg,"True VR interface. HUD %u, UI %u, submitted %u, masks %u, ready %u, rejected %u, frames with labels %u, maximum simultaneous labels %u. Native range quads %u, placed %u. Compass frames %u, dark source %u. Modals %u, max decode age %u ms. Newer packets queued %u, advanced %u, fallback %u, busy writer %u.",
                         c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels,c.compasses,c.darkCompasses,
                         c.modals,c.maxDecode,xr.bridge.hudQueued.load(),xr.bridge.hudAdvanced.load(),xr.bridge.hudFallback.load(),xr.bridge.busyWriter.load());
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u.",
-                        c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight,c.lettering,c.textRuns);
+                    snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u."
+                        " Text hidden by the game %u, partly hidden about %u, same place twice %u, across left %u top %u right %u bottom %u, without letters %u. Draws over the limit %u, after both runs %u. Rejected faded %u, layout %u, range %u, shape %u, size %u, digit %u. Loose ink %u. Layouts replaced %u, expired %u, refreshes without one %u.",
+                        c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight,c.lettering,c.textRuns,
+                        c.hiddenText,c.coveredText,c.duplicates,c.border[0],c.border[1],c.border[2],c.border[3],c.unpaged,c.overLimit,c.lateNames,
+                        c.rejects[1],c.rejects[2],c.rejects[3],c.rejects[4],c.rejects[5],c.rejects[6],c.looseInk,c.replaced,c.expired,HudDraw::without.load());
                     api->Log(LOGL_INFO,title,msg);
                     snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u, steadied by names %u. Text trails picture by %u%% of a frame.",
                         c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews,c.registeredViews,c.textLagPercent);

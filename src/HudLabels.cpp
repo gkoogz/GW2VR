@@ -129,23 +129,22 @@ SkillArea skillArea(const HudFrame& f,const Grid& g) {
 // Per-pixel marks from the game before panels cover the labels. Use
 // exact half-open extent, including tiny bars and badges. A touching
 // letter from the next row cannot resurrect a depth-rejected name.
-bool printed(const WorldCaption& q,const Cell* mask,unsigned pitch) {
-    if(!mask)return false;
+unsigned printed(const WorldCaption& q,const Cell* mask,unsigned pitch) {
+    static constexpr uint8_t ones[]{0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4};
+    if(!mask)return 0;
     unsigned found=0;
     for(unsigned y=q.top;y<q.bottom;y++){
         const auto* row=mask+size_t(y/4)*pitch;
         const unsigned shift=4*(y%4);
         for(unsigned x=q.left;x<q.right;){
             const unsigned stop=std::min(q.right,(x&~3u)+4);
-            auto bits=(row[x/4]>>(shift+x%4))&((1u<<(stop-x))-1);
-            while(bits){
-                if(++found>=4)return true;
-                bits&=bits-1;
-            }
+            found+=ones[(row[x/4]>>(shift+x%4))&((1u<<(stop-x))-1)];
             x=stop;
         }
+        // Only text needs the exact amount.
+        if(found>=4 && q.kind!=WorldCaption::Kind::Text)break;
     }
-    return false;
+    return found;
 }
 // A matching draw can be completely hidden by the game's own depth
 // test. Detach only visible text, and leave controls that cover a name
@@ -573,6 +572,7 @@ void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
             if(seen[size_t(y)*g.w+x] || !loose(x,y))continue;
             Box m{};
             component(x,y,g,seen,most,loose,m);
+            ++f.tally.loose;
             const auto* p=nearest(m,true);
             if(p && !attach(m,*p,true))return;
         }
@@ -931,7 +931,7 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
 
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
-    f.labels.clear();f.nativeLabels=0;f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
+    f.labels.clear();f.nativeLabels=0;f.tally={};f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
@@ -979,16 +979,23 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||
            !(q.metres>.25f && q.metres<10000))continue;
         const Box box{int(q.left/4),int(q.top/4),int((q.right+3)/4),int((q.bottom+3)/4)};
-        if(q.isolated ? !printed(q,nameMask,pitch):!visible(box,g))continue;
+        const bool name=q.isolated && q.kind==WorldCaption::Kind::Text;
+        const unsigned ink=q.isolated ? printed(q,nameMask,pitch):0;
+        if(q.isolated ? ink<4:!visible(box,g)){
+            f.tally.hidden+=name;
+            continue;
+        }
+        f.tally.covered+=name && 2*ink<(q.right-q.left)*(q.bottom-q.top);
         // A depth-rejected quad can have the very same footprint as a
         // closer name. The pass has only one set of pixels there. Never
         // let a farther submission pull them away from a visible bar.
-        if(q.isolated && q.kind==WorldCaption::Kind::Text){
+        if(name){
             auto found=std::find_if(f.labels.begin(),f.labels.end(),[&](const WorldCaption& a){
                 return a.isolated && a.kind==q.kind && a.left==q.left && a.top==q.top &&
                        a.right==q.right && a.bottom==q.bottom;
             });
             if(found!=f.labels.end()){
+                ++f.tally.duplicates;
                 if(q.metres<=found->metres)*found=q;
                 continue;
             }

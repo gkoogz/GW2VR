@@ -3,6 +3,7 @@
 #include "HudPlacement.h"
 #include "Settings.h"
 #include <array>
+#include <atomic>
 
 namespace vr {
 // A single snapshot and rectangle partition for both eyes. Submit after
@@ -38,6 +39,9 @@ class HudDraw {
     bool init(ID3D11Device*);
     bool partition(ID3D11DeviceContext*,const std::shared_ptr<const HudFrame>&,bool curved);
 public:
+    // Refreshes that wanted the interface and had no current layout.
+    inline static std::atomic<unsigned> without{};
+    static constexpr unsigned mostLabels=192;
     struct Pair {
         const Sample* image{};
         HudPlacement panel{};

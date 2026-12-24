@@ -17,14 +17,19 @@ struct Packed {
 static_assert(offsetof(Packed,vs)==320 && offsetof(Packed,ps)==528 && sizeof(Packed)==624);
 }
 
-bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out,Kind kind) const noexcept {
+bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out,Kind kind,
+                         HudReject* why) const noexcept {
+    if(why)*why=HudReject::None;
+    const auto no=[why](HudReject reason){if(why)*why=reason;return false;};
     auto agrees=[](float a,float b){return std::abs(a-b)<.0001f;};
     const bool text=kind==Kind::Text;
     const bool combat=kind==Kind::Digit || kind==Kind::Accent;
-    if(!w || !h || w>8192 || h>8192 || !(farMetres>0) || !(ps[3]>0 && ps[3]<=1) ||
+    if(!w || !h || w>8192 || h>8192 || !(farMetres>0))return no(HudReject::Layout);
+    if(ps[3]==0)return no(HudReject::Faded);
+    if(!(ps[3]>0 && ps[3]<=1) ||
        !(vs[0]>0 && vs[5]>0) || !agrees(vs[0]*w,vs[5]*h) ||
        !agrees(vs[1],0) || !agrees(vs[4],0) || !agrees(vs[12],0) || !agrees(vs[13],0) ||
-       !agrees(vs[15],1))return false;
+       !agrees(vs[15],1))return no(HudReject::Layout);
     float metres=0;
     if(!combat){
         // Require independent agreement on viewport, projection and clip
@@ -35,35 +40,35 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
            !agrees(ps[4]*w,1) || !agrees(ps[5]*h,1) ||
            !(ps[6]>0 && ps[6]<ps[7] && ps[7]>0 && ps[7]<400000) ||
            !agrees(ps[6]/ps[7],vs[11]) || !agrees(ps[7]*.0254f/farMetres,1) ||
-           !(ps[k]>0 && ps[k+1]>=0 && ps[k+1]<=256))return false;
+           !(ps[k]>0 && ps[k+1]>=0 && ps[k+1]<=256))return no(HudReject::Range);
         metres=(ps[k]+ps[k+1])*(farMetres/ps[7]);
-        if(!(metres>.25f && metres<farMetres))return false;
+        if(!(metres>.25f && metres<farMetres))return no(HudReject::Range);
     }
     for(unsigned i=0;i<4;++i){
         const auto& v=vertex[i];
-        if(!agrees(v[2],0) || !agrees(v[3],1))return false;
+        if(!agrees(v[2],0) || !agrees(v[3],1))return no(HudReject::Shape);
         if(!text){
-            if(!agrees(v[0],float(i&1)) || !agrees(v[1],float(i>>1)))return false;
+            if(!agrees(v[0],float(i&1)) || !agrees(v[1],float(i>>1)))return no(HudReject::Shape);
         } else if(!agrees(v[0],vertex[i&1][0]) || !agrees(v[1],vertex[i&2][1]) ||
                   !agrees(v[6],vertex[i&1][6]) || !agrees(v[7],vertex[i&2][7]) ||
-                  !(v[6]>=0 && v[6]<=1 && v[7]>=0 && v[7]<=1))return false;
+                  !(v[6]>=0 && v[6]<=1 && v[7]>=0 && v[7]<=1))return no(HudReject::Shape);
     }
-    if(text && !(vertex[3][6]>vertex[0][6] && vertex[3][7]>vertex[0][7]))return false;
+    if(text && !(vertex[3][6]>vertex[0][6] && vertex[3][7]>vertex[0][7]))return no(HudReject::Shape);
     if(!text && (!agrees(vs[17],0) || !agrees(vs[20],0) ||
-                 !agrees(vs[28],0) || !agrees(vs[29],0) || !agrees(vs[31],1)))return false;
+                 !agrees(vs[28],0) || !agrees(vs[29],0) || !agrees(vs[31],1)))return no(HudReject::Shape);
     const float x=(1+vs[3])*(.5f*w),y=(1-vs[7])*(.5f*h);
     const float sx=vs[0]*(.5f*w),sy=vs[5]*(.5f*h);
     const float l=x+sx*(text?vertex[0][0]:vs[19]),b=y-sy*(text?vertex[3][1]:vs[23]);
     const float r=text?x+sx*vertex[3][0]:l+sx*vs[16];
     const float t=text?y-sy*vertex[0][1]:b-sy*vs[21];
     if(!(r-l>=3 && b-t>=3 && r-l<=w*.6f && b-t<=h*.16f &&
-         l<w && t<h && r>0 && b>0))return false;
+         l<w && t<h && r>0 && b>0))return no(HudReject::Size);
     // A fill narrower than half a pixel cannot reliably be distinguished
     // from its backing in the mask. The backing is captured separately.
-    if(kind==Kind::Fill && (r-l)*ps[20]<.5f)return false;
+    if(kind==Kind::Fill && (r-l)*ps[20]<.5f)return no(HudReject::Size);
     if(combat){
         if(!(x>=0 && x<w && y>0 && y<=h && std::abs(x-(l+r)*.5f)<.24f*w &&
-             std::abs(y-(t+b)*.5f)<.18f*h))return false;
+             std::abs(y-(t+b)*.5f)<.18f*h))return no(HudReject::Glyph);
         // A combat glyph is an inset horizontal cell in a four by four
         // grid. Ordinary, single-image interface textures are not digits.
         if(kind==Kind::Digit && !(agrees(vs[33],0) && agrees(vs[36],0) &&
@@ -71,11 +76,12 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
            vs[35]>=0 && vs[35]+vs[32]<=1.0001f && vs[39]>=0 && vs[39]<=.7501f &&
            agrees(4*vs[39],std::round(4*vs[39])) &&
            agrees(4*(vs[35]+.5f*vs[32])-.5f,std::round(4*(vs[35]+.5f*vs[32])-.5f)) &&
-           r-l>.32f*(b-t) && r-l<.85f*(b-t)))return false;
+           r-l>.32f*(b-t) && r-l<.85f*(b-t)))return no(HudReject::Glyph);
     }
     auto pixel=[](float p,unsigned n){return unsigned(std::clamp(p,0.f,float(n))+.5f);};
     out={pixel(l,w),pixel(t,h),pixel(r,w),pixel(b,h),metres};
     out.kind=kind;
+    out.edges=uint8_t((l<-.5f)|((t<-.5f)<<1)|((r>w+.5f)<<2)|((b>h+.5f)<<3));
     // A number's animation origin differs from its glyph bounds. The
     // game's origin is shared even as the number grows, fades and rises.
     out.contact=combat ? WorldCaption::Contact{x,y}:WorldCaption::Contact{.5f*(l+r),b};
@@ -88,7 +94,7 @@ bool HudQuadData::decode(unsigned w,unsigned h,float farMetres,WorldCaption& out
         // isolated icons by proximity, never by a specific texture.
         out.region=1;
     }
-    return out.right>out.left+2 && out.bottom>out.top+2;
+    return (out.right>out.left+2 && out.bottom>out.top+2) || no(HudReject::Size);
 }
 
 unsigned HudQuads::remember(ID3D11ShaderResourceView* ink) noexcept {
@@ -140,8 +146,7 @@ bool HudQuads::capture(INT base) noexcept {
     ps->GetDesc(&desc);
     const bool compass=stride==80 && desc.ByteWidth==64 && !haveCompass_;
     const bool combat=desc.ByteWidth==48;
-    if(!compass && (batch_.count>=HudQuadBatch::limit ||
-       (combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96)))return false;
+    if(!compass && (combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96))return false;
     c->VSGetConstantBuffers(0,1,&vs);
     if(!vs)return false;
     vs->GetDesc(&desc);
@@ -152,6 +157,10 @@ bool HudQuads::capture(INT base) noexcept {
     vb->GetDesc(&desc);
     const auto start=uint64_t(offset)+uint64_t(base)*stride;
     if(start+4*stride>desc.ByteWidth)return false;
+    if(!compass && batch_.count>=HudQuadBatch::limit){
+        ++batch_.over;
+        return false;
+    }
     // Range-tested text, decoration and fill draws may be interrupted.
     // The first hit must still close the last pass before it is painted.
     ComPtr<ID3D11ShaderResourceView> source;
@@ -216,6 +225,7 @@ bool HudQuads::capture(INT base) noexcept {
             inside_=edge_(owner_,c,true,batch_.isolated!=0);
             if(!inside_)edge_=nullptr;
         }
+        batch_.late+=!inside_ && batch_.isolated;
     }
     if(!batch_.read){
         ComPtr<ID3D11Device> d;
@@ -237,18 +247,21 @@ bool HudQuads::capture(INT base) noexcept {
     return true;
 }
 void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexcept {
-    dest.count=dest.isolated=0;
+    dest.count=dest.isolated=dest.over=dest.late=0;
     if(c && context_==c && batch_.count){
         batch_.read.Swap(dest.read);
         dest.count=batch_.count;
         dest.isolated=batch_.isolated;
+        dest.over=batch_.over;dest.late=batch_.late;
         std::copy_n(batch_.draws,batch_.count,dest.draws);
         dest.farMetres=z;
     }
     clear();
 }
-bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vector<WorldCaption>& out) const {
+bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vector<WorldCaption>& out,
+                          Rejects* rejects) const {
     out.clear();
+    if(rejects)rejects->fill(0);
     if(!count)return true;
     if(count>limit || !read || !c)return false;
     out.reserve(count);
@@ -263,8 +276,10 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
         std::memcpy(q.vs,p+offsetof(Packed,vs),sizeof(q.vs));
         std::memcpy(q.ps,p+offsetof(Packed,ps),(kind==Kind::Digit || kind==Kind::Accent)?48:96);
         WorldCaption label{};
-        if(q.decode(w,h,farMetres,label,kind)){
+        HudReject why{};
+        if(q.decode(w,h,farMetres,label,kind,&why)){
             label.isolated=i<isolated;
+            label.order=i;
             if(label.isolated && page && kind==Kind::Text &&
                q.ps[0]==1 && q.ps[1]==1 && q.ps[2]==1){
                 // Require one page texel per screen pixel. Clipped,
@@ -277,7 +292,7 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
                     label.ink={uint16_t((page-1)*side+x),uint16_t(y),q.ps[3]};
             }
             out.push_back(label);
-        }
+        } else if(rejects)++(*rejects)[size_t(why)];
     }
     c->Unmap(read.Get(),0);
     return true;

@@ -19,6 +19,11 @@ public:
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
         unsigned matchedViews{},correctedViews{},registeredViews{},textLagPercent{},compasses{},darkCompasses{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
+        // What the headset does not get to show, and why.
+        unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
+        unsigned border[4]{}; // left, top, right, bottom
+        unsigned overLimit{},lateNames{},replaced{},expired{};
+        HudQuadBatch::Rejects rejects{};
     };
 private:
     Counts counts_{};

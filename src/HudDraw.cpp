@@ -43,7 +43,6 @@ bool HudDraw::init(ID3D11Device* d) {
 // rectangle list costs one small vertex upload, no second HUD bitmap.
 bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame,bool curved) {
     if(frame_==frame && curved_==curved)return true;
-    if(frame->labels.size()>192)return false;
     const unsigned w=frame->width,h=frame->height;
     std::vector<Rect> quads;
     std::vector<float> layers; // stacking key of each label rectangle
@@ -54,8 +53,16 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         if(!(c.metres>.1f && c.metres<10000 && c.left<c.right && c.top<c.bottom &&
             c.right<=w && c.bottom<=h)) continue;
         labels.push_back(&c);
-        if(!c.isolated){rows.push_back(c.top);rows.push_back(c.bottom);}
     }
+    // Too many at once lose the farthest, never the whole interface.
+    if(labels.size()>mostLabels) {
+        std::nth_element(labels.begin(),labels.begin()+mostLabels,labels.end(),[](auto a,auto b){
+            const bool hit=a->kind==WorldCaption::Kind::Number,other=b->kind==WorldCaption::Kind::Number;
+            return hit!=other ? hit:a->metres!=b->metres ? a->metres<b->metres:a<b;
+        });
+        labels.resize(mostLabels);
+    }
+    for(const auto* c:labels)if(!c->isolated){rows.push_back(c->top);rows.push_back(c->bottom);}
     std::sort(rows.begin(),rows.end());
     rows.erase(std::unique(rows.begin(),rows.end()),rows.end());
     std::sort(labels.begin(),labels.end(),[](auto a,auto b){return a->left<b->left;});
@@ -142,7 +149,22 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     // Nearby labels can overlap. Only the final composite exists, so
     // assigning those same source pixels to both ranges creates a
     // stereo double. In draw order, the later rectangle owns the overlap.
+    // Among the bars and icons of the names the smaller one does, so that
+    // a large marker cannot take half of a bar along to its own distance.
     std::sort(labels.begin(),labels.end());
+    const auto owns=[&](size_t j,size_t i) {
+        const auto &a=*labels[j],&b=*labels[i];
+        if(a.isolated!=b.isolated || i==j)return false;
+        // Its own text stands at the same place in the world. Nothing
+        // doubles there, and the bar stays whole beneath it.
+        if(frame->individual(a))return !a.sameSpot(b);
+        if(!a.isolated)return j>i;
+        const bool word=a.kind==WorldCaption::Kind::Text,other=b.kind==WorldCaption::Kind::Text;
+        if(word!=other)return word;
+        const auto size=[](const WorldCaption& q){return (q.right-q.left)*(q.bottom-q.top);};
+        const unsigned own=size(a),theirs=size(b);
+        return own!=theirs ? own<theirs:j>i;
+    };
     struct Piece {unsigned left,top,right,bottom;};
     std::vector<Piece> pieces;
     for(size_t i=0;i<labels.size();++i){
@@ -155,7 +177,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         pieces.push_back({run.left,run.top,run.right,run.bottom});
         for(size_t j=0;j<labels.size() && !pieces.empty();++j){
             const auto& cover=*labels[j];
-            if(cover.isolated!=run.isolated || (j<=i && !frame->individual(cover)))continue;
+            if(!owns(j,i))continue;
             for(size_t k=pieces.size();k;--k){
                 const auto a=pieces[k-1];
                 const unsigned l=std::max(a.left,cover.left),r=std::min(a.right,cover.right);
@@ -209,7 +231,10 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
        hud->extraRows>hud->height || hud->width!=sample.info.width ||
        hud->height!=sample.info.height || !(s.worldScale>0.f) ||
        (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows) ||
-       hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide))return {};
+       hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide)) {
+        without+=c && (s.gameHud || s.worldLabels) && sample.info.cameraOnly;
+        return {};
+    }
     const bool fresh=hud->current(now,sample.info.generation);
     // If both producers stop, the first stereo pair after a long stall
     // can beat the next HUD decode by one frame. Display a complete
@@ -222,12 +247,12 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
            now-sample.info.capturedMs<180 || !hud->decodedMs || hud->decodedMs>sample.info.capturedMs ||
            !hud->current(hud->decodedMs,sample.info.generation) || now-hud->time>400 ||
            frame_->generation!=hud->generation || frame_->width!=hud->width || frame_->height!=hud->height ||
-           hud->time<frame_->time || hud->sequence<frame_->sequence) return {};
+           hud->time<frame_->time || hud->sequence<frame_->sequence) {++without;return {};}
     }
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,s.hudCurve>0)) return {};
-    } catch(...) {return {};}
+        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,s.hudCurve>0)) {++without;return {};}
+    } catch(...) {++without;return {};}
     if(fresh)lastFreshPair_=now;
     const float aspect=float(hud->width)/hud->height;
     return {&sample,HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
