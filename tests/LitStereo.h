@@ -3603,8 +3603,9 @@ public:
         resolveWorld(ctx,rt,w,h,materialSRV_.Get(),w,h,frame.displayCurve.Get());
         return true;
     }
-    // Mask only the final eye-space lighting and translucent resolve.
-    // Reference, mirror, material and depth surfaces remain complete.
+    // Mask only passes that fill one eye: recovery, lighting, effects and
+    // the final resolve. Reference, mirror and material surfaces remain
+    // complete. The margin around the lens feeds their neighbour samples.
     float selectCover(unsigned index,const LensBands* area) noexcept {
         static_assert(LensBands::count==64 && sizeof(LensBands::Rect)==16);
         activeCover_=2;
@@ -3647,7 +3648,12 @@ public:
         ctx->PSSetShaderResources(18,1,&curve);
         ctx->PSSetSamplers(0,1,linear_.GetAddressOf());
         ctx->PSSetShader(responsePS_.Get(),nullptr,0);
-        ctx->Draw(3,0);
+        if(activeCover_<2) {
+            // Never leave an older frame outside the lens.
+            constexpr float black[]{0,0,0,1};
+            ctx->ClearRenderTargetView(rt,black);
+        }
+        shadeEye(ctx);
         ID3D11ShaderResourceView* empty=nullptr;
         ctx->PSSetShaderResources(10,1,&empty);
         ctx->PSSetShaderResources(18,1,&empty);
@@ -3930,7 +3936,7 @@ public:
             ctx->PSSetShader(coveragePS_.Get(),nullptr,0);
             auto* query=measure(ctx,eyeIndex,w*h);
             if(query) ctx->Begin(query);
-            ctx->Draw(3,0);
+            shadeEye(ctx);
             if(query) ctx->End(query);
             ctx->PSSetShaderResources(4,1,none);
             ctx->OMSetRenderTargets(0,nullptr,nullptr);

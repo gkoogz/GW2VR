@@ -311,7 +311,8 @@ if(BUILD_TESTING)
     add_test(NAME SkyTilesSoftware COMMAND LitStereoTests --sky-tiles)
     add_test(NAME OccludedSkySoftware COMMAND LitStereoTests --lower-sky)
     add_test(NAME HudRaySoftware COMMAND LitStereoTests --hud-sweep)
-    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware HistoryBounds ReflectionVisibilitySoftware
+    add_test(NAME LensMaskSoftware COMMAND LitStereoTests --lens)
+    set_tests_properties(SkyTilesSoftware OccludedSkySoftware HudRaySoftware LensMaskSoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff ActionAim CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration

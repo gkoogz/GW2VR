@@ -106,9 +106,9 @@ template<class Frame> class StillScenery {
         if(!view.ready || !box.valid()) return false;
         const float at[]{.5f*(box.low[0]+box.high[0]),.5f*(box.low[1]+box.high[1]),1,.5f*(box.low[3]+box.high[3])};
         for(const auto& p:view.plane) {
-            float side=-.0001f;
-            for(unsigned i=0;i<4;++i) side+=p[i]*at[i]-view.guard[i]*std::abs(at[i]);
-            if(side<=0) return false;
+            float margin=-.0001f;
+            for(unsigned i=0;i<4;++i) margin+=p[i]*at[i]-view.guard[i]*std::abs(at[i]);
+            if(margin<=0) return false;
         }
         return true;
     }
@@ -119,18 +119,18 @@ template<class Frame> class StillScenery {
         gone_.insert(at,id);
         return true;
     }
-    bool exposed(const Frame& f,const Call& d) noexcept {
+    bool exposed(const Frame& kept,const Call& d) noexcept {
         const auto& box=survey_->items[d.slot].extent;
         if(!box.valid()) return false;
-        if(!view_.ready || viewOf_!=&f || std::memcmp(&viewLens_,&d.source,sizeof viewLens_)) {
-            view_.set(d.source,sourceEye(source_,d.source),f.transform);
-            viewOf_=&f;viewLens_=d.source;
+        if(!view_.ready || viewOf_!=&kept || std::memcmp(&viewLens_,&d.source,sizeof viewLens_)) {
+            view_.set(d.source,sourceEye(source_,d.source),kept.transform);
+            viewOf_=&kept;viewLens_=d.source;
         }
         return exposed(view_,box);
     }
-    static Eye sourceEye(const good_render::Camera& c,const ClipSource& clip) noexcept {
-        const auto lens=Lens::perspective(c.fov,c.aspect);
-        const auto& l=lens.valid()?lens:clip.lens;
+    static Eye sourceEye(const good_render::Camera& c,const ClipSource& projection) noexcept {
+        const auto optics=Lens::perspective(c.fov,c.aspect);
+        const auto& l=optics.valid()?optics:projection.lens;
         Eye e;
         e.left=-.97f*l.tanX;e.right=.97f*l.tanX;e.down=-.97f*l.tanY;e.up=.97f*l.tanY;
         return e;
@@ -147,13 +147,13 @@ public:
     // Before both eyes. A size that arrived since the scene did can already
     // show that a surface was destroyed.
     void beginPair(uint64_t now) {
-        for(auto& f:shelves_) for(auto& d:f.draws)
-            if(!d.hidden && exposed(f,d)) {d.hidden=true;late_+=retire(d.stationary);}
-        if(now) for(auto& f:shelves_) {
-            f.visible=now>=f.time && now-f.time<=MotionPermits::duration;
+        for(auto& kept:shelves_) for(auto& d:kept.draws)
+            if(!d.hidden && exposed(kept,d)) {d.hidden=true;late_+=retire(d.stationary);}
+        if(now) for(auto& kept:shelves_) {
+            kept.visible=now>=kept.time && now-kept.time<=MotionPermits::duration;
             // Without a measured size nothing can tell whether either eye
             // sees it. Allow that only for a moment.
-            f.locatedExpired=now<f.time || now-f.time>unmeasuredMs;
+            kept.locatedExpired=now<kept.time || now-kept.time>unmeasuredMs;
         }
     }
     // Bring the store to a new scene.
@@ -172,18 +172,18 @@ public:
         for(const auto& e:permits.absent)
             if(e.exposed) report.gone+=retire(e.id);
         for(size_t i=0;i<shelves_.size();) {
-            auto& f=shelves_[i];
+            auto& kept=shelves_[i];
             view_={};
-            if(!relativeCamera(f.camera,current,f.transform) ||
-               !ViewHistory::valid(f.transform,f.time,currentMs,f.avatar,avatar)) {dropShelf(i);continue;}
-            f.draws.erase(std::remove_if(f.draws.begin(),f.draws.end(),[&](const Call& d) {
+            if(!relativeCamera(kept.camera,current,kept.transform) ||
+               !ViewHistory::valid(kept.transform,kept.time,currentMs,kept.avatar,avatar)) {dropShelf(i);continue;}
+            kept.draws.erase(std::remove_if(kept.draws.begin(),kept.draws.end(),[&](const Call& d) {
                 bool stay=permits.find(d.stationary)!=nullptr && !retired(d.stationary) &&
-                          (survey_->items[d.slot].extent.valid() || currentMs-f.time<=unmeasuredMs);
-                if(stay && exposed(f,d)) {report.gone+=retire(d.stationary);stay=false;}
+                          (survey_->items[d.slot].extent.valid() || currentMs-kept.time<=unmeasuredMs);
+                if(stay && exposed(kept,d)) {report.gone+=retire(d.stationary);stay=false;}
                 if(!stay) drop(d);
                 return !stay;
-            }),f.draws.end());
-            if(f.draws.empty()) shelves_.erase(shelves_.begin()+ptrdiff_t(i));
+            }),kept.draws.end());
+            if(kept.draws.empty()) shelves_.erase(shelves_.begin()+ptrdiff_t(i));
             else ++i;
         }
         harvest(draws,blocks,light,packed,previous,previousMs,previousAvatar,current,permits,limit,locate);
@@ -192,11 +192,11 @@ public:
             dropShelf(0);
         }
         for(auto id:gone_) permits.claim(id);
-        for(auto& f:shelves_) {
-            f.survey=survey_;
-            f.visible=true;
-            f.locatedExpired=currentMs-f.time>unmeasuredMs;
-            for(auto& d:f.draws) d.hidden=!permits.claim(d.stationary);
+        for(auto& kept:shelves_) {
+            kept.survey=survey_;
+            kept.visible=true;
+            kept.locatedExpired=currentMs-kept.time>unmeasuredMs;
+            for(auto& d:kept.draws) d.hidden=!permits.claim(d.stationary);
         }
         view_={};
     }
@@ -205,8 +205,8 @@ private:
     void harvest(const std::vector<Call>& draws,const Blocks& blocks,const Lighting& light,bool packed,
                  const good_render::Camera& previous,uint64_t previousMs,const WalkAvatar& previousAvatar,
                  const good_render::Camera& current,MotionPermits& permits,const StillLimits& limit,Locate locate) {
-        Shelf f;
-        if(permits.absent.empty() || !relativeCamera(previous,current,f.transform)) return;
+        Shelf kept;
+        if(permits.absent.empty() || !relativeCamera(previous,current,kept.transform)) return;
         std::vector<Id> known;
         known.reserve(calls_);
         for(const auto& s:shelves_) for(const auto& d:s.draws) known.push_back(d.stationary);
@@ -216,37 +216,37 @@ private:
             if(!d.stationary || !d.retainable || d.perInstance || d.surface || d.refractive ||
                !permits.find(d.stationary) || retired(d.stationary) ||
                std::binary_search(known.begin(),known.end(),d.stationary)) continue;
-            if(f.draws.size()>=limit.calls || indices+d.count>limit.indices) break;
+            if(kept.draws.size()>=limit.calls || indices+d.count>limit.indices) break;
             indices+=d.count;
-            auto& copy=f.draws.emplace_back(d);
+            auto& copy=kept.draws.emplace_back(d);
             // The renderer replaces the light of an old picture. Keeping it
             // would tie up a full-screen texture for every shelf.
             if(copy.lightW) copy.textures[14].Reset();
             if(copy.auxLightW) copy.textures[13].Reset();
         }
-        if(f.draws.empty()) return;
+        if(kept.draws.empty()) return;
         // A lease keeps its texture out of the pool. A plain reference would
         // let the pool overwrite it with another picture.
         std::unordered_map<const void*,size_t> tile;
         for(size_t i=0;i<blocks.size();++i) if(blocks[i]) tile.emplace(blocks[i]->view.Get(),i);
         std::vector<bool> taken(blocks.size());
-        for(const auto& d:f.draws) for(const auto& t:d.textures) if(t) {
+        for(const auto& d:kept.draws) for(const auto& t:d.textures) if(t) {
             if(const auto it=tile.find(t.Get());it!=tile.end()) {
-                if(!taken[it->second]) f.blocks.push_back(blocks[it->second]);
+                if(!taken[it->second]) kept.blocks.push_back(blocks[it->second]);
                 taken[it->second]=true;
             }
-            if(light.source && light.source->srv==t) f.lighting.source=light.source;
-            if(light.atlas && light.atlas->srv==t) f.lighting.atlas=light.atlas;
-            if(light.comparison && light.comparison->srv==t) f.lighting.comparison=light.comparison;
+            if(light.source && light.source->srv==t) kept.lighting.source=light.source;
+            if(light.atlas && light.atlas->srv==t) kept.lighting.atlas=light.atlas;
+            if(light.comparison && light.comparison->srv==t) kept.lighting.comparison=light.comparison;
         }
-        f.slotted=true;
-        f.packed=packed;
-        f.camera=previous;f.avatar=previousAvatar;f.time=previousMs;
-        locate(f);
-        makeRoom(f.draws.size());
-        for(auto& d:f.draws) {hold(d);d.slot=nextSlot_++;}
-        report.added=unsigned(f.draws.size());
-        shelves_.push_back(std::move(f));
+        kept.slotted=true;
+        kept.packed=packed;
+        kept.camera=previous;kept.avatar=previousAvatar;kept.time=previousMs;
+        locate(kept);
+        makeRoom(kept.draws.size());
+        for(auto& d:kept.draws) {hold(d);d.slot=nextSlot_++;}
+        report.added=unsigned(kept.draws.size());
+        shelves_.push_back(std::move(kept));
         // Oldest first makes room for what was just seen.
         while(shelves_.size()>1 && (calls_>limit.calls || indices_>limit.indices || bytes_>limit.bytes)) {
             report.evicted+=unsigned(shelves_.front().draws.size());
@@ -270,9 +270,9 @@ public:
         Probe p;
         p.survey=survey_;
         p.draws.at.resize(nextSlot_);
-        for(const auto& f:shelves_) {
-            p.packed|=f.packed;
-            for(const auto& d:f.draws) p.draws.at[d.slot]=&d;
+        for(const auto& kept:shelves_) {
+            p.packed|=kept.packed;
+            for(const auto& d:kept.draws) p.draws.at[d.slot]=&d;
         }
         return p;
     }
@@ -313,8 +313,8 @@ public:
     }
     // Filtering breaks the chain of binding differences between draws.
     template<class Compare> void relink(Compare compare) {
-        for(auto& f:shelves_) for(size_t i=0;i<f.draws.size();++i)
-            f.draws[i].changes=i?compare(f.draws[i-1],f.draws[i]):decltype(Call::changes){};
+        for(auto& kept:shelves_) for(size_t i=0;i<kept.draws.size();++i)
+            kept.draws[i].changes=i?compare(kept.draws[i-1],kept.draws[i]):decltype(Call::changes){};
     }
 };
 }

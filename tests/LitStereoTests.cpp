@@ -2060,6 +2060,89 @@ void visibleLens(Fixture& f) {
         expect(f.lit.selectCover(i,nullptr)==1 && f.render(pose(),depth).rgb==full.rgb,"Eye cover stuck");
     }
 }
+// Every masked pass on a detailed scene. Inside the lens each pixel must
+// be the one the full pass draws. Outside, the final picture is black.
+void lensPasses(Fixture& f) {
+    struct Corner {float x,y;};
+    Corner ring[24];
+    std::vector<uint32_t> tris;
+    for(unsigned i=0;i<24;++i) {
+        const float a=6.2831853f*i/24;
+        ring[i]={.98f*std::cos(a),.6f*.98f*std::sin(a)};
+        if(i>1) tris.insert(tris.end(),{0u,i-1,i});
+    }
+    const auto area=LensBands::project(ring,24,tris.data(),unsigned(tris.size()),-1,1,-.6f,.6f);
+    expect(area.active(),"No lens cover");
+    const auto visible=[](unsigned x,unsigned y,unsigned w,unsigned h) {
+        // The polygon itself, a little inside the circle.
+        const float u=(2*(x+.5f)/w-1)/.98f,v=(2*(y+.5f)/h-1)/.98f;
+        return u*u+v*v<std::pow(std::cos(3.1415927f/24),2.f);
+    };
+    unsigned seed=7;
+    const auto random=[&]{seed=seed*1664525u+1013904223u;return seed>>8;};
+    // Blocks of colour at several depths, with holes in the eye's own
+    // geometry that only recovery can fill.
+    std::vector<float> native(W*H);
+    for(UINT y=0;y<H;y+=10) for(UINT x=0;x<W;x+=10) {
+        const uint32_t ink=0xff000000|(random()&0xffffff);
+        const float metres=float(3+random()%20);
+        const bool hole=random()%4==0;
+        for(UINT j=y;j<std::min(H,y+10);++j) for(UINT i=x;i<std::min(W,x+10);++i) {
+            f.rgb[j*W+i]=ink;
+            f.depth[j*W+i]=metres/100;
+            native[j*W+i]=hole?0:.08f/metres;
+        }
+    }
+    f.upload();
+    unsigned tested=0,filled=0;
+    for(unsigned i=0;i<2;++i) for(bool soften:{false,true}) {
+        const auto eye=pose(i?.032f:-.032f);
+        const auto draw=[&]{return f.render(eye,native,true,true,W,H,true,soften,nullptr,false,nullptr,false,false,true,true,i);};
+        f.lit.selectCover(i,nullptr);
+        const auto full=draw();
+        const auto bare=f.render(eye,native,false,true,W,H,true,soften);
+        expect(f.lit.selectCover(i,&area)<1,"Cover not used");
+        const auto cut=draw();
+        unsigned wrong=0;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) if(visible(x,y,W,H)) {
+            wrong+=full.at(x,y)!=cut.at(x,y);
+            filled+=full.at(x,y)!=bare.at(x,y);
+            ++tested;
+        }
+        if(wrong) std::printf("Eye %u, soft %d: %u pixels differ.\n",i,soften,wrong);
+        expect(!wrong,"Masked recovery or lighting changed a visible pixel");
+    }
+    expect(filled>5000,"The scene has nothing to recover");
+    // A world picture smaller than the headset image and one of equal size.
+    constexpr auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const UINT n=480;
+    for(UINT size:{320u,480u}) {
+        std::vector<uint32_t> noise(size_t(size)*size),old(size_t(n)*n,0xffff00ff);
+        for(auto& c:noise) c=0xff000000|(random()&0xffffff);
+        const auto image=f.input(format,noise.data(),size,size);
+        const auto resolve=[&](const LensBands* mask) {
+            f.lit.selectCover(0,mask);
+            auto output=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET,old.data());
+            auto staging=f.texture(n,n,format,0);
+            ComPtr<ID3D11RenderTargetView> target;
+            check(f.device->CreateRenderTargetView(output.Get(),nullptr,&target),"Resolve output");
+            f.lit.resolveWorld(f.ctx.Get(),target.Get(),n,n,image.Get(),size,size,nullptr);
+            return f.readback(output.Get(),staging.Get(),n,n);
+        };
+        const auto full=resolve(nullptr),cut=resolve(&area);
+        unsigned skipped=0;
+        for(UINT y=0;y<n;++y) for(UINT x=0;x<n;++x) {
+            if(visible(x,y,n,n)) expect(full.at(x,y)==cut.at(x,y),"Masked resolve changed a visible pixel");
+            else if(cut.at(x,y)!=full.at(x,y)) {
+                expect(cut.at(x,y)==0xff000000,"An older picture is left outside the lens");
+                ++skipped;
+            }
+        }
+        expect(skipped>n*n/20,"Resolve did not use the cover");
+    }
+    f.lit.selectCover(0,nullptr);
+    std::printf("PASS: recovery, lighting and resolve inside the lens, %u pixels identical, %u recovered.\n",tested,filled);
+}
 void worldResolve(Fixture& f) {
     WorldSurface scratch;
     const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -4085,6 +4168,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--lower-sky") {lowerSky(f);nearSky(f);return 0;}
+    if(command=="--lens") {visibleLens(f);lensPasses(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
     if(command=="--edge-projection") {edgeProjection(f);return 0;}
     if(command=="--sky-tiles"){skyTiles(f);return 0;}
