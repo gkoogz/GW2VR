@@ -5,6 +5,8 @@
 #include "OrbitCapture.h"
 #include "WorldPace.h"
 #include "StereoGpuTime.h"
+#include "EarlyFlush.h"
+#include <string>
 #include <iostream>
 namespace {
 // The owner's session of 24 December, 11:41:00, head thread on, 90 Hz: a
@@ -176,6 +178,21 @@ bool boundedWait() {
     }
     return true;
 }
+// Speed changes a rig can switch while the game runs. All start on.
+bool liveSwitches() {
+    std::string names;
+    bool allOn=true;
+    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
+    if(!allOn || names.find("early-flush ")==std::string::npos) return false;
+    if(vr::LiveSwitch::set("no such switch",false) || vr::LiveSwitch::set(nullptr,false)) return false;
+    if(!vr::live::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::live::earlyFlush.on()) return false;
+    // Switched off, the left eye is not handed over early: the context is not touched.
+    struct Trap {} trap;
+    const bool untouched=vr::EarlyFlush::left(reinterpret_cast<ID3D11DeviceContext*>(&trap))==0;
+    bool listedOff=false;
+    vr::LiveSwitch::each([&](const char* name,bool on){if(!std::strcmp(name,"early-flush")) listedOff=!on;});
+    return untouched && listedOff && vr::LiveSwitch::set("early-flush",true) && vr::live::earlyFlush.on();
+}
 bool stepTimes() {
     vr::StereoPacing p;
     vr::StereoPacing::Report r;
@@ -251,6 +268,7 @@ int main() {
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!stepTimes())return 36;
+    if(!liveSwitches())return 46;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;

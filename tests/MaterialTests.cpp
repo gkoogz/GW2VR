@@ -213,6 +213,18 @@ struct NameCoverTest {
                 shot[way]=bytes(out);
             }
             lab::ownWorld=true;
+            {   // A rig switches the own picture off while the game runs: the old route, the same eye.
+                expect(LiveSwitch::set("own-picture",false),"The own world picture has no switch");
+                eyes.lighting_.separated=true;eyes.lighting_.displayCurve=curve.view;
+                const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
+                const Image out(world,size,format,old.data());
+                const auto e=eye(0);
+                const unsigned own=eyes.ownResolves_;
+                eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                LiveSwitch::set("own-picture",true);
+                expect(eyes.ownResolves_==own,"The switched-off own world picture was still used");
+                expect(bytes(out)==shot[1],"The switched-off own world picture left another eye");
+            }
             eyes.lighting_.separated=false;eyes.lighting_.displayCurve=nullptr;
             size_t graded=0,differ=0;
             for(size_t i=0;i<shot[1].size();++i) {graded+=shot[0][i]!=shot[1][i];differ+=shot[1][i]!=shot[2][i];}

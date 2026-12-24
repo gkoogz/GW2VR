@@ -1,0 +1,52 @@
+#pragma once
+#include <atomic>
+#include <cstring>
+
+namespace vr {
+// A speed change that a test rig can turn off and on again while the game
+// runs, so that before and after are measured in the same minute, in the
+// same crowd, on the same card. Every switch starts on and the released
+// add-on never calls set(): there a switch costs one relaxed load.
+//
+// The rig's control file command "flag <name> 0|1" is one call:
+//     vr::LiveSwitch::set(name,value!=0)   // false: no switch of that name
+// and LiveSwitch::each() lists the names and states for its status file.
+//
+// A switch may only choose between two routes that both stay tested, and
+// the choice must be read where one pass or one pair begins.
+class LiveSwitch {
+    std::atomic<bool> on_{true};
+    const char* name_;
+    LiveSwitch* next_{};
+    static inline std::atomic<LiveSwitch*> first_{};
+public:
+    explicit LiveSwitch(const char* name) noexcept : name_(name) {
+        next_=first_.load();
+        while(!first_.compare_exchange_weak(next_,this)) {}
+    }
+    LiveSwitch(const LiveSwitch&)=delete;
+    LiveSwitch& operator=(const LiveSwitch&)=delete;
+    bool on() const noexcept {return on_.load(std::memory_order_relaxed);}
+    static bool set(const char* name,bool on) noexcept {
+        if(!name) return false;
+        for(auto* s=first_.load();s;s=s->next_) if(!std::strcmp(s->name_,name)) {
+            s->on_.store(on,std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    template<class F> static void each(F&& f) {
+        for(auto* s=first_.load();s;s=s->next_) f(s->name_,s->on());
+    }
+};
+namespace live {
+// Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
+inline LiveSwitch earlyFlush{"early-flush"};
+// Commit fda7c03: display-encoded materials drawn through a second view of
+// the eye picture. Off: a scratch target and a copy of the whole eye per pass.
+inline LiveSwitch plainView{"plain-view"};
+// Commit 8c57bc9: a world of full size drawn into the add-on's own picture.
+// Off: the last pass copies the headset picture and writes it back.
+inline LiveSwitch ownPicture{"own-picture"};
+} // namespace live
+} // namespace vr
