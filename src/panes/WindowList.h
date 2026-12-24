@@ -14,8 +14,25 @@ struct Entry{HWND window{};DWORD pid{},tid{};std::wstring title;bool iconic{},el
 using List=std::shared_ptr<const std::vector<Entry>>;       // most recently used first
 class Recent{
 public:
+    // Top first. Windows that are not known yet go behind the known ones.
     void seed(const std::vector<HWND>&);
     void front(HWND) noexcept;
-    void sort(std::vector<Entry>&) const;
+    void sort(std::vector<Entry>&) const;  // unknown ones last, in the order given
+private:
+    struct Key{HWND window{};DWORD pid{},tid{};
+               bool operator==(const Key& k) const noexcept {return window==k.window && pid==k.pid && tid==k.tid;}};
+    struct Mark{Key self,root;};           // a dialog stands for the window it belongs to
+    static Key key(HWND) noexcept;
+    static Mark mark(HWND) noexcept;
+    std::vector<Mark> marks_;              // last used first
 };
+
+// The questions to Windows. For the capture worker only: they never send a
+// message without a time limit, but may take milliseconds.
+std::vector<HWND> topFirst();              // every top-level window
+bool examine(HWND,Facts&) noexcept;        // false: it is gone
+bool describe(const Facts&,Entry&);        // with the title. Titles are never logged
+bool protectedPicture(HWND) noexcept;      // the program forbids pictures of it
+// Its icon, B8G8R8A8, premultiplied as Windows draws it. False: none.
+bool iconOf(HWND,unsigned& width,unsigned& height,std::vector<uint32_t>& pixels);
 } // namespace vr::pane
