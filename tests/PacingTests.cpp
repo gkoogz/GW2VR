@@ -5,6 +5,8 @@
 #include "OrbitCapture.h"
 #include "WorldPace.h"
 #include "StereoGpuTime.h"
+#include "EarlyFlush.h"
+#include <string>
 #include <iostream>
 namespace {
 // The owner's session of 24 December, 11:41:00, head thread on, 90 Hz: a
@@ -176,6 +178,21 @@ bool boundedWait() {
     }
     return true;
 }
+// Speed changes a rig can switch while the game runs. All start on.
+bool liveSwitches() {
+    std::string names;
+    bool allOn=true;
+    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
+    if(!allOn || names.find("early-flush ")==std::string::npos) return false;
+    if(vr::LiveSwitch::set("no such switch",false) || vr::LiveSwitch::set(nullptr,false)) return false;
+    if(!vr::live::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::live::earlyFlush.on()) return false;
+    // Switched off, the left eye is not handed over early: the context is not touched.
+    struct Trap {} trap;
+    const bool untouched=vr::EarlyFlush::left(reinterpret_cast<ID3D11DeviceContext*>(&trap))==0;
+    bool listedOff=false;
+    vr::LiveSwitch::each([&](const char* name,bool on){if(!std::strcmp(name,"early-flush")) listedOff=!on;});
+    return untouched && listedOff && vr::LiveSwitch::set("early-flush",true) && vr::live::earlyFlush.on();
+}
 bool stepTimes() {
     vr::StereoPacing p;
     vr::StereoPacing::Report r;
@@ -185,11 +202,16 @@ bool stepTimes() {
         // One bad frame decides the peak and hardly moves the mean.
         w.submit=i==50?61.f:11.f;
         w.held=i==20?7.f:0.f;
+        // Two pairs drew programs new to the driver. Their Flush is kept apart.
+        if(i==30) {w.newPrograms=3;w.flush=76.f;}
+        if(i==31) {w.newPrograms=1;w.flush=24.f;}
+        if(i==70) w.flush=6.f;
         if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
     }
     return r.submit.mean==11.5f && r.submit.peak==61 && r.maxSubmit==61 && r.wait.mean==2 && r.begin.peak==.5f &&
-        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.mean==.25f && r.acquire.peak==.125f &&
-        r.heldPairs==1 && r.maxHeld==7;
+        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.peak==76 && r.acquire.peak==.125f &&
+        r.heldPairs==1 && r.maxHeld==7 &&
+        r.firstUse.pairs==2 && r.firstUse.programs==4 && r.firstUse.mean()==50 && r.firstUse.peak==76 && r.firstUse.other==6;
 }
 bool holdDetails() {
     // A 400 ms absence from the display and eight short repeated pairs
@@ -231,14 +253,14 @@ bool cadence() {
 }
 // Work of one eye is the main pass plus what the later pass added.
 bool eyeDraws() {
-    struct Work {unsigned draws,direct,geometry,merged;uint64_t indices;double cpuMs;};
+    struct Work {unsigned draws,direct,geometry,merged;uint64_t indices;double cpuMs;unsigned eyeCopies,eyeCopiesSaved;};
     vr::scenery::InputEvidence a,sum;
-    const Work solids{100,60,30,20,5000,1.5},all{112,64,37,20,5600,1.9};
+    const Work solids{100,60,30,20,5000,1.5,1,0},all{112,64,37,20,5600,1.9,3,2};
     a.eye[0].issue(solids,Work{},false);
     a.eye[0].issue(all,solids,true);
     sum.add(a);sum.add(a);
     const auto& e=sum.eye[0];
-    return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 &&
+    return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 && e.copies==6 && e.saved==4 &&
            std::abs(e.record-3.8f)<.001f && std::abs(e.peak-1.9f)<.001f && !sum.eye[1].draws;
 }
 int main() {
@@ -246,6 +268,7 @@ int main() {
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!stepTimes())return 36;
+    if(!liveSwitches())return 46;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;

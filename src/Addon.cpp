@@ -316,11 +316,11 @@ struct Addon {
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
                 const auto& g=axis::grip;
-                char note[420];
+                char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (of these beside its text %u), world %u (of these with no picture to ask %u). Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.worlds.load(),g.unseen.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
@@ -417,6 +417,7 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::smoothEdges=settings.smoothEdges;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -618,9 +619,10 @@ struct Addon {
             // "Submission" above is this xrEndFrame time. The OpenXR runtime
             // decides how long that call blocks, our drawing does not.
             const auto& w=windowStats;
-            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms.",
+            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms. Pairs that drew new shader programs %u (%u programs), their flush %.2f/%.2f, peak flush of all other pairs %.2f.",
                 w.serial,w.wait.mean,w.wait.peak,w.begin.mean,w.begin.peak,w.prepare.mean,w.prepare.peak,w.eyes.mean,w.eyes.peak,
-                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld);
+                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
+                w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
             if(apart.active && apart.serial) {
                 std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
@@ -694,6 +696,11 @@ struct Addon {
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
+                    windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
@@ -725,10 +732,10 @@ struct Addon {
                 // Per pair. Direct draws have no geometry shader between the
                 // game's vertices and the eye.
                 const float n=float(windowStats.intervals);
-                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f.",
+                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f. Whole eye copies made / avoided L %.1f/%.1f R %.1f/%.1f.",
                     windowStats.serial,l.draws/n,l.direct/n,l.geometry/n,l.retained/n,l.late/n,
                     r.draws/n,r.direct/n,r.geometry/n,r.retained/n,r.late/n,
-                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak);
+                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak,l.copies/n,l.saved/n,r.copies/n,r.saved/n);
                 api->Log(LOGL_INFO,title,line);
             }
             if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
@@ -822,6 +829,7 @@ struct Addon {
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
+        axis::ringHold.enabled=settings.aimHold;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -971,6 +979,11 @@ struct Addon {
                         snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
                             menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
                             a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(const auto& ring=axis::ringHold;ring.armed) {
+                        snprintf(msg,sizeof msg,"Ring holds. Skill keys that rested the camera %u, ended by a click %u, by the same key or Escape %u, camera starts held back %u.",
+                            ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(castDrift.lag[0].count) {
@@ -1773,6 +1786,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::smoothEdges=a.settings.smoothEdges;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

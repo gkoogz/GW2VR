@@ -262,7 +262,44 @@ void manual() {
     f=begin();
     const auto turn=f.update(head(1,12.),clockMs(1),2,anchor,0.,anchor,20.);
     require(!turn.failure && turn.dx<0,"Expected a calibrated left command");
-    stopped(f,f.update(head(2,12.),clockMs(2),3,anchor-4.*rad,0.,anchor,20.),"Opposite manual movement ignored");
+    // Three ticks may be the camera running on by itself. Nothing is sent
+    // into them, and movement that goes on is somebody else's camera.
+    double yaw=anchor;
+    for(int i=2;i<=4;++i) {
+        yaw-=4.*rad;
+        const auto left=f.update(head(i,12.),clockMs(i),i+1,yaw,0.,anchor,20.);
+        require(!left.dx && !left.dy && !left.failure && left.foreign,"Steered into a camera that moves by itself");
+    }
+    stopped(f,f.update(head(5,12.),clockMs(5),6,yaw-4.*rad,0.,anchor,20.),"Opposite manual movement ignored");
+}
+// A turn key took the resting camera along with the character. The game has
+// our button now, but its camera runs on for a few frames against the way
+// back. Without the allowance (as before) that ended the orbit at once.
+void movingAtStart(double blend) {
+    constexpr double gain=.2394,first=8.;
+    const double tail[]{0,0,5.5,3.2,1.2,.4};
+    int stoppedAt[2]{},left=0;
+    double final=0;
+    for(const bool allowed:{false,true}) {
+        CameraDrive d;
+        require(d.start(anchor,wrap(anchor+first*rad),0.,-gain*rad,-gain*rad,startMs,head(0)),"Displaced drive failed to start");
+        d.filtered=true;
+        if(!allowed) d.foreign=3;
+        double camera=first,queue=0;
+        for(int i=1;i<=90 && !stoppedAt[allowed];++i) {
+            const double delta=queue*blend; queue-=delta;camera+=delta;
+            if(i<6) camera+=tail[i];
+            const auto m=d.update(head(i),clockMs(i),i,wrap(anchor+camera*rad),0,anchor,67.);
+            if(m.failure) {stoppedAt[allowed]=i;break;}
+            require(!m.foreign || (!m.dx && !m.dy),"Sent counts into a camera that moves by itself");
+            queue-=m.dx*gain;
+        }
+        if(allowed) {left=int(d.foreign);final=camera;}
+    }
+    std::printf("Camera still turning at the start, blend %.3f. Before: orbit ended at tick %d. Now: %d ticks left out, ended %d, final error %.2f deg.\n",
+                blend,stoppedAt[0],left,stoppedAt[1],final);
+    require(stoppedAt[0]>=2 && stoppedAt[0]<=4,"The old failure is no longer reproduced");
+    require(!stoppedAt[1] && left>=1 && left<=3 && std::abs(final)<.6,"Orbit did not survive a camera that ran on at the start");
 }
 
 void gainMismatch() {
@@ -437,7 +474,14 @@ void duplicateFeedback() {
     quiet(f.update(pose,now+6,78,wrap(anchor+dx),dy,anchor,48.,0.,1.006),
           "Repeated camera tick issued a command");
     require(f.x.pending==remain,"Repeated camera tick consumed motion twice");
-    stopped(f,f.update(pose,now+11,79,wrap(anchor+dx-7*rad),dy,anchor,48.,0.,1.011),
+    // The start of an orbit allows three such ticks, with nothing sent.
+    double away=dx;
+    for(uint32_t tick=79;tick<82;++tick) {
+        away-=7*rad;
+        const auto m=f.update(pose,now+11+(tick-79)*5,tick,wrap(anchor+away),dy,anchor,48.,0.,1.011+(tick-79)*.005);
+        require(!m.dx && !m.dy && !m.failure && m.foreign && f.commands==count,"Independent turn was answered with counts");
+    }
+    stopped(f,f.update(pose,now+26,82,wrap(anchor+away-7*rad),dy,anchor,48.,0.,1.026),
             "Independent turn while reusing a pose escaped detection");
 
     auto stalled=begin();
@@ -690,6 +734,7 @@ int main() {
     test("partial delivery after a turn",partialDelivery);
     test("camera sensitivity mismatch",gainMismatch);
     test("manual override",manual);
+    for(double blend:{.29,.335,.46}) test("camera still turning at the start",[&]{movingAtStart(blend);});
     test("batched camera updates",batchedFeedback);
     for(double gain:{.09,.15,.2394,.28}) for(double blend:{.27,.335,.46,1.})
         test("first turn",[&]{firstTurn(gain,blend);});

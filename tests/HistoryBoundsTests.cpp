@@ -2,6 +2,7 @@
 // same retained meshes, after their source bounds are known. No game or XR.
 #define GW2VR_TEST_VISIBILITY
 #include "NativeStereo.h"
+#include <chrono>
 #include <cstdio>
 #include <numeric>
 #include <random>
@@ -219,6 +220,70 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
                 pack?"ranged":"plain",views,ready,skips,history.size()*2*views,
                 static_cast<unsigned long long>(gpu.w)*gpu.h*views);
     expect(ready==14 && skips>views*3,"No significant culling");
+}
+// The driver builds a survey program the first time it is drawn, inside the
+// Flush of that pair. Scenery whose every mesh has a vertex program of its own
+// must not bring them all in one packet. Same pictures, same bounds in the end.
+void firstPrograms(Device& gpu,const Fixture& f,bool hardware) {
+    constexpr unsigned kinds=6;
+    const unsigned rounds=hardware?3:1;
+    // A real driver remembers a program across runs. Give it new ones.
+    unsigned salt=hardware?unsigned(GetTickCount64()%900000)+1000:7;
+    double worst[2]{};
+    unsigned most[2]{},total[2]{},measured[2]{};
+    for(unsigned round=0;round<rounds;++round) for(unsigned way=0;way<2;++way) {
+        scenery::HistoryBounds::firstUseBudget=way?1:48;
+        const std::vector<Snapshot> front{f.panel({0,-.5f,2},.31f,.5f,blue)};
+        std::vector<Snapshot> history;
+        for(unsigned k=0;k<kinds;++k) {
+            auto s=f.panel({-.9f+.36f*k,.1f*k,-3},.8f,1,k&1?green:red,9);
+            const std::string source="#define VARIANT "+std::to_string(++salt)+R"(
+                cbuffer Camera:register(b0) {float4 base,tint,shape;};
+                struct V {float4 pos:SV_Position;float4 color:TEXCOORD0;};
+                V main(float3 p:POSITION) {
+                    V v;
+                    p=base.xyz+p*shape.xyz;
+                    float w=40*p.z;
+                    v.pos=float4(p.x*32,p.y*(40/.7),w-4*shape.w,w);
+                    v.color=tint*float4(1-(VARIANT%1024)*1e-5,1-(VARIANT/1024)*1e-5,1,1);
+                    return v;
+                }
+            )";
+            auto program=std::make_shared<Program>();
+            program->code=compile(source.c_str(),"vs_5_0");
+            s.vs=program;
+            history.push_back(std::move(s));
+        }
+        NativeStereo base,test;
+        for(auto* scene:{&base,&test}) {
+            init(gpu,*scene,front);
+            append(gpu,*scene,history);
+        }
+        base.ordinaryReplay=true;
+        test.testSmallBounds=true;
+        unsigned ready=0;
+        for(unsigned i=0;i<36;++i) {
+            test.beginPair(100+i*10);
+            const auto start=std::chrono::steady_clock::now();
+            test.measureHistory(gpu.c.Get());
+            gpu.c->Flush();
+            worst[way]=std::max(worst[way],std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+            if(hardware) Sleep(30);
+            const Eye e=view(float(140+i*11%80),i&1);
+            expect(gpu.image(base,e)==gpu.image(test,e),"Spreading the survey changed a color or depth sample");
+            ready=test.submission().historyMeasured;
+        }
+        most[way]=std::max(most[way],test.surveyMostFirstUses());
+        total[way]+=test.surveyFirstUses();
+        measured[way]+=ready;
+    }
+    scenery::HistoryBounds::firstUseBudget=1;
+    std::printf("Survey programs new to the driver (%s), %u rounds of %u: most in one packet %u before, %u now; all drawn %u / %u; measured in the last view %u / %u; worst survey hand-over %.2f ms before, %.2f ms now.\n",
+                hardware?"real card":"WARP",rounds,kinds,most[0],most[1],total[0],total[1],measured[0],measured[1],worst[0],worst[1]);
+    expect(most[0]>=3,"The fixture never brought several new survey programs in one packet");
+    expect(most[1]==1,"More than one new survey program in one packet");
+    expect(total[0]==total[1] && total[1]>=3*rounds,"A survey program was never drawn");
+    expect(measured[0]==measured[1] && measured[1],"Spreading the survey lost bounds");
 }
 void oneEye(Device& gpu,const Fixture& f) {
     // The same red patch is to the right of the left-eye frustum only.
@@ -473,6 +538,7 @@ int main(int argc,char** argv) try {
     planes();
     triangleProof(gpu,f,hardware);
     replay(gpu,f,true,hardware);
+    firstPrograms(gpu,f,hardware);
     if(!hardware) {
         replay(gpu,f,false,false);
         oneEye(gpu,f);

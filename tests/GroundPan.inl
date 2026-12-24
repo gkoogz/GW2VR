@@ -18,10 +18,13 @@ static void checkPan() {
             std::printf("Ground %s. Samples %d, mean %.4f m, peak %.4f m, over 25 cm %d, default range %d.\n",
                         name,count,sum/count,worst,miss,reset);
         }
-    } slow,fast,orbit;
+    } slow,fast,orbit,ahead[3];
     std::vector<float> data(PointerRect::maxSide*PointerRect::maxSide);
-    for(int mode=0;mode!=3;++mode)for(int trial=0;trial!=6;++trial) {
-        auto& score=mode==0?slow:mode==1?fast:orbit;
+    // label 1: the camera report runs one game tick ahead of the draws, as
+    // in the game, and nothing told the pointer which camera drew the depth.
+    for(int label=0;label!=2;++label)for(int mode=0;mode!=3;++mode)for(int trial=0;trial!=6;++trial) {
+        auto& score=label?ahead[mode]:mode==0?slow:mode==1?fast:orbit;
+        struct Drawn {float f[3],up[3],p[3],cs,ss;bool valid;} drawn{};
         const float degrees=mode==0?1.f:(trial%3+1)*1.5f+1;
         const float slope=trial<3?0.f:.06f;
         PointerAim aim;
@@ -55,6 +58,13 @@ static void checkPan() {
                 const float dz=f[2]+ax*ss+ay*up[2],dy=f[1]+ay*up[1];
                 return (p[1]-slope*p[2])/std::max(.001f,slope*dz-dy);
             };
+            // The same ground in the picture of the tick before.
+            const auto older=[&](float ax,float ay) {
+                const auto& d=drawn;
+                const float dz=d.f[2]+ax*d.ss+ay*d.up[2],dy=d.f[1]+ay*d.up[1];
+                return (d.p[1]-slope*d.p[2])/std::max(.001f,slope*dz-dy);
+            };
+            const bool stale=label && drawn.valid;
             const float inv=previous.serial?crop.read(previous.u,previous.v):-1.f;
             aim.update(5000+22*step,camera,lens,feet,u,v,inv,true,&previous,seat,step+1,&crop,&view);
             const auto map=aim.mapping();
@@ -96,14 +106,21 @@ static void checkPan() {
                 const float ay=(1-2*(box.top+j+.5f)/height)*lens.tanY;
                 for(int i=0;i<box.cols;++i) {
                     const float ax=(2*(box.left+i+.5f)/width-1)*lens.tanX;
-                    data[j*box.cols+i]=std::min(1.f,ground(ax,ay)/farZ);
+                    data[j*box.cols+i]=std::min(1.f,(stale?older(ax,ay):ground(ax,ay))/farZ);
                 }
             }
+            drawn={{f[0],f[1],f[2]},{up[0],up[1],up[2]},{p[0],p[1],p[2]},cs,ss,true};
         }
     }
     slow.show("slow pan");fast.show("fast pan");orbit.show("orbit");
+    ahead[0].show("slow pan, depth a tick older than its camera");
+    ahead[1].show("fast pan, depth a tick older than its camera");
+    ahead[2].show("orbit, depth a tick older than its camera");
     for(const auto& group:{slow,fast,orbit}) {
         REQUIRE(group.count==1080 && !group.miss && !group.reset);
         REQUIRE(group.worst<.06f && group.sum/group.count<.02);
     }
+    // Without the draws' own camera the ring may sit a hand's width off, no more.
+    for(const auto& group:ahead)
+        REQUIRE(group.count==1080 && !group.miss && !group.reset && group.worst<.15f && group.sum/group.count<.06);
 }

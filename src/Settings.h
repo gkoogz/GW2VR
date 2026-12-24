@@ -68,6 +68,7 @@ struct Settings {
     DeskWindow::Place keyboardPlace;
     bool keyboardAuto = false; // Find the place from typing hands. The place above holds until then.
     bool smoothMotion = true; // Fill the time between two poses of the game.
+    bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
 
     // Version 4 fields, stored by name in settings.ini.
@@ -85,6 +86,7 @@ struct Settings {
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
     unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
+    bool aimHold = false;       // Rest the camera from a skill key until its ring is placed.
     bool headThread = false;    // Experimental: own thread and rate for head motion.
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.

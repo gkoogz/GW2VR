@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d11.h>
+#include "LiveSwitch.h"
 #include <chrono>
 
 namespace vr {
@@ -14,6 +15,7 @@ struct EarlyFlush {
     // The time the call took in ms, for the "flush" figure of the log.
     static float left(ID3D11DeviceContext* ctx) noexcept {
         using Clock=std::chrono::steady_clock;
+        if(!live::earlyFlush.on() || !ctx) return 0;
         const auto start=Clock::now();
         ctx->Flush();
         return std::chrono::duration<float,std::milli>(Clock::now()-start).count();

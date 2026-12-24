@@ -1,5 +1,6 @@
 #pragma once
 #include "EyeResolution.h"
+#include "PlainView.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -15,13 +16,19 @@ class WorldSurface {
         bool create(ID3D11Device* device,DXGI_FORMAT format,EyeExtent extent) noexcept {
             if(!extent.valid() || extent.width>maxEyeSide || extent.height>maxEyeSide)return false;
             D3D11_TEXTURE2D_DESC d{};
-            d.Width=extent.width;d.Height=extent.height;d.Format=format;
+            // No fixed type, like a headset picture: materials that write
+            // display values draw into it without a copy (PlainView.h).
+            d.Width=extent.width;d.Height=extent.height;d.Format=withoutType(format);
             d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
             d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
+            D3D11_RENDER_TARGET_VIEW_DESC target{};
+            target.Format=format;target.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+            D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+            read.Format=format;read.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;read.Texture2D.MipLevels=1;
             if(FAILED(device->CreateTexture2D(&d,nullptr,&image)) ||
-               FAILED(device->CreateRenderTargetView(image.Get(),nullptr,&color)) ||
-               FAILED(device->CreateShaderResourceView(image.Get(),nullptr,&view)))return false;
+               FAILED(device->CreateRenderTargetView(image.Get(),&target,&color)) ||
+               FAILED(device->CreateShaderResourceView(image.Get(),&read,&view)))return false;
             size=extent;
             return true;
         }

@@ -24,6 +24,8 @@
 #include "EyeOwners.h"
 #include "LateTrace.h"
 #include "OrbitCapture.h"
+#include "PlainView.h"
+#include "FirstUse.h"
 #include "good_render.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -70,6 +72,9 @@ public:
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
         unsigned backgroundCopies{},direct{};
+        // Whole eye pictures moved to or from the scratch target, and those
+        // a picture without a fixed type made unnecessary.
+        unsigned eyeCopies{},eyeCopiesSaved{};
         unsigned historyCandidates{},historyMeasured{},outside{};
         uint64_t historyIndices{},outsideIndices{};
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
@@ -759,6 +764,7 @@ private:
             if(links_->get(code.data(),code.size(),link,kind))
                 check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
                                                     link.bytecode->GetBufferSize(),nullptr,&stage));
+            if(stage) FirstUse::count();
             return stage;
         };
         if(use==LinkUse::CurrentOnly) try {
@@ -791,6 +797,7 @@ private:
                 const UINT stride=16;
                 device_->CreateGeometryShaderWithStreamOutput(link.bytecode->GetBufferPointer(),
                     link.bytecode->GetBufferSize(),&entry,1,&stride,1,0,nullptr,&cached->paired);
+                if(cached->paired) FirstUse::count();
             } catch(...) {} // Ordinary rendering remains available.
         }
         d.paired=cached->paired;
@@ -1458,6 +1465,9 @@ public:
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
+    // Survey programs drawn for the first time: all so far, and the most in one packet.
+    unsigned surveyFirstUses() const noexcept {return bounds_?bounds_->firstUses():0;}
+    unsigned surveyMostFirstUses() const noexcept {return bounds_?bounds_->mostFirstUses():0;}
     // Only the private XR thread calls this, once before both eyes. First
     // accept outstanding results, then sample at most one retained angle.
     // Extra VS work only pays for large, reused side/rear packets. The
@@ -2301,12 +2311,22 @@ public:
         // Match the source shader's plain UNORM output convention. Writing
         // display values through an sRGB view would encode them a second time.
         Ptr<ID3D11Resource> destination;
+        Ptr<ID3D11RenderTargetView> plain;
         if(displayEncoded_ && !reflected && !privateDepth) {
             D3D11_RENDER_TARGET_VIEW_DESC view{};
             rt->GetDesc(&view);
             const auto fmt=view.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM :
                            view.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_UNKNOWN;
             if(fmt!=DXGI_FORMAT_UNKNOWN && view.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) {
+                rt->GetResource(&destination);
+                plain=plainView(device_.Get(),destination.Get(),fmt);
+            }
+            if(plain) {
+                // Same memory, same numbers, no copy of the eye.
+                rt=plain.Get();
+                destination.Reset();
+                submission_.eyeCopiesSaved+=effectsOnly || transmission ? 2 : 1;
+            } else if(destination) {
                 if(!encoded_ || encodedFormat_!=fmt) {
                     D3D11_TEXTURE2D_DESC output{};
                     output.Width=w;output.Height=h;
@@ -2318,7 +2338,6 @@ public:
                     check(device_->CreateRenderTargetView(tex.Get(),nullptr,&target));
                     encoded_=tex;encodedTarget_=target;encodedFormat_=fmt;
                 }
-                rt->GetResource(&destination);
                 rt=encodedTarget_.Get();
             }
         }
@@ -2332,6 +2351,7 @@ public:
                                        D3D11_CLEAR_DEPTH|(tagSource?D3D11_CLEAR_STENCIL:0),0,0);
         } else if(destination) {
             ctx->CopySubresourceRegion(encoded_.Get(),0,0,0,0,destination.Get(),0,nullptr);
+            ++submission_.eyeCopies;
         }
 #ifdef GW2VR_FRAME_AUDIT
         // Display-encoded programs draw into a private UNORM scratch
@@ -2778,7 +2798,10 @@ public:
         ctx->PSSetShaderResources(0,16,blank);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
-        if(destination) ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
+        if(destination) {
+            ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
+            ++submission_.eyeCopies;
+        }
         submission_.cpuMs+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     }
 };

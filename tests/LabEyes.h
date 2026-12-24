@@ -6,6 +6,7 @@
 #include "NativeStereo.h"
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
+#include "EdgeSmooth.h"
 #include "SceneAngles.h"
 #include "Heading.h"
 #include "SceneGate.h"
@@ -40,6 +41,13 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
+// Soften the staircases on edges of the finished world, as the game does
+// on the monitor. The counts say whether that really happened.
+inline std::atomic<bool> smoothEdges{};
+inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
+// Of the smoothed pictures, those that were smoothed at the smaller size
+// of the world, before they were enlarged for the headset.
+inline std::atomic<unsigned long long> edgesBeforeEnlarging{};
 inline std::atomic<bool> scanAllPixels{true};
 // Keep the previous scene while the draws of a new one dispute its camera.
 // Off, because a scene that is never displayed breaks the chain of poses:
@@ -99,6 +107,8 @@ inline std::atomic<float> orbitMetres{},closer{};
 inline std::atomic<bool> liveFront{},frontHeld{},frontStopped{};
 inline std::atomic<bool> levelHorizon{true};
 inline std::atomic<bool> hasLighting{}, continuous{}, extendSky{true};
+// Draw a world of full size into the add-on's own picture (see Eyes::ownPicture).
+inline std::atomic<bool> ownWorld{true};
 inline std::atomic<unsigned> staleAfterMs{650};
 // Last sequence belonging to the previous uninterrupted view of the map.
 inline std::atomic<unsigned> mapThrough{};
@@ -196,6 +206,7 @@ class Eyes {
     Sample lighting_,nextLight_;
     study::Recorder record_;
     LitStereo lit_;
+    EdgeSmooth edges_;
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
@@ -632,6 +643,7 @@ public:
         record_.abort();
         solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
+        for(auto& picture:own_) picture={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
@@ -1098,6 +1110,27 @@ public:
     std::function<void(ID3D11ShaderResourceView*)> beforeWater;
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
+    // The last pass of the world, the display response, reads the whole eye
+    // and writes it again. In the headset picture itself that takes a copy
+    // of the eye to read from. From a picture of the add-on's own it goes
+    // straight into the headset picture, as a scaled world already does
+    // (LitStereoTests finishRoutes: the same colours). That picture has no
+    // fixed type, so display-encoded materials need no copies either,
+    // whatever kind of picture the headset software hands out. Eyes of one
+    // size share one picture.
+    WorldSurface own_[2];
+    unsigned ownResolves_{};
+    WorldSurface::Target ownPicture(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,unsigned index) noexcept {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rt->GetDesc(&view);
+        if(view.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice || index>=2) return {};
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        const EyeSizePair sizes{{{w,h},{w,h}}};
+        unsigned use=index;
+        for(unsigned k=0;k<2;++k) if(const auto t=own_[k].get(0);t.view && t.size==sizes.eye[0]) {use=k;break;}
+        return own_[use].prepare(device.Get(),view.Format,sizes) ? own_[use].get(0) : WorldSurface::Target{};
+    }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
@@ -1105,6 +1138,13 @@ public:
         if(index>=2) return;
         auto* display=rt;
         const UINT outputW=w,outputH=h;
+#ifndef GW2VR_EYE_AUDIT // the audit records the eye before its display response, in place
+        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && live::ownPicture.on() && mode_ && hasLighting &&
+           lit_.canResolve() && lit_.grades(lighting_)) {
+            scene=ownPicture(ctx,rt,w,h,index);
+            ownResolves_+=scene.view!=nullptr;
+        }
+#endif
         if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
@@ -1471,6 +1511,7 @@ public:
 #endif
         }
         passMark(12,index);
+        bool smooth=smoothEdges.load(std::memory_order_relaxed),smoothed=false;
         if(scene.view) {
             // Preserve the world-sized intermediate even if the submitted
             // eye is larger. Arming the recorder must not change quality.
@@ -1481,6 +1522,17 @@ public:
                 parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
                     lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),scene.view,
                     nullptr,nullptr,&lit_.lightObservations());
+            }
+            // A world drawn smaller than the eye is smoothed before it is
+            // enlarged. Enlarged, each step of a staircase is several
+            // soft pixels wide, which no longer counts as an edge, and
+            // the passes would run on all pixels of the eye for nothing.
+            if(smooth && (w!=outputW || h!=outputH)) {
+                smoothed=edges_.apply(ctx,rt);
+                ++(smoothed?edgesSmoothed:edgesRefused);
+                if(smoothed) ++edgesBeforeEnlarging;
+                smoothMark();
+                smooth=false;
             }
             lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
             rt=display;w=outputW;h=outputH;
@@ -1497,6 +1549,12 @@ public:
             }
         }
         passMark(13,index);
+        // The world is finished and the interface not yet drawn: its
+        // letters must stay as sharp as they are.
+        if(smooth) {
+            ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
+            smoothMark();
+        }
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");

@@ -1492,7 +1492,10 @@ int main(int argc,char** argv) try {
             visible.eye(eye,bytes,w,h,pitch);
         });
     }
-    const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off ||
+    // The same run with the edges of the finished eyes smoothed.
+    const bool edges=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-edges");
+    vr::lab::smoothEdges=edges;
+    const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off || edges ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
     const bool native=argc==2 && (live.refresh || !std::strcmp(argv[1],"--player-hardware"));
     if(live.refresh) {
@@ -1522,6 +1525,12 @@ int main(int argc,char** argv) try {
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());
+    {
+        const auto smoothed=vr::lab::edgesSmoothed.load(),refused=vr::lab::edgesRefused.load();
+        if(edges) std::printf("Edges smoothed on %llu finished eyes, refused on %llu.\n",smoothed,refused);
+        expect(edges ? smoothed>0 && !refused : !smoothed && !refused,
+               edges ? "The finished eyes were not smoothed" : "Edges were smoothed without the switch");
+    }
     if(ledger::observer) {
         ledger::observer->stop();
         expect(!ledger::observer->stopped(),"worker failed during a Geometry transition");
