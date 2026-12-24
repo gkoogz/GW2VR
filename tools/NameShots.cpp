@@ -1,7 +1,7 @@
 // Draws the names of a recorded game frame for one eye, with the shipped
 // capture and compositor. The recordings hold GW2's own UI draws, never its
 // letter textures: those are recovered from the picture.
-//   NameShots cost <labels>    GPU time of the names of both eyes
+//   NameShots cost <labels> [warp] [panels]    GPU time of the names, or of the whole interface, of both eyes
 //   NameShots <recording without extension> <out.ppm> [x0 y0 x1 y1 scale] [right up forward] [cover] [black]
 #include "HudDraw.h"
 #include "HudExtract.h"
@@ -138,8 +138,8 @@ std::vector<uint16_t> written(int width,int height) {
     return out;
 }
 // A crowd of names with a bar each, seen with the lens of a headset.
-int cost(unsigned labels) {
-    constexpr unsigned side=2560;
+int cost(unsigned labels,bool software,bool panels) {
+    const unsigned side=software?640:2560,turns=software?2:32;
     auto f=std::make_shared<HudFrame>();
     f->width=w;f->height=h;f->nameRows=h;f->namePass=true;f->letterWidth=512;f->letterRows=256;
     f->lens={1.1f,1.1f*h/w};f->generation=1;f->sequence=1;f->time=f->decodedMs=GetTickCount64();
@@ -157,6 +157,10 @@ int cost(unsigned labels) {
         f->labels.push_back(q);
     }
     f->nativeLabels=labels;
+    if(panels) { // all of the screen half covered
+        for(size_t i=0;i<size_t(w)*h;++i)art[i]=0x80402010;
+        for(unsigned y=0;y<h;y+=4)for(unsigned x=0;x<w;x+=4)f->artwork.mark(x/4,y/4);
+    }
     Sample sample;sample.hud=f;sample.info.cameraOnly=true;sample.info.width=w;sample.info.height=h;sample.info.generation=1;
     const auto texture=image(w,f->rows(),art.data(),4*w,DXGI_FORMAT_R8G8B8A8_UNORM,nullptr,&sample.hudColor);
     Target rt;View depth;
@@ -164,7 +168,7 @@ int cost(unsigned labels) {
     std::vector<float> z(size_t(side)*side);
     for(size_t i=0;i<z.size();++i)z[i]=.08f/(4+float(i/7%60));
     const auto scenery=image(side,side,z.data(),4*side,DXGI_FORMAT_R32_FLOAT,nullptr,&depth);
-    Settings s;s.gameHud=false;s.worldLabels=true;s.nameSize=100;s.worldScale=1;
+    Settings s;s.gameHud=panels;s.worldLabels=true;s.nameSize=100;s.worldScale=1;
     HudDraw draw;
     ComPtr<ID3D11Query> clock,at[2];
     D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
@@ -173,15 +177,15 @@ int cost(unsigned labels) {
     for(unsigned mode=0;mode<3;++mode) {
         lab::nameCover=mode;
         std::vector<double> gpu,cpu;
-        for(unsigned n=0;n<150;++n) {
+        for(unsigned n=0;n<(software?20u:150u);++n) {
             f->time=f->decodedMs=GetTickCount64();
             const auto pair=draw.prepare(c.Get(),sample,s,f->time);
-            if(!pair.names)throw std::runtime_error("Names were not accepted");
+            if(!pair.names || pair.hud!=panels)throw std::runtime_error("Names were not accepted");
             LARGE_INTEGER from,to,rate;QueryPerformanceFrequency(&rate);
             c->Begin(clock.Get());c->End(at[0].Get());
             QueryPerformanceCounter(&from);
             // Sixteen pairs, one alone ends before the clock of the card rises.
-            for(int i=0;i<32;++i) {
+            for(unsigned i=0;i<turns;++i) {
                 Eye eye;eye.left=eye.down=-1.1f;eye.right=eye.up=1.1f;eye.position[0]=i&1?.032f:-.032f;
                 const HudDraw::Scene scene{depth.Get(),eye,true};
                 if(!draw.draw(c.Get(),rt.Get(),side,side,eye,eye,f->camera,pair,0,&scene))throw std::runtime_error("No names");
@@ -192,8 +196,8 @@ int cost(unsigned labels) {
             while(c->GetData(clock.Get(),&freq,sizeof freq,0)!=S_OK)Sleep(0);
             for(int i=0;i<2;++i)while(c->GetData(at[i].Get(),&t[i],sizeof t[i],0)!=S_OK)Sleep(0);
             if(freq.Disjoint || !freq.Frequency)continue;
-            gpu.push_back(1000.*double(t[1]-t[0])/double(freq.Frequency)/16);
-            cpu.push_back(1000.*double(to.QuadPart-from.QuadPart)/double(rate.QuadPart)/16);
+            gpu.push_back(1000.*double(t[1]-t[0])/double(freq.Frequency)*2/turns);
+            cpu.push_back(1000.*double(to.QuadPart-from.QuadPart)/double(rate.QuadPart)*2/turns);
         }
         if(gpu.empty())return 4;
         std::sort(gpu.begin(),gpu.end());std::sort(cpu.begin(),cpu.end());
@@ -206,7 +210,10 @@ int cost(unsigned labels) {
 
 int main(int argc,char** argv) try {
     if(argc<3)return 2;
-    if(!std::strcmp(argv[1],"cost"))return test::create(false,nullptr,0,&d,&c)?cost(unsigned(std::atoi(argv[2]))):77;
+    if(!std::strcmp(argv[1],"cost")){
+        const auto has=[&](const char* word){return std::any_of(argv+3,argv+argc,[&](const char* a){return !std::strcmp(a,word);});};
+        return test::create(has("warp"),nullptr,0,&d,&c)?cost(unsigned(std::atoi(argv[2])),has("warp"),has("panels")):77;
+    }
     const std::string prefix=argv[1];
     const auto number=[&](int i,float other){return argc>i?float(std::atof(argv[i])):other;};
     const float crop[]{number(3,0),number(4,0),number(5,w),number(6,h)},scale=number(7,1);
