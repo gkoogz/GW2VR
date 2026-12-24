@@ -33,6 +33,8 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion);
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
+    at("hudForward",&s.hudForward); at("seat.right",&s.seatShift.right);
+    at("seat.up",&s.seatShift.up); at("seat.forward",&s.seatShift.forward);
     at("menus",&s.menus); at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
     at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
     at("horizontal",&s.horizontal);
@@ -161,6 +163,8 @@ void Settings::clamp() {
     hudSize=safe(hudSize,HudPlacement::minSize,HudPlacement::maxSize,defaults.hudSize);
     skillDrop=safe(skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,defaults.skillDrop);
     hudCurve=safe(hudCurve,0.f,100.f,defaults.hudCurve);
+    hudForward=safe(hudForward,HudPlacement::nearest,HudPlacement::farthest,0.f);
+    for(auto* v:{&seatShift.right,&seatShift.up,&seatShift.forward}) *v=safe(*v,-SeatShift::limit,SeatShift::limit,0.f);
     nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);

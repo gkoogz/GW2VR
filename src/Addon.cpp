@@ -351,6 +351,7 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::seatShift=settings.seatShift;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -1670,6 +1671,7 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::seatShift=a.settings.seatShift;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

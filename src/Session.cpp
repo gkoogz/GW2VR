@@ -439,7 +439,7 @@ struct Runtime {
         if(!screen.init(device.Get())) return;
         CurvedScreen::Sheet sheet;
         const auto place=[&] {
-            sheet.panel=HudPlacement::fit(float(sheet.width)/sheet.height,settings.hudSize,settings.skillDrop,settings.hudCurve);
+            sheet.panel=HudPlacement::fit(float(sheet.width)/sheet.height,settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
             sheet.scale=settings.worldScale;
         };
         if(menus && stage.pane<1 && windows.sheet(sheet)) {
@@ -570,7 +570,7 @@ struct Runtime {
         if(settings.worldCursor && frame.info.height) {
             if(!overlay.panel.halfWidth)
                 overlay.panel=HudPlacement::fit(float(frame.info.width)/frame.info.height,
-                    settings.hudSize,settings.skillDrop,settings.hudCurve);
+                    settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
             overlay.aim(frame.info,desk[0],desk[1]);
             if(rig.time && settings.gameHud)
                 rig.ui=PointerPanel::locate(overlay.panel,desk[0],desk[1],settings.worldScale);
@@ -786,7 +786,7 @@ struct Runtime {
                 // independent of the projected pixel used by the game.
                 if(!overlay.panel.halfWidth)
                     overlay.panel=HudPlacement::fit(float(frame.info.width)/frame.info.height,
-                        settings.hudSize,settings.skillDrop,settings.hudCurve);
+                        settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
                 overlay.aim(frame.info,left,right);
                 if(rig.time && settings.gameHud)
                     rig.ui=PointerPanel::locate(overlay.panel,left,right,settings.worldScale);

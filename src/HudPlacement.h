@@ -13,6 +13,7 @@ struct HudPlacement {
     static constexpr float distance=2.2f;
     static constexpr float minDrop=32.f,maxDrop=67.f;
     static constexpr float minSize=70.f,maxSize=130.f;
+    static constexpr float nearest=-.6f,farthest=2.f; // metres along the floor, never closer than FocusNotice
     static constexpr float defaultDrop=51.5f,defaultTop=20.f;
     static constexpr float defaultArc=.5f*(defaultDrop+defaultTop)*rad;
     static constexpr float defaultCurve=40.f;
@@ -20,10 +21,14 @@ struct HudPlacement {
     static constexpr float flatPivot=.5f;
     float halfWidth{},halfHeight{},sine{},cosine{};
     float angleX{},angleY{},curve{};
+    // Slides the finished sheet along the floor, away from the seat. Its
+    // size, tilt and height above the floor stay as they are.
+    float forward{};
 
-    static HudPlacement fit(float aspect,float size,float drop,float curvature=defaultCurve) noexcept {
+    static HudPlacement fit(float aspect,float size,float drop,float curvature=defaultCurve,
+                            float slide=0) noexcept {
         if(!(aspect>=.25f && aspect<=6.f && std::isfinite(size) && std::isfinite(drop) &&
-             std::isfinite(curvature)))return {};
+             std::isfinite(curvature) && std::isfinite(slide)))return {};
         const float scale=std::clamp(size,minSize,maxSize)*.01f;
         const float bottom=std::clamp(drop,minDrop,maxDrop)*rad;
         const float half=std::min(std::tan(defaultArc)*scale,2.30f/aspect);
@@ -42,9 +47,11 @@ struct HudPlacement {
             extent=std::atan2(std::tanh(span),1/std::cosh(span)-(1-k));
         }
         const float tilt=bottom-extent;
-        return {half*aspect,half,std::sin(tilt),std::cos(tilt),span*aspect,span,k};
+        return {half*aspect,half,std::sin(tilt),std::cos(tilt),span*aspect,span,k,
+                std::clamp(slide,nearest,farthest)};
     }
     struct Point { float x,y,z; };
+    // Relative to the sheet's own origin. matrix() and before() add the slide.
     Point point(float u,float v) const noexcept {
         float x=(2*u-1)*halfWidth,y=2*(flatPivot-v)*halfHeight,z=1;
         if(curve>0) {
@@ -95,11 +102,26 @@ struct HudPlacement {
         };
         return {neutralEmitter.x+delta(0),neutralEmitter.y-delta(1),neutralEmitter.z+delta(3)};
     }
+    // The same physical position seen from the sheet's own origin.
+    Point local(Point p) const noexcept {return {p.x,p.y,p.z-forward};}
+    // True while a head at this position still has the sheet in front of it.
+    bool before(Point p) const noexcept {
+        p=local(p);
+        constexpr float spare=.1f*distance;
+        const float ahead=p.z*cosine-p.y*sine;
+        if(!(curve>0))return ahead<distance-spare;
+        // The inside of the sphere that touches the sheet at its centre.
+        // Someone behind the middle of that sphere has all of the sheet ahead.
+        const float radius=distance/curve,middle=distance-radius;
+        if(ahead<=middle)return true;
+        return std::hypot(p.x,p.y+middle*sine,p.z-middle*cosine)<radius-spare;
+    }
     // Only the eye offset is scaled back out of GW2's world-scale setting.
     bool matrix(const Eye& input,float scale,float out[16]) const noexcept {
         if(!(halfWidth>0 && halfHeight>0 && scale>0.f && std::isfinite(scale)))return false;
         Eye eye=input;
         for(auto& p:eye.position)p*=scale;
+        eye.position[2]+=forward; // -Z is forward for an eye
         return eyePointMatrix({{1,1},1,0,.08f},eye,out);
     }
     // Project the exact contact. The near emitter is positioned separately.

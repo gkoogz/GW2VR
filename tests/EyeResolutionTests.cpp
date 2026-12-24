@@ -5,6 +5,7 @@
 #include "StereoGpuTime.h"
 #include "XrVisibility.h"
 #include "imgui_internal.h"
+#include <limits>
 #include <windows.h>
 #include <cstring>
 #include <fstream>
@@ -420,6 +421,8 @@ void persistence() {
     s.adaptiveWorld=s.menus=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
     s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f};
+    expect(!s.hudForward && !s.seatShift,"An older profile must keep its view");
+    s.hudForward=.75f;s.seatShift={-.5f,1.25f,2.f};
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
         expect(s.write(path),"save scale");
@@ -440,6 +443,10 @@ void persistence() {
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
+    expect(s.hudForward==.75f && s.seatShift==SeatShift{-.5f,1.25f,2.f},"Alignment did not persist");
+    auto wild=s;
+    wild.hudForward=50;wild.seatShift={-50,std::numeric_limits<float>::quiet_NaN(),50};wild.clamp();
+    expect(wild.hudForward==HudPlacement::farthest && wild.seatShift==SeatShift{-3,0,3},"Alignment limits");
     expect(!s.adaptiveWorld && !s.menus && s.cursorSpeed==185.f,"adaptive or window opt-out lost");
     expect(!s.smoothMotion && s.keyboard && s.keyboardPlace.right==-.1f && s.keyboardPlace.forward==.5f &&
            s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f,"keyboard window lost");

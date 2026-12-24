@@ -50,6 +50,14 @@ void verifyPoint(const P& surface,const Eye& eye,float u,float v,float scale,boo
     if(mustFit)expect(clip[3]>0 && std::abs(clip[0])<.96f*clip[3] && std::abs(clip[1])<.96f*clip[3],
                       "Main HUD outside one eye");
 }
+void verifyPointer(const P& surface,const Eye& eye,float u,float v,float scale){
+    float transform[16]{},tip[16]{};
+    expect(surface.matrix(eye,scale,transform) && surface.pointer(eye,scale,u,v,tip),"Invalid panel pose");
+    const auto a=surface.point(u,v);
+    for(unsigned i=0;i<4;++i)
+        expect(std::abs(a.x*transform[i]+a.y*transform[i+4]+transform[i+8]+a.z*transform[i+12]-
+                        (tip[i]*(2*u-1)+tip[i+4]*(1-2*v)+tip[i+12]))<4e-5f,"Cursor missed the moved panel");
+}
 void facing(const P& panel,float u,float v){
     const auto p=panel.point(u,v),a=panel.point(u-.001f,v),b=panel.point(u+.001f,v);
     const auto t=panel.point(u,v-.001f),d=panel.point(u,v+.001f);
@@ -411,6 +419,56 @@ void placement(){
     expect(!P::fit(0,s.hudSize,s.skillDrop).matrix(pose(),1,m) &&
            !panel.matrix(pose(),std::numeric_limits<float>::quiet_NaN(),m) &&
            !panel.pointer(pose(),1,1.1f,.45f,m),"Invalid input accepted");
+}
+// Sliding the HUD moves every point by the same distance along the floor.
+// Drawing, the wedge and the ray through the mouse must all agree on it.
+void slide(){
+    const auto rest=P::fit(16.f/9,100,P::defaultDrop,40);
+    expect(rest.forward==0 && P::fit(16.f/9,100,P::defaultDrop,40,9).forward==P::farthest &&
+           P::fit(16.f/9,100,P::defaultDrop,40,-9).forward==P::nearest &&
+           !(P::fit(16.f/9,100,P::defaultDrop,40,std::numeric_limits<float>::quiet_NaN()).halfWidth>0),"Slide limits");
+    float closest=9;
+    for(float forward:{P::nearest,-.3f,0.f,.6f,P::farthest})
+    for(float curve:{0.f,40.f,100.f})for(float size:{P::minSize,100.f,P::maxSize})
+    for(float drop:{P::minDrop,P::defaultDrop,P::maxDrop})for(float scale:{.5f,1.f,2.f}) {
+        const auto still=P::fit(16.f/9,size,drop,curve),moved=P::fit(16.f/9,size,drop,curve,forward);
+        for(const float back:{-.07f,0.f,.25f}) {
+        const float lean[]{.09f,.05f,back};
+        auto left=pose(-.032f/scale,14,-20),right=pose(.032f/scale,14,-20);
+        for(auto* e:{&left,&right})for(int i=0;i<3;++i)e->position[i]+=lean[i]/scale;
+        float m[16]{},ref[16]{};
+        Eye metres=left;
+        for(auto& p:metres.position)p*=scale;
+        expect(moved.matrix(left,scale,m) && eyePointMatrix({{1,1},1,0,.08f},metres,ref),"Slide projection");
+        const auto ui=PointerPanel::locate(moved,left,right,scale);
+        expect(bool(ui),"The head lost the HUD");
+        for(float u:{0.f,.3f,.5f,1.f})for(float v:{0.f,.5f,.945f,1.f}) {
+            const auto a=still.point(u,v),b=moved.point(u,v);
+            for(int i=0;i<4;++i) {
+                const float seen=b.x*m[i]+b.y*m[i+4]+m[i+8]+b.z*m[i+12];
+                const float wanted=a.x*ref[i]+a.y*ref[i+4]+ref[i+8]+(a.z+forward)*ref[i+12];
+                expect(std::abs(seen-wanted)<2e-5f,"The HUD did not move straight along the floor");
+            }
+            verifyPointer(moved,left,u,v,scale);
+            // The ray of the mouse starts at the head and ends at the same spot.
+            const float ray[]{b.x-ui.centre.x,b.y-ui.centre.y,b.z-ui.centre.z};
+            const float spot[]{a.x-lean[0],a.y-lean[1],a.z+forward+lean[2]};
+            for(int i=0;i<3;++i)expect(std::abs(ray[i]-spot[i])<1e-5f,"Mouse and HUD disagree");
+            if(u>.2f && u<.8f)closest=std::min(closest,a.z+forward);
+        }
+        const auto near1=still.emitter(.2f,.8f,left,right),near2=moved.emitter(.2f,.8f,left,right);
+        expect(near1.x==near2.x && near1.y==near2.y && near1.z==near2.z,"The hand moved with the HUD");
+        }
+    }
+    expect(closest>.05f,"The middle of the HUD can end up behind the player");
+    // Standing in or behind the sheet has no usable ray.
+    for(float curve:{0.f,40.f,100.f}) {
+        const auto close=P::fit(16.f/9,100,P::defaultDrop,curve,P::nearest);
+        auto l=pose(-.032f),r=pose(.032f);
+        l.position[2]=r.position[2]=-1.9f;
+        expect(!PointerPanel::locate(close,l,r,1) && PointerPanel::locate(rest,l,r,1),"Head inside the HUD");
+    }
+    std::printf("Sliding HUD passed. Nearest centre point %.2f m in front.\n",closest);
 }
 void movement(){
     constexpr int w=160,h=90,stride=167;
@@ -2214,7 +2272,7 @@ struct Scene {
 };
 }
 int main(int argc,char** argv) try {
-    panelTransition();sweepPanel();continuousDesk();placement();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();floating();spriteChecks();
+    panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();floating();spriteChecks();
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());

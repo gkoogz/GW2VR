@@ -1,3 +1,8 @@
+# 0.9.51.1
+
+- **Interface → Forward / back** slides the HUD along the floor.
+- **Interface → Camera alignment** groups the keyboard window's sliders and adds **Side**, **Forward** and **Up / down** for your place in the game.
+
 # 0.9.51.0
 
 This version has passed no headset test yet. Everything below was checked with automated tests and pretend games only.

@@ -230,7 +230,7 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     } catch(...) {return {};}
     if(fresh)lastFreshPair_=now;
     const float aspect=float(hud->width)/hud->height;
-    return {&sample,HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve),
+    return {&sample,HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward),
             s.worldScale,s.gameHud,s.worldLabels,
             std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f,!fresh};
 }

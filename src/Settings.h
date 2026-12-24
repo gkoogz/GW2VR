@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "HudPlacement.h"
+#include "SeatShift.h"
 #include "DeskWindow.h"
 
 namespace vr {
@@ -56,6 +57,8 @@ struct Settings {
     unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
     // Independent of Depth Mode's full game image.
     bool gameHud = true, worldLabels = true;
+    float hudForward = 0.f; // Metres the sheet moves away along the floor.
+    SeatShift seatShift;    // Correction of the seat behind the character.
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
     float nameSize = 100.f;
     bool adaptiveWorld = true; // Preserve full-resolution controls at every setting.

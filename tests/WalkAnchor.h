@@ -3,6 +3,7 @@
 #include "CameraTrack.h"
 #include "WheelZoom.h"
 #include "StereoFraming.h"
+#include "SeatShift.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -132,6 +133,8 @@ struct WalkObserver {
     float avatar[3]{},pos[3]{},forward[3]{},up[3]{0,1,0};
     float advance{},margin{};
     CameraDelta local{};
+    SeatShift shifted{}; // already part of pos
+    float plain{};       // height of the seat without it
 
     // Changing the boom length must update the position, relative camera
     // and visibility bound as one unit before either eye is transformed.
@@ -151,6 +154,19 @@ struct WalkObserver {
         const float v=std::tan(.5f*source.fov),h=source.aspect*v;
         margin=std::max(0.f,std::min((t[2]*h-std::abs(t[0]))/std::hypot(1.f,h),
                                     (t[2]*v-std::abs(t[1]))/std::hypot(1.f,v)));
+        return true;
+    }
+
+    // Move the seat by the player's own correction. Call it once, after the
+    // mode has chosen its seat and before anything looks for walls.
+    bool shift(const good_render::Camera& source,const SeatShift& by) noexcept {
+        if(!valid || !by || shifted) return false;
+        float dx,dz;
+        by.along(forward[0],forward[2],dx,dz);
+        const float before=pos[1];
+        const float target[]{pos[0]+dx,by.height(before,avatar[1]),pos[2]+dz};
+        if(!place(source,target,80.f)) return false;
+        shifted=by;plain=before;
         return true;
     }
 
@@ -178,11 +194,16 @@ struct WalkObserver {
         // position below that plane is still possible on a ledge.
         constexpr float rad=.01745329252f;
         const float pitch=std::clamp(std::atan2(upward,h),-60*rad,55*rad);
-        const float bottom=std::min(0.f,pos[1]-avatar[1]);
+        const float bottom=std::min(0.f,(shifted?plain:pos[1])-avatar[1]);
         const float drop=std::min(arm.reach*std::sin(pitch),arm.rise-bottom);
         const float back=std::copysign(std::sqrt(std::max(0.f,arm.reach*arm.reach-drop*drop)),arm.reach);
         float target[]={avatar[0]-x*back+z*arm.side,avatar[1]+arm.rise-drop,
                         avatar[2]-z*back-x*arm.side};
+        // The correction turns with the orbit. Near the poles it returns to
+        // the desk heading together with the rest of the seat.
+        float dx,dz;
+        shifted.along(x,z,dx,dz);
+        target[0]+=dx;target[1]=shifted.height(target[1],avatar[1]);target[2]+=dz;
         // Heading becomes undefined straight up or down. Approach the
         // native camera continuously there, instead of switching origins
         // at a single pitch. Never fade or clamp the actual eye rotations.
@@ -191,7 +212,7 @@ struct WalkObserver {
             const float trust=t*t*(3-2*t);
             for(int i=0;i<3;++i) target[i]=pos[i]+trust*(target[i]-pos[i]);
         }
-        return place(source,target);
+        return place(source,target,shifted?80.f:62.f);
     }
 
     bool apply(const good_render::Camera& source,Eye& eye) const noexcept {
@@ -225,7 +246,10 @@ public:
     void reset() noexcept {*this={};}
     StereoFraming::Aim aim(const WalkObserver& eye,float fov,float aspect=0,float reach=0) const noexcept {
         if(!source_.valid || !eye.valid) return {};
-        const float back=std::hypot(eye.pos[0]-eye.avatar[0],eye.pos[2]-eye.avatar[2]);
+        float back=std::hypot(eye.pos[0]-eye.avatar[0],eye.pos[2]-eye.avatar[2]);
+        // A corrected seat can be beside or even in front of the character.
+        if(eye.shifted)
+            back=std::max(.05f,-(eye.pos[0]-eye.avatar[0])*eye.forward[0]-(eye.pos[2]-eye.avatar[2])*eye.forward[2]);
         return optics_.aim(back,eye.pos[1]-eye.avatar[1]-pivot_,fov,aspect,reach);
     }
     StereoFraming::Aim aim(const WalkObserver& eye,const good_render::Camera& camera) const noexcept {

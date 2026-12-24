@@ -723,6 +723,65 @@ void orbitLimits() {
         }
     }
 }
+// The player's own correction moves the seat by exactly that much, keeps the
+// spacing of the eyes, follows the heading and never introduces a jump.
+void seatShift() {
+    const WalkAvatar a{{29,5,6},true};
+    const SeatShift by{.7f,-.4f,1.1f};
+    const auto axes=[](float x,float z,const SeatShift& s,float up) {return XMVectorSet(x*s.forward+z*s.right,up,z*s.forward-x*s.right,0);};
+    for(float desk:{0.f,.8f,-2.3f}) {
+        const auto c=camera(a,.2f,-desk,14.f);
+        WalkAnchor anchor;SeatFit fit;
+        auto plain=anchor.measure(c,a,2.8f,1.9f,desk);
+        require(fit.apply(c,plain),"No fixed seat");
+        auto moved=plain;
+        require(!moved.shift(c,{}) && !moved.shifted,"Nothing to move");
+        require(moved.shift(c,by) && !moved.shift(c,by),"Correction must apply exactly once");
+        same(XMVectorSubtract(vec(moved.pos),vec(plain.pos)),axes(plain.forward[0],plain.forward[2],by,by.up),"Fixed correction");
+        Eye eyes[2]{},shifted[2]{};
+        for(int i=0;i<2;++i) {
+            eyes[i].position[0]=i?.032f:-.032f;shifted[i]=eyes[i];
+            require(plain.apply(c,eyes[i]) && moved.apply(c,shifted[i]),"No eye");
+            same(XMVectorSubtract(world(c,vec(shifted[i].position)),world(c,vec(eyes[i].position))),
+                 axes(plain.forward[0],plain.forward[2],by,by.up),"The eyes did not follow the seat");
+            require(!std::memcmp(eyes[i].orientation,shifted[i].orientation,sizeof eyes[i].orientation),"Correction turned an eye");
+        }
+        auto low=plain;
+        require(low.shift(c,{0,-50,0}) && std::abs(low.pos[1]-a.position[1]-.2f)<.0001f,"Lowered below the feet");
+    }
+    const auto c=camera(a,.2f,-.45f,12.f);
+    const auto arm=OrbitSample::read(c.position,c.front,a.position);
+    WalkAnchor anchor;
+    const auto native=anchor.measure(c,a,2.8f,1.9f,.1f,2);
+    for(const SeatShift by:{SeatShift{.7f,-.4f,1.1f},SeatShift{-.7f,1.6f,-1.1f},SeatShift{0,-3.f,0}}) {
+    auto corrected=native;
+    require(corrected.shift(c,by),"No orbit correction");
+    Eye e{};
+    XMVECTOR last{};
+    for(int i=-880;i<=880;++i) {
+        const float pitch=.1f*i*XM_PI/180,yaw=1.5f;
+        XMFLOAT4 q;
+        XMStoreFloat4(&q,XMQuaternionRotationRollPitchYaw(pitch,yaw,0));
+        std::memcpy(e.orientation,&q,sizeof q);
+        auto plain=native,moved=corrected;
+        const bool one=plain.orbit(c,arm,e,e),two=moved.orbit(c,arm,e,e);
+        require(one==two,"The correction changed whether an orbit is usable");
+        const auto gap=XMVectorSubtract(vec(moved.pos),vec(plain.pos));
+        if(std::abs(i)<=590) {
+            // Ordinary looking around: exact, and relative to where you look.
+            const float x=native.forward[0]*std::cos(yaw)-native.forward[2]*std::sin(yaw);
+            const float z=native.forward[2]*std::cos(yaw)+native.forward[0]*std::sin(yaw);
+            same(gap,axes(x,z,by,by.height(plain.pos[1],a.position[1])-plain.pos[1]),"Orbit correction");
+        }
+        // Looking up lowers an orbit to the feet. The correction may not go below.
+        require(moved.pos[1]>=std::min(plain.pos[1],a.position[1])-.0001f,"The eyes went under the ground");
+        require(by.up<0 || std::abs(XMVectorGetY(gap)-by.up)<.0001f,"Height correction faded");
+        if(i>-880) require(XMVectorGetX(XMVector3Length(XMVectorSubtract(gap,last)))<.05f,"Orbit correction jumped");
+        last=gap;
+    }
+    }
+    std::puts("Seat correction passed for Fixed and Orbit.");
+}
 void orbitTiming() {
     const WalkAvatar a{{29,5,6},true};
     float worst=0,control=0,ipdError=0;
@@ -1174,7 +1233,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();cameraModes();orbitLimits();seatShift();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

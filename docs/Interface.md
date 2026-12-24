@@ -12,11 +12,14 @@ Open **Ctrl+Alt+V → Interface**.
 | **Size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
 | **HUD curvature** (under **Advanced → Picture details**) | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
 | **Height** | Moves the whole HUD with the bar. The lower center ranges from 32° to 67° below level. Decrease it to raise the controls. Increase it to leave more room for the character. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
-| **Reset HUD size and height** | Restores size, height and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
+| **Forward / back** | Slides the whole HUD along the floor, from 0.6 m closer to 2 m further away. It keeps its real size and height, so it looks smaller from further away. Beyond about 0.7 m the lower edge rises so far that the mouse can no longer aim at the ground right at your character's feet. |
+| **Reset HUD position** | Restores size, height, distance and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
-The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD size and height**. A wider or narrower desktop can change the angular limits.
+**Camera alignment** has two parts. **My keyboard** places the window to the headset's own cameras. **In the game** moves your eyes to the side, forward and up or down from their usual place behind your character, by up to 3 m each. It works in both True VR modes and turns with your view. Lowering stops just above your character's feet. In Fixed Mode the add-on still pulls your eyes in front of a wall behind you, but it does not notice walls within about 2 m of your character. Large values can leave gaps at the edges, because GW2 only draws what its own camera sees.
+
+The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.
 
 Aim with the ring at the far end of the beam. The gold wedge follows the mouse on a smaller surface with the same curvature. A dialog, inventory window or skill icon under the ring leaves the wedge on that same path. Over a visible control the add-on uses the original client pixel for both the hover and the two eyes. Elsewhere it can correct the pointer for the different game and headset cameras. GW2 still determines whether a click hits a button or a target.
 

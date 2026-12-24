@@ -37,13 +37,13 @@ struct PointerFrustum {
 // an uncovered pixel must start in exactly that direction as well.
 struct PointerPanel {
     HudPlacement panel{};
-    HudPlacement::Point centre{};
+    HudPlacement::Point centre{}; // the head, seen from the sheet's own origin
     explicit operator bool() const noexcept {return panel.halfWidth>0;}
     static PointerPanel locate(const HudPlacement& layout,const Eye& left,const Eye& right,float scale) noexcept {
         const auto mid=[&](int k){return .5f*scale*(left.position[k]+right.position[k]);};
         const HudPlacement::Point p{mid(0),mid(1),-mid(2)};
-        if(!(scale>0 && std::hypot(p.x,p.y,p.z)<HudPlacement::distance*.9f))return {};
-        return {layout,p};
+        if(!(scale>0 && std::hypot(p.x,p.y,p.z)<HudPlacement::distance*.9f && layout.before(p)))return {};
+        return {layout,layout.local(p)};
     }
 };
 

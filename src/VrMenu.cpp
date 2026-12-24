@@ -314,7 +314,9 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     if(s.gameHud) {
         out.changed|=slide("Size",s.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",nullptr);
         out.changed|=slide("Height",s.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down","How far down the skill bar sits. The whole HUD moves with it.");
-        if(ImGui::SmallButton("Reset HUD size and height")) {
+        out.changed|=slide("Forward / back",s.hudForward,HudPlacement::nearest,HudPlacement::farthest,"%+.2f m","Slides the whole HUD along the floor. Plus is further away. Its real size and height stay the same. Far away, the mouse cannot aim at the ground close to your character.");
+        if(ImGui::SmallButton("Reset HUD position")) {
+            s.hudForward=0;
             s.hudSize=Settings{}.hudSize;
             s.skillDrop=HudPlacement::defaultDrop;
             s.hudCurve=HudPlacement::defaultCurve;
@@ -330,6 +332,8 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     }
     out.changed|=check("Say when the game is not in front",s.focusNotice,
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
+    section("Camera alignment");
+    ImGui::TextDisabled("My keyboard");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
     if(s.keyboard && v.busy && v.state.projected && !v.state.passthrough)
@@ -341,6 +345,19 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         out.changed|=slide("Sideways",k.right,-.6f,.6f,"%.2f m",nullptr);
         out.changed|=slide("Width",k.width,.25f,1.2f,"%.2f m",nullptr);
         if(ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
+    }
+    if(v.trueVr) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("In the game");
+        if(!s.mode) note("These work in True VR Orbit and Fixed.");
+        ImGui::PushID("seat");
+        auto& a=s.seatShift;
+        constexpr float most=SeatShift::limit;
+        out.changed|=slide("Side",a.right,-most,most,"%+.2f m","Moves your eyes to the left or right of their usual place behind your character. Plus is right.");
+        out.changed|=slide("Forward",a.forward,-most,most,"%+.2f m","Moves your eyes closer to your character or further back. Plus is closer.");
+        out.changed|=slide("Up / down",a.up,-most,most,"%+.2f m","Raises or lowers your eyes, never below your character's feet. Large values can leave gaps at the edges, because the game only draws what its own camera sees.");
+        if(ImGui::SmallButton("Reset in-game alignment")) {a={};out.changed=true;}
+        ImGui::PopID();
     }
     section("VR icon");
     const auto& key=s.keys[size_t(KeyAction::Menu)];
