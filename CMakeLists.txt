@@ -34,7 +34,7 @@ add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
-    src/CurvedScreen.cpp src/MenuFeed.cpp
+    src/CurvedScreen.cpp src/MenuFeed.cpp src/EyeWarp.cpp
     src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32)
@@ -416,6 +416,19 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
     set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    add_executable(PreemptProbe EXCLUDE_FROM_ALL tools/PreemptProbe.cpp)
+    target_compile_options(PreemptProbe PRIVATE /W4)
+    target_link_libraries(PreemptProbe PRIVATE d3d11 dxgi d3dcompiler)
+    add_executable(PairExchangeTests tests/PairExchangeTests.cpp)
+    target_compile_options(PairExchangeTests PRIVATE /W4)
+    target_include_directories(PairExchangeTests PRIVATE src)
+    add_test(NAME PairExchange COMMAND PairExchangeTests)
+    set_tests_properties(PairExchange PROPERTIES LABELS "offline-vr" TIMEOUT 30)
+    add_executable(EyeWarpTests tests/EyeWarpTests.cpp)
+    target_compile_options(EyeWarpTests PRIVATE /W4)
+    target_link_libraries(EyeWarpTests PRIVATE video)
+    add_test(NAME EyeWarpSoftware COMMAND EyeWarpTests --warp)
+    set_tests_properties(EyeWarpSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 120)
     add_executable(GpuSamplesTests tests/GpuSamplesTests.cpp)
     target_link_libraries(GpuSamplesTests PRIVATE video)
     add_test(NAME GpuSamplesSoftware COMMAND GpuSamplesTests --warp)

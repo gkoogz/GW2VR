@@ -1,0 +1,51 @@
+#pragma once
+#include "EyeResolution.h"
+#include "View.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+
+namespace vr {
+// Shows a finished eye image from a newer head pose. Every pixel follows its
+// own sight line through the depth of the old image, so near things move by
+// the right amount and distant ones only turn. A gap that opens behind a near
+// edge is filled from the farther side, never with the near thing itself.
+class EyeWarp {
+public:
+    static constexpr unsigned tile=16;
+    static constexpr EyeExtent tiles(EyeExtent size) noexcept {return {(size.width+tile-1)/tile,(size.height+tile-1)/tile};}
+    struct Picture {
+        ID3D11ShaderResourceView* color{};   // sRGB view, linear when read
+        ID3D11ShaderResourceView* depth{};   // .08 / metres, 0 is sky
+        ID3D11ShaderResourceView* nearest{}; // nearest depth per tile, see summarize()
+        EyeExtent size{};
+        Eye eye;                             // the eye it was drawn for
+    };
+    struct Constants {
+        float across[4],up[4],back[4];       // new eye axes in the old eye, w is the new position
+        float fresh[4],drawn[4];             // left, right, down, up tangents
+        float size[4];                       // output, then source
+        float limits[4];                     // longest path, edge fade, tile radius, scale to inverse metres
+    };
+    static_assert(sizeof(Constants)%16==0);
+    // Both eyes must be given in the same frame of reference.
+    static bool constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out) noexcept;
+
+    bool init(ID3D11Device*) noexcept;
+    // Once per picture, on whichever device drew it.
+    bool summarize(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,EyeExtent size,ID3D11RenderTargetView* nearest) noexcept;
+    bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&) noexcept;
+private:
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*) noexcept;
+    Ptr<ID3D11Device> device_;
+    Ptr<ID3D11VertexShader> vs_;
+    Ptr<ID3D11PixelShader> warp_,tiles_,spread_;
+    Ptr<ID3D11Buffer> params_;
+    Ptr<ID3D11SamplerState> linear_;
+    Ptr<ID3D11RasterizerState> raster_;
+    Ptr<ID3D11RenderTargetView> reach_;
+    Ptr<ID3D11ShaderResourceView> reachView_;
+    EyeExtent reachSize_{};
+    bool ready_{};
+};
+} // namespace vr
