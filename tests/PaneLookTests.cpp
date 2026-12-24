@@ -1,6 +1,7 @@
-// The look of windows and panel: painter, movement of the panel and pictures
+// The look of windows and their row: painter, movement of the row and pictures
 // for a person. Software devices and invented windows only.
 #include "panes/PaneLook.h"
+#include "panes/PaneText.h"
 #include "LitStereo.h"
 #include "Scene.h"
 #include "TestDevice.h"
@@ -135,152 +136,200 @@ void testPlaces() {
     std::printf("%u marks: at most %.2f px beside Pane::point, %.3f px higher in one eye.\n",marks,worst,uneven);
     expect(worst<1 && uneven<.1f,"Drawing and geometry disagree");
 }
+void settle(Switcher& s,const View& view,int refreshes=90) {for(int i=0;i<refreshes;++i)s.tick(view,1u<<30,.011f);}
+std::vector<Entry> entries(std::initializer_list<float> shapes) {
+    std::vector<Entry> list;
+    for(float a:shapes) {list.emplace_back();list.back().aspect=a;}
+    return list;
+}
+float widthOf(const Switcher& s,const std::vector<Entry>& list,unsigned i) {
+    return Switcher::height*std::clamp(list[i].aspect,Switcher::slim,Switcher::broad)*(1+Switcher::grown*s.chosen(i));
+}
 void testCover() {
     Gpu gpu;
     PanePainter painter;
     expect(painter.init(gpu.device.Get()),"The painter could not be prepared");
     constexpr unsigned n=900;
-    const Pair pair(0,0);
     Eyeful eye(gpu,n,n);
-    Switcher s;
-    s.open(std::vector<Entry>(3),false,pair.view(n),1000,true);
-    for(int i=0;i<30;++i)s.tick(pair.view(n),1000+i*11,.011f);
-    Item items[maxTiles+1];
-    Dressed dressed[maxTiles+1];
-    const unsigned count=s.items(items,.4f,1.5f);
-    expect(count==4 && items[count-1].whole==Part::Panel,"Three tiles and the panel were expected");
-    for(unsigned i=0;i<count;++i)dressed[i].item=&items[i];
-    // Over an opening of the keyboard view, where alpha is 0.
-    eye.clear(0,0,0,0);
-    painter.begin(gpu.ctx.Get(),eye.view.Get(),n,n,pair.left,1);
-    drawSwitcher(painter,s,dressed,count,{});
-    painter.end();
-    const auto image=eye.read();
-    unsigned inside=0;
-    for(unsigned y=0;y<n;++y)for(unsigned x=0;x<n;++x) {
-        Sight sight{{pair.left.position[0],0,0}};
-        direction({(x+.5f)/n*2.8f-1.4f,1.4f-(y+.5f)/n*2.8f,1},sight.yaw,sight.pitch);
-        float u,v,range;
-        const auto& panel=items[count-1].place;
-        const bool hit=panel.meets(sight,u,v,range);
-        const float dx=std::abs(u-.5f)*panel.width()-.5f*panel.width(),dy=std::abs(v-.5f)*panel.height()-.5f*panel.height();
-        const auto* p=image.at(x,y);
-        if(!hit || dx>3.5f || dy>3.5f)expect(!(p[0]|p[1]|p[2]|p[3]),"The panel touched pixels outside itself");
-        else if(std::max(dx,dy)<-2) {expect(p[3]>=252,"The panel has a hole");++inside;}
+    for(float pitch:{0.f,25.f})for(unsigned windows:{0u,1u,3u,12u}) {
+        const Pair pair(0,pitch);
+        const auto view=pair.view(n);
+        Switcher s;
+        s.open(std::vector<Entry>(windows),false,view,1000,false);
+        s.step(windows>3?6:0);
+        settle(s,view);
+        Item items[maxTiles+1];
+        Dressed dressed[maxTiles+1];
+        const unsigned count=s.items(items,.4f,1.5f);
+        expect(count && items[count-1].whole==Part::Panel,"The strip behind the cards is missing");
+        for(unsigned i=0;i<count;++i)dressed[i].item=&items[i];
+        // Over an opening of the keyboard view, where alpha is 0.
+        eye.clear(0,0,0,0);
+        painter.begin(gpu.ctx.Get(),eye.view.Get(),n,n,pair.left,1);
+        drawSwitcher(painter,s,dressed,count,{});
+        painter.end();
+        const auto image=eye.read();
+        const auto dark=s.area(1.5f);
+        const int full=int(std::lround(255*veil(look::shade)));
+        unsigned cards=0,area=0;
+        for(unsigned y=0;y<n;++y)for(unsigned x=0;x<n;++x) {
+            Sight sight;
+            const auto& e=pair.left;
+            sight.from={e.position[0],e.position[1],-e.position[2]};
+            const float a=(x+.5f)/n*2.8f-1.4f,b=1.4f-(y+.5f)/n*2.8f,c=std::cos(pitch*rad),d=std::sin(pitch*rad);
+            direction({a,b*c+d,c-b*d},sight.yaw,sight.pitch);
+            const int alpha=image.at(x,y)[3];
+            float u,v,range,inside=-1e9f;
+            for(unsigned i=0;i+1<count;++i)if(items[i].place.meets(sight,u,v,range))
+                inside=std::max(inside,std::min((.5f-std::abs(u-.5f))*items[i].place.width(),(.5f-std::abs(v-.5f))*items[i].place.height()));
+            if(inside>.5f) {expect(alpha==255,"A card has a hole");++cards;continue;}
+            if(inside>-.5f)continue;
+            // Between and around the cards: one even darkness, never added up.
+            expect(dark.pane.meets(sight,u,v,range),"The dark area ends in view");
+            const float dx=std::abs((u-.5f)*dark.pane.width()-dark.x)-dark.halfWidth,dy=std::abs((.5f-v)*dark.pane.height()-dark.y)-dark.halfHeight;
+            if(std::max(dx,dy)<-.5f) {expect(std::abs(alpha-full)<=1,"The dark area is uneven");++area;}
+            else if(std::max(dx,dy)>dark.soft+.5f)expect(!alpha,"The dark area has no end");
+            else expect(alpha<=full+1,"The dark adds up");
+        }
+        expect(area>100 && (cards>2000)==(windows>0),"Row or dark area is missing");
     }
-    expect(inside>20000,"The panel is missing");
-    for(unsigned i=0;i<3;++i) {
-        ComPtr<ID3D11ShaderResourceView> bound;
-        gpu.ctx->PSGetShaderResources(i,1,&bound);
-        expect(!bound,"An image was left bound");
-    }
+    ComPtr<ID3D11ShaderResourceView> bound;
+    gpu.ctx->PSGetShaderResources(0,1,&bound);
+    expect(!bound,"An image was left bound");
 }
 void testMovement() {
-    const Pair ahead(0,0);
-    const auto view=ahead.view(2125);
-    std::vector<Entry> list(8);
+    const auto view=Pair(0,0).view(2125);
+    const auto list=entries({1.6f,1.45f,2.4f,.4f,1.6f,1.78f,1.6f,1,1.6f,1.6f,1.6f,1.6f});
     Switcher s;
     // A tap.
     s.open(list,false,view,1000,false);
-    for(uint64_t t=1000;t<1149;t+=11) {s.tick(view,t,.011f);expect(!s.visible(),"A short tap showed the panel");}
+    for(uint64_t t=1000;t<1149;t+=11) {s.tick(view,t,.011f);expect(!s.visible(),"A short tap showed the row");}
     expect(s.selected()==0 && s.active(),"The first window was not chosen");
     s.close(1149);s.tick(view,1160,.011f);
-    expect(!s.visible() && !s.active() && s.selected()==-1,"The panel came after a tap");
-    // Pinned: at once.
-    s.open(list,false,view,2000,true);s.tick(view,2000,.011f);
-    expect(s.visible(),"The pinned panel waited");
-    for(int i=0;i<20;++i)s.tick(view,2010+i*11,.011f);
-    // One step, with refreshes of different length: always towards the goal,
-    // never past it, and at any moment where even refreshes would have it.
-    const auto x=[&](const Switcher& w) {Switcher::Card c;expect(w.card(1,c),"Tile lost");return c.x;};
-    auto even=s,uneven=s;
-    even.step(1);uneven.step(1);
-    float last=x(uneven),speed=0,change=0;
-    const float refresh=1.f/80;
-    for(int i=0;i<60;++i) {
-        even.tick(view,3000,refresh);even.tick(view,3000,refresh);even.tick(view,3000,refresh);
-        uneven.tick(view,3000,2*refresh);
-        const float half=x(uneven);
-        uneven.tick(view,3000,refresh);
-        const float now=x(uneven);
-        expect(half<=last+1e-4f && now<=half+1e-4f && now>=-1e-4f,"The row moved back or too far");
-        expect(std::abs(now-x(even))<.01f,"Uneven refreshes moved the row unevenly");
-        change=std::max(change,std::abs((last-now)-speed));speed=last-now;
-        last=now;
-        if(i==11)expect(now<.2f,"The step took longer than 0.45 s");
+    expect(!s.visible() && !s.active() && s.selected()==-1,"The row came after a tap");
+    // Start: 10 % of the screen left of the middle, in order, even gaps.
+    for(const auto& hud:{HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop),HudPlacement::fit(16.f/9,80,50,0)}) {
+        s=Switcher{};
+        s.open(list,false,view,2000,true,&hud);s.tick(view,2000,.011f);
+        expect(s.visible(),"The pinned row waited");
+        float yaw,pitch;
+        direction(Pane::hud(hud).point(.4f,.5f),yaw,pitch);
+        expect(std::abs(s.at(0)-.5f*widthOf(s,list,0)-yaw/rad)<.01f,"The row starts at the wrong place");
     }
-    expect(last<.001f,"The row did not arrive");
-    // Round the ring and back, and a short row without a ring.
-    for(int i=0;i<100;++i) {s.step(1);s.tick(view,3000,.011f);}
-    expect(s.selected()==100%8,"Many quick steps lost the count");
-    s.step(-5);expect(s.selected()==7,"Backwards past the first");
-    for(int i=0;i<90;++i)s.tick(view,4000,.011f);
-    Switcher::Card c;
-    expect(s.card(7,c) && std::abs(c.x)<.01f && s.card(0,c) && std::abs(c.x-Switcher::step1)<.01f,"The row does not go round");
+    const auto even=[&] {
+        for(unsigned i=1;i<s.count();++i)
+            expect(std::abs(s.at(i)-s.at(i-1)-.5f*(widthOf(s,list,i)+widthOf(s,list,i-1))-Switcher::gap)<.001f,"The gaps differ");
+    };
+    s=Switcher{};s.open(list,false,view,2000,true);settle(s,view);
+    even();
+    // The highlight walks, then the row does.
+    const float left=s.at(0)-.5f*widthOf(s,list,0);
+    s.step(1);settle(s,view);even();
+    expect(s.selected()==1 && s.at(1)<Switcher::rest && std::abs(s.at(0)-.5f*widthOf(s,list,0)-left)<.001f,"The row moved too early");
+    for(unsigned i=2;i<12;++i) {
+        s.step(1);settle(s,view);even();
+        expect(s.selected()==int(i) && std::abs(s.at(i)-Switcher::rest)<.001f && s.chosen(i)==1,"The chosen card left its place");
+    }
+    // From the last to the first in one smooth movement, with uneven refreshes.
+    auto a=s,b=s;
+    a.step(1);b.step(1);
+    expect(a.selected()==0,"The last one does not lead to the first");
+    float last=b.at(0);
+    const float refresh=1.f/80,dark=a.area(1.5f).x-a.area(1.5f).halfWidth;
+    float edge=dark;
+    for(int i=0;i<60;++i) {
+        for(int k=0;k<3;++k)a.tick(view,3000,refresh);
+        b.tick(view,3000,2*refresh);b.tick(view,3000,refresh);
+        const float now=b.at(0);
+        expect(now>=last-1e-3f && now<=left+.5f*widthOf(b,list,0)+1e-3f,"The row moved back or too far");
+        expect(std::abs(now-a.at(0))<.02f,"Uneven refreshes moved the row unevenly");
+        const auto area=b.area(1.5f);
+        expect(area.halfHeight==s.area(1.5f).halfHeight && area.soft==s.area(1.5f).soft && area.x-area.halfWidth>=edge-1e-3f,"The dark area pulses");
+        edge=area.x-area.halfWidth;last=now;
+        if(i==15)expect(std::abs(now-left-.5f*widthOf(b,list,0))<1,"The way back took longer than 0.6 s");
+    }
+    a.step(-1);
+    expect(a.selected()==11,"The first one does not lead to the last");
+    for(int i=0;i<100;++i) {a.step(1);a.tick(view,3000,.011f);}
+    expect(a.selected()==(11+100)%12,"Many quick steps lost the count");
+    // The game first, leaving, empty.
     s.open(std::vector<Entry>(3),true,view,5000,true);
-    expect(s.count()==4 && s.selected()==0,"The game is not the first tile");
-    s.step(-1);
-    for(int i=0;i<90;++i)s.tick(view,5000,.011f);
-    expect(s.selected()==3 && s.card(3,c) && std::abs(c.x)<.01f && s.card(2,c) && c.x<0 && !s.card(0,c),"A short row went round");
-    s.select(1);expect(s.selected()==1,"Tile not chosen");
+    expect(s.count()==4 && s.selected()==0,"The game is not the first card");
+    s.select(2);expect(s.selected()==2,"Card not chosen");
     s.close(6000);
     Item items[maxTiles+1];
     s.tick(view,6000,.011f);
     const unsigned leaving=s.items(items,.4f,1.5f);
-    expect(leaving && items[0].inert && items[leaving-1].inert,"A leaving panel still takes clicks");
-    for(int i=0;i<14;++i)s.tick(view,6000,.011f);
-    expect(!s.visible() && !s.items(items,.4f,1.5f),"The panel did not leave");
-    s.open({},false,view,7000,true);s.step(1);
-    for(int i=0;i<9;++i)s.tick(view,7000,.011f);
-    expect(s.selected()==-1 && s.items(items,.4f,1.5f)==1,"An empty panel broke");
+    expect(leaving && items[0].inert && items[leaving-1].inert,"A leaving row still takes clicks");
+    settle(s,view,14);
+    expect(!s.visible() && !s.items(items,.4f,1.5f),"The row did not leave");
+    s.open({},false,view,7000,true);s.step(1);settle(s,view,9);
+    expect(s.selected()==-1 && s.items(items,.4f,1.5f)==1,"An empty row broke");
     // It stays while he looks around, then glides after him.
     s.open(list,false,view,8000,true);s.tick(view,8000,.011f);
-    for(int i=0;i<100;++i)s.tick(Pair(20,0).view(2125),8000,.011f);
-    expect(std::abs(s.panel(0,1.5f).yaw)<.001f,"A small turn moved the panel");
+    settle(s,Pair(20,0).view(2125),100);
+    expect(std::abs(s.middle(1.5f).yaw)<.001f,"A small turn moved the row");
     s.tick(Pair(60,0).view(2125),8000,.011f);
-    expect(s.panel(0,1.5f).yaw<5*rad,"The panel jumped");
-    for(int i=0;i<150;++i)s.tick(Pair(60,-70).view(2125),8000,.011f);
-    const auto at=s.panel(0,1.5f);
-    expect(std::abs(at.yaw-60*rad)<2.1f*rad && std::abs(at.pitch()+20*rad)<2.1f*rad,"The panel did not follow, or went to the knees");
+    expect(s.middle(1.5f).yaw<5*rad,"The row jumped");
+    settle(s,Pair(60,-70).view(2125),150);
+    const auto at=s.middle(1.5f);
+    expect(std::abs(at.yaw-60*rad)<2.1f*rad && std::abs(at.pitch()+20*rad)<2.1f*rad,"The row did not follow, or went to the knees");
 }
 // What the pointer finds is what the player sees.
 void testTiles() {
-    // A pane of its own cannot lean sideways as a tile of a tilted panel does.
-    // That shows at the corners of the outer tiles when he looks far up.
-    float level=0,tilted=0;
-    for(float pitch:{-20.f,0.f,25.f})for(float curve:{0.f,.4f,1.f})for(unsigned pixels:{1275u,2125u}) {
-        auto& worst=pitch?tilted:level;
+    Gpu gpu;
+    PanePainter painter;
+    expect(painter.init(gpu.device.Get()),"The painter could not be prepared");
+    constexpr unsigned n=1000;
+    Eyeful eye(gpu,n,n);
+    float worst=0;
+    for(float pitch:{-20.f,0.f,25.f})for(float curve:{0.f,.4f,1.f})for(int steps:{0,1,5}) {
         const Pair pair(30,pitch);
-        const auto view=pair.view(pixels);
+        const auto view=pair.view(n);
         Switcher s;
-        s.open(std::vector<Entry>(12),false,view,1000,true);
-        s.step(2);
-        for(int i=0;i<90;++i)s.tick(view,1000,.011f);
+        s.open(std::vector<Entry>(40),false,view,1000,true);
+        s.step(steps);settle(s,view);
         Item items[maxTiles+1];
         const unsigned count=s.items(items,curve,1.5f);
-        expect(count==6,"Five tiles fit into the panel");
-        const auto& panel=items[count-1].place;
+        expect(count>=5 && count<=maxTiles+1 && int(items[0].id)==steps+1,"Cards in view are missing");
+        unsigned next[2]{},last=0;
+        for(unsigned i=0;i+1<count;++i)last=std::max(last,unsigned(items[i].id));
+        expect(s.ahead(items,count,next)==2 && next[0]==last && next[1]==last+1,"The wrong pictures are fetched ahead");
         pane::Scene scene;
         scene.count=uint8_t(count);
         std::copy_n(items,count,scene.items);
-        for(unsigned i=0;i+1<count;++i) {
-            Switcher::Card c;
-            expect(s.card(items[i].id-1,c),"A tile that is not drawn");
-            const float edge=.5f*Switcher::width-.5f,k=s.scale();
-            const float l=std::max(c.x-c.halfWidth,-edge),r=std::min(c.x+c.halfWidth,edge);
-            for(float y:{c.y-c.halfHeight,c.y,c.y+c.halfHeight})for(float x:{l,.5f*(l+r),r}) {
-                Sight at;
-                direction(panel.point(.5f+x*k/panel.width(),.5f-y*k/panel.height()),at.yaw,at.pitch);
-                float u,v,range;
-                expect(items[i].place.meets(at,u,v,range),"Tile behind the player");
-                const float dx=std::abs(u-(x-l)/(r-l))*items[i].place.width(),dy=std::abs(v-(.5f-.5f*(y-c.y)/c.halfHeight))*items[i].place.height();
-                worst=std::max({worst,dx,dy});
-                if(x>l && x<r && y==c.y)expect(hit(scene,at).id==items[i].id && hit(scene,at).part==Part::Tile,"The pointer misses a tile");
-            }
+        // The chosen card alone in white, as drawn, against its place.
+        const auto& pane=items[0].place;
+        eye.clear(0,0,0);
+        painter.begin(gpu.ctx.Get(),eye.view.Get(),n,n,pair.left,1);
+        painter.draw({&pane,0,0,.5f*pane.width(),.5f*pane.height()});
+        painter.end();
+        const auto image=eye.read();
+        for(float v:{.01f,.5f,.99f})for(float u:{.01f,.5f,.99f}) {
+            const auto p=pane.point(u,v);
+            Sight at;
+            direction(p,at.yaw,at.pitch);
+            const auto h=hit(scene,at);
+            expect(h.id==items[0].id && h.part==Part::Tile,"The pointer misses a card");
+            worst=std::max({worst,std::abs(h.u-u)*pane.width(),std::abs(h.v-v)*pane.height()});
+            float x,y;
+            if(project(pair.left,p,n,x,y) && x>1 && y>1 && x<n-1 && y<n-1)
+                expect(image.at(unsigned(x),unsigned(y))[1]>200,"A card is drawn beside its place");
         }
+        for(unsigned i=0;i+1<count;++i) {
+            Sight at;
+            direction(items[i].place.point(.5f,.5f),at.yaw,at.pitch);
+            expect(hit(scene,at).id==items[i].id,"The pointer finds another card");
+            // Half way to the next card, and on the title.
+            direction(items[i].place.point(1+.5f*Switcher::gap/items[i].place.width(),.5f),at.yaw,at.pitch);
+            expect(hit(scene,at).part==Part::Panel,"A click between two cards reaches the game");
+        }
+        Sight title;
+        direction(pane.point(.5f,1+Switcher::titleAt/pane.height()),title.yaw,title.pitch);
+        expect(hit(scene,title).part==Part::Panel,"A click on the title reaches the game");
     }
-    std::printf("Tiles for the pointer: corners at most %.2f du beside the drawn ones, %.2f du on a tilted panel.\n",level,tilted);
-    expect(level<.75f && tilted<2.5f,"Pointer and picture disagree about a tile");
+    std::printf("Cards for the pointer: at most %.4f du beside the drawn ones.\n",worst);
+    expect(worst<.01f,"Pointer and picture disagree about a card");
 }
 
 // --------------------------------------------------------------- pictures
@@ -305,19 +354,19 @@ struct Art{
         Gdiplus::BitmapData data{};
         const Gdiplus::Rect all(0,0,INT(w),INT(h));
         expect(map.LockBits(&all,Gdiplus::ImageLockModeRead,PixelFormat32bppPARGB,&data)==Gdiplus::Ok,"Bitmap");
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width=w;d.Height=h;d.ArraySize=d.SampleDesc.Count=1;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        ComPtr<ID3D11Texture2D> t;
-        ComPtr<ID3D11ShaderResourceView> view;
-        expect(SUCCEEDED(gpu.device->CreateTexture2D(&d,nullptr,&t)) &&
-               SUCCEEDED(gpu.device->CreateShaderResourceView(t.Get(),nullptr,&view)),"Texture");
-        gpu.ctx->UpdateSubresource(t.Get(),0,nullptr,data.Scan0,UINT(data.Stride),0);
-        gpu.ctx->GenerateMips(view.Get());
+        std::vector<uint32_t> pixels(size_t(w)*h);
+        for(unsigned y=0;y<h;++y)std::memcpy(&pixels[size_t(y)*w],static_cast<uint8_t*>(data.Scan0)+size_t(y)*data.Stride,size_t(w)*4);
         map.UnlockBits(&data);
+        auto p=keep(feed::finish(w,h,pixels.data()));
+        p.width=w;p.height=h;
+        return p;
+    }
+    Picture keep(const feed::Bitmap& map) {
+        ComPtr<ID3D11ShaderResourceView> view;
+        expect(feed::upload(gpu.device.Get(),map,&view),"Texture");
         kept.push_back(view);
         Picture p;
-        p.view=view.Get();p.width=w;p.height=h;
+        p.view=view.Get();p.width=map.width;p.height=map.height;
         return p;
     }
     static void write(Gdiplus::Graphics& g,const std::wstring& text,float x,float y,float size,DWORD argb,bool bold=false,float room=0) {
@@ -328,17 +377,10 @@ struct Art{
         if(room>0)g.DrawString(text.c_str(),-1,&font,Gdiplus::RectF(x,y,room,4000),&format,&brush);
         else g.DrawString(text.c_str(),-1,&font,Gdiplus::PointF(x,y),&format,&brush);
     }
-    Picture text(const std::wstring& words,float size,bool bold=false) {
-        float width=0;
-        paint(4,4,[&](Gdiplus::Graphics& g) {
-            const Gdiplus::FontFamily family(L"Segoe UI");
-            const Gdiplus::Font font(&family,size,bold?Gdiplus::FontStyleBold:Gdiplus::FontStyleRegular,Gdiplus::UnitPixel);
-            Gdiplus::RectF box;
-            g.MeasureString(words.c_str(),-1,&font,Gdiplus::PointF(0,0),Gdiplus::StringFormat::GenericTypographic(),&box);
-            width=box.Width;
-        });
-        return paint(unsigned(width)+4,unsigned(std::ceil(size*Lettering::line)),
-                     [&](Gdiplus::Graphics& g) {write(g,words,2,0,size,0xffffffff,bold);});
+    Picture text(const std::wstring& words,float pixels,float maxWidth) {
+        feed::Bitmap map;
+        expect(feed::letters(words,pixels,maxWidth,map),"Letters");
+        return keep(map);
     }
     static void fill(Gdiplus::Graphics& g,DWORD argb,float x,float y,float w,float h,float r=0) {
         const Gdiplus::SolidBrush brush{Gdiplus::Color(argb)};
@@ -497,7 +539,7 @@ struct Studio{
         expect(painter.init(gpu.device.Get()),"The painter could not be prepared");
         ppd=size/2.8f*rad;
         const auto add=[&](const wchar_t* title,const Picture& p,DWORD c,const wchar_t* letter) {
-            programs.push_back({title,p,art.icon(c,letter),line(title,Lettering::title)});
+            programs.push_back({title,p,art.icon(c,letter),line(title,Lettering::title,Lettering::room-3)});
         };
         add(L"Desert expedition - Field Guide",art.guide(),0xff2f86c9,L"F");
         add(L"Travel friends",art.chat(),0xff6a62d2,L"T");
@@ -512,26 +554,38 @@ struct Studio{
         add(L"Prices - Table",art.table(1280,720),0xff1f7a54,L"P");
         add(L"Rainy day mix - Player",art.music(1000,700),0xffc9506b,L"R");
     }
-    Picture line(const std::wstring& words,float em) {return art.text(words,Lettering::pixels(em,ppd));}
+    Picture line(const std::wstring& words,float em,float room=80) {
+        const float pixels=Lettering::pixels(em,ppd);
+        return art.text(words,pixels,room/em*pixels);
+    }
     using Draw=std::function<void(const Eye&,float side,ID3D11RenderTargetView*)>;
-    enum class Ground{World,Sky,Black};
+    enum class Ground{World,Sky,Black,Snow,Night};
     // Both eyes, each cut to the part around the middle.
     void save(const std::filesystem::path& file,const Pair& pair,Ground ground,float cutWidth,float cutHeight,const Draw& draw,float cutDown=0) {
         const unsigned cw=unsigned(size*cutWidth),ch=unsigned(size*cutHeight),x0=(size-cw)/2;
         const unsigned y0=std::min(size-ch,unsigned((size-ch)*.5f+size*cutDown));
-        Image out{2*cw+8,ch,std::vector<uint8_t>(size_t(2*cw+8)*ch*4,20)};
+        const bool below=cutWidth>.7f;                       // wide ones stand one above the other
+        Image out{below?cw:2*cw+8,below?2*ch+8:ch,{}};
+        out.rgba.assign(size_t(out.w)*out.h*4,20);
         for(int i=0;i<2;++i) {
             const auto& e=i?pair.right:pair.left;
             Eyeful eye(gpu,size,size);
-            if(ground==Ground::World) {
+            if(ground==Ground::World || ground==Ground::Snow || ground==Ground::Night) {
                 auto seat=e;
                 seat.position[1]+=1.7f;seat.position[2]+=2.5f;
                 world.draw(gpu.ctx.Get(),eye.view.Get(),size,size,seat);
+                if(ground!=Ground::World) {              // the same place under snow, or by night
+                    const auto all=Pane::window(0,0,3,170,1,1);
+                    Quad q{&all,0,0,85,85};
+                    const float snow[]{.95f,.97f,1,.86f},night[]{.03f,.05f,.10f,.965f};
+                    std::copy_n(ground==Ground::Snow?snow:night,4,q.colour);
+                    begin(e,eye.view.Get());painter.draw(q);painter.end();
+                }
             } else if(ground==Ground::Sky)eye.clear(.80f,.90f,1);
             else eye.clear(0,0,0);
             draw(e,i?.032f:-.032f,eye.view.Get());
             const auto image=eye.read();
-            for(unsigned y=0;y<ch;++y)std::memcpy(&out.rgba[4*(size_t(y)*out.w+i*(cw+8))],image.at(x0,y0+y),size_t(cw)*4);
+            for(unsigned y=0;y<ch;++y)std::memcpy(&out.rgba[4*(size_t(y+(below?i*(ch+8):0))*out.w+(below?0:i*(cw+8)))],image.at(x0,y0+y),size_t(cw)*4);
         }
         png(file,out);
     }
@@ -570,27 +624,30 @@ void pictures(const std::filesystem::path& folder,unsigned size) {
     Studio studio(gpu,size);
     using Ground=Studio::Ground;
     const auto name=[&](const char* what) {return folder/(std::string(what)+"-"+std::to_string(size)+".png");};
-    const auto byAlt=studio.line(L"Release Alt to open. Esc cancels. Ctrl+Alt+Tab opens the Windows one.",Lettering::hint);
-    const auto pinned=studio.line(L"Click a window. Click beside it to close.",Lettering::hint);
+    const auto keys=studio.line(L"Click a window or press Enter. Esc closes.",Lettering::hint);
     const auto none=studio.line(L"No open windows",Lettering::title);
     const auto here=studio.line(L"Already open here",Lettering::state),iconic=studio.line(L"Minimized",Lettering::state);
     const auto click=studio.line(L"Click to use this window",Lettering::chip),typing=studio.line(L"Typing goes here",Lettering::chip);
     const auto noPicture=studio.line(L"This window does not allow a picture.",Lettering::chip);
     const Pair front(0,-3);
     const auto view=front.view(size);
-    // The panel.
-    const auto panel=[&](const char* file,unsigned windows,float steps,bool alt,Ground ground,int hover=-1) {
+    // The row of open windows. moving: 7 refreshes after the last step.
+    const auto carousel=[&](const char* file,unsigned windows,int steps,bool moving,bool pinned,Ground ground,int hover=-1) {
+        std::vector<Entry> list(windows);
+        for(unsigned i=0;i<windows;++i) {
+            const auto& p=studio.programs[i%studio.programs.size()].picture;
+            list[i].aspect=float(p.width)/p.height;
+        }
         Switcher s;
-        s.open(std::vector<Entry>(windows),false,view,1000,true);
-        for(int i=0;i<30;++i)s.tick(view,1000,.011f);
-        const int whole=int(std::ceil(steps));
-        for(int k=0;k<whole;++k) {
-            s.step(1);
-            for(int i=0;i<(k+1==whole && steps<whole?7:60);++i)s.tick(view,1000,.011f);
+        s.open(list,false,view,1000,pinned);
+        for(int k=0;k<=steps;++k) {
+            if(k)s.step(1);
+            settle(s,view,moving && k==steps?7:90);
         }
         Item items[maxTiles+1];
         Dressed dressed[maxTiles+1];
         const unsigned count=s.items(items,.4f,1.5f);
+        const Pane* aim=nullptr;
         for(unsigned i=0;i<count;++i) {
             auto& d=dressed[i];
             d.item=&items[i];
@@ -600,26 +657,28 @@ void pictures(const std::filesystem::path& folder,unsigned size) {
             d.picture=p.picture;d.icon=p.icon;d.title=p.label;
             if(index==1)d.note=here;
             if(index==3) {d.note=iconic;d.iconic=true;}
-            if(int(index)==hover)d.hover=Part::Tile;
+            if(int(index)==hover) {d.hover=Part::Tile;aim=&items[i].place;}
         }
-        studio.save(name(file),front,ground,.52f*s.scale(),.31f*s.scale(),[&](const Eye& e,float side,ID3D11RenderTargetView* rt) {
+        studio.save(name(file),front,ground,.94f,.40f,[&](const Eye& e,float side,ID3D11RenderTargetView* rt) {
             studio.begin(e,rt);
-            drawSwitcher(studio.painter,s,dressed,count,alt?byAlt:pinned);
+            drawSwitcher(studio.painter,s,dressed,count,keys);
             studio.painter.end();
-            if(!alt) {
+            if(aim) {
                 float range;
-                const auto at=towards(items[hover>=0 && count>2?1:count-1].place,.62f,.6f,range);
+                const auto at=towards(*aim,.62f,.6f,range);
                 studio.point(e,side,rt,front,at,range,0);
             }
         });
     };
-    panel("panel-0",0,0,false,Ground::World);
-    panel("panel-1",1,0,true,Ground::World);
-    panel("panel-2",2,1,true,Ground::World);
-    panel("panel-5",5,1,true,Ground::World);
-    panel("panel-12",12,3,true,Ground::World);
-    panel("panel-12-moving",12,4.5f,true,Ground::Sky);
-    panel("panel-pinned",5,0,false,Ground::Black,1);
+    carousel("carousel-0",0,0,false,true,Ground::World);
+    carousel("carousel-1",1,0,false,false,Ground::World);
+    carousel("carousel-3",3,1,false,false,Ground::World);
+    carousel("carousel-12-start",12,0,false,false,Ground::World);
+    carousel("carousel-12-moving",12,4,true,false,Ground::World);
+    carousel("carousel-12-scrolled",12,6,false,false,Ground::World);
+    carousel("carousel-bright",12,1,false,false,Ground::Snow);
+    carousel("carousel-night",12,2,false,false,Ground::Night);
+    carousel("carousel-pinned",12,0,false,true,Ground::World,1);
     // Windows.
     const auto window=[&](unsigned program,float yaw,float pitch,float width,float distance) {
         const auto& p=studio.programs[program].picture;
@@ -703,11 +762,11 @@ int main(int argc,char** argv) try {
     testPlaces();
     std::puts("PASS: marks on panes where Pane::point has them, in both eyes, at any heading and world scale.");
     testCover();
-    std::puts("PASS: the panel is whole over a keyboard opening and touches nothing around it.");
+    std::puts("PASS: cards and one even dark area, whole over a keyboard opening, with soft ends.");
     testMovement();
-    std::puts("PASS: tap, even movement without overshoot, ring, short row, fades and following.");
+    std::puts("PASS: tap, start, order, walk then shift, way round, even movement and following.");
     testTiles();
-    std::puts("PASS: the pointer finds the tiles where they are drawn.");
+    std::puts("PASS: the pointer finds the cards where they are drawn.");
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());

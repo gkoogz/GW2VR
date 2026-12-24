@@ -3,15 +3,19 @@
 #include "Switcher.h"
 #include "WindowCapture.h"
 
-// Windows and panel as quads and labels. Package B.
+// Windows and the row of cards as quads and labels. Package B.
 namespace vr::pane {
 namespace look {                                             // display colours, those of the menu
 constexpr float night[]{.055f,.070f,.092f},tile[]{.105f,.128f,.160f},edge[]{.24f,.31f,.36f},
     mint[]{.40f,.88f,.78f},ink[]{.92f,.94f,.95f},soft[]{.62f,.67f,.72f},danger[]{.82f,.25f,.23f},black[]{0,0,0};
+constexpr float dimmed=.60f;                                 // brightness of the cards that are not chosen
+constexpr float shade=.58f;                                  // how dark the area behind the row looks
 }
-// Text sizes in du. A picture of one line is drawn `line` times as high.
+// Text sizes in du. A picture of one line is `line` times as high, as
+// PaneText draws it, with a quarter of the size free all round.
 struct Lettering{
-    static constexpr float title=1.55f,caption=.95f,state=1.05f,hint=.95f,chip=1.05f,line=1.36f;
+    static constexpr float title=1.5f,state=1.1f,hint=1.f,chip=1.05f,line=2.f;
+    static constexpr float room=32;                          // du for one line under a card
     // What PaneText should be asked for: half again as fine as the eye image.
     static float pixels(float size,float pixelsPerDegree) noexcept {return std::clamp(1.5f*size*pixelsPerDegree,16.f,96.f);}
 };
@@ -42,11 +46,9 @@ namespace look {
 struct Pen{
     PanePainter& painter;
     const Pane& pane;
-    float scale{1},opacity{1},fade{};                        // fade: half width at which everything is gone
+    float scale{1},opacity{1};
     Quad quad(float x,float y,float halfWidth,float halfHeight,float radius,const float* c,float alpha) const noexcept {
-        Quad q{&pane,x*scale,y*scale,halfWidth*scale,halfHeight*scale,radius*scale,0,{c[0],c[1],c[2],alpha*opacity}};
-        q.fadeLeft=q.fadeRight=fade*scale;
-        return q;
+        return {&pane,x*scale,y*scale,halfWidth*scale,halfHeight*scale,radius*scale,0,{c[0],c[1],c[2],alpha*opacity}};
     }
     void box(float x,float y,float halfWidth,float halfHeight,float radius,const float* c,float alpha) const noexcept {
         painter.draw(quad(x,y,halfWidth,halfHeight,radius,c,alpha));
@@ -94,17 +96,27 @@ struct Pen{
     // Icon and text side by side, together in the middle of x.
     void label(const Picture& mark,const Picture& words,float x,float y,float size,float iconSize,float room,
                const float* c,float light,float alpha) const noexcept {
-        const float lead=mark.view?iconSize+.45f*size:0.f,width=wide(words,size,room-lead);
+        const float lead=mark.view?iconSize+.2f*size:0.f,width=wide(words,size,room-lead);
         const float left=x-.5f*(lead+width);
         icon(mark,left+.5f*iconSize,y,.5f*iconSize,light,alpha);
         text(words,left+lead,y,size,room-lead,c,alpha);
+    }
+    // The same with a soft dark glow around the letters and no plate.
+    void lettering(const Picture& mark,const Picture& words,float x,float y,float size,float iconSize,float room,
+                   const float* c,float alpha) const noexcept {
+        const float lead=mark.view?iconSize+.2f*size:0.f,width=wide(words,size,room-lead),left=x-.5f*(lead+width);
+        if(!(width>0 && alpha>0))return;
+        auto q=quad(left+lead+.5f*width,y-.05f*size,.5f*width,.5f*size*Lettering::line,0,black,.60f*alpha);
+        q.image=words.view;q.mask=true;q.soft=.30f*size;std::copy_n(words.uv,4,q.uv);
+        painter.draw(q);
+        label(mark,words,x,y,size,iconSize,room,c,1,alpha);
     }
     // The same on a small dark plate.
     void chip(const Picture& mark,const Picture& words,float x,float y,float room,const float* c,float alpha) const noexcept {
         constexpr float size=Lettering::chip,iconSize=1.35f;
         if(!words.view || !(alpha>0))return;
-        const float lead=mark.view?iconSize+.45f*size:0.f,half=.5f*(lead+wide(words,size,room-lead-2))+.95f;
-        shadow(x,y,half,1.05f,1.05f,.8f,.35f*alpha);
+        const float lead=mark.view?iconSize+.2f*size:0.f,half=.5f*(lead+wide(words,size,room-lead-2))+.7f;
+        shadow(x,y,half,1.05f,1.05f,1.f,.20f*alpha);
         box(x,y,half,1.05f,1.05f,night,veil(.90f)*alpha);
         line(x,y,half,1.05f,1.05f,.08f,edge,.7f*alpha);
         label(mark,words,x,y,size,iconSize,room-2,c,1,alpha);
@@ -132,7 +144,7 @@ inline void drawPane(PanePainter& painter,const Dressed& d,bool controlsOnly=fal
     if(d.dragging)glow.bar=glow.awake=1;
     if(d.used)glow.frame=1;
     if(!controlsOnly) {
-        pen.shadow(0,-.2f,w,h,round,1.5f,.55f);
+        pen.shadow(0,-.2f,w,h,round,2.f,.34f);
         if(d.picture.view)pen.picture(d.picture,0,0,w,h,round,d.iconic?.45f:1.f,1);
         else {
             pen.box(0,0,w,h,round,night,veil(.96f));
@@ -148,7 +160,7 @@ inline void drawPane(PanePainter& painter,const Dressed& d,bool controlsOnly=fal
             part(d.covers[i],[&](float x,float y,float a,float b) {pen.box(x,y,a,b,0,tile,veil(.80f));});
         for(unsigned i=0;i<d.item->popupCount && i<maxPopups;++i)if(d.popups[i].view)
             part(d.item->popups[i],[&](float x,float y,float a,float b) {
-                pen.shadow(x,y-.1f,a,b,.2f,.7f,.45f);
+                pen.shadow(x,y-.1f,a,b,.2f,.9f,.28f);
                 pen.picture(d.popups[i],x,y,a,b,.2f,1,1);
             });
         // A dark window needs an edge against a dark world.
@@ -165,13 +177,13 @@ inline void drawPane(PanePainter& painter,const Dressed& d,bool controlsOnly=fal
         const float s=size(glow.bar),a=.5f*Controls::barWidth(2*w),b=.5f*Controls::barHeight*s;
         const float seen=.60f+.35f*glow.awake;
         mixed(colour,ink,mint,glow.bar);
-        pen.shadow(0,y,a,b,b,.7f,.45f*seen);
+        pen.shadow(0,y,a,b,b,.9f,.28f*seen);
         pen.box(0,y,a+(s-1),b,b,colour,seen);
     }
     if(glow.awake>0) {
         const float x=Controls::closeAt(2*w),r=Controls::close*size(glow.close);
         mixed(colour,night,danger,glow.close);
-        pen.shadow(x,y,r,r,r,.7f,.35f*glow.awake);
+        pen.shadow(x,y,r,r,r,.9f,.22f*glow.awake);
         pen.box(x,y,r,r,r,colour,veil(.90f)*glow.awake);
         pen.line(x,y,r,r,r,.10f,edge,.8f*glow.awake*(1-glow.close));
         pen.sign(Shape::Cross,x,y,.42f*r,.17f*r,ink,glow.awake);
@@ -184,51 +196,52 @@ inline void drawPane(PanePainter& painter,const Dressed& d,bool controlsOnly=fal
 }
 
 // tiles: one for every item that Switcher::items() returned, in that order,
-// so the panel comes last. The title of the panel is shown when it is empty.
-// A picture may bring width and height before its view: then the card has
-// the right shape at once and only the icon on it.
+// so the unseen strip comes last. Its title is shown when there is no window.
+// One soft dark area lies behind the whole row. A card is only the small
+// picture. note: a state word below the title. hint: one line for the pinned
+// row, by Alt there is none.
 inline void drawSwitcher(PanePainter& painter,const Switcher& s,const Dressed* tiles,unsigned count,const Picture& hint) noexcept {
     using namespace look;
     if(!tiles || !count || !s.visible())return;
     const Dressed* back=nullptr;
     for(unsigned i=0;i<count;++i)if(tiles[i].item && tiles[i].item->whole==Part::Panel)back=&tiles[i];
     if(!back)return;
-    const Pen pen{painter,back->item->place,s.scale(),s.opacity()};
-    constexpr float w=.5f*Switcher::width,h=.5f*Switcher::height,round=1.7f;
-    pen.shadow(0,-.3f,w,h,round,2.6f,.55f);
-    pen.box(0,0,w,h,round,night,veil(.92f));
-    pen.line(0,0,w,h,round,.10f,edge,.55f);
-    auto row=pen;
-    row.fade=w-.3f;
-    // From the sides to the middle, so the chosen one lies on top.
+    const float distance=back->item->place.distance,k=s.scale();
+    const auto dark=s.area(distance);
+    Pen{painter,dark.pane,1,s.opacity()}.shadow(dark.x,dark.y,dark.halfWidth,dark.halfHeight,1,dark.soft,shade);
+    // From the outside in, so the chosen one lies on top.
     for(unsigned i=count;i--;) {
         const auto& d=tiles[i];
-        Switcher::Card c;
-        if(!d.item || d.item->whole!=Part::Tile || !d.item->id || !s.card(d.item->id-1,c))continue;
-        const float light=.66f+.34f*c.chosen,corner=.45f;
-        // The card takes the shape of the window inside its place in the row.
-        const float shape=d.picture.width && d.picture.height?float(d.picture.width)/d.picture.height:c.halfWidth/c.halfHeight;
-        const float pw=std::min(c.halfWidth,c.halfHeight*shape),ph=std::min(c.halfHeight,c.halfWidth/shape);
-        const float a=std::max(pw,.45f*c.halfWidth),b=std::max(ph,.45f*c.halfHeight);
-        if(c.chosen>0)row.shadow(c.x,c.y-.2f,a+.4f,b+.4f,corner,1.4f,.5f*c.chosen);
-        row.box(c.x,c.y,a,b,corner,tile,1);
-        if(d.picture.view)row.picture(d.picture,c.x,c.y,pw,ph,pw<a || ph<b?0.f:corner,light*(d.iconic?.6f:1.f),1);
-        else row.icon(d.icon,c.x,c.y,.28f*c.halfHeight,light,.9f);
-        row.line(c.x,c.y,a,b,corner,.09f,edge,.8f);          // a dark window on the dark panel
-        if(d.hover==Part::Tile && c.chosen<1)row.line(c.x,c.y,a+.18f,b+.18f,corner+.18f,.18f,soft,1-c.chosen);
-        // Half way between two there is no strong frame at all, so never two.
-        if(const float strong=std::clamp((c.chosen-.35f)/.65f,0.f,1.f);strong>0)
-            row.line(c.x,c.y,a+.55f,b+.55f,corner+.55f,.35f,mint,strong*strong*(3-2*strong));
-        // Below the row for the neighbours, large in the middle for the chosen one.
-        const float beside=std::clamp(1-2*c.chosen,0.f,1.f),middle=std::clamp(2*c.chosen-1,0.f,1.f);
-        if(beside>0)row.label(d.icon,d.title,c.x,c.y-c.halfHeight-1.35f,Lettering::caption,1.25f,2*c.halfWidth,soft,.85f,beside);
-        if(middle>0) {
-            pen.label(d.icon,d.title,0,-4.7f,Lettering::title,2.1f,46,ink,1,middle);
-            pen.label({},d.note,0,-7.3f,Lettering::state,0,46,d.iconic?soft:mint,1,middle);
+        if(!d.item || d.item->whole!=Part::Tile || !d.item->id || !d.item->place.valid())continue;
+        const auto& pane=d.item->place;
+        const Pen pen{painter,pane,1,s.opacity()};
+        const float chosen=s.chosen(d.item->id-1),w=.5f*pane.width(),h=.5f*pane.height(),round=.5f;
+        const float light=std::max(dimmed+(1-dimmed)*chosen,d.hover==Part::Tile?.86f:0.f)*(d.iconic?.75f:1.f);
+        if(d.picture.view && d.picture.width && d.picture.height) {
+            // Shapes that are cut show their middle, tall ones their top.
+            const float share=w*d.picture.height/(h*d.picture.width);
+            auto p=d.picture;
+            if(share<1) {
+                const float cut=.5f*(1-share)*(p.uv[2]-p.uv[0]);
+                p.uv[0]+=cut;p.uv[2]-=cut;
+            } else p.uv[3]=p.uv[1]+(p.uv[3]-p.uv[1])/share;
+            pen.picture(p,0,0,w,h,round,light,1);
+        } else {
+            float colour[3];
+            mixed(colour,black,tile,light);
+            pen.box(0,0,w,h,round,colour,1);
+            pen.icon(d.icon,0,0,.3f*h,light,1);
+        }
+        if(const float words=std::clamp(2*chosen-1,0.f,1.f);words>0) {
+            pen.lettering(d.icon,d.title,0,-h-Switcher::titleAt*k,Lettering::title*k,1.9f*k,Lettering::room,ink,words);
+            pen.lettering({},d.note,0,-h-Switcher::noteAt*k,Lettering::state*k,0,Lettering::room,ink,.88f*words);
         }
     }
-    if(!s.count())pen.label({},back->title,0,0,Lettering::title,0,46,ink,1,1);
-    else pen.label({},hint,0,-12.4f,Lettering::hint,0,56,soft,1,.9f);
+    const auto middle=s.middle(distance);
+    const Pen pen{painter,middle,1,s.opacity()};
+    if(!s.count())pen.lettering({},back->title,0,0,Lettering::title*k,0,Lettering::room,ink,1);
+    else if(s.pinned())pen.lettering({},hint,0,-.5f*Switcher::height*(1+Switcher::grown)-Switcher::hintAt*k,
+                                     Lettering::hint*k,0,2*Lettering::room,ink,.80f);
 }
 
 // Looking away from the window that has the keyboard: one line low in the

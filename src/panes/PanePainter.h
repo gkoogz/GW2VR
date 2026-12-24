@@ -16,9 +16,11 @@ struct Quad{const Pane* pane{};float x{},y{},halfWidth{},halfHeight{}; // du fro
             // An image fills the box. With mask it has its own transparency
             // (text, icons), otherwise it is taken as opaque.
             ID3D11ShaderResourceView* image{};float uv[4]{0,0,1,1};
-            // Fades out towards x=-fadeLeft and x=fadeRight of the pane. 0: never.
-            float fadeLeft{},fadeRight{};bool mask{};
-            float soft{};                                    // a glow that ends this far outside the box
+            bool mask{};
+            // A glow that ends this far outside the box. Its alpha is how
+            // strong it looks, veil() is included. With a mask it is the
+            // blurred shape of the letters in one colour, with ordinary alpha.
+            float soft{};
             Shape shape{};};                                 // Ring: radius is half the height of its two gaps
 class PanePainter{
 public:
