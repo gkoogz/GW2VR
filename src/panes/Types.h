@@ -6,7 +6,7 @@
 
 namespace vr::pane {
 using Id=uint32_t;                         // 0 is nobody. Counts up, never used twice in a session
-constexpr unsigned maxPanes=6,maxTiles=7,maxItems=maxPanes+maxTiles+1; // the last one is the panel
+constexpr unsigned maxPanes=6,maxTiles=12,maxItems=maxPanes+maxTiles+1; // the last one is the panel
 constexpr unsigned maxPopups=3,maxCovers=8,maxMenus=12;
 constexpr ULONG_PTR ownInput=0x47575042;   // dwExtraInfo of all input the panes send. Not a CameraPackets tag
 
