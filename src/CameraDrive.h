@@ -25,6 +25,7 @@ struct CameraDrive {
     struct Motion {
         int dx{},dy{};
         const char* failure{};
+        bool foreign{}; // a tick that was left out, see settling()
     };
     CameraAim aim;
     SceneClock sceneClock;
@@ -443,6 +444,19 @@ struct CameraDrive {
         return std::abs(dx)<=22*rad && std::abs(dy)<=18*rad &&
             x.expected(dx,dt) && y.expected(dy,dt);
     }
+    // The camera can still be turning for a reason of its own when the game
+    // takes our button: carried along by a turn key, or in the tail of its
+    // own smoothing. Stopping for that cost a release, a new press and 120
+    // to 135 ms without a camera each time, 47 times in two sessions of
+    // play. Leave such a tick out instead: nothing is sent and nothing is
+    // learned from it. Motion that goes on is still a failure, at most
+    // three ticks later, and a jump is one at once.
+    unsigned foreign{};
+    bool settling(double dx,double dy) {
+        if(samples>4 || foreign>=3 || std::abs(dx)>22*rad || std::abs(dy)>18*rad) return false;
+        ++foreign;
+        return true;
+    }
     Motion update(const HeadPoseSample& h,uint64_t now,uint32_t tick,double yaw,double pitch,
                   double anchor,double ageMs,double deskRate=0.,double seconds=0.,
                   SceneClock::Sample packet={},StereoFraming::Offset footprint={}) {
@@ -471,8 +485,11 @@ struct CameraDrive {
             // motion or extend the lifetime of the last headset pose here.
             if(filtered && seq) {
                 const auto dx=wrap(yaw-previousYaw), dy=pitch-previousPitch;
-                if(!expected(dx,dy,sourceDt))
-                    return fail("Unexpected camera motion");
+                if(!expected(dx,dy,sourceDt)) {
+                    if(!settling(dx,dy)) return fail("Unexpected camera motion");
+                    previousYaw=yaw;previousPitch=pitch;lastTick=tick;
+                    return {0,0,nullptr,true};
+                }
                 x.command(dx,0,0,13.9*rad,true,sourceDt);
                 y.command(dy,0,0,11.9*rad,true,sourceDt);
                 previousYaw=yaw;previousPitch=pitch;lastTick=tick;
@@ -553,8 +570,10 @@ struct CameraDrive {
         target.pitch+=footprint.pitch;
         const double dx=wrap(yaw-previousYaw), dy=pitch-previousPitch;
         previousYaw=yaw;previousPitch=pitch;
-        if(!expected(dx,dy,sourceDt))
-            return fail("Unexpected camera motion");
+        if(!expected(dx,dy,sourceDt)) {
+            if(!settling(dx,dy)) return fail("Unexpected camera motion");
+            return {0,0,nullptr,true};
+        }
         lastError=std::abs(wrap(h.yaw+footprint.yaw-(yaw-origin)));
         maxError=std::max(maxError,lastError);
         maxTilt=std::max(maxTilt,std::abs(h.pitch-pitch));

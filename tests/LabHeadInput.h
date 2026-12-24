@@ -159,7 +159,7 @@ class HeadInputFor {
     uint64_t retryStroke{},retryAfter{};
     uint64_t earliest{},sentAt{},nextPatch{},requestedAt{},settleUntil{},quietSince{};
     OrbitSites sites;
-    struct {unsigned timeouts{},lost{},repeated{},accepted{};} captures;
+    struct {unsigned timeouts{},lost{},repeated{},accepted{},foreign{};} captures;
     struct CaptureRequest {
         uint32_t tick{};
         uint64_t epoch{},sequence{};
@@ -413,12 +413,12 @@ public:
     const char* message() const {return status;}
     const char* lastResult() const {return result;}
     void report(char* text,size_t length) const {
-        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u.",
+        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u, camera still moving at the start left out %u.",
             active?"tracking":armed?"arming":"idle",status,calibration.yaw,facing.bodyDegrees,calibration.pitch,
             handsFree() && active ? drive.lastError/CameraDrive::rad : -1.,calibration.packets,samples,
             handsFree() && active ? std::abs(drive.x.gain)/CameraDrive::rad : scaleX,
             handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi,
-            captures.timeouts,captures.lost,captures.repeated,captures.accepted);
+            captures.timeouts,captures.lost,captures.repeated,captures.accepted,captures.foreign);
     }
     void levelMouse(bool on) {levelDrag=on;}
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
@@ -802,6 +802,7 @@ public:
             status="Game camera responding to headset.";
         }
         const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
+        captures.foreign+=motion.foreign;
 #ifdef GW2VR_EYE_AUDIT
         {
             static unsigned remaining=4200;
