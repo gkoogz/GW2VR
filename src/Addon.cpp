@@ -696,8 +696,8 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
-                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, refused %llu.",
-                    windowStats.serial,smoothed,refused);
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
+                    windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
                 api->Log(LOGL_INFO,title,line);
             }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
