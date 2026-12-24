@@ -158,6 +158,7 @@ class HeadInputFor {
     uint64_t recheckAfter{};
     uint64_t retryStroke{},retryAfter{};
     uint64_t earliest{},sentAt{},nextPatch{},requestedAt{},settleUntil{},quietSince{};
+    uint64_t ownedAt{}; // the last tick our own press still held the game's camera
     OrbitSites sites;
     struct {unsigned timeouts{},lost{},repeated{},accepted{},foreign{};} captures;
     struct CaptureRequest {
@@ -438,6 +439,7 @@ public:
                 SceneClock::Sample packet={}) {
         const auto window=Platform::window(host);
         const auto now=Platform::now();
+        if(window && Platform::owns(window)) ownedAt=now;
         Reading r;
         const bool mouse=!Platform::idleButtons();
         const bool picking=Platform::targeting(window);
@@ -718,6 +720,12 @@ public:
                 // pointer still needs live pose samples while GW2 returns
                 // its cursor. A true focus loss ends both paths.
                 if(!Platform::focused(window) || Platform::captured())disengage(focusReason(Platform::focusState(window)));
+                // After a skill key or a click took our press, the game needs
+                // an input tick or two to show its cursor again. That is no
+                // failed start: 221 of them in two sessions each cost a pause
+                // and a second look, three in a row a third of a second. Ask
+                // again on the next frame, for as long as that takes at most.
+                else if(now>=ownedAt && now-ownedAt<=125) {needPatch=true;status="Waiting for the game's cursor.";}
                 else recoverCamera("Waiting for camera input.",now,true,true);
                 return;
             }
