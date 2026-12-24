@@ -42,7 +42,7 @@ The dimmer behind a confirmation can cover the whole screen. A coarse brightness
 
 The percentage is of the eye resolution chosen above it. The HUD, names, add-on windows and the pointer keep the chosen size and are drawn in the corners as before; only the world is left black there. The circle is centred on the lens axis and measured against the edge of the eye picture that lies farthest from it: Light reaches 7% beyond that edge, Medium exactly to it, Strong stops 10% short of it. A cover of hidden corners reported by the headset still applies and is never widened.
 
-Measured on two recordings at 3,036 × 3,036 per eye (light pass of one pair of eyes, the largest single item of the eye pass, median of 18 pairs each, levels taken in turns): 6.9 and 7.3 ms with no dynamic resolution; at the smallest world of each level 5.2 ms for Light, 3.3 ms for Medium and 2.0 to 2.1 ms for Strong. At full world size the smaller drawn part alone saves 0.3, 0.6 and 1.4 ms. At 2,125 × 2,125 the same steps are 3.8 to 3.9 ms, then 2.8, 2.0 and 1.4 ms (cheapest pair of each).
+Measured on two recordings at 3,036 × 3,036 per eye (light pass of one pair of eyes, the largest single item of the eye pass, median of 18 pairs each, levels taken in turns): 6.9 and 7.3 ms with no dynamic resolution; at the smallest world of each level 5.2 ms for Light, 3.3 ms for Medium and 2.0 to 2.1 ms for Strong. At full world size the smaller drawn part alone saves 0.3, 0.6 and 1.4 ms. At 2,125 × 2,125 the same steps are 3.8 to 4.0 ms, then 2.8 to 2.9, 1.9 to 2.1 and 1.3 to 1.7 ms (cheapest pair of each in two runs; another program used the card, so the medians there are not in order).
 
 ## How the layers work
 
