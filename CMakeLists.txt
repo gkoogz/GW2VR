@@ -247,6 +247,8 @@ if(BUILD_TESTING)
     add_test(NAME PlayerCaptureHardware COMMAND DrawBatchTests --player-hardware)
     add_test(NAME PlayerStereoHardware COMMAND MaterialTests --player-hardware)
     add_test(NAME PolishedAndBlended COMMAND MaterialTests --polished)
+    # It also draws a pair with the eyes of the lab, for the names behind water.
+    target_compile_definitions(MaterialTests PRIVATE GW2VR_LAB)
     add_executable(PoseBlendTests tests/PoseBlendTests.cpp)
     target_link_libraries(PoseBlendTests PRIVATE video)
     add_test(NAME PoseBlend COMMAND PoseBlendTests)

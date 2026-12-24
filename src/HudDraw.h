@@ -82,6 +82,7 @@ public:
     };
     // What this eye has in front of it: .08 / metres, 0 where nothing was
     // drawn, and the eye it was drawn for, in the frame of `world` below.
+    // Without water and glass, as in the depth the game tests names against.
     struct Scene {
         ID3D11ShaderResourceView* depth{};
         Eye eye{};

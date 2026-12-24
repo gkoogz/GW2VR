@@ -50,7 +50,7 @@ class HeadView {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Opened {
         uint64_t images{};
-        struct Side {Ptr<ID3D11ShaderResourceView> color,depth,nearest;} eye[2];
+        struct Side {Ptr<ID3D11ShaderResourceView> color,depth,nearest,solid;} eye[2];
     };
     static constexpr unsigned marks=8;
     Ptr<ID3D11Device> device_;
@@ -100,7 +100,8 @@ class HeadView {
         };
         for(unsigned i=0;i<2;++i)
             if(!view(pair.eye[i].color.shared,out.eye[i].color) || !view(pair.eye[i].depth.shared,out.eye[i].depth) ||
-               !view(pair.eye[i].nearest.shared,out.eye[i].nearest)) {out={};return false;}
+               !view(pair.eye[i].nearest.shared,out.eye[i].nearest) ||
+               (pair.eye[i].solid.shared && !view(pair.eye[i].solid.shared,out.eye[i].solid))) {out={};return false;}
         out.images=pair.images;
         return true;
     }
@@ -181,7 +182,8 @@ public:
         auto drawn=pair.seat.placed[index];
         drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
         drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
-        const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn};
+        const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn,
+                                       pair.eye[index].clear?side.solid.Get():nullptr};
         drawn_=true;reachedBy_=-1;
         auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
         auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;

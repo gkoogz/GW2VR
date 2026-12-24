@@ -41,7 +41,11 @@ struct WorldPair {
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
         HANDLE shared{};
     };
-    struct Side {Image color,depth,nearest;} eye[2];
+    struct Side {
+        Image color,depth,nearest;
+        Image solid;  // depth without water and glass, made when it is first needed
+        bool clear{}; // this picture has some
+    } eye[2];
     EyeSizePair size{};
     DXGI_FORMAT format{};
     uint64_t images{};    // changes whenever the textures do
@@ -58,6 +62,7 @@ struct WorldPair {
 };
 
 class WorldThread {
+    friend struct NameCoverTest;
 public:
     using Pairs=PairExchange<WorldPair,3>;
     struct Status {
@@ -189,9 +194,24 @@ private:
             image(device,size.eye[i],format,e.color);
             image(device,size.eye[i],DXGI_FORMAT_R16_FLOAT,e.depth);
             image(device,EyeWarp::tiles(size.eye[i]),DXGI_FORMAT_R32_FLOAT,e.nearest);
+            e.solid={};
         }
         pair.size=size;pair.format=format;
         pair.images=++revision_;
+    }
+    // The depth of the eye drawn last.
+    void keep(ID3D11Device* device,ID3D11DeviceContext* ctx,const lab::Eyes& eyes,EyeWarp& warp,WorldPair& pair,unsigned i) {
+        auto& out=pair.eye[i];
+        const auto size=pair.size.eye[i];
+        auto* solid=eyes.solidDepth();
+        out.clear=solid && solid!=eyes.depth();
+        if(out.clear && !out.solid.texture) {
+            image(device,size,DXGI_FORMAT_R16_FLOAT,out.solid);
+            pair.images=++revision_;
+        }
+        if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()) ||
+           (out.clear && !warp.copy(ctx,solid,size,out.solid.target.Get())))
+            throw std::runtime_error("Keep world depth");
     }
     static Eye wider(Eye eye) noexcept {
         const auto open=[](float tangent,float by){return std::tan(std::clamp(std::atan(tangent)+by,-1.45f,1.45f));};
@@ -335,6 +355,7 @@ private:
         pair.held=!live;pair.started=now;pair.heading=false;
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
+        eyes.namesLater=s.worldLabels;
         for(unsigned i=0;i<2;++i) {
             pair.seats[i]=wider(q.seats[i]);
             auto eye=pair.seats[i];
@@ -345,8 +366,7 @@ private:
             const auto size=pair.size.eye[i];
             eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,i?q.halfIpd:-q.halfIpd,
                       nullptr,nullptr,nullptr,s.worldScale);
-            if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
-                throw std::runtime_error("Keep world depth");
+            keep(device,ctx,eyes,warp,pair,i);
         }
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);

@@ -1853,6 +1853,62 @@ struct Fixture {
         expect(!flips,"A name flickers when the head moves");
         // The depth itself moves by whole pixels, one is .0063 here.
         expect(worst<.009 && jump<.0075,"The edge of a cover jumps");
+        // The world can be drawn smaller than the picture. Its depth pixels,
+        // eight wide here, must not show as steps on a name.
+        const auto e=narrow();
+        const auto post=[&](float x,float y){return x+y*.3f<0?5.f:60.f;};
+        const auto coarse=scenery(e,post,W/8);
+        const HudDraw::Scene scene{coarse.Get(),e,true};
+        const auto seen=look(e,hud->camera,pair,&scene);
+        unsigned soft=0,rows=0;
+        for(unsigned y=H/2-28;y<H/2+28;++y,++rows)for(unsigned x=0;x<W;++x) {
+            const unsigned v=(seen[y*W+x]>>8)&255;
+            soft+=v>40 && v<240;
+        }
+        std::printf("Depth of an eighth the size, edge %.1f pixels wide.\n",double(soft)/rows);
+        expect(soft>=5*rows && soft<=9*rows,"Pixels of a small depth show as steps");
+    }
+    // Water and glass are in the depth of an eye, but not in the one GW2
+    // tests names against. What swims must keep its name.
+    void underWater(){
+        NameCover keep;
+        lab::nameCover=1;
+        EyeWarp warp;
+        expect(warp.init(d.Get()),"Cannot move a picture");
+        const auto a=narrow();
+        const auto target=[&](unsigned w,unsigned h,DXGI_FORMAT format){
+            struct Image {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> view;} out;
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=w;desc.Height=h;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Format=format;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            check(d->CreateTexture2D(&desc,nullptr,&out.texture),"Water image");
+            check(d->CreateRenderTargetView(out.texture.Get(),nullptr,&out.target),"Water target");
+            check(d->CreateShaderResourceView(out.texture.Get(),nullptr,&out.view),"Water view");
+            return out;
+        };
+        const auto colour=target(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        const auto kept=target(W,H,DXGI_FORMAT_R16_FLOAT),solid=target(W,H,DXGI_FORMAT_R16_FLOAT),reached=target(W,H,DXGI_FORMAT_R16_FLOAT);
+        const auto tiles=EyeWarp::tiles({W,H});
+        const auto nearest=target(tiles.width,tiles.height,DXGI_FORMAT_R32_FLOAT);
+        const auto hud=plain();
+        const auto pair=present(hud,plainArt(*hud));
+        // A post on the left, a river bed behind the name, its surface before.
+        const auto bed=scenery(a,[](float x,float){return x<-.04f?5.f:30.f;});
+        const auto river=scenery(a,[](float x,float){return x<-.04f?5.f:12.f;});
+        for(float step:{-.02f,0.f,.02f}) {
+            auto b=a;b.position[0]=step;b.position[2]=2*step;
+            unsigned n[3]{};
+            for(int k=0;k<3;++k) { // dry, wet, and wet without the bed
+                expect(warp.store(c.Get(),(k?river:bed).Get(),{W,H},kept.target.Get(),nearest.target.Get()) &&
+                       warp.copy(c.Get(),bed.Get(),{W,H},solid.target.Get()),"Cannot keep depth");
+                const EyeWarp::Picture picture{colour.view.Get(),kept.view.Get(),nearest.view.Get(),{W,H},a,k==1?solid.view.Get():nullptr};
+                expect(warp.draw(c.Get(),rt.Get(),W,H,b,picture,reached.target.Get()),"Cannot move the picture");
+                const HudDraw::Scene scene{reached.view.Get(),b,true};
+                n[k]=lit(look(b,hud->camera,pair,&scene));
+            }
+            std::printf("Name behind water, head %+.0f mm: %u pixels, dry %u, tested against the surface %u.\n",step*1000,n[1],n[0],n[2]);
+            expect(n[0]>10000 && n[0]<20000 && !n[2] && std::abs(int(n[1])-int(n[0]))<200,"Water hides the name of what is in it");
+        }
     }
     // The headset thread shows the stored picture from a newer pose. The
     // edge of what covers a name must stay where that picture has it.
@@ -2883,7 +2939,7 @@ int main(int argc,char** argv) try {
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.namePass(1);

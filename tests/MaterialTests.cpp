@@ -7,6 +7,7 @@
 #include "LitStereo.h"
 #include "GeometryPages.h"
 #include "Diffuse.h"
+#include "HeadView.h"
 #include <DirectXMath.h>
 #include <cmath>
 #include <limits>
@@ -14,6 +15,168 @@
 #include <stdexcept>
 #include <string>
 
+namespace vr {
+// The test of names against each eye on both ways to the headset, with the
+// real passes for solid things and for water before it.
+struct NameCoverTest {
+    static constexpr float tanX=.25f,tanY=.15f;
+    static void expect(bool ok,const char* why) {if(!ok)throw std::runtime_error(why);}
+    static Eye eye(int i) {
+        Eye e;
+        e.position[0]=i?.032f:-.032f;
+        e.left=-tanX;e.right=tanX;e.down=-tanY;e.up=tanY;
+        return e;
+    }
+    struct Image {
+        ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> view;
+        Image(ID3D11Device* d,EyeExtent size,DXGI_FORMAT format,const void* data=nullptr) {
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width=size.width;t.Height=size.height;t.Format=format;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+            t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            const D3D11_SUBRESOURCE_DATA init{data,4*size.width,0};
+            expect(SUCCEEDED(d->CreateTexture2D(&t,data?&init:nullptr,&texture)) &&
+                   SUCCEEDED(d->CreateRenderTargetView(texture.Get(),nullptr,&target)) &&
+                   SUCCEEDED(d->CreateShaderResourceView(texture.Get(),nullptr,&view)),"Name cover image");
+        }
+        // Green pixels. Nothing else in this world is green.
+        unsigned lit(ID3D11Device* d,ID3D11DeviceContext* c) const {
+            D3D11_TEXTURE2D_DESC t{};
+            texture->GetDesc(&t);
+            t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> copy;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            expect(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&copy)),"Name cover readback");
+            c->CopyResource(copy.Get(),texture.Get());
+            expect(SUCCEEDED(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)),"Read name cover");
+            unsigned n=0;
+            for(UINT y=0;y<t.Height;++y) {
+                const auto* p=static_cast<const uint8_t*>(m.pData)+size_t(m.RowPitch)*y;
+                for(UINT x=0;x<t.Width;++x)n+=p[4*x+1]>128 && p[4*x]<60;
+            }
+            c->Unmap(copy.Get(),0);
+            return n;
+        }
+    };
+    static void run(ID3D11Device* world,ID3D11DeviceContext* ctx,const Snapshot& ground,const Snapshot& water,
+                    const ClipSource& clip,Lens lens,float farMetres,UINT width,UINT height) {
+        // A post at 5 m that ends 3 cm to the right of the middle covers
+        // different parts of a name at 20 m for the two eyes.
+        const auto depth=[&] {
+            std::vector<float> z(size_t(width)*height);
+            for(UINT y=0;y<height;++y)for(UINT x=0;x<width;++x)
+                z[size_t(y)*width+x]=(((2*(x+.5f)/width-1)*lens.tanX)*5>.03f?5.f:30.f)/farMetres;
+            return z;
+        }();
+        const std::vector<UINT> black(size_t(width)*height,0xff000000);
+        const Image picture(world,{width,height},DXGI_FORMAT_R8G8B8A8_UNORM,black.data());
+        const Image native(world,{width,height},DXGI_FORMAT_R32_FLOAT,depth.data());
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;camera.fov=2*std::atan(lens.tanY);camera.aspect=lens.tanX/lens.tanY;
+        lab::Eyes eyes;
+        eyes.lit_.init(world);
+        eyes.live_=std::make_unique<NativeStereo>();
+        SurfaceMesh mesh;mesh.parts={{0,clip},{1,clip}};
+        eyes.live_->init(world,{ground,water},mesh);
+        expect(eyes.live_->refractiveInputs()!=0 && !eyes.live_->failed(),"No water to test");
+        auto& f=eyes.lighting_.info;
+        eyes.lighting_.world=picture.view;eyes.lighting_.depth=native.view;
+        f.width=width;f.height=height;f.zFar=farMetres;f.lens=lens;f.camera=camera;f.sequence=1;f.capturedMs=GetTickCount64();
+        eyes.anchor_=camera;eyes.mode_=lab::solidSurfaces;eyes.replay_=true;
+        // One green name, on the interface of this frame.
+        constexpr unsigned W=960,H=576;
+        auto hud=std::make_shared<HudFrame>();
+        hud->width=W;hud->height=H;hud->nameRows=H;hud->namePass=true;hud->letterWidth=512;hud->letterRows=256;
+        hud->lens=lens;hud->camera=camera;hud->generation=1;hud->sequence=1;hud->time=hud->decodedMs=GetTickCount64();
+        WorldCaption name{440,280,520,296,20};
+        name.isolated=true;name.contact={480,296};name.ink={16,20,1};name.band=1.27f;
+        hud->labels={name};
+        std::vector<UINT> art(size_t(W)*hud->rows());
+        for(unsigned y=0;y<16;++y) {
+            std::fill_n(art.begin()+size_t(H+280+y)*W+440,80,0xff00ff00);
+            std::fill_n(art.begin()+size_t(2*H+20+y)*W+16,80,0xff00ff00);
+        }
+        Settings settings;settings.gameHud=false;settings.worldLabels=true;settings.nameSize=100;settings.worldScale=1;
+        const auto present=[&](ID3D11Device* d,ID3D11DeviceContext* c,HudDraw& draw,Sample& sample) {
+            sample.hud=hud;sample.info.cameraOnly=true;sample.info.width=W;sample.info.height=H;sample.info.generation=1;
+            sample.hudColor=Image(d,{W,hud->rows()},DXGI_FORMAT_R8G8B8A8_UNORM,art.data()).view;
+            hud->time=hud->decodedMs=GetTickCount64();
+            const auto pair=draw.prepare(c,sample,settings,hud->time);
+            expect(pair.names,"Name was not accepted");
+            return pair;
+        };
+        // The part of the name beside the post, as this eye sees it.
+        const auto expected=[&](int i,EyeExtent size) {
+            const float at=eye(i).position[0],left=((440.f/W)*2-1)*lens.tanX*20,right=-left;
+            const float edge=at+(.03f-at)*4,open=(std::min(edge,right)-left)/20;
+            return open/(2*tanX)*size.width*(16.f/H*2*lens.tanY)/(2*tanY)*size.height;
+        };
+        struct Cover {unsigned before=lab::nameCover.load();~Cover(){lab::nameCover=before;lab::hasLighting=false;}} restore;
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const EyeExtent sizes[2][2]{{{500,300},{500,300}},{{500,300},{400,240}}};
+        for(const auto& size:sizes) {
+            unsigned seen[2][2]{};
+            lab::hasLighting=true; // the end of a world thread clears it
+            // Drawn at once, on the thread of the world.
+            HudDraw draw;Sample sample;
+            const auto pair=present(world,ctx,draw,sample);
+            for(int i=0;i<2;++i) {
+                const Image out(world,size[i],format);
+                const auto e=eye(i);
+                eyes.namesLater=false;
+                eyes.draw(ctx,out.target.Get(),size[i].width,size[i].height,e,unsigned(i),nullptr,0,&draw,&pair,&e);
+                expect(eyes.clear_ && eyes.solidDepth()!=eyes.depth(),"Water was not drawn");
+                seen[0][i]=out.lit(world,ctx);
+            }
+            // Handed to the headset thread and shown from there.
+            Bridge bridge;
+            WorldThread thread(world,bridge);
+            const int slot=thread.pairs.begin();
+            auto& made=thread.pairs[unsigned(slot)];
+            EyeWarp warp;
+            expect(warp.init(world),"Cannot keep a picture");
+            thread.images(world,made,{size[0],size[1]},format);
+            for(int i=0;i<2;++i) {
+                made.seats[i]=eye(i);
+                eyes.namesLater=true;
+                eyes.draw(ctx,made.eye[i].color.target.Get(),size[i].width,size[i].height,eye(i),unsigned(i));
+                thread.keep(world,ctx,eyes,warp,made,unsigned(i));
+            }
+            made.seat=eyes.seat();
+            D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
+            ComPtr<ID3D11Query> done;
+            expect(SUCCEEDED(world->CreateQuery(&event,&done)),"Pair query");
+            ctx->End(done.Get());ctx->Flush();
+            for(const auto start=GetTickCount64();ctx->GetData(done.Get(),nullptr,0,0)!=S_OK;Sleep(1))
+                expect(GetTickCount64()-start<10000,"Pair not finished");
+            thread.pairs.sent(unsigned(slot));thread.pairs.ready(unsigned(slot));
+            ComPtr<ID3D11Device> headset;ComPtr<ID3D11DeviceContext> c;
+            expect(test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&headset,&c),"Headset device");
+            HeadView head;
+            HudDraw later;Sample again;
+            expect(head.init(headset.Get()),"Headset thread");
+            const auto shown=present(headset.Get(),c.Get(),later,again);
+            bool fresh=false;
+            const auto* got=head.newest(thread,fresh);
+            expect(got && fresh,"No pair for the headset");
+            for(int i=0;i<2;++i) {
+                const Image out(headset.Get(),size[i],format);
+                const auto e=eye(i);
+                expect(head.draw(c.Get(),out.target.Get(),size[i].width,size[i].height,*got,unsigned(i),e),"Pair not shown");
+                head.front(c.Get(),out.target.Get(),size[i].width,size[i].height,unsigned(i),*got,e,e,later,shown,nullptr,0,1,GetTickCount64());
+                seen[1][i]=out.lit(headset.Get(),c.Get());
+            }
+            for(int way=0;way<2;++way) {
+                const float l=expected(0,size[0]),r=expected(1,size[1]);
+                std::printf("Name behind water and beside a post, %s, %ux%u and %ux%u: %u and %u pixels, expected %.0f and %.0f.\n",
+                            way?"headset thread":"world thread",size[0].width,size[0].height,size[1].width,size[1].height,seen[way][0],seen[way][1],l,r);
+                expect(std::abs(seen[way][0]-l)<.05f*l && std::abs(seen[way][1]-r)<.05f*r,
+                       "A name is tested against water or against the wrong eye");
+            }
+        }
+        std::puts("PASS: names behind water, each eye with its own cover, on both threads.");
+    }
+};
+} // namespace vr
 namespace {
 using namespace vr;
 static_assert(MaterialCapture::programFits(1200,5u<<20,8192));
@@ -923,6 +1086,43 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
     usage.inspect("mad r5.xy, r6.zyxx, cb0[4].yxxx, r1.zwzz",probe);
     expect(probe==std::vector<ViewportScale>{{21,20,false},{14,15,true},{12,13,false}},"Invalid or ambiguous viewport bindings");
     mesh.parts.push_back({1,clip});
+    {
+        // Nothing reflects here. The post, the ground and the water before it.
+        auto pool=compile(R"(
+            Texture2D<float4> scene:register(t14);
+            Texture2D<float> depth:register(t12);
+            SamplerState s:register(s2);
+            cbuffer Screen:register(b0) { float2 material;float2 viewport; };
+            float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                float2 at=p.xy*viewport;
+                return float4(scene.Sample(s,at).r*.2,0,saturate(depth.Sample(s,at))*.2,1);
+            })","ps_5_0");
+        expect(SUCCEEDED(game.gpu->CreatePixelShader(pool->GetBufferPointer(),pool->GetBufferSize(),
+               nullptr,ps.ReleaseAndGetAddressOf())),"Water shader");
+        capture.program(ps.Get(),pool->GetBufferPointer(),pool->GetBufferSize());
+        c->RSSetViewports(1,&vp);c->PSSetShader(ps.Get(),nullptr,0);
+        c->PSSetShaderResources(12,1,depth.GetAddressOf());c->PSSetShaderResources(14,1,bg.GetAddressOf());
+        c->PSSetConstantBuffers(0,1,cb.GetAddressOf());c->PSSetSamplers(2,1,sampler.GetAddressOf());
+        MaterialCapture::Pending pond;
+        capture.sample(c,pond);c->ClearState();game.wait();capture.resolve(c);
+        auto river=sheet,ground=solid;
+        river.material=capture.take(c,pond,read);
+        expect(river.material && river.material->refractive,"Water is not refractive");
+        struct Vertex {float x,y,z,u,v;};
+        const auto place=[](Snapshot& s,std::initializer_list<std::array<float,4>> parts) {
+            std::vector<Vertex> v;
+            s.indices.clear();
+            for(const auto& q:parts) { // left, right, half height, distance
+                const auto base=UINT(v.size());
+                for(int i=0;i<4;++i)v.push_back({i%2?q[1]:q[0],i/2?-q[2]:q[2],q[3],1.1f,5.f/6});
+                for(UINT i:{0u,1u,2u,2u,1u,3u})s.indices.push_back(base+i);
+            }
+            assign(s.vb,v.data(),v.size()*sizeof(Vertex));
+        };
+        place(ground,{{{.03f,6,4,5}},{{-40,40,25,30}}});
+        place(river,{{{-15,15,10,10}}});
+        NameCoverTest::run(xr.gpu.Get(),xr.ctx.Get(),ground,river,clip,lens,f,w,h);
+    }
     xr.native.init(xr.gpu.Get(),{solid,sheet},mesh);
     expect(xr.native.refractiveInputs()==mask && !xr.native.screenInputs(),"Incorrect pass for opaque refraction");
     std::vector<UINT> green(w*h,0x0000b400);

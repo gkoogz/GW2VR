@@ -27,6 +27,8 @@
 #include <cmath>
 #include <limits>
 
+namespace vr {struct NameCoverTest;} // in MaterialTests
+
 namespace vr::lab {
 // This runs only in the opt-in lab. The private OpenXR D3D device permits
 // multithreaded creation. Its immediate context stays on the XR worker.
@@ -169,6 +171,7 @@ public:
 };
 
 class Eyes {
+    friend struct vr::NameCoverTest;
     RetiredBatch retiredBatch_,withheldBatch_;
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
@@ -240,6 +243,34 @@ class Eyes {
     } held_{};
     bool replay_{};
     Eye placed_[2];
+    // The game's own depth has the bed of a river, not its surface, and that
+    // is what it tests names against. Keep the same for each eye.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> solid_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> solidView_;
+    bool clear_{}; // the last eye has water or glass in its depth
+    void keepSolid(ID3D11DeviceContext* ctx) noexcept {
+        Microsoft::WRL::ComPtr<ID3D11Resource> from;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
+        if(!live_->depthView())return;
+        live_->depthView()->GetResource(&from);
+        if(FAILED(from.As(&image)))return;
+        D3D11_TEXTURE2D_DESC d{},have{};
+        image->GetDesc(&d);
+        if(solid_)solid_->GetDesc(&have);
+        if(have.Width!=d.Width || have.Height!=d.Height) {
+            solid_.Reset();solidView_.Reset();
+            Microsoft::WRL::ComPtr<ID3D11Device> device;
+            ctx->GetDevice(&device);
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+            live_->depthView()->GetDesc(&view);
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&solid_)) ||
+               FAILED(device->CreateShaderResourceView(solid_.Get(),&view,&solidView_))) {solid_.Reset();return;}
+        }
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->CopyResource(solid_.Get(),image.Get());
+        clear_=true;
+    }
     void resetShadows() {
         pendingShadow_.reset();
         casters_.reset();
@@ -574,6 +605,7 @@ public:
         }
         resetShadows();
         record_.abort();
+        solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
@@ -1030,6 +1062,9 @@ public:
                 pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]}};
     }
     ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
+    // The same without water and glass, which never hide a name.
+    ID3D11ShaderResourceView* solidDepth() const noexcept {return clear_?solidView_.Get():depth();}
+    bool namesLater{}; // another thread draws names into these pictures
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
@@ -1067,7 +1102,7 @@ public:
             eye.position[2]-=advance_*(r[8]-.20f*r[5]);
         }
         placed_[index]=eye;
-        complete_[index]=false;
+        complete_[index]=clear_=false;
         const bool solid=mode_==solidSurfaces;
         const bool late=mode_ && overlays_ && live_->overlayDraws();
         if(auto* log=ledger::observer;log && log->recording && !replay_)
@@ -1306,6 +1341,7 @@ public:
 #endif
                 auto* depth=lit_.linearDepth(ctx,live_->depthView(),w,h,lighting_.info.zFar,eye,sharedTest);
                 const NativeStereo::Refraction inputs{background,depth,mirror};
+                if(nameCover && (namesLater || (hud && overlay && overlay->names)))keepSolid(ctx);
                 passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
 #ifdef GW2VR_FRAME_AUDIT
@@ -1442,7 +1478,7 @@ public:
         // aligned pose for labels. Post-processing is already complete.
         // The registered UI has its own generation, camera and clock.
         // A long scene build must not blink an otherwise current HUD.
-        const HudDraw::Scene surroundings{live_->depthView(),eye,complete_[index]};
+        const HudDraw::Scene surroundings{solidDepth(),eye,complete_[index]};
         const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);
         const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
