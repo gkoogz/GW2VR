@@ -128,6 +128,7 @@ private:
     Refusal homeWhy_{};
     Id pressed_{};                         // the card under the button
     int wheel_{};
+    unsigned idle_{};                      // headset frames since the last pair
     int64_t display_{};
     uint64_t updated_{},listed_{},cardsAt_{};
     float curve_{},hudNear_{HudPlacement::distance},sheetAt_{HudPlacement::distance};

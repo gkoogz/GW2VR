@@ -106,8 +106,9 @@ void PaneRoom::beat(const Beat& b) noexcept {
     hub.input=false;                                         // milestone 2
     hub.enabled=true;
     capture_.front(GetForegroundWindow());
-    // Nothing was drawn for a while, for example without tracking.
-    if(awake_ && b.now-updated_>300)rest(b.now);
+    // Nothing was drawn for a while, for example without tracking. A single
+    // slow frame is not that.
+    if(awake_ && ++idle_>5 && b.now-updated_>300)rest(b.now);
     hub.lease.headset=b.now;
 }
 // Everybody else sees at once that nothing of ours is there.
@@ -465,6 +466,7 @@ void PaneRoom::update(const Pair& p) noexcept {
         curve_=p.hud.curve;hudNear_=nearest(p.hud);
         if(!std::exchange(awake_,true))updated_=p.now;
         hub.awake=true;
+        idle_=0;
         hand_={};
         hub.hand(hand_);
         ring_.tick(hand_,view_,sheet_,shelf_.dragging(),dt);

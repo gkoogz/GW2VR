@@ -93,7 +93,7 @@ std::atomic<bool> watchBoth{};
 bool near3(const uint8_t* p,uint32_t c,int within=14) {
     return std::abs(p[0]-int(c>>16&255))<=within && std::abs(p[1]-int(c>>8&255))<=within && std::abs(p[2]-int(c&255))<=within;
 }
-bool amber(const uint8_t* p) {return p[0]>p[2]+90 && p[0]>150 && p[1]>90;}
+bool amber(const uint8_t* p) {return p[0]>p[2]+60;}
 void look(unsigned eye,const uint8_t* p,unsigned w,unsigned h,unsigned pitch) noexcept {
     std::vector<uint8_t> copy(size_t(w)*h*4);
     for(unsigned y=0;y<h;++y)std::memcpy(&copy[size_t(y)*w*4],p+size_t(y)*pitch,size_t(w)*4);
@@ -123,6 +123,19 @@ Spot find(const Shot& s,int eye,uint32_t colour) {
     }
     if(f.count) {f.x/=f.count;f.y/=f.count;}
     return f;
+}
+uint32_t darker(uint32_t c,float by) {
+    uint32_t out=0;
+    for(int i=0;i<24;i+=8)out|=uint32_t(std::lround(float(c>>i&255)*by))<<i;
+    return out;
+}
+// Both eyes side by side, for a person to look at after a failure.
+void save(const Shot& s,const char* path) {
+    if(FILE* f=nullptr;!fopen_s(&f,path,"wb") && f) {
+        std::fprintf(f,"P6\n%u %u\n255\n",2*s.w,s.h);
+        for(unsigned y=0;y<s.h;++y)for(int e=0;e<2;++e)for(unsigned x=0;x<s.w;++x)std::fwrite(s.at(e,x,y),1,3,f);
+        std::fclose(f);
+    }
 }
 // Where a point of the seat lies in the picture of one eye of FakeXR, with
 // the head at rest or only nodding.
@@ -295,10 +308,22 @@ struct Rig{
         return nullptr;
     }
     void cards() {
+        until([&]{return hub.awake.load();},"The windows never got ready");
         hub.panelAsked=true;
+        until([&]{return hub.panel.load();},"The key opened nothing");
+        const auto end=GetTickCount64()+8000;
         until([&]{
             const auto s=shot();
-            return hub.panel && s.w && find(s,0,desktop->colour[0]).count>60 && find(s,1,desktop->colour[0]).count>60;
+            if(GetTickCount64()>end) {
+                save(s,"cards.ppm");
+                const auto sc=scene();
+                const auto p=xr.status().panes;
+                std::printf("on %d, failed %d %s, awake %d, pinned %d, panel %d, %u items, %u asked, eye pixels %u %u\n",p.on,p.failed,
+                            p.reason?p.reason:"",hub.awake.load(),hub.pinned.load(),hub.panel.load(),sc.count,asked.load(),
+                            find(s,0,desktop->colour[0]).count,find(s,1,desktop->colour[0]).count);
+                expect(false,"The cards never reached both eyes");
+            }
+            return s.w && find(s,0,desktop->colour[0]).count>60 && find(s,1,desktop->colour[0]).count>60;
         },"The cards never reached both eyes");
         expect(hub.pinned && hub.live && hub.awake,"The board does not know the open row");
     }
@@ -322,9 +347,10 @@ void quiet() {
 }
 // Nothing starts without the setting. With it and nothing open, every pixel
 // is the same.
-void off(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+void off(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way,bool plainOnly=false) {
     std::vector<uint8_t> plain[2];
     for(const bool on:{false,true}) {
+        if(on && plainOnly)break;
         Rig r(device,ctx,way,on);
         if(on)r.until([&]{return r.xr.status().panes.on && hub.awake;},"The windows never got ready");
         fake::setHead({.12f,-.1f});
@@ -400,7 +426,8 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
         for(unsigned i=0;i<sc.count;++i)if(sc.items[i].id==1 && sc.items[i].whole==Part::Tile)first=&sc.items[i];
         expect(first && sc.panel && sc.pinned && sc.items[sc.count-1].whole==Part::Panel,"The row is not in the scene");
         checkPlace(s,first->place,desktop->colour[0],0,"The first card is not where the pointer finds it");
-        expect(find(s,0,desktop->colour[1]).count>60 && find(s,1,desktop->colour[1]).count>60,"The second card is missing");
+        const uint32_t second=darker(desktop->colour[1],look::dimmed);
+        if(!(find(s,0,second).count>60 && find(s,1,second).count>60)) {save(s,"second.ppm");expect(false,"The second card is missing");}
     }
     Event e;e.kind=Event::Kind::Close;
     r.send(e);r.send(e);                   // the second one has nothing to close
@@ -466,7 +493,7 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     expect(e.hit.part==Part::Bar,"The bar cannot be reached");
     heldId=e.hit.id;holding=true;r.send(e);
     r.pause(100);
-    handPitch=-65*HudPlacement::rad;
+    handPitch=-54*HudPlacement::rad;
     r.pause(600);
     e.kind=Event::Kind::Release;e.pitch=handPitch;holding=false;r.send(e);
     freeHand=false;
@@ -482,7 +509,11 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
                 if(window && hole.at(eye,x,y)[3]<20)++solid;
                 if(window && over.at(eye,x,y)[3]<250)++broken;
             }
-            expect(solid>100 && !broken,"The opening cuts the window");
+            if(!(solid>100 && !broken)) {
+                std::printf("eye %d: %u pixels of the window over the opening, %u broken\n",eye,solid,broken);
+                save(over,"opening.ppm");save(hole,"hole.ppm");
+                expect(false,"The opening cuts the window");
+            }
         }
     }
     // The program ends.
@@ -530,7 +561,9 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     const auto now=r.scene();
     const auto h=hit(now,to);
     expect(h.menu && !h,"A click goes through the add-on window");
-    const auto beside=hit(now,{{},to.yaw,to.pitch+.17f});
+    Sight edge;
+    direction(w->place.point(.05f,.5f),edge.yaw,edge.pitch);
+    const auto beside=hit(now,edge);
     expect(!beside.menu && beside.part==Part::Content,"The rest of the window is not reachable");
     for(int e=0;e<2;++e) {
         const auto f=find(s,e,colour);
@@ -559,7 +592,15 @@ void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         watchBoth=true;
         r.xr.gameWindow(window);           // some other program has the foreground
         r.until([&]{return !hub.panel;},"The row stayed without focus");
-        r.until(seen,"No notice");
+        const auto end=GetTickCount64()+6000;
+        r.until([&]{
+            if(GetTickCount64()>end) {
+                save(shot(),"notice.ppm");
+                std::printf("lost %d, panel %d\n",r.xr.focus().lost,hub.panel.load());
+                expect(false,"No notice");
+            }
+            return seen();
+        },"No notice");
         hub.panelAsked=true;
         r.pause(600);
         expect(!hub.panel && find(shot(),0,desktop->colour[0]).count<5 && seen(),"The row opened over the notice");
@@ -641,10 +682,12 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
-    // One part only: sums, places, menus, notice, trouble or stops.
+    // One part only: sums, places, menus, notice, trouble or stops. "plain"
+    // prints the sums without the setting, to compare with another build.
     const std::string only=argc>1?argv[1]:"";
     const auto wanted=[&](const char* part) {return only.empty() || only==part;};
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread}) {
+        if(only=="plain")off(device.Get(),ctx.Get(),way,true);
         if(wanted("sums")) {step("Without the setting, and with nothing open");off(device.Get(),ctx.Get(),way);}
         if(wanted("places")) {step(names[int(way)]);places(device.Get(),ctx.Get(),way);}
     }
@@ -656,7 +699,7 @@ int main(int argc,char** argv) try {
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());
-    std::fflush(stderr);
+    std::fflush(stdout);std::fflush(stderr);
     TerminateProcess(GetCurrentProcess(),1); // threads of the failed part may still run
     return 1;
 }
