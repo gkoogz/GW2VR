@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace vr {
 // When the notice shows and where it hangs. Positions are metres in the
@@ -26,11 +27,13 @@ public:
         uint64_t now{};
         pane::Refusal why{};  // None keeps the ordinary wording
         bool quick{};         // no delay
+        float window{};       // metres to the nearest open window, which it must not hide behind. 0: none
     };
     struct Picture {
         float opacity{};
         float phase{};    // spinner angle, clockwise radians
         bool minimised{};
+        pane::Refusal why{};
         float centre[3]{},right[3]{1,0,0},up[3]{0,1,0};
     };
 
@@ -39,8 +42,9 @@ public:
         if(!in.lost)lostSince_=0;
         else if(!lostSince_ || in.now<lostSince_)lostSince_=in.now;
         // Keep the wording while it fades away.
-        if(in.lost)picture_.minimised=in.minimised;
-        const bool wanted=in.enabled && in.eligible && in.lost && in.now-lostSince_>=delayMs;
+        if(in.lost) {picture_.minimised=in.minimised;picture_.why=in.why;}
+        reach_=in.window>0?std::clamp(in.window-.15f,.5f,distance):distance;
+        const bool wanted=in.enabled && in.eligible && in.lost && (in.quick || in.now-lostSince_>=delayMs);
         // One bounded fade. A long gap between headset frames is no jump.
         const float ms=last_ && in.now>last_ ? float(std::min<uint64_t>(in.now-last_,34)) : 0.f;
         last_=in.now;
@@ -61,9 +65,10 @@ public:
         float yaw,pitch;
         if(direction(left,right,yaw,pitch)) {
             pitch=std::clamp(pitch,-maxPitch*rad,maxPitch*rad);
-            if(!placed_) {yaw_=yaw;pitch_=pitch;placed_=true;gliding_=false;}
+            if(!placed_) {yaw_=yaw;pitch_=pitch;range_=reach_;placed_=true;gliding_=false;}
             else {
                 const float dt=float(std::min<uint64_t>(now>placedAt_?now-placedAt_:0,100))*.001f;
+                range_+=(1-std::exp(-dt/easeSeconds))*(reach_-range_);
                 const float off=apart(yaw,pitch);
                 if(off>leaveDegrees*rad)gliding_=true;
                 if(off<arriveDegrees*rad)gliding_=false;
@@ -78,9 +83,10 @@ public:
         const float sy=std::sin(yaw_),cy=std::cos(yaw_),sp=std::sin(pitch_),cp=std::cos(pitch_);
         const float ahead[]{sy*cp,sp,-cy*cp};
         for(int i=0;i<3;++i)
-            picture_.centre[i]=.5f*worldScale*(left.position[i]+right.position[i])+distance*ahead[i];
-        picture_.right[0]=cy;picture_.right[1]=0;picture_.right[2]=sy;
-        picture_.up[0]=-sy*sp;picture_.up[1]=cp;picture_.up[2]=cy*sp;
+            picture_.centre[i]=.5f*worldScale*(left.position[i]+right.position[i])+range_*ahead[i];
+        const float size=range_/distance; // nearer, but never larger
+        picture_.right[0]=size*cy;picture_.right[1]=0;picture_.right[2]=size*sy;
+        picture_.up[0]=-size*sy*sp;picture_.up[1]=size*cp;picture_.up[2]=size*cy*sp;
     }
     float yaw() const noexcept {return yaw_;}
     float pitch() const noexcept {return pitch_;}
@@ -111,7 +117,7 @@ private:
     }
     Picture picture_{};
     uint64_t lostSince_{},last_{},placedAt_{};
-    float yaw_{},pitch_{};
+    float yaw_{},pitch_{},reach_{distance},range_{distance};
     bool placed_{},gliding_{};
 };
 
@@ -122,17 +128,20 @@ public:
     static constexpr float halfWidth=.46f,halfHeight=.29f; // metres
     // Clip-space corner of the quad for one eye. u and v run from -1 to 1.
     static bool corner(const Eye&,float worldScale,const FocusNotice::Picture&,float u,float v,float out[4]) noexcept;
-    bool init(ID3D11Device*,const wchar_t* homeKey=nullptr) noexcept; // the key that leads home. None: the ordinary second line
+    // homeKey: the key that leads home, as the player reads it. None: the
+    // ordinary second line. Another name draws the letters again, nothing else.
+    bool init(ID3D11Device*,const wchar_t* homeKey=nullptr) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye&,float worldScale,const FocusNotice::Picture&) noexcept;
-    bool lettering() const noexcept {return bool(text_);}
+    bool lettering() const noexcept {return text_ && more_;}
 private:
     struct Constants;
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants_;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> text_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> text_,more_;
+    std::wstring key_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11BlendState> blend_;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> depth_;

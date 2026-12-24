@@ -57,6 +57,12 @@ void testTiming() {
     expect(run(270)==1,"The notice was not complete 1.25 s after the loss");
     in.lost=false;
     expect(run(99)>0 && run(99)==0 && !n.visible(),"The notice did not leave within 0.2 s");
+    // Something that needs the player at once, with its own words.
+    in.lost=in.quick=true;in.why=pane::Refusal::KeptFocus;
+    expect(run(66)>0 && n.picture().why==pane::Refusal::KeptFocus,"An urgent notice waited");
+    in.lost=false;in.why={};
+    expect(run(11)>0 && n.picture().why==pane::Refusal::KeptFocus,"The wording changed while it left");
+    in.quick=false;run(300);
     // One long frame is one ordinary step.
     in.lost=true;run(890);
     in.now+=2000;
@@ -132,6 +138,19 @@ void testFollow() {
     expect(away(12,5)<.05f && std::abs(p.centre[1]-.7f-1.6f*std::sin(5*rad))<.001f,"Opposite signs or a raised head misplaced it");
     n.follow(l,r,1,FocusNotice::turnNs*7+FocusNotice::turnNs/4,now);
     expect(std::abs(p.phase-1.5707963f)<.001f,"The spinner does not follow the display time");
+    // Before every open window, and never larger for it.
+    n.reset();
+    const auto before=[&](float window,uint64_t ms) {
+        for(const auto end=now+ms;now<end;) {
+            now+=11;
+            FocusNotice::Input in{true,true,true,false,now};
+            in.window=window;
+            n.step(in);n.follow(look(0,0),look(0,0),1,0,now);
+        }
+        return -p.centre[2];
+    };
+    expect(std::abs(before(1.43f,1300)-1.28f)<.001f && std::abs(p.right[0]-1.28f/1.6f)<.001f,"The notice hides behind a window");
+    expect(before(0,22)<1.4f && std::abs(before(0,2000)-1.6f)<.01f && before(1.9f,2000)==before(1.9f,11),"The notice jumped back");
 }
 void testStage() {
     using P=GamePanel;
@@ -279,6 +298,21 @@ void testEyes() {
     auto words=one;words.minimised=true;
     const auto other=draw(l,1,words);
     expect(other.rgba!=full.rgba,"Both wordings look the same");
+    // A key that leads home has its own second line. Being minimized has not.
+    FocusNoticePainter keyed;
+    expect(keyed.init(gpu.device.Get(),L"Ctrl+Alt+W") && keyed.lettering(),"The key's letters are missing");
+    const auto with=[&](FocusNoticePainter& by,pane::Refusal why,bool minimised) {
+        auto at=one;at.why=why;at.minimised=minimised;
+        target.clear(0,0,0);
+        expect(by.draw(gpu.ctx.Get(),target.view.Get(),w,h,l,1,at),"The notice was not drawn");
+        return target.read().rgba;
+    };
+    using R=pane::Refusal;
+    std::vector<std::vector<uint8_t>> seen;
+    for(auto* by:{&painter,&keyed})for(auto why:{R::None,R::Another,R::KeptFocus,R::ElevatedFront})seen.push_back(with(*by,why,false));
+    expect(seen[0]==full.rgba && with(painter,R::None,true)==other.rgba && with(keyed,R::None,true)==other.rgba,"An ordinary wording changed");
+    for(size_t i=0;i<seen.size();++i)for(size_t j=0;j<i;++j)expect(seen[i]!=seen[j],"Two wordings look the same");
+    expect(keyed.init(gpu.device.Get()) && with(keyed,R::None,false)==full.rgba,"A lost key kept its wording");
     // Behind the viewer there is nothing to draw, and nothing breaks.
     target.clear(0,0,0);
     painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,look(180,0),1,one);
@@ -287,10 +321,10 @@ void testEyes() {
 }
 
 // For a person to look at. Both eyes over a test world, a bright sky and black.
-void picture(const char* path,unsigned size,bool minimised) {
+void picture(const char* path,unsigned size,bool minimised,const wchar_t* key=nullptr,pane::Refusal why={}) {
     Gpu gpu;
     FocusNoticePainter painter;
-    expect(painter.init(gpu.device.Get()),"The notice could not be prepared");
+    expect(painter.init(gpu.device.Get(),key),"The notice could not be prepared");
     Scene scene;scene.init(gpu.device.Get());
     std::vector<Image> images;
     const auto place=[](float x) {
@@ -306,7 +340,9 @@ void picture(const char* path,unsigned size,bool minimised) {
         if(eye<2)scene.draw(gpu.ctx.Get(),t.view.Get(),size,size,e);
         else if(eye==2)t.clear(.80f,.90f,1);
         else t.clear(0,0,0);
-        painter.draw(gpu.ctx.Get(),t.view.Get(),size,size,e,1,shown(l,r,1,1,2.2f,minimised));
+        auto at=shown(l,r,1,1,2.2f,minimised);
+        at.why=why;
+        painter.draw(gpu.ctx.Get(),t.view.Get(),size,size,e,1,at);
         images.push_back(t.read());
     }
     std::ofstream out(path,std::ios::binary);
@@ -384,7 +420,11 @@ void session() {
 
 int main(int argc,char** argv) try {
     if(argc>=3 && !std::strcmp(argv[1],"--picture")) {
-        picture(argv[2],argc>3?unsigned(std::stoul(argv[3])):1100u,argc>4);
+        const std::string kind=argc>4?argv[4]:""; // empty, minimized, key, another, kept, admin
+        using R=pane::Refusal;
+        const auto why=kind=="another"?R::Another:kind=="kept"?R::KeptFocus:kind=="admin"?R::ElevatedFront:R::None;
+        const bool plain=kind.empty() || kind[0]=='m';
+        picture(argv[2],argc>3?unsigned(std::stoul(argv[3])):1100u,!kind.empty() && plain,plain?nullptr:L"Ctrl+Alt+W",why);
         return 0;
     }
     if(argc==2 && !std::strcmp(argv[1],"--session")) {session();return 0;}
