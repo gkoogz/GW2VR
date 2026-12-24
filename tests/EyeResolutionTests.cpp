@@ -199,6 +199,27 @@ void blendedLoad() {
         expect(b.percent()<100,"An ordinary pixel load was ignored");
     }
     expect(lowest[0]==100,"The counted stages alone would have been enough");
+    // With much fixed work the effects are a small share of the smaller pair.
+    // The size still has to come to rest.
+    for(float period:{11.1f,12.5f}) for(float rest:{4.f,8.f,14.f,20.f}) {
+        WorldBudget b;
+        BlendedLoad load;
+        std::mt19937 random(9);
+        std::uniform_real_distribution<float> noise(.95f,1.05f);
+        b.configure(limits.resolve(1.f),limits,true,72,0);
+        unsigned changes=0,late=0;
+        for(unsigned i=1;i<=1800;++i) {
+            const float scale=b.percent()*.01f;
+            auto ms=frame(4,8,2,rest,scale*scale);
+            for(auto& v:ms) v*=noise(random);
+            const float whole=total(ms);
+            const auto was=b.revision();
+            b.sample(i*90,period,whole,was,load.pixels(ms,whole));
+            if(was!=b.revision()) { ++changes;late+=i>600; }
+        }
+        std::printf("Effects with %.0f ms of fixed work at %.1f ms: %u%% after %u changes.\n",rest,period,b.percent(),changes);
+        expect(b.percent()<100 && changes<=6 && !late,"The world size pumps during heavy effects");
+    }
 }
 void stageCosts() {
     std::array<float,GpuParts::limit> ms{};

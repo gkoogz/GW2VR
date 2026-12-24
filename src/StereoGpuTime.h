@@ -46,8 +46,9 @@ struct GpuParts {
 // Glass and effects are drawn at the world size too, but how their cost
 // follows it was never recorded, so pixels() leaves them out. A screen full
 // of them would then keep the full size however slow it gets. While they are
-// the largest part of the pair, count the whole time instead. A few pairs
-// have to agree, so that one interruption can't change the measure.
+// the largest part of the pair, count them as well. A few pairs have to
+// agree, so that one interruption can't change the measure. The smaller size
+// must not end it, so only the two shares that both follow the size decide.
 class BlendedLoad {
     static constexpr unsigned enough=6;
     unsigned votes_{};
@@ -56,10 +57,10 @@ public:
     float pixels(const std::array<float,GpuParts::limit>& ms,float whole) noexcept {
         const float counted=GpuParts::pixels(ms),blended=ms[16]+ms[17];
         // Below a quarter of the pair a smaller world would save little.
-        const bool most=blended>counted && 4*blended>whole;
+        const bool most=blended>counted && (on_ || 4*blended>whole);
         votes_=most ? std::min(votes_+1,enough) : votes_-(votes_>0);
         if(!votes_ || votes_==enough) on_=votes_!=0;
-        return on_ ? whole : counted;
+        return on_ ? counted+blended : counted;
     }
 };
 // One query set on the private headset device. Time only commands for
