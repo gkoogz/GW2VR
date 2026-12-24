@@ -48,5 +48,8 @@ inline LiveSwitch plainView{"plain-view"};
 // Commit 8c57bc9: a world of full size drawn into the add-on's own picture.
 // Off: the last pass copies the headset picture and writes it back.
 inline LiveSwitch ownPicture{"own-picture"};
+// Commit d5adeff: shiny parts (armour, metal, mounts) keep the game's own
+// material. Off: one texture and the add-on's plain light, as before.
+inline LiveSwitch ownMaterial{"own-material"};
 } // namespace live
 } // namespace vr

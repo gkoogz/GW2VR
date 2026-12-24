@@ -1543,11 +1543,45 @@ void polishedPart(const Snapshot& solid) {
     char causes[120];count.causes(causes,sizeof causes);
     std::printf("A polished part without its cube: %s. ",causes);
     expect(!std::strcmp(causes,"exact inputs missing 1"),"Wrong reason for the fallback");
+    char losses[120];count.losses(losses,sizeof losses);
+    std::printf("Its own material failed for: %s. ",losses);
+    expect(!std::strcmp(losses,"t5 1"),"The input that could not be copied is not named");
     // Three tries in a row failed: the next draws don't pay for another.
     for(int i=0;i<4;++i) run(nullptr);
     count=capture.takeSubstitutes();
     std::printf("Four more draws without the cube: tried %u, simplified %u. ",count.missed,count.simple);
     expect(count.missed==2 && count.simple==4 && !count.polished,"A program whose inputs keep missing was tried on every draw");
+    // The next capture tries once, and the capture after the cube is back
+    // shows the part with its own look again.
+    capture.nextFrame();
+    run(nullptr);run(nullptr);run(nullptr);
+    count=capture.takeSubstitutes();
+    std::printf("Three draws in the next capture: tried %u. ",count.missed);
+    expect(count.missed==1 && count.simple==3 && !count.polished,"A program whose inputs keep missing is not tried once per capture");
+    capture.nextFrame();
+    auto back=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    std::printf("The cube is back in the capture after: kept %u, simplified %u.\n",count.polished,count.simple);
+    expect(back && !back->program->needsDiffuse && count.polished==1 && !count.simple && !count.missed,
+           "A polished part stayed simplified after its cube was back");
+    // A rig compares both looks and their cost in the same minute. The
+    // switch is read where a capture begins.
+    expect(LiveSwitch::set("own-material",false),"The game's own material has no switch");
+    auto during=run(cubeView.Get());
+    capture.nextFrame();
+    auto plain=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    LiveSwitch::set("own-material",true);
+    auto stillPlain=run(cubeView.Get());
+    capture.nextFrame();
+    auto own=run(cubeView.Get());
+    const auto after=capture.takeSubstitutes();
+    std::printf("Switch \"own-material\" off: kept %u, tried %u, simplified %u. On again: kept %u, simplified %u.\n",
+                count.polished,count.missed,count.simple,after.polished,after.simple);
+    expect(during && !during->program->needsDiffuse && plain && plain->program->needsDiffuse && count.polished==1 &&
+           count.simple==1 && !count.missed,"The switch did not choose the plain material from the next capture on");
+    expect(stillPlain && stillPlain->program->needsDiffuse && own && !own->program->needsDiffuse && after.polished==1 &&
+           after.simple==1 && !after.missed,"The switch did not bring the game's own material back");
     auto looped=compile(R"(
         Texture2D<float4> mask:register(t0);
         SamplerState s:register(s0);

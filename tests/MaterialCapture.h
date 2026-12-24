@@ -13,6 +13,7 @@
 #include "StagePool.h"
 #include "ImmutableImages.h"
 #include "EyeInputs.h"
+#include "LiveSwitch.h"
 #include <wrl/client.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -37,7 +38,7 @@ class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Entry {
         Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;
-        uint8_t missed{},skipped{}; // see polished()
+        uint8_t missed{}; unsigned tried{}; // see polished()
     };
     struct Plane {
         Ptr<ID3D11ShaderResourceView> source;
@@ -63,6 +64,7 @@ public:
         std::vector<DiffusePair> pairs;
         size_t codeBytes{},diffuse{};
         unsigned registered{},unsupported{};
+        std::atomic<unsigned> captures{1}; // numbers the captures of both lanes
     };
 private:
     std::shared_ptr<Directory> directory_=std::make_shared<Directory>();
@@ -73,6 +75,8 @@ private:
     size_t& diffusePrograms_=directory_->diffuse;
     unsigned& registered_=directory_->registered;
     unsigned& unsupported_=directory_->unsupported;
+    unsigned capture_{1};
+    bool own_{true}; // live::ownMaterial, read once per capture
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
@@ -127,6 +131,8 @@ private:
     size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
     std::array<std::atomic<unsigned>,15> simpleWhy_{}; // by Refusal
+    std::array<std::atomic<unsigned>,17> ownLost_{}; // failed tries of polished() by texture slot, 16: another input
+    int lastLost_{-1};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -861,15 +867,18 @@ public:
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
                 MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
         if(!overlay && !surface && polished(c)) {
+            lastLost_=-1;
             sample(c,pending,overlay,surface,programsFrom,pages,true);
             polished(c,bool(pending.data));
             if(pending.data) {++polishedDraws_;return;}
             pending={};
             ++polishedMisses_;
+            ++ownLost_[lastLost_<0 ? 16 : lastLost_];
         }
         sample(c,pending,overlay,surface,programsFrom,pages,false);
     }
     bool polished(ID3D11DeviceContext* c) {
+        if(!own_) return false;
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
@@ -880,23 +889,46 @@ public:
         if(it==programs_.end() || !it->second.program->needsDiffuse || !it->second.surface ||
            (it->second.surface->screenSamples&Material::softDepth)) return false;
         // A try that fails costs the game's thread every copy made up to the
-        // missing input. After three in a row only one draw in 256 tries again.
+        // missing input. After three in a row one draw per capture tries
+        // again, so the part has its own look back in the capture after its
+        // inputs are.
         auto& e=it->second;
-        return e.missed<3 || !++e.skipped;
+        if(e.missed<3) return true;
+        if(e.tried==capture_) return false;
+        e.tried=capture_;
+        return true;
     }
     void polished(ID3D11DeviceContext* c,bool kept) {
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
-        if(const auto it=programs_.find(ps.Get());it!=programs_.end())
-            it->second.missed=kept ? 0 : uint8_t(std::min(3,it->second.missed+1));
+        if(const auto it=programs_.find(ps.Get());it!=programs_.end()) {
+            auto& e=it->second;
+            e.missed=kept ? 0 : uint8_t(std::min(3,e.missed+1));
+            if(e.missed==3) e.tried=capture_;
+        }
     }
     struct Substitutes {
         unsigned polished{},missed{},simple{};
         std::array<unsigned,refusals> why{};
+        std::array<unsigned,17> lost{}; // missed, by the texture slot that could not be copied
         void add(const Substitutes& more) noexcept {
             polished+=more.polished;missed+=more.missed;simple+=more.simple;
             for(unsigned i=0;i<refusals;++i) why[i]+=more.why[i];
+            for(unsigned i=0;i<lost.size();++i) lost[i]+=more.lost[i];
+        }
+        // "t5 12, another input 1", the most frequent first.
+        void losses(char* out,size_t bytes) const noexcept {
+            if(bytes) *out=0;
+            auto left=lost;
+            for(int n=0;;) {
+                unsigned top=0;
+                for(unsigned i=1;i<left.size();++i) if(left[i]>left[top]) top=i;
+                if(!left[top] || n<0 || size_t(n)+32>bytes) return;
+                if(top<16) n+=std::snprintf(out+n,bytes-n,"%st%u %u",n?", ":"",top,left[top]);
+                else n+=std::snprintf(out+n,bytes-n,"%sanother input %u",n?", ":"",left[top]);
+                left[top]=0;
+            }
         }
         // "loop 2100, cube 40", the most frequent first.
         void causes(char* out,size_t bytes) const noexcept {
@@ -914,6 +946,7 @@ public:
     Substitutes takeSubstitutes() noexcept {
         Substitutes s{polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
         for(unsigned i=0;i<refusals;++i) s.why[i]=simpleWhy_[i].exchange(0);
+        for(unsigned i=0;i<s.lost.size();++i) s.lost[i]=ownLost_[i].exchange(0);
         return s;
     }
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
@@ -1054,7 +1087,7 @@ public:
                     lost(*program,v.Get(),i,surface,!v?2:overlayBytes_>=(15u<<20)?3:4);
 #endif
 #endif
-                    ++lostSlot_[i];return;
+                    ++lostSlot_[i];lastLost_=int(i);return;
                 }
             }
         }
@@ -1273,6 +1306,8 @@ public:
     size_t keptImages() const noexcept {return immutable_.hits();}
     size_t keptBytes() const noexcept {return immutable_.saved();}
     void nextFrame() {
+        capture_=++directory_->captures;
+        own_=live::ownMaterial.on();
         versions_.reset();
         normals_.reset();
 #ifdef GW2VR_EYE_AUDIT
