@@ -30,7 +30,7 @@ constexpr UINT W=500,H=300;
 constexpr uint32_t red=0xff0000ff,blue=0xffff0000,green=0xff00ff00,gray=0xff808080,
                    yellow=0xff00ffff,cyan=0xffffff00;
 void expect(bool condition,const char* why) {
-    static std::string old;if(!condition && old!=why) {old=why;std::printf("FAIL: %s\n",why);}
+    if(!condition) throw std::runtime_error(why);
 }
 struct Image {
     UINT w,h;
