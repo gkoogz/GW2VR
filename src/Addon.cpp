@@ -2,7 +2,9 @@
 #include "Session.h"
 #include "Survey.h"
 #include "ViewWatch.h"
-#include "Nexus.h"
+#include "host/Abi.h"
+#include "host/HostLink.h"
+#include "host/Instance.h"
 #include "imgui.h"
 #include "EyeResolutionControl.h"
 #include "HudPlacement.h"
@@ -114,7 +116,7 @@ struct Addon {
         xr.menus.pointer(x,y);
         if(menuCapture.updates() && !loggedMenus) {
             loggedMenus=true;
-            if(api->Log) api->Log(LOGL_INFO,title,"Nexus windows are drawn in the headset.");
+            if(api->Log) api->Log(LOGL_INFO,title,"Menus and add-on windows are drawn in the headset.");
         }
     }
     // Without a live world the headset shows the map or a loading picture
@@ -1185,8 +1187,8 @@ struct Addon {
         } else if(wanted && labControl.mapPaused && !labControl.feedGap) {
             ImGui::TextColored(mint,"True VR Mode  |  World map");
         } else if(!served) {
-            ImGui::TextColored(amber,"Waiting for Good Render");
-            ImGui::TextWrapped("Enable Good Render in Nexus and restart GW2.");
+            ImGui::TextColored(amber,"Waiting for world drawing");
+            ImGui::TextWrapped("%s",gw2vr::hostlink::worldHelp());
         } else if(wanted && !state.worldReady) {
             ImGui::TextColored(mint,"True VR Mode  |  Waiting for the world");
             ImGui::TextWrapped("Your view will resume automatically.");
@@ -1265,8 +1267,8 @@ struct Addon {
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(mint,"True VR interface");
-        changed|=ImGui::Checkbox("Show Nexus and add-on windows",&settings.menus);
-        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Shows this menu, the Nexus bar and other add-on windows in the headset.\nThey share the size, curvature and angle of the game HUD.");
+        changed|=ImGui::Checkbox("Show menus and add-on windows",&settings.menus);
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("Shows this menu and other add-on windows in the headset.\nThey share the size, curvature and angle of the game HUD.");
         {
             changed|=ImGui::Checkbox("Show my keyboard (experimental)",&settings.keyboard);
             if(ImGui::IsItemHovered()) ImGui::SetTooltip("Opens a window below the skill bar to the headset's own cameras.\nYour keyboard and hands appear where they really are. Recenter with Ctrl+Alt+C while facing your desk.");
@@ -1372,8 +1374,8 @@ struct Addon {
 #endif
             ImGui::TextColored(mint, "Head tracking");
             if (!served) {
-                ImGui::TextColored(amber, "Waiting for GW2 Good Render");
-                ImGui::TextWrapped("Enable Good Render in Nexus for world depth. Until then, VR uses the screen.");
+                ImGui::TextColored(amber, "Waiting for world drawing");
+                ImGui::TextWrapped("%s Until then, VR uses the screen.",gw2vr::hostlink::worldHelp());
             } else if (busy && state.projected
 #ifdef GW2VR_LAB
                        && !lab::shown.load()
@@ -1431,7 +1433,7 @@ struct Addon {
             if (settings.stereo) {
                 if (!served) {
                     ImGui::TextColored(amber, "Virtual screen only");
-                    ImGui::TextWrapped("No depth signal. Enable GW2 Good Render in Nexus or stay in flat mode.");
+                    ImGui::TextWrapped("%s Flat mode still works.",gw2vr::hostlink::worldHelp());
                 } else {
                     ImGui::TextWrapped("Start low. Set focus near your character. Maps may switch to flat.");
                 }
@@ -1461,7 +1463,7 @@ struct Addon {
         ImGui::Spacing();
         if (ImGui::CollapsingHeader("Setup and diagnostics")) {
             ImGui::TextWrapped("Connect your PC headset and start your OpenXR runtime. Sit facing forward, then start VR. Use a native-resolution SDR window.");
-            ImGui::TextWrapped("Default shortcuts: Ctrl+Alt+V for this window, Ctrl+Alt+C to recenter. Change them in Nexus.");
+            ImGui::TextWrapped("Default shortcuts: Ctrl+Alt+V for this window, Ctrl+Alt+C to recenter.");
             ImGui::TextWrapped("Ctrl+Alt+B switches views. Keep heading lets you face the same direction while the game camera turns.");
             ImGui::Separator();
             ImGui::Text("Good Render: %s", served ? "available" : "no depth service");
@@ -1489,7 +1491,10 @@ struct Addon {
     }
 };
 
-Addon* addon = nullptr; // lifetime is explicitly bounded by Nexus Load and Unload
+Addon* addon = nullptr; // lives from load() to unload()
+#ifndef GW2VR_STANDALONE
+gw2vr::Instance instance; // our own host claims it for the whole process
+#endif
 void world(const good_render::Moment* moment) {
     auto& a = *addon;
     if (!moment) return;
@@ -1627,9 +1632,18 @@ void draw() {
 void load(AddonAPI_t* api) {
     if (addon || !api || !api->ImguiContext || !api->ImguiMalloc || !api->ImguiFree ||
         !api->GUI_Register || !api->GUI_Deregister) return;
+#ifndef GW2VR_STANDALONE
+    if(!instance.claim()) {
+        if(api->Log) api->Log(LOGL_WARNING,title,"Another copy of GW2VR is already running in this game. This one stays off.");
+        return;
+    }
+#endif
 #ifdef GW2VR_EYE_AUDIT
     if(!audit::claim(GW2VR_AUDIT_DIR,std::time(nullptr))) {
         if(api->Log) api->Log(LOGL_INFO,title,"Eye recorder inactive. No fresh one-use request.");
+#ifndef GW2VR_STANDALONE
+        instance.release();
+#endif
         return;
     }
 #endif
@@ -1691,7 +1705,10 @@ void load(AddonAPI_t* api) {
 #endif
     axis::attach(api);
     livePointer=&axis::livePointerNow;
+    gw2vr::hostlink::ownDrawing=[](bool on){drawsurvey::inDraw=on;};
 #endif
+    gw2vr::hostlink::stopVr=[]{if(addon) addon->xr.requestStop();};
+    gw2vr::hostlink::saveSettings=[]{if(addon) addon->save();};
     if (a.link.block) a.slot = good_render::subscribe(*a.link.block, world, 0);
     api->GUI_Register(RT_Render, draw);
     api->GUI_Register(RT_OptionsRender, options);
@@ -1709,6 +1726,9 @@ void unload() {
     auto& a = *addon;
     auto* api = a.api;
     a.xr.requestStop();
+    gw2vr::hostlink::ownDrawing=nullptr;
+    gw2vr::hostlink::stopVr=nullptr;
+    gw2vr::hostlink::saveSettings=nullptr;
 #ifdef GW2VR_LAB
     livePointer=nullptr;
     axis::detach(api);
@@ -1729,16 +1749,26 @@ void unload() {
     a.reportGraphicsFailure();
 #ifdef GW2VR_LAB
     a.labControl.unload(api);
+    releaseReplayDevices();
     ledger::close();
 #endif
     a.save();
     delete addon;
     addon = nullptr;
     ImGui::SetCurrentContext(nullptr);
+#ifndef GW2VR_STANDALONE
+    instance.release();
+#endif
 }
 } // namespace
 
+#ifdef GW2VR_STANDALONE
+extern "C" AddonDefinition_t* GetAddonDef() { // for src/host only, so no other host can adopt this DLL
+#else
+// Tells our own host that this copy checks for a running one by itself.
+extern "C" __declspec(dllexport) int GW2VR_InstanceGuard() { return 1; }
 extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef() {
+#endif
     static AddonDefinition_t def{
 #ifdef GW2VR_LAB
         0x47575652, NEXUS_API_VERSION, "GW2 VR Material Lab", {0, 9, 50, 26}, "Garret",

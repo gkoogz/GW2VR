@@ -2,6 +2,10 @@
 #include "ShadowFit.h"
 #include "ShadowAffine.h"
 #include "ShadowBounds.h"
+#include "WarpReplay.h"
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <d3dcompiler.h>
 #include <cstdio>
 #include <cstring>
@@ -197,9 +201,76 @@ void run() {
     }
     expect(!shadow::Fit::solve(groups).valid,"Coplanar calibration was accepted");
 }
+bool same(const ShadowSurface& a,const ShadowSurface& b) {
+    return a.indices==b.indices && a.points.size()==b.points.size() && !a.points.empty() &&
+        !std::memcmp(a.points.data(),b.points.data(),a.points.size()*sizeof(a.points[0]));
+}
+// The software device outlives a call. Whatever ran on it before, a batch must
+// give the very same bytes as on a device of its own.
+void testReuse() {
+    const auto vs=program(),instanced=program(true);
+    auto pack=[&] {
+        CapturedBatch f;
+        for(unsigned i=1;i<=7;++i) { f.draws.push_back(make(vs,i,0));f.mesh.parts.push_back({i-1,{{2,1},40,1.001f,-4.004f}}); }
+        for(unsigned i=1;i<=7;++i) f.shadows.push_back(make(vs,i,1));
+        f.shadows.push_back(make(vs,10,1));
+        return f;
+    };
+    std::vector<Snapshot> scene;
+    for(unsigned i=1;i<=7;++i) scene.push_back(make(vs,i,0));
+    std::vector<Snapshot> other{copies(instanced,8,0,{4,0}),copies(instanced,9,0,{8})};
+    auto broken=copies(instanced,11,0,{0});
+    broken.cb.resize(16); // reads past its constants
+    other.push_back(broken);
+    // Drawn on a device that has never seen anything else.
+    releaseReplayDevices();
+    SurfaceMesh first;
+    const auto text=replaySnapshots(scene,&first);
+    releaseReplayDevices();
+    auto lit=pack();
+    const auto shadow=calibrateShadows(lit);
+    releaseReplayDevices();
+    const auto made=replayDevicesCreated();
+    for(int round=0;round<3;++round) {
+        SurfaceMesh mesh,mixed;
+        replaySnapshots(other,&mixed);
+        replaySnapshots(other,&mixed,ReplayPurpose::DepthFit);
+        expect(replaySnapshots(scene,&mesh)==text,"A used device changed the result");
+        auto again=pack();
+        expect(calibrateShadows(again)==shadow && same(again.supplement,lit.supplement),"A used device changed the shadow fit");
+    }
+    expect(replayDevicesCreated()==made+1,"A replay still creates its own device");
+    // Reported, not judged: the clock depends on what else the PC does.
+    auto median=[&](bool fresh) {
+        std::vector<double> ms;
+        for(int i=0;i<9;++i) {
+            SurfaceMesh mesh;
+            if(fresh) releaseReplayDevices();
+            const auto start=std::chrono::steady_clock::now();
+            replaySnapshots(scene,&mesh);
+            ms.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+        }
+        std::sort(ms.begin(),ms.end());
+        return ms[ms.size()/2];
+    };
+    std::printf("Small replay, median of 9 | new device %.2f ms | kept device %.2f ms\n",median(true),median(false));
+    releaseReplayDevices();
+    const auto before=replayDevicesCreated();
+    // Two at the same time need two devices, and never more.
+    auto work=[&](bool& good) {
+        good=true;
+        for(int i=0;i<6;++i) { SurfaceMesh mesh;good&=replaySnapshots(scene,&mesh)==text; }
+    };
+    bool left{},right{};
+    std::thread a(work,std::ref(left)),b(work,std::ref(right));
+    a.join();b.join();
+    expect(left && right,"Replays on two threads disturbed each other");
+    expect(replayDevicesCreated()<=before+2,"Idle devices were not used again");
+    releaseReplayDevices();
+}
 }
 int main() {
-    try {run();testInstances();testTiers();testBounds();}
+    try {run();testInstances();testTiers();testBounds();testReuse();}
     catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("Shadow fit validated against two cascades, indexed and instanced placements, signed depth and degeneracy");
 }

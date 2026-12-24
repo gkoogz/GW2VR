@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Nexus.h"
+#include "../src/host/Abi.h"
 #include <dxgi.h>
 #include <cmath>
 #include <cstddef>
@@ -16,7 +16,7 @@ namespace vr {
 // https://raidcore.gg/gw2/guides/tools/nexus/addon-development/shared-resources
 // https://wiki.guildwars2.com/wiki/API%3AMumble
 class MumbleCamera {
-    std::string summary_ = "Nexus MumbleLink camera not sampled";
+    std::string summary_ = "MumbleLink camera not sampled";
 
     // Windows ABI of Mumble::Data and Mumble::Identity (v1, not IdentityV2).
     // https://github.com/RaidcoreGG/gw2-mumble-cpp/blob/621a7949a44c00173ed9f95f8ade423432037c9d/Mumble.h
@@ -44,7 +44,7 @@ public:
         constexpr double deg = 180.0 / pi;
         std::ostringstream out;
         out.imbue(std::locale::classic());
-        out << std::fixed << std::setprecision(2) << "Nexus MumbleLink | ";
+        out << std::fixed << std::setprecision(2) << "MumbleLink | ";
         Direction front{}, top{};
         const auto* pose = lookup(DL_MUMBLE_LINK);
         if (pose) {

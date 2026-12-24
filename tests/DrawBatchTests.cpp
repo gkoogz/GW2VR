@@ -844,6 +844,22 @@ void calibratedMesh(const Fixture& f) {
            mesh.parts[0].source.zScale==mesh.parts[3].source.zScale &&
            normalized.find("same-batch refresh eligibility before/after 0/5")!=std::string::npos,
            "common projection lost valid materials or accepted an unverified plane");
+    {
+        // The software device is kept between calls. Whatever ran on it
+        // before, the result is the same to the last bit as on a new one.
+        vr::SurfaceMesh fresh,used,noise;
+        vr::releaseReplayDevices();
+        const auto made=vr::replayDevicesCreated();
+        const auto text=vr::replaySnapshots(snapshots,&fresh);
+        for(int i=0;i<3;++i) {
+            vr::replaySnapshots({draw,outlier,large},&noise);
+            expect(vr::replaySnapshots(snapshots,&used)==text && !fresh.vertices.empty() &&
+                   used.vertices.size()==fresh.vertices.size() && used.parts.size()==fresh.parts.size() &&
+                   !std::memcmp(used.vertices.data(),fresh.vertices.data(),fresh.vertices.size()*sizeof(vr::SurfacePoint)),
+                   "A used software device changed the calibration");
+        }
+        expect(vr::replayDevicesCreated()==made+1,"A replay still creates its own software device");
+    }
     auto sameParts=[](const vr::SurfaceMesh& report,const vr::SurfaceMesh& fit) {
         expect(!report.vertices.empty() && fit.vertices.empty(),"Live fit retained diagnostic triangles");
         expect(!report.parts.empty() && report.parts.size()==fit.parts.size(),"Calibration lost a material");

@@ -2,7 +2,7 @@
 
 #include "DrawCensus.h"
 #include "DrawBatch.h"
-#include "Nexus.h"
+#include "../src/host/Abi.h"
 #include "VertexSignature.h"
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
@@ -536,7 +536,7 @@ inline std::string report() {
 #if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
     out<<queryobserver::report()<<'\n';
 #endif
-    out << "Nexus DrawIndexed " << (installed?"active":"unavailable")
+    out << "DrawIndexed hook " << (installed?"active":"unavailable")
         << " | instanced " << (instancedAddress?"active":"unavailable") << " | VS creation " << (createAddress?"active":"unavailable")
         << " | created " << inspected.load() << " | position first " << used
         << " | opaque boundaries " << opaqueBoundaries;

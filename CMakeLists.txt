@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.50.26 LANGUAGES C CXX)
+project(GW2VR VERSION 0.9.50.26 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Players need no separate Visual C++ runtime for our own files.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 include(FetchContent)
 set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)
 set(BUILD_WITH_SYSTEM_JSONCPP OFF CACHE BOOL "" FORCE)
@@ -13,13 +15,23 @@ FetchContent_Declare(openxr
     URL_HASH SHA256=6271009b5295563eaf290a09e7deefe1a31d04357154e36e4e8ee067be263b45
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(openxr)
+# The SDK asks for the DLL runtime by itself, which cannot be mixed in.
+set_target_properties(openxr_loader PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-add_compile_options(/utf-8 /permissive- /MP)
+add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8> $<$<COMPILE_LANGUAGE:C,CXX>:/permissive-> $<$<COMPILE_LANGUAGE:C,CXX>:/MP>)
 set(IMGUI third_party/imgui)
 add_library(imgui STATIC ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp
     ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp)
 target_include_directories(imgui PUBLIC ${IMGUI} third_party/nexus)
+
+function(gw2vr_version target text)
+    string(REPLACE "." "," VERSION_COMMAS "${PROJECT_VERSION}")
+    set(VERSION_TEXT "${text}")
+    set(VERSION_FILE "${ARGN}")
+    configure_file(src/Version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version/${target}.rc" @ONLY)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version/${target}.rc")
+endfunction()
 
 add_executable(BakeHud tools/BakeHud.cpp)
 target_link_libraries(BakeHud PRIVATE d3dcompiler)
@@ -42,11 +54,28 @@ add_library(vr STATIC src/Session.cpp)
 target_link_libraries(vr PUBLIC video OpenXR::openxr_loader)
 add_library(GW2VR SHARED src/Addon.cpp)
 target_link_libraries(GW2VR PRIVATE imgui vr)
+gw2vr_version(GW2VR "GW2VR add-on" GW2VR.dll)
 add_executable(HeadsetCheck tools/HeadsetCheck.cpp)
 target_link_libraries(HeadsetCheck PRIVATE vr gdi32)
 add_executable(DesktopPreview WIN32 tools/DesktopPreview.cpp)
 target_link_libraries(DesktopPreview PRIVATE video user32 gdi32 shell32)
-foreach(t video vr GW2VR HeadsetCheck DesktopPreview)
+
+# The standalone host. GW2VRProxy goes into the game folder as dxgi.dll,
+# d3d11.dll or d3d11_chainload.dll, GW2VRCore (GW2VR.dll) into addons/GW2VR.
+add_library(GW2VRProxy SHARED src/host/Proxy.cpp src/host/ProxyStubs.asm src/host/Proxy.def)
+target_compile_options(GW2VRProxy PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4>)
+target_link_options(GW2VRProxy PRIVATE /OPT:REF /OPT:ICF)
+gw2vr_version(GW2VRProxy "GW2VR loader" dxgi.dll)
+add_library(minhook STATIC third_party/minhook/src/buffer.c third_party/minhook/src/hook.c
+    third_party/minhook/src/trampoline.c third_party/minhook/src/hde/hde64.c)
+target_include_directories(minhook PUBLIC third_party/minhook/include)
+add_library(GW2VRHost OBJECT src/host/Host.cpp src/host/Present.cpp src/host/Window.cpp src/host/Hooks.cpp
+    src/host/Log.cpp src/host/GrLoader.cpp ${IMGUI}/backends/imgui_impl_win32.cpp ${IMGUI}/backends/imgui_impl_dx11.cpp)
+target_compile_definitions(GW2VRHost PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD GW2VR_VERSION="${PROJECT_VERSION}")
+target_link_libraries(GW2VRHost PUBLIC imgui minhook d3dcompiler user32 bcrypt)
+set_source_files_properties(${IMGUI}/backends/imgui_impl_win32.cpp ${IMGUI}/backends/imgui_impl_dx11.cpp
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/${IMGUI}")
+foreach(t GW2VRHost video vr GW2VR HeadsetCheck DesktopPreview)
     target_compile_options(${t} PRIVATE /W4)
 endforeach()
 
@@ -251,8 +280,9 @@ if(BUILD_TESTING)
         target_compile_definitions(GW2VRSim PRIVATE GW2VR_SIM_EYE_PAIRS="${CMAKE_CURRENT_BINARY_DIR}/eyes/")
     endif()
     target_link_libraries(GW2VRSim PRIVATE video imgui)
-    # Alternative diagnostic build of GW2VR. Same Nexus signature, real loader.
+    # The add-on for players who still use another add-on loader.
     add_library(GW2VRLab SHARED src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp)
+    gw2vr_version(GW2VRLab "GW2VR add-on" GW2VRLab.dll)
     target_include_directories(GW2VRLab PRIVATE tests)
     target_compile_definitions(GW2VRLab PRIVATE GW2VR_LAB)
     target_compile_options(GW2VRLab PRIVATE /W4)
@@ -438,4 +468,42 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME Reproject COMMAND ReprojectTests)
     add_test(NAME Desktop COMMAND DesktopPreview --smoke)
     set_tests_properties(Scene Survey Reproject Desktop PROPERTIES TIMEOUT 20)
+    # The shipped GW2VR.dll: everything in GW2VRLab plus our own host.
+    foreach(p SOURCES COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES)
+        get_target_property(lab_${p} GW2VRLab ${p})
+    endforeach()
+    list(FILTER lab_SOURCES EXCLUDE REGEX "\\.rc$")
+    add_library(GW2VRCore SHARED ${lab_SOURCES})
+    target_compile_definitions(GW2VRCore PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE)
+    target_include_directories(GW2VRCore PRIVATE ${lab_INCLUDE_DIRECTORIES})
+    target_compile_options(GW2VRCore PRIVATE /W4)
+    target_link_libraries(GW2VRCore PRIVATE GW2VRHost ${lab_LINK_LIBRARIES})
+    add_dependencies(GW2VRCore FixedStereoShaders)
+    gw2vr_version(GW2VRCore "GW2VR" GW2VR.dll)
+    set_target_properties(GW2VRCore PROPERTIES OUTPUT_NAME GW2VR
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone")
+    # Our own loader and host, outside the game and without a headset.
+    add_library(GW2VRProxyTest SHARED src/host/Proxy.cpp src/host/ProxyStubs.asm src/host/Proxy.def)
+    target_compile_definitions(GW2VRProxyTest PRIVATE GW2VR_ANY_PROGRAM)
+    add_library(HostProbe SHARED tests/HostProbe.cpp)
+    target_link_libraries(HostProbe PRIVATE GW2VRHost)
+    add_library(OtherLoader SHARED tests/OtherLoader.cpp)
+    add_executable(StandaloneTests tests/StandaloneTests.cpp)
+    target_link_libraries(StandaloneTests PRIVATE user32)
+    foreach(t GW2VRProxyTest HostProbe OtherLoader StandaloneTests)
+        target_compile_options(${t} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4>)
+    endforeach()
+    add_dependencies(StandaloneTests GW2VRProxyTest GW2VRProxy HostProbe OtherLoader GW2VRCore)
+    foreach(group roles faults shipped)
+        add_test(NAME Standalone_${group} COMMAND StandaloneTests ${group} $<TARGET_FILE:GW2VRProxyTest> $<TARGET_FILE:GW2VRProxy>
+            $<TARGET_FILE:HostProbe> $<TARGET_FILE:OtherLoader> $<TARGET_FILE:GW2VRCore>
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/good_render/bin/GoodRender.dll")
+        set_tests_properties(Standalone_${group} PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 200)
+    endforeach()
+    add_executable(HostUnitTests tests/HostUnitTests.cpp tests/HostLayoutOlder.cpp)
+    target_link_libraries(HostUnitTests PRIVATE GW2VRHost)
+    target_compile_options(HostUnitTests PRIVATE /W4)
+    add_test(NAME HostUnit COMMAND HostUnitTests)
+    set_tests_properties(HostUnit PROPERTIES LABELS "offline-vr" TIMEOUT 30)
 endif()

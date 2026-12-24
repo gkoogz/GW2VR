@@ -2,7 +2,7 @@
 // Exercise the shipping window hook through a hidden, non-activating
 // window. Neither the real foreground window nor the mouse is touched.
 #include <windows.h>
-#include "Nexus.h"
+#include "../src/host/Abi.h"
 #include <cstdio>
 #include <cstdlib>
 #include <vector>

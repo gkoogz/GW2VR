@@ -1,0 +1,170 @@
+// The parts of the host that need no window: the table's layout, shortcuts,
+// position data, and what becomes of Good Render when something is wrong.
+#include "../src/host/GrLoader.h"
+#include "../src/host/Instance.h"
+#include "../src/host/Mumble.h"
+#include "../src/host/Window.h"
+#include "HostLayout.h"
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <thread>
+using namespace gw2vr;
+#define NEED(x) do { if(!(x)) { std::fprintf(stderr,"FAILED line %d: %s\n",__LINE__,#x); std::exit(1); } } while(0)
+extern "C" AddonDefinition_t* GetAddonDef() { return nullptr; } // the host objects expect one
+std::vector<size_t> hostLayout() { return HOST_LAYOUT; }
+
+static void layout() {
+    const auto ours=hostLayout(),older=olderLayout();
+    NEED(ours.size()==older.size() && ours.size()>40);
+    for(size_t i=0;i<ours.size();++i) if(ours[i]!=older[i]) { std::fprintf(stderr,"entry %zu: %zu, not %zu\n",i,ours[i],older[i]); std::exit(1); }
+}
+static void chords() {
+    auto c=window::parseChord("CTRL+ALT+V");
+    NEED(c.ctrl && c.alt && !c.shift && c.scan==MapVirtualKeyW(LOBYTE(VkKeyScanA('v')),MAPVK_VK_TO_VSC));
+    c=window::parseChord("shift+q");
+    NEED(c.shift && !c.ctrl && c.scan);
+    NEED(!window::parseChord("").scan && !window::parseChord(nullptr).scan && !window::parseChord("CTRL+BANANA").scan);
+}
+static void mumble() {
+    NEED(mumbleName(L"\"C:\\Games\\Gw2-64.exe\" -provider Steam")==L"MumbleLink");
+    NEED(mumbleName(L"Gw2-64.exe -mumble second -windowed")==L"second");
+    NEED(mumbleName(L"Gw2-64.exe /mumble \"my link\"")==L"my link");
+    NEED(mumbleName(L"Gw2-64.exe -mumble 0")==L"0");
+    NEED(mumbleName(L"Gw2-64.exe -mumbler x")==L"MumbleLink" && mumbleName(L"Gw2-64.exe -mumble")==L"MumbleLink");
+
+    alignas(8) unsigned char page[mumbleBytes]{};
+    auto put=[&](size_t at,auto v){std::memcpy(page+at,&v,sizeof v);};
+    Presence p;
+    put(1108+80,uint32_t(77));
+    put(4,uint32_t(5));
+    uint32_t tick=5;
+    float x=0;
+    auto step=[&](uint64_t now,bool ticks,float dx){ if(ticks) put(4,++tick); x+=dx; put(8,x); p.sample(page,77,now); };
+    step(1000,false,0);
+    NEED(!p.gameplay); // one look tells nothing, the page may be old
+    step(1016,false,0);
+    NEED(!p.gameplay);
+    step(1033,true,0);
+    NEED(p.gameplay && !p.moving);
+    step(1050,true,.05f);
+    NEED(p.moving);
+    step(1100,true,0);
+    NEED(p.moving); // two frames without a step are still a walk
+    step(1200,true,0);
+    NEED(p.gameplay && !p.moving);
+    step(1449,false,0);
+    NEED(p.gameplay);
+    step(1450,false,0);
+    NEED(!p.gameplay); // loading screen
+    step(1500,true,3.f);
+    NEED(p.gameplay);
+    put(1108+80,uint32_t(78));
+    step(1510,true,1.f);
+    NEED(!p.gameplay && !p.moving); // another copy of the game owns the page
+    MumblePage off;
+    off.open(L"Gw2-64.exe -mumble 0");
+    NEED(!off.live() && off.data());
+    MumblePage a,b;
+    const auto own=L"Gw2-64.exe -mumble GW2VR.test."+std::to_wstring(GetCurrentProcessId());
+    a.open(own.c_str());
+    b.open(own.c_str());
+    static_cast<char*>(a.data())[100]=42;
+    NEED(a.live() && b.live() && static_cast<char*>(b.data())[100]==42);
+}
+static void instance() {
+    Instance a,b;
+    NEED(a.claim() && a.claim() && !b.claim());
+    a.release();
+    NEED(b.claim() && !a.claim());
+    b.release();
+}
+static void worldDrawing() {
+    namespace fs=std::filesystem;
+    const auto folder=fs::current_path()/("host-unit-"+std::to_string(GetCurrentProcessId()));
+    fs::create_directory(folder);
+    const auto file=folder/"GoodRender.dll",marker=folder/"host.txt";
+    std::ofstream(file)<<"abc";
+    NEED(fileSha256(file)=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    NEED(fileSha256(folder/"absent").empty() && programIdentity().size()==17);
+    AddonAPI_t api{};
+    auto config=[&](const char* hash){GrLoader::Config c;c.file=file;c.marker=marker;c.sha256=hash;c.program="here";return c;};
+    auto says=[](const GrLoader& g,const char* text){return g.status() && std::strstr(g.status(),text);};
+    {
+        GrLoader g;
+        g.open(config("00"));
+        NEED(says(g,"starting"));
+        g.tick(&api,false,false,1000);
+        NEED(g.state()==GrLoader::State::Failed && says(g,"changed") && !fs::exists(marker));
+        g.stop();
+    }
+    const char* good="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    {
+        // The right bytes that Windows cannot load. Nothing ran, so nothing counts.
+        GrLoader g;
+        g.open(config(good));
+        g.tick(&api,false,false,1000);
+        std::string text;
+        std::getline(std::ifstream(marker)>>std::ws,text);
+        NEED(g.state()==GrLoader::State::Failed && text=="good-render here 0");
+        g.stop();
+    }
+    {
+        std::ofstream(marker)<<"good-render here 2\n";
+        GrLoader g;
+        g.open(config(good));
+        g.tick(&api,false,false,1000);
+        NEED(says(g,"stopped the game twice"));
+        std::string text;
+        std::getline(std::ifstream(marker)>>std::ws,text);
+        NEED(text=="good-render here 0"); // the next start tries again
+        g.stop();
+        std::ofstream(marker)<<"good-render before-the-update 2\n";
+        GrLoader h;
+        h.open(config(good));
+        h.tick(&api,false,false,1000);
+        NEED(!says(h,"twice")); // an updated game starts with a clean slate
+        h.stop();
+    }
+    {
+        // Another add-on brings its own copy while we still wait for that.
+        auto link=good_render::open();
+        GrLoader g;
+        auto c=config("00");
+        c.patient=true;
+        g.open(std::move(c));
+        g.tick(&api,true,false,1000);
+        g.tick(&api,true,false,5000);
+        NEED(g.state()==GrLoader::State::Waiting);
+        link.block->oldest_served=link.block->newest_served=good_render::MOMENT_VERSION;
+        g.tick(&api,true,false,5500);
+        NEED(g.state()==GrLoader::State::Running && !g.status());
+        // It serves but no world picture ever comes while the player is in the world.
+        uint64_t now=5500;
+        for(int i=0;i<500;++i) g.tick(&api,true,false,now+=16);
+        NEED(g.state()==GrLoader::State::Failed && says(g,"has stopped"));
+        for(int i=0;i<10;++i) g.tick(&api,true,true,now+=16); // the map is open, silence is normal
+        NEED(g.state()==GrLoader::State::Running);
+        good_render::Moment m{};
+        m.moment=good_render::MOMENT_WORLD_FINISHED;
+        unsigned heard=0;
+        for(auto& slot:link.block->slots) if(auto call=slot.callback.load()) { call(&m); ++heard; }
+        NEED(heard==1);
+        // It leaves. After the same patience ours is due, and here it is not usable.
+        link.block->oldest_served=link.block->newest_served=0;
+        g.tick(&api,true,false,now+=16);
+        NEED(g.state()==GrLoader::State::Waiting);
+        g.tick(&api,true,false,now+=5001);
+        NEED(g.state()==GrLoader::State::Failed && says(g,"changed"));
+        g.stop();
+        for(auto& slot:link.block->slots) NEED(!slot.claimed);
+        good_render::close(link);
+    }
+    std::error_code ec;
+    fs::remove_all(folder,ec);
+}
+int main() {
+    layout();chords();mumble();instance();worldDrawing();
+    std::puts("PASS: table layout, shortcuts, position data, single instance and world drawing states.");
+}

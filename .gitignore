@@ -11,6 +11,7 @@ __pycache__/
 *.pdb
 *.obj
 *.dll
+!/third_party/good_render/bin/GoodRender.dll
 *.exe
 *.lib
 *.exp

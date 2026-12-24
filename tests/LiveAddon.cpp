@@ -15,7 +15,7 @@
 #if defined(GW2VR_SIM_PAN) || defined(GW2VR_SIM_WALK)
 #include "imgui.h"
 #endif
-#include "Nexus.h"
+#include "../src/host/Abi.h"
 #ifdef GW2VR_SIM_FASTWALK
 #include "TurnTrial.h"
 #endif

@@ -7,6 +7,7 @@
 #include "Scene.h"
 #include "VrStage.h"
 #include "DeskWindow.h"
+#include "host/SystemD3D.h"
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
@@ -295,8 +296,8 @@ struct Runtime {
         D3D_FEATURE_LEVEL level{};
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
                                              D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
-        check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4, D3D11_SDK_VERSION, &device, &level, &ctx),
+        check(gw2vr::createSystemDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 4, &device, &level, &ctx),
             "Create private headset device");
         if (level < req.minFeatureLevel) throw std::runtime_error("GPU feature level below headset minimum.");
         // The game and the headset share one GPU. The game waits at its own
