@@ -29,9 +29,11 @@ public:
         float turn[4];                // cosine and sine about the vertical
     };
     static_assert(sizeof(Constants)%16==0);
+    static constexpr float shape=.42f; // usual depth of the opening for its width
     // Metres from the recentred head. Down and forward are positive.
-    struct Place {float right{},forward{.42f},down{.42f},width{.56f},turn{};};
-    static constexpr float shape=.42f; // depth of the opening for its width
+    struct Place {float right{},forward{.42f},down{.42f},width{.56f},turn{};
+                  float depth{}; // front to back, 0 follows the width
+                  float deep() const noexcept {return depth>0 ? depth : shape*width;}};
     static bool opening(const Eye& eye,float scale,const Place& p,Constants& out) noexcept {
         const auto* q=eye.orientation;
         const float n=q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3];
@@ -42,7 +44,7 @@ public:
              {2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y),eye.position[2]*scale},
              {eye.left,eye.right,eye.down,eye.up},
              {p.right,-p.down,-p.forward,.018f},
-             {.5f*p.width,.5f*shape*p.width,.03f,1},
+             {.5f*p.width,.5f*p.deep(),.03f,1},
              {std::cos(p.turn),std::sin(p.turn)}};
         return true;
     }

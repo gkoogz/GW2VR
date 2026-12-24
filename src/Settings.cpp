@@ -39,7 +39,8 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("horizontal",&s.horizontal);
     at("keyboard",&s.keyboard); at("keyboard.right",&s.keyboardPlace.right);
     at("keyboard.forward",&s.keyboardPlace.forward); at("keyboard.down",&s.keyboardPlace.down);
-    at("keyboard.width",&s.keyboardPlace.width); at("keyboard.auto",&s.keyboardAuto);
+    at("keyboard.width",&s.keyboardPlace.width); at("keyboard.depth",&s.keyboardPlace.depth);
+    at("keyboard.turn",&s.keyboardPlace.turn); at("keyboard.auto",&s.keyboardAuto);
     at("screen.width",&s.width); at("screen.distance",&s.distance); at("screen.height",&s.height);
     at("cursor",&s.cursor); at("hud",&s.hud); at("stereo",&s.stereo);
     at("strength",&s.strength); at("focus",&s.focus); at("surround",&s.surround);
@@ -189,6 +190,8 @@ void Settings::clamp() {
     keyboardPlace.forward=safe(keyboardPlace.forward,.1f,1.f,.42f);
     keyboardPlace.down=safe(keyboardPlace.down,.15f,1.f,.42f);
     keyboardPlace.width=safe(keyboardPlace.width,.25f,1.2f,.56f);
+    if(keyboardPlace.depth!=0) keyboardPlace.depth=safe(keyboardPlace.depth,.1f,.6f,0.f);
+    keyboardPlace.turn=safe(keyboardPlace.turn,-.7854f,.7854f,0.f);
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
 }
 

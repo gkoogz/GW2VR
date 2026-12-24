@@ -2,6 +2,7 @@
 
 - **Picture → Dynamic resolution** offers four choices: none, light (down to 80%), medium (down to 60%) and strong. It replaces Smooth, Balanced, Sharp and **Match the world to the graphics card**.
 - While VR runs, the monitor shows a small notice in the middle. Hold its button for one second to exit VR. **Interface → Extras** can turn it off.
+- **Interface → Keyboard camera → Find my keyboard automatically** moves the opening onto your keyboard from your finger positions while you type. It needs a headset that sends bare hands to games. New manual sliders: **Turn** and **Depth**.
 - **Stop VR** is red and **Recenter** is yellow.
 - The three sliders **In the game** from 0.9.51.1 are gone. They moved your eyes instead of the keyboard window.
 
