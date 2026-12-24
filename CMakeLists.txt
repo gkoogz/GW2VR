@@ -439,3 +439,6 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME Desktop COMMAND DesktopPreview --smoke)
     set_tests_properties(Scene Survey Reproject Desktop PROPERTIES TIMEOUT 20)
 endif()
+
+# Keep this last. It packs GW2VRProxy and GW2VRCore when they exist above.
+add_subdirectory(installer)
