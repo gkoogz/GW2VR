@@ -9,11 +9,15 @@
 #include "CalibrationCache.h"
 #include "VertexInput.h"
 #include "Observer.h"
+#include "../src/host/SystemD3D.h"
 #include "ShaderLink.h"
 #include <algorithm>
 #include <cfloat>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -26,6 +30,7 @@ using Microsoft::WRL::ComPtr;
 using Buffer = ComPtr<ID3D11Buffer>;
 constexpr UINT W = 512, H = 288;
 constexpr UINT maxExpandedPerDraw = 1200000, maxExpandedBatch = 10500000;
+constexpr UINT keptVertices = 1<<18; // 4 MB in each of the two stream buffers
 constexpr float halfIpd = .032f;
 struct Position { float x, y, z, w; };
 struct Pass {
@@ -61,6 +66,9 @@ struct Device {
     ComPtr<ID3D11Texture2D> mask, pixels;
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11Query> stats;
+    ComPtr<ID3D11RasterizerState> raster;
+    ComPtr<ID3D11BlendState> blending;
+    ComPtr<ID3D11PixelShader> nearest;
     Buffer stream, staging, transform;
     UINT count{},indexCount{},instanceCount{},capacity{};
     bool instanced{};
@@ -80,8 +88,7 @@ struct Device {
     }
 
     Device() {
-        check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
-                                D3D11_SDK_VERSION, &gpu, nullptr, &ctx));
+        check(gw2vr::createSystemDevice(nullptr, D3D_DRIVER_TYPE_WARP, 0, nullptr, 0, &gpu, nullptr, &ctx));
         D3D11_TEXTURE2D_DESC d{};
         d.Width = W;
         d.Height = H;
@@ -97,34 +104,45 @@ struct Device {
         const D3D11_QUERY_DESC q{D3D11_QUERY_SO_STATISTICS, 0};
         check(gpu->CreateQuery(&q, &stats));
         transform = buffer(D3D11_BIND_CONSTANT_BUFFER, 64);
-        ctx->GSSetConstantBuffers(0, 1, transform.GetAddressOf());
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const D3D11_VIEWPORT view{0,0,float(W),float(H),0,1};
-        ctx->RSSetViewports(1, &view);
         D3D11_RASTERIZER_DESC rd{};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
         rd.DepthClipEnable = TRUE;
-        ComPtr<ID3D11RasterizerState> raster;
         check(gpu->CreateRasterizerState(&rd, &raster));
-        ctx->RSSetState(raster.Get());
         CD3D11_BLEND_DESC blend(D3D11_DEFAULT);
         auto& rt = blend.RenderTarget[0];
         rt.BlendEnable = TRUE;
         rt.DestBlend = D3D11_BLEND_ONE;
         rt.BlendOp = D3D11_BLEND_OP_MAX;
-        ComPtr<ID3D11BlendState> state;
-        check(gpu->CreateBlendState(&blend, &state));
-        ctx->OMSetBlendState(state.Get(), nullptr, ~0u);
+        check(gpu->CreateBlendState(&blend, &blending));
 
         // On the private WARP rasterizer the pixel shader receives clip w.
         // MAX of its reciprocal keeps the nearest depth for overlapping faces.
         constexpr char ps[] = "float main(float4 p:SV_Position):SV_Target { return rcp(p.w); }";
         ComPtr<ID3DBlob> code;
-        ComPtr<ID3D11PixelShader> shader;
         check(D3DCompile(ps, sizeof(ps)-1, nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &code, nullptr));
-        check(gpu->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
-        ctx->PSSetShader(shader.Get(), nullptr, 0);
+        check(gpu->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &nearest));
+    }
+
+    // The state of a fresh device, whatever the last batch left behind.
+    void begin() {
+        ctx->ClearState();
+        currentVertex={};
+        ctx->GSSetConstantBuffers(0, 1, transform.GetAddressOf());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const D3D11_VIEWPORT view{0,0,float(W),float(H),0,1};
+        ctx->RSSetViewports(1, &view);
+        ctx->RSSetState(raster.Get());
+        ctx->OMSetBlendState(blending.Get(), nullptr, ~0u);
+        ctx->PSSetShader(nearest.Get(), nullptr, 0);
+    }
+    // Keep the device, not the scene that was just replayed on it.
+    void end() {
+        ctx->ClearState();
+        currentVertex={};
+        vertexMaps={};
+        if(capacity>keptVertices) { stream.Reset(); staging.Reset(); capacity=0; }
+        ctx->Flush();
     }
 
     void bind(const Snapshot& s) {
@@ -242,6 +260,44 @@ struct Device {
         if (p.lit) p.centroid /= p.lit;
         return p;
     }
+};
+
+// Creating a software device takes far longer than a small replay. The capture
+// workers are new threads every time, so idle devices wait here and not in
+// the thread. The list itself is never destroyed: at process exit the software
+// renderer's own threads are already gone.
+struct Idle {
+    std::mutex lock;
+    std::vector<std::unique_ptr<Device>> devices;
+    std::atomic<unsigned> created{};
+    static Idle& get() { static auto* idle=new Idle; return *idle; }
+};
+class Lease {
+    std::unique_ptr<Device> device_;
+    int exceptions_=std::uncaught_exceptions();
+public:
+    Lease() {
+        auto& idle=Idle::get();
+        {
+            std::lock_guard guard(idle.lock);
+            if(!idle.devices.empty()) { device_=std::move(idle.devices.back()); idle.devices.pop_back(); }
+        }
+        if(!device_) { device_=std::make_unique<Device>(); ++idle.created; }
+        device_->begin();
+    }
+    ~Lease() {
+        // Anything unusual ends the device's life, as it did before.
+        if(std::uncaught_exceptions()!=exceptions_ || FAILED(device_->gpu->GetDeviceRemovedReason())) return;
+        try {
+            device_->end();
+            auto& idle=Idle::get();
+            std::lock_guard guard(idle.lock);
+            if(idle.devices.size()<2) idle.devices.push_back(std::move(device_));
+        } catch(...) {}
+    }
+    Lease(const Lease&)=delete;
+    Lease& operator=(const Lease&)=delete;
+    Device& operator*() const { return *device_; }
 };
 
 float median(std::vector<float>& samples) {
@@ -572,7 +628,8 @@ static std::string replayBatch(const std::vector<Snapshot>& batch,SurfaceMesh* m
     Results result;
     UINT remaining = maxExpandedBatch;
     if (batch.empty()) return result.report(0);
-    Device gpu;
+    const Lease lease;
+    Device& gpu=*lease;
     std::vector<Candidate> draws;
     std::unordered_map<const Program*,ShaderLink> linkage;
     std::vector<Candidate> hidden;
@@ -772,6 +829,14 @@ static std::string replayBatch(const std::vector<Snapshot>& batch,SurfaceMesh* m
           <<" | triangles "<<rearFaces;
     return report.str();
 }
+
+void releaseReplayDevices() {
+    auto& idle=Idle::get();
+    std::vector<std::unique_ptr<Device>> gone;
+    std::lock_guard guard(idle.lock);
+    gone.swap(idle.devices);
+}
+unsigned replayDevicesCreated() { return Idle::get().created; }
 
 std::string replaySnapshots(const std::vector<Snapshot>& batch,SurfaceMesh* mesh,ReplayPurpose purpose,
                             ClipSource* commonProjection) {
@@ -1050,7 +1115,8 @@ std::string calibrateShadows(CapturedBatch& frame) {
     out={};
     if(frame.shadows.empty()) return "Shadow fit | no shadow snapshots";
     try {
-        Device gpu;
+        const Lease lease;
+        Device& gpu=*lease;
         std::unordered_map<uint64_t,const SurfacePart*> scenes;
         std::unordered_map<uint64_t,Family> families;
         for(auto& s:frame.draws) if(s.shadowId) {

@@ -12,4 +12,9 @@ enum class ReplayPurpose { Diagnostic, DepthFit };
 std::string replaySnapshots(const std::vector<Snapshot>& batch, SurfaceMesh* mesh = nullptr,
                             ReplayPurpose purpose = ReplayPurpose::Diagnostic,
                             ClipSource* commonProjection = nullptr);
+// The software devices are kept between calls, one per call that runs at the
+// same time. Release them only when no replay is running. The count is for
+// tests: how many were ever created.
+void releaseReplayDevices();
+unsigned replayDevicesCreated();
 }
