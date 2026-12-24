@@ -32,6 +32,8 @@ private:
         Point from{};          // his feet when the blend's first pose was shown
         uint8_t failed{};      // packets in a row it could not be paired
         bool alone{};
+        bool held{};           // a first pose is kept for it, see hold()
+        double heldClock{};    // the moment of that pose
     };
     std::array<Part,slots> parts_{};
     std::vector<uint8_t> from_,vertices_,next_,nextVertices_;
@@ -310,7 +312,7 @@ private:
     }
     void settle() noexcept {
         if(!blending()) return;
-        for(auto& p:parts_) p.blend=false;
+        for(auto& p:parts_) p.blend=p.held=false;
         from_.clear();vertices_.clear();
         fromPlayer_=player_;fromClock_=goalClock_;span_=0;
     }
@@ -349,17 +351,70 @@ private:
         for(unsigned i=1;i<slots;++i) {
             auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
+            const bool joins=p.held && row.bytes && moving && join(p,f,row);
+            if(p.held && row.bytes) {p.blend=joins;p.held=false;}
             if(p.blend) {
                 p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
                         row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
                 if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
-            } else if(moving && row.bytes && travels(feed,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
+                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position));
+            } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
         player_=Point::read(f.player.position);
         return true;
+    }
+    // One of two equal weapons is told from the other by the whole scene only,
+    // so his poses that go ahead have no row for it. It stays at the pose it
+    // showed and gets the body's moment with the next whole packet. Keep that
+    // pose as the start of its way, or it could only jump there and stand
+    // beside the hand while the rest of him is still between two poses.
+    bool hold(const AnimationFeed& feed,const AnimationFrame& before,unsigned slot,Part& p,float t,const CameraDelta& turnTo) {
+        const auto& was=shownRow(before,feed,slot);
+        const auto first=next_.size();
+        if(was.bytes && was.valid(before.data.size(),was.bytes) && !was.vertexBytes) {
+            if(p.row<0 || 16u*(unsigned(p.row)+4)>was.bytes) return false;
+            next_.resize(first+was.bytes);
+            const auto* goal=before.data.data()+was.first;
+            if(p.blend && p.bytes==was.bytes) mix(next_.data()+first,from_.data()+p.first,goal,was.bytes,t);
+            else std::memcpy(next_.data()+first,goal,was.bytes);
+            p.from=p.blend ? p.from+(player_-p.from)*t : player_;
+            p.heldClock=p.blend ? fromClock_+(goalClock_-fromClock_)*t : goalClock_;
+            p.bytes=was.bytes;
+        } else if(p.held && size_t(p.first)+p.bytes<=from_.size()) {
+            next_.resize(first+p.bytes);
+            std::memcpy(next_.data()+first,from_.data()+p.first,p.bytes);
+        } else return false;
+        turnRow(next_.data()+first,p,turnTo);
+        p.first=UINT(first);p.vertexFirst=p.vertexBytes=0;
+        return true;
+    }
+    // The kept pose is older than the one the rest of him starts from, by the
+    // poses that went ahead without it. Begin where it stood at that moment,
+    // on the straight way between its two known poses, so that it is with the
+    // body from the first picture on and not only at the end of the way.
+    void level(Part& p,uint8_t* mine,const uint8_t* theirs,double from,double goal,Point feet) const noexcept {
+        const double whole=goal-p.heldClock;
+        const float s=whole>1 ? std::clamp(float((from-p.heldClock)/whole),0.f,1.f) : 0.f;
+        mix(mine,mine,theirs,p.bytes,s);
+        p.from=p.from+(feet-p.from)*s;
+    }
+    // The whole packet of the moment he is on the way to has its row.
+    bool join(Part& p,const AnimationFrame& f,const Slice& row) const noexcept {
+        if(row.bytes!=p.bytes || row.vertexBytes || !row.valid(f.data.size(),row.bytes) || size_t(p.first)+p.bytes>from_.size()) return false;
+        const auto *mine=from_.data()+p.first,*theirs=f.data.data()+row.first;
+        scenery::Placement view,old;
+        float m[16];
+        if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
+        std::memcpy(m,mine+16*p.row,sizeof m);
+        const Point way=Point::read(f.player.position)-p.from;
+        const auto a=PoseLandmarks::read(mine,row.bytes),b=PoseLandmarks::read(theirs,row.bytes);
+        return scenery::Placement::extract(m,p.transpose,clip_,old) &&
+            apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
+            old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
+            a.count==b.count && (a.count<3 || a.distance2(b)<68.f*68.f || sameJoints(a,b,constantsWay(view,f.camera,way)));
     }
     // A part of his that the packet before did not hold, a weapon just drawn,
     // has no way to go and shows the newest pose at once. The rest of him would
@@ -370,6 +425,13 @@ private:
         p.failed=uint8_t(std::min(3,p.failed+1));
         p.alone=p.alone ? p.failed>0 : p.failed==3;
         return p.alone;
+    }
+    // New to the scene on display: the scene before had no such part. One of
+    // two equal weapons is not, its rows only never go ahead. It joins the
+    // moment of the body with every whole packet, and the rest of him must
+    // not lose its way for that each time.
+    static bool newcomer(const AnimationFeed& feed,const AnimationFrame& f,unsigned slot) noexcept {
+        return f.scene==feed.scene && !feed.toPrevious[slot];
     }
     bool travels(const AnimationFeed& feed,unsigned slot) const noexcept {
         return feed.sorted ? follows(feed,slot)>0 : parts_[slot].follow>0;
@@ -401,24 +463,31 @@ private:
         for(unsigned i=1;i<slots;++i) {
             auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
-            if(!feed.owns(lane_,i) || !row.bytes || !row.valid(f.data.size(),row.bytes)) {p.blend=false;continue;}
+            if(!feed.owns(lane_,i) || !row.bytes || !row.valid(f.data.size(),row.bytes)) {
+                p.held=!row.bytes && joined && smooth && feed.owns(lane_,i) && travels(feed,i) && hold(feed,*before,i,p,t,turnTo);
+                p.blend=false;continue;
+            }
+            // What was kept for a part without a row is its pose on display.
+            const bool kept=p.held && !p.blend && joined && smooth && p.bytes==row.bytes && !row.vertexBytes &&
+                            size_t(p.first)+p.bytes<=from_.size() && !shownRow(*before,feed,i).bytes;
+            p.held=false;
             const auto* now=f.data.data()+row.first;
             scenery::Placement view,old;
             if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;continue;}
             // Show what is on display now, seen by the new game camera.
             bool blend=false,compared=false;
-            const Point start=p.blend ? p.from+(player_-p.from)*t : player_;
+            const Point start=kept ? p.from : p.blend ? p.from+(player_-p.from)*t : player_;
             // A runner covers metres between two poses. Compare the pose
             // itself, whichever part of the constants holds the way.
             const bool rides=feed.sorted ? feed.member[i]!=0 : p.follow>0;
             const Point way=rides && joined ? feet-start : Point{};
-            if(joined && smooth) if(const auto& was=shownRow(*before,feed,i);was.bytes==row.bytes && was.valid(before->data.size(),was.bytes)) {
+            if(joined && smooth) if(const auto& was=shownRow(*before,feed,i);kept || (was.bytes==row.bytes && was.valid(before->data.size(),was.bytes))) {
                 compared=true;
                 const auto first=next_.size();
                 next_.resize(first+row.bytes);
                 auto* out=next_.data()+first;
-                const auto* goal=before->data.data()+was.first;
-                if(p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
+                const auto* goal=kept ? from_.data()+p.first : before->data.data()+was.first;
+                if(!kept && p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
                 else std::memcpy(out,goal,row.bytes);
                 turnRow(out,p,turnTo);
                 float m[16];
@@ -448,13 +517,14 @@ private:
                 if(blend) {
                     p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
+                    if(kept) level(p,out,now,shownClock,content,feet);
                 } else {next_.resize(first);++report_.snapped;}
             }
             p.blend=blend;
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
                 p.alone=p.alone ? p.failed>0 : p.failed==3;
-            } else if(joined && smooth && !shownRow(*before,feed,i).bytes) arrive(p);
+            } else if(joined && smooth && newcomer(feed,f,i) && !shownRow(*before,feed,i).bytes) arrive(p);
             if(feed.sorted) continue;
             const auto at=place(now,row.bytes,view,clip_,f.camera,feet);
             if(feed.cohort[i]) {p.follow=4;p.placed=false;}
@@ -475,7 +545,7 @@ private:
         begun_=clock;
         if(!joined || from_.empty()) {
             fromPlayer_=feet;fromClock_=content;span_=0;
-            for(auto& p:parts_) p.blend=false;
+            for(auto& p:parts_) p.blend=p.held=false;
             return;
         }
         fromPlayer_=shownFeet;fromClock_=shownClock;

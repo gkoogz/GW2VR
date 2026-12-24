@@ -225,6 +225,38 @@ struct Fixture {
         ctx->ClearRenderTargetView(target.Get(),particle);
         const auto& marks=batch.marks();
         expect(marks.draws==2 && marks.count==1,"Two consecutive marks did not form one run");
+        expect(marks.tested==1 && !marks.biased && !marks.uneven,"A depth-tested draw was not counted once");
+        {
+            // A sheet laid on the ground is pushed towards the eye. Only counted.
+            D3D11_RASTERIZER_DESC lifted{};
+            lifted.FillMode=D3D11_FILL_SOLID;lifted.CullMode=D3D11_CULL_NONE;lifted.DepthClipEnable=TRUE;lifted.DepthBias=-4;
+            ComPtr<ID3D11RasterizerState> sheet,before;
+            check(dev->CreateRasterizerState(&lifted,&sheet),"biased raster");
+            ctx->RSGetState(&before);
+            ctx->RSSetState(sheet.Get());
+            batch.observeMarks(ctx.Get(),width,width,21,false);
+            expect(marks.tested==2 && marks.biased==1 && marks.uneven==1 && marks.draws==2,
+                   "A biased sheet was not counted, or became a mark");
+            // What the check costs on every see-through draw of the game.
+            // A draw that writes depth leaves at the first question, as every
+            // depth-tested draw did before the count.
+            auto solid=test;
+            solid.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+            ComPtr<ID3D11DepthStencilState> writing;
+            check(dev->CreateDepthStencilState(&solid,&writing),"depth write");
+            constexpr int rounds=200000;
+            double cost[2]{};
+            for(int kind=0;kind<2;++kind) {
+                ctx->OMSetDepthStencilState(kind?tested.Get():writing.Get(),0);
+                LARGE_INTEGER a,b,f;
+                QueryPerformanceFrequency(&f);QueryPerformanceCounter(&a);
+                for(int i=0;i<rounds;++i) batch.observeMarks(ctx.Get(),width,width,36,false);
+                QueryPerformanceCounter(&b);
+                cost[kind]=1e9*double(b.QuadPart-a.QuadPart)/double(f.QuadPart)/rounds;
+            }
+            std::printf("Ground mark check for one draw: %.0f ns where it writes depth, %.0f ns where it is see-through and counted.\n",cost[0],cost[1]);
+            ctx->RSSetState(before.Get());
+        }
         Sample pair;
         expect(marks.runs[0].read(dev.Get(),ctx.Get(),pair),"Mark colours were not published");
         ComPtr<ID3D11Resource> a,b;

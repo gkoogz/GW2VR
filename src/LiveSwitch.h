@@ -52,5 +52,8 @@ inline LiveSwitch ownPicture{"own-picture"};
 // sooner than two game frames after the last, as before. Off, it may start
 // in the very next game frame when the other lane is free.
 inline LiveSwitch captureSpacing{"capture-spacing"};
+// Commit d5adeff: shiny parts (armour, metal, mounts) keep the game's own
+// material. Off: one texture and the add-on's plain light, as before.
+inline LiveSwitch ownMaterial{"own-material"};
 } // namespace switches
 } // namespace vr
