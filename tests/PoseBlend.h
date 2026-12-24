@@ -37,6 +37,7 @@ private:
     std::vector<uint8_t> from_,vertices_,next_,nextVertices_;
     std::shared_ptr<const AnimationFrame> goal_;
     unsigned scene_{};
+    AnimationFeed::Lane lane_;
     ClipSource clip_{};
     Point fromPlayer_{},player_{},here_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
@@ -111,15 +112,18 @@ private:
     float progress(double clock) const noexcept {
         return span_>0 && clock<begun_+span_ ? std::clamp(float((clock-begun_)/span_),0.f,1.f) : 1.f;
     }
-    void write(uint8_t* data,uint8_t* stream,const AnimationFrame& f,unsigned base,float t) const noexcept {
+    template<class Place> void write(uint8_t* data,uint8_t* stream,unsigned base,Place&& place) const noexcept {
+        const auto& f=*goal_;
         for(unsigned i=1;i<slots;++i) {
             const auto& p=parts_[i];
             if(!p.blend) continue;
             const auto& row=source(f,base,i);
-            mix(data+row.first,from_.data()+p.first,f.data.data()+row.first,p.bytes,t);
-            if(!stream || !p.vertexBytes || !pieceOf_[i]) continue;
-            mixVertices(stream+row.vertexOffset,vertices_.data()+p.vertexFirst,
-                        f.vertices.data()+row.vertexOffset,p.vertexBytes,layouts_[pieceOf_[i]-1],t);
+            const Slice& to=place(i,row);
+            if(to.bytes!=p.bytes) continue;
+            mix(data+to.first,from_.data()+p.first,f.data.data()+row.first,p.bytes,shown_);
+            if(!stream || !p.vertexBytes || !pieceOf_[i] || to.vertexBytes!=p.vertexBytes) continue;
+            mixVertices(stream+to.vertexOffset,vertices_.data()+p.vertexFirst,
+                        f.vertices.data()+row.vertexOffset,p.vertexBytes,layouts_[pieceOf_[i]-1],shown_);
         }
     }
     std::array<uint8_t,slots> pieceOf_{};
@@ -190,6 +194,8 @@ public:
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
         report_={};
     }
+    // His parts and everybody else may be at different moments.
+    explicit PoseBlend(AnimationFeed::Lane lane=AnimationFeed::Lane::All) noexcept:lane_(lane) {}
     const Report& report() const noexcept {return report_;}
     bool active() const noexcept {return bool(goal_);}
     // The place all of the player's parts share on this pair.
@@ -216,28 +222,32 @@ public:
         if(!goal_ || scene_+1!=feed.scene) {reset();return;}
         auto old=parts_;
         parts_.fill({});
-        for(unsigned i=1;i<slots;++i) if(const unsigned was=feed.toPrevious[i];was && was<slots) parts_[i]=old[was];
+        for(unsigned i=1;i<slots;++i)
+            if(const unsigned was=feed.toPrevious[i];was && was<slots && feed.owns(lane_,i)) parts_[i]=old[was];
         scene_=feed.scene;
         rebased_=true;
     }
     bool rebased_{};
 
     // Call once per pair, after the newest packet was chosen. Returns true
-    // if the shared buffers have to be written again for this pair.
+    // if the shared buffers have to be written again for this pair. Without
+    // smoothing every sample is shown as it is, but he stays at the seat.
     bool step(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,
-              const good_render::Camera& base,const CameraDelta& toBase,double clock,const WalkAvatar* seat,const WalkAvatar* origin=nullptr) {
+              const good_render::Camera& base,const CameraDelta& toBase,double clock,const WalkAvatar* seat,const WalkAvatar* origin=nullptr,
+              bool smooth=true) {
         report_={};
         moves_=goalMoves_=refused_=false;
         if(!frame || !(clock>0) || !feed.reference.valid() || !frame->player.valid) {reset();return false;}
         if(goal_ && scene_!=feed.scene) reset();
         const bool fresh=goal_!=frame;
-        if(fresh) adopt(feed,frame,clock);
+        if(!smooth) settle();
+        if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
         const float t=progress(clock);
         const float before=shown_;
         shown_=t;
         // The worker looked at every draw. Its list replaces the evidence
         // gathered here, which knows bound parts only.
-        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=feed.member[i]?4:0;
+        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=follows(feed,i);
         here_=fromPlayer_+(player_-fromPlayer_)*t;
         // Without a seat, or with one out of reach, the shown body is the
         // place. A part never decides on its own or the player falls apart.
@@ -268,8 +278,12 @@ public:
     }
     bool between() const noexcept {return blending() && shown_<1;}
     bool blending() const noexcept {return span_>0 && !from_.empty();}
+    // Over a copy of the newest packet, or over the rows a pair has placed.
     void write(void* data,void* stream,unsigned base) const noexcept {
-        write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),*goal_,base,shown_);
+        write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[](unsigned,const Slice& row)->const Slice& {return row;});
+    }
+    void write(void* data,void* stream,unsigned base,const std::array<Slice,slots>& placed) const noexcept {
+        write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[&](unsigned i,const Slice&)->const Slice& {return placed[i];});
     }
     const CameraDelta* camera(unsigned slot) const noexcept {
         if(!moves_ || !follows(slot)) return nullptr;
@@ -285,7 +299,63 @@ public:
         return true;
     }
 private:
-    void adopt(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,double clock) {
+    int8_t follows(const AnimationFeed& feed,unsigned slot) const noexcept {
+        return feed.member[slot] && feed.owns(lane_,slot) ? 4 : 0;
+    }
+    void settle() noexcept {
+        if(!blending()) return;
+        for(auto& p:parts_) p.blend=false;
+        from_.clear();vertices_.clear();
+        fromPlayer_=player_;fromClock_=goalClock_;span_=0;
+    }
+    bool sameLens(const AnimationFeed& feed,const AnimationFrame& f) const noexcept {
+        return std::abs(goal_->camera.fov-f.camera.fov)<.0001f &&
+            std::abs(goal_->camera.aspect-f.camera.aspect)<.0001f &&
+            std::abs(clip_.zScale-feed.reference.zScale)<.0001f && std::abs(clip_.zBias-feed.reference.zBias)<.001f*std::abs(clip_.zBias) &&
+            std::abs(clip_.unitsPerMeter-feed.reference.unitsPerMeter)<.001f;
+    }
+    void readLayouts(const AnimationFeed& feed) {
+        pieceOf_.fill(0);layouts_.clear();
+        for(const auto& p:feed.pieces) if(p.slot<slots && p.stride && layouts_.size()<255) {
+            layouts_.push_back({p.stride,p.offset});
+            pieceOf_[p.slot]=uint8_t(layouts_.size());
+        }
+    }
+    void turnRow(uint8_t* data,const Part& p,const CameraDelta& d) const noexcept {
+        float m[16];
+        std::memcpy(m,data+16*p.row,sizeof m);
+        turn(m,p.transpose,clip_,d);
+        std::memcpy(data+16*p.row,m,sizeof m);
+    }
+    // The scene's own frame arrives twice, his parts ahead and then whole.
+    // The second packet only names the rows anew. The way to it goes on.
+    bool renumber(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame) {
+        const auto& f=*frame;
+        CameraDelta d{};
+        if(!goal_ || !f.sameInstant(*goal_) || !sameLens(feed,f) || !relativeCamera(goal_->camera,f.camera,d)) return false;
+        // The two can still have been measured apart by a hair.
+        float off=0;
+        for(int k=0;k<9;++k) off=std::max(off,std::abs(d.rotation[k]-(k%4?0.f:1.f)));
+        for(float v:d.translation) off=std::max(off,std::abs(v));
+        readLayouts(feed);
+        for(unsigned i=1;i<slots;++i) if(auto& p=parts_[i];p.blend) {
+            const auto& row=source(f,feed.scene,i);
+            p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
+                    row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
+            if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+        }
+        group(feed,f);
+        goal_=frame;scene_=feed.scene;
+        player_=Point::read(f.player.position);
+        return true;
+    }
+    // Clothing and the body under it must share one time.
+    void group(const AnimationFeed& feed,const AnimationFrame& f) noexcept {
+        for(unsigned i=1;i<slots;++i) if(feed.cohort[i] && !parts_[i].blend && source(f,feed.scene,i).bytes) {
+            for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i]) parts_[j].blend=false;
+        }
+    }
+    void adopt(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,double clock,bool smooth) {
         const auto& f=*frame;
         const auto before=goal_;
         const float t=progress(clock);
@@ -293,11 +363,7 @@ private:
         const double content=f.clock>0 ? f.clock : double(f.time);
         const double lead=before ? content-goalClock_ : 0;
         CameraDelta turnTo{};
-        const bool lens=before && std::abs(before->camera.fov-f.camera.fov)<.0001f &&
-            std::abs(before->camera.aspect-f.camera.aspect)<.0001f &&
-            std::abs(clip_.zScale-feed.reference.zScale)<.0001f && std::abs(clip_.zBias-feed.reference.zBias)<.001f*std::abs(clip_.zBias) &&
-            std::abs(clip_.unitsPerMeter-feed.reference.unitsPerMeter)<.001f;
-        const bool joined=lens && lead>0 && lead<260 && (feet-player_).norm2()<36.f &&
+        const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (feet-player_).norm2()<36.f &&
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
         const Point moved=joined ? feet-player_ : Point{};
@@ -305,15 +371,11 @@ private:
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
         const double shownClock=fromClock_+(goalClock_-fromClock_)*t;
         next_.clear();nextVertices_.clear();
-        pieceOf_.fill(0);layouts_.clear();
-        for(const auto& p:feed.pieces) if(p.slot<slots && p.stride && layouts_.size()<255) {
-            layouts_.push_back({p.stride,p.offset});
-            pieceOf_[p.slot]=uint8_t(layouts_.size());
-        }
+        readLayouts(feed);
         for(unsigned i=1;i<slots;++i) {
             auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
-            if(!row.bytes || !row.valid(f.data.size(),row.bytes)) {p.blend=false;continue;}
+            if(!feed.owns(lane_,i) || !row.bytes || !row.valid(f.data.size(),row.bytes)) {p.blend=false;continue;}
             const auto* now=f.data.data()+row.first;
             scenery::Placement view,old;
             if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;continue;}
@@ -322,9 +384,9 @@ private:
             const Point start=p.blend ? p.from+(player_-p.from)*t : player_;
             // A runner covers metres between two poses. Compare the pose
             // itself, whichever part of the constants holds the way.
-            const bool follows=feed.sorted ? feed.member[i]!=0 : p.follow>0;
-            const Point way=follows && joined ? feet-start : Point{};
-            if(joined) if(const auto& was=shownRow(*before,feed,i);was.bytes==row.bytes && was.valid(before->data.size(),was.bytes)) {
+            const bool rides=feed.sorted ? feed.member[i]!=0 : p.follow>0;
+            const Point way=rides && joined ? feet-start : Point{};
+            if(joined && smooth) if(const auto& was=shownRow(*before,feed,i);was.bytes==row.bytes && was.valid(before->data.size(),was.bytes)) {
                 compared=true;
                 const auto first=next_.size();
                 next_.resize(first+row.bytes);
@@ -332,16 +394,15 @@ private:
                 const auto* goal=before->data.data()+was.first;
                 if(p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
                 else std::memcpy(out,goal,row.bytes);
+                turnRow(out,p,turnTo);
                 float m[16];
                 std::memcpy(m,out+16*p.row,sizeof m);
-                turn(m,p.transpose,clip_,turnTo);
-                std::memcpy(out+16*p.row,m,sizeof m);
                 const auto mine=PoseLandmarks::read(out,row.bytes),theirs=PoseLandmarks::read(now,row.bytes);
                 blend=scenery::Placement::extract(m,p.transpose,clip_,old) &&
                     apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
                     old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
                     mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
-                        (follows && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
+                        (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
                     const auto id=pieceOf_[i];
@@ -376,15 +437,12 @@ private:
         // So must a hand and what it holds. A part that keeps failing is
         // left alone, or it would take the smooth motion from all others.
         const auto member=[&](unsigned i){return parts_[i].follow>0 && source(f,feed.scene,i).bytes;};
-        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=feed.member[i]?4:0;
-        if(feed.sorted && joined) sway(feed,f,covered);
+        if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=follows(feed,i);
+        if(feed.sorted && joined && lane_!=AnimationFeed::Lane::Others) sway(feed,f,covered);
         bool whole=true;
         for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
-        // Clothing and the body under it must share one time.
-        for(unsigned i=1;i<slots;++i) if(feed.cohort[i] && !parts_[i].blend && source(f,feed.scene,i).bytes) {
-            for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i]) parts_[j].blend=false;
-        }
+        group(feed,f);
         from_.swap(next_);vertices_.swap(nextVertices_);
         goal_=frame;scene_=feed.scene;
         player_=feet;goalClock_=content;

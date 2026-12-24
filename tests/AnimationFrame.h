@@ -24,7 +24,7 @@ struct AnimationFrame {
     // mesh while its immediate successor waits for textures and depth.
     // The time limit below applies only to the table. The pose retains
     // its own 120/160 ms deadline and the original camera/travel limits.
-    static constexpr uint64_t earlyAfter=96,liveSpan=1000;
+    static constexpr uint64_t liveSpan=1000;
     enum class Capture { Base, Update, Boundary, Early };
     enum class Proof { Ordinary, Linked, Own, Live };
     // A single missed presentation can leave an otherwise complete body
@@ -52,6 +52,16 @@ struct AnimationFrame {
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     unsigned game{}; // the game frame it was drawn in, for PoseJournal
+    // The scene whose own frame this is. Two packets can carry that frame,
+    // his parts ahead and later the whole scene. Never compare the clocks
+    // to find out, the coarse one can be a whole tick off.
+    unsigned instant{};
+    bool sameInstant(const AnimationFrame& f) const noexcept {return instant && instant==f.instant;}
+    // These hold his parts and a few witnesses. Nobody else may take them
+    // for a new pose of the crowd.
+    bool playerOnly() const noexcept {
+        return compact || capture==Capture::Early || capture==Capture::Boundary;
+    }
     scenery::TravelEvidence travel;
     float pivot[3]{};
     bool registered{},conflict{},retried{},earlyFence{},compact{};
@@ -162,9 +172,12 @@ struct AnimationFeed {
     bool overlapped{};
     unsigned lastOrdinal{};
     std::shared_ptr<const AnimationFrame> latest;
-    // A newer update containing only bystanders must not evict the
-    // newest complete actor before either eye has seen it.
+    // The player has an inbox of his own. A newer update containing only
+    // bystanders must not evict the newest complete actor before either
+    // eye has seen it, and his own packets never replace theirs above.
     std::shared_ptr<const AnimationFrame> completePlayer;
+    // The complete scene's own pose, where nothing newer has arrived yet.
+    std::shared_ptr<const AnimationFrame> base;
     std::atomic<unsigned> withheld{};
     // The producer builds a new list for every full scene. This is
     // scheduling information, never an independent source of geometry.
@@ -173,6 +186,15 @@ struct AnimationFeed {
     // What moves with the player. Written by PlayerParts before ready.
     std::array<uint8_t,AnimationFrame::maxSlots+1> member{};
     bool sorted{};
+    // His parts and everybody else are shown from separate samples. A body
+    // never leaves the clothing streamed for it.
+    enum class Lane : uint8_t {All,Others,Player};
+    bool his(unsigned slot) const noexcept {
+        return cohort[slot] || (sorted ? member[slot] : priority[slot]);
+    }
+    bool owns(Lane lane,unsigned slot) const noexcept {
+        return lane==Lane::All || his(slot)==(lane==Lane::Player);
+    }
     std::vector<PlayerGeometry::Piece> pieces;
     unsigned vertexBudget{};
     const PlayerGeometry::Piece* piece(unsigned slot) const noexcept {
@@ -356,7 +378,7 @@ struct AnimationFeed {
             if(f.fromPrevious[j] && f.fromPrevious[j]!=fromPrevious[j])return false;
             const auto old=toPrevious[j];
             if(f.rows[j].bytes && (!old || f.fromPrevious[old]!=j ||
-               !front->priority[old]))return false;
+               !front->his(old)))return false;
         }
         return true;
     }
@@ -365,6 +387,10 @@ struct AnimationFeed {
            f.offeredAt<f.time || f.offeredAt-f.time>AnimationFrame::lastChance)return false;
         if(f.scene==scene)return confirmed(f);
         return f.scene==scene+1 && f.liveOrigin==origin && f.capture!=Capture::Boundary;
+    }
+    void wait(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
+        const auto saved=std::atomic_load(&standby);
+        if(!saved || frame->newerThan(*saved)) std::atomic_store(&standby,frame);
     }
     void accept(const std::shared_ptr<const AnimationFrame>& frame) noexcept {
         if(!frame || frame->conflict)return;
@@ -378,8 +404,12 @@ struct AnimationFeed {
             journal->mark(frame->game,complete?PoseJournal::Whole:PoseJournal::Partial);
         // A failed fast-path match cannot evict a normal pose or the
         // newest complete player packet from either inbox.
-        if((frame->compact || frame->capture==Capture::Early ||
-            frame->capture==Capture::Boundary) && !complete)return;
+        const bool his=frame->playerOnly();
+        if(his && !complete) {
+            // His parts of this scene are not known yet. Look again then.
+            if(!ready.load(std::memory_order_acquire) && frame->registered && frame->scene==scene) wait(frame);
+            return;
+        }
         auto offer=[&](std::shared_ptr<const AnimationFrame>& inbox) {
             auto old=std::atomic_load(&inbox);
             while(!old || frame->newerThan(*old))
@@ -388,8 +418,8 @@ struct AnimationFeed {
         // Keep the entire immutable packet. Never combine parts from
         // two camera ticks to fabricate a complete set of clothing.
         if(complete) offer(completePlayer);
-        offer(latest);
-        if(journal) journal->mark(frame->game,PoseJournal::Offered);
+        if(!his) offer(latest);
+        if(journal) journal->mark(frame->game,PoseJournal::Offered|(his?PoseJournal::Ahead:0));
     }
     // Producer only. Both an early handoff and a pose-only tick can
     // arrive before full-scene registration. Use the projection in
@@ -481,30 +511,32 @@ struct AnimationFeed {
         }
 #endif
         frame->scene=scene;
+        if(frame->ordinal==1) frame->instant=scene;
         if(frame->conflict) {
+            if(journal) journal->mark(frame->game,PoseJournal::Refused);
+            // The whole packet follows and is the one that counts.
+            if(frame->capture==Capture::Early && !frame->compact) return;
             withheld.fetch_add(1,std::memory_order_relaxed);
-            if(journal) {
-                journal->mark(frame->game,PoseJournal::Refused);
-                journal->dispute(frame->game,measured,stats);
-            }
+            if(journal) journal->dispute(frame->game,measured,stats);
             return; // Leave both mailboxes and any latched pair intact.
         }
         // One immutable timestamp shared by both inboxes. The measured
         // age and motion still use the time of the original game draw.
         frame->offeredAt=GetTickCount64();
+        if(frame->ordinal==1) base=frame;
         if(frame->capture==Capture::Early) {
             if(overlapped && front && front->scene+1==scene && !front->ready.load(std::memory_order_acquire)) {
                 front->relay(*frame);
                 return;
             }
             if(!front || front->scene+1!=scene || !frame->registered || !front->joined(*frame))return;
-            // Only independently identified nearby parts can cross
+            // Only independently identified parts of his can cross
             // before the roster arrives. The other draws have already
             // served as camera witnesses. No speculative draw survives.
             for(unsigned slot=1;slot<frame->rows.size();++slot) {
                 const unsigned old=toPrevious[slot];
                 if(old && frame->fromPrevious[old]==slot &&
-                   front->selected[old] && front->priority[old])continue;
+                   front->selected[old] && front->his(old))continue;
                 if(old)frame->fromPrevious[old]=0;
                 if(frame->rows[slot].bytes){frame->rows[slot]={};--frame->count;}
             }
@@ -512,11 +544,7 @@ struct AnimationFeed {
             frame->repack();
             frame->liveOrigin=front->origin;
             front->accept(frame);
-            const auto saved=std::atomic_load(&standby);
-            if(!saved || frame->newerThan(*saved)) {
-                std::shared_ptr<const AnimationFrame> packet=frame;
-                std::atomic_store(&standby,std::move(packet));
-            }
+            wait(frame);
             return;
         }
         if(frame->capture==Capture::Boundary) {
@@ -546,12 +574,12 @@ struct AnimationFeed {
         f->camera=newer.camera;f->player=newer.player;f->time=newer.time;f->clock=newer.clock;
         f->offeredAt=newer.offeredAt;f->capture=early?Capture::Early:Capture::Update;f->travel=newer.travel;
         f->registered=newer.registered;f->retried=newer.retried;f->earlyFence=newer.earlyFence;
-        f->compact=newer.compact;f->opaque=newer.opaque;f->game=newer.game;
+        f->compact=newer.compact;f->opaque=newer.opaque;f->game=newer.game;f->instant=newer.instant;
         // Continue the count of this scene's own poses.
         f->scene=scene;f->ordinal=lastOrdinal+1+newer.ordinal;f->fromPrevious=fromPrevious;
         size_t bytes{},vertices{};
         const auto row=[&](unsigned slot)->const AnimationFrame::Slice* {
-            const unsigned here=shown->selected[slot] && (!early || shown->priority[slot])?fromPrevious[slot]:0;
+            const unsigned here=shown->selected[slot] && (!early || shown->his(slot))?fromPrevious[slot]:0;
             const unsigned there=here?newer.fromPrevious[here]:0;
             if(!there) return nullptr;
             const auto& r=newer.rows[there];
@@ -572,12 +600,7 @@ struct AnimationFeed {
         else if(early) return;
         if(early) for(auto& slot:f->fromPrevious) if(!f->rows[slot].bytes) slot=0;
         shown->accept(f);
-        if(!early) return;
-        const auto saved=std::atomic_load(&standby);
-        if(!saved || f->newerThan(*saved)) {
-            std::shared_ptr<const AnimationFrame> packet=f;
-            std::atomic_store(&standby,std::move(packet));
-        }
+        if(early) wait(f);
     }
     static bool eligible(const Snapshot& s,scenery::MotionPermits::Id stationary) noexcept {
         if(!s.animationSlot || s.animationSlot>AnimationFrame::maxSlots || stationary ||
@@ -595,12 +618,12 @@ struct AnimationFeed {
     // primary uniforms have arrived, ahead of shader and texture import.
     void refreshPrior(const std::vector<Snapshot>& draws,const good_render::Camera& camera,
                       const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr,
-                      const DrawCamera::Ticket& view={},double clock=0) {
+                      const DrawCamera::Ticket& view={},double fine=0) {
         const auto front=prior.lock();
         locate(draws,time,front.get());
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
         auto f=std::make_shared<AnimationFrame>();
-        f->time=time;f->clock=clock;f->ordinal=1;f->camera=camera;f->player=avatar;f->game=game;
+        f->time=time;f->clock=fine;f->ordinal=1;f->camera=camera;f->player=avatar;f->game=game;
         size_t bytes{};
         auto wanted=[&](const Snapshot& d) {
             return d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&

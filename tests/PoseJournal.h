@@ -13,7 +13,7 @@ class PoseJournal {
 public:
     enum Fate : unsigned { Shown, Overtaken, Held, Withheld, Incomplete, Expired, NoSlot, CutOff, fates };
     enum Motion : unsigned { Still, Turning, Moving, motions };
-    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256 };
+    enum Mark : uint16_t { Copied=1, Waited=2, Offered=4, Refused=8, Partial=16, Whole=32, Late=64, Seen=128, Cut=256, Ahead=512 };
     // Why the camera of a pose could not be explained, see ViewRegistration.
     struct Dispute {
         unsigned count{},reason[scenery::Registration::refusals]{},witnesses{};
@@ -78,7 +78,7 @@ private:
         if((m&Refused) && !(m&Offered)) return Withheld;
         if(m&Cut) return CutOff;
         if((m&Partial) && !(m&Whole)) return Incomplete;
-        if(m&Waited) return Held;
+        if((m&Waited) && !(m&Ahead)) return Held; // his part may have gone ahead
         if(m&Offered) return Overtaken;
         return m&Copied ? Expired : NoSlot;
     }
@@ -95,7 +95,7 @@ public:
         auto& r=rows_[newest_%size];
         r.id.store(0,std::memory_order_relaxed);
         r.marks.store(0,std::memory_order_relaxed);r.age.store(0,std::memory_order_relaxed);
-        r.motion=player.moving || step.norm2()>0 ? Moving : turned ? Turning : Still;
+        r.motion=uint8_t(player.moving || step.norm2()>0 ? Moving : turned ? Turning : Still);
         r.clock=clock;
         r.id.store(newest_,std::memory_order_release);
         return newest_;

@@ -2712,9 +2712,10 @@ public:
                         // The upper fields identify the actual old constants,
                         // even for poses that share a millisecond timestamp.
                         static_assert(AnimationFrame::lifetime<255);
-                        const auto gap=animation_.captured()-updated.time;
+                        const auto* sample=animation_.sample(call.animationSlot);
+                        const auto gap=sample->time-updated.time;
                         encoded|=(gap+1)<<16;
-                        encoded|=uint64_t(animation_.sceneId()-updated.scene)<<24;
+                        encoded|=uint64_t(sample->scene-updated.scene)<<24;
                         encoded|=uint64_t(updated.ordinal)<<25;
                     }
                     submission_.actors[submission_.samples++]=encoded;

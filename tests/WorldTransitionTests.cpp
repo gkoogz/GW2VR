@@ -1302,8 +1302,11 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                 char line[640];
                 lane.describe(line,sizeof line);std::printf("Player frames. %s\n",line);
                 lane.explain(line,sizeof line);std::printf("%s\n",line);
-                std::printf("Pose capture on the game's thread %.4f ms per post over %u posts.\n",vr::test::Producer::ms/std::max(1u,posts),posts);
-                vr::test::Producer::ms=0;posts=0;
+                std::printf("Pose capture on the game's thread %.4f ms and %.0f thousand cycles per post over %u posts.\n",
+                    vr::test::Producer::ms/std::max(1u,posts),vr::test::Producer::cycles/1000/std::max(1u,posts),posts);
+                vr::test::Producer::ms=vr::test::Producer::cycles=0;posts=0;
+                // At real rates none of his poses waits for the crowd.
+                if(live.refresh && report.serial) expect(50*lane.count(vr::PoseJournal::Held)<=lane.total(),"His pose was held for an unread scene");
             }
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
             if(report.serial && report.serial<=(live.refresh?live.windows:!warmup)) {

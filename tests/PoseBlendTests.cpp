@@ -2,7 +2,8 @@
 // headset draws in between. Rebuild world positions from the constants that
 // would be sent to the GPU and check that motion is even, that the body stays
 // with the seat and that nothing which stands still is moved.
-#include "PoseBlend.h"
+#include "AnimationPair.h"
+#include "TestDevice.h"
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -324,9 +325,156 @@ void fates() {
     char line[640];r.describe(line,sizeof line);std::puts(line);
     d.explain(line,sizeof line);std::puts(line);
 }
+// Every second packet holds only the player. He must take each of them, and
+// a passer-by must walk exactly as he does without them. Without smoothing
+// the player still belongs on the seat.
+struct Lanes {std::vector<Point> stranger,body,seat;unsigned newest{},pairs{},steps{};};
+Lanes lanes(ID3D11Device* device,ID3D11DeviceContext1* ctx,bool between,bool smooth) {
+    using Microsoft::WRL::ComPtr;
+    const auto view=camera({0,2,-6},0,0);
+    AnimationPair pair;
+    auto feed=std::make_shared<AnimationFeed>();
+    feed->scene=1;feed->reference=clip;feed->sorted=true;feed->origin=1000;
+    for(unsigned i=1;i<=3;++i) feed->selected[i]=1;
+    feed->member[1]=feed->member[2]=2;feed->cohort[1]=feed->cohort[2]=1;
+    PlayerGeometry::Piece coat;coat.slot=2;coat.stride=20;coat.vertexBytes=40;
+    feed->pieces.push_back(coat);feed->streamed[2]=1;
+    feed->ready.store(true);
+    pair.scene(feed);
+    const auto x=[](double ms) {return float(.006*(ms-1000));};
+    const auto make=[&](unsigned n,bool his) {
+        const double ms=1000+33*n;
+        auto f=std::make_shared<AnimationFrame>();
+        f->camera=view;f->player.valid=true;f->player.position[0]=x(ms);f->clock=ms;f->time=uint64_t(ms);f->offeredAt=f->time+35;
+        f->scene=1;f->ordinal=n+1;f->registered=true;f->compact=his;
+        f->capture=his?AnimationFrame::Capture::Boundary:AnimationFrame::Capture::Update;
+        const float swing=float(std::sin(.009*ms));
+        const auto cb=constants({at({x(ms),0,0}),swing,1,false},view);
+        std::vector<float> v(10,0.f);
+        for(int i=0;i<2;++i) {v[5*i]=10*i+x(ms)*inches;v[5*i+1]=3;}
+        expect(f->place(1,cb.data(),UINT(cb.size())) && f->place(2,cb.data(),UINT(cb.size()),v.data(),40),"Lane fixture");
+        if(!his) {const auto other=constants({at({2-.5f*x(ms),0,1}),swing,3,false},view);expect(f->place(3,other.data(),UINT(other.size())),"Lane fixture");}
+        return f;
+    };
+    Lanes out;
+    ComPtr<ID3D11Buffer> staging;
+    WalkAvatar feet{};feet.valid=true;
+    unsigned next=1,latest=0,whole=0;
+    std::shared_ptr<const AnimationFrame> was;
+    for(uint64_t t=1040;t<1700;t+=14) {
+        for(;1000+33*next+35<=t;++next) {
+            const bool his=next%2==0;
+            if(his && !between) continue;
+            const auto f=make(next,his);
+            feed->accept(f);
+            latest=next+1;if(!his) whole=latest;
+            const auto all=std::atomic_load(&feed->latest),mine=std::atomic_load(&feed->completePlayer);
+            expect(all && all->ordinal==whole && mine && mine->ordinal==latest,"His packet replaced the one for everybody");
+        }
+        WalkAvatar seat{};seat.valid=true;seat.position[0]=x(double(t)-12);
+        feet.position[0]=0;
+        pair.select(ctx,view,feet,1000,t);
+        pair.glide(ctx,view,double(t),&seat,smooth);
+        if(!latest) continue;
+        ++out.pairs;out.newest+=pair.ordinal()==latest;
+        out.steps+=pair.shown().steps;
+        std::vector<uint8_t> bytes;
+        const auto where=[&](unsigned slot)->Point {
+            const auto found=pair.lookup(slot,rows*16);
+            expect(bool(found),"A part has no pose");
+            pair.bind(ctx,*found.slice);
+            ComPtr<ID3D11Buffer> buffer;UINT first=0,count=0;
+            ctx->VSGetConstantBuffers1(0,1,&buffer,&first,&count);
+            if(bytes.empty()) {
+                D3D11_BUFFER_DESC d{};buffer->GetDesc(&d);
+                d.Usage=D3D11_USAGE_STAGING;d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                expect(SUCCEEDED(device->CreateBuffer(&d,nullptr,&staging)),"Read-back buffer");
+                ctx->CopyResource(staging.Get(),buffer.Get());
+                D3D11_MAPPED_SUBRESOURCE m{};
+                expect(SUCCEEDED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)),"Read back");
+                bytes.assign(static_cast<const uint8_t*>(m.pData),static_cast<const uint8_t*>(m.pData)+d.ByteWidth);
+                ctx->Unmap(staging.Get(),0);
+            }
+            return shown(bytes.data()+16*first,false,*found.camera,view);
+        };
+        out.stranger.push_back(where(3));out.body.push_back(where(1));out.seat.push_back(Point::read(seat.position));
+    }
+    return out;
+}
+void separate() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;ComPtr<ID3D11DeviceContext1> ctx1;
+    expect(vr::test::create(true,nullptr,0,&device,&ctx) && SUCCEEDED(ctx.As(&ctx1)),"Software device");
+    for(bool smooth:{true,false}) {
+        const auto with=lanes(device.Get(),ctx1.Get(),true,smooth),without=lanes(device.Get(),ctx1.Get(),false,smooth);
+        double moved=0,off=0,lag=0;
+        for(size_t i=0;i<with.stranger.size();++i) {
+            moved=std::max(moved,double(std::sqrt((with.stranger[i]-without.stranger[i]).norm2())));
+            off=std::max(off,double(std::abs(with.body[i].x-with.seat[i].x-1/inches)));
+            if(i) lag=std::max(lag,double(with.stranger[i].x-with.stranger[i-1].x));
+        }
+        std::printf("Smoothing %s. A stranger moved %.4f m by packets of the player, body %.4f m from the seat, newest pose on %u of %u pairs.\n",
+                    smooth?"on":"off",moved,off,with.newest,with.pairs);
+        expect(with.stranger.size()==without.stranger.size() && moved<1.e-5 && lag<1.e-4,"The player's packets disturbed somebody else");
+        expect(with.newest==with.pairs,"He did not take his newest pose");
+        expect(off<.002,"The body is not on the seat");
+    }
+}
+// The scene's own frame arrives ahead with his parts and again with the whole
+// scene, in other slots and perhaps a tick apart on the coarse clock. The
+// way between two poses must go on as if nothing had happened.
+void instants() {
+    const auto view=camera({0,2,-4},0,0);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    auto make=[&](unsigned scene,unsigned ordinal,unsigned slot,double ms,unsigned instant) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->camera=view;f->player.valid=true;f->player.position[0]=.006f*float(ms-1000);
+        f->clock=ms;f->time=uint64_t(ms);f->scene=scene;f->ordinal=ordinal;f->instant=instant;
+        const auto cb=constants({at({.006f*float(ms-1000),0,0}),std::sin(float(.009*ms)),slot,false},view);
+        expect(f->place(slot,cb.data(),UINT(cb.size())),"Instant fixture");
+        return f;
+    };
+    double worst[2]{};
+    for(int marked:{1,0}) {
+        AnimationFeed first,second;
+        for(auto* feed:{&first,&second}) {
+            const unsigned slot=feed==&first?1:4;
+            feed->scene=feed==&first?1:2;feed->reference=clip;feed->sorted=true;feed->selected[slot]=1;feed->member[slot]=2;
+        }
+        second.link(4,1);
+        std::vector<std::shared_ptr<const AnimationFrame>> plain,anew;
+        for(unsigned n=0;n<8;++n) {
+            plain.push_back(make(1,n+1,1,1000+40*n,n==5?2:0));
+            const auto f=make(2,n>4?n-4:1,4,1000+40*n,n==5 && marked?2:0);
+            if(n==5) f->time+=16;
+            anew.push_back(f);
+        }
+        PoseBlend moving,still;
+        bool crossed=false;
+        for(double t=1000;t<1300;t+=9) {
+            // The sixth pose is the scene's own. It is whole 13 ms later.
+            const unsigned n=unsigned((t-1000)/40);
+            if(!crossed && (n>5 || (n==5 && t>=1213))) {crossed=true;moving.rebase(second);}
+            const auto place=[&](PoseBlend& b,const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& f,unsigned slot) {
+                b.step(feed,f,view,same,t,nullptr);
+                auto data=f->data;
+                if(b.blending()) b.write(data.data(),nullptr,feed.scene);
+                return shown(data.data()+f->rows[slot].first,false,same,view);
+            };
+            const auto a=place(still,first,plain[n],1);
+            const auto b=crossed ? place(moving,second,anew[n],4) : place(moving,first,plain[n],1);
+            worst[marked]=std::max(worst[marked],double(std::sqrt((a-b).norm2())));
+        }
+    }
+    std::printf("The scene's frame arrives twice. The body moved %.5f m, %.3f m if the packets are not known to be one.\n",worst[1],worst[0]);
+    expect(worst[1]<.0005,"A second packet of the same frame moved the body");
+    expect(worst[0]>.05,"The fixture proves nothing");
+}
 }
 int main() try {
     fates();
+    separate();
+    instants();
     double a[4],b[4];
     run(false,a[0],a[1],a[2],a[3]);
     const auto start=std::chrono::steady_clock::now();

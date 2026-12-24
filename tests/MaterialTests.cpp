@@ -1461,10 +1461,8 @@ void poseLimits() {
     expect(row && row.retained && row.time==72 && row.ordinal==2 && row.scene==14 &&
            row.camera->translation[0]==.5f && !read(5,256) && !read(6,272) &&
            !read(0,272) && !read(AnimationFrame::maxSlots+1,272),"Bad sparse pose identity");
-    auto upload=next->data;
-    upload.resize(upload.size()+kept->bytes());
-    kept->append(upload.data());
-    expect(row.slice->valid(upload.size(),272) && upload.at(row.slice->first+271)==17,
+    expect(row.slice->valid(next->data.size()+kept->bytes(),272) &&
+           PoseContinuity::bytes(*next,kept.get(),row,5)[271]==17,
            "Incorrect sparse upload");
     next->time=60;
     expect(!hold(),"Admitted backwards time");
@@ -1928,7 +1926,7 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
             xr.native.animate(xr.ctx.Get(),wrong,feet,1000,1492);
         }
         if(check==7 || check==8 || check==12)
-            expect(!std::atomic_load(&feed->latest),"Partial compact capture displaced normal updates");
+            expect(!std::atomic_load(&feed->latest) && !std::atomic_load(&feed->completePlayer),"Partial compact capture displaced normal updates");
         now=check<2?1250:check==2?1397:check==16?1492:(check==6 || check==18)?1521:1520;
         xr.native.animate(xr.ctx.Get(),camera,feet,1000,now);
         const bool tied=check==15 || check==16;
@@ -2011,7 +2009,9 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
         feed->standby=sample;
         feed->select(actors,mesh,{});
         const bool confirmed=check<2;
-        expect(!feed->standby && bool(std::atomic_load(&feed->latest))==confirmed,
+        // His parts alone are no pose of the crowd.
+        expect(!feed->standby && !std::atomic_load(&feed->latest) &&
+               bool(std::atomic_load(&feed->completePlayer))==confirmed,
                "New roster reused a revoked or unverified pose");
         monitor={};evidence={};now=1730;
         xr.native.init(xr.gpu.Get(),actors,mesh,{},true,nullptr,{},nullptr,nullptr,{},nullptr,feed);
