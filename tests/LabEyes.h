@@ -1132,6 +1132,9 @@ public:
         bool aim{},lit{},delayed{};
         bool complete[2]{}; // no depth means sky, see HudDraw::Scene
     };
+#ifdef GW2VR_RIG
+    const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
+#endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
                 pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]}};
