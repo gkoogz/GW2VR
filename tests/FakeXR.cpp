@@ -2,6 +2,7 @@
 // loader or headset is involved. Swapchain images are real D3D11 resources.
 #include "FakeXR.h"
 #include "Pacing.h"
+#include "CardWait.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
 #include "MotionAudit.h"
@@ -856,6 +857,9 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
         ++item.counts[layer];
         item.samples[layer] = observation;
     }
+#ifdef GW2VR_RIG
+    {static vr::CardWait wait;wait.pair(runtime.device.Get());}
+#endif
     runtime.phase = Runtime::Idle;
     ++completed;
 #ifdef GW2VR_TEST_HANDOFF

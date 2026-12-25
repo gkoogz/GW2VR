@@ -239,6 +239,40 @@ void testCover() {
     bridge.onWorld(m);
     expect(bridge.pickSource().camera.position[0]==6,"A full picture kept the old camera of the depth");
 }
+// The game measures the brightness of the finished world and carries it into the
+// next picture. At level 3 it must find a full world there, not an empty one.
+void testLight() {
+    Stage s;
+    const auto pixel=[&] {
+        ComPtr<ID3D11Resource> r;s.light->GetResource(&r);
+        const D3D11_TEXTURE2D_DESC d{W,H,1,1,DXGI_FORMAT_B8G8R8A8_UNORM,{1,0},D3D11_USAGE_STAGING,0,D3D11_CPU_ACCESS_READ,0};
+        ComPtr<ID3D11Texture2D> copy;const HRESULT hr=s.dev->CreateTexture2D(&d,nullptr,&copy);
+        if(FAILED(hr)) std::printf("copy %08lX, device %08lX\n",static_cast<unsigned long>(hr),static_cast<unsigned long>(s.dev->GetDeviceRemovedReason()));
+        expect(SUCCEEDED(hr),"No copy");
+        s.c->CopyResource(copy.Get(),r.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};expect(SUCCEEDED(s.c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)),"No reading");
+        const int v=static_cast<const uint8_t*>(m.pData)[m.RowPitch*(H/2)+4*(W/2)+1];
+        s.c->Unmap(copy.Get(),0);
+        return v;
+    };
+    const float full[]{.2f,.6f,.4f,1},empty[4]{};
+    auto captured=good();captured.armed=true;
+    for(int l:{2,3}) {
+        level(l);
+        expect(!next(s,captured),"A captured picture was spared");
+        s.set(s.light.Get(),nullptr,false);
+        s.c->ClearRenderTargetView(s.light.Get(),full);
+        s.moment(2);s.moment(3);
+        expect(next(s,good()),"Not spare");
+        s.set(s.light.Get(),nullptr,false);
+        s.c->ClearRenderTargetView(s.light.Get(),empty);
+        s.moment(2);
+        expect(std::abs(pixel()-(l==3?153:0))<2,"The brightness is not measured on the last full world");
+        s.moment(3);
+    }
+    level(0);
+    expect(s.dev->GetDeviceRemovedReason()==S_OK,"A new device got the queries of the old one");
+}
 void testCap() {
     using C=vr::GameCap;
     double at=0;
@@ -295,7 +329,7 @@ void cost() {
 }
 int main(int argc,char** argv) try {
     if(argc>1 && !std::strcmp(argv[1],"--cost")) {cost();return 0;}
-    testParts();testCover();testCap();
+    testParts();testCover();testLight();testCap();
     std::cout<<"PASS: spare pictures\n";
     return 0;
 } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}
