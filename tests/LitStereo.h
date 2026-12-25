@@ -63,7 +63,7 @@ struct ShineInput {
         return r;
     }
     bool valid(float x,float y) const noexcept {
-        return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
+        return light && normals && !field.sunless() && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
                LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
     }
     static ShineInput from(const LightField& data,ID3D11ShaderResourceView* light,
@@ -1830,6 +1830,7 @@ float skySolidity(float4 p:SV_Position):SV_Target {
         // gate or a window only a few fixed points hit it, others in every
         // capture, and the whole unseen sky took its colour from them.
         if(at.x>0) return 0;
+        if(flags&16777216u) return 1;
         uint hits=0;
         [loop] for(uint i=0;i<48*27;++i) hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
         return smoothstep(.04,.25,hits/float(48*27));
@@ -3940,6 +3941,7 @@ public:
             // The mirrored sky follows the same rule as the eyes' sky.
             if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
             if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+            if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
             if(dome_.filtered) {
                 data.axisX[3]=dome_.tick();
                 data.flags|=2048u;
@@ -4132,7 +4134,9 @@ private:
         // Only maps this shader can address. Without them the sun has no shadows
         // where the game's camera does not look, as the carried ratio then says.
         const float cascades=s[14][1];
-        const bool shadows=sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
+        const bool sunless=sample.field.sunless();
+        if(sunless) {std::fill(std::begin(c.sun),std::end(c.sun),0.f);std::fill(std::begin(c.colour),std::begin(c.colour)+3,0.f);}
+        const bool shadows=!sunless && sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
         for(int i=0;i<4 && shadows && i<int(cascades);++i) {
             for(int k=0;k<3;++k) row(c.cascade[3*i+k],s[16+4*i+k]);
             row(c.centre[i],s[32+i]);
@@ -4829,6 +4833,7 @@ public:
         data.flags|=64u;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         if(frame.separated && dome_.radiance) data.flags|=2048u;
         dome_.active=true;
         if(dome_.pending) {
@@ -5350,6 +5355,7 @@ public:
         if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);

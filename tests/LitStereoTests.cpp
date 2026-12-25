@@ -822,6 +822,17 @@ void directionalReference(Fixture& f) {
         changed=src;changed[i]={};
         expect(!rejected.decode(changed,W,H),"Unsupported directional light layout");
     }
+    // A dark sun is no broken record, as long as other light is there. It
+    // gives lamps their place, but never a correction for the sun's gloss.
+    changed=src;changed[54]={};changed[50][3]=changed[51][3]=changed[52][3]=.3f;
+    expect(rejected.decode(changed,W,H) && rejected.sunless() && rejected.fits(1,.6f),"A record without a sun was refused");
+    {
+        ShineInput dark;
+        dark.light=dark.normals=f.frame.depth.Get();dark.field=rejected;dark.center={1,0,0,.15f};
+        expect(!dark.valid(1,.6f),"Gloss of a sun that does not shine");
+        dark.field=field;
+        expect(dark.valid(1,.6f),"Gloss of the sun refused");
+    }
     const auto saved=f.frame;
     const auto rgb=f.rgb;
     const auto depths=f.depth;
@@ -975,10 +986,11 @@ void lampBehind(Fixture& f) {
     ComPtr<ID3D11ShaderResourceView> shadow;
     check(f.device->CreateTexture2D(&d,&data,&image),"Shadow map");
     check(f.device->CreateShaderResourceView(image.Get(),nullptr,&shadow),"Shadow map");
+    float sunlight=1.2f;
     bool cone=false; // the lamp shines aside, only a part of the wall lies in its cone
     auto light=[&](float x,float y,bool shadows,int channel) {
         const float wx=x*10,wy=y*10; // metres on the wall
-        float sum=.5f+1.2f*(shadows && wx<0?0.f:1.f);
+        float sum=.5f+sunlight*(shadows && wx<0?0.f:1.f);
         const float dist=std::sqrt(wx*wx+wy*wy+1);
         sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist*
             (cone?std::clamp((.6f*wx+.8f)/dist*4-2.8f,0.f,1.f):1.f);
@@ -1050,6 +1062,16 @@ void lampBehind(Fixture& f) {
     vr::LiveSwitch::set("light-rest",true);
     const double carried=test(without,nullptr,true),still=test(ticket,nullptr,true),shadeStill=test(shadowed,shadow.Get(),true);
     std::printf("Unknown lamp: %.1f without the rest, %.1f with it, guessed %.1f; known lamp %.1f, shadow %.1f. ",dark,carried,guess,still,shadeStill);
+    // A cave: the game's record of the sun is there, but the sun is dark.
+    src[54]={0,0,0,1};src[53]=src[55]={};
+    LightField below;
+    expect(below.decode(src,W,H) && below.sunless(),"Without a sun the lamps are not read either");
+    auto cave=std::make_shared<NormalTicket>(*ticket);
+    cave->sun=src;cave->field=below;
+    sunlight=0;field=below;
+    const double caveGuess=test(cave,nullptr,false),caveKnown=test(cave,nullptr,true);
+    sunlight=1.2f;field=ticket->field;
+    std::printf("Without a sun: guessed %.1f, worked out %.1f. ",caveGuess,caveKnown);
     std::printf("Lamp with a cone: left out %.1f, worked out %.1f. ",coneLeft,coneKnown);
     follows=.4f;
     const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
@@ -1059,6 +1081,7 @@ void lampBehind(Fixture& f) {
     vr::LiveSwitch::set("true-light",before);
     f.frame=saved;f.rgb=rgb;f.depth=depths;
     expect(known<4 && known<.4*guess,"The lamp does not light the wall behind the figure");
+    expect(caveKnown<4 && caveKnown<.4*caveGuess,"Without a sun the lamp does not light the wall behind the figure");
     expect(carried<1.15*guess && carried<.85*dark,"Light of an unknown kind is missing behind the figure");
     expect(still<1.5*known+1 && shadeStill<1.5*knownShade+1,"Carrying the rest spoils light that is known");
     expect(coneKnown<4 && coneKnown<.5*coneLeft,"The cone of a lamp does not reach the wall behind the figure");

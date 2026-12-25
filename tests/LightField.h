@@ -23,6 +23,7 @@ struct LightField {
     bool fits(float x,float y) const noexcept {
         return x>0 && y>0 && std::abs(right[3]-x)<.003f*x && std::abs(up[3]-y)<.003f*y;
     }
+    bool sunless() const noexcept {return !(dot(color,color)>.0001f);}
     bool decode(const Source& s,UINT w,UINT h) noexcept {
         // Validate the projection, screen scale and directional basis,
         // independent of the shader, equipment, material and map IDs.
@@ -46,9 +47,23 @@ struct LightField {
         if(std::abs(dot(forward,forward)-1)>.015f || std::abs(dot(right,up))>.001f ||
            std::abs(dot(right,forward))>.008f || std::abs(dot(up,forward))>.008f) return false;
         light=s[55];color=s[54];
+        // Under ground there may be no sun. The lamps and the light from
+        // everywhere still count, and no direction has to be right.
+        if(sunless()) {
+            float everywhere=0;
+            for(unsigned i=0;i<3;++i) {
+                if(color[i]<0) return false;
+                for(float v:ambient[i]) everywhere+=std::abs(v);
+            }
+            // Neither sun nor any other light: not this kind of record.
+            if(!(everywhere>.001f)) return false;
+            light={0,0,-1,0};color={};
+            right[3]=x;up[3]=y;forward[3]=s[0][0];light[3]=s[0][3];
+            return true;
+        }
         if(std::abs(dot(light,light)-1)>.003f || std::abs(light[3])>1 ||
            std::abs(dot(s[53],light)-1)>.003f || std::abs(s[53][3])>.001f ||
-           !(dot(color,color)>.0001f && dot(color,color)<256)) return false;
+           !(dot(color,color)<256)) return false;
         for(unsigned i=0;i<3;++i) if(color[i]<0 || std::abs(s[53][i]-light[i])>.002f) return false;
         right[3]=x;up[3]=y;forward[3]=s[0][0];light[3]=s[0][3];
         return true;
