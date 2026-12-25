@@ -1,3 +1,5 @@
+#include <fcntl.h>
+#include <io.h>
 // Test rig only. See Rig.h. The worker thread owns every file and its own
 // D3D11 device. The thread that calls OpenXR only issues copies and polls a
 // query without waiting. The game thread only hands over numbers.
@@ -523,7 +525,21 @@ void writeTake() {
     fs::create_directories(to,ec);
     FILE *pixels=nullptr,*text=nullptr;
     const std::string part=t.name+".part";
-    if(!_wfopen_s(&pixels,(to/(t.name+".bin")).c_str(),L"wb") && pixels && !_wfopen_s(&text,(to/part).c_str(),L"w") && text) {
+    // Windows holds every cached write while a large copy elsewhere fills
+    // its buffer. Written through, the pictures do not wait for that.
+    auto through=[](const fs::path& name)->FILE* {
+        const HANDLE h=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_FLAG_WRITE_THROUGH,nullptr);
+        if(h==INVALID_HANDLE_VALUE) return nullptr;
+        const int d=_open_osfhandle(reinterpret_cast<intptr_t>(h),0);
+        if(d<0) {CloseHandle(h);return nullptr;}
+        FILE* f=_fdopen(d,"wb");
+        if(!f) _close(d);
+        return f;
+    };
+    pixels=through(to/(t.name+".bin"));
+    text=pixels?through(to/part):nullptr;
+    if(pixels && text) {
+        std::setvbuf(text,nullptr,_IOFBF,1<<18);
         for(const auto& [m,raw]:t.pairs) {
             std::fwrite(raw.data(),1,raw.size(),pixels);
             std::fprintf(text,"%llu %.3f %u %u %u %u %u %u %u %u",static_cast<unsigned long long>(m.frame),m.ms,m.drawn.scene,
