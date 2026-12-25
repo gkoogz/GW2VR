@@ -266,6 +266,8 @@ if(BUILD_TESTING)
     add_test(NAME IndexedSingleThreaded COMMAND IndexedTests --single)
     add_test(NAME IndexedHardware COMMAND IndexedTests --single --hardware)
     set_tests_properties(IndexedHardware MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+    # Alone it needs 13 to 20 s on the simulated card, more beside other tests.
+    set_tests_properties(StreamReplay PROPERTIES TIMEOUT 60)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/walk-telemetry")
     add_executable(WalkTelemetryTests tests/WalkingTests.cpp)
     target_link_libraries(WalkTelemetryTests PRIVATE video)
