@@ -211,6 +211,7 @@ struct Addon {
     HWND lastAimWindow{};
     AimLead aimAhead;
     CastDrift castDrift;
+    bool castAhead{true};
     void releasePointer() {
         lastAimWindow=nullptr;
         pick.clear();
@@ -257,6 +258,7 @@ struct Addon {
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
         castDrift.sample(axis::castView.load(),world.camera,ms);
         aimAhead.sample(ms,world.camera,rig.generation);
         const double lead=aimAhead.lead(AimLead::frames(settings.aimLead,switches::aimAhead.on()));

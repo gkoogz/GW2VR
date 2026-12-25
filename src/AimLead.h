@@ -167,6 +167,9 @@ public:
             return v[n/2];
         }
     } lag[2],before,turn[2];
+    // Figures from here on only, for a before and after in one session. A
+    // cast already counted stays counted.
+    void restart() noexcept {const auto seen=seen_;*this={};seen_=seen;next_=2;}
     // Once per game frame, with the camera as reported.
     void sample(const CastView& cast,const good_render::Camera& camera,double ms) noexcept {
         // The last step that moved: a report can repeat a camera.

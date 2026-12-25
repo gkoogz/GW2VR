@@ -221,6 +221,14 @@ void drift() {
     for(int i=0;i<6;++i)repeat.sample({},view((i/2)*rad,-.4,2100,-1400),i*12.);
     repeat.sample({1,PointerCamera::capture(from),{0,0,20}},view(3*rad,-.4,2100,-1400),72);
     REQUIRE(repeat.before.count==1 && repeat.turn[0].count==1);
+    // The rig's switch starts the figures over without counting the last
+    // cast a second time against a camera it was never made for.
+    repeat.restart();
+    repeat.sample({1,PointerCamera::capture(from),{0,0,20}},view(40*rad,-.4,2100,-1400),84);
+    REQUIRE(!repeat.lag[0].count && !repeat.lag[1].count && !repeat.before.count);
+    repeat.sample({1,PointerCamera::capture(from),{0,0,20}},view(41*rad,-.4,2100,-1400),96);
+    repeat.sample({2,PointerCamera::capture(from),{0,0,20}},view(42*rad,-.4,2100,-1400),108);
+    REQUIRE(repeat.lag[0].count==1 && repeat.before.count==1 && repeat.before.peakDegrees<1);
 }
 } // namespace
 int main() {
