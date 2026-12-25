@@ -65,6 +65,13 @@ void testTiming() {
     in.lost=false;in.why={};
     expect(run(11)>0 && n.picture().why==pane::Refusal::KeptFocus,"The wording changed while it left");
     in.quick=false;run(300);
+    // The words follow the pointer once it has settled, and not every swing.
+    in.lost=in.click=true;run(1400);
+    expect(n.picture().click,"The click is not offered");
+    for(int i=0;i<6;++i) {in.click=!in.click;run(200);expect(n.picture().click,"The words flicker with the pointer");}
+    in.click=false;run(700);
+    expect(!n.picture().click,"The click is still offered");
+    in.lost=false;run(400);
     // One long frame is one ordinary step.
     in.lost=true;run(890);
     in.now+=2000;
@@ -195,12 +202,13 @@ struct Target {
     unsigned w,h;
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11RenderTargetView> view;
-    Target(Gpu& g,unsigned width,unsigned height) : gpu(g),w(width),h(height) {
+    Target(Gpu& g,unsigned width,unsigned height,bool typed=true) : gpu(g),w(width),h(height) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
-        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        d.Format=typed?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_TYPELESS;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        const D3D11_RENDER_TARGET_VIEW_DESC v{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_RTV_DIMENSION_TEXTURE2D};
         expect(SUCCEEDED(gpu.device->CreateTexture2D(&d,nullptr,&texture)) &&
-               SUCCEEDED(gpu.device->CreateRenderTargetView(texture.Get(),nullptr,&view)),"Eye target");
+               SUCCEEDED(gpu.device->CreateRenderTargetView(texture.Get(),&v,&view)),"Eye target");
     }
     void clear(float r,float g,float b,float a=1) {
         const float c[]{r,g,b,a};
@@ -303,8 +311,8 @@ void testEyes() {
     // A key that leads home has its own second line. Being minimized has not.
     FocusNoticePainter keyed;
     expect(keyed.init(gpu.device.Get(),L"Ctrl+Alt+W") && keyed.lettering(),"The key's letters are missing");
-    const auto with=[&](FocusNoticePainter& by,pane::Refusal why,bool minimised) {
-        auto at=one;at.why=why;at.minimised=minimised;
+    const auto with=[&](FocusNoticePainter& by,pane::Refusal why,bool minimised,bool click=false) {
+        auto at=one;at.why=why;at.minimised=minimised;at.click=click;
         target.clear(0,0,0);
         expect(by.draw(gpu.ctx.Get(),target.view.Get(),w,h,l,1,at),"The notice was not drawn");
         return target.read().rgba;
@@ -314,6 +322,10 @@ void testEyes() {
     for(auto* by:{&painter,&keyed})for(auto why:{R::None,R::Another,R::KeptFocus,R::ElevatedFront})seen.push_back(with(*by,why,false));
     expect(seen[0]==full.rgba && with(painter,R::None,true)==other.rgba && with(keyed,R::None,true)==other.rgba,"An ordinary wording changed");
     for(size_t i=0;i<seen.size();++i)for(size_t j=0;j<i;++j)expect(seen[i]!=seen[j],"Two wordings look the same");
+    // Where a click on the desktop would reach the game, it is offered too.
+    const auto click=with(keyed,R::None,false,true),clickAnother=with(keyed,R::Another,false,true);
+    expect(with(keyed,R::KeptFocus,false,true)==seen[6] && with(painter,R::None,false,true)==full.rgba,"A click was offered where it does not lead back");
+    for(const auto& s:seen)expect(s!=click && s!=clickAnother && click!=clickAnother,"The click has no words of its own");
     expect(keyed.init(gpu.device.Get()) && with(keyed,R::None,false)==full.rgba,"A lost key kept its wording");
     // Behind the viewer there is nothing to draw, and nothing breaks.
     target.clear(0,0,0);
@@ -418,12 +430,15 @@ void testCone() {
     };
     unsigned inside=0,dark=0;
     float worst=0;
-    // The eye sits 5.6 m in front of the game's camera, as in True VR.
+    // The eye sits 5.6 m in front of the game's camera, as in True VR. Pictures
+    // with and without a fixed type, a bright sky and the dark of a shadow.
+    struct Paint {bool typed;float r,g,b;};
+    for(const auto paint:{Paint{true,.5f,.25f,.75f},Paint{false,.5f,.25f,.75f},Paint{true,.024f,.012f,.005f},Paint{false,.024f,.012f,.005f}})
     for(float yaw:{0.f,50.f,95.f,180.f})for(float pitch:{0.f,-35.f})for(float metres:{0.f,3.f,30.f}) {
         auto eye=look(yaw,pitch);
         eye.position[2]-=5.6f;
-        Target target(gpu,w,h);
-        target.clear(.5f,.25f,.75f,.5f);
+        Target target(gpu,w,h,paint.typed);
+        target.clear(paint.r,paint.g,paint.b,.5f);
         const auto before=target.read();
         expect(shade.draw(gpu.device.Get(),gpu.ctx.Get(),target.view.Get(),w,h,eye,game,1,metres>0?depth(metres).Get():nullptr),"The shade was not drawn");
         const auto after=target.read();
@@ -440,7 +455,7 @@ void testCone() {
     }
     std::printf("Shade: %u pixels inside the game's view, untouched; %u fully outside; largest difference to the wanted share %.1f of 255.\n",inside,dark,worst);
     expect(inside>200000 && dark>200000,"The test sees only one side");
-    expect(worst<9,"The shade has another strength than wanted");
+    expect(worst<1.6f,"The shade has another strength than wanted");
     // A near thing beside the eye can be inside the game's view although
     // the direction to it is not. The game draws it.
     ConeShade::Constants c{};

@@ -19,6 +19,7 @@ public:
     static constexpr float inMs=350,outMs=180;
     static constexpr float distance=1.6f;    // nearer than the game's interface
     static constexpr float leaveDegrees=12,arriveDegrees=2,easeSeconds=.25f,maxPitch=60;
+    static constexpr uint64_t clickMs=500;   // the words follow the pointer only once it has settled
     static constexpr int64_t turnNs=1'600'000'000;
 
     struct Input {
@@ -29,6 +30,7 @@ public:
         pane::Refusal why{};  // None keeps the ordinary wording
         bool quick{};         // no delay
         float window{};       // metres to the nearest open window, which it must not hide behind. 0: none
+        bool click{};         // a click where the pointer is leads back too
         bool hung{};          // a window in the headset has the keyboard: a quiet line on the HUD, behind the windows
     };
     struct Picture {
@@ -36,6 +38,7 @@ public:
         float phase{};    // spinner angle, clockwise radians
         bool minimised{};
         bool hung{};
+        bool click{};
         pane::Refusal why{};
         float centre[3]{},right[3]{1,0,0},up[3]{0,1,0};
     };
@@ -50,7 +53,11 @@ public:
         if(moves && !(picture_.opacity>0)) {picture_.hung=in.hung;placed_=false;}
         const bool leaving=moves && picture_.opacity>0;
         // Keep the wording while it fades away.
-        if(in.lost && !leaving) {picture_.minimised=in.minimised;picture_.why=in.why;}
+        if(in.lost && !leaving) {
+            picture_.minimised=in.minimised;picture_.why=in.why;
+            if(in.click==picture_.click || !clickSince_ || in.now<clickSince_)clickSince_=in.now;
+            if(!(picture_.opacity>0) || in.now-clickSince_>=clickMs)picture_.click=in.click;
+        }
         reach_=in.window>0?std::clamp(in.window-.15f,.5f,distance):distance;
         const bool wanted=in.enabled && in.eligible && in.lost && !leaving && (in.quick || in.now-lostSince_>=delayMs);
         // One bounded fade. A long gap between headset frames is no jump.
@@ -141,7 +148,7 @@ private:
         return true;
     }
     Picture picture_{};
-    uint64_t lostSince_{},last_{},placedAt_{};
+    uint64_t lostSince_{},last_{},placedAt_{},clickSince_{};
     float yaw_{},pitch_{},reach_{distance},range_{distance};
     bool placed_{},gliding_{};
 };

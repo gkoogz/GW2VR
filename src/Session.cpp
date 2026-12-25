@@ -1372,7 +1372,8 @@ void Session::run(LUID adapter) {
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
             const HWND gameWindow=gameWindow_.load();
             const auto focusNow=GetTickCount64();
-            const auto focus=r.focusWatch.step(gameWindow!=nullptr,gameWindow?Foreground::read(gameWindow):Foreground{},focusNow);
+            const auto front=gameWindow?Foreground::read(gameWindow):Foreground{};
+            const auto focus=r.focusWatch.step(gameWindow!=nullptr,front,focusNow);
             focus_=focus;
             if(const auto watchdog=focusWatchdog.load())watchdog(focusNow);
             if(focus.lost)focusLostAt=focusNow;
@@ -1465,6 +1466,7 @@ void Session::run(LUID adapter) {
                     look=stage.step({frame.info.panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
                                      wasLive,scene,now,focus.lost,focus.minimised});
                     FocusNotice::Input words{s.focusNotice,entered,focus.lost,focus.minimised,now};
+                    words.click=front.pointed;
 #ifdef GW2VR_PANES
                     r.paneRoom.words(words);
 #endif

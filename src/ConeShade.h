@@ -1,4 +1,5 @@
 #pragma once
+#include "PlainView.h"
 #include "View.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -35,13 +36,16 @@ private:
 class ConeShade {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
 public:
-    static constexpr float darkest=.70f;       // of black, as the eye sees it
+    // Of black, as the eye sees it: no display value falls below 30 % of what it
+    // was, in the brightest sky and in the darkest corner alike. So the share
+    // is taken of display values. Taken of light, dark walls lost far more.
+    static constexpr float darkest=.70f;
     static constexpr float soft=.28f;          // radians from the edge of the view to the full shade, 16 degrees
     struct Constants {
         float right[4],up[4],back[4];          // axes of the eye in the space of the game's camera, w its position
         float lens[4];                         // left, right, down, up tangents of the eye
         float cone[4];                         // tangents of the game's camera, soft, amount
-        float depth[4];                        // width and height of the depth, 0: none
+        float depth[4];                        // width and height of the depth, 0: none; 1: the eye is read from a copy
     };
     static_assert(sizeof(Constants)%16==0);
     // The eye is placed in the space of the game's camera: +Y up, -Z ahead.
@@ -87,10 +91,16 @@ public:
             }
             if(!data.depth[0])depth=nullptr;
         }
+        Ptr<ID3D11RenderTargetView> plain;
+        ID3D11ShaderResourceView* before=nullptr;
+        if(!displayValues(device,c,rt,plain,before))return false;
+        data.depth[2]=before?1.f:0.f;
+        ID3D11RenderTargetView* to=plain?plain.Get():rt;
+        ID3D11ShaderResourceView* in[]={depth,before};
         c->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         const D3D11_VIEWPORT view{0,0,float(w),float(h),0,1};
-        c->OMSetRenderTargets(1,&rt,nullptr);
-        c->OMSetBlendState(blend_.Get(),nullptr,~0u);
+        c->OMSetRenderTargets(1,&to,nullptr);
+        c->OMSetBlendState(before?colour_.Get():blend_.Get(),nullptr,~0u);
         c->OMSetDepthStencilState(depth_.Get(),0);
         c->RSSetState(raster_.Get());
         c->RSSetViewports(1,&view);
@@ -100,16 +110,51 @@ public:
         c->GSSetShader(nullptr,nullptr,0);
         c->PSSetShader(ps_.Get(),nullptr,0);
         c->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
-        c->PSSetShaderResources(0,1,&depth);
+        c->PSSetShaderResources(0,2,in);
         c->Draw(3,0);
-        ID3D11ShaderResourceView* none=nullptr;
-        c->PSSetShaderResources(0,1,&none);
+        ID3D11ShaderResourceView* none[2]{};
+        c->PSSetShaderResources(0,2,none);
         c->OMSetRenderTargets(0,nullptr,nullptr);
         c->OMSetBlendState(nullptr,nullptr,~0u);
         c->RSSetState(nullptr);
         return true;
     }
 private:
+    // The eye is viewed as light. A picture without a fixed type can be viewed
+    // as display values too (PlainView.h), and blending does the rest. Of any
+    // other the pass reads a copy, only while the shade is there.
+    bool displayValues(ID3D11Device* device,ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,
+                       Ptr<ID3D11RenderTargetView>& plain,ID3D11ShaderResourceView*& before) noexcept {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rt->GetDesc(&view);
+        const bool rgba=view.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if(!rgba && view.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)return true; // display values already
+        Ptr<ID3D11Resource> r;
+        rt->GetResource(&r);
+        if(view.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice)
+            plain=plainView(device,r.Get(),rgba?DXGI_FORMAT_R8G8B8A8_UNORM:DXGI_FORMAT_B8G8R8A8_UNORM);
+        if(plain)return true;
+        Ptr<ID3D11Texture2D> eye;
+        if(FAILED(r.As(&eye)))return false;
+        D3D11_TEXTURE2D_DESC d{},had{};
+        eye->GetDesc(&d);
+        if(d.SampleDesc.Count!=1)return false;
+        UINT slice=0;
+        if(view.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2DARRAY)
+            slice=D3D11CalcSubresource(view.Texture2DArray.MipSlice,view.Texture2DArray.FirstArraySlice,d.MipLevels);
+        d.MipLevels=d.ArraySize=1;d.Format=view.Format;d.Usage=D3D11_USAGE_DEFAULT;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.CPUAccessFlags=d.MiscFlags=0;
+        if(copy_)copy_->GetDesc(&had);
+        if(!copy_ || had.Width!=d.Width || had.Height!=d.Height || had.Format!=d.Format) {
+            copy_.Reset();read_.Reset();
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&copy_)) ||
+               FAILED(device->CreateShaderResourceView(copy_.Get(),nullptr,&read_))) {copy_.Reset();return false;}
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        c->CopySubresourceRegion(copy_.Get(),0,0,0,0,eye.Get(),slice,nullptr);
+        before=read_.Get();
+        return true;
+    }
     bool init(ID3D11Device* device) noexcept {
         if(!device)return false;
         if(device_.Get()==device)return ps_!=nullptr;
@@ -118,6 +163,7 @@ private:
         static constexpr char source[]=R"(
 cbuffer C:register(b0){float4 right,up,back,lens,cone,extent;}
 Texture2D<float> reversed:register(t0);
+Texture2D<float4> before:register(t1);
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 V vertex(uint i:SV_VertexID){V o;o.uv=float2((i<<1)&2,i&2);o.p=float4(o.uv.x*2-1,1-o.uv.y*2,0,1);return o;}
 float4 pixel(V i):SV_Target{
@@ -131,9 +177,11 @@ float4 pixel(V i):SV_Target{
     float2 past=max(atan2(abs(p.xy),-p.z)-atan(cone.xy),0);
     float shade=smoothstep(0,1,length(past)/cone.z)*cone.w;
     if(shade<=0)discard;
-    // A share of black as the eye sees it, in a picture that blends light.
-    // 2 and not 2.2: the encoding is steeper in the dark, and nights are dark.
-    return float4(0,0,0,pow(1-DARKEST*shade,2));
+    float left=1-DARKEST*shade;
+    if(extent.z==0)return float4(0,0,0,left);
+    float3 c=saturate(before.Load(int3(i.p.xy,0)).rgb);
+    c=left*lerp(c*12.92,1.055*pow(c,1/2.4)-.055,step(.0031308,c));
+    return float4(lerp(c/12.92,pow((c+.055)/1.055,2.4),step(.04045,c)),1);
 })";
         const D3D_SHADER_MACRO sizes[]{{"DARKEST",".70"},{nullptr,nullptr}};
         static_assert(darkest==.70f);
@@ -149,12 +197,15 @@ float4 pixel(V i):SV_Target{
         r.BlendEnable=TRUE;r.SrcBlend=D3D11_BLEND_ZERO;r.DestBlend=D3D11_BLEND_SRC_ALPHA;r.BlendOp=D3D11_BLEND_OP_ADD;
         r.SrcBlendAlpha=D3D11_BLEND_ZERO;r.DestBlendAlpha=D3D11_BLEND_ONE;r.BlendOpAlpha=D3D11_BLEND_OP_ADD;
         r.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
+        D3D11_BLEND_DESC plain{};
+        plain.RenderTarget[0].RenderTargetWriteMask=r.RenderTargetWriteMask;
         const D3D11_DEPTH_STENCIL_DESC z{};
         D3D11_RASTERIZER_DESC s{};
         s.FillMode=D3D11_FILL_SOLID;s.CullMode=D3D11_CULL_NONE;s.DepthClipEnable=TRUE;
         return build("vertex","vs_4_0",v) && build("pixel","ps_4_0",p) &&
             SUCCEEDED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs_)) &&
             SUCCEEDED(device->CreateBuffer(&b,nullptr,&constants_)) && SUCCEEDED(device->CreateBlendState(&m,&blend_)) &&
+            SUCCEEDED(device->CreateBlendState(&plain,&colour_)) &&
             SUCCEEDED(device->CreateDepthStencilState(&z,&depth_)) && SUCCEEDED(device->CreateRasterizerState(&s,&raster_)) &&
             SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps_));
     }
@@ -162,7 +213,9 @@ float4 pixel(V i):SV_Target{
     Ptr<ID3D11VertexShader> vs_;
     Ptr<ID3D11PixelShader> ps_; // last: without it nothing is drawn
     Ptr<ID3D11Buffer> constants_;
-    Ptr<ID3D11BlendState> blend_;
+    Ptr<ID3D11BlendState> blend_,colour_;
+    Ptr<ID3D11Texture2D> copy_;
+    Ptr<ID3D11ShaderResourceView> read_;
     Ptr<ID3D11DepthStencilState> depth_;
     Ptr<ID3D11RasterizerState> raster_;
 };

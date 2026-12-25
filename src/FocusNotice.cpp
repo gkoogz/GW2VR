@@ -13,7 +13,13 @@ Foreground Foreground::read(HWND game) noexcept {
         f.window=GetWindowThreadProcessId(front,&process)!=0;
         f.ours=f.window && process==GetCurrentProcessId();
     }
-    if(game)f.minimised=IsIconic(GetAncestor(game,GA_ROOT))!=FALSE;
+    if(game) {
+        const HWND root=GetAncestor(game,GA_ROOT);
+        f.minimised=IsIconic(root)!=FALSE;
+        POINT p{};
+        if(f.window && !f.ours && !f.minimised && GetCursorPos(&p))
+            if(const HWND under=WindowFromPoint(p))f.pointed=GetAncestor(under,GA_ROOT)==root;
+    }
     return f;
 }
 
@@ -45,7 +51,7 @@ float4 pixel(V i):SV_Target {
     float2 e=quiet ? pow(abs(p-float2(0,-.066))/float2(.36,.085),2.6) :
                      pow(abs(p-float2(0,-.004))/float2(HALF_W,HALF_H)*1.03,2.6);
     float shade=1-smoothstep(.30,1,pow(e.x+e.y,1/2.6));
-    float4 c=float4(.0012,.0015,.0022,1)*((quiet?.55:.90)*shade);
+    float4 c=float4(.0012,.0015,.0022,1)*((quiet?.72:.90)*shade);
 
     const float3 amber=float3(.62,.33,.075),ink=float3(.66,.63,.56);
     float2 q=p-float2(0,.070);
@@ -166,21 +172,26 @@ ComPtr<ID3DBlob> compile(const char* entry,const char* profile) {
     }
     return code;
 }
-// With a key that leads home, and when Windows did something of its own.
+// With a key that leads home, and when Windows did something of its own. A
+// click leads back only where the game can be seen on the desktop. Anywhere
+// else it would land in the other program, so it is not offered there.
+constexpr int specials=6;
 std::vector<Words> special(const std::wstring& key) {
     const auto press=key.empty()?std::wstring(L"Click the game"):L"Press "+key;
     const auto back=key.empty()?std::wstring(L"Click the game to continue"):press+L" to go back";
     const auto desk=press+L", or use the desktop view of SteamVR";
+    const auto either=key.empty()?back:L"Click in the game or press "+key;
     return {{L"Guild Wars 2 has lost focus",back},{L"Another window is in front",back},
-            {L"Windows kept the focus",desk},{L"An administrator window is in front",desk}};
+            {L"Windows kept the focus",desk},{L"An administrator window is in front",desk},
+            {L"Guild Wars 2 has lost focus",either},{L"Another window is in front",either}};
 }
 // Row of special(), or -1 for the two ordinary wordings.
 int specialRow(const FocusNotice::Picture& at,bool key) noexcept {
     switch(at.why) {
-    case pane::Refusal::Another: return 1;
+    case pane::Refusal::Another: return at.click?5:1;
     case pane::Refusal::KeptFocus: return 2;
     case pane::Refusal::ElevatedFront: return 3;
-    default: return key && !at.minimised?0:-1;
+    default: return key && !at.minimised?(at.click?4:0):-1;
     }
 }
 } // namespace
@@ -249,7 +260,7 @@ bool FocusNoticePainter::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,
     data.look[0]=std::min(at.opacity,1.f);data.look[1]=at.hung?-1.f:at.phase;
     const int row=more_ && !at.hung?specialRow(at,!key_.empty()):-1;
     auto* const words=row<0?text_.Get():more_.Get();
-    const float rows=row<0?float(wordings):4.f;
+    const float rows=float(row<0?wordings:specials);
     data.look[2]=(row<0?(at.hung?2.f:float(at.minimised)):float(row))/rows;data.look[3]=words?rows:0.f;
     c->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
     const D3D11_VIEWPORT view{0,0,float(w),float(h),0,1};
