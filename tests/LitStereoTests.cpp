@@ -5536,6 +5536,11 @@ int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
     // GW2VR_SWITCH_OFF=name: a redraw of a recording with one live switch off.
     // Several names with commas between them.
+    // GW2VR_SWITCH_ON=name: one that starts off, for all tests.
+    if(const char* on=std::getenv("GW2VR_SWITCH_ON")) {
+        if(!LiveSwitch::set(on,true)) {std::fprintf(stderr,"No live switch %s\n",on);return 2;}
+        std::printf("Live switch %s is on.\n",on);
+    }
     if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
         std::string names=off;
         for(size_t at=0;at<=names.size();) {
