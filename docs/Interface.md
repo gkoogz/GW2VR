@@ -17,9 +17,9 @@ Open **Ctrl+Alt+V → Interface**.
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
-**Desktop windows** holds the switch **Windows in VR**, which starts off. It hangs the open windows of your PC beside the game. See [Windows in VR](Windows.md) for the keys, the mouse and the limits.
+**Desktop windows** holds the switch **Windows in VR**, which starts on. It hangs the open windows of your PC beside the game. See [Windows in VR](Windows.md) for the keys, the mouse and the limits.
 
-**Keyboard camera** places the window to the headset's own cameras. The headset fills it by itself with whatever is really behind that spot, so its picture cannot be shown at another place.
+**Keyboard camera** places the window to the headset's own cameras. The headset fills it by itself with whatever is really behind that spot, so its picture cannot be shown at another place. **Find it with my controllers** moves it onto your keyboard: lay both controllers on it, one at each end, for two seconds.
 
 The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.
 

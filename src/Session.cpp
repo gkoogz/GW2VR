@@ -248,6 +248,7 @@ struct Runtime {
     uint64_t liveSince{},ticks{};
     double parkedAt{}; // the last refresh in Depth Mode
     bool asked{},freshPair{},drewPair{};
+    uint64_t shownPose{}; // of the player, in the last pair that was displayed
     float periodMs{};
 #endif
 #ifdef GW2VR_PANES
@@ -1598,7 +1599,14 @@ void Session::run(LUID adapter) {
                 // again still shows the same pose of the player.
                 work.packet=r.world->takeImport();
                 work.packet.display(r.pair && r.freshPair?r.pair->packet:StereoPacing::Work::Import{});
-                if(r.pair)work.packet.evidence.actor.presented=r.pair->packet.evidence.actor.presented;
+                if(r.pair) {
+                    // Drawing compared with the last pair drawn, which may
+                    // never have been shown. Count what the player saw.
+                    auto& actor=work.packet.evidence.actor;
+                    actor.presented=r.pair->packet.evidence.actor.presented;
+                    if(actor.pairs)actor.changed=r.shownPose && actor.presented!=r.shownPose;
+                    r.shownPose=actor.presented;
+                }
                 // Nothing to draw this time. Keep the scene hand-over going.
                 if(!r.asked)r.world->post({});
             }

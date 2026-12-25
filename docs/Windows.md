@@ -1,15 +1,15 @@
 # Windows in VR
 
-Your open Windows programs can hang beside the game in the headset, in both True VR modes. You can place them, resize them and close them. Clicking and typing inside a window is not possible yet. The feature is off until you switch it on.
+Your open Windows programs can hang beside the game in the headset, in both True VR modes. You can place them, resize them, close them, and click and type in them.
 
-## Switch it on
+## Open them
 
-Open **Ctrl+Alt+V → Interface → Desktop windows** and tick **Windows in VR**. It needs the 3D pointer, which starts enabled under **Mouse**.
+The feature starts switched on. Its switches are under **Ctrl+Alt+V → Interface → Desktop windows**. It needs the 3D pointer, which starts enabled under **Mouse**.
 
 | Control | What it does |
 | --- | --- |
 | **Ctrl+Alt+W**, or **Show my windows** in the menu | Opens your windows as a row of small cards, the most recent first. The row stays until you choose. Change the key under **Keys**. |
-| **Alt+Tab opens my windows in VR** | Off at first. Hold Alt and tap Tab to move along the row, then let go of Alt to open the marked card. **Ctrl+Alt+Tab** still opens the switcher of Windows. |
+| **Alt+Tab opens my windows in VR** | Hold Alt and tap Tab to move along the row, then let go of Alt to open the marked card. **Ctrl+Alt+Tab** still opens the switcher of Windows. |
 
 In the open row, use the arrow keys or the mouse wheel to move along it. Click a card or press **Enter** to open it. **Esc** closes the row. The row starts a little left of the middle and runs off to the right. Going past the last visible card pulls the next ones in from the side.
 
@@ -24,16 +24,23 @@ The mouse can leave the game's rectangle at its edges. Out there, and on one of 
 
 Up to six windows fit. They hang in front of the game and its HUD. Add-on windows, the row of cards and the pointer come in front of them. They stay whole above the opening for the real keyboard. The places last until VR stops.
 
+## Use a window
+
+Click inside a window to use it. Mouse, wheel and keyboard then go to that program, not to the game, and its menus and dialogs appear with it. Click outside the window or press **Alt+Tab** to return to the game. That click does nothing in the game. Untick **Click and type in my windows** if you only want to look.
+
+* While you use a window, Windows brings the real one to the front of your monitor. It goes back behind the game afterwards.
+* Programs that run as administrator cannot be used this way. A line of text says so.
+
 ## What to expect
 
 * A browser or Discord may stop refreshing its own picture while Guild Wars 2 covers it on the monitor. Its window in VR then stands still too. Leave part of such a window visible on the monitor to keep it moving.
 * A minimized window has no moving picture. Choosing it brings it back behind the game.
 * Some programs forbid pictures of their windows. Their card says so.
 * While a map or a loading screen fills the view, your windows stay. The mouse belongs to the map then, so only the keys work.
-* If Guild Wars 2 stops responding, the open windows keep moving. How Alt+Tab behaves during such a hang has not been measured yet, which is why it starts off.
+* If Guild Wars 2 stops responding, the open windows keep moving. How Alt+Tab behaves during such a hang has not been measured yet.
 * If the game reads the keyboard itself, Alt+Tab stays with Windows and the menu says so. Use **Ctrl+Alt+W** then.
 * The windows are part of the picture in the headset. The SteamVR mirror and every recording or stream of it show them too, with whatever is in them.
-* If something goes wrong inside this feature, it switches itself off until VR starts again. VR itself goes on. The Nexus log gets one line with the reason. It never contains window titles, program names or keys.
+* If something goes wrong inside this feature, it switches itself off until VR starts again. VR itself goes on. The add-on's log gets one line with the reason. It never contains window titles, program names or keys.
 
 ## How it works
 

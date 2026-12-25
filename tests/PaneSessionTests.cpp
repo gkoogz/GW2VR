@@ -96,6 +96,9 @@ bool near3(const uint8_t* p,uint32_t c,int within=14) {
     return std::abs(p[0]-int(c>>16&255))<=within && std::abs(p[1]-int(c>>8&255))<=within && std::abs(p[2]-int(c&255))<=within;
 }
 bool amber(const uint8_t* p) {return p[0]>p[2]+60;}
+// The sign and its spinner fill 18 to 22 pixels here, by the spinner's angle.
+// Without the notice there are none.
+constexpr unsigned amberLeast=8;
 void look(unsigned eye,const uint8_t* p,unsigned w,unsigned h,unsigned pitch) noexcept {
     std::vector<uint8_t> copy(size_t(w)*h*4);
     for(unsigned y=0;y<h;++y)std::memcpy(&copy[size_t(y)*w*4],p+size_t(y)*pitch,size_t(w)*4);
@@ -105,7 +108,7 @@ void look(unsigned eye,const uint8_t* p,unsigned w,unsigned h,unsigned pitch) no
             a+=amber(&copy[i]);
             for(const auto& c:desktop->colour)b+=near3(&copy[i],c);
         }
-        if(a>20 && b>20)both=true;
+        if(a>amberLeast && b>20)both=true;
     }
     std::lock_guard guard(shotLock);
     last.w=w;last.h=h;last.token=fake::currentToken();
@@ -587,7 +590,7 @@ void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
             const auto s=shot();
             unsigned n=0;
             for(size_t i=0;i<s.eye[1].size();i+=4)n+=amber(&s.eye[1][i]);
-            return n>20;
+            return n>amberLeast;
         };
         r.cards();
         r.pause(300);
@@ -605,7 +608,11 @@ void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         },"No notice");
         hub.panelAsked=true;
         r.pause(600);
-        expect(!hub.panel && find(shot(),0,desktop->colour[0]).count<5 && seen(),"The row opened over the notice");
+        const bool row=hub.panel;
+        const auto cards=find(shot(),0,desktop->colour[0]).count;
+        const bool notice=seen();
+        if(row || cards>=5 || !notice)std::printf("row %d, card pixels %u, notice %d, lost %d\n",row,unsigned(cards),notice,r.xr.focus().lost);
+        expect(!row && cards<5 && notice,"The row opened over the notice");
         r.xr.gameWindow(nullptr);
         r.until([&]{return !r.xr.focus().lost;},"Focus never came back");
         hub.panelAsked=true;
