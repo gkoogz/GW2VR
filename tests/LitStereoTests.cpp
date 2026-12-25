@@ -3404,6 +3404,19 @@ void twoPassLight(Fixture& f) {
     }
     std::printf("Light in two passes against one: %u of %u pixels differ.\n",differing,compared);
     expect(!differing,"The light drawn in two passes differs from the light drawn in one");
+    // A scene whose see-through pass was not captured: the leading pass could
+    // leave nothing on purpose there and the second would shade the eye's own
+    // pixels all over again, so such a scene is lit in one pass.
+    f.frame.separated=false;
+    for(auto layer:{LitStereo::Layer::OpaqueBeforeRefraction,LitStereo::Layer::Combined}) {
+        Eye eye=pose(.032f);
+        eye.left=-1.01f+.064f;eye.right=1.01f+.064f;
+        eye.down=-1.f;eye.up=.93f;
+        const auto before=f.lit.restDraws;
+        f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                 false,true,false,true,2,false,ground.data(),{},layer);
+        expect(f.lit.restDraws==before,"A scene without a see-through pass was lit in two passes");
+    }
     f.frame=saved;
 }
 void waterOcclusion(Fixture& f) {

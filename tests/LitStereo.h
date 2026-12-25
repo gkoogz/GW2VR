@@ -4977,7 +4977,11 @@ public:
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
         // A scene without a draw that reads the picture behind it (no water,
         // no glass) is lit by the general program: two passes there as well.
-        auto* const leading=before?opaqueFirstPS_.Get():firstPS_.Get();
+        // Only where the leading pass can leave a pixel on purpose (flag 512).
+        // Without it the program throws away every pixel the eye drew itself,
+        // no depth mark is written there, and the second pass would shade
+        // nearly the whole eye a second time.
+        auto* const leading=!carryLight?nullptr:before?opaqueFirstPS_.Get():firstPS_.Get();
         if(auto* rest=restFor(rt,leading)) {
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass

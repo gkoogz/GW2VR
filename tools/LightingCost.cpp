@@ -339,6 +339,24 @@ struct Cost {
             D3D11_QUERY_DESC q{D3D11_QUERY_PIPELINE_STATISTICS,0};
             ComPtr<ID3D11Query> counted;
             check(device->CreateQuery(&q,&counted),"pipeline statistics");
+            {
+                // The same eye of a scene whose see-through pass was not
+                // captured: there the two passes have nothing to gain, so the
+                // count must not depend on the switch.
+                Sample plain=scene;
+                plain.separated=false;
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                candidate.selectCover(0,cover);
+                ctx->Begin(counted.Get());
+                require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,plain,in.Get(),true,false,true,false,true,
+                    depthTarget.Get(),true,0,layer),"counted shading, unseparated");
+                ctx->End(counted.Get());
+                D3D11_QUERY_DATA_PIPELINE_STATISTICS n{};
+                while(ctx->GetData(counted.Get(),&n,sizeof n,0)!=S_OK) Sleep(1);
+                std::fprintf(stderr,"pixel programs run for one eye of pose %u, scene not separated: %llu (%.3f of its %u x %u pixels)\n",id,
+                             static_cast<unsigned long long>(n.PSInvocations),double(n.PSInvocations)/(double(w)*h),w,h);
+            }
             ctx->OMSetRenderTargets(0,nullptr,nullptr);
             ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
             candidate.selectCover(0,cover);
