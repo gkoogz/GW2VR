@@ -518,7 +518,7 @@ void writeTake() {
     if(!t.done.load() || t.pairs.empty() || nowMs()-t.lastAt<400) return;
     t.done=false;
     std::sort(t.pairs.begin(),t.pairs.end(),[](const auto& a,const auto& b){return a.first.frame<b.first.frame;});
-    const fs::path to=L"F:/GW2VR/motion";
+    const fs::path to=L"D:/GW2VR/Claude/swarm/scratch/motion/takes";
     std::error_code ec;
     fs::create_directories(to,ec);
     FILE *pixels=nullptr,*text=nullptr;
