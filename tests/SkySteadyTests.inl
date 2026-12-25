@@ -698,8 +698,8 @@ void skyBehindATower(SteadySky& s) {
         bool was=vr::switches::forgetHiddenSky.on(),soft=vr::switches::softenKeptSky.on();
         ~Restore() {vr::LiveSwitch::set("forget-hidden-sky",was);vr::LiveSwitch::set("soften-kept-sky",soft);}
     } restore;
-    // And the third route: kept, and not softened where it meets the picture
-    // (live switch soften-kept-sky off).
+    // And the third route: kept, and softened where it meets the picture only
+    // as far as the two differ (live switch soften-kept-sky off).
     double later[3][3]{};
     int laterStep[3][3]{},laterTop[3][3]{};
     for(int keep=0;keep<3;++keep) {
@@ -749,9 +749,11 @@ void skyBehindATower(SteadySky& s) {
                 driftStep[2][0],driftStep[2][1],driftTop[2][0],driftTop[2][1]);
     vr::LiveSwitch::set("forget-hidden-sky",restore.was);
     vr::LiveSwitch::set("soften-kept-sky",restore.soft);
-    // Kept and not softened, clouds at rest: the sky behind the tower is the
-    // true sky (4), also above the tower.
-    for(int k=0;k<3;++k) expect(laterStep[2][k]<=6 && laterTop[2][k]<=6 && later[2][k]>=12,"Kept sky that is not softened shows the outline of the thing that hides it");
+    // Kept and softened only as far as it differs, clouds at rest: the sky
+    // behind the tower is the true sky (4), also above the tower (5). With
+    // clouds that drifted it must not be a cut-out (42 and 47 unsoftened).
+    for(int k=0;k<3;++k) expect(laterStep[2][k]<=6 && laterTop[2][k]<=6 && later[2][k]>=12,"Kept sky shows the outline of the thing that hides it though both are the same sky");
+    expect(driftStep[2][0]<=10 && driftStep[2][1]<=20,"Kept clouds are a cut-out in the outline of the hiding thing when the sky has drifted on");
     // The other two routes above the tower, as measured: 8, 5, 5 and 20.
     for(int k=0;k<3;++k) expect(laterTop[0][k]<=10 && laterTop[1][k]<=22,"A line above a thing that came between");
     // The default is not cured: a flat patch in the outline of the tower

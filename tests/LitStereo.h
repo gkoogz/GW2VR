@@ -908,6 +908,10 @@ uint skyBlock(uint i) { return skyBlocks[i>>2][i&3]; }
 // nearest step of 2 s. The age itself never moves in steps, or tiles
 // visited a moment apart would look like different observations.
 static const uint SKY_LIFE=2400;
+// How far the older and the younger sky of one neighbourhood must differ in
+// brightness, as a share of it, before their join is softened at all, and
+// fully. Clouds alone reach about .13 in a footprint of 1.4 to 2.8 degrees.
+static const float SKY_Q0=.10,SKY_Q1=.30;
 uint skyAge(uint label) {
     uint tick=uint(axisX.w);
     return label<=120 ? (tick+121-label)%120 : (tick+5120-20*label)%2700;
@@ -1023,8 +1027,8 @@ R"hlsl(
 // both quantities identically. No inferred sky enters the history.
 RWTexture2DArray<float4> skyBase:register(u0);
 TextureCube<float4> radiance:register(t19);
-RWTexture2DArray<float2> timeBase:register(u6);
-TextureCube<float2> skyTime:register(t26);
+RWTexture2DArray<float4> timeBase:register(u6);
+TextureCube<float4> skyTime:register(t26);
 // Sine of the angle to the nearest edge of the game picture, inside positive.
 float apertureMargin(float3 local) {
     float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens);
@@ -1070,7 +1074,7 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
     float3 local=float3(dot(dir,axisX.xyz),dot(dir,axisY.xyz),dot(dir,axisZ.xyz));
     float exposed=measuredAperture(local);
     float4 sum=0;
-    float2 moments=0;
+    float3 moments=0;
     [unroll] for(uint i=0;i<16;i++) {
         uint v=skyMap.Load(int3(origin+uint2(i%4,i/4),0));
         if(v>>24) {
@@ -1085,12 +1089,15 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
             // Otherwise their rounding alone looks like a mixture of ages.
             // Never exactly zero, which stands for a device without ages.
             float age=log2(1.+float(skyAge(v>>24)))-6.03;
-            moments+=support*float2(age,age*age);
-            sum+=float4(linearColor(skyColor(v)),1)*support;
+            // With the brightness, so that a neighbourhood can tell how far
+            // its older and its younger part differ (angularSky).
+            float3 seen=linearColor(skyColor(v));
+            moments+=support*float3(age,age*age,age*dot(seen,float3(.2126,.7152,.0722)));
+            sum+=float4(seen,1)*support;
         }
     }
     skyBase[id]=sum/16;
-    timeBase[id]=moments/16;
+    timeBase[id]=float4(moments/16,0);
 }
 float4 observedSky(float3 d,out float2 at,out int2 face) {
     float3 m=abs(d);
@@ -1218,7 +1225,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     float4 wide=radiance.SampleLevel(skyLinear,d,5);
     float sharp=lerp(smoothstep(.55,.97,wide.a),1,enclosed);
     [branch] if(wide.a>.05) {
-        float2 m=skyTime.SampleLevel(skyLinear,d,5)/wide.a;
+        float2 m=skyTime.SampleLevel(skyLinear,d,5).xy/wide.a;
         // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
         // Kept sky that is hidden inside the game picture keeps its detail.
         if(m.y>0) sharp*=lerp(1-smoothstep(-2.57,-.86,m.x),1,(flags&4194304u)!=0?enclosed:0);
@@ -1249,7 +1256,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
                     float4 outside=radiance.SampleLevel(skyLinear,beyond,5);
                     float alike=smoothstep(.55,.97,outside.a);
                     [branch] if(outside.a>.05) {
-                        float2 m=skyTime.SampleLevel(skyLinear,beyond,5)/outside.a;
+                        float2 m=skyTime.SampleLevel(skyLinear,beyond,5).xy/outside.a;
                         if(m.y>0) alike*=1-smoothstep(-2.57,-.86,m.x);
                     }
                     // Past the corner the edge ends, and its fade with it.
@@ -1309,7 +1316,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // distribution per angular footprint. Both eyes filter exactly the
     // same directions, independently of eye position and source UV.
     [branch] if(neighbourhood.a>.05) {
-        float2 m=skyTime.SampleLevel(skyLinear,d,4)/neighbourhood.a;
+        float2 m=skyTime.SampleLevel(skyLinear,d,4).xy/neighbourhood.a;
         float spread=max(0,m.y-m.x*m.x);
         // The support is half precision. Allow for cancellation when
         // the entire neighbourhood is equally old.
@@ -1327,9 +1334,28 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         [branch] if((flags&4194304u)!=0) {
             float lead=max(0,m.x+6.03);
             float older=lead*lead/max(lead*lead+spread,1e-4);
-            // Or not at all (live switch soften-kept-sky off): where kept
-            // and fresh sky are the same sky, any mixing is itself the band.
-            mixed*=(flags&8388608u)!=0?1-enclosed:lerp(1,smoothstep(0,1,4*older*(1-older)),enclosed);
+            // Or as far as the two disagree (live switch soften-kept-sky
+            // off): where kept and fresh sky are the same sky, any mixing is
+            // itself the band. In a footprint that holds both, the ages and
+            // the brightness vary together by exactly their difference.
+            float soften=smoothstep(0,1,4*older*(1-older));
+            if((flags&8388608u)!=0) soften=0;
+            [branch] if((flags&8388608u)!=0 && mixed>0) {
+                [unroll] for(int k=0;k<3;++k) {
+                    float4 c=k==0?local:k==1?area:neighbourhood;
+                    // Six degrees of cloud differ more from side to side.
+                    float wider=k==2?2.5:1;
+                    [branch] if(c.a>.05) {
+                        float3 t=skyTime.SampleLevel(skyLinear,d,2+k).xyz/c.a;
+                        float light=dot(c.rgb/c.a,float3(.2126,.7152,.0722));
+                        float since=max(0,t.x+6.03),apart=max(0,t.y-t.x*t.x);
+                        float differ=abs(t.z-t.x*light)*(1/max(since,.05)+since/max(apart,.01));
+                        float part=since*since/max(since*since+apart,1e-4);
+                        soften=max(soften,4*part*(1-part)*smoothstep(SKY_Q0*wider,SKY_Q1*wider,differ/max(light,.02)));
+                    }
+                }
+            }
+            mixed*=lerp(1,soften,enclosed);
         }
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
@@ -4277,7 +4303,7 @@ public:
             // The spread is a small difference of large squares, and half
             // precision flickers. A device that cannot filter more does
             // without: an unbound time shows no mixture of ages.
-            constexpr auto precise=DXGI_FORMAT_R32G32_FLOAT;
+            constexpr auto precise=DXGI_FORMAT_R32G32B32A32_FLOAT;
             constexpr UINT needed=D3D11_FORMAT_SUPPORT_MIP_AUTOGEN|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE|
                 D3D11_FORMAT_SUPPORT_TEXTURECUBE|D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW;
             if(FAILED(device_->CheckFormatSupport(precise,&support)) || (support&needed)!=needed) return;
