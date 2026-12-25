@@ -67,9 +67,27 @@ struct TargetOutlineTest {
             if(touches) for(int j=0;j<3;++j) v[j]+=(style.rgb[j]-v[j])*style.strength;
             p.after[i]=pack(v.data());
         }
+        // The game smooths edges after its line. At every step of the line
+        // that carries a good part of it one pixel further, to both sides.
+        if(style.mark) {
+            const auto sharp=p.after;
+            const auto of=[&](int x,int y) {return id[size_t(y)*W+x]==1;};
+            for(int y=2;y<int(H)-2;++y) for(int x=2;x<int(W)-2;++x) {
+                if((x+y)%8>2) continue;
+                for(const auto& d:{std::array<int,2>{1,0},{-1,0},{0,1},{0,-1}}) {
+                    const int lx=x+d[0],ly=y+d[1],fx=lx+d[0],fy=ly+d[1];
+                    const bool outside=!of(x,y) && !of(lx,ly) && of(fx,fy),inside=of(x,y) && !of(lx,ly);
+                    if(!outside && !inside) continue;
+                    const auto a=sharp[size_t(y)*W+x],b=sharp[size_t(ly)*W+lx];
+                    uint32_t c=0xff000000u;
+                    for(int k=0;k<24;k+=8) c|=uint32_t(.6f*(a>>k&255)+.4f*(b>>k&255)+.5f)<<k;
+                    p.after[size_t(y)*W+x]=c;
+                }
+            }
+        }
         return p;
     }
-    struct Result {unsigned foreign{},edge{},lined{},onOther{},line{};float width{};std::vector<uint32_t> image;};
+    struct Result {int left{};unsigned foreign{},edge{},lined{},onOther{},line{};float width{};std::vector<uint32_t> image;};
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     lab::Eyes eyes;
@@ -204,6 +222,12 @@ struct TargetOutlineTest {
                 if(!hit) found|=line(px+a,y+b);
             }
             if(own==1 && atEdge) {++r.edge;r.lined+=found;}
+            // What is left of the game's line: green on the grey world, away
+            // from the figure's own line, or on the red figure.
+            if(own==1 ? !atEdge : own==0 && !nearTarget) {
+                const auto c=r.image[size_t(y)*ew+px];
+                r.left=std::max(r.left,int(c>>8&255)-std::max(own?int(c>>16&255)+22:int(c&255),int(c>>16&255)));
+            }
             if(!line(px,y)) continue;
             ++r.line;
             if(own==1 ? !atEdge : !nearTarget) {
@@ -309,12 +333,13 @@ struct TargetOutlineTest {
                              "-"+std::to_string(eye)+".ppm",r.image,ew,eh);
                     }
                     std::printf("Outline %s, %g game pixels, head at %+.1f m, eye %u: %u of %u edge pixels lined, "
-                                "%u line pixels off the edge, line width %.1f game pixels.\n",
-                                old?"as the game saw it":"for each eye",width,head,eye,r.lined,r.edge,r.foreign,r.width);
+                                "%u line pixels off the edge, line width %.1f game pixels, strongest trace %d.\n",
+                                old?"as the game saw it":"for each eye",width,head,eye,r.lined,r.edge,r.foreign,r.width,r.left);
                     expect(r.edge>400,"The figure is not in view");
                     if(!old) {
                         expect(r.lined>=.97f*r.edge,"The line does not follow the target as this eye sees it");
                         expect(!r.foreign,"A second line, away from the target's edge");
+                        expect(r.left<12,"A trace of the game's line is left");
                         expect(std::abs(r.width-seenWidth)<.6f,"The line has another width than the game's");
                     } else if(head==0) seenWidth=r.width;
                     else

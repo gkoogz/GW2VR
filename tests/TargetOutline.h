@@ -508,13 +508,33 @@ void clear(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint3 own:SV_Grou
     if(!any_ || any(id.xy>=size)) return;
     int2 p=int2(id.xy);
     int at=(own.y+R)*S+own.x+R;
-    int2 way;float away;uint mark;
     float wide=float(chosen.Load(4));
-    [branch] if(wide>0 && !tag[at] && nearest(at,way,away,mark) && away<wide+.5) {
+    if(wide<=0) return;
+    // The game's edge smoothing runs after its line and carries a part of it
+    // one pixel further, to both sides: into the world and into the figure.
+    int2 q=p;
+    [branch] if(tag[at]) {
+        int2 inward=0;
+        [unroll] for(int k=0;k<9;++k) {
+            int2 d=int2(k%3,k/3)-1;
+            if(!tag[at+d.y*S+d.x]) inward-=d;
+        }
+        if(!any(inward)) return;
+        q=p+2*sign(inward);
+        // A thin part has no inside to learn its brightness from.
+        if(marked(q)!=tag[at]) return;
+        // The figure under the pointer is drawn lighter. By how much shows
+        // two pixels further in.
+        float3 gain=clamp((finished.Load(int3(q,0)).rgb+.02)/(graded(before.Load(int3(q,0)).rgb)+.02),.5,2.5);
+        picture[id.xy]=float4(saturate(graded(before.Load(int3(p,0)).rgb)*gain),1);
+        return;
+    }
+    int2 way;float away;uint mark;
+    [branch] if(nearest(at,way,away,mark) && away<wide+1.5) {
         // The picture as it was graded without the line, with what the
         // post-processing adds just outside the line on the same surface.
         float3 rest=0;
-        int2 q=p+int2(round(-float2(way)/away*(wide+1.5-away)));
+        q=p+int2(round(-float2(way)/away*(wide+2.5-away)));
         float z=solid.Load(int3(p,0));
         [branch] if(all(q>=0) && all(q<int2(size)) && !marked(q) && abs(solid.Load(int3(q,0))-z)<.05*z)
             rest=clamp(finished.Load(int3(q,0)).rgb-graded(before.Load(int3(q,0)).rgb),-.1,.1);
