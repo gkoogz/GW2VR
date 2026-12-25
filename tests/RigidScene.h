@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include "Snapshot.h"
 #include "SceneEvidence.h"
 #include "SurfaceMesh.h"
@@ -367,6 +368,24 @@ struct ViewRegistration {
                     nearPoint(pose.z,front+turnFront*part,.0002f) && nearPoint(pose.y,up+turnUp*part,.0002f);
             }
         }
+#ifdef GW2VR_RIG
+        // Rig only: every camera the draws disagree with, taken or refused, with
+        // the two reports it should lie between. For scratch/motion/hops.py.
+        if(direct && calibrated && swept && !pose.agrees(reported,.0008f,.02f)) {
+            static FILE* log=nullptr;static unsigned lines=0;
+            if(!log && fopen_s(&log,"D:/GW2VR/Claude/swarm/scratch/motion/hops.txt","w")) log=nullptr;
+            if(log && lines<20000) {
+                ++lines;
+                const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) && std::abs(pose.x.y-reported.x.y)<.001f;
+                std::fprintf(log,"%d %d %d %d %d %u %.3f",int(taken),int(plausibleArm),int(prior),int(between),int(plausible(pose,reported,wide)),stats.inliers,reach);
+                auto put=[&](const Point& a) {std::fprintf(log," %.5f %.5f %.5f",a.x,a.y,a.z);};
+                put(reported.p);put(reported.z);put(reported.y);put(pose.p);put(pose.z);put(pose.y);put(step);
+                if(previous && previous->valid) {std::fprintf(log," 1");put(Point::read(previous->p));put(Point::read(previous->forward));put(Point::read(previous->up));put(Point::read(previous->travel));}
+                else std::fprintf(log," 0");
+                std::fputc('\n',log);std::fflush(log);
+            }
+        }
+#endif
         if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
             stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between) ? 2 :
