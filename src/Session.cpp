@@ -16,6 +16,7 @@
 #ifdef GW2VR_RIG
 #include "rig/Rig.h"
 #endif
+#include "../tests/RigCost.h"
 #endif
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
@@ -1822,6 +1823,9 @@ void Session::run(LUID adapter) {
                 if(const float ms=float(time.predictedDisplayPeriod)*1.e-6f; ms>1 && ms<100)
                     state_.displayMs=state_.displayMs>0 ? std::min(state_.displayMs,ms) : ms;
 #ifdef GW2VR_LAB
+#ifdef GW2VR_RIG
+                if(work.gpu>0) rigcost::pair(work.gpu);
+#endif
                 if(work.gpu>0) state_.gpuMs=state_.gpuMs>0 ? state_.gpuMs+.2f*(work.gpu-state_.gpuMs) : work.gpu;
                 if(projected && geometrySelected) {
                     state_.sceneAge=unsigned(work.age);

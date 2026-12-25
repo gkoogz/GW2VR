@@ -306,7 +306,7 @@ bool exposedMirror(float2 base,float2 slope,float front,int2 frontAt,out float4 
 float4 reflectedSky(float3 ray) {
     float3 reflected=reflect(ray,float3(worldUp.xy,-worldUp.z));
     float4 sky=(flags&2048u)!=0 ? angularSky(reflected,false,false) : paintedSky(reflected);
-    return sky.a>0 ? float4(encodeRGB(sky.rgb),sky.a) : 0;
+    return sky.a>0 ? float4(encodeRGB(skyScene(sky.rgb)),sky.a) : 0;
 }
 float4 rimSample(float along,int edge) {
     float coord=clamp(along*96.-.5,0.,95.);
@@ -328,6 +328,7 @@ float4 mirrorBoundary(float4 result,float2 uv,float z) {
 [numthreads(16,16,1)]
 void mirrorEye(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=targetSize)) return;
+    loadSkyCurve();
     float2 uv=(id.xy+.5)/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,uv.x),lerp(tangents.z,tangents.w,uv.y),-1);
     float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
