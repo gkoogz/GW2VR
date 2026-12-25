@@ -702,27 +702,47 @@ void levels() {
                 wide,was,100*packed->fraction,100*lens.fraction);
     expect(!holes && !twice && wide*2<was && packed->fraction<lens.fraction+.03f,"The packed cover lost pixels or saves nothing");
     // What the owner called culling: each level leaves out larger kept
-    // scenery than the one before, none without a level. An eye that sees
-    // the box's own coordinates: 1 % of the picture wide at distance 1.
+    // scenery than the one before, none without a level. The size is the
+    // widest angle between two corners of the object's box, seen from the
+    // eye. An eye that sees the box's own coordinates, 2 wide at distance 1:
+    // the limits are parts of that width.
     struct Planes {float plane[4][4]{{1,0,0,1},{-1,0,0,1},{0,1,0,1},{0,-1,0,1}};bool ready{true};} sides;
     struct Box {float low[4],high[4];};
-    const Box close{{-.01f,-.01f,1,1},{.01f,.01f,1,1}},distant{{-.01f,-.01f,1,2},{.01f,.01f,1,2}},
-              deep{{-.01f,-.01f,1,.5f},{.01f,.01f,1,2}},behind{{-.01f,-.01f,1,-1},{.01f,.01f,1,2}},
-              tall{{-.001f,-.5f,1,1},{.001f,.5f,1,1}},aside{{3.f,-.01f,1,1},{3.02f,.01f,1,1}};
+    // close is 0.5 % wide and high (0.71 % from corner to corner), distant the
+    // same twice as far, deep reaches from half the distance to twice, tall is
+    // a pole, behind reaches behind the eye.
+    const Box close{{-.005f,-.005f,1,1},{.005f,.005f,1,1}},distant{{-.005f,-.005f,1,2},{.005f,.005f,1,2}},
+              deep{{-.005f,-.005f,1,.5f},{.005f,.005f,1,2}},behind{{-.005f,-.005f,1,-1},{.005f,.005f,1,2}},
+              tall{{-.0005f,-.5f,1,1},{.0005f,.5f,1,1}};
+    const auto tiny=[&](const Box& box,float limit,float l=-1,float r=1,float d=-1,float u=1) {
+        return smallInEye(sides,box,limit,l,r,d,u);
+    };
     unsigned leftOut[DynamicLevel::count]{};
     for(unsigned level=0;level<DynamicLevel::count;++level) {
         const float limit=DynamicLevel::of(level).leastKept;
         if(level) expect(limit>DynamicLevel::of(level-1).leastKept && limit<.03f,"Levels must leave out more, and never large scenery");
-        for(const auto* box:{&close,&distant,&deep,&behind,&tall,&aside}) leftOut[level]+=smallInEye(sides,*box,limit);
-        expect(!smallInEye(sides,behind,limit) && !smallInEye(sides,tall,limit),"A box behind the eye or a tall one is not small");
+        for(const auto* box:{&close,&distant,&deep,&behind,&tall}) leftOut[level]+=tiny(*box,limit);
+        expect(!tiny(behind,limit) && !tiny(tall,limit),"A box behind the eye or a pole is not small");
     }
-    // close is 1 % of the picture, distant half of that, deep up to 2 %; aside is as small as close.
-    expect(!DynamicLevel::of(0).leastKept && !leftOut[0] && leftOut[1]==0 && leftOut[2]==1 && leftOut[3]==3,
+    // Light leaves out only the distant one, Medium also the close one, Strong also the deep one.
+    expect(!DynamicLevel::of(0).leastKept && !leftOut[0] && leftOut[1]==1 && leftOut[2]==2 && leftOut[3]==3,
            "Kept scenery left out at the wrong size");
-    expect(smallInEye(sides,distant,.008f) && !smallInEye(sides,distant,.0049f) && smallInEye(sides,close,.0101f) &&
-           !smallInEye(sides,close,.0099f) && !smallInEye(sides,deep,.016f) && smallInEye(sides,deep,.021f),"Size of a box in the eye");
+    const float diagonal=2*std::asin(.5f*std::sqrt(widthInEye(sides,close,-1,1,-1,1)));
+    expect(std::abs(diagonal-.0141421f)<.00002f && widthInEye(sides,behind,-1,1,-1,1)<0 &&
+           tiny(close,.0072f) && !tiny(close,.007f) && tiny(distant,.0036f) && !tiny(distant,.0035f) &&
+           !tiny(deep,.014f) && tiny(deep,.0145f),"Size of a box from the eye");
+    // The same object at the side of a wide eye: larger on the flat picture
+    // (1/cos2), smaller as an angle (it is farther away). Never larger.
+    Box aside=close;
+    aside.low[0]+=1.5f;aside.high[0]+=1.5f;
+    const float atSide=widthInEye(sides,aside,-1,1,-1,1);
+    expect(atSide>0 && atSide<widthInEye(sides,close,-1,1,-1,1) && tiny(aside,.0072f),"An object grew towards the side of the eye");
+    // The limit is a part of the eye's own field of view: in a narrow eye
+    // the same picture stands for half the angle, and half the angle is left out.
+    expect(tiny(close,.0145f,-.5f,.5f,-.5f,.5f) && !tiny(close,.007f,-.5f,.5f,-.5f,.5f) && !tiny(close,1,1,-1,-1,1),
+           "The limit does not follow the eye's field of view");
     sides.ready=false;
-    expect(!smallInEye(sides,close,1),"Size without an eye");
+    expect(!tiny(close,1),"Size without an eye");
     keptSmallest=.016f;
     expect(keptLimit()==.016f,"The limit of the level");
     switches::levelSmall.set("level-small",false);

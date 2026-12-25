@@ -721,8 +721,12 @@ struct Addon {
                     windowStats.serial,l.history,l.bounded,l.outside,r.history,r.bounded,r.outside,
                     l.outsideIndices,l.historyIndices,r.outsideIndices,r.historyIndices);
                 api->Log(LOGL_INFO,title,line);
-                if(const auto leftOut=keptLeftOut.load()) {
-                    std::snprintf(line,sizeof line,"Dynamic level %u. Small kept scenery left out since the start, draws %llu.",windowStats.serial,leftOut);
+                if(keptLimit()>0) {
+                    static unsigned long long before=0;
+                    const auto leftOut=keptLeftOut.load();
+                    std::snprintf(line,sizeof line,"Small kept scenery %u. Left out in this window %llu draws, since the start %llu.",
+                        windowStats.serial,leftOut-before,leftOut);
+                    before=leftOut;
                     api->Log(LOGL_INFO,title,line);
                 }
             }

@@ -2464,8 +2464,8 @@ public:
                                 submission_.outsideIndices+=indices;
                                 continue;
                             }
-                            // A dynamic resolution level leaves out kept scenery that is small in this eye.
-                            if(smallInEye(planes,box,smallest)) {
+                            // A dynamic resolution level leaves out kept scenery that looks small from this eye.
+                            if(smallInEye(planes,box,smallest,eye.left,eye.right,eye.down,eye.up)) {
                                 ++submission_.leftOut;
                                 keptLeftOut.fetch_add(1,std::memory_order_relaxed);
                                 continue;
