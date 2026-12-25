@@ -161,7 +161,7 @@ private:
 #ifdef GW2VR_COMPARE_LIGHTING
 public:
     std::function<void(unsigned)> litMark; // measuring tool: called between the passes of an eye
-    void estimateLimit(float degrees) {halves_.limit=std::cos(degrees*.5f*.0174533f);}
+    void estimateLimit(float degrees,float metres) {halves_.limit=std::cos(degrees*.5f*.0174533f);halves_.reach=metres;}
 private:
 #define LIT_MARK(n) if(litMark) litMark(n);
 #else
@@ -3897,6 +3897,7 @@ private:
         uint64_t scene{};
         Eye first; // the left eye in the first pair of the scene
         float limit=.99985f; // cosine of half the turn after which they are made again
+        float reach=.03f;    // and the metres the eye may move. A running character passes them in nearly every pair
         static constexpr UINT step=2; // 3 shows steps on the edges of shadows
         UINT across() const noexcept {return (width+step-1)/step;}
         UINT down() const noexcept {return (height+step-1)/step;}
@@ -5984,7 +5985,7 @@ public:
             const float alike=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
             bool fresh=side.known && side.info.sequence==f.sequence && side.info.capturedMs==f.capturedMs &&
                        alike>halves_.limit && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
-                                                   eye.position[2]-side.eye.position[2])<.03f &&
+                                                   eye.position[2]-side.eye.position[2])<halves_.reach &&
                        side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
             if(!eyeIndex) {
                 const bool scene=halves_.scene!=f.sequence;

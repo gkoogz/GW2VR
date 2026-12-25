@@ -17,12 +17,16 @@
 // GW2VR_COST_TURN=degrees: in that first pair the head looked this much further to
 // the left. Its picture is the recorded one, turned; what lies outside is empty.
 // GW2VR_COST_PARTS=1: the time of each pass of the first eye, on stderr.
-// GW2VR_COST_LIMIT=degrees: after this turn the half-size estimates are made again.
+// GW2VR_COST_LIMIT=degrees,metres: after this turn or this way the half-size
+// estimates are made again.
+// GW2VR_COST_MOVE=metres: in the first pair the eye was this much further back.
+// Its picture is the recorded one, moved by its depth.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
 // (DynamicLevels.h); its world size is given with --scale. --save writes the
 // last eye as shown in the headset, every fourth pixel, as a PPM file.
+#include <cstring>
 #define GW2VR_COMPARE_LIGHTING
 #include "LitStereo.h"
 #include "DynamicLevels.h"
@@ -66,7 +70,10 @@ struct Cost {
             hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
             &device,nullptr,&ctx),"Lighting device");
         candidate.init(device.Get());
-        if(const char* limit=std::getenv("GW2VR_COST_LIMIT")) candidate.estimateLimit(float(std::atof(limit)));
+        if(const char* limit=std::getenv("GW2VR_COST_LIMIT")) {
+            const char* comma=std::strchr(limit,',');
+            candidate.estimateLimit(float(std::atof(limit)),comma?float(std::atof(comma+1)):.03f);
+        }
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
         check(device->CreateQuery(&d,&done),"completion query");
         if(hardware) {
@@ -217,6 +224,33 @@ struct Cost {
             nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
             nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
         }
+        const float back=std::getenv("GW2VR_COST_MOVE")?float(std::atof(std::getenv("GW2VR_COST_MOVE"))):0.f;
+        if(back>0) {
+            require(turn==0,"turn or move, not both");
+            // The eye's own backward axis in the axes of the capture.
+            const auto* q=eye.orientation;
+            const float axis[3]{2*(q[0]*q[2]+q[3]*q[1]),2*(q[1]*q[2]-q[3]*q[0]),1-2*(q[0]*q[0]+q[1]*q[1])};
+            for(int k=0;k<3;++k) earlier.position[k]+=back*axis[k];
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> then(size_t(side)*rows,0xff000000u);
+            std::vector<float> thenZ(size_t(side)*rows);
+            // Everything gets smaller, so no surface tears. The sky stays where it is.
+            for(int pass=0;pass<2;++pass) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const size_t from=size_t(y)*side+x;
+                float d;std::memcpy(&d,&dz[from],4);
+                if(!(d>0)) {if(!pass) then[from]=px[from];continue;}
+                if(!pass) continue;
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                const float far=.08f/d,scale=far/(far+back);
+                const int i=int(std::floor((a*scale-eye.left)/(eye.right-eye.left)*side)),j=int(std::floor((eye.up-b*scale)/(eye.up-eye.down)*rows));
+                if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
+                const size_t to=size_t(j)*side+i;
+                if(d*scale>thenZ[to]) {thenZ[to]=d*scale;then[to]=px[from];}
+            }
+            nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
+            nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
+        }
         auto ref=color("reference.ppm",w,h,rgb);
         auto rz=srv(depth("reference-depth.f32",w,h,zf,world).Get(),zf);
         if(world)w=h=world;
@@ -300,7 +334,7 @@ struct Cost {
                 measure(light);
                 if(std::getenv("GW2VR_COST_REPEAT")) for(unsigned side=0;side<2;++side) {
                     light.selectCover(side,cover);
-                    if(turn!=0) {
+                    if(nativeThen) {
                         ctx->OMSetRenderTargets(0,nullptr,nullptr);
                         ctx->CopyResource(rt.Get(),nativeThen.Get());ctx->CopyResource(z.Get(),nzThen.Get());
                     }
