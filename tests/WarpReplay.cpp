@@ -306,12 +306,6 @@ float median(std::vector<float>& samples) {
     return *middle;
 }
 
-// Units per metre as the game has them, if the measurement says so.
-float wholeInch(float units) {
-    constexpr float inch=39.3700787f;
-    return std::abs(units-inch)<=.0075f*inch ? inch : units;
-}
-
 struct Estimate {
     float units{};
     UINT samples{}, inliers{}, tight{}, matches{};

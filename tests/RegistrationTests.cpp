@@ -1027,7 +1027,36 @@ void testSavedMotion() {
     }
 }
 
+// The first scene is measured on a small raster. It once gave 39.2963 units
+// per metre, and then no scene of the session had its camera corrected.
+void roughScale() {
+    static_assert(wholeInch(39.2963f)==wholeInch(39.37f) && wholeInch(1.f)==1.f && wholeInch(38.f)==38.f);
+    unsigned fixed[2]{};
+    float apart[2]{};
+    for(unsigned rounded=0;rounded<2;++rounded) {
+        Scene scene;
+        for(auto& p:scene.mesh.parts) p.source.unitsPerMeter=rounded?wholeInch(39.2963f):39.2963f;
+        CameraFit fit;
+        // He looks ahead, then the camera turns a third of a degree per scene
+        // and the draws are one tick behind the report.
+        for(unsigned i=0;i<40;++i) {
+            const float yaw=i<8?0.f:.006f*float(i-8),before=i<9?0.f:.006f*float(i-9);
+            auto camera=orbit(yaw,-.2f);
+            const auto drawn=orbit(before,-.2f);
+            scene.pose(drawn,true);
+            const auto r=fit.update(camera,avatar,scene.draws,scene.mesh,i+1,1000+i*50);
+            fixed[rounded]+=r.corrected;
+            const auto have=Rigid::from(camera),want=Rigid::from(drawn);
+            apart[rounded]=std::max(apart[rounded],57.3f*std::sqrt((have.z-want.z).norm2()));
+        }
+    }
+    std::printf("A rough scale: %u scenes corrected as measured, off by %.3f deg. %u as whole inches, off by %.4f deg.\n",
+                fixed[0],apart[0],fixed[1],apart[1]);
+    expect(!fixed[0] && apart[0]>.3f,"The rough scale is no longer the case that failed");
+    expect(fixed[1]==31 && apart[1]<.002f,"A rough scale turned the camera correction off");
+}
 int main() try {
+    roughScale();
     testSavedMotion();precision();running();jumping();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");

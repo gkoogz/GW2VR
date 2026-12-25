@@ -21,6 +21,13 @@ struct ClipSource {
     bool valid() const noexcept;
 };
 
+// The game measures in inches. A fitted scale (units per metre) this close
+// to one is one. Anything else, like metres, stays as it was measured.
+constexpr float wholeInch(float units) noexcept {
+    constexpr float inch=39.3700787f;
+    return units>=.9925f*inch && units<=1.0075f*inch ? inch : units;
+}
+
 // Rigid change of LH view coordinates, row-major. For points in metres,
 // p_to = mul(p_from, rotation) + translation. For directions omit translation.
 struct CameraDelta {
