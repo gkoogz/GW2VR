@@ -76,6 +76,9 @@ struct SurfaceReport {
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     unsigned marksRead{};
+    // Private pictures made since the start for the marks and for the pair
+    // around the see-through pass. Steady once every lane has its own.
+    unsigned picturesMade{};
     unsigned markRuns{},markDraws{};
     std::array<unsigned,GroundMarks::Refusals> markRefused{};
     bool fxSent{},fxRead{};
@@ -435,6 +438,10 @@ class Eyes {
                             nextLight_.markAfter[at]=std::move(mark.surfaceColor);
                         }
                         incomingStats_.marksRead=nextLight_.marks;
+                        unsigned made=0;
+                        for(const auto& both:fxImports_) made+=both.color.made+both.depth.made;
+                        for(const auto& runs:markImports_) for(const auto& both:runs) made+=both.color.made+both.depth.made;
+                        incomingStats_.picturesMade=made;
                     } else {
                     // Derive the game depth curve from the current
                     // calibrated meshes. Good Render's near and far
