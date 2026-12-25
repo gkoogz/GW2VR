@@ -63,6 +63,14 @@ void rejectSecondEye(unsigned width);
 unsigned matchingCreations();
 #endif
 int frames();
+// The headset software keeps each picture back for so long. And: after so many
+// more pictures one is refused (it never comes), 0 for never.
+void holdImages(unsigned ms);
+void refuseImageAfter(unsigned count);
+unsigned imagesTaken();
+// Which picture of a chain comes next is the headset software's own business.
+// On: always the same one, as from a chain of a single picture.
+void repeatImage(bool on);
 // Milliseconds per refresh, 0 for the usual fast display of the tests.
 void refreshEvery(unsigned ms);
 int stereoFrames();

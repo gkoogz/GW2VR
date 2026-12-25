@@ -1,4 +1,7 @@
 #pragma once
+#include "SolidCount.h"
+#include "LateImage.h"
+#include "StereoGpuTime.h"
 #include "../src/LiveSwitch.h"
 #include "CapturedBatch.h"
 #include "BoomProbe.h"
@@ -1182,6 +1185,12 @@ public:
     // camera, and what the eye sees as reversed depth. Empty: nothing.
     std::function<void(ID3D11RenderTargetView*,unsigned,unsigned,const Eye&,const good_render::Camera&,
                        ID3D11ShaderResourceView*)> beforeHud;
+    // Set for one eye: the headset's picture is not taken yet, and the target
+    // given to draw() only shows its kind. Asked once, after the world was
+    // handed to the card, or at the start if there is no own picture to draw
+    // the world into. lateTakes counts the first case.
+    std::function<ID3D11RenderTargetView*()> takeDisplay;
+    unsigned lateTakes{};
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     // The last pass of the world, the display response, reads the whole eye
@@ -1221,6 +1230,7 @@ public:
             ownResolves_+=scene.view!=nullptr;
         }
 #endif
+        if(takeDisplay && !scene.view) display=rt=takeDisplay();
         if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
@@ -1334,7 +1344,13 @@ public:
             }
         }
 #endif
+#ifdef GW2VR_RIG
+        solidCount.begin(ctx,index,w,h);
+#endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+#ifdef GW2VR_RIG
+        solidCount.end(ctx);
+#endif
         Microsoft::WRL::ComPtr<ID3D11Device> ownDevice;
         ctx->GetDevice(&ownDevice);
         const bool outlined=solid && hasLighting && lighting_.separated &&
@@ -1613,6 +1629,11 @@ public:
                 if(smoothed) ++edgesBeforeEnlarging;
                 smoothMark();
                 smooth=false;
+            }
+            if(takeDisplay) {
+                display=LateImage::handOver(ctx,takeDisplay);
+                ++lateTakes;
+                StereoGpuTime::mark(GpuParts::headsetImage);
             }
             lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
             rt=display;w=outputW;h=outputH;

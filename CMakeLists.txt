@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.3 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.6 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -655,6 +655,9 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_link_libraries(GpuSamplesTests PRIVATE video)
     add_test(NAME GpuSamplesSoftware COMMAND GpuSamplesTests --warp)
     set_tests_properties(GpuSamplesSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 20 RUN_SERIAL TRUE)
+    # A picture the headset software holds back must not hold back the world.
+    add_test(NAME HeldImageHardware COMMAND GpuSamplesTests --held)
+    set_tests_properties(HeldImageHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
     add_executable(EyeResolutionTests tests/EyeResolutionTests.cpp)
     target_include_directories(EyeResolutionTests PRIVATE ${openxr_SOURCE_DIR}/include)
     target_link_libraries(EyeResolutionTests PRIVATE video imgui)

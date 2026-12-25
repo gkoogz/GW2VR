@@ -26,17 +26,31 @@ public:
 // Which part of a pair uses the GPU. The same timed pairs carry a stamp
 // between their stages. Both eyes add up. Reported as the mean per pair.
 struct GpuParts {
-    static constexpr unsigned limit=25;
+    static constexpr unsigned limit=26;
     static constexpr const char* names[limit]{"other","acquire","source view","light match","light tiles","planes 1","planes 2",
         "source end","mirror depth","solid","sky","recovery","light setup","light","background","mirror","glass",
-        "effects","late setup","late","resolve","interface","last","smooth edges","windows"};
-    static constexpr unsigned windows=limit-1; // of the desktop, drawn on the headset thread
+        "effects","late setup","late","resolve","interface","last","smooth edges","windows","headset image"};
+    static constexpr unsigned windows=24; // of the desktop, drawn on the headset thread
+    // From the end of the world to the first command that needs the headset's
+    // picture, if that is taken late (LateImage.h): the card waited for it.
+    static constexpr unsigned headsetImage=25;
     std::array<float,limit> ms{};
     // The cheapest pair of the window for each stage that ran. Another
     // program can use the GPU between two stamps, so mean minus quiet
     // estimates that share. It is not an exact cost of the stage.
     std::array<float,limit> quiet{};
     unsigned pairs{};
+    // In how many of these pairs each stage ran. Source view, light tiles and
+    // planes run only in the first pair of a world, about every fourth.
+    std::array<unsigned,limit> runs{};
+    // The cheapest figures as one pair pays them on average. Adding up `quiet`
+    // itself counted such a stage in full (12.5 ms for the owner instead of
+    // about 10.3).
+    float perPair() const noexcept {
+        float sum=0;
+        for(unsigned i=0;i<limit && pairs;++i) sum+=quiet[i]*float(runs[i])/float(pairs);
+        return sum;
+    }
     // Stages whose recorded cost follows the number of world pixels. The
     // final resolve always covers the full display size.
     static float pixels(const std::array<float,limit>& ms) noexcept {
@@ -137,6 +151,7 @@ private:
                 parts_.ms[i]+=span[i];
                 parts_.quiet[i]=seen_[i] ? std::min(parts_.quiet[i],span[i]) : span[i];
                 seen_[i]=true;
+                ++parts_.runs[i];
             }
             ++parts_.pairs;
         }

@@ -1,4 +1,5 @@
 #pragma once
+#include "LateImage.h"
 #include "Bridge.h"
 #include "EyeResolution.h"
 #include "FocusNotice.h"
@@ -71,6 +72,7 @@ struct Status {
         const char* reason{};       // a fixed text, why they are off for this session
         unsigned open{},opened{},peak{};
     } panes;
+    LateImage::Window imageOrder; // when the headset's picture was taken, in the last window
     std::shared_ptr<const std::string> extensions; // names the runtime offers, set once per session
 };
 

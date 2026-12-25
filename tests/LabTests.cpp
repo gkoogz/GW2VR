@@ -1036,6 +1036,69 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
            "Session failed to shut down cleanly");
     std::printf("PASS: panel coverage %.3f, eye difference %.3f, courtyard restored, rear coverage %.3f -> %.3f.\n",
                 native.lit,native.changed,empty.lit,rear.lit);
+    // The new order of taking the headset's picture (LateImage.h) under the
+    // rules of OpenXR, with pictures that come late, and with one that never
+    // comes: VR ends as it always did then, and the old order holds from there on.
+    fake::reset(id);
+    LiveSwitch::set("late-alternate",false);LiveSwitch::set("late-image",true);
+    const auto begin=[&](Session& xr) {
+        xr.start(id,settings);
+        waitFor(xr,[&]{return xr.capturing();},"Session for the order of pictures did not start");
+        waitFor(xr,[&]{return world.submit(ctx,xr.bridge);},"World for the order of pictures was not received");
+        lab::mapThrough=consumedBatch=importedBatch=0;
+        lab::mapPauseTime=0;
+        lab::followAvatar=lab::show=true;
+        lab::discard=false;
+        xr.selectGeometry(true);
+        std::atomic_store(&queuedBatch,walkingPanel(1,0.f));
+        waitFor(xr,[]{return lab::shown==1;},"No world for the order of pictures");
+    };
+    const auto end=[&](Session& xr) {
+        lab::discard=true;
+        if(xr.active()) waitFor(xr,[]{return lab::retired && !lab::shown;},"The eyes did not retire");
+        xr.requestStop();xr.join();
+    };
+    {
+        Session xr;
+        begin(xr);
+        fake::holdImages(3);
+        const auto pairs=fake::projectionFrames();
+        waitFor(xr,[&]{return fake::projectionFrames()>pairs+20;},"Late pictures stopped the eyes");
+        expect(LateImage::late() && !LateImage::failed(),"The new order did not run");
+        const auto shown=observe(xr);
+        LiveSwitch::set("late-image",false);
+        waitFor(xr,[]{return !LateImage::late();},"The order did not change");
+        const auto usual=observe(xr);
+        expect(shown.left==usual.left && shown.right==usual.right && shown.left!=shown.right,"The order of taking the picture changed the eyes");
+        LiveSwitch::set("late-image",true);
+        waitFor(xr,[]{return LateImage::late();},"The order did not change back");
+        // Another kind of headset software: 72 pictures a second given out by
+        // xrWaitFrame, and a chain that hands out the same picture every time.
+        fake::refreshEvery(14);fake::repeatImage(true);
+        const auto other=fake::projectionFrames();
+        waitFor(xr,[&]{return fake::projectionFrames()>other+20;},"The new order stopped on another headset software");
+        const auto there=observe(xr);
+        expect(there.left==shown.left && there.right==shown.right,"The new order changed the eyes on another headset software");
+        fake::refreshEvery(0);fake::repeatImage(false);
+        fake::refuseImageAfter(3);
+        const auto until=GetTickCount64()+10000;
+        while(!xr.status().error && GetTickCount64()<until) Sleep(2);
+        expect(xr.status().error && LateImage::failed(),"A picture that never came was not noticed");
+        fake::holdImages(0);
+        end(xr);
+        expect(!xr.active() && fake::valid(),"VR did not end cleanly after a picture that never came");
+    }
+    fake::reset(id);
+    {
+        Session xr;
+        begin(xr);
+        expect(!LateImage::late(),"The new order was used again after it had failed");
+        end(xr);
+        expect(!xr.status().error && fake::valid() && fake::clean(),"The session after a failure did not end cleanly");
+    }
+    LateImage::forget();
+    LiveSwitch::set("late-image",false);LiveSwitch::set("late-alternate",true);
+    std::puts("PASS: pictures taken late, held back and refused; the same eyes, and the old order after a failure.");
 }
 #ifdef GW2VR_TEST_HEAD
 #include "HeadThreadScene.inl"
