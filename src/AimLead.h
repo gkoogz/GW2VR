@@ -1,11 +1,20 @@
 #pragma once
 #include "PointerRig.h"
+#include "LiveSwitch.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 
 namespace vr {
+namespace switches {
+// Kept here, not in LiveSwitch.h, so that two areas adding a switch in the
+// same round do not meet in one line. "Ground skill aim: Automatic" makes
+// the pointer's pixel for the camera one game frame ahead while the camera
+// moves. Off: for the last camera reported, as before this switch. The
+// menu's other choices are not touched by it.
+inline LiveSwitch aimAhead{"aim-ahead"};
+}
 // The ring is projected into the last camera the game reported. The game
 // may resolve a cast with the next one. Carry the reported camera ahead at
 // its own speed. Position, front and up only, its matrices stay behind.
@@ -60,6 +69,15 @@ class AimLead {
     }
 public:
     void reset() noexcept {*this={};}
+    // The menu's choice in game frames: 0 Automatic, 1, 2, 3 Off. The game
+    // resolves a cast no sooner than with its next camera, and the pixel is
+    // made for the last one reported, so none is never the best: with our
+    // own drag let go at the key the camera still glides on by 0.5 to 2.1
+    // of its last step until then (AimLeadTests), and one step ahead is
+    // nearer to every case of that than standing still.
+    static unsigned frames(unsigned choice,bool automatic) noexcept {
+        return choice==3 ? 0 : choice ? std::min(choice,2u) : automatic ? 1u : 0u;
+    }
     // Once per game frame.
     void sample(double ms,const Camera& now,uint64_t generation) noexcept {
         if(!frames_ || generation!=generation_ || !(ms>sampleMs_) || ms-sampleMs_>250) {
@@ -121,7 +139,19 @@ class CastDrift {
     CastView cast_{};
     unsigned seen_{},next_{};
     double since_{};
+    float front_[3]{},step_{};
+    bool known_{},turned_{};
+    static float between(const float* a,const float* b) noexcept {
+        float d=0;
+        for(int i=0;i<3;++i)d+=(a[i]-b[i])*(a[i]-b[i]);
+        return 2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(d)));
+    }
 public:
+    // Casts made while the camera turned, apart from the rest: how far it
+    // turned in the frame before the key, and how far the camera the pixel
+    // was made for is from the next two. Says in the game how many frames
+    // the pixel is behind and whether the camera slows down after the key.
+    static constexpr float turning=.15f;
     struct Lag {
         std::array<float,kept> metres{},degrees{};
         unsigned count{};
@@ -136,10 +166,24 @@ public:
             std::nth_element(v.begin(),v.begin()+n/2,v.begin()+n);
             return v[n/2];
         }
-    } lag[2];
+    } lag[2],before,turn[2];
+    // Figures from here on only, for a before and after in one session. A
+    // cast already counted stays counted.
+    void restart() noexcept {const auto seen=seen_;*this={};seen_=seen;next_=2;}
     // Once per game frame, with the camera as reported.
     void sample(const CastView& cast,const good_render::Camera& camera,double ms) noexcept {
-        if(cast.id!=seen_) {seen_=cast.id;cast_=cast;next_=0;since_=ms;if(!(cast_.local[2]>0))next_=2;}
+        // The last step that moved: a report can repeat a camera.
+        const float swing=known_?between(front_,camera.front):0;
+        const float step=swing>0?swing:step_;
+        if(cast.id!=seen_) {
+            seen_=cast.id;cast_=cast;next_=0;since_=ms;if(!(cast_.local[2]>0))next_=2;
+            // Up to the report before this one: this one may already be the
+            // frame that took the key.
+            turned_=next_<2 && step_>=turning;
+            if(turned_)before.add(0,step_);
+        }
+        if(swing>0 || !known_) {std::copy_n(camera.front,3,front_);known_=true;}
+        step_=step;
         if(!seen_ || next_>=2)return;
         if(ms-since_>200) {next_=2;return;}
         const auto world=[&](const float* position,const float* front,const float* up,float* out) {
@@ -153,8 +197,10 @@ public:
         world(origin,s.front,s.up,then);world(moved,camera.front,camera.up,now);
         float turned=0;
         for(int i=0;i<3;++i)turned+=(camera.front[i]-s.front[i])*(camera.front[i]-s.front[i]);
-        lag[next_++].add(std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]),
-                         2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned))));
+        const float metres=std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]);
+        const float degrees=2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned)));
+        if(turned_)turn[next_].add(metres,degrees);
+        lag[next_++].add(metres,degrees);
     }
 };
 } // namespace vr

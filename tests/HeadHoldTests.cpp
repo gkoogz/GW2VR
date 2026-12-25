@@ -970,8 +970,8 @@ void menuEvidence() {
 // cursor a frame or more later. The next press must follow on the first
 // frame it can, without a pause for a start that could not have worked.
 void restartAfterKey() {
-    unsigned worst=0;
-    for(int hiddenFrames:{1,2,4,7}) {
+    unsigned worst=0,late=0;
+    for(int hiddenFrames:{1,2,4,7,10,16,20,30,45}) {
         Run r;
         r.input.automaticAim();
         r.input.splitSteering(true);
@@ -991,10 +991,50 @@ void restartAfterKey() {
         w.hidden=false;
         unsigned frames=0;
         while(!w.orbiting && frames<40) {frame(60);++frames;}
-        worst=std::max(worst,frames);
+        (hiddenFrames<=7?worst:late)=std::max(hiddenFrames<=7?worst:late,frames);
+        std::printf("%d:%u ",hiddenFrames,frames);
     }
-    std::printf("Camera press after a skill key: at most %u frames after the game's cursor is back.\n",worst);
+    std::printf("\nCamera press after a skill key: at most %u frames after the game's cursor is back, %u when it was hidden for 160 to 720 ms.\n",worst,late);
     require(worst<=1,"The camera waited after the game's cursor was back");
+    // A cursor that stays away longer was a failed press each time before:
+    // the third one paused for 360 ms, so the press came up to 22 frames late.
+    require(late<=4,"A long hidden cursor still costs a long pause");
+}
+// The game's camera is still running on when it takes our button (the drive
+// leaves those ticks out). Those degrees are not an answer to our counts and
+// must not end up in the sensitivity the hold teaches for the next one.
+void strayCalibration(int from,float blend) {
+    Run r;r.input.automaticAim();r.input.heading(0);
+    w.response=blend;w.gain=.2394f;
+    const float tail[]{5.5f,3.2f,1.2f,.4f};
+    int since=-1;
+    auto tick=[&](float yaw) {
+        const float delta=w.pending*w.response;
+        w.camera+=delta;w.pending-=delta;
+        if(w.orbiting && since<0) since=0;
+        if(since>=0) {
+            if(since>=from && since<from+4) w.camera-=tail[since-from];
+            ++since;
+        }
+        r.frame(yaw);
+        if(r.input.needsPatch() && r.input.patch(true)) r.input.tick(&r.api,nullptr,{.9f,.7f});
+    };
+    for(int i=0;i<30;++i) tick(8);
+    require(since>0,"No capture");
+    for(int i=0;i<40;++i) tick(8+i*.8f);
+    char report[400]{};
+    r.input.report(report,sizeof report);
+    for(int i=0;i<80 && w.orbiting;++i) tick(39.2f);
+    const auto learned=r.input.learned().x;
+    std::printf("Camera running on from tick %d of the hold, response %.3f: starts %u, camera %.1f of 39.2 deg, learned %.4f of %.4f deg per count. %s\n",
+                from,blend,w.starts,w.camera,learned,w.gain,std::strstr(report,"camera still"));
+    require(!w.orbiting,"The hold did not rest");
+    // Ticks the drive took for its own answer cannot be told apart here:
+    // such a hold still learns 0.79 to 0.90 of the true value (printed).
+    const char* count=std::strstr(report,"left out ");
+    const bool leftOut=count && std::atoi(count+9)>0;
+    require(from<99 || std::abs(learned/w.gain-1)<.02f,"A clean hold must still teach the sensitivity");
+    require(!leftOut || !learned,"Stray camera motion was learned as mouse sensitivity");
 }
 // A single key can end the add-on's free look between the initial
 // readiness check and the attempt to capture or move. The game cursor
@@ -1249,7 +1289,9 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();
+    for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);
+    cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");

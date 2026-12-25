@@ -15,6 +15,10 @@ struct HeadCalibration {
     void sent(int x,int y) {
         dx+=x;dy+=y;++packets;
     }
+    // Degrees the camera turned in ticks the drive left out as not its own
+    // (still running on as the hold began): no answer to our counts.
+    void stray(float yawDeg,float pitchDeg) {strayYaw+=yawDeg;strayPitch+=pitchDeg;}
+    bool answered() const {return std::abs(yaw-strayYaw)>.18f || std::abs(pitch-strayPitch)>.18f;}
     void measure(uint64_t now,float yawDeg,float pitchDeg,float gainX,float gainY) {
         yaw=yawDeg; pitch=pitchDeg;
         if(!packets || !started || now<since ||
@@ -39,6 +43,7 @@ struct HeadCalibration {
     }
 private:
     bool started{};
+    float strayYaw{},strayPitch{};
     uint64_t since{},last{};
     float baseYaw{},basePitch{},scaleX{},scaleY{};
     int64_t baseX{},baseY{},measuredX{},measuredY{};
