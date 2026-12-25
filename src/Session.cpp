@@ -207,6 +207,11 @@ struct Runtime {
     HudDraw hud;
     WorldBudget budget;
     XrVisibility visibility;
+    LevelRim levelRim[2]; // the circle a dynamic resolution level still shades
+    const LensBands* shaded(unsigned i,const Settings& s,const XrFovf& fov,const LensBands* visible) noexcept {
+        return levelRim[i].select(s.level(),std::tan(fov.angleLeft),std::tan(fov.angleRight),
+                                  std::tan(fov.angleDown),std::tan(fov.angleUp),visible);
+    }
     float cover[2]{1,1};
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
@@ -699,7 +704,8 @@ struct Runtime {
                 if(scene) {
                     auto eye=seats[i];
                     if(settings.lockHeading) materialEyes.align(eye);
-                    materialEyes.lensCover(i,visibility.forEye(session,i,poses[i].fov));
+                    const auto* visible=visibility.forEye(session,i,poses[i].fov);
+                    materialEyes.lensCover(i,world ? visible : shaded(i,settings,poses[i].fov,visible));
                     materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
@@ -861,7 +867,8 @@ struct Runtime {
         // swapchains or the projected FOV to relieve fragment pressure.
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
-        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld());
+        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld(),
+                         budgetShare(settings.level()));
         bool scaled=adaptive && budget.percent()<100 &&
             sceneBuffer.prepare(device.Get(),format,budget.world());
         if(!adaptive || budget.percent()==100)sceneBuffer={};
@@ -902,7 +909,7 @@ struct Runtime {
                     // The angular mask comes from this eye's actual
                     // projection. Never trim evidence or reference surfaces.
                     const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
-                    cover[i]=materialEyes.lensCover(i,visible);
+                    cover[i]=materialEyes.lensCover(i,geometrySelected ? shaded(i,settings,poses[i].fov,visible) : nullptr);
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});

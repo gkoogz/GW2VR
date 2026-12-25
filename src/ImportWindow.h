@@ -3,8 +3,15 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include "LiveSwitch.h"
 
 namespace vr {
+namespace switches {
+// On: a runtime that holds every pair for most of a refresh, twelve pairs
+// in a row, also counts as blocking (see ImportWindow::finish). Off: only a
+// block of one and a quarter refreshes does, as before.
+inline LiveSwitch steadyImport{"steady-import"};
+}
 // The runtime may pace in either xrWaitFrame or xrEndFrame. A packet
 // arriving during drawing is already too late to change this pair. Only
 // start its async builder ahead of a repeatedly blocking EndFrame when
@@ -19,10 +26,11 @@ namespace vr {
 class ImportWindow {
     uint64_t generation_{};
     double last_{},cooldown_{};
-    unsigned blocked_{},uploads_{};
+    unsigned blocked_{},steady_{},uploads_{};
     float period_{},cost_{};
     static constexpr unsigned recent=16;
     static constexpr float margin=5.f,longest=20.f;
+    static constexpr unsigned steadyPairs=12;
     std::array<float,recent> between_{};
     unsigned returns_{};
     double shut_{};
@@ -69,7 +77,7 @@ public:
                 uploads_=std::min(3u,uploads_+1);
             }
         }
-        return blocked_>=3 && uploads_>=3 && now>=cooldown_ &&
+        return (blocked_>=3 || steady_>=steadyPairs) && uploads_>=3 && now>=cooldown_ &&
             cost_<=period_*.33f && cpuMs>=0 && cpuMs+cost_<=period_*.72f;
     }
     void finish(double submitted,float submitMs,float launchMs,float heldMs=0) noexcept {
@@ -98,6 +106,22 @@ public:
         if(blockedMs>=1.25f*period_)blocked_=std::min(blocked_+1,4u);
         else if(blockedMs<period_*.75f)blocked_=0;
         else if(blocked_)--blocked_;
+        // A pair of two refreshes whose drawing fills most of the first is
+        // held for a little over one refresh: 9 to 15 ms at 90 Hz in the
+        // owner's sessions, where the rule above let 0 to 5 of 80 scenes in
+        // five seconds start early. An import costs cost_ and must leave
+        // the margin; a single shorter block starts the count again, so a
+        // runtime that sometimes takes a pair at once stays closed.
+        // Our own early import, like our own wait, came out of the block.
+        const float room=blockedMs+(launchMs>0?launchMs:0.f);
+        if(switches::steadyImport.on() && uploads_>=3 && room>=period_*.75f &&
+           room>=cost_+margin+2.f)steady_=std::min(steady_+1,steadyPairs);
+        else {
+            // No block left after our own early import: it made the pair
+            // late. Leave such a runtime alone for a while.
+            if(steady_>=steadyPairs && blocked_<3 && launchMs>0 && submitMs<1.f)cooldown_=submitted+2000;
+            steady_=0;
+        }
     }
 };
 } // namespace vr

@@ -107,7 +107,7 @@ void severeLoad() {
         Settings s;s.dynamicLevel=level;
         WorldBudget b;
         const auto output=limits.resolve(1.f);
-        b.configure(output,limits,true,11,0,s.leastWorld());
+        b.configure(output,limits,true,11,0,s.leastWorld(),budgetShare(s.level()));
         for(unsigned i=1;i<=60;++i)b.sample(i*500ull,12.f,120.f,b.revision());
         expect(b.percent()==(level==1?80u:level==2?60u:40u),"A dynamic resolution level left its range");
         // Another level counts at once, also when it asks for a larger world.
@@ -566,10 +566,197 @@ struct Menu {
 };
 }
 
+// The four choices of the menu: each gives up more than the one before,
+// and the grey note under the dropdown comes from the same table.
+void levels() {
+    const auto limits=frameLimits();
+    const auto output=limits.resolve(1.f);
+    // One load that the card just carries at 80 Hz: 9 of 12.5 ms per pair.
+    // Light waits, Medium shrinks the world, Strong shrinks it further.
+    unsigned settled[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        Settings s;s.adaptiveWorld=level!=0;if(level)s.dynamicLevel=level;
+        expect(&s.level()==&DynamicLevel::of(level),"The setting names another level");
+        WorldBudget b;
+        b.configure(output,limits,s.adaptiveWorld,11,0,s.leastWorld(),budgetShare(s.level()));
+        // A third of the pair does not depend on the size of the world.
+        for(unsigned i=1;i<=120;++i)
+            b.sample(i*13ull*4,12.5f,3.f+6.f*b.percent()*b.percent()/10000.f,b.revision());
+        settled[level]=b.percent();
+    }
+    std::printf("Levels under 9.0 of 12.5 ms: none %u%%, light %u%%, medium %u%%, strong %u%%.\n",
+                settled[0],settled[1],settled[2],settled[3]);
+    expect(settled[0]==100 && settled[1]==100 && settled[2]<100 && settled[2]>=85 && settled[3]<settled[2] && settled[3]>=70,
+           "The levels do not leave the game more of the card step by step");
+    // The rig can take that saving away: then every level waits like Light.
+    switches::levelShare.set("level-share",false);
+    expect(budgetShare(DynamicLevel::of(3))==DynamicLevel::plainShare,"The share switch does nothing");
+    switches::levelShare.set("level-share",true);
+    expect(budgetShare(DynamicLevel::of(3))==.5f,"The share switch stuck");
+    // The shaded part of an eye: whole for every level but Strong, a circle there.
+    float kept[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        const auto& l=DynamicLevel::of(level);
+        expect(l.name && l.note && std::strlen(l.note)>40 && std::strlen(l.note)<100,"A level without its grey note");
+        for(unsigned other=0;other<level;++other)
+            expect(std::strcmp(l.note,DynamicLevel::of(other).note) && l.least<DynamicLevel::of(other).least &&
+                   l.share<=DynamicLevel::of(other).share,"Two levels give up the same");
+        LevelRim rim;
+        const auto* bands=rim.select(l,-1,1,-1,1,nullptr);
+        kept[level]=bands?bands->fraction:1;
+        if(level<3) {expect(!bands && !(l.rim>0),"Only Strong may leave a part of the eye black");continue;}
+        expect(bands && bands->active(),"A level shades the whole eye");
+        // Rows are whole, so the cover is a little larger than the circle, never smaller.
+        expect(kept[level]>=l.kept() && kept[level]<l.kept()+.04f,"The cover is not the circle of the level");
+        // Every pixel inside the circle is drawn, and no pixel twice: the
+        // rectangles that carry the cover to the card neither overlap nor
+        // leave a hole in it.
+        unsigned lost=0,twice=0,holes=0,wide=0;
+        const float reach=l.rim;
+        for(unsigned y=0;y<512;++y) for(unsigned x=0;x<512;++x) {
+            const float u=(x+.5f)/512,v=(y+.5f)/512,tx=2*u-1,ty=1-2*v;
+            unsigned hits=0;
+            for(const auto& r:bands->rows) hits+=u>=r.l && u<r.r && v>=r.t && v<r.b;
+            const auto& row=rim.spans()[unsigned(v*LensBands::count)];
+            lost+=tx*tx+ty*ty<reach*reach && !hits;
+            holes+=u>=row.l && u<row.r && !hits;
+            twice+=hits>1;
+        }
+        for(const auto& r:bands->rows) wide+=r.r-r.l>.5f;
+        expect(!lost && !holes && !twice,"The cover cuts into its own circle or draws a pixel twice");
+        // Few rectangles are as wide as the eye: each costs a line of pixels shaded twice.
+        expect(wide<=28,"The cover is made of rows as wide as the eye again");
+        // The middle half of the picture is never touched.
+        for(unsigned i=LensBands::count/4;i<LensBands::count*3/4;++i)
+            expect(rim.spans()[i].l<=.25f && rim.spans()[i].r>=.75f,"A level cut into the middle of the eye");
+    }
+    std::printf("Levels shade %.1f / %.1f / %.1f / %.1f %% of a square eye.\n",100*kept[0],100*kept[1],100*kept[2],100*kept[3]);
+    expect(kept[0]==1 && kept[1]==1 && kept[2]==1 && kept[3]<.9f && kept[3]>.6f,
+           "Only Strong shades a circle, and no less than three fifths of the eye");
+    // An eye whose lens axis is off the middle: the circle follows the axis
+    // and reaches the farthest edge, so only far corners go.
+    // No level of the table uses a circle beyond the edge today; the route stays.
+    LevelRim rim;
+    DynamicLevel beyond=DynamicLevel::of(3);
+    beyond.rim=1.07f;
+    const auto* off=rim.select(beyond,-1.2f,.8f,-1,1,nullptr);
+    expect(off && rim.spans()[32].l==0 && rim.spans()[32].r==1 && rim.spans()[0].l>.05f && rim.spans()[0].r>rim.spans()[0].l,
+           "The circle is not around the lens axis");
+    // Strong's own circle on that eye: its middle is the lens axis, six tenths across the picture.
+    expect(rim.select(DynamicLevel::of(3),-1.2f,.8f,-1,1,nullptr) && rim.spans()[32].r==1 && rim.spans()[32].l>0 &&
+           rim.spans()[32].l<.1f && std::abs(.5f*(rim.spans()[0].l+rim.spans()[0].r)-.6f)<.01f && rim.spans()[0].r<.9f,
+           "Strong's circle is not around the lens axis");
+    // A cover the headset reported is never widened.
+    LensBands narrow;
+    for(unsigned i=0;i<LensBands::count;++i) narrow.rows[i]={.1f,float(i)/LensBands::count,.9f,float(i+1)/LensBands::count};
+    narrow.fraction=narrow.measured=.8f;
+    const auto* both=rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow);
+    expect(both && both!=&narrow && rim.spans()[32].l==.1f && rim.spans()[32].r==.9f && both->fraction<.8f,
+           "The headset's own cover was lost");
+    // Without a circle the headset's cover keeps its pixels, in fewer
+    // rectangles: here one, where 64 rows as wide as the eye were drawn.
+    const auto same=[&](const LensBands* packed) {
+        if(!packed || packed==&narrow || std::abs(packed->fraction-.8f)>.001f) return false;
+        unsigned pieces=0;
+        for(const auto& r:packed->rows) pieces+=r.r>r.l;
+        return pieces==1 && packed->rows[0].l==.1f && packed->rows[0].r==.9f && packed->rows[0].t==0 && packed->rows[0].b==1;
+    };
+    expect(same(rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)),"Level 0 changed the headset's cover");
+    expect(!rim.select(DynamicLevel::of(0),-1,1,-1,1,nullptr),"A cover from nothing");
+    switches::levelRim.set("level-rim",false);
+    expect(same(rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow)) && !rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr),
+           "The rim switch does nothing");
+    switches::levelRim.set("level-rim",true);
+    // The rig can have the rows back, for the circle and for the headset's cover.
+    switches::coverPack.set("cover-pack",false);
+    const auto* rows=rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr);
+    unsigned wideRows=0;
+    for(const auto& r:rows->rows) wideRows+=r.r-r.l>.5f;
+    expect(wideRows>40 && rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)==&narrow,"The pack switch does nothing");
+    switches::coverPack.set("cover-pack",true);
+    // A real lens shape from the runtime's mesh: every pixel of its rows is
+    // still drawn, none twice, and at most a few rectangles are wide.
+    struct Corner {float x,y;};
+    Corner ring[24];
+    std::vector<uint32_t> fan;
+    for(unsigned i=0;i<24;++i) {
+        const float angle=6.2831853f*i/24;
+        ring[i]={.95f*std::cos(angle),.95f*std::sin(angle)};
+        if(i>1) fan.insert(fan.end(),{0u,i-1,i});
+    }
+    const auto lens=LensBands::project(ring,24,fan.data(),unsigned(fan.size()),-1,1,-1,1);
+    const auto* packed=rim.select(DynamicLevel::of(0),-1,1,-1,1,&lens);
+    expect(lens.active() && packed && packed!=&lens,"The runtime's cover was not packed");
+    unsigned holes=0,twice=0,wide=0,was=0;
+    for(unsigned y=0;y<512;++y) for(unsigned x=0;x<512;++x) {
+        const float u=(x+.5f)/512,v=(y+.5f)/512;
+        unsigned hits=0;
+        for(const auto& r:packed->rows) hits+=u>=r.l && u<r.r && v>=r.t && v<r.b;
+        const auto& row=lens.rows[unsigned(v*LensBands::count)];
+        holes+=u>=row.l && u<row.r && !hits;
+        twice+=hits>1;
+    }
+    for(const auto& r:packed->rows) wide+=r.r-r.l>.5f;
+    for(const auto& r:lens.rows) was+=r.r-r.l>.5f;
+    std::printf("Headset cover: %u rectangles wider than half the eye, %u before. Area %.1f %%, %.1f %% before.\n",
+                wide,was,100*packed->fraction,100*lens.fraction);
+    expect(!holes && !twice && wide*2<was && packed->fraction<lens.fraction+.03f,"The packed cover lost pixels or saves nothing");
+    // What the owner called culling: each level leaves out larger kept
+    // scenery than the one before, none without a level. The size is the
+    // widest angle between two corners of the object's box, seen from the
+    // eye. An eye that sees the box's own coordinates, 2 wide at distance 1:
+    // the limits are parts of that width.
+    struct Planes {float plane[4][4]{{1,0,0,1},{-1,0,0,1},{0,1,0,1},{0,-1,0,1}};bool ready{true};} sides;
+    struct Box {float low[4],high[4];};
+    // close is 0.5 % wide and high (0.71 % from corner to corner), distant the
+    // same twice as far, deep reaches from half the distance to twice, tall is
+    // a pole, behind reaches behind the eye.
+    const Box close{{-.005f,-.005f,1,1},{.005f,.005f,1,1}},distant{{-.005f,-.005f,1,2},{.005f,.005f,1,2}},
+              deep{{-.005f,-.005f,1,.5f},{.005f,.005f,1,2}},behind{{-.005f,-.005f,1,-1},{.005f,.005f,1,2}},
+              tall{{-.0005f,-.5f,1,1},{.0005f,.5f,1,1}};
+    const auto tiny=[&](const Box& box,float limit,float l=-1,float r=1,float d=-1,float u=1) {
+        return smallInEye(sides,box,limit,l,r,d,u);
+    };
+    unsigned leftOut[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        const float limit=DynamicLevel::of(level).leastKept;
+        if(level) expect(limit>DynamicLevel::of(level-1).leastKept && limit<.03f,"Levels must leave out more, and never large scenery");
+        for(const auto* box:{&close,&distant,&deep,&behind,&tall}) leftOut[level]+=tiny(*box,limit);
+        expect(!tiny(behind,limit) && !tiny(tall,limit),"A box behind the eye or a pole is not small");
+    }
+    // Light leaves out only the distant one, Medium also the close one, Strong also the deep one.
+    expect(!DynamicLevel::of(0).leastKept && !leftOut[0] && leftOut[1]==1 && leftOut[2]==2 && leftOut[3]==3,
+           "Kept scenery left out at the wrong size");
+    const float diagonal=2*std::asin(.5f*std::sqrt(widthInEye(sides,close,-1,1,-1,1)));
+    expect(std::abs(diagonal-.0141421f)<.00002f && widthInEye(sides,behind,-1,1,-1,1)<0 &&
+           tiny(close,.0072f) && !tiny(close,.007f) && tiny(distant,.0036f) && !tiny(distant,.0035f) &&
+           !tiny(deep,.014f) && tiny(deep,.0145f),"Size of a box from the eye");
+    // The same object at the side of a wide eye: larger on the flat picture
+    // (1/cos2), smaller as an angle (it is farther away). Never larger.
+    Box aside=close;
+    aside.low[0]+=1.5f;aside.high[0]+=1.5f;
+    const float atSide=widthInEye(sides,aside,-1,1,-1,1);
+    expect(atSide>0 && atSide<widthInEye(sides,close,-1,1,-1,1) && tiny(aside,.0072f),"An object grew towards the side of the eye");
+    // The limit is a part of the eye's own field of view: in a narrow eye
+    // the same picture stands for half the angle, and half the angle is left out.
+    expect(tiny(close,.0145f,-.5f,.5f,-.5f,.5f) && !tiny(close,.007f,-.5f,.5f,-.5f,.5f) && !tiny(close,1,1,-1,-1,1),
+           "The limit does not follow the eye's field of view");
+    sides.ready=false;
+    expect(!tiny(close,1),"Size without an eye");
+    keptSmallest=.016f;
+    expect(keptLimit()==.016f,"The limit of the level");
+    switches::levelSmall.set("level-small",false);
+    expect(keptLimit()==0,"The switch for small kept scenery does nothing");
+    switches::levelSmall.set("level-small",true);
+    keptSmallest=0;
+    // Edge smoothing ends at Strong only.
+    expect(DynamicLevel::of(0).smoothEdges && DynamicLevel::of(1).smoothEdges && DynamicLevel::of(2).smoothEdges &&
+           !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");
+}
 int main() try {
     persistence();
     keyedSettings();
-    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();
+    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();levels();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;

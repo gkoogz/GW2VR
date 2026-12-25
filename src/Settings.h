@@ -7,6 +7,7 @@
 #include <vector>
 #include "HudPlacement.h"
 #include "DeskWindow.h"
+#include "DynamicLevels.h"
 
 namespace vr {
 // One key or side mouse button with modifiers. Scan codes follow the
@@ -61,8 +62,10 @@ struct Settings {
     float nameSize = 100.f;
     bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
     unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.
+    // What the chosen level gives up: DynamicLevels.h. Level 0 is "No dynamic resolution".
+    const DynamicLevel& level() const noexcept {return DynamicLevel::of(adaptiveWorld ? dynamicLevel : 0);}
     // The smallest world, in percent of the chosen eye resolution. WorldBudget has its own floor below that.
-    unsigned leastWorld() const noexcept {return dynamicLevel==1 ? 80 : dynamicLevel==2 ? 60 : 1;}
+    unsigned leastWorld() const noexcept {return DynamicLevel::of(dynamicLevel).least;}
     float cursorSpeed = 125.f; // Percent. Slow aim stays precise at any value.
     bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
     DeskWindow::Place keyboardPlace;
