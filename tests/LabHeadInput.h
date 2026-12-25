@@ -252,7 +252,7 @@ class HeadInputFor {
     HeadCalibration::Result settledGain{};
     unsigned long long started{},fresh{},lastHeld{};
     uint32_t lastTick{},map{};
-    float lastYaw{},lastPitch{};
+    float lastYaw{},lastPitch{},stepYaw{},stepPitch{};
     const char* status="Disabled";
     const char* result="Ready for a left drag.";
 
@@ -377,6 +377,7 @@ class HeadInputFor {
     void measure(const Reading& r,uint64_t now) {
         const auto turn=calibration.yaw+std::remainder(r.yaw-lastYaw,6.28318530718f)*57.2957795f;
         const auto tilt=calibration.pitch+(r.pitch-lastPitch)*57.2957795f;
+        stepYaw=turn-calibration.yaw;stepPitch=tilt-calibration.pitch;
         lastYaw=r.yaw;lastPitch=r.pitch;
         calibration.measure(now,turn,tilt,scaleX,scaleY);
     }
@@ -412,6 +413,7 @@ public:
             (splitEnabled && !manualTurn) || Platform::now()<settleUntil));
     }
     const char* message() const {return status;}
+    HeadCalibration::Result learned() const {return settledGain;}
     const char* lastResult() const {return result;}
     void report(char* text,size_t length) const {
         std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u, camera still moving at the start left out %u.",
@@ -726,7 +728,10 @@ public:
                 // and a second look, three in a row a third of a second. Ask
                 // again on the next frame, for as long as that takes at most.
                 else if(now>=ownedAt && now-ownedAt<=125) {needPatch=true;status="Waiting for the game's cursor.";}
-                else recoverCamera("Waiting for camera input.",now,true,true);
+                // A cursor the game still hides was never pressed on: no
+                // failed press either, or the third look waits 360 ms. After
+                // a second it is another mode of the game: the long pauses.
+                else recoverCamera("Waiting for camera input.",now,Platform::visible() || now-ownedAt>1000,true);
                 return;
             }
             drive.origin=origin;
@@ -804,13 +809,14 @@ public:
             return disengage("Game steering also turned character.");
         }
         if(facing.independent) checkingSeparation=false;
-        if(!responding && sentAt && (std::abs(calibration.yaw)>.18f || std::abs(calibration.pitch)>.18f)) {
+        const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
+        captures.foreign+=motion.foreign;
+        if(motion.foreign) calibration.stray(stepYaw,stepPitch);
+        if(!responding && sentAt && calibration.answered()) {
             responding=active=true;starting=false;misses=0;
             if(manualTurn) {++resumed;manualTurn=false;}
             status="Game camera responding to headset.";
         }
-        const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
-        captures.foreign+=motion.foreign;
 #ifdef GW2VR_EYE_AUDIT
         {
             static unsigned remaining=4200;
@@ -839,7 +845,11 @@ public:
         }
         // Keep a high-confidence measured gain across a manual handoff,
         // including when turns are too frequent for a quiet release.
-        if(responding && drive.samples>=10) {
+        // A hold that began on a camera still running on teaches nothing:
+        // those degrees are in the travel but not in the counts, and the
+        // ticks the drive did not leave out bend its own estimate as well
+        // (0.79 to 0.90 of the true value, then 2 to 3 degrees past the head).
+        if(responding && drive.samples>=10 && !drive.foreign) {
             if(drive.x.calibrated && drive.x.responded) settledGain.x=float(std::abs(drive.x.gain)/CameraDrive::rad);
             if(drive.y.calibrated && drive.y.responded) settledGain.y=float(std::abs(drive.y.gain)/CameraDrive::rad);
         }
@@ -854,7 +864,7 @@ public:
             else if(now-quietSince>=360) {
                 // Measure the total angular response, including the tail
                 // of GW2's smoothing. Never calibrate on a manual handoff.
-                const auto estimate=calibration.release(now,invert);
+                const auto estimate=drive.foreign?HeadCalibration::Result{}:calibration.release(now,invert);
                 if(estimate.x>0) settledGain.x=estimate.x;
                 if(estimate.y>0) settledGain.y=estimate.y;
                 Platform::cancel();

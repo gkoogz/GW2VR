@@ -1154,6 +1154,23 @@ void compareSubmission(Device& eyes,Target& target,const Scene& source) {
     expect(full.color==reduced.color && full.depth==reduced.depth && delta.draws==384 &&
            delta.transformUploads==1 && delta.bindingCalls<baseline.bindingCalls/3 &&
            delta.textureSlots==16 && delta.samplerSlots==16,"redundant state was submitted");
+    {
+        // The count by kind that the log prints agrees with what was sent.
+        vr::DriverCalls meter;
+        target.render(renderer,.032f,false,false);
+        const auto all=meter.take();
+        target.render(renderer,.032f);
+        const auto few=meter.take(),none=meter.take();
+        expect(all.passes>=1 && all.draws==384*all.passes && all.programs==all.draws &&
+               all.uploads==baseline.transformUploads*all.passes && all.textures==all.draws &&
+               all.slots==baseline.textureSlots*all.passes,"the full count by kind is wrong");
+        expect(few.passes==all.passes && few.draws==all.draws && few.uploads==few.passes &&
+               few.slots==16*few.passes && few.programs<all.programs/3 && few.constants<all.constants &&
+               few.estimateMs()<all.estimateMs() && !none.draws && !none.passes,"the reduced count by kind is wrong");
+        std::printf("Driver calls for 384 draws. Full state: draws with a program change %u, texture sets %u, constant sets %u, uploads %u, other %u. Reused state: %u, %u, %u, %u, %u.\n",
+                    all.programs,all.textures,all.constants,all.uploads,all.other,
+                    few.programs,few.textures,few.constants,few.uploads,few.other);
+    }
     std::array<double,12> ordinary{},reused{};
     for(size_t i=0;i<ordinary.size();++i) for(int order=0;order<2;++order) {
         const bool useDelta=(i+order)%2==0;

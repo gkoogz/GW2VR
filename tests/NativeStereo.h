@@ -26,6 +26,7 @@
 #include "OrbitCapture.h"
 #include "PlainView.h"
 #include "FirstUse.h"
+#include "DriverCalls.h"
 #include "LevelCull.h"
 #include "good_render.h"
 #include <wrl/client.h>
@@ -2406,6 +2407,7 @@ public:
         // its rounding near the waterline. Only project ordinary eyes.
         auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
             projections_.upload(ctx,eye) : nullptr;
+        DriverCalls::Count calls;
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,const Angle* angle,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const bool merged=angle!=nullptr;
@@ -2586,12 +2588,14 @@ public:
                     }
                     ctx->UpdateSubresource(transform_.Get(),0,nullptr,&transform,0,0);
                     ++submission_.transformUploads;
+                    ++calls.uploads;
                 }
                 auto* nextBlend=call.capturedBlend?call.capturedBlend.Get():blend_[unsigned(call.overlay)].Get();
                 if(call.overlay!=overlay || nextBlend!=activeBlend) {
                     overlay=call.overlay;
                     activeBlend=nextBlend;
                     ctx->OMSetBlendState(activeBlend,nullptr,~0u);
+                    ++calls.other;
                 }
                 // Read-only effects can share a blend equation and still
                 // disagree on fragments coplanar with an opaque surface.
@@ -2606,12 +2610,14 @@ public:
                     activeDepth=nextDepth;
                     activeTag=tag;
                     ctx->OMSetDepthStencilState(activeDepth,tag);
+                    ++calls.other;
                 }
                 // A barrier may be one-sided in the main camera view.
                 const auto raster=boom?0u:call.rasterIndex;
                 if(raster!=currentRaster) {
                     currentRaster=raster;
                     ctx->RSSetState(raster_[currentRaster].Get());
+                    ++calls.other;
                 }
                 const bool bindStreams=c.streams || stream || priorStream || particle || priorParticle;
                 if(bindStreams) {
@@ -2670,7 +2676,8 @@ public:
                     wrotePairs=true;
                     gs=call.paired.Get();
                 }
-                if(changeGS || paired!=priorPair) ctx->GSSetShader(gs,nullptr,0);
+                const bool setGS=changeGS || paired!=priorPair;
+                if(setGS) ctx->GSSetShader(gs,nullptr,0);
                 priorPair=paired;
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
                 const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
@@ -2768,6 +2775,13 @@ public:
                 submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
+                // What the driver was asked, by kind (src/DriverCalls.h).
+                ++calls.draws;
+                calls.programs+=c.vs || setGS || c.ps;
+                calls.textures+=bindTextures;
+                if(bindTextures) calls.slots+=c.textures.count;
+                calls.constants+=changeBuffer+(!depthOnly && c.pixelConstants);
+                calls.other+=bindStreams+c.index+c.layout+(!depthOnly && c.samplers.count);
                 submission_.geometry+=gs!=nullptr;
                 submission_.indices+=uint64_t(particle?particle->count:call.count)*(call.perInstance?call.instanceCount:1);
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}
@@ -2814,6 +2828,7 @@ public:
             ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
             ++submission_.eyeCopies;
         }
+        DriverCalls::add(calls);
         submission_.cpuMs+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     }
 };

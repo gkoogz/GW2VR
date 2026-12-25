@@ -28,6 +28,10 @@ class ImportWindow {
     double last_{},cooldown_{};
     unsigned blocked_{},steady_{},uploads_{};
     float period_{},cost_{};
+    // An import that ran after the last block, in this pair's own time, and
+    // whether the upload the next open() hears of was ours inside the block.
+    float after_{};
+    bool early_{};
     static constexpr unsigned recent=16;
     static constexpr float margin=5.f,longest=20.f;
     static constexpr unsigned steadyPairs=12;
@@ -42,6 +46,20 @@ class ImportWindow {
         const bool keep=useless_;
         *this={};
         useless_=keep;
+    }
+    // The steady rule's own safeguard. A runtime that takes a late pair only
+    // at its next refresh still blocks, so finish() cannot see that an
+    // import made a pair late. Therefore no import in a pair that is behind
+    // already: with the import and the margin it must end before the
+    // shortest of the recent intervals is over. (The owner's own sessions
+    // have 6 to 8 late pairs in 100 without any early import, so closing
+    // the window after every late pair would keep it shut for good.)
+    bool inTime(double now) const noexcept {
+        if(returns_<8)return false;
+        const unsigned n=std::min(returns_,recent);
+        float low=between_[0];
+        for(unsigned i=1;i<n;++i)low=std::min(low,between_[i]);
+        return now-last_+cost_+margin<=low;
     }
 public:
     // The latest moment to keep waiting for a scene, or now for no wait.
@@ -68,6 +86,8 @@ public:
         // Missed display intervals are not spare CPU time.
         if(displayMs<=22.3f) period_=period_?std::min(period_,displayMs):displayMs;
         if(!period_)period_=1000.f/60;
+        after_=uploadMs>0 && std::isfinite(uploadMs) && !early_?uploadMs:0.f;
+        early_=false;
         if(uploadMs>0) {
             if(!std::isfinite(uploadMs) || uploadMs>period_*.5f) {
                 cost_=0;uploads_=0;
@@ -77,7 +97,7 @@ public:
                 uploads_=std::min(3u,uploads_+1);
             }
         }
-        return (blocked_>=3 || steady_>=steadyPairs) && uploads_>=3 && now>=cooldown_ &&
+        return (blocked_>=3 || (steady_>=steadyPairs && inTime(now))) && uploads_>=3 && now>=cooldown_ &&
             cost_<=period_*.33f && cpuMs>=0 && cpuMs+cost_<=period_*.72f;
     }
     void finish(double submitted,float submitMs,float launchMs,float heldMs=0) noexcept {
@@ -113,7 +133,14 @@ public:
         // the margin; a single shorter block starts the count again, so a
         // runtime that sometimes takes a pair at once stays closed.
         // Our own early import, like our own wait, came out of the block.
-        const float room=blockedMs+(launchMs>0?launchMs:0.f);
+        // So did an import that ran after the last block: it made this
+        // pair's own work longer by its cost. Without it one scene in every
+        // few pairs started the count again and the window hardly opened
+        // (a model with the owner's timings and 3 ms of jitter: 9 % of the
+        // scenes early instead of 60 %).
+        const float room=blockedMs+(launchMs>0?launchMs:0.f)+after_;
+        after_=0;
+        early_=launchMs>0;
         if(switches::steadyImport.on() && uploads_>=3 && room>=period_*.75f &&
            room>=cost_+margin+2.f)steady_=std::min(steady_+1,steadyPairs);
         else {
