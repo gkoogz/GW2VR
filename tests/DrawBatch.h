@@ -236,18 +236,9 @@ class DrawBatch {
         D3D11_DEPTH_STENCIL_DESC z{};
         state->GetDesc(&z);
         if(z.DepthEnable && z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) return false;
-        if(z.DepthEnable && (z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) {
-            ++marks_.tested;
-            if(n%6) ++marks_.uneven;
-            Ptr<ID3D11RasterizerState> raster;
-            c->RSGetState(&raster);
-            if(raster) {
-                D3D11_RASTERIZER_DESC r{};
-                raster->GetDesc(&r);
-                if(r.DepthBias || r.SlopeScaledDepthBias) ++marks_.biased;
-            }
-            return false;
-        }
+        // A sheet tested against the depth takes the way of every see-through
+        // effect and is counted there (CoverageBudget::refused, candidates).
+        if(z.DepthEnable && (z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
         Ptr<ID3D11BlendState> bs;
         UINT mask{};
         c->OMGetBlendState(&bs,nullptr,&mask);

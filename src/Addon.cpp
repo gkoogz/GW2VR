@@ -958,11 +958,10 @@ struct Addon {
                 api->Log(LOGL_INFO,title,msg);
                 {
                     const auto& r=s.markRefused;
-                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u. Draws with a depth test that write no depth %u, of them with a depth bias %u, not made of quads %u.",
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
                         s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
                         r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
-                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],
-                        s.markTested,s.markBiased,s.markUneven);
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
                     api->Log(LOGL_INFO,title,msg);
                     // An effect the eyes lack left this chain somewhere: the figure
                     // that rises with the effect and is not followed by "taken" names it.

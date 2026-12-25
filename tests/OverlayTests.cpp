@@ -315,7 +315,6 @@ struct Fixture {
         const auto& marks=batch.marks();
         expect(marks.draws==2 && marks.count==1,"Two consecutive marks did not form one run");
         expect(marks.copies==2,"A run of marks copied the picture more than twice");
-        expect(marks.tested==1 && !marks.biased && !marks.uneven,"A depth-tested draw was not counted once");
         {
             // A see-through draw that shows only BEHIND the scenery, or is not
             // made of whole triangles, is no candidate for the eyes. Each is
@@ -343,7 +342,7 @@ struct Fixture {
             ctx->OMSetDepthStencilState(tested.Get(),0);
         }
         {
-            // A sheet laid on the ground is pushed towards the eye. Only counted.
+            // A sheet laid on the ground is pushed towards the eye. No mark.
             D3D11_RASTERIZER_DESC lifted{};
             lifted.FillMode=D3D11_FILL_SOLID;lifted.CullMode=D3D11_CULL_NONE;lifted.DepthClipEnable=TRUE;lifted.DepthBias=-4;
             ComPtr<ID3D11RasterizerState> sheet,before;
@@ -351,11 +350,9 @@ struct Fixture {
             ctx->RSGetState(&before);
             ctx->RSSetState(sheet.Get());
             batch.observeMarks(ctx.Get(),width,width,21,false);
-            expect(marks.tested==2 && marks.biased==1 && marks.uneven==1 && marks.draws==2,
-                   "A biased sheet was not counted, or became a mark");
-            // What the check costs on every see-through draw of the game.
-            // A draw that writes depth leaves at the first question, as every
-            // depth-tested draw did before the count.
+            expect(marks.draws==2 && marks.count==1,"A biased sheet became a mark or cut the run twice");
+            // What the check costs on every draw of the game's scene: one
+            // question about the depth state, for solid and see-through alike.
             auto solid=test;
             solid.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
             ComPtr<ID3D11DepthStencilState> writing;
@@ -370,7 +367,7 @@ struct Fixture {
                 QueryPerformanceCounter(&b);
                 cost[kind]=1e9*double(b.QuadPart-a.QuadPart)/double(f.QuadPart)/rounds;
             }
-            std::printf("Ground mark check for one draw: %.0f ns where it writes depth, %.0f ns where it is see-through and counted.\n",cost[0],cost[1]);
+            std::printf("Ground mark check for one draw: %.0f ns where it writes depth, %.0f ns where it is see-through.\n",cost[0],cost[1]);
             ctx->RSSetState(before.Get());
         }
         Sample pair;
