@@ -803,8 +803,7 @@ public:
                             after=nextLight_.surfaceColor;
                         }
                         incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
-                                                              projection.offset,native,readers,SurfaceDepth::end,
-                                                              native?surfaceReplay_.otherDepth():nullptr);
+                                                              projection.offset,native,readers,SurfaceDepth::end);
                         result->enableSurfaces(native && incomingStats_.fxLoaded,incomingStats_.fxLoaded);
                         if(before && after && ledger::observer) {
                             auto* log=ledger::observer;

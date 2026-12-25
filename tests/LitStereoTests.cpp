@@ -710,8 +710,6 @@ void transparentGeometry(Fixture& f) {
         auto raw=replay.render(f.device.Get(),f.ctx.Get(),W,H,{background,s},nullptr,nullptr,
                                {uint8_t(!nearest),uint8_t(nearest)});
         expect(raw && replay.nativeDepth() && replay.submitted==2,"Missing split glass depths");
-        expect(replay.otherDepth() && replay.otherDraws==1 && replay.otherDepth()!=replay.nativeDepth() &&
-               replay.otherDepth()!=raw,"The surface left to the game's picture has no depth of its own");
         expect(f.lit.separate(f.ctx.Get(),f.frame,raw,projection.slope,projection.offset,replay.nativeDepth(),nullptr,SurfaceDepth::end),
                "Unable to separate source and native contributions");
         const auto eyeResult=view(-.08f);
@@ -726,7 +724,6 @@ void transparentGeometry(Fixture& f) {
         std::memcpy(plane.cb.data()+2*sizeof(float),&zc,sizeof zc);
         auto* depth=replay.render(f.device.Get(),f.ctx.Get(),W,H,{plane},nullptr,nullptr,{1});
         expect(depth && replay.nativeDepth(),"Missing sky witness");
-        expect(!replay.otherDepth() && !replay.otherDraws,"A plane of left-over surfaces although every one is drawn again");
         for(const bool aligned:{true,false}) {
             f.frame=originalPane;
             const float shift=aligned?.08f/f.frame.info.zFar:0.f;
@@ -2344,36 +2341,6 @@ void mountedGlass(Fixture& f) {
         expect(im.at(75)==(native?gray:green) && im.at(225)==(native?gray:green),
                "Near-coplanar native glass was also left on the receiver or a decal was lost");
         expect(im.at(400)==green,"An occluded pane erased colour from the wall in front");
-    }
-    // A sheet the eyes cannot draw again lies on the wall (columns 60 to 90)
-    // or stands half a metre before it (20 to 40), each behind a native pane.
-    // Its paint is only in the game's picture and must reach the eyes; the
-    // pane's own paint beside it is still taken out, and a sheet behind the
-    // wall (100 to 120) keeps nothing.
-    {
-        std::vector<float> nearer(W*H),hidden(W*H,1.f);
-        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
-            nearer[y*W+x]=1-.3f/(x<50?11.f:x<160?11.996f:x<320?12.f:12.04f);
-            if(x>=20 && x<40) hidden[y*W+x]=1-.3f/11.5f;
-            if(x>=60 && x<90) hidden[y*W+x]=1-.3f/12.f;
-            if(x>=100 && x<120) hidden[y*W+x]=1-.3f/12.04f;
-        }
-        const auto pane=f.input(DXGI_FORMAT_R32_FLOAT,nearer.data());
-        const auto sheet=f.input(DXGI_FORMAT_R32_FLOAT,hidden.data());
-        for(bool keep:{true,false}) {
-            expect(LiveSwitch::set("paint-under-effects",keep),"Paint under effects has no switch");
-            f.frame=sources;
-            expect(f.lit.separate(f.ctx.Get(),f.frame,pane.Get(),1,-.3f,pane.Get(),nullptr,1.f,sheet.Get()),
-                   "Separation with a hidden sheet failed");
-            const auto im=f.render(pose(),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
-            std::printf("Sheet behind a redrawn effect, kept %d: on the wall %08x, before it %08x, beside %08x, behind the wall %08x.\n",
-                        int(keep),im.at(75),im.at(30),im.at(130),im.at(110));
-            expect(im.at(75)==(keep?green:gray),"A sheet on the ground behind a redrawn effect lost its paint, or the switch does nothing");
-            expect(im.at(30)==(keep?green:gray),"A free-standing sheet behind a redrawn effect lost its paint");
-            expect(im.at(130)==gray && im.at(110)==gray && im.at(10)==gray,
-                   "A redrawn effect without a sheet behind it, or with one behind the wall, kept the game's paint");
-        }
-        LiveSwitch::set("paint-under-effects",true);
     }
     // A ring painted on the wall during the transparent pass must survive a
     // native particle in front of it, without the particle's own colour.

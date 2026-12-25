@@ -69,12 +69,7 @@ class SurfaceReplay {
     Ptr<ID3D11DepthStencilView> target_;
     Ptr<ID3D11ShaderResourceView> depth_;
     Ptr<ID3D11ShaderResourceView> nativeDepth_;
-    // Nearest depth of the surfaces the eyes do NOT draw again, alone. Where
-    // one of them lies behind a surface that is drawn again, its paint exists
-    // only in the game's picture and must not be thrown away with the other's.
-    Ptr<ID3D11DepthStencilView> otherTarget_;
-    Ptr<ID3D11ShaderResourceView> otherDepth_;
-    bool nativeIsComplete_{},otherIsCurrent_{};
+    bool nativeIsComplete_{};
     Ptr<ID3D11RasterizerState> cull_[6];
     std::vector<ProgramInput> programs_;
     UINT width_{},height_{};
@@ -95,27 +90,7 @@ class SurfaceReplay {
            FAILED(device_->CreateDepthStencilView(t.Get(),&z,&out)) ||
            FAILED(device_->CreateShaderResourceView(t.Get(),&v,&in))) return false;
         nativeDepth_.Reset();
-        otherTarget_.Reset();otherDepth_.Reset();
         target_=out;depth_=in;width_=w;height_=h;
-        return true;
-    }
-    bool otherPlane() {
-        if(otherTarget_ && otherDepth_) return true;
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width=width_;d.Height=height_;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
-        d.Format=DXGI_FORMAT_R32_TYPELESS;
-        d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
-        D3D11_DEPTH_STENCIL_VIEW_DESC z{};
-        z.Format=DXGI_FORMAT_D32_FLOAT;z.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
-        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-        v.Format=DXGI_FORMAT_R32_FLOAT;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
-        Ptr<ID3D11Texture2D> t;
-        if(FAILED(device_->CreateTexture2D(&d,nullptr,&t)) ||
-           FAILED(device_->CreateDepthStencilView(t.Get(),&z,&otherTarget_)) ||
-           FAILED(device_->CreateShaderResourceView(t.Get(),&v,&otherDepth_))) {
-            otherTarget_.Reset();otherDepth_.Reset();
-            return false;
-        }
         return true;
     }
     ProgramInput* binding(const Snapshot& s) {
@@ -180,15 +155,12 @@ public:
     ID3D11ShaderResourceView* nativeDepth() const {
         return !split ? nullptr : nativeIsComplete_ ? depth_.Get() : nativeDepth_.Get();
     }
-    // Null when every surface is drawn again or none is: then nothing lies hidden.
-    ID3D11ShaderResourceView* otherDepth() const {return split && otherIsCurrent_ ? otherDepth_.Get() : nullptr;}
-    unsigned otherDraws{};
     ID3D11ShaderResourceView* coverageDepth() const {return submitted?depth_.Get():nullptr;}
     ID3D11ShaderResourceView* render(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT w,UINT h,
         const std::vector<Snapshot>& draws,const StreamTicket* ticket=nullptr,ID3D11Buffer* stream=nullptr,
         const std::vector<uint8_t>& native={},ledger::SurfaceTags* tags=nullptr,
         const SurfacePages* prepared=nullptr) {
-        submitted=0;split=false;nativeIsComplete_=false;otherIsCurrent_=false;otherDraws=0;
+        submitted=0;split=false;nativeIsComplete_=false;
         if(!device || !ctx || !w || !h || w>4096 || h>4096 || draws.empty() || draws.size()>SurfaceLimits::draws) return nullptr;
         Ptr<ID3D11Device> owner;
         ctx->GetDevice(&owner);
@@ -259,18 +231,7 @@ public:
             }
             bind();
         }
-        const auto drawnAgain=submitted;
         pass(false);
-        // The few surfaces left to the game's picture once more, by themselves:
-        // a clear and their own depth-only draws, once per scene.
-        if(split && submitted>drawnAgain && otherPlane()) {
-            ctx->ClearDepthStencilView(otherTarget_.Get(),D3D11_CLEAR_DEPTH,1,0);
-            ctx->OMSetRenderTargets(0,nullptr,otherTarget_.Get());
-            for(size_t i=0;i<draws.size();++i)
-                if(!native[i] && submit(ctx,draws[i],ticket,stream,desc.ByteWidth,inputs,inputs.rows[i],ranged.Get()))
-                    ++otherDraws;
-            otherIsCurrent_=otherDraws!=0;
-        }
         return submitted?depth_.Get():nullptr;
     }
 };

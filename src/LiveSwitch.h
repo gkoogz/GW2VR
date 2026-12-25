@@ -64,10 +64,5 @@ inline LiveSwitch groundMarks{"ground-marks"};
 // every effect stays as the game painted it, laid at its own distance. For
 // telling in the game whether an effect is lost by being drawn again.
 inline LiveSwitch nativeEffects{"native-effects"};
-// An effect the add-on cannot draw again (unusual blend, stencil) that lies
-// behind one it can keeps the game's paint. Off: as before, that paint is
-// dropped with the effect in front. For telling in the game whether a ring
-// on the ground was lost that way.
-inline LiveSwitch paintUnderEffects{"paint-under-effects"};
 } // namespace switches
 } // namespace vr
