@@ -50,7 +50,6 @@ struct Desk final:Loop{
     Focus focus{};
     uint64_t strange{};                                      // since when something else is in front
     HWND stone{};
-    struct Kept{Id id{};HWND window{};bool maximized{};} kept[maxPanes]{}; // restored for us, and large before
 
     void set(Mode mode,Id id,Refusal why=Refusal::None) noexcept {
         if(mode==Mode::Using) {
@@ -207,14 +206,8 @@ struct Desk final:Loop{
     // A window that was minimized before goes back to that.
     void forget(const Request& r) noexcept {
         if(user.window && user.id==r.id)home();
-        bool large=false;
-        for(auto& k:kept)if(k.id==r.id) {large=k.maximized;k={};}
         if(!alive(r) || IsIconic(r.window) || root(GetForegroundWindow())==root(r.window))return;
-        WINDOWPLACEMENT p{sizeof p};
-        if(large && GetWindowPlacement(r.window,&p)) {
-            p.flags|=WPF_RESTORETOMAXIMIZED|WPF_ASYNCWINDOWPLACEMENT;p.showCmd=SW_SHOWMINNOACTIVE;
-            SetWindowPlacement(r.window,&p);
-        } else ShowWindowAsync(r.window,SW_SHOWMINNOACTIVE);
+        ShowWindowAsync(r.window,SW_SHOWMINNOACTIVE);
     }
 
     void home() noexcept {
@@ -260,11 +253,6 @@ struct Desk final:Loop{
         if(!same())return Refusal::Gone;
         if(!IsIconic(w))return Refusal::None;
         if(IsHungAppWindow(w))return Refusal::Hung;
-        // It comes back in its smaller size, because only a window in front
-        // may be shown at full size. When it goes, it is told what it was.
-        WINDOWPLACEMENT was{sizeof was};
-        if(GetWindowPlacement(w,&was) && (was.flags&WPF_RESTORETOMAXIMIZED))
-            for(auto& k:kept)if(!k.id || k.id==r.id) {k={r.id,w,true};break;}
         // Windows puts a restored window on top, although it does not become
         // the front window. A window that wants to be on top of everything
         // stays so: moving it would take that away from it.
