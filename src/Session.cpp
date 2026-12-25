@@ -188,8 +188,10 @@ struct Runtime {
     KeyboardSearch keyboard;
     bool passthrough{};
     unsigned openings{}; // eyes of this pair with the opening
+    bool deskAsked{};    // the first eye has settled it for this pair
     void openDesk(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
-        if(s.keyboard && passthrough && deskWindow.init(device.Get()))
+        if(s.keyboard && passthrough && deskWindow.init(device.Get()) &&
+           (std::exchange(deskAsked,true)?deskWindow.shown():deskWindow.wanted(seat,s.worldScale,s.keyboardPlace)))
             openings+=deskWindow.draw(ctx.Get(),rt,w,h,seat,s.worldScale,s.keyboardPlace);
     }
     FocusWatch focusWatch;
@@ -271,7 +273,7 @@ struct Runtime {
     }
     void init(LUID gameAdapter) {
         // Only what the runtime offers. All but the first are optional.
-        const char* ext[4]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+        const char* ext[6]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
         uint32_t extensions=1;
         XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
         strcpy_s(ci.applicationInfo.applicationName, "GW2VR");
@@ -283,18 +285,20 @@ struct Runtime {
         if(masks)ext[extensions++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
 #endif
         const uint32_t plain=extensions;
-        bool hands=false,clock=false;
+        bool hands=false,clock=false,sources=false;
         if(const auto names=extensionNames(xrEnumerateInstanceExtensionProperties)) {
             const auto offered=[&](const char* name) {return (' '+*names+' ').find(' '+std::string(name)+' ')!=std::string::npos;};
             hands=offered(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
             clock=hands && offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
+            sources=hands && offered(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
             if(hands)ext[extensions++]=XR_EXT_HAND_TRACKING_EXTENSION_NAME;
+            if(sources)ext[extensions++]=XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME;
             if(clock)ext[extensions++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
         }
         ci.enabledExtensionCount=extensions;
         auto created=xrCreateInstance(&ci,&instance);
         if(XR_FAILED(created) && extensions>plain) {
-            hands=clock=false;
+            hands=clock=sources=false;
             ci.enabledExtensionCount=plain;
             created=xrCreateInstance(&ci,&instance);
         }
@@ -322,7 +326,7 @@ struct Runtime {
         XrSystemId sys = XR_NULL_SYSTEM_ID;
         xr(xrGetSystem(instance, &si, &sys), "Find headset");
         xr(xrGetSystemProperties(instance, sys, &props), "Query headset");
-        if(hands)keyboard.bind(instance,sys,clock);
+        if(hands)keyboard.bind(instance,sys,clock,sources);
         uint32_t viewCount = 0;
         xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
             2, &viewCount, sizes), "Get headset eye dimensions");
@@ -1192,7 +1196,7 @@ void Session::run(LUID adapter) {
             // projected means a live world. staged is a head-tracked pair
             // that shows the map, a loading picture or a held scene.
             bool projected = false, staged = false, trackingLost = false, waitingForGame = false;
-            r.openings=0;
+            r.openings=0;r.deskAsked=false;
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
             const HWND gameWindow=gameWindow_.load();
             const auto focusNow=GetTickCount64();

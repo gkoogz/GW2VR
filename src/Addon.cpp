@@ -281,6 +281,7 @@ struct Addon {
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
     KeyFinder::Report reportedKeys{};
+    ULONGLONG reportedKeysAt{};
     unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
@@ -568,13 +569,14 @@ struct Addon {
             reportedMouse=true;
             api->Log(LOGL_INFO,title,line);
         }
-        if(const auto& k=display.keys;api->Log && (k.state!=reportedKeys.state || k.fits!=reportedKeys.fits)) {
+        if(const auto& k=display.keys;api->Log && (k.state!=reportedKeys.state || k.fits!=reportedKeys.fits ||
+           (k.heard!=reportedKeys.heard && GetTickCount64()-reportedKeysAt>=10000))) {
             // Counts only, never a key.
-            reportedKeys=k;
+            reportedKeys=k;reportedKeysAt=GetTickCount64();
             constexpr const char* states[]{"off","looking","found","no hands"};
-            char line[160];
-            snprintf(line,sizeof line,"Keyboard search %s. Presses used %u, accepted fits %u, inliers %u, moved %.1f cm.",
-                     states[unsigned(k.state)],k.used,k.fits,k.inliers,k.moved);
+            char line[200];
+            snprintf(line,sizeof line,"Keyboard search %s. Presses heard %u, without a hand in sight %u, used %u, accepted fits %u, inliers %u, moved %.1f cm.",
+                     states[unsigned(k.state)],k.heard,k.handless,k.used,k.fits,k.inliers,k.moved);
             api->Log(LOGL_INFO,title,line);
         }
         if(!display.extensions) reportedExtensions.reset();

@@ -19,7 +19,7 @@ class DeskWindow {
     Ptr<ID3D11BlendState> blend_;
     Ptr<ID3D11DepthStencilState> depth_;
     Ptr<ID3D11RasterizerState> raster_;
-    bool failed_{};
+    bool failed_{},shown_{};
 public:
     struct Constants {
         float right[4],up[4],back[4]; // eye axes, w holds the eye position
@@ -63,6 +63,28 @@ public:
         const float d=std::hypot(std::max(dx,0.f),std::max(dz,0.f))+std::min(std::max(dx,dz),0.f)-c.half[2];
         return std::clamp(-d/c.area[3],0.f,1.f);
     }
+    // Some part of the opening lies within `reach` (a tangent) of straight
+    // ahead. At the lower rim of the lens it is of no use to the player.
+    static bool inSight(const Constants& c,float reach) noexcept {
+        constexpr int side=32;
+        for(int y=0;y<side;++y)for(int x=0;x<side;++x) {
+            const float u=(x+.5f)/side,v=(y+.5f)/side;
+            const float tx=c.lens[0]+(c.lens[1]-c.lens[0])*u,ty=c.lens[3]+(c.lens[2]-c.lens[3])*v;
+            if(tx*tx+ty*ty<reach*reach && open(c,u,v)>0)return true;
+        }
+        return false;
+    }
+    // Asked once per pair, for its first eye. A runtime that streams to the
+    // headset (Steam Link) carries the camera view by keying out a colour,
+    // green, from the whole picture. So the opening is there, and the blend
+    // asked for, only while the player looks towards the keyboard: it opens
+    // about 36 degrees below the middle of the view and closes at 42.
+    bool wanted(const Eye& eye,float scale,const Place& place) noexcept {
+        Constants c{};
+        shown_=opening(eye,scale,place,c) && inSight(c,shown_?.90f:.73f);
+        return shown_;
+    }
+    bool shown() const noexcept {return shown_;}
     bool init(ID3D11Device* device) noexcept {
         if(ps_)return true;
         if(failed_ || !device)return false;
