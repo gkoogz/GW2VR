@@ -946,7 +946,8 @@ void lampBehind(Fixture& f) {
     };
     constexpr float neutral=38.f/255;
     constexpr int plain=0x50;
-    auto finished=[&](float l) {return int(std::lround(std::clamp(plain*l/neutral,0.f,255.f)));};
+    float follows=1; // the share of the colour that is not haze
+    auto finished=[&](float l) {return int(std::lround(std::clamp(plain*(1+follows*(l/neutral-1)),0.f,255.f)));};
     auto test=[&](const std::shared_ptr<const NormalTicket>& records,ID3D11ShaderResourceView* maps,bool on) {
         vr::LiveSwitch::set("true-light",on);
         auto& info=f.frame.info;
@@ -993,11 +994,15 @@ void lampBehind(Fixture& f) {
     const std::shared_ptr<const NormalTicket> shadowed=std::make_shared<NormalTicket>(shaded);
     const double guess=test(ticket,nullptr,false),known=test(ticket,nullptr,true);
     const double guessShade=test(shadowed,shadow.Get(),false),knownShade=test(shadowed,shadow.Get(),true);
+    follows=.4f;
+    const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
+    std::printf("In haze guessed %.1f, worked out %.1f. ",misty,mistyKnown);
     std::printf("Wall behind a figure, mean error of 255: beside a lamp guessed %.1f, worked out %.1f. "
                 "Across a shadow's edge %.1f and %.1f.\n",guess,known,guessShade,knownShade);
     vr::LiveSwitch::set("true-light",before);
     f.frame=saved;f.rgb=rgb;f.depth=depths;
     expect(known<4 && known<.4*guess,"The lamp does not light the wall behind the figure");
+    expect(mistyKnown<4 && mistyKnown<.5*misty,"The haze in front of the wall was lit as if it were wall");
     expect(knownShade<6 && knownShade<.5*guessShade,"The sun's shadow does not reach behind the figure");
 }
 void stationaryReference(Fixture& f) {
