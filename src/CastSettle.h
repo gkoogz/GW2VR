@@ -46,6 +46,11 @@ struct CastPoint {
     PresentedPick point{};
     LPARAM pixel{};
     ULONGLONG since{},until{};
+    // The player clicked while the ground was held. The game picks what is
+    // under the pointer once per frame, so this click waits for its hover.
+    static constexpr ULONGLONG catchUp=62;
+    ULONGLONG clicked{};
+    void click(ULONGLONG now) noexcept {if(live(now))clicked=now;clear();}
     void aim(const PresentedPick& p,LPARAM at,ULONGLONG now) noexcept {
         point=p;pixel=at;since=now;until=now+hold;
     }

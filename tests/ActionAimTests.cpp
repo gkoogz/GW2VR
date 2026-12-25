@@ -410,9 +410,26 @@ int main(){
         stray();
         const auto held=last(drain());
         REQUIRE(castPoint.until && same(held,lastHover.load()) && !same(held,spot));
-        physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));drain();
-        Sleep(70);pickFrame(w,GetTickCount64());drain();
+        // The game picks once per frame. It gets the new place first, the
+        // button only after it has drawn with it, and both edges in order.
+        pickFrame(w,GetTickCount64());
+        const auto buttons=[](const std::vector<MSG>& all) {
+            std::string out;
+            for(const auto& m:all)if(m.message==WM_LBUTTONDOWN)out+='v';else if(m.message==WM_LBUTTONUP)out+='^';
+            return out;
+        };
+        physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));
+        const auto early=drain();
+        REQUIRE(buttons(early).empty() && !early.empty() && !same(last(early),held));
+        physicalLeft=false;REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));
+        REQUIRE(buttons(drain()).empty());
+        Sleep(70);pickFrame(w,GetTickCount64());
+        REQUIRE(buttons(drain())=="v^");
         REQUIRE(!castPoint.until && !same(lastHover.load(),held));
+        // The next click has nothing to wait for.
+        pickFrame(w,GetTickCount64());
+        physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));
+        REQUIRE(buttons(drain())=="v");
         physicalLeft=false;REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();
     }
     for(int reason=0;reason<5;++reason) {
