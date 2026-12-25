@@ -375,6 +375,9 @@ int main() {
         work.gpu=ms==1062.5?15.f:ms==1075?5.f:0.f;
         if(ms==1062.5 || ms==1075) work.packet={15,2,2,ms==1075?4.f:6.f};
         if(ms==1062.5) work.packet.evidence.fit={15,12,10,0,10,1,.23f,.87f};
+        // A scene is taken into use; its builder ran for part of that time.
+        if(ms==1087.5) {work.packet.adopt=20.f;work.packet.build=6.f;}
+        if(ms==1100) {work.packet.adopt=30.f;work.packet.build=10.f;}
         if(ms==1075) work.packet.evidence.fit={11,11,10,2,10,0,0,0};
         if(ms==1100) work.packet.evidence.held=3;
         return pace.pair(result,ms,period,generation,scene,scene>10?4.f:3.7f,4.f,scene==8,scene*3,work);
@@ -396,6 +399,8 @@ int main() {
        result.maxSceneGap!=62.5f || result.imports!=2 || result.averageImport.upload!=5.f ||
        result.maxImport.upload!=6.f || result.averageImport.fence!=15.f || result.serial!=1)
         return 24;
+    if(result.adoptions!=2 || result.averageImport.adopt!=25.f || result.maxImport.adopt!=30.f ||
+       result.averageImport.build!=8.f || result.maxImport.build!=10.f) return 49;
     if(result.evidence.fit.examined!=26 || result.evidence.supported!=2 || result.evidence.held!=3 ||
        result.evidence.fit.corrected!=1 || result.evidence.fit.degrees!=.87f) return 25;
     if(frame(6010,0) || frame(6009,3) || frame(7000,4,10,5) || frame(8000,5) ||

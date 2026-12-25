@@ -872,7 +872,8 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         // Shown as it is by default, and still counted for the log.
         expect(!lab::withholdDisputed && send(false),"Disputed scenes are withheld by default");
         const auto usual=observe(session);
-        unsigned conflicts=0,withheld=0,serial=session.status().pacing.serial;
+        unsigned conflicts=0,withheld=0,serial=session.status().pacing.serial,adoptions=0;
+        float builder=0,longestBuild=0,longestAdopt=0;
         for(unsigned i=0;i<4;++i) expect(send(true),"A disputed scene was withheld by default");
         const auto shifted=observe(session);
         expect(shifted.left!=usual.left && shifted.right!=usual.right,"The disputed scene was not the one on display");
@@ -883,9 +884,15 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
             if(window.serial==serial) continue;
             serial=window.serial;
             conflicts=window.evidence.fit.conflict;withheld=window.evidence.fit.withheld;
+            adoptions=window.adoptions;builder=window.averageImport.build;
+            longestBuild=window.maxImport.build;longestAdopt=window.maxImport.adopt;
         }
-        std::printf("Disputed %u, withheld %u.\n",conflicts,withheld);
+        std::printf("Disputed %u, withheld %u. Scenes taken into use %u, builder mean %.2f peak %.2f ms, longest hand-over %.2f ms.\n",
+                    conflicts,withheld,adoptions,builder,longestBuild,longestAdopt);
         expect(conflicts && conflicts<=4 && !withheld,"Disputed scenes are missing from the log");
+        // The builder's own time is part of the hand-over it belongs to.
+        expect(adoptions && builder>0 && longestBuild>=builder && longestBuild<=longestAdopt,
+               "The builder's own time is missing from the log");
         std::puts("PASS: disputed scenes are shown and counted by default.");
     }
     // With the switch on keep the previous pair, but never for more than

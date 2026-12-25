@@ -196,6 +196,7 @@ public:
 class Eyes {
     friend struct vr::NameCoverTest;
     RetiredBatch retiredBatch_,withheldBatch_;
+    std::atomic<float> buildMs_{}; // the last builder's own time; declared before pending_ to outlive the builder
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
 #endif
@@ -485,16 +486,18 @@ class Eyes {
                 auditBuild_=GetTickCount64();
 #endif
                 pending_=std::async(std::launch::async,[dev,clip,programs=programs_,positions=pendingSurfaces_.positions,
-                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_)
+                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_),built=&buildMs_
 #ifdef GW2VR_EYE_AUDIT
                     ,finished=&auditFinished_
 #endif
                 ]() mutable {
+                    const auto from=monotonicMs();
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
+                    built->store(float(monotonicMs()-from),std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif
@@ -878,6 +881,7 @@ public:
                         sequence_=building_;stats_=incomingStats_;
                         stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
+                        lastImport_.build=buildMs_.load(std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
                         if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {
                             FILE* file=nullptr;
