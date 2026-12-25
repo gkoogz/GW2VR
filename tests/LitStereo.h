@@ -4039,7 +4039,7 @@ private:
     bool loadTrueLight(ID3D11DeviceContext* ctx,const Sample& frame,const ShineInput& sample) {
         const auto& f=frame.info;
         if(!switches::trueLight.on() || !sample.lamps || !sample.lamps->sunKnown || !sample.lamps->lampsKnown ||
-           !sample.valid(f.lens.tanX,f.lens.tanY) || !planes_.valid ||
+           !sample.light || !sample.field.fits(f.lens.tanX,f.lens.tanY) || !(sample.center[3]>0 && sample.center[3]<=1) || !planes_.valid ||
            format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) return false;
         const auto& t=*sample.lamps;
         const auto& s=t.sun;
