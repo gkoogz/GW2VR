@@ -13,6 +13,9 @@
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
 #include "LabEyes.h"
+#ifdef GW2VR_RIG
+#include "rig/Rig.h"
+#endif
 #endif
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
@@ -1087,6 +1090,19 @@ struct Runtime {
 #endif
                 }
             });
+#ifdef GW2VR_RIG
+            if(!i && inspecting) {
+                rig::Drawn drawn;
+                const auto& e=materialEyes.placed(0);
+                std::copy_n(e.orientation,4,drawn.eye);std::copy_n(e.position,3,drawn.eye+4);
+                drawn.eye[7]=e.left;drawn.eye[8]=e.right;drawn.eye[9]=e.down;drawn.eye[10]=e.up;
+                const auto c=materialEyes.seat().source;
+                std::copy_n(c.position,3,drawn.camera);std::copy_n(c.front,3,drawn.camera+3);std::copy_n(c.up,3,drawn.camera+6);
+                drawn.camera[9]=c.fov;drawn.camera[10]=c.aspect;
+                drawn.scene=lab::shown.load();
+                rig::eyeDrawn(ctx.Get(),materialEyes.depth(),drawn);
+            }
+#endif
             submitEye(views[i],poses[i],target);
             // The GPU draws the left eye while the right one is recorded.
             if(!i) early=EarlyFlush::left(ctx.Get());

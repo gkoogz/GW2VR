@@ -106,14 +106,14 @@ std::atomic<double> sessionHz{80};
 char firstFault[160]{};
 
 // ---- Saving eye pairs
-struct Meta { uint64_t frame{}; double ms{}; double head[6]{}; Layer layer{}; unsigned eyes{},level{}; unsigned sourceW{},sourceH{}; };
+struct Meta { uint64_t frame{}; double ms{}; Drawn drawn;bool exact{}; double head[6]{}; Layer layer{}; unsigned eyes{},level{}; unsigned sourceW{},sourceH{}; };
 struct Slot {
     std::atomic<int> state{0}; // 0 free, 1 copying (OpenXR thread), 2 ready, 3 reading (worker)
     ComPtr<ID3D11Texture2D> texture[2];
     HANDLE shared[2]{};
     ComPtr<ID3D11Query> done;
     unsigned width[2]{},height[2]{},count{};
-    DXGI_FORMAT format{};
+    DXGI_FORMAT format{},second{};
     uint64_t version{};
     Meta meta;
     // Worker only.
@@ -134,11 +134,26 @@ struct Capture {
     uint64_t versions{};
     double nextAt{};
     bool broken{};
+    // Exact recording: the depth of the left eye of the pair being drawn.
+    ComPtr<ID3D11Texture2D> depth;
+    Drawn drawn;
+    bool fresh{};
 };
 Capture& capture=*new Capture; // never freed: the game may end at any moment
 std::atomic<int> want{},everyMs{},scalePercent{50};
 std::atomic<uint64_t> taken{},saved{},dropped{},failed{},busySkips{};
 char lastFile[64]{};
+
+// ---- Exact recording: every pair in a row, one cut-out of the left eye with
+// its depth, nothing compressed. Kept in memory, written when it is complete.
+struct Take {
+    std::atomic<int> left{};          // pairs still to copy
+    std::atomic<unsigned> x{},y{},w{},h{};
+    std::atomic<bool> done{};         // all copied, the worker writes the file
+    std::string name;                 // worker only from here
+    std::vector<std::pair<Meta,std::vector<uint8_t>>> pairs;
+    double lastAt{};
+} take;
 
 unsigned levelFor(int percent) {return percent>=75?0u:percent>=37?1u:percent>=18?2u:3u;}
 
@@ -159,10 +174,12 @@ void releaseSession() { // gate held
     c.adapter.Reset();
     c.device=nullptr;
     c.broken=false;
+    c.depth.Reset();c.fresh=false;
 }
 
-bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned* w,const unsigned* h,unsigned count) {
-    bool same=s.format==format && s.count==count && s.done;
+bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned* w,const unsigned* h,unsigned count,DXGI_FORMAT second=DXGI_FORMAT_UNKNOWN) {
+    if(!second) second=format;
+    bool same=s.format==format && s.second==second && s.count==count && s.done;
     for(unsigned e=0;e<count;++e) same=same && s.texture[e] && s.width[e]==w[e] && s.height[e]==h[e];
     if(same) return true;
     for(auto& t:s.texture) t.Reset();
@@ -170,7 +187,7 @@ bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned*
     for(unsigned e=0;e<count;++e) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w[e];d.Height=h[e];d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
-        d.Format=format;
+        d.Format=e?second:format;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         d.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
         ComPtr<IDXGIResource> resource;
@@ -180,7 +197,7 @@ bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned*
     }
     D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
     if(FAILED(device->CreateQuery(&q,&s.done))) return false;
-    s.format=format;s.count=count;
+    s.format=format;s.second=second;s.count=count;
     s.version=capture.versions+=2;
     return true;
 }
@@ -200,6 +217,35 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     bool ready=false;
     for(auto& s:c.slots) if(s.state.load()==1 && c.context->GetData(s.done.Get(),nullptr,0,0)==S_OK) {s.state=2;ready=true;}
     if(ready) wake.notify_one();
+    if(take.left.load()>0 && layer==Projection && eyes[0].texture && c.fresh && c.depth && !c.broken) {
+        c.fresh=false;
+        const unsigned x=std::min(take.x.load(),eyes[0].width-1),y=std::min(take.y.load(),eyes[0].height-1);
+        const unsigned w[2]{std::min(take.w.load(),eyes[0].width-x),std::min(take.w.load(),eyes[0].width-x)};
+        const unsigned h[2]{std::min(take.h.load(),eyes[0].height-y),std::min(take.h.load(),eyes[0].height-y)};
+        const unsigned pool=unsigned(std::clamp<size_t>((768u<<20)/(size_t(w[0])*h[0]*8),4,poolLimit));
+        Slot* slot=nullptr;
+        for(unsigned i=0;i<pool && !slot;++i) if(c.slots[i].state.load()==0) slot=&c.slots[i];
+        D3D11_TEXTURE2D_DESC source{};
+        eyes[0].texture->GetDesc(&source);
+        if(!slot) ++dropped;
+        else if(!prepareSlot(*slot,device,source.Format,w,h,2,DXGI_FORMAT_R32_FLOAT)) {++failed;c.broken=true;}
+        else {
+            const UINT ex=UINT(eyes[0].x)+x,ey=UINT(eyes[0].y)+y;
+            const D3D11_BOX color{ex,ey,0,ex+w[0],ey+h[0],1},depth{x,y,0,x+w[0],y+h[0],1};
+            c.context->CopySubresourceRegion(slot->texture[0].Get(),0,0,0,0,eyes[0].texture,0,&color);
+            c.context->CopySubresourceRegion(slot->texture[1].Get(),0,0,0,0,c.depth.Get(),0,&depth);
+            c.context->End(slot->done.Get());
+            auto& m=slot->meta;
+            m={};
+            m.frame=frames[1].load()+frames[2].load()+frames[3].load();
+            m.ms=now;m.layer=layer;m.eyes=1;m.exact=true;m.drawn=c.drawn;
+            m.sourceW=eyes[0].width;m.sourceH=eyes[0].height;
+            for(int i=0;i<6;++i) m.head[i]=shownHead[i].load();
+            slot->state=1;
+        }
+        if(--take.left==0) take.done=true;
+        return;
+    }
     if(want.load()<=0 || !count || !eyes[0].texture || now<c.nextAt) return;
     if(c.broken) {want=0;++failed;return;}
     const int every=everyMs.load();
@@ -247,6 +293,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     }
     c.context->End(slot->done.Get());
     auto& m=slot->meta;
+    m.exact=false;
     m.frame=frames[1].load()+frames[2].load()+frames[3].load();
     m.ms=now;m.layer=layer;m.eyes=count;m.level=level;
     m.sourceW=eyes[0].width;m.sourceH=eyes[0].height;
@@ -258,7 +305,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
 struct Reader {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11Texture2D> staging;
+    ComPtr<ID3D11Texture2D> staging,depth;
     D3D11_TEXTURE2D_DESC stagingDesc{};
     ComPtr<IWICImagingFactory> wic;
     uint64_t number{};
@@ -338,14 +385,14 @@ void drain() {
         if(s.state.load()!=2) continue;
         Meta meta;
         unsigned w[2]{},h[2]{},count=0;
-        DXGI_FORMAT format{};
+        DXGI_FORMAT format{},second{};
         HANDLE shared[2]{};
         uint64_t version=0;
         ComPtr<IDXGIAdapter> adapter;
         {
             std::lock_guard guard(capture.gate);
             if(s.state.load()!=2) continue; // the session went meanwhile
-            meta=s.meta;count=s.count;format=s.format;version=s.version;
+            meta=s.meta;count=s.count;format=s.format;second=s.second;version=s.version;
             for(unsigned e=0;e<count;++e) {w[e]=s.width[e];h[e]=s.height[e];shared[e]=s.shared[e];}
             adapter=capture.adapter;
             s.state=3;
@@ -362,6 +409,42 @@ void drain() {
             if(ok) s.openedVersion=version;
         }
         if(!ok) {s.state=0;++failed;continue;}
+        if(meta.exact) {
+            std::vector<uint8_t> raw(size_t(w[0])*h[0]*8);
+            for(unsigned e=0;e<2 && ok;++e) {
+                auto& d=reader.stagingDesc;
+                auto& staging=e?reader.depth:reader.staging;
+                D3D11_TEXTURE2D_DESC now{};
+                if(staging) staging->GetDesc(&now);
+                const auto wanted=e?second:format;
+                if(!staging || now.Width!=w[e] || now.Height!=h[e] || now.Format!=wanted) {
+                    now={};
+                    now.Width=w[e];now.Height=h[e];now.MipLevels=now.ArraySize=now.SampleDesc.Count=1;now.Format=wanted;
+                    now.Usage=D3D11_USAGE_STAGING;now.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                    staging.Reset();
+                    ok=SUCCEEDED(reader.device->CreateTexture2D(&now,nullptr,&staging));
+                    if(!ok) break;
+                }
+                if(!e) d=now;
+                reader.context->CopyResource(staging.Get(),s.opened[e].Get());
+            }
+            for(unsigned e=0;e<2 && ok;++e) {
+                auto& staging=e?reader.depth:reader.staging;
+                D3D11_MAPPED_SUBRESOURCE map{};
+                ok=SUCCEEDED(reader.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
+                if(!ok) break;
+                for(unsigned y=0;y<h[e];++y)
+                    std::memcpy(raw.data()+(size_t(e)*h[0]+y)*w[0]*4,static_cast<const uint8_t*>(map.pData)+size_t(y)*map.RowPitch,size_t(w[0])*4);
+                reader.context->Unmap(staging.Get(),0);
+            }
+            s.state=0;
+            if(!ok) {++failed;continue;}
+            meta.sourceW=meta.sourceW<<16|w[0];meta.sourceH=meta.sourceH<<16|h[0];
+            meta.level=format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || format==DXGI_FORMAT_B8G8R8A8_UNORM;
+            take.pairs.emplace_back(meta,std::move(raw));
+            take.lastAt=nowMs();
+            continue;
+        }
         unsigned width=0,height=0;
         for(unsigned e=0;e<count;++e) {width+=w[e];height=std::max(height,h[e]);}
         std::vector<uint8_t> bgr(size_t(width)*height*3);
@@ -428,6 +511,35 @@ void drain() {
     }
 }
 
+// The raw pixels one pair after the other (colour, then depth) and a text
+// file with one line of numbers per pair.
+void writeTake() {
+    auto& t=take;
+    if(!t.done.load() || t.pairs.empty() || nowMs()-t.lastAt<400) return;
+    t.done=false;
+    std::sort(t.pairs.begin(),t.pairs.end(),[](const auto& a,const auto& b){return a.first.frame<b.first.frame;});
+    const fs::path to=L"F:/GW2VR/motion";
+    std::error_code ec;
+    fs::create_directories(to,ec);
+    FILE *pixels=nullptr,*text=nullptr;
+    const std::string part=t.name+".part";
+    if(!_wfopen_s(&pixels,(to/(t.name+".bin")).c_str(),L"wb") && pixels && !_wfopen_s(&text,(to/part).c_str(),L"w") && text) {
+        for(const auto& [m,raw]:t.pairs) {
+            std::fwrite(raw.data(),1,raw.size(),pixels);
+            std::fprintf(text,"%llu %.3f %u %u %u %u %u %u %u %u",static_cast<unsigned long long>(m.frame),m.ms,m.drawn.scene,
+                m.sourceW&65535,m.sourceH&65535,take.x.load(),take.y.load(),m.sourceW>>16,m.sourceH>>16,m.level);
+            for(double v:m.head) std::fprintf(text," %.5f",v);
+            for(float v:m.drawn.eye) std::fprintf(text," %.9g",v);
+            for(float v:m.drawn.camera) std::fprintf(text," %.9g",v);
+            std::fputc('\n',text);
+        }
+    } else ++failed;
+    if(pixels) std::fclose(pixels);
+    if(text) {std::fclose(text);fs::rename(to/part,to/(t.name+".txt"),ec);}
+    {std::lock_guard guard(stateLock);std::snprintf(lastFile,sizeof lastFile,"%.40s (%zu exact)",t.name.c_str(),t.pairs.size());}
+    std::vector<std::pair<Meta,std::vector<uint8_t>>>().swap(t.pairs);
+}
+
 // ---- Worker: control file
 struct Control { FILETIME written{}; DWORD size{~0u}; unsigned applied{},errors{}; char lastError[96]{}; char at[16]{}; bool seen{}; } control;
 
@@ -479,6 +591,22 @@ bool command(const std::vector<std::string>& t) {
         number(t,i+1,degrees);number(t,i+2,seconds);number(t,i+3,cycles);
         if(seconds<=0 || cycles<=0) return false;
         head.add({Motion::Wave,1,now,seconds*1000*cycles,degrees,seconds*1000});
+        return true;
+    }
+    if(word=="wave") { // wave <axis> <amplitude> <seconds per cycle> <cycles>
+        const int axis=i+1<t.size()?axisOf(t[i+1]):-1;
+        if(axis<0 || !number(t,i+2,a) || !number(t,i+3,b) || !number(t,i+4,c) || b<=0 || c<=0) return false;
+        head.add({Motion::Wave,axis,now,b*1000*c,a,b*1000});
+        return true;
+    }
+    if(word=="record") { // record <name> <pairs> <x> <y> <width> <height>
+        double n=0,x=0,y=0;
+        if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) || !number(t,i+5,a) || !number(t,i+6,b)) return false;
+        if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.left.load()>0 || take.done.load()) return false;
+        for(const char ch:t[i+1]) if(!std::isalnum(static_cast<unsigned char>(ch)) && ch!='-' && ch!='_') return false;
+        take.name=t[i+1];take.pairs.clear();
+        take.x=unsigned(x);take.y=unsigned(y);take.w=unsigned(a);take.h=unsigned(b);
+        take.left=int(n);
         return true;
     }
     if(word=="lean") {
@@ -696,6 +824,7 @@ void work() {
         try {
             if(now-lastControl>=200) {lastControl=now;pollControl();}
             drain();
+            writeTake();
             if(now-lastStatus>=1000 || statsNow.exchange(false)) {lastStatus=now;writeStatus(now);}
         } catch(...) {}
     }
@@ -782,6 +911,28 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     if(now>pace.wakeAt+pace.period) ++late;
     ++frames[layer];
     if(device) snapshot(device,layer,eyes,count,now);
+}
+void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn) {
+    if(take.left.load()<=0 || !ctx || !depth) return;
+    auto& c=capture;
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> from;
+    depth->GetResource(&resource);
+    if(FAILED(resource.As(&from))) return;
+    D3D11_TEXTURE2D_DESC d{},have{};
+    from->GetDesc(&d);
+    if(d.SampleDesc.Count!=1) return;
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=0;d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;
+    if(c.depth) c.depth->GetDesc(&have);
+    if(!c.depth || have.Width!=d.Width || have.Height!=d.Height || have.Format!=d.Format) {
+        ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        c.depth.Reset();
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&c.depth))) return;
+    }
+    ctx->CopyResource(c.depth.Get(),from.Get());
+    c.drawn=drawn;
+    c.fresh=true;
 }
 void sessionClosed() {
     std::lock_guard guard(capture.gate);

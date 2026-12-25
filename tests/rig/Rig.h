@@ -8,6 +8,8 @@
 #include <cstdint>
 struct ID3D11Device;
 struct ID3D11Texture2D;
+struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
 namespace rig {
 struct Config {
     unsigned width=3036,height=3036;   // recommended, per eye (Steam Frame, play-1224 logs)
@@ -36,6 +38,11 @@ Wake waitFrame();     // sleeps until the next refresh of the simulated display
 Pose headAt(int64_t time); // where the script will have the head then
 void endFrame(ID3D11Device*,Layer,const Eye* eyes,unsigned count);
 void sessionClosed(); // before the device goes
+// The left eye of a pair as it was really drawn, on the thread that calls
+// OpenXR, right after the draw: its depth, its place in the frame of the
+// game camera of its scene, that camera, and the number of the scene.
+struct Drawn { float eye[11]{},camera[11]{}; unsigned scene{}; };
+void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&);
 void fault(const char* function,int line,const char* text);
 
 // The add-on, once per finished game frame. Numbers it already counts.
