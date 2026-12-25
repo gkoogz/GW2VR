@@ -182,7 +182,7 @@ void Settings::clamp() {
     iconX=safe(iconX,-8000.f,8000.f,0.f);
     iconY=safe(iconY,-8000.f,8000.f,0.f);
     interfaceScale=safe(interfaceScale,.5f,4.f,1.f);
-    if(aimLead>2) aimLead=defaults.aimLead;
+    if(aimLead>3) aimLead=defaults.aimLead;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);
     cursorSpeed=safe(cursorSpeed,50.f,300.f,defaults.cursorSpeed);

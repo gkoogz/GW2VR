@@ -79,6 +79,49 @@ void accuracy() {
     }
     std::printf("Mean %.3f m without and %.3f m with one frame of prediction.\n",base/n,ahead/n);
 }
+// A cast while the head turns. The add-on's own drag turned the camera at a
+// steady rate and is let go with the key, so the game's smoothing carries
+// the camera on by a shrinking step per frame. Nobody knows yet whether the
+// pixel's camera is the newest or one frame old, nor whether the game takes
+// the key in its next frame or the one after: all four, at two measured
+// smoothings and the three rates asked for. Miss on the ground, 12 m boom.
+void released() {
+    constexpr double frame=28;
+    double sum[4]{},worstGain=0;
+    unsigned cases=0;
+    for(double rate:{15.,60.,120.}) {
+        std::printf("Head turn %3.0f deg/s, drag let go at the key. Miss in m with 0 / 1 / 2 frames ahead:",rate);
+        for(double blend:{.335,.46}) for(int stale:{0,1}) for(int resolve:{1,2}) {
+            constexpr int key=40;
+            const double step=rate*rad*frame*.001;
+            const auto yawAt=[&](int i) {
+                if(i<=key)return i*step;
+                double yaw=key*step,glide=step;
+                for(int j=key;j<i;++j) {glide*=1-blend;yaw+=glide;}
+                return yaw;
+            };
+            AimLead lead;
+            for(int i=0;i<=key-stale;++i)lead.sample(i*frame,view(yawAt(i),-.42,2100,-1400),3);
+            const auto game=view(yawAt(key+resolve),-.42,2100,-1400);
+            double m[3];
+            for(unsigned n=0;n<3;++n) {m[n]=miss(lead.at(lead.lead(n)),game);sum[n]+=m[n];}
+            std::printf("  %.2f/%.2f/%.2f",m[0],m[1],m[2]);
+            // One frame ahead is not worse than none, whatever is true. It
+            // only draws level where the newest camera made the pixel, the
+            // game takes the key at once and the camera brakes hardest.
+            REQUIRE(m[1]<m[0]*1.03);
+            worstGain=std::max(worstGain,m[1]/m[0]);
+            ++cases;
+        }
+        std::puts("");
+    }
+    std::printf("Mean of %u cases: %.3f m with none, %.3f m with one frame, %.3f m with two. One frame leaves at most %.0f%% of the miss.\n",
+                cases,sum[0]/cases,sum[1]/cases,sum[2]/cases,100*worstGain);
+    REQUIRE(sum[1]<.5*sum[0]);
+    // The menu: Automatic is one frame unless the rig switches it off.
+    REQUIRE(AimLead::frames(0,true)==1 && AimLead::frames(0,false)==0 && AimLead::frames(1,false)==1 &&
+            AimLead::frames(2,true)==2 && AimLead::frames(3,true)==0);
+}
 // The game does not always move its camera between two reports.
 void repeats() {
     AimLead lead;
@@ -160,9 +203,27 @@ void drift() {
     log.sample(cast,from,9000);log.sample(cast,from,9025);
     REQUIRE(a.count==5);
     std::printf("Cast log: median %.3f m %.2f deg, peak %.3f m.\n",a.median(a.metres),a.median(a.degrees),a.peakMetres);
+    // The first came from a camera at rest. The other four were made while
+    // it turned: its step before the key, then the same two distances.
+    const auto& t=log.before;
+    REQUIRE(t.count==4 && log.turn[0].count==4 && log.turn[1].count==4);
+    REQUIRE(std::abs(t.median(t.degrees)-std::cos(.4f))<.02f && t.peakDegrees<1);
+    REQUIRE(std::abs(log.turn[0].median(log.turn[0].degrees)-a.median(a.degrees))<.001f &&
+            log.turn[0].peakMetres==a.peakMetres);
+    // A cast from a camera at rest is not among them, and a repeated report
+    // is no rest.
+    CastDrift still;
+    for(int i=0;i<4;++i)still.sample({},from,i*25.);
+    still.sample({1,PointerCamera::capture(from),{0,0,20}},from,100);
+    still.sample({1,PointerCamera::capture(from),{0,0,20}},view(rad,-.4,2100,-1400),125);
+    REQUIRE(still.lag[0].count==1 && !still.before.count && !still.turn[0].count);
+    CastDrift repeat;
+    for(int i=0;i<6;++i)repeat.sample({},view((i/2)*rad,-.4,2100,-1400),i*12.);
+    repeat.sample({1,PointerCamera::capture(from),{0,0,20}},view(3*rad,-.4,2100,-1400),72);
+    REQUIRE(repeat.before.count==1 && repeat.turn[0].count==1);
 }
 } // namespace
 int main() {
-    unchanged();accuracy();repeats();limits();drift();
+    unchanged();accuracy();released();repeats();limits();drift();
     std::puts("PASS: 0 changes nothing, 1 follows a game that is one frame late, stops, cuts, noise, limits and the cast log.");
 }

@@ -259,7 +259,7 @@ struct Addon {
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         castDrift.sample(axis::castView.load(),world.camera,ms);
         aimAhead.sample(ms,world.camera,rig.generation);
-        const double lead=aimAhead.lead(settings.aimLead);
+        const double lead=aimAhead.lead(AimLead::frames(settings.aimLead,switches::aimAhead.on()));
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
@@ -1004,10 +1004,17 @@ struct Addon {
                     if(castDrift.lag[0].count) {
                         const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
                         snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
-                            n.count,settings.aimLead,aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
+                            n.count,AimLead::frames(settings.aimLead,switches::aimAhead.on()),aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
+                        if(const auto& b=castDrift.before;b.count) {
+                            const auto& t=castDrift.turn[0];const auto& u=castDrift.turn[1];
+                            snprintf(msg,sizeof msg,"Cast camera while it turned. Casts %u. The camera turned a median of %.2f deg in the frame before the key (peak %.2f). The pixel's camera against the next: median %.2f m %.2f deg, peak %.2f m. One later: median %.2f m %.2f deg, peak %.2f m.",
+                                b.count,b.median(b.degrees),b.peakDegrees,t.median(t.metres),t.median(t.degrees),t.peakMetres,
+                                u.median(u.metres),u.median(u.degrees),u.peakMetres);
+                            api->Log(LOGL_INFO,title,msg);
+                        }
                     }
                     if(a.unavailable) {
                         snprintf(msg,sizeof msg,"Pointer gaps. Invalid field %u (empty %u), missing hand %u, projection %u, queue %u.",
