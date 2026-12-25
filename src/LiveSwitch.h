@@ -107,5 +107,11 @@ inline LiveSwitch castToFeet{"cast-to-feet"};
 // The game reads where a ground skill goes about 300 ms after the key. Keep
 // the aimed ground under its cursor until then. 0: the cursor moves on.
 inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
+// The game does not take our press for the camera although its cursor shows:
+// after it was in the background it does not know where the pointer is until
+// that moves. On: after three such presses with the pointer at rest it is told
+// once more where the pointer stands, without a button. Starts off until the
+// game has shown that this wakes it.
+inline LiveSwitch wakePointer{"wake-pointer",false};
 } // namespace switches
 } // namespace vr

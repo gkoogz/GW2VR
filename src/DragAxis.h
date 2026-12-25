@@ -1702,8 +1702,23 @@ inline void followTip(HWND w) noexcept {
     if(hoverPending.compare_exchange_strong(free,w) &&
        !PostMessageW(w,gazeMessage,updateHover,0))hoverPending=nullptr;
 }
+// The same message although nothing moved, for a game that has forgotten where
+// its pointer is. The pointer stays where it stands and nothing is pressed.
+inline std::atomic<bool> hoverAgain{};
+inline bool wakePointer(HWND w) noexcept {
+    if(!w || !messages || !gazeMessage || gameWindow!=w || !worldPointer || settleDue || orbitWindow.load() ||
+       actions.current(w,GetTickCount64()) || releaseQueued || queuedMotion || grip.owns(w) ||
+       turning() || !active(w))return false;
+    hoverAgain=true;
+    HWND free{};
+    if(!hoverPending.compare_exchange_strong(free,w))return true; // one is on its way
+    if(PostMessageW(w,gazeMessage,updateHover,0))return true;
+    hoverPending=nullptr;hoverAgain=false;
+    return false;
+}
 inline void refreshHover(HWND w,MSG& msg) noexcept {
     auto expected=w;
+    const bool again=hoverAgain.exchange(false);
     if(!hoverPending.compare_exchange_strong(expected,nullptr) ||
        !active(w) || !worldPointer || releaseQueued || queuedMotion || settleDue ||
        actions.current(w,GetTickCount64()) || pendingMouse.first.hwnd ||
@@ -1735,7 +1750,7 @@ inline void refreshHover(HWND w,MSG& msg) noexcept {
     point.lParam=MAKELPARAM(p.x,p.y);
     if(!mapHover(w,point))return;
     const auto old=lastHover.load();
-    if(point.lParam!=MAKELPARAM(old.x,old.y))msg=point;
+    if(again || point.lParam!=MAKELPARAM(old.x,old.y))msg=point;
 }
 inline void orbitMessage(MSG& msg,HWND window) noexcept {
     const auto token=msg.wParam;
@@ -2666,7 +2681,7 @@ inline void enableFor(HWND window) noexcept {
         actions.gameplay=false;
         leftStart={};leftOrbit.clear();
         grip.native=false;grip.allow(false);grip.clear(gameWindow.load());
-        hoverPending=nullptr;
+        hoverPending=nullptr;hoverAgain=false;
         clearField();endOrbit(true);releaseLook();
         lastPickFrame=pickDue=0;
         wheelAt=0;
