@@ -118,6 +118,22 @@ void lensForms() {
     expect(!off.forEye(session,0,fov) && off.report(0).result==LensReport::Empty && formReads[1]+formReads[2]==before,
            "Switched off, another form was still asked for");
     LiveSwitch::set("lens-forms",true);
+    // Flipped while a session runs, the trim made from another form goes and
+    // comes back, and the headset software is asked again only at the flip.
+    lensForm=3;
+    XrVisibility running;
+    running.bind(lensOther);
+    expect(running.forEye(session,0,fov) && running.report(0).kind==LensReport::Hidden,"No trim from the hidden mesh");
+    const unsigned asked=formReads[1]+formReads[2];
+    for(int i=0;i<3;i++) running.forEye(session,0,fov);
+    expect(formReads[1]+formReads[2]==asked,"The headset software was asked again without a change");
+    LiveSwitch::set("lens-forms",false);
+    expect(!running.forEye(session,0,fov) && !running.forEye(session,0,fov) && running.report(0).result==LensReport::Empty &&
+           formReads[1]+formReads[2]==asked,"Switched off while the session runs, the trim stayed");
+    LiveSwitch::set("lens-forms",true);
+    expect(running.forEye(session,0,fov) && running.report(0).result==LensReport::Used &&
+           running.report(0).kind==LensReport::Hidden && formReads[1]+formReads[2]>asked,
+           "Switched on again while the session runs, the trim did not come back");
     lensForm=0;
     // A round lens whose four hidden corners come as many thin triangles
     // (100 a corner), listed from the border inwards and the other way round.

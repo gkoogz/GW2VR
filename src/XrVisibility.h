@@ -23,7 +23,7 @@ class XrVisibility {
         XrFovf fov{};
         LensBands bands;
         LensReport::Kind kind{};
-        bool fetched{},projected{};
+        bool fetched{},projected{},forms{};
         LensReport report;
     } eye_[2];
     PFN_xrGetVisibilityMaskKHR read_{};
@@ -77,6 +77,7 @@ class XrVisibility {
     // hidden mesh: the standard offers all three forms of the same answer.
     void fetch(View& view,XrSession session,unsigned index) noexcept {
         view.fetched=true;
+        view.forms=switches::lensForms.on();
         view.report={LensReport::Failed};
         const auto first=read(view,session,index,LensReport::Visible);
         if(!view.points.empty() || !switches::lensForms.on()){view.report.result=first;return;}
@@ -103,6 +104,10 @@ public:
     const LensBands* forEye(XrSession session,unsigned index,const XrFovf& fov) noexcept {
         if(!read_ || index>=2 || !session)return nullptr;
         auto& v=eye_[index];
+        // The switch for the other forms is flipped while the session runs:
+        // ask the headset software again, so that the trim made from an
+        // outline or a hidden mesh goes and comes back in the same minute.
+        if(v.fetched && v.forms!=switches::lensForms.on())v={};
         if(!v.fetched)fetch(v,session,index);
         if(v.points.empty() || v.triangles.empty())return nullptr;
         if(!v.projected || std::memcmp(&v.fov,&fov,sizeof fov)) {
