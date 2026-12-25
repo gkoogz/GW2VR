@@ -70,6 +70,9 @@ struct SurfaceReport {
     // their own picture (nativeReady), and those that only mark where the
     // game's picture changed, by the reason they cannot be drawn again.
     unsigned stateFallback{},materialFallback{},linkFallback{},nativeReady{};
+    // The largest surface that could not be linked, and the add-on's own reason.
+    unsigned unlinkedIndices{};
+    char unlinkedWhy[48]{};
     SourceProjection projection{};
     unsigned fxSeen{},fxDraws{},fxAdd{},fxSolid{},fxStart{},eyeMode{},neutralBinds{};
     bool fxSingle{};
@@ -761,6 +764,8 @@ public:
                             else if(!native || i>=mask.size() || !mask[i]) ++incomingStats_.linkFallback;
                             else ++incomingStats_.nativeReady;
                         }
+                        incomingStats_.unlinkedIndices=result->unlinkedIndices();
+                        strncpy_s(incomingStats_.unlinkedWhy,result->unlinkedWhy(),_TRUNCATE);
 #ifdef GW2VR_EYE_AUDIT
                         if(coverage) coverageSequence_=building_;
                         if(building_%18==1) {

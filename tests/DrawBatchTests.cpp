@@ -1960,16 +1960,21 @@ struct IntervalTest {
                 ctx->OMSetDepthStencilState(writer.Get(),0);
                 const auto& counted=stage->surfaceRefusals()[SurfaceRefusal::Writers];
                 const auto held=stage->work_.size();
+                // The rule rests unused: at rest such a sheet is left alone.
+                stage->observeMarks(ctx,width,height,6,false);
+                draw(bs.Get());
+                expect(stage->work_.size()==held && !counted,"At rest a blended depth writer must stay where it always was");
+                expect(LiveSwitch::set("leave-blended-writers",false),"Blended depth writers have no switch");
                 draw(bs.Get());
                 expect(stage->work_.size()==held && !counted,"A depth writer the solid route never saw became a see-through surface");
                 stage->observeMarks(ctx,width,height,6,false);
                 draw(off.Get());
                 expect(stage->work_.size()==held && !counted,"Solid scenery drawn late became a see-through surface");
-                expect(LiveSwitch::set("blended-writers",false),"Blended depth writers have no switch");
+                LiveSwitch::set("leave-blended-writers",true);
                 stage->observeMarks(ctx,width,height,6,false);
                 draw(bs.Get());
                 const bool rested=stage->work_.size()==held && !counted;
-                LiveSwitch::set("blended-writers",true);
+                LiveSwitch::set("leave-blended-writers",false);
                 expect(rested,"The switch does not keep blended depth writers out");
                 stage->observeMarks(ctx,width,height,6,false);
                 stage->work_.push_back(stage->work_.back()); // the solid route takes it
@@ -1984,7 +1989,40 @@ struct IntervalTest {
                        "The blended sheet that writes depth is not drawn again with its own blend and material");
                 draw(bs.Get());
                 expect(stage->work_.size()==held+1 && counted==1,"One look of the solid route served two draws");
-                std::printf("Blended sheet that writes depth: taken as a see-through surface %u time, way %u.\n",counted,unsigned(sheet.overlay));
+                std::printf("Blended sheet that writes depth: taken as a see-through surface %u time, way %u, only with the rig's switch.\n",counted,unsigned(sheet.overlay));
+                LiveSwitch::set("leave-blended-writers",true);
+                {
+                    // The rig's census writes the listing of such a sheet's pixel
+                    // program beside its lines: what each texture slot is read for.
+                    EffectCensus own;
+                    LiveSwitch::set("effect-census",false);
+                    own.begin(77);
+                    own.draw(ctx,6,false,false,0,0);
+                    own.close(1,&sheet,stage->work_.back().material.data.get());
+                    char folder[MAX_PATH]{};
+                    GetTempPathA(MAX_PATH,folder);
+                    const auto path=std::string(folder)+"gw2vr-census-test-"+std::to_string(GetCurrentProcessId())+"-b.txt";
+                    expect(own.active() && own.rows().size()==1 && own.rows().front().depthWrite && own.rows().front().blendOn &&
+                           own.write(path),"The census did not note the blended sheet that writes depth");
+                    LiveSwitch::set("effect-census",true);
+                    DeleteFileA(path.c_str());
+                    WIN32_FIND_DATAA found{};
+                    const auto search=FindFirstFileA((path+".program-*.txt").c_str(),&found);
+                    expect(search!=INVALID_HANDLE_VALUE,"No listing of the sheet's pixel program beside the census");
+                    FindClose(search);
+                    const auto listing=std::string(folder)+found.cFileName;
+                    std::string text;
+                    FILE* file=nullptr;
+                    if(!fopen_s(&file,listing.c_str(),"rb") && file) {
+                        char part[4096];
+                        for(size_t got;(got=std::fread(part,1,sizeof part,file))>0;) text.append(part,got);
+                        std::fclose(file);
+                    }
+                    DeleteFileA(listing.c_str());
+                    expect(text.find("ps_5_0")!=std::string::npos && text.find("dcl_resource_texture2d")!=std::string::npos &&
+                           text.find(" t0")!=std::string::npos,"The listing does not name the texture slots the program reads");
+                    std::printf("Effect census: listing of the sheet's pixel program written, %zu bytes.\n",text.size());
+                }
                 ctx->OMSetDepthStencilState(depth.Get(),0);
             }
             ctx->OMSetBlendState(bs.Get(),nullptr,~0u);

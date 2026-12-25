@@ -1623,7 +1623,7 @@ public:
     // Asked only of a draw that writes depth after the solid picture was
     // frozen and that the solid route left alone: a handful per scene.
     bool blendedWriter(ID3D11DeviceContext* c) {
-        if(!switches::blendedWriters.on()) return false;
+        if(switches::leaveBlendedWriters.on()) return false;
         Ptr<ID3D11BlendState> bs;
         UINT mask{};
         c->OMGetBlendState(&bs,nullptr,&mask);

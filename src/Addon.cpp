@@ -990,10 +990,11 @@ struct Addon {
                     // eyes: turned away before it is a candidate, or drawn again by
                     // the add-on in place of the game's own paint.
                     const auto& away=s.surfaceRefused;
-                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u. Blended sheets that write depth, taken in as see-through %u.",
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u. Blended sheets that write depth, taken in as see-through %u. Largest surface the eyes could not link: %u indices, reason \"%s\".",
                         s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
                         away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
-                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback,away[SurfaceRefusal::Writers]);
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback,away[SurfaceRefusal::Writers],
+                        s.unlinkedIndices,s.unlinkedWhy);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",

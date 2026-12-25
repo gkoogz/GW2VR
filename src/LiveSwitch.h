@@ -70,8 +70,11 @@ inline LiveSwitch nativeEffects{"native-effects"};
 // is played in at most 100 ms and he stands until the next pose, as before.
 inline LiveSwitch longGlide{"long-glide"};
 // A sheet that blends over the picture and writes depth, drawn among the
-// see-through effects and left alone by the solid route, is taken as a
-// see-through surface and drawn again. Off: nobody draws it, as before.
-inline LiveSwitch blendedWriters{"blended-writers"};
+// see-through effects and left alone by the solid route, is left to nobody,
+// as it always was. Off ("flag leave-blended-writers 0", rig only): it is
+// taken as a see-through surface and drawn again. The rule rests unused
+// because the game showed no gain from it (Chaos Storm, 24 December 23:25:
+// the sheet was taken and drawn again, the eyes looked the same).
+inline LiveSwitch leaveBlendedWriters{"leave-blended-writers"};
 } // namespace switches
 } // namespace vr
