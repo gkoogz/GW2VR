@@ -279,7 +279,7 @@ struct ViewRegistration {
     }
     static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
                       bool direct,bool calibrated,Registration& stats,good_render::Camera& camera,Point step={},
-                      const WalkAvatar::View* previous=nullptr) noexcept {
+                      const WalkAvatar::View* previous=nullptr,bool swept=true) noexcept {
         const float reach=orbit.reach;
         const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
         const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
@@ -341,9 +341,33 @@ struct ViewRegistration {
              nearPoint(pose.p,Point::read(previous->p),.002f) &&
              nearPoint(pose.z,Point::read(previous->forward),.00004f) &&
              nearPoint(pose.y,Point::read(previous->up),.00004f);
-        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior) &&
+        // The camera also moves without a step of his: he jumps on the spot,
+        // it settles after he stopped, or the wheel moves it. A step is a way
+        // along the ground only. A render tick between two camera reports
+        // then lies on the straight way from the last report to this one,
+        // and its axes lie as far between theirs (the head turns the game
+        // camera a little in every frame). As above the fit validates the
+        // draw's own camera. Nothing is extrapolated and a view beside that
+        // way stays refused. Not swept: the other view is a second report of
+        // the same tick, which the draws match in every component or not at
+        // all.
+        float part=0;
+        bool between=false;
+        if(swept && !plausibleArm && !prior && wide && previous && previous->valid && !pose.agrees(reported,.00004f,.004f)) {
+            const auto from=Point::read(previous->p),way=reported.p-from;
+            const auto front=Point::read(previous->forward),up=Point::read(previous->up);
+            const auto turnFront=reported.z-front,turnUp=reported.y-up;
+            const float length2=way.norm2();
+            if(length2>.004f*.004f && length2<=.60f*.60f && turnFront.norm2()<=.03f*.03f && turnUp.norm2()<=.03f*.03f) {
+                part=(pose.p-from).dot(way)/length2;
+                const float tolerance=.003f+std::min(.007f,.04f*std::sqrt(length2));
+                between=part>0 && part<1 && (pose.p-from-way*part).norm2()<=tolerance*tolerance &&
+                    nearPoint(pose.z,front+turnFront*part,.0002f) && nearPoint(pose.y,up+turnUp*part,.0002f);
+            }
+        }
+        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
-            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior) ? 2 :
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between) ? 2 :
                 !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
@@ -352,11 +376,11 @@ struct ViewRegistration {
             return false;
         }
         stats.travel.translated=translated;
-        stats.travel.segment=segment;
-        stats.travel.previous=prior;
+        stats.travel.segment=segment || between;
+        stats.travel.previous=prior || between;
         stats.corrected=1;
         stats.refusal=0;
-        (prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
+        (between ? step*(part-1.f) : prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);

@@ -526,7 +526,7 @@ struct AnimationFeed {
             if(!stats.corrected && f.opaque.valid && calibrated && stats.inliers>=12 &&
                !pose.agrees(reported,.00004f,.004f)) {
                 const auto refusal=stats.refusal;
-                if(Match::apply(reported,pose,orbit,true,true,stats,f.camera,{},&f.opaque)) {
+                if(Match::apply(reported,pose,orbit,true,true,stats,f.camera,{},&f.opaque,false)) {
                     stats.travel.rejected=stats.travel.previous=0;
                     stats.travel.opaque=1;
                 } else stats.refusal=refusal; // this try knew no step

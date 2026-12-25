@@ -280,6 +280,75 @@ void running() {
     expect(count>1200 && !missScene && !missPose && worstScene<.002f && worstPose<.002f,
            "Adjacent camera sample displaced a moving scene or character");
 }
+// He jumps on the spot. The camera goes up and down with him and no step of
+// his is measured, because a step is a way along the ground. A picture drawn
+// between two camera reports lies on the way from the last report to this
+// one, with axes between theirs. That explains its camera. A view beside that
+// way stays refused. The second time the head turns the game camera a little
+// in every frame, as it does in the headset.
+void jumping() {
+    const auto old=avatar;
+    unsigned between=0,missed=0,aligned=0,beside=0,flagged=0;
+    float worst=0,largest=0;
+    for(bool turning:{false,true}) for(float rate:{30.f,40.f,60.f}) {
+        Scene data;
+        auto feed=std::make_shared<AnimationFeed>();
+        auto approx=clip;
+        approx.unitsPerMeter*=.99969f;
+        feed->reference=approx;
+        avatar=old;
+        WalkTravel history;
+        const float dt=1.f/rate;
+        const auto yaw=[&](float tick){return .23f+(turning?.006f*tick:0.f);};
+        // Half a second on the ground, then up 1.2 m and down again in 0.8 s.
+        const auto height=[&](float tick) {
+            const float phase=std::fmod(dt*tick,1.3f);
+            return phase<.5f ? 0.f : 1.2f*std::sin(3.14159265f*(phase-.5f)/.8f);
+        };
+        const auto view=[&](float tick) {
+            avatar.position[1]=old.position[1]+height(tick);
+            return orbit(yaw(tick),-.21f);
+        };
+        for(int i=0;i<300;++i) {
+            // Every third picture was drawn part of the way, and every
+            // seventh of those 3 cm beside it.
+            const bool part=i>20 && i%3==1,off=part && !turning && i%7==0;
+            auto truth=view(part?float(i)-.6f:float(i));
+            if(off) (Point::read(truth.position)+Point{.03f,0,0}).write(truth.position);
+            const auto reported=view(float(i));
+            const auto measured=history.finish(avatar,1.+1000.*dt*i,&reported);
+            const float apart=std::sqrt((Point::read(truth.position)-Point::read(reported.position)).norm2());
+            data.pose(truth,true);
+            AnimationFrame f;
+            f.camera=reported;f.player=measured;
+            for(unsigned j=0;j<data.draws.size();++j) {
+                feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+                expect(f.place(j+1,data.draws[j].cb.data(),unsigned(data.draws[j].cb.size())),"Invalid jumping pose");
+            }
+            const auto stats=feed->registerView(f);
+            expect(!measured.moving && !Point::read(measured.step).norm2(),"The jump fixture measured a step");
+            if(off) {
+                expect(!f.registered && !stats.corrected,"A view beside the camera's way was taken for the camera");
+                ++beside;continue;
+            }
+            if(!part) {
+                expect(f.registered && !stats.corrected,"Changed an aligned frame during a jump");
+                ++aligned;continue;
+            }
+            if(apart<.012f) continue; // within what a standing camera may be off
+            ++between;largest=std::max(largest,apart);
+            if(!f.registered || f.conflict || !stats.corrected) {++missed;continue;}
+            flagged+=stats.travel.segment && stats.travel.previous;
+            if(!turning) expect(stats.travel.segment && stats.travel.previous,"No telemetry for a camera between two reports");
+            worst=std::max(worst,std::sqrt((Point::read(f.camera.position)-Point::read(truth.position)).norm2()));
+        }
+    }
+    avatar=old;
+    std::printf("Jumping: %u pictures drawn between two camera reports, up to %.3f m from the report. Refused %u. Camera off by at most %.6f m, %u explained by the two reports. Aligned %u, beside the way and refused %u.\n",
+                between,largest,missed,worst,flagged,aligned,beside);
+    expect(between>120 && beside>20 && aligned>800,"The jump fixture is empty");
+    expect(!missed && worst<.002f,"A pose drawn between two camera reports of a jump was withheld");
+}
 // Keep the desk heading independent of a circling headset during a right
 // hold. A delayed camera report isn't always exactly one player step off.
 // Project fixed targets in the *current* eyes after registering each
@@ -930,7 +999,7 @@ void testSavedMotion() {
 }
 
 int main() try {
-    testSavedMotion();precision();running();travelChecks();circles();conflictedSamples();layerRegistration();
+    testSavedMotion();precision();running();jumping();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {
