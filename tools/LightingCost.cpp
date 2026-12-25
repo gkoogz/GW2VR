@@ -21,6 +21,8 @@
 // estimates are made again.
 // GW2VR_COST_MOVE=metres: in the first pair the eye was this much further back.
 // Its picture is the recorded one, moved by its depth.
+// GW2VR_COST_NOFINE=1: without the fine texture inside one of the game's pixels, to
+// see what its reads cost.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -195,6 +197,28 @@ struct Cost {
         UINT w=0,h=0;
         auto native=color("native.ppm",w,h,rgb);
         auto nz=depth("native-depth.f32",w,h,bits,world);
+        // A recorded picture between its pixels, for the pictures of an earlier eye. Depth
+        // is reciprocal, so it is flat on a plane. Across an outline: false, the caller
+        // takes the nearest pixel. The nearest everywhere would shift flat ground by half
+        // a pixel, and where two fall on one leave a grid that no real picture has.
+        const bool rough=std::getenv("GW2VR_COST_ROUGH")!=nullptr;
+        const auto between=[rough](const std::vector<uint32_t>& px,const std::vector<uint32_t>& dz,UINT side,UINT rows,
+                                   float u,float v,uint32_t& colour,float& d) {
+            const int i=int(std::floor(u)),j=int(std::floor(v));
+            if(rough || i<0 || j<0 || i+1>=int(side) || j+1>=int(rows)) return false;
+            const float fx=u-i,fy=v-j,share[4]{(1-fx)*(1-fy),fx*(1-fy),(1-fx)*fy,fx*fy};
+            float z4[4],sum=0,lo=1e9f,hi=0,rgb[3]{};
+            for(int n=0;n<4;++n) {
+                const size_t at=size_t(j+(n>>1))*side+i+(n&1);
+                std::memcpy(&z4[n],&dz[at],4);
+                sum+=share[n]*z4[n];lo=std::min(lo,z4[n]);hi=std::max(hi,z4[n]);
+                for(int k=0;k<3;++k) rgb[k]+=share[n]*float(px[at]>>(8*k)&255);
+            }
+            if(!(lo>0) || hi>lo*1.05f) return false;
+            d=sum;colour=0xff000000u;
+            for(int k=0;k<3;++k) colour|=uint32_t(rgb[k]+.5f)<<(8*k);
+            return true;
+        };
         const float turn=std::getenv("GW2VR_COST_TURN")?float(std::atof(std::getenv("GW2VR_COST_TURN")))*.0174533f:0.f;
         Eye earlier=eye;
         ComPtr<ID3D11Texture2D> nativeThen,nzThen;
@@ -219,6 +243,7 @@ struct Cost {
                 if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
                 float d;std::memcpy(&d,&dz[size_t(j)*side+i],4);
                 then[size_t(y)*side+x]=px[size_t(j)*side+i];
+                between(px,dz,side,rows,(u-eye.left)/(eye.right-eye.left)*side-.5f,(eye.up-v)/(eye.up-eye.down)*rows-.5f,then[size_t(y)*side+x],d);
                 thenZ[size_t(y)*side+x]=d*-dz1; // the axial distance is that much shorter
             }
             nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
@@ -248,29 +273,21 @@ struct Cost {
                 const size_t to=size_t(j)*side+i;
                 if(d*scale>thenZ[to]) {thenZ[to]=d*scale;then[to]=px[from];}
             }
-            // The nearest recorded pixel lies up to half a pixel beside the centre, and
-            // where two fall on one the slope of the depth jumps: lines a real picture
-            // does not have. GW2VR_COST_ROUGH=1 leaves them, to see what they do.
-            if(!std::getenv("GW2VR_COST_ROUGH")) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+            // GW2VR_COST_ROUGH=1 leaves the nearest pixels, to see what they do.
+            if(!rough) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
                 const size_t to=size_t(y)*side+x;
                 if(!(thenZ[to]>0)) continue;
                 const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
-                float reach=.08f/thenZ[to]-back,got=0,u=0,v=0;
+                float reach=.08f/thenZ[to]-back,d=0;
+                uint32_t colour=0;
                 bool whole=reach>.01f;
                 for(int k=0;k<6 && whole;++k) {
                     const float grow=(reach+back)/reach;
-                    u=(a*grow-eye.left)/(eye.right-eye.left)*side-.5f;v=(eye.up-b*grow)/(eye.up-eye.down)*rows-.5f;
-                    const int i=int(std::floor(u)),j=int(std::floor(v));
-                    if(i<0 || j<0 || i+1>=int(side) || j+1>=int(rows)) {whole=false;break;}
-                    float z4[4];
-                    for(int n=0;n<4;++n) std::memcpy(&z4[n],&dz[size_t(j+(n>>1))*side+i+(n&1)],4);
-                    const float lo=std::min({z4[0],z4[1],z4[2],z4[3]}),hi=std::max({z4[0],z4[1],z4[2],z4[3]});
-                    if(!(lo>0) || hi>lo*1.05f) {whole=false;break;}
-                    const float fx=u-i,fy=v-j;
-                    got=(z4[0]*(1-fx)+z4[1]*fx)*(1-fy)+(z4[2]*(1-fx)+z4[3]*fx)*fy; // 1/z is flat on a plane
-                    reach=.08f/got;
+                    whole=between(px,dz,side,rows,(a*grow-eye.left)/(eye.right-eye.left)*side-.5f,
+                                  (eye.up-b*grow)/(eye.up-eye.down)*rows-.5f,colour,d);
+                    if(whole) reach=.08f/d;
                 }
-                if(whole) thenZ[to]=.08f/(reach+back);
+                if(whole) {thenZ[to]=.08f/(reach+back);then[to]=colour;}
             }
             nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
             nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());

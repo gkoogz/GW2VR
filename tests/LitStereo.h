@@ -3293,7 +3293,7 @@ R"hlsl(
         r=receiver(at,d,local,origin+ray*(.08/d));
         dx=r.dx;dy=r.dy;
         coarse=(flags&4u)!=0 ? r.coarse : 0;
-        if((flags&4u)==0) r.detail=0;
+        if((flags&268435460u)!=4u) r.detail=0;
     }
     // Evaluate depth at the actual centre of each source ray. Comparing
     // all taps against one z accepts every third row of a grazing floor
@@ -5743,6 +5743,7 @@ public:
         if(decoded) data.flags|=16384u;
 #ifdef GW2VR_COMPARE_LIGHTING
         if(std::getenv("GW2VR_KEEP_WHY")) data.flags|=134217728u;
+        if(std::getenv("GW2VR_COST_NOFINE")) data.flags|=268435456u;
 #endif
         if(decoded && !mask && switches::wholeSamples.on() && !reference_.steady && linear_) data.flags|=33554432u;
         if(switches::fewerFineReads.on()) data.flags|=67108864u;
