@@ -325,9 +325,12 @@ void skyThroughLeaves(SteadySky& s,unsigned captures) {
 void saveSky(const Image& m,const char* name);
 void skyThroughAGate(SteadySky& s,unsigned captures) {
     const float sizes[]{.05f,.09f,.16f};
-    double most[3]{},drift[3]{};
+    double most[2][3]{},drift[3]{};
     auto& f=s.f;
-    for(int size=0;size<3;++size) {
+    struct Restore {~Restore() {vr::LiveSwitch::set("slow-small-sky",true);}} restore;
+    for(int run=0;run<6;++run) {
+        const int size=run%3,slow=run/3; // first as it was before
+        expect(vr::LiveSwitch::set("slow-small-sky",slow!=0),"The switch of small pieces of sky is missing");
         s.restart();
         double phase=0,low=1e9,high=0;
         Image last;
@@ -369,14 +372,19 @@ void skyThroughAGate(SteadySky& s,unsigned captures) {
                 now.change+=std::abs(g-before);++both;
             }
             now.mean/=std::max(seen,1.);now.change/=std::max(both,1.);
-            if(i>=20) {expect(seen>W*H/10,"The eye sees no sky past the gate");most[size]=std::max(most[size],now.change);low=std::min(low,now.mean);high=std::max(high,now.mean);}
-            if(std::getenv("GW2VR_SKY_SERIES")) {std::printf("%d %u %.3f %.2f %.2f\n",size,i,yaw,now.mean,now.change);char name[32];std::snprintf(name,sizeof name,"gate-%d-%02u",size,i);if(size==1 && i>=40 && i<72) saveSky(m,name);}
+            if(i>=20) {expect(seen>W*H/10,"The eye sees no sky past the gate");most[slow][size]=std::max(most[slow][size],now.change);low=std::min(low,now.mean);high=std::max(high,now.mean);}
+            if(slow && std::getenv("GW2VR_SKY_SERIES")) {std::printf("%d %u %.3f %.2f %.2f\n",size,i,yaw,now.mean,now.change);char name[32];std::snprintf(name,sizeof name,"gate-%d-%02u",size,i);if(size==1 && i>=40 && i<72) saveSky(m,name);}
             last=m;
         }
         drift[size]=high-low;
     }
-    std::printf("Sky through a gate, openings of 5.7, 10 and 18 degrees: largest change of the sky in the eye from capture to capture %.2f, %.2f, %.2f, range %.1f, %.1f, %.1f.\n",most[0],most[1],most[2],drift[0],drift[1],drift[2]);
-    for(int k=0;k<3;++k) expect(most[k]<=.8,"The whole sky flickers when the game camera sees only a small piece of it");
+    std::printf("Sky through a gate, openings of 5.7, 10 and 18 degrees: largest change of the sky in the eye from capture to capture %.2f, %.2f, %.2f at once, %.2f, %.2f, %.2f slowly; range %.1f, %.1f, %.1f.\n",
+        most[0][0],most[0][1],most[0][2],most[1][0],most[1][1],most[1][2],drift[0],drift[1],drift[2]);
+    for(int k=0;k<3;++k) expect(most[1][k]<=1,"The whole sky flickers when the game camera sees only a small piece of it");
+    // One step of 255 is the finest an eye can be shown. The smallest opening
+    // gains nothing, it was as calm before. In the game the sky jumped by up to
+    // 16 steps: that fault has another cause and is not shown here.
+    expect(most[1][1]<=.7*most[0][1] && most[1][2]<=.7*most[0][2],"The slow entry of small sky calms nothing, or this test shows no fault");
 }
 // The game lays a colour curve over its finished picture. Remembered sky is kept
 // without it and gets the curve that was fitted to the present scene. Inside a
