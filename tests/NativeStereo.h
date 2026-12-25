@@ -2236,6 +2236,26 @@ public:
              false,nullptr,nullptr,nullptr,nullptr,depth);
         submission_=prior;
     }
+    // Which draws of this scene carry a label, for the next scene to find
+    // the same models again. Labels themselves belong to one scene only.
+    DrawLabels::Models labelledModels() const {
+        DrawLabels::Models models;
+        for(const auto& d:draws_) if(d.poseTag) models[d.poseTag]={d.count,d.vs.Get()};
+        return models;
+    }
+    // Labels and depth of the animated draws alone, with the pose this eye
+    // shows (`moving`) or the one the game drew. No colour, no other pass
+    // of this scene is touched. Returns the number of draws.
+    unsigned drawLabels(ID3D11DeviceContext* ctx,const DrawLabels& labels,UINT w,UINT h,const Eye& eye,bool moving) {
+        if(!hasPoseLabels_ || !labels.to.target()) return 0;
+        struct Keep {
+            NativeStereo& scene;Submission saved;
+            ~Keep() {scene.submission_=saved;}
+        } keep{*this,submission_};
+        draw(ctx,nullptr,w,h,eye,false,true,false,false,nullptr,false,{},nullptr,
+             nullptr,nullptr,nullptr,false,moving,false,&labels);
+        return submission_.draws;
+    }
     ID3D11ShaderResourceView* drawReference(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,
                   UINT w,UINT h,const Eye& eye,NeutralLight* stable) {
         measuredPoses_=false;
@@ -2264,7 +2284,7 @@ public:
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
-              bool tagSource=false) {
+              bool tagSource=false,const DrawLabels* labelled=nullptr) {
         // The scene itself and everything checked against the game's own
         // image stay in place. In the eyes the player is at the seat.
         const auto* ride=(refreshPose || effectsOnly || transmission) && !privateDepth && !reflected && !tagSource ?
@@ -2301,7 +2321,7 @@ public:
                                  particles_.prepare(ctx,device_.Get(),w,h);
         if(refreshPose || movingEffects || packedDraws_ || (includeMerged && (saved_.packedDraws || rolling_.packed)))
             check(ctx->QueryInterface(IID_PPV_ARGS(&ranged)));
-        if(!privateDepth && (!z_ || width_!=w || height_!=h)) {
+        if(!privateDepth && !labelled && (!z_ || width_!=w || height_!=h)) {
             if(width_!=w || height_!=h) {
                 referenceZ_.Reset();referenceTarget_.Reset();referenceLens_={};
                 measuredPoses_=false;
@@ -2330,7 +2350,7 @@ public:
         // display values through an sRGB view would encode them a second time.
         Ptr<ID3D11Resource> destination;
         Ptr<ID3D11RenderTargetView> plain;
-        if(displayEncoded_ && !reflected && !privateDepth) {
+        if(displayEncoded_ && !reflected && !privateDepth && !labelled) {
             D3D11_RENDER_TARGET_VIEW_DESC view{};
             rt->GetDesc(&view);
             const auto fmt=view.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM :
@@ -2359,14 +2379,14 @@ public:
                 rt=encodedTarget_.Get();
             }
         }
-        auto* opaqueTarget=tagSource?sourcePose_.target():z_.Get();
+        auto* opaqueTarget=labelled?labelled->to.target():tagSource?sourcePose_.target():z_.Get();
         const float black[4]{0,0,0,1};
         // Recovery may just have written both buffers. The late pass reads
         // that depth and blends over the completed eye in the game's encoding.
         if(!effectsOnly && !transmission) {
-            if(!reflected && !boom) ctx->ClearRenderTargetView(rt,black);
+            if(!reflected && !boom && !labelled) ctx->ClearRenderTargetView(rt,black);
             ctx->ClearDepthStencilView(boom?privateDepth:opaqueTarget,
-                                       D3D11_CLEAR_DEPTH|(tagSource?D3D11_CLEAR_STENCIL:0),0,0);
+                                       D3D11_CLEAR_DEPTH|(tagSource || labelled?D3D11_CLEAR_STENCIL:0),0,0);
         } else if(destination) {
             ctx->CopySubresourceRegion(encoded_.Get(),0,0,0,0,destination.Get(),0,nullptr);
             ++submission_.eyeCopies;
@@ -2378,6 +2398,7 @@ public:
 #endif
         if(boom || measureTransmission) ctx->OMSetRenderTargets(0,nullptr,privateDepth);
         else if(reflected) ctx->OMSetRenderTargets(0,nullptr,z_.Get());
+        else if(labelled) ctx->OMSetRenderTargets(0,nullptr,opaqueTarget);
         else ctx->OMSetRenderTargets(1,&rt,privateDepth?privateDepth:opaqueTarget);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         auto* opaqueDepth=visibility?overlayDepth_.Get():depthState_.Get();
@@ -2439,6 +2460,7 @@ public:
             bool priorProjection=false,priorStream=false,priorParticle=false;
             bool priorPair=false,wrotePairs=false;
             for(const auto& call:packet) {
+                if(labelled && !labelled->includes(call.poseTag,call.count,call.vs.Get())) continue;
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
                    call.refractive!=bool(transmission)) continue;
@@ -2509,8 +2531,8 @@ public:
                 // No colour target in the planar depth pass. Keep pixel
                 // programs which can change coverage (e.g. foliage), and
                 // rebind fully after an omitted set of pixel resources.
-                const bool depthOnly=(boom || reflected || measureTransmission) && call.fixedCoverage;
-                const bool transition=(reflected || measureTransmission) && previous &&
+                const bool depthOnly=(boom || reflected || measureTransmission || labelled) && call.fixedCoverage;
+                const bool transition=(reflected || measureTransmission || labelled) && previous &&
                                       previous->fixedCoverage!=call.fixedCoverage;
                 // Reuse the same comparison across interleaved primary,
                 // refraction and effect draws. Interval samples may change
@@ -2539,7 +2561,7 @@ public:
                 const bool rides=ride && call.rider && !merged && !particle && !updated;
                 const auto* refreshedCamera=particle?particles_.camera():rides?ride:updated.camera;
                 const bool retarget=priorPose!=refreshedCamera;
-                const bool paired=!merged && (tagSource || updated || rides) && call.paired &&
+                const bool paired=!merged && !labelled && (tagSource || updated || rides) && call.paired &&
                                   poses_.records(call.poseTag,tagSource);
                 const bool direct=projected && !merged && !updated && !rides && !paired && call.projected.count;
                 const bool switchProjection=direct!=priorProjection;
@@ -2617,7 +2639,8 @@ public:
                 // clipping, alpha test and depth. A nearer static surface
                 // must also erase the previous label.
                 if(tagSource && !call.surfaceLight) nextDepth=sourcePose_.write();
-                const UINT tag=tagSource?call.poseTag:0;
+                if(labelled) nextDepth=labelled->to.write();
+                const UINT tag=tagSource || labelled?call.poseTag:0;
                 if(nextDepth!=activeDepth || tag!=activeTag) {
                     activeDepth=nextDepth;
                     activeTag=tag;
@@ -2772,7 +2795,7 @@ public:
                     submission_.actors[submission_.samples++]=encoded;
                 }
 #endif
-                if(!depthOnly && !merged && !privateDepth) call.witness.issue(ledger::eyeIndex);
+                if(!depthOnly && !merged && !privateDepth && !labelled) call.witness.issue(ledger::eyeIndex);
                 if(!merged && call.animationSlot && animation_.priority(call.animationSlot)) {
                     const auto group=animation_.group(call.animationSlot);
                     submission_.player.note(group,call.animatedVertices!=0,updated?updated.time:0,updated.retained);
@@ -2828,7 +2851,7 @@ public:
             ID3D11ShaderResourceView* clear=nullptr;
             ctx->GSSetShaderResources(0,1,&clear);
         }
-        if(overlay!=OverlayBlend::None || tagSource) {
+        if(overlay!=OverlayBlend::None || tagSource || labelled) {
             ctx->OMSetBlendState(nullptr,nullptr,~0u);
             ctx->OMSetDepthStencilState(depthState_.Get(),0);
         }

@@ -1,4 +1,6 @@
 // Compile fixed compositor shaders at build time, off the XR frame thread.
+#include "ShaderCache.h"
+#define D3DCompile vr::cache::compile
 #include "LitStereo.h"
 #include "HistoryBounds.h"
 #include "WorldParity.h"
@@ -53,6 +55,7 @@ int main(int argc,char** argv) try {
     pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
     out<<"}\n";
     out.close();
+    std::printf("Shaders: %u read from the cache, %u translated.\n",vr::cache::hits.load(),vr::cache::misses.load());
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"Shader preparation failed. %s\n",e.what());return 1;

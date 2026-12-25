@@ -3,6 +3,7 @@
 #include "CameraTrack.h"
 #include "WheelZoom.h"
 #include "StereoFraming.h"
+#include "../src/LiveSwitch.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -68,7 +69,14 @@ public:
         // Hold a known world scale when the source is slow. Retain the
         // stricter 85 ms / 60 cm limit for matching the previous camera.
         if(dt>85.) {
-            current.moving=lateral && distance<=std::min(8.,.04+.020*dt);
+            const bool plausible=distance<=std::min(8.,.04+.020*dt);
+            current.moving=lateral && plausible;
+            // The draws still lie between the two reports, or show the last.
+            // No step: that one is for the narrower gate of a single tick.
+            if(plausible && switches::longWay.on()) {
+                current.previous=view_;
+                current.previous.travel[0]=x;current.previous.travel[1]=y;current.previous.travel[2]=z;
+            }
             return current;
         }
         // Reject discontinuities, vertical-only travel and implausible

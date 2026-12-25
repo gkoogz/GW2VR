@@ -23,11 +23,6 @@ class LightDump {
     std::vector<Ptr<ID3D11Resource>> seen_;
     std::mutex guard_;
     std::unordered_map<ID3D11DeviceChild*,std::vector<uint8_t>> code_;
-    std::vector<uint8_t> code(ID3D11DeviceChild* program) {
-        std::lock_guard lock(guard_);
-        const auto it=code_.find(program);
-        return it==code_.end()?std::vector<uint8_t>{}:it->second;
-    }
     static bool save(const std::string& name,const void* data,size_t size) {
         FILE* f=nullptr;
         if(fopen_s(&f,(folder+name).c_str(),"wb") || !f) return false;
@@ -84,6 +79,11 @@ class LightDump {
         LiveSwitch::set("light-dump",true);
     }
 public:
+    std::vector<uint8_t> code(ID3D11DeviceChild* program) {
+        std::lock_guard lock(guard_);
+        const auto it=code_.find(program);
+        return it==code_.end()?std::vector<uint8_t>{}:it->second;
+    }
     void program(ID3D11DeviceChild* p,const void* src,size_t size) {
         const auto* b=static_cast<const uint8_t*>(src);
         std::lock_guard lock(guard_);
