@@ -3118,7 +3118,16 @@ R"hlsl(
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
-        [branch] if(!matched || coarse>0 || margin<.035) {
+        // What the eye knows of this place from the scene before is enough
+        // for a pair in between. The estimate costs a hundred look-ups.
+        float4 then=0;
+        [branch] if(independent && keepReuse>0 && (!matched || coarse>0 || margin<.035))
+            then=recallLight(r.hit,dot(abs(r.slope),1));
+        [branch] if(then.a>0) {
+            extension=lightBy(eyeMaterial.Load(int3(at,0)).rgb,then.rgb);
+            keptWhy=float3(saturate((then.a-.01)/.99),0,0);
+            if(!matched) return float4(extension,1);
+        } else if(!matched || coarse>0 || margin<.035) {
             float supported;
 #ifdef LIGHT_FIRST
             // Left for the second pass, where these pixels fill their batches.
@@ -3147,7 +3156,7 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
-        if(!inside(uv)) return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0):extension,1);
+        if(!inside(uv)) return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0,false):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
@@ -3160,7 +3169,7 @@ R"hlsl(
         if(known.w>0) {
             [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
             known.rgb=lerp(known.rgb,extension,coarse);
-            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,known.rgb,1-coarse):known.rgb,1);
+            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,known.rgb,1-coarse,true):known.rgb,1);
         }
     }
     if(!matched) {
@@ -3242,7 +3251,7 @@ R"hlsl(
         // Without a neutral measurement retain the conservative bound
         // on the old eye-only estimate. Never transfer mismatched colour.
         if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07))
-            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0):extension,1);
+            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0,false):extension,1);
         return unmatched(int2(p.xy),local,d);
     }
     // Check depth and transparent ownership for every source texel.
@@ -3275,7 +3284,7 @@ R"hlsl(
                     coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
-                if(independent) rgb=rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,rgb,edgeBlend*(1-coarse));
+                if(independent) rgb=rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,rgb,edgeBlend*(1-coarse),false);
             }
             else alpha=edgeBlend;
         }
@@ -3307,6 +3316,7 @@ LightFirst ps(float4 p:SV_Position) {
     LightFirst o;
     o.colour=lightEye(p);
     o.kept=keptNow;
+    if(keepSpare.x>0) o.colour=float4(keptWhy,1);
     o.depth=1;
     return o;
 }
@@ -3316,6 +3326,7 @@ LightWhole ps(float4 p:SV_Position) {
     LightWhole o;
     o.colour=lightEye(p);
     o.kept=keptNow;
+    if(keepSpare.x>0) o.colour=float4(keptWhy,1);
     return o;
 }
 #endif
@@ -3462,8 +3473,8 @@ public:
     // pair and written once per scene, so that a picture carried along is
     // sampled again 15 times a second and not 90.
     struct Memory {
-        struct Constants {float axes[3][4]{},tangents[4]{},size[2]{},glide{},fade{};};
-        static_assert(sizeof(Constants)==80);
+        struct Constants {float axes[3][4]{},tangents[4]{},size[2]{},glide{},fade{},reuse{},spare[3]{};};
+        static_assert(sizeof(Constants)==96);
         struct Kept {
             ComPtr<ID3D11ShaderResourceView> light,depth;
             ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
@@ -3483,6 +3494,8 @@ public:
         ComPtr<ID3D11RenderTargetView> leftTarget;
         UINT width{},height{},refused{};
         double pairAt{};
+        // The scene of this pair, how many pairs it has had, and the scene before.
+        unsigned scene{},before{},pairs{};
     } memory_;
     static double seconds() noexcept {
         LARGE_INTEGER f,t;
@@ -3523,7 +3536,6 @@ public:
     bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
         auto& m=memory_;
         auto& s=m.side[index];
-        if(!index) m.pairAt=seconds();
         const double age=m.pairAt-s.at;
         CameraDelta delta;
         if(!s.known || age<0 || age>1.5 || s.info.generation!=f.generation || s.info.width!=f.width ||
@@ -3547,10 +3559,21 @@ public:
         c.fade=float(std::exp(-age/12));
         return true;
     }
-    // Same scene, same light: only the first pair of a scene leaves one.
-    bool leaves(const FrameInfo& f,unsigned index) const noexcept {
-        const auto& s=memory_.side[index];
-        return !s.known || s.info.sequence!=f.sequence || s.info.capturedMs!=f.capturedMs;
+    // Same scene, same light: one pair of a scene leaves it, the others only
+    // read. The left eye does so in the first pair of a scene and the right
+    // eye in the second, so that no pair carries both. An eye that missed a
+    // whole scene does not wait.
+    bool leaves(const FrameInfo& f,unsigned index) noexcept {
+        auto& m=memory_;
+        if(!index) {
+            m.pairAt=seconds();
+            if(m.scene!=f.sequence) {m.before=m.scene;m.scene=f.sequence;m.pairs=0;}
+            else ++m.pairs;
+        }
+        const auto& s=m.side[index];
+        if(!s.known) return true;
+        if(s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs) return false;
+        return !index || m.pairs || s.info.sequence!=m.before;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
         if(!gainPS_) return false;
@@ -5168,6 +5191,8 @@ public:
             leave=leaves(f,eyeIndex);
             const bool known=recall(f,eyeIndex,kept);
             if(!known) {kept={};leave=true;}
+            kept.reuse=leave?0.f:1.f;
+            kept.spare[0]=switches::plainLight.on()?0.f:1.f;
             ctx->UpdateSubresource(memory_.constants.Get(),0,nullptr,&kept,0,0);
             ctx->PSSetConstantBuffers(1,1,memory_.constants.GetAddressOf());
             const auto& side=memory_.side[eyeIndex];

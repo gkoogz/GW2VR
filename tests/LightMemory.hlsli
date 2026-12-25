@@ -10,9 +10,12 @@ cbuffer LightMemory:register(b1) {
     float2 keepSize;          // texels
     float keepGlide;          // share of the light then in an estimate now. 0: no memory
     float keepFade;           // the same for light the game showed, and what is left of that certainty
+    float keepReuse;          // 1: what is known is taken as it is, nothing is estimated in this pair
+    float3 keepSpare;
 };
 Texture2D<float4> keptLight:register(t38);
 Texture2D<float> keptDepth:register(t39);
+static float3 keptWhy=0; // rig view: memory, measured now, an earlier picture
 static float4 keptNow=0; // what this pixel leaves for the next scene
 float3 lightRatio(float3 raw,float3 lit) {
     return clamp(log2((max(lit,0)+.006)/(max(raw,0)+.006)),-8,8);
@@ -42,10 +45,14 @@ float4 recallLight(float3 hit,float slack) {
     }
     return total>.12 ? sum/total : 0;
 }
-// `shown`: how surely the game's picture gave `lit` just now.
-float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown) {
+float3 lightBy(float3 raw,float3 ratio) {return saturate((max(raw,0)+.006)*exp2(ratio)-.006);}
+// `shown`: how surely the game's picture gave `lit`, now or in the last
+// moments (`late`). A picture of another moment has finer detail than the
+// memory, which would come and go with it: it only teaches the memory.
+float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
     float3 now=lightRatio(raw,lit);
     float4 then=recallLight(r.hit,dot(abs(r.slope),1));
+    keptWhy=float3(saturate((then.a-.01)/.99),late?0:shown,late?shown:0);
     if(then.a<=0) {
         keptNow=float4(now,.01+.99*shown);
         return lit;
@@ -56,10 +63,11 @@ float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown) {
     // Both shares are of the time since the last scene, for they add up
     // from scene to scene.
     float keep=lerp(lerp(keepGlide,keepFade,sure),keepGlide*(1-sure),shown);
+    if(late) keep=keepGlide;
     sure*=keepFade;
     now=lerp(now,then.rgb,keep);
     keptNow=float4(now,.01+.99*max(shown,sure));
-    return saturate((raw+.006)*exp2(now)-.006);
+    return lightBy(raw,now);
 }
 // Halve what a pair left, on one surface.
 Texture2D<float4> leftLight:register(t40);
