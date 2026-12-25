@@ -1811,7 +1811,6 @@ inline BOOL WINAPI gameCursor(LPPOINT point) {
 // add-on. If the last free hover is stale, let GW2 read the correction
 // first through its normal pre-dispatch queue, without a frame timer.
 inline bool actionEdge(HWND w,MSG& event) noexcept {
-    if(event.message==WM_KEYUP)keyTap.up(event.wParam,GetTickCount64());
     if(!actions.gameplay || !worldPointer || !PointerAction::eligible(event) ||
        (event.message==WM_KEYDOWN && (event.lParam&(LPARAM(1)<<30))) ||
        !active(w) || manualDrag || turning() || physicalButtons || pickDue ||
@@ -1993,6 +1992,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         auto& msg=*reinterpret_cast<MSG*>(data);
         if(probe.message(msg))return CallNextHookEx(nullptr,code,remove,data);
         const auto window=gameWindow.load(std::memory_order_relaxed);
+        // Every release, also one that is queued or leaves below before the key path.
+        if(msg.message==WM_KEYUP && window && msg.hwnd==window)keyTap.up(msg.wParam,GetTickCount64());
 #ifdef GW2VR_EYE_AUDIT
         const bool generated=gazeMessage && msg.message==gazeMessage &&
                              msg.wParam!=resumeMouse && msg.wParam!=finishPick && msg.wParam!=updateHover;

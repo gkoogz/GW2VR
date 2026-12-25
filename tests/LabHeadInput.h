@@ -713,8 +713,10 @@ public:
                 status="Game menu open.";return;
             }
             // The release of a tapped skill key would take the press away
-            // again a moment later. Have the place to press ready instead.
-            if(!gripping && Platform::keyTap()) {needPatch=true;status="Aiming.";return;}
+            // again a moment later. Ask for no place to press meanwhile:
+            // each question reads the game's picture back on its render
+            // thread, and the release asks for one anyway.
+            if(!gripping && Platform::keyTap()) {status="Aiming.";return;}
             if(!allowed) {
                 needPatch=now>=nextPatch;
                 status="Waiting for clear world pixels.";return;

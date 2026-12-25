@@ -1007,20 +1007,24 @@ void restartAfterKey() {
 // a frame. How often is the game window pressed for one tap, how long did a
 // press live that the key's release took away, and when is the camera back.
 void tappedKey(bool wait) {
-    unsigned pressesShort=0,taken=0,longestTaken=0,backLong=0,worstBack=0;
+    unsigned pressesShort=0,taken=0,longestTaken=0,backLong=0,worstBack=0,mostChecks=0;
     for(int tap:{64,96,128,160,208,400}) {
+        unsigned checks=0;
         Run r;
         r.input.automaticAim();
         r.input.splitSteering(true);
         r.input.heading(0);
         w.nexus.IsMoving=true;
         float yaw=39;
+        // Every answered question is a readback of the game's picture on
+        // its render thread.
         auto frame=[&] {
-            if(r.input.needsPatch())r.input.patch(true);
+            if(r.input.needsPatch()) {++checks;r.input.patch(true);}
             r.frame(yaw+=1.f);
         };
         for(int i=0;i<18;++i) {if(r.input.needsPatch())r.input.patch(true);r.frame(39);}
         require(w.orbiting && r.input.tracking(),"No capture before the tap");
+        checks=0;
         const auto starts=w.starts;
         const auto down=w.ms;
         // An edge: our press is gone, the cursor is back a frame later, and
@@ -1044,8 +1048,9 @@ void tappedKey(bool wait) {
         while(!w.orbiting && frames<40) {frame();++frames;}
         require(w.orbiting,"The camera did not come back after the tap");
         const unsigned back=unsigned(w.ms-down);
-        std::printf("%d ms: %u press%s, back after %u ms%s.  ",tap,w.starts-starts,w.starts-starts>1?"es":"",back,
+        std::printf("%d ms: %u press%s, %u looks at the picture, back after %u ms%s.  ",tap,w.starts-starts,w.starts-starts>1?"es":"",checks,back,
                     pressed?" (one taken away by the release)":"");
+        mostChecks=std::max(mostChecks,checks);
         if(tap<=208) {pressesShort+=w.starts-starts;worstBack=std::max(worstBack,back-tap);}
         else backLong=pressed?unsigned(pressed-down):0;
     }
@@ -1055,6 +1060,7 @@ void tappedKey(bool wait) {
         require(pressesShort==5 && !taken,"A tap still cost a press that its own release took away");
         require(backLong>=250 && backLong<=250+48,"A held key must get its camera a quarter second after it went down");
         require(worstBack<=96,"The camera came back late after the key's release");
+        require(mostChecks<=5,"Waiting for the key asked the game's picture for a place to press again and again");
     }
 }
 // The game's camera is still running on when it takes our button (the drive
