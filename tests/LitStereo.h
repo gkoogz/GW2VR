@@ -14,6 +14,7 @@
 #include "LensBands.h"
 #include "SkyTiles.h"
 #include "CornerLight.h"
+#include "HiddenJoin.h"
 #include <memory>
 #include <new>
 #include <algorithm>
@@ -2563,6 +2564,13 @@ float4 gameTap(float2 from,float z,float2 dz) {
     float total=dot(w,1);
     return total>0?float4(dot(w,r),dot(w,g),dot(w,b),total):0;
 }
+// Whether the game saw this plane at a place beside the hidden pixel.
+bool groundAt(float2 from,float2 off,float z,float2 dz) {
+    float inverse=1+dot(dz,off);
+    if(inverse<.3) return false;
+    float depth=sourceDepth.Load(int3(int2(round(from+off)),0)),rayZ=z/inverse;
+    return depth>0 && depth<1 && abs(depth*zFar-rayZ)<=max(.015,.01*rayZ);
+}
 // Ground that a figure hides from the game camera. Its light comes from
 // tiles that lie further out, so a glow or shadow changes at the outline.
 // Compare the game's pixels just outside the outline with this estimate
@@ -2588,22 +2596,85 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     float total=0;
     float2 from=uv*sourceSize-.5;
     float share=1;
-    [loop] for(uint i=0;i<12;++i) {
+    // Deep behind a near figure both rings see only the figure. The eye
+    // looks past it on one side: where its own ray is as far away as the
+    // figure, the game saw past the figure too. Walk towards that place
+    // until the game saw this plane, find the outline between the last
+    // two steps and take the ground just outside it. Pixels behind one
+    // piece of outline then share its light, with no step between them.
+    // Fixed far taps jump over a narrow shadow or glow and carry the
+    // light beyond it inward.
+    float2 toward=0; // one game pixel towards that place
+    float way=0;     // and how many of them
+    [branch] if((flags&1048576u)!=0) {
+        float zf=readZ(uv)*zFar;
+        float3 dir=r.hit-origin;
+        float s=dir.z<-1e-4 ? (zf+origin.z)/-dir.z : 0;
+        if(zf>.08 && s>.02 && s<1) {
+            float2 beside=.5+float2(.5,-.5)/lens*(origin.xy+dir.xy*s)/zf;
+            float2 span=(beside-uv)*sourceSize;
+            // The rings cover a short way, and a long one is no plane.
+            float reach=length(span);
+            if(reach>7) {toward=span/reach;way=min(reach,160);}
+        }
+    }
+    bool directed=way>0;
+    float found=0;
+    [loop] for(uint i=0;i<(directed?11u:12u);++i) {
         uint ring=i>>2;
         // Look further out only as far as the nearer ring saw no ground.
         if(i>0 && (i&3)==0) {
             share=(ring==1?.1:.02)*saturate(1-total);
             if(share<=0) break;
         }
-        float2 way;
-        sincos((i&3)*1.570796+ring*.785398,way.y,way.x);
-        float2 off=way*(ring==0?2.5:ring==1?6:15);
+        float2 turn;
+        sincos((i&3)*1.570796+ring*.785398,turn.y,turn.x);
+        float2 off=turn*(ring==0?2.5:ring==1?6:15);
         float2 tap=uv+off/sourceSize,o=a*off.x+b*off.y;
         float2 eye=round(at+.5+o)/targetSize;
         float inverse=1+dot(dz,off),change=dot(r.slope,o);
+        float expected=d*(1+change),width=d*(.012+.05*abs(change)+slack);
+        if(directed && i>=8) {
+            if(i==8) {
+                float lo=0,hi=0;
+                [loop] for(uint k=1;k<=6 && hi==0;++k) {
+                    float t=(k==6?1.4:k*.2)*way;
+                    if(groundAt(from,toward*t,z,dz)) hi=t; else lo=t;
+                }
+                if(hi==0) break;
+                [unroll] for(uint j=0;j<6;++j) {
+                    float mid=.5*(lo+hi);
+                    if(groundAt(from,toward*mid,z,dz)) hi=mid; else lo=mid;
+                }
+                found=hi;
+                // The ground beside the outline has the say that is left,
+                // and none from 40 game pixels in: a glow or a shadow is
+                // often no wider, and its light drawn out further showed
+                // as bright streaks beside a hand at the Lion's Arch gate.
+                // So the step at the outline becomes a slope, and deep
+                // inside the tiles decide as before. A third each for
+                // three places.
+                share=saturate(1-total)*(1-smoothstep(10,40,hi))/3;
+                if(share<.007) break;
+            }
+            // Two pixels further all four texels of the tap are ground.
+            // The two beside it lie apart as the pixel lies deep.
+            off=toward*(found+2)+float2(-toward.y,toward.x)*(i==8?0:i==9?.3:-.3)*found;
+            tap=uv+off/sourceSize;
+            inverse=1+dot(dz,off);
+            if(inverse<.3) break;
+            // So far out the place in the eye is worked out, not stepped to.
+            float3 e=float3((tap*float2(2,-2)+float2(-1,1))*lens,-1)*(z/inverse)-origin;
+            e+=2*cross(-q.xyz,cross(-q.xyz,e)+q.w*e);
+            if(e.z>-.08) break;
+            float2 there=(e.xy/-e.z-tangents.xz)/(tangents.yw-tangents.xz);
+            there.y=1-there.y;
+            eye=round(there*targetSize)/targetSize;
+            expected=.08/-e.z;change=0;width=expected*(.02+slack);
+        }
         if(!inside(tap) || !inside(eye) || inverse<.3 || change<-.7) continue;
-        float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-d*(1+change));
-        if(any(gap>d*(.012+.05*abs(change)+slack))) continue;
+        float4 gap=abs(nativeDepth.GatherRed(skyLinear,eye)-expected);
+        if(any(gap>width)) continue;
         float4 game=gameTap(from+off,z/inverse,dz/inverse);
         float w=share*game.a;
         seen+=share*game.rgb;
@@ -4505,6 +4576,7 @@ public:
         // One choice for both eyes of a pair: the left eye asks.
         if(eyeIndex!=1) cheapCorners_=!switches::cornerLight.on();
         if(carryLight && cheapCorners_) data.flags|=switches::cheapCornerLight;
+        if(carryLight && !switches::fixedJoin.on()) data.flags|=switches::towardOutline;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
