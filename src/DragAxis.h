@@ -2308,6 +2308,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             if(window && msg.hwnd==window && worldPointer) {
                 keepCastPoint(window,msg);
                 if(msg.message==WM_MOUSEMOVE)RIG_TRACE("out",short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam)),castPoint.until!=0);
+                else if(msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONUP || msg.message==WM_LBUTTONDBLCLK)
+                    RIG_TRACE(msg.message==WM_LBUTTONDOWN?"DOWN":msg.message==WM_LBUTTONUP?"UP":"DOUBLE",short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam)),int(msg.wParam),orbitWindow.load()!=nullptr);
                 if(PointerAction::key(msg.message))deliveredAction(window,msg);
                 if(msg.message==WM_MOUSEMOVE && !(msg.wParam&
                    (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))) {
@@ -2340,6 +2342,9 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         }
         bool directPress=false;
         if(window && msg.hwnd==window) {
+#ifdef GW2VR_RIG
+            if(msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK)rigtrace::cast();
+#endif
             const bool owed=!resumed && (ownLook.take(msg) || ownOrbit.take(msg));
             if(!resumed && surfacesOpen() && !owed && surfaceMessage(window,msg))return forward();
             if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
