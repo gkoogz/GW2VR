@@ -507,9 +507,50 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
     return XR_SUCCESS;
 }
 
+#ifdef GW2VR_RIG
+// Two controllers with a grip pose, enough for the keyboard's place.
+namespace {
+constexpr int controllerSpace=0x7000000;
+XrResult XRAPI_CALL rigPath(XrInstance,const char* text,XrPath* out) {
+    *out=std::strstr(text,"left")?1:std::strstr(text,"right")?2:std::strstr(text,"simple")?3:4;
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL rigSet(XrInstance,const XrActionSetCreateInfo*,XrActionSet* out) {*out=reinterpret_cast<XrActionSet>(uintptr_t(0x51));return XR_SUCCESS;}
+XrResult XRAPI_CALL rigDrop(XrActionSet) {return XR_SUCCESS;}
+XrResult XRAPI_CALL rigMake(XrActionSet,const XrActionCreateInfo* info,XrAction* out) {
+    REQUIRE(info->actionType==XR_ACTION_TYPE_POSE_INPUT && info->countSubactionPaths==2);
+    *out=reinterpret_cast<XrAction>(uintptr_t(0x52));
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL rigSuggest(XrInstance,const XrInteractionProfileSuggestedBinding* b) {return b->interactionProfile==3?XR_SUCCESS:XR_ERROR_PATH_UNSUPPORTED;}
+XrResult XRAPI_CALL rigAttach(XrSession,const XrSessionActionSetsAttachInfo*) {return XR_SUCCESS;}
+XrResult XRAPI_CALL rigSpace(XrSession,const XrActionSpaceCreateInfo* info,XrSpace* out) {
+    for(auto& space:runtime.spaces) {
+        if(space.live)continue;
+        space.live=true;space.type=XrReferenceSpaceType(controllerSpace+int(info->subactionPath)-1);
+        *out=&space;
+        ++live;
+        return XR_SUCCESS;
+    }
+    return XR_ERROR_LIMIT_REACHED;
+}
+XrResult XRAPI_CALL rigSync(XrSession,const XrActionsSyncInfo*) {return runtime.state==XR_SESSION_STATE_FOCUSED?XR_SUCCESS:XR_SESSION_NOT_FOCUSED;}
+PFN_xrVoidFunction rigAction(const char* name) {
+    PFN_xrVoidFunction out{};
+    const auto is=[&](const char* other,auto f) {if(!std::strcmp(name,other))std::memcpy(&out,&f,sizeof out);};
+    is("xrStringToPath",&rigPath);is("xrCreateActionSet",&rigSet);is("xrDestroyActionSet",&rigDrop);is("xrCreateAction",&rigMake);
+    is("xrSuggestInteractionProfileBindings",&rigSuggest);is("xrAttachSessionActionSets",&rigAttach);
+    is("xrCreateActionSpace",&rigSpace);is("xrSyncActions",&rigSync);
+    return out;
+}
+}
+#endif
 XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* fn) {
     REQUIRE(active(instance) && name && fn);
     *fn = nullptr;
+#ifdef GW2VR_RIG
+    if((*fn=rigAction(name)))return XR_SUCCESS;
+#endif
     if (std::strcmp(name, "xrGetD3D11GraphicsRequirementsKHR")) return XR_ERROR_FUNCTION_UNSUPPORTED;
     PFN_xrGetD3D11GraphicsRequirementsKHR typed = requirements;
     static_assert(sizeof(typed) == sizeof(*fn));
@@ -641,6 +682,15 @@ XrResult XRAPI_CALL xrDestroySpace(XrSpace space) {
 
 XrResult XRAPI_CALL xrLocateSpace(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* out) {
     REQUIRE(active(space) && active(base) && time == runtime.predicted && out && out->type == XR_TYPE_SPACE_LOCATION);
+#ifdef GW2VR_RIG
+    if(int(space->type)>=controllerSpace) {
+        float at[3]{};
+        const bool seen=rig::controller(int(space->type)-controllerSpace,double(time)*1.e-9,at);
+        out->locationFlags=seen?XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_POSITION_TRACKED_BIT:0;
+        out->pose={{0,0,0,1},{at[0],at[1],at[2]}};
+        return XR_SUCCESS;
+    }
+#endif
     REQUIRE(space->type == XR_REFERENCE_SPACE_TYPE_VIEW && base->type == XR_REFERENCE_SPACE_TYPE_LOCAL);
     out->locationFlags = runtime.current.head.valid ?
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |

@@ -444,6 +444,7 @@ bool number(const std::vector<std::string>& t,size_t i,double& out) {
     out=v;
     return true;
 }
+std::atomic<int> controllerMode{};
 bool command(const std::vector<std::string>& t) {
     const double now=nowMs();
     size_t i=0;
@@ -506,6 +507,11 @@ bool command(const std::vector<std::string>& t) {
         return true;
     }
     if(word=="stats") {statsNow=true;return true;}
+    if(word=="controllers") {
+        const std::string how=i+1<t.size()?t[i+1]:"";
+        controllerMode=how=="desk"?2:how=="hand"?1:0;
+        return true;
+    }
     if(word=="flag") {
         // flag <name> 0|1: turns one of the add-on's live speed switches off or on (src/LiveSwitch.h).
         if(i+2>=t.size() || !number(t,i+2,a)) return false;
@@ -719,6 +725,14 @@ void end() {
     worker=nullptr;
     std::lock_guard guard(capture.gate);
     releaseSession();
+}
+bool controller(int side,double seconds,float (&at)[3]) {
+    const int mode=controllerMode;
+    if(!mode)return false;
+    const float turn=8*.0174533f,half=side?.20f:-.20f;
+    at[0]=.08f+half*std::cos(turn);at[1]=-.43f;at[2]=-.45f-half*std::sin(turn);
+    if(mode==1) {at[1]+=.2f+.05f*float(std::sin(3*seconds));at[0]+=.04f*float(std::cos(2*seconds));}
+    return true;
 }
 Config config() {
     std::lock_guard guard(stateLock);

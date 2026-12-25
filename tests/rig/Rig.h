@@ -25,6 +25,9 @@ using Log=void(*)(const char* text);
 // From the add-on's load() and unload(). Starts and joins the worker.
 void begin(Log log);
 void end();
+// Simulated controllers: 0 asleep, 1 in moving hands, 2 lying on the desk at
+// both ends of a keyboard 0.46 m wide, turned 8 degrees, a little to the right.
+bool controller(int side,double seconds,float (&at)[3]);
 Config config();      // latched for one session by the runtime at xrCreateInstance
 
 // The simulated runtime, on the thread that calls OpenXR.
