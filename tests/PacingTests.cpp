@@ -315,13 +315,14 @@ bool driverCalls() {
     vr::DriverCalls session;
     if(session.take().draws) return false;
     vr::DriverCalls::add({0,0,9,9,9,9,9,9});   // a pass without draws is not a pass
-    vr::DriverCalls::add({7,1200,900,700,2800,1500,600,300});
-    vr::DriverCalls::add({1,1200,900,700,2800,1500,600,300});
+    vr::DriverCalls::add({7,1200,900,700,2800,1500,600,300,50});
+    vr::DriverCalls::add({1,1200,900,700,2800,1500,600,300,50});
     const auto pair=session.take();
     if(pair.passes!=2 || pair.draws!=2400 || pair.programs!=1800 || pair.textures!=1400 || pair.slots!=5600 ||
-       pair.constants!=3000 || pair.uploads!=1200 || pair.other!=600 || session.take().draws) return false;
-    // 2400 draws with these changes: 0.192 + 0.846 + 0.21 + 0.27 + 0.132 ms.
-    if(std::abs(pair.estimateMs()-1.65f)>.01f) return false;
+       pair.constants!=3000 || pair.uploads!=1200 || pair.other!=600 || pair.blends!=100 || session.take().draws) return false;
+    // 2400 draws with these changes: 0.192 + 0.846 + 0.21 + 0.27 + 0.132 ms,
+    // other state 0.03 and a hundred blend changes 0.064.
+    if(std::abs(pair.estimateMs()-1.744f)>.01f) return false;
     vr::StereoPacing p;
     vr::StereoPacing::Report r;
     for(unsigned i=0;i<=100;++i) {
@@ -332,8 +333,8 @@ bool driverCalls() {
     char line[640];
     const int n=vr::DriverCalls::text(line,sizeof line,r.serial,r.calls,r.intervals);
     return r.calls.draws==2400*r.intervals && n>0 && n<int(sizeof line) &&
-        std::strstr(line,"passes 2.0, draws 2400, of them with a program change 1800, texture sets 1400 (5600 slots), constant sets 3000, matrix uploads 1200, other state 600") &&
-        std::strstr(line,"about 1.65 ms");
+        std::strstr(line,"passes 2.0, draws 2400, of them with a program change 1800, texture sets 1400 (5600 slots), constant sets 3000, matrix uploads 1200, other state 600, blend changes 100. By the price list about 1.74 ms.") &&
+        std::strstr(line,"about 1.74 ms");
 }
 bool stepTimes() {
     vr::StereoPacing p;

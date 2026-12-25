@@ -2595,7 +2595,7 @@ public:
                     overlay=call.overlay;
                     activeBlend=nextBlend;
                     ctx->OMSetBlendState(activeBlend,nullptr,~0u);
-                    ++calls.other;
+                    ++calls.blends;
                 }
                 // Read-only effects can share a blend equation and still
                 // disagree on fragments coplanar with an opaque surface.
