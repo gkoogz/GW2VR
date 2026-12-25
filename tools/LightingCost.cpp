@@ -12,6 +12,8 @@
 // GW2VR_COST_DUMP=<file> also writes its pixels.
 // GW2VR_COST_PIXELS=1 counts the pixel programs the card ran for one eye,
 // GW2VR_COST_COMBINED=1 lights with the general program (no water or glass).
+// GW2VR_COST_REPEAT=1 times the second pair of a scene: the first, which may
+// leave something for the others, is drawn before the clock starts.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -261,6 +263,13 @@ struct Cost {
                 ctx->Begin(interval.Get());
                 ctx->End(stamp[0].Get());
                 measure(light);
+                if(std::getenv("GW2VR_COST_REPEAT")) for(unsigned side=0;side<2;++side) {
+                    light.selectCover(side,cover);
+                    require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                        depthTarget.Get(),true,side,layer),"first pair of the scene");
+                    ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                    ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                }
                 ctx->End(stamp[1].Get());
             }
             light.selectCover(0,cover);
@@ -414,7 +423,11 @@ int main(int argc,char** argv) try {
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     // GW2VR_SWITCH_OFF=name: the cost with one live switch off (src/LiveSwitch.h).
-    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) require(LiveSwitch::set(off,false),"no live switch of that name");
+    // Several with commas between them.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
+        std::istringstream names(off);
+        for(std::string name;std::getline(names,name,',');) require(LiveSwitch::set(name.c_str(),false),"no live switch of that name");
+    }
     Cost app(hardware);
     app.level=level;app.save=save;
     if(compare) std::printf("variant,specialized,");

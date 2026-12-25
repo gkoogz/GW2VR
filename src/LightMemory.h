@@ -37,6 +37,18 @@ inline LiveSwitch steadyPicture{"steady-picture"};
 // itself is exact with any curve, it is taken off and laid on again.
 // Off: every scene has a curve of its own, as before.
 inline LiveSwitch steadyCurve{"steady-curve"};
+// On: what the game's picture does not show is estimated once per scene, for
+// every second pixel in each direction, and all pairs of that scene read it. The
+// estimate is a smooth ratio, every pixel keeps its own texture. Only where no
+// neighbour of the same surface has one does a pixel make its own.
+// Off: every pixel of every pair makes the whole estimate, as before.
+inline LiveSwitch halfEstimates{"half-estimates"};
+// On: large shadow maps of the sun reach the eyes at half their width and height,
+// a third of the memory and of the copying (ShadowDepth.hlsl). Off: whole.
+inline LiveSwitch halfShadow{"half-shadow"};
+// On: beyond 140 m hidden places get the light of their neighbours, as before
+// true-light (TrueLight.hlsli). Off: the sum of lamps and sun at any distance.
+inline LiveSwitch nearLight{"near-light"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches

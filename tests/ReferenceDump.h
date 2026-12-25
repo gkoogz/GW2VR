@@ -12,6 +12,12 @@
 namespace vr {
 namespace switches { inline LiveSwitch referenceDump{"reference-dump"}; } // off: one dump
 struct ReferenceDump {
+    static void bytes(const char* name,const void* data,size_t size) {
+        FILE* f=nullptr;
+        if(!fopen_s(&f,(std::string("D:/GW2VR/Claude/swarm/scratch/motion/light/ref-")+name).c_str(),"wb") && f) {
+            std::fwrite(data,1,size,f);std::fclose(f);
+        }
+    }
     static void write(ID3D11DeviceContext* c,std::initializer_list<std::pair<const char*,ID3D11ShaderResourceView*>> pictures) {
         if(switches::referenceDump.on()) return;
         LiveSwitch::set("reference-dump",true);
