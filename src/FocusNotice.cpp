@@ -179,7 +179,7 @@ constexpr int specials=6;
 std::vector<Words> special(const std::wstring& key) {
     const auto press=key.empty()?std::wstring(L"Click the game"):L"Press "+key;
     const auto back=key.empty()?std::wstring(L"Click the game to continue"):press+L" to go back";
-    const auto desk=press+L", or use the desktop view of SteamVR";
+    const auto desk=press+L", or use your headset's desktop view";
     const auto either=key.empty()?back:L"Click in the game or press "+key;
     return {{L"Guild Wars 2 has lost focus",back},{L"Another window is in front",back},
             {L"Windows kept the focus",desk},{L"An administrator window is in front",desk},
