@@ -418,6 +418,7 @@ struct Addon {
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
         lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
+        keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -611,10 +612,10 @@ struct Addon {
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
             const auto flow=scenePipeline.take();
-            std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u.",
+            std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u, of that the builder %.2f/%.2f.",
                 windowStats.serial,drawsurvey::batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
                 a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
-                a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions);
+                a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions,a.build,h.build);
             api->Log(LOGL_INFO,title,line);
             // "Submission" above is this xrEndFrame time. The OpenXR runtime
             // decides how long that call blocks, our drawing does not.
@@ -720,6 +721,14 @@ struct Addon {
                     windowStats.serial,l.history,l.bounded,l.outside,r.history,r.bounded,r.outside,
                     l.outsideIndices,l.historyIndices,r.outsideIndices,r.historyIndices);
                 api->Log(LOGL_INFO,title,line);
+                if(keptLimit()>0) {
+                    static unsigned long long before=0;
+                    const auto leftOut=keptLeftOut.load();
+                    std::snprintf(line,sizeof line,"Small kept scenery %u. Left out in this window %llu draws, since the start %llu.",
+                        windowStats.serial,leftOut-before,leftOut);
+                    before=leftOut;
+                    api->Log(LOGL_INFO,title,line);
+                }
             }
             if(e.inputs.vertexReads) {
                 const auto& v=e.inputs.position;
@@ -1793,6 +1802,7 @@ void load(AddonAPI_t* api) {
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
     lab::smoothEdges=a.settings.smoothEdges && a.settings.level().smoothEdges;
+    keptSmallest=a.settings.level().leastKept;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

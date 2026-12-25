@@ -33,6 +33,8 @@ public:
             scenery::Evidence evidence{};
             // fence = gpu + pickup when the driver signals completion.
             float draw{},gpu{},pickup{},adopt{};
+            // The builder's own time inside adopt, on its own thread.
+            float build{};
             // Take over what describes a displayed pair instead of the
             // scene that came in: poses, the player and the work per eye.
             void display(const Import& pair) noexcept {
@@ -168,6 +170,8 @@ public:
                 ++sample_.adoptions;
                 sample_.averageImport.adopt+=work.packet.adopt;
                 sample_.maxImport.adopt=std::max(sample_.maxImport.adopt,work.packet.adopt);
+                sample_.averageImport.build+=work.packet.build;
+                sample_.maxImport.build=std::max(sample_.maxImport.build,work.packet.build);
             }
             sample_.peak=std::max(sample_.peak,interval);
             if(fixed && fixed_) {
@@ -223,7 +227,10 @@ public:
             sample_.averageImport.gpu/=sample_.timedImports;
             sample_.averageImport.pickup/=sample_.timedImports;
         }
-        if(sample_.adoptions) sample_.averageImport.adopt/=sample_.adoptions;
+        if(sample_.adoptions) {
+            sample_.averageImport.adopt/=sample_.adoptions;
+            sample_.averageImport.build/=sample_.adoptions;
+        }
         sample_.elapsedMs=float(ms-start_);
         sample_.serial=++serial_;
         out=sample_;

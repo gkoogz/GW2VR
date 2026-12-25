@@ -1,5 +1,6 @@
 #pragma once
 #include "LensBands.h"
+#include "LevelCull.h"
 #include "LiveSwitch.h"
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ struct DynamicLevel {
     unsigned least;   // Smallest world, percent of the chosen eye size. WorldBudget has its own floor below.
     float share;      // Of one refresh of the headset: the world shrinks when a pair of eyes takes more.
     float rim;        // Shaded circle around the lens axis, 1 reaches the farthest edge. 0: the whole square.
+    float leastKept;     // Kept scenery below this part of the eye picture is not redrawn (LevelCull.h). 0: all of it.
     bool smoothEdges; // Whether edge smoothing may still run.
     const char* name; // In the dropdown.
     const char* note; // Grey, under the dropdown: what this level gives up, in a player's words.
@@ -25,14 +27,18 @@ struct DynamicLevel {
     static constexpr float plainShare=.74f;
     static const DynamicLevel& of(unsigned level) noexcept {
         static constexpr DynamicLevel table[count]{
-            {100,plainShare,0,true,"No dynamic resolution",
+            {100,plainShare,0,0,true,"No dynamic resolution",
              "Nothing is given up. In a heavy place the game and the world update more slowly instead."},
-            {80,plainShare,1.07f,true,"Light, down to 80%",
-             "The world gets a little softer when the graphics card falls behind. Far corners stay black."},
-            {60,.62f,1.f,true,"Medium, down to 60%",
-             "Softer, and sooner, so the game keeps more of the graphics card. Corners stay black."},
-            {1,.50f,.9f,false,"Strong, as low as needed",
-             "As soft as needed so the game keeps half the card. Each eye is a circle, edges are not smoothed."}};
+            // Light and Medium draw the whole eye: nobody has looked for a
+            // black corner through the lenses yet, and Medium is what a fresh
+            // install starts with (log of 24 December). Only Strong keeps its
+            // circle, and its note says so.
+            {80,plainShare,0,.004f,true,"Light, down to 80%",
+             "A little softer when the graphics card falls behind. Tiny objects at the sides are left out."},
+            {60,.62f,0,.008f,true,"Medium, down to 60%",
+             "Softer, and sooner: the game gets more of the card. Small objects at the sides are left out."},
+            {1,.50f,.9f,.016f,false,"Strong, as low as needed",
+             "As soft as needed: the game gets half the card. Each eye a circle, jagged edges, less at the sides."}};
         return table[level<count?level:0];
     }
     // Part of the square eye picture that the circle keeps, for an eye that
@@ -45,13 +51,14 @@ struct DynamicLevel {
 };
 // For a test rig: each saving of the levels can be taken away while the game
 // runs, to read its worth in the same minute. All start on.
-namespace levelSwitch {
-inline LiveSwitch rim{"level-rim"};     // off: every level shades the whole eye picture
-inline LiveSwitch share{"level-share"}; // off: every level waits for 74 % of a refresh, as Light does
-inline LiveSwitch pack{"cover-pack"};   // off: a cover goes to the card as 64 rows, as before
+// "level-small" is in LevelCull.h.
+namespace switches {
+inline LiveSwitch levelRim{"level-rim"};     // off: every level shades the whole eye picture
+inline LiveSwitch levelShare{"level-share"}; // off: every level waits for 74 % of a refresh, as Light does
+inline LiveSwitch coverPack{"cover-pack"};   // off: a cover goes to the card as 64 rows, as before
 }
 inline float budgetShare(const DynamicLevel& level) noexcept {
-    return levelSwitch::share.on() ? level.share : DynamicLevel::plainShare;
+    return switches::levelShare.on() ? level.share : DynamicLevel::plainShare;
 }
 
 // The part of one eye picture that a level still shades: a circle around
@@ -93,7 +100,7 @@ private:
             sum+=(r-l)*float(bottom-top)/n;
         };
         bands_.rows.fill({});
-        if(core<4 || !levelSwitch::pack.on()) {
+        if(core<4 || !switches::coverPack.on()) {
             for(unsigned i=0;i<n;++i) put(spans_[i].l,i,spans_[i].r,i+1);
         } else {
             put(left,a,right,b);
@@ -115,10 +122,10 @@ public:
     // Tangents of the eye's field of view, left and down negative.
     const LensBands* select(const DynamicLevel& level,float left,float right,float down,float up,
                             const LensBands* visible) noexcept {
-        if(level.rim<=0 || !levelSwitch::rim.on() || !(right>left && up>down) ||
+        if(level.rim<=0 || !switches::levelRim.on() || !(right>left && up>down) ||
            !std::isfinite(right-left) || !std::isfinite(up-down)) {
             // No circle: the headset's own cover, in fewer rectangles.
-            if(!visible || !levelSwitch::pack.on()) return visible;
+            if(!visible || !switches::coverPack.on()) return visible;
             for(unsigned i=0;i<LensBands::count;++i) spans_[i]={visible->rows[i].l,visible->rows[i].r};
             pack();
             return bands_.active() ? &bands_ : visible;
