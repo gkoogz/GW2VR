@@ -32,6 +32,14 @@ void waitFor(Session& session, Predicate ready, const char* message) {
         }
         const auto status = session.status();
         if (status.error) throw std::runtime_error(status.message);
+        if(GetTickCount64() >= deadline) {
+            const auto f=fake::lastFrame();
+            std::printf("Waited in vain. Projected %d, heading %d, remembered %u, coverage %.3f, frames %u (empty %u, projected %u), "
+                        "pictures refused %u, last layer %d token %llu lit %.3f. %s\n",int(status.projected),int(status.headingActive),
+                        unsigned(status.remembered),status.coverage,unsigned(fake::frames()),unsigned(fake::emptyFrames()),
+                        unsigned(fake::projectionFrames()),unsigned(session.bridge.skipped),int(f.layer),
+                        static_cast<unsigned long long>(f.token),f.lit,status.message.c_str());
+        }
         expect(fake::valid() && session.active() && GetTickCount64() < deadline, message);
         Sleep(2);
     }
@@ -320,6 +328,9 @@ void compareModes(LUID id, ID3D11Device* device, ID3D11DeviceContext* ctx) {
 } // namespace
 
 int main(int argc,char** argv) try {
+    // Software rendering shares one processor with this thread, which stands
+    // in for the game. Below the session's priority it can starve for seconds.
+    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST);
     const bool warp=vr::test::software(argc,argv);
     vr::ComPtr<ID3D11Device> device;
     vr::ComPtr<ID3D11DeviceContext> ctx;
