@@ -113,5 +113,7 @@ inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
 // whole world stood 17 to 23 cm further along his way. On: a way that his speed
 // and the time since the last report explain keeps that report, for the world.
 inline LiveSwitch doubleReport{"double-report",false};
+// The same for his poses, which ask for themselves. Apart, to see what each does.
+inline LiveSwitch doubleReportPoses{"double-report-poses",false};
 } // namespace switches
 } // namespace vr

@@ -1227,13 +1227,13 @@ void doubleReports() {
                 now.write(avatar.position);
                 // As the add-on asks: before the end of the picture, then at it.
                 const auto measured=history.sample(avatar,clock,fix);
-                history.finish(avatar,clock,&reported);
+                const auto own=history.finish(avatar,clock,&reported,fix); // the poses ask at its end
                 const float part=ready ? .5f*float((seed>>18)%3) : 1.f;
                 const auto truth=view(before+(t-before)*part);
                 now.write(avatar.position);
                 data.pose(truth,true);
                 AnimationFrame f;
-                f.camera=reported;f.player=measured;
+                f.camera=reported;f.player=own;
                 for(unsigned j=0;j<data.draws.size();++j) {
                     auto& d=data.draws[j];
                     feed->witness[j+1]={uintptr_t(j%2+1),j+1};

@@ -1495,7 +1495,7 @@ public:
         else if(enabled_)animation_.boundary(m);
         if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
             const auto player=running && !m.map ?
-                travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};
+                travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera,switches::doubleReportPoses.on()) : WalkAvatar{};
             animation_.end(m,running && enabled_,player,view);
             particles_.finish(m,player,view);
         }
