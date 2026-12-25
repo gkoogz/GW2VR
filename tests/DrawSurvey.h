@@ -6,6 +6,10 @@
 #include "VertexSignature.h"
 #include "LightDump.h"
 #include "OutlineCensus.h"
+#ifdef GW2VR_RIG
+#include "SparePicture.h"
+#include "QueryObserver.h"
+#endif
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
 #include "HudQuads.h"
@@ -43,6 +47,8 @@ inline vr::CaptureRing batch;
 #ifdef GW2VR_RIG
 inline vr::LightDump lightDump;
 inline vr::OutlineCensus outlineCensus;
+inline vr::SparePicture spare;
+inline vr::GameCap gameCap;
 using Dispatch=void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,UINT);
 inline Dispatch originalDispatch{};
 inline void* dispatchAddress{};
@@ -388,6 +394,18 @@ inline bool surfaceCopy(ID3D11DeviceContext* c,uint64_t count,Submit submit,
 #endif
     return false;
 }
+// How many indices of a draw go on to the card. All of them, except for the
+// spared parts of a spare picture in the test rig (SparePicture.h).
+inline UINT passed([[maybe_unused]] ID3D11DeviceContext* c,UINT n,[[maybe_unused]] UINT copies=0) noexcept {
+#ifdef GW2VR_RIG
+    if(n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread) {
+        Drawing scope;
+        if(phase!=Phase::Off) spare.full(); // a captured picture is never spare
+        if(spare.skips(c,n,copies,!copies && n==4 && linearDepth(c))) return 0;
+    }
+#endif
+    return n;
+}
 inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
 #ifdef GW2VR_LAB
     if(!inDraw)vr::HudQuads::boundary(c);
@@ -399,7 +417,7 @@ inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
             else dst->Draw(n,start);
         },n,start,0,0,0,true);
     measure.finish();
-    originalPlain(c,n,start);
+    originalPlain(c,passed(c,n),start);
 }
 inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UINT start,UINT base) {
 #ifdef GW2VR_LAB
@@ -412,7 +430,7 @@ inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UIN
             else dst->DrawInstanced(n,copies,start,base);
         },n,start,0,copies,base,true);
     measure.finish();
-    originalMany(c,n,copies,start,base);
+    originalMany(c,passed(c,n,copies),copies,start,base);
 }
 inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copies,UINT first,INT base,UINT start) {
 #ifdef GW2VR_LAB
@@ -428,7 +446,7 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
             else dst->DrawIndexedInstanced(n,copies,first,base,start);
         },n,first,base,copies,start);
     measure.finish();
-    originalInstanced(c,n,copies,first,base,start);
+    originalInstanced(c,passed(c,n,copies),copies,first,base,start);
 }
 inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
 #ifdef GW2VR_LAB
@@ -449,7 +467,7 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
             else dst->DrawIndexed(n,first,base);
         },n,first,base);
     measure.finish();
-    originalDraw(c,n,first,base);
+    originalDraw(c,passed(c,n),first,base);
 }
 #ifdef GW2VR_RIG
 inline void STDMETHODCALLTYPE dispatch(ID3D11DeviceContext* c,UINT x,UINT y,UINT z) {
@@ -490,7 +508,7 @@ inline void load(AddonAPI_t* api) {
     if(auto* method=(*reinterpret_cast<void***>(ctx.Get()))[41];
        attach(api,method,reinterpret_cast<void*>(&dispatch),reinterpret_cast<void**>(&originalDispatch))) dispatchAddress=method;
 #endif
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     // ID3D11DeviceContext::End and SetPredication. Optional. A failed
     // attachment is reported as unavailable, never inferred as no queries.
     auto methods=*reinterpret_cast<void***>(ctx.Get());
@@ -521,7 +539,7 @@ inline bool start(ID3D11Device* dev, IDXGISwapChain* swap,bool requireCalibratio
     ComPtr<ID3D11DeviceContext> ctx;
     dev->GetImmediateContext(&ctx);
     renderThread=GetCurrentThreadId();
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     queryobserver::start(ctx.Get());
 #endif
     if(!ctx || !batch.arm(dev,requireCalibration)) return false;
@@ -563,7 +581,7 @@ inline void poll() {
         // terminate Good Render's world pass. Late starts reuse this state.
         batch.prepareEffects(ctx,width,height);
 #endif
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
         ++queryobserver::posts;
 #endif
         probe.poll(ctx);
@@ -574,7 +592,7 @@ inline void poll() {
     }
 }
 inline void stop(bool unloading=true) {
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     queryobserver::stop();
 #endif
     retry=nullptr;
@@ -589,7 +607,7 @@ inline void stop(bool unloading=true) {
 inline std::string report() {
     std::lock_guard guard(shadersLock);
     std::ostringstream out;
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     out<<queryobserver::report()<<'\n';
 #endif
     out << "DrawIndexed hook " << (installed?"active":"unavailable")
@@ -615,7 +633,7 @@ inline void release() {
 inline void unload(AddonAPI_t* api) {
     stop();
     batch.join();
-#if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
+#if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     for(auto* target:{queryobserver::endTarget,queryobserver::setTarget}) if(target) {
         api->MinHook_Disable(target);
         api->MinHook_Remove(target);
