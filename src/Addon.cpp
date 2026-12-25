@@ -211,6 +211,7 @@ struct Addon {
     HWND lastAimWindow{};
     AimLead aimAhead;
     CastDrift castDrift;
+    bool castAhead{true};
     void releasePointer() {
         lastAimWindow=nullptr;
         pick.clear();
@@ -257,9 +258,10 @@ struct Addon {
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
         castDrift.sample(axis::castView.load(),world.camera,ms);
         aimAhead.sample(ms,world.camera,rig.generation);
-        const double lead=aimAhead.lead(settings.aimLead);
+        const double lead=aimAhead.lead(AimLead::frames(settings.aimLead,switches::aimAhead.on()));
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
@@ -968,11 +970,30 @@ struct Addon {
                 api->Log(LOGL_INFO,title,msg);
                 {
                     const auto& r=s.markRefused;
-                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u. Draws with a depth test that write no depth %u, of them with a depth bias %u, not made of quads %u.",
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
                         s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
                         r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
-                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],
-                        s.markTested,s.markBiased,s.markUneven);
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                    api->Log(LOGL_INFO,title,msg);
+                    // An effect the eyes lack left this chain somewhere: the figure
+                    // that rises with the effect and is not followed by "taken" names it.
+                    const auto& e=s.effectsPath;
+                    snprintf(msg,sizeof msg,"See-through draws %u. Tested %u. Left out for another target %u, comparison or stencil %u, blend %u, raster state or depth bias %u. State that can be drawn again %u, of them with a pixel program that can %u, taken %u, drawn in the eyes %u.",
+                        s.id,s.effectsTested,e[0],e[1],e[2],e[3],e[4],e[5],s.effectsStaged,s.effectsRendered);
+                    api->Log(LOGL_INFO,title,msg);
+                    // In the game's ordered mode the see-through draws do not pass the
+                    // gate counted above; this is the route they really take.
+                    snprintf(msg,sizeof msg,"See-through surfaces %u. Candidates %u, staged %u, ready %u, drawn in the eyes %u.",
+                        s.id,s.surfaceCandidates,s.surfaceStaged,s.surfaceReady,s.surfaceSubmitted);
+                    api->Log(LOGL_INFO,title,msg);
+                    // The two ways an effect of the flat picture can still miss the
+                    // eyes: turned away before it is a candidate, or drawn again by
+                    // the add-on in place of the game's own paint.
+                    const auto& away=s.surfaceRefused;
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u.",
+                        s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
+                        away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
@@ -1014,10 +1035,17 @@ struct Addon {
                     if(castDrift.lag[0].count) {
                         const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
                         snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
-                            n.count,settings.aimLead,aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
+                            n.count,AimLead::frames(settings.aimLead,switches::aimAhead.on()),aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
+                        if(const auto& b=castDrift.before;b.count) {
+                            const auto& t=castDrift.turn[0];const auto& u=castDrift.turn[1];
+                            snprintf(msg,sizeof msg,"Cast camera while it turned. Casts %u. The camera turned a median of %.2f deg in the frame before the key (peak %.2f). The pixel's camera against the next: median %.2f m %.2f deg, peak %.2f m. One later: median %.2f m %.2f deg, peak %.2f m.",
+                                b.count,b.median(b.degrees),b.peakDegrees,t.median(t.metres),t.median(t.degrees),t.peakMetres,
+                                u.median(u.metres),u.median(u.degrees),u.peakMetres);
+                            api->Log(LOGL_INFO,title,msg);
+                        }
                     }
                     if(a.unavailable) {
                         snprintf(msg,sizeof msg,"Pointer gaps. Invalid field %u (empty %u), missing hand %u, projection %u, queue %u.",

@@ -87,7 +87,7 @@ struct Settings {
     bool focusNotice = true;    // Say in the headset that the game lost focus.
     bool flatNotice = true;     // Say on the monitor that VR runs.
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
-    unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
+    unsigned aimLead = 0;       // Camera prediction for a ground cast: 0 automatic, 1 or 2 game frames, 3 none.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
     bool aimHold = false;       // Rest the camera from a skill key until its ring is placed.
     bool headThread = false;    // Experimental: own thread and rate for head motion.

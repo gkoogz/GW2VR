@@ -13,6 +13,7 @@
 #include "EyeResolution.h"
 #include "LensBands.h"
 #include "SkyTiles.h"
+#include "LiveSwitch.h"
 #include "CornerLight.h"
 #include "HiddenJoin.h"
 #include <memory>
@@ -3925,7 +3926,7 @@ public:
             if(SurfaceDepth::farPlane(slope,offset,f.zFar)) data.flags|=8u;
         }
         ID3D11ShaderResourceView* marks[6]{};
-        const unsigned markCount=std::min(frame.marks,3u);
+        const unsigned markCount=switches::groundMarks.on()?std::min(frame.marks,3u):0u;
         for(unsigned i=0;i<markCount;++i) {marks[i]=frame.markBefore[i].Get();marks[3+i]=frame.markAfter[i].Get();}
         data.flags|=markCount<<4;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);

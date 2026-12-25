@@ -31,6 +31,10 @@ struct CapturedBatch {
     unsigned sequence{};
     unsigned eligible{},unknown{},staged{};
     unsigned effectsTested{},effectsStaged{};
+    // Where the see-through draws of the scene left the way to the eyes: other
+    // target, comparison or stencil, blend, raster state; then how many had a
+    // state that can be drawn again, and of those a pixel program that can.
+    std::array<unsigned,6> effectsPath{};
     bool mergeAngle{},expandedShadow{};
     ULONGLONG time{};
     good_render::Camera camera{};
@@ -42,6 +46,7 @@ struct CapturedBatch {
     std::vector<Snapshot> surfaces;
     std::vector<BetweenFrame> between;
     unsigned surfaceCandidates{},surfaceStaged{};
+    std::array<unsigned,SurfaceRefusal::Reasons> surfaceRefused{};
     void splitSurfaceInputs() {
         if(!surfaceStaged) return;
         surfaces.reserve(surfaceStaged);
