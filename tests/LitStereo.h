@@ -2803,6 +2803,24 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
     float4 boxed=float4(sum/max(total,1.e-7),total);
     return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
 }
+// The same for the common pixel: about as large as a texel of the game, with all
+// four texels around it on its surface. One look at their depths and one filtered
+// read by the card then give what sampleReceiver adds up from eight reads.
+bool sampleWhole(float2 uv,float z,float2 dx,float2 dy,float2 dz,out float4 result) {
+    result=0;
+    if((flags&33554432u)==0 || any(dx*dx+dy*dy>1.3)) return false;
+    float2 from=uv*sourceSize-.5;
+    float2 base=floor(from),f=from-base;
+    if(any(base<0) || any(base+1>=sourceSize)) return false;
+    float4 there=sourceDepth.GatherRed(skyLinear,(base+1)/sourceSize);
+    float4 px=float4(0,1,1,0)-f.x,py=float4(1,1,0,0)-f.y; // the order of a gather
+    float4 ray=z/(1+dz.x*px+dz.y*py);
+    if(!all(there>0 && there<1 && abs(there*zFar-ray)<=max(.015,.01*ray))) return false;
+    // A pixel mixed with something nearer hardly counts there (clean-edges).
+    if(any(mixedPixels.GatherRed(skyLinear,(base+1)/sourceSize)>.5)) return false;
+    result=float4(decodedWorld.SampleLevel(skyLinear,uv,0).rgb,1);
+    return true;
+}
 // The desktop depth points to the bottom of a body of water. The
 // replayed surface can be displaced by waves. A broad height threshold
 // alone also selects beaches and props. Verify the tangent plane and the
@@ -2859,10 +2877,14 @@ float3 fineTexture(int2 at,float d,Receiver r) {
     float3 mean=centre*.3;
     float total=.3;
     float slack=dot(abs(r.slope),1);
-    [loop] for(int i=0;i<3;++i) {
+    const bool fewer=(flags&67108864u)!=0; // live switch fewer-fine-reads
+    [loop] for(int i=0;i<(fewer?2:3);++i) {
         [unroll] for(int k=0;k<4;++k) {
             // A four by four grid around the centre without its corners.
             float2 t=(float2(k&1,k>>1)*2-1)*float2(i==1?1.5:.5,i==2?1.5:.5);
+            // Or its inner four and every second one of the outer eight, a
+            // pinwheel, each for two: along either axis the same weights.
+            [flatten] if(fewer && i==1) t=(k&1)?float2(1.5,.5)*(k>>1?-1:1):float2(-.5,1.5)*(k>>1?-1:1);
             float2 o=a*t.x+b*t.y;
             float2 uv=(at+.5+o)/targetSize;
             float change=dot(r.slope,o);
@@ -2870,7 +2892,7 @@ float3 fineTexture(int2 at,float d,Receiver r) {
             float4 off=abs(nativeDepth.GatherRed(skyLinear,uv)-d*(1+change));
             float2 s=r.dx*o.x+r.dy*o.y;
             // A box of one texel seen through bilinear filtering.
-            float w=all(off<d*(.012+.25*abs(change)+slack)) ? exp2(-2.885*dot(s,s)) : 0;
+            float w=all(off<d*(.012+.25*abs(change)+slack)) ? exp2(-2.885*dot(s,s))*(fewer && i==1?2:1) : 0;
             mean+=w*eyeMaterial.SampleLevel(skyLinear,uv,0).rgb;
             total+=w;
         }
@@ -3190,6 +3212,11 @@ float4 lightEye(float4 p) {
     if(!inside(uv) && !carry) return unmatched(int2(p.xy),local,d);
     float sourceZ=readZ(uv);
     bool matched=agrees(sourceZ,z);
+#ifdef LIGHT_HALF
+    // The game shows this place. The few of these pixels that need an estimate
+    // all the same, on streaks at a grazing angle, make their own.
+    if(!carry || (matched && margin>=.035)) {discard;return 0;}
+#endif
     float3 extension=0;
     float coarse=0;
     float2 dx=0,dy=0;
@@ -3282,7 +3309,8 @@ R"hlsl(
 #endif
     float4 samples=0;
     [branch] if(matched || rim) {
-        samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
+        [branch] if(rim || z<=0 || !sampleWhole(uv,z,dx,dy,dz,samples))
+            samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
@@ -3493,7 +3521,7 @@ R"hlsl(
 // plain material is kept. The eye's own pixels keep their own texture.
 struct LightHalf {float4 light:SV_Target0;float depth:SV_Target1;};
 LightHalf ps(float4 p:SV_Position) {
-    int2 at=int2(p.xy)*2;
+    int2 at=min(int2(p.xy)*int(keepSize.x)+(int(keepSize.x)-1)/2,int2(targetSize)-1);
     LightHalf o;
     lightEye(float4(at+.5,p.zw));
     if(halfNow.a<=0) discard;
@@ -3740,6 +3768,9 @@ public:
         ComPtr<ID3D11PixelShader> opaque,general;
         ComPtr<ID3D11Buffer> constants;
         UINT width{},height{},refused{};
+        static constexpr UINT step=2; // 3 shows steps on the edges of shadows
+        UINT across() const noexcept {return (width+step-1)/step;}
+        UINT down() const noexcept {return (height+step-1)/step;}
     } halves_;
     bool prepareHalves(UINT w,UINT h) noexcept {
         auto& m=halves_;
@@ -3757,7 +3788,7 @@ public:
         }
         const auto make=[&](DXGI_FORMAT format,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11RenderTargetView>& target) {
             D3D11_TEXTURE2D_DESC d{};
-            d.Width=(w+1)/2;d.Height=(h+1)/2;d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Width=m.across();d.Height=m.down();d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
             ComPtr<ID3D11Texture2D> t;
             return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) &&
@@ -3772,7 +3803,7 @@ public:
     }
     // What this eye may read of its last scene. False: nothing fits.
     bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
-        return recall(f,memory_.side[index],memory_.width,memory_.height,c);
+        return recall(f,memory_.side[index],(memory_.width+1)/2,(memory_.height+1)/2,c);
     }
     template<class Side> bool recall(const FrameInfo& f,Side& s,UINT width,UINT height,Memory::Constants& c) noexcept {
         // The time between the two scenes. Pairs can follow each other faster
@@ -3795,7 +3826,7 @@ public:
                          (delta.translation[2]+s.eye.position[2])*g[2];
         }
         c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
-        c.size[0]=float((width+1)/2);c.size[1]=float((height+1)/2);
+        c.size[0]=float(width);c.size[1]=float(height);
         c.glide=std::max(.001f,float(std::exp(-age/.35)));
         c.fade=float(std::exp(-age/12));
         return true;
@@ -5569,6 +5600,8 @@ public:
         if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
+        if(decoded && !mask && switches::wholeSamples.on() && !reference_.steady && linear_) data.flags|=33554432u;
+        if(switches::fewerFineReads.on()) data.flags|=67108864u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
         ID3D11ShaderResourceView* archive[2]{};
         if(planes) {
@@ -5807,12 +5840,13 @@ public:
                                                    eye.position[2]-side.eye.position[2])<.03f &&
                        side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
             if(!fresh) {
+                kept.size[0]=float(halves_.step);
                 ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
                 ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
                 constexpr float nothing[4]{};
                 ID3D11RenderTargetView* to[]{side.lightTarget.Get(),side.depthTarget.Get()};
                 ctx->ClearRenderTargetView(to[0],nothing);
-                const D3D11_VIEWPORT half{0,0,float((w+1)/2),float((h+1)/2),0,1};
+                const D3D11_VIEWPORT half{0,0,float(halves_.across()),float(halves_.down()),0,1};
                 ctx->OMSetRenderTargets(2,to,nullptr);
                 ctx->OMSetBlendState(nullptr,nullptr,~0u);
                 ctx->RSSetViewports(1,&half);
@@ -5824,7 +5858,7 @@ public:
                 ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
                 side.eye=eye;side.info=f;side.known=true;
             }
-            if(recall(f,side,halves_.width,halves_.height,kept)) {
+            if(recall(f,side,halves_.across(),halves_.down(),kept)) {
                 kept.reuse=1;kept.spare[2]=1;
                 ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
                 ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
