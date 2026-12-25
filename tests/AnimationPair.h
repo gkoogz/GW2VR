@@ -189,7 +189,7 @@ private:
         view_=scenery::Rigid::from(base);
         if(!origin_.valid) return;
         auto feet=scenery::Point::read(origin_.position);
-        if(player_.blend && player_.blend->active()) feet=player_.blend->under(*feed_,base,feet);
+        if(player_.blend && player_.blend->active()) feet=player_.blend->under(base,feet);
         sceneFeet_=feet;
         if(player_.enabled) {
             if(!player_.blending()) return;
