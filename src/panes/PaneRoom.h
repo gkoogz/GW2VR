@@ -118,6 +118,8 @@ private:
     Pane sheet_{};
     Scene scene_{};
     Hand hand_{};
+    Focus focus_{};                        // a window has the keyboard
+    bool using_() const noexcept {return focus_.mode==Mode::Entering || focus_.mode==Mode::Using || focus_.mode==Mode::Returning;}
     Hit under_{};                          // the pointer is on this
     Pointer pointer_{};
     struct Opening{bool on{},pinned{},chosen{};int steps{};uint64_t since{};List old;} opening_;

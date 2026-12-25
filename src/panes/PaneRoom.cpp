@@ -35,11 +35,14 @@ void Row::draw(PanePainter& painter,const Dressed* dressed,const Picture& hint) 
 namespace {
 // Keys of the texts. A window keeps its own, so that its title is only drawn
 // again when it changes.
-enum Line:uint32_t{Pinned=1,KeysOnly,NoWindows,OpenHere,Iconic,Guarded,Moment,Notes=0x20};
+enum Line:uint32_t{Pinned=1,KeysOnly,NoWindows,OpenHere,Iconic,Guarded,Moment,Typing,Notes=0x20};
 constexpr float wide=60;                                     // du, the longest line on a window
 uint32_t titleKey(HWND window) noexcept {return 0x80000000u|uint32_t(reinterpret_cast<uintptr_t>(window));}
 constexpr const wchar_t* noteText(Refusal why) noexcept {
     switch(why) {
+    case Refusal::Elevated:return L"This window runs as administrator. You can only look at it.";
+    case Refusal::Covered:return L"Another window covers this one on your desktop.";
+    case Refusal::NoInput:return L"Windows blocked mouse control. You can only look.";
     case Refusal::Hung:return L"This program is not responding.";
     case Refusal::NoPicture:return L"This window does not allow a picture.";
     case Refusal::Failed:return L"This window cannot be shown.";
@@ -79,7 +82,7 @@ PaneRoom::Report PaneRoom::report() const noexcept {
 }
 void PaneRoom::words(FocusNotice::Input& in) const noexcept {
     if(!awake_)return;
-    in.eligible=in.eligible && !row_.visible();              // never both
+    in.eligible=in.eligible && !row_.visible() && !using_(); // never both, and a used window is no loss
     in.why=homeWhy_;in.quick=homeWhy_!=Refusal::None;
     for(const auto& w:shelf_.all())in.window=in.window>0?std::min(in.window,w.place.distance):w.place.distance;
 }
@@ -104,7 +107,7 @@ void PaneRoom::beat(const Beat& b) noexcept {
     hub.game=b.game;
     hub.homeChord=uint32_t(key.code)|uint32_t(key.mods)<<16;
     hub.altTab=b.settings->paneAltTab;
-    hub.input=false;                                         // milestone 2
+    hub.input=b.settings->paneInput;
     hub.enabled=true;
     capture_.front(GetForegroundWindow());
     // Nothing was drawn for a while, for example without tracking. A single
@@ -115,6 +118,7 @@ void PaneRoom::beat(const Beat& b) noexcept {
 // Everybody else sees at once that nothing of ours is there.
 void PaneRoom::home() noexcept {
     hub.awake=hub.live=hub.under=hub.panel=hub.pinned=false;
+    focus_={};
     scene_={};
     scene_.time=GetTickCount64();
     hub.scene.store(scene_);
@@ -231,7 +235,7 @@ void PaneRoom::take(const Event& e,const Pair& p) {
         break;
     default:break;
     }
-    shelf_.input(e,false,p.now);
+    shelf_.input(e,hub.input,p.now);
 }
 void PaneRoom::events(const Pair& p) {
     if(hub.panelAsked.exchange(false)) {
@@ -241,7 +245,7 @@ void PaneRoom::events(const Pair& p) {
     Event e;
     while(hub.play.events.pop(e))take(e,p);
     while(hub.desk.events.pop(e))take(e,p);
-    if(hand_.zone==Zone::Game && !hand_.held && shelf_.dragging()) {
+    if(!using_() && hand_.zone==Zone::Game && !hand_.held && shelf_.dragging()) {
         // The hand was taken home in the middle of a drag.
         e={};e.kind=Event::Kind::Cancel;
         shelf_.input(e,false,p.now);
@@ -269,6 +273,9 @@ void PaneRoom::answers(uint64_t now) noexcept {
         else if(a.kind==Request::Kind::Restore) {
             if(a.why==Refusal::Gone)shelf_.close(a.id,now);
             else if(a.why!=Refusal::None)shelf_.note(a.id,a.why,now);
+        } else if(a.kind==Request::Kind::Use && a.why!=Refusal::None) {
+            if(a.why==Refusal::Gone)shelf_.close(a.id,now);
+            else shelf_.note(a.id,a.why,now);
         }
     }
 }
@@ -326,6 +333,10 @@ void PaneRoom::publish(const Pair& p) noexcept {
         auto& item=scene_.items[scene_.count++];
         item.id=w.id;item.place=w.place;
     }
+    if(using_())for(const auto& w:all)if(w.id==focus_.user) {
+        const auto picture=reader_.window(w.id);
+        scene_.user={w.id,w.place.inView(view_)>.01f,0,0,0,picture.width,picture.height};
+    }
     if(Menus m;p.menus && hub.menus.load(m) && Lease::fresh(m.time,p.now,500)) {
         scene_.menuCount=uint8_t(std::min<unsigned>(m.count,maxMenus));
         std::copy_n(m.boxes,scene_.menuCount,scene_.menus);
@@ -353,9 +364,10 @@ void PaneRoom::publish(const Pair& p) noexcept {
     // The same pointer for the picture.
     const bool free=hand_.zone==Zone::Free;
     pointer_={};under_={};
-    if(free || under) {
+    const bool content=using_() && hand_.onContent && scene_.user.id;
+    if(free || under || content) {
         pointer_.on=true;
-        pointer_.sight=free?ring_.sight():scene_.gold.sight;
+        pointer_.sight=free?ring_.sight():content?pointerAt(scene_,hand_):scene_.gold.sight;
         pointer_.red=ring_.red();
         pointer_.dim=free && !ring_.seen();
         under_=hit(scene_,pointer_.sight);
@@ -379,7 +391,8 @@ void PaneRoom::wishes() noexcept {
     for(const auto& w:shelf_.all()) {
         const bool pointed=under_.id==w.id && under_.part!=Part::None && under_.part!=Part::Tile && under_.part!=Part::Panel;
         const bool seen=w.place.inView(view_)>.01f;
-        all[n++]={w.id,w.entry.window,w.entry.pid,w.entry.tid,uint8_t(pointed?60:seen?30:2),uint8_t(pointed?1:seen?2:3),false};
+        const bool used=using_() && w.id==focus_.user;
+        all[n++]={w.id,w.entry.window,w.entry.pid,w.entry.tid,uint8_t(pointed || used?60:seen?30:2),uint8_t(used?0:pointed?1:seen?2:3),false};
     }
     const auto card=[&](const Entry* e,bool chosen) {
         if(e && n<WindowCapture::most)all[n]={0,e->window,e->pid,e->tid,uint8_t(chosen?10:0),uint8_t(4+n),true},++n;
@@ -418,10 +431,13 @@ void PaneRoom::dress(const Pair& p,float dt) {
         if(!d.icon.view)d.icon=plain_;
         d.title=title(w.entry);
         d.iconic=w.iconic;d.pulse=w.pulse;
+        d.used=using_() && w.id==focus_.user;
         d.dragging=!n && shelf_.dragging();                  // a press brings its window to the front
         if(under_.id==w.id && under_.part!=Part::Tile && under_.part!=Part::Panel)d.hover=under_.part;
         const auto why=w.note!=Refusal::None?w.note:d.picture.why;
-        if(const auto* text=noteText(why))d.note=line(Notes+uint32_t(why),text,Lettering::chip,wide);
+        if(d.used && p.now-focus_.since<5000)
+            d.note=line(Typing,L"You type here now. Click outside or press Alt+Tab to go back.",Lettering::chip,wide);
+        else if(const auto* text=noteText(why))d.note=line(Notes+uint32_t(why),text,Lettering::chip,wide);
         else if(w.iconic)d.note=line(Iconic,L"Minimized",Lettering::state,Lettering::room);
         else if(!d.picture.view)d.note=line(Moment,L"One moment",Lettering::chip,wide);
         for(auto& l:lit_)if(l.id==w.id) {
@@ -477,7 +493,15 @@ void PaneRoom::update(const Pair& p) noexcept {
         hub.awake=true;
         idle_=0;
         hand_={};
-        hub.hand(hand_);
+        if(!hub.focus.load(focus_))focus_={};
+        if(using_())hub.desk.hand.load(hand_);
+        else hub.hand(hand_);
+        // The used window was closed here. The keyboard goes back.
+        const auto& open=shelf_.all();
+        if(focus_.mode==Mode::Using && std::none_of(open.begin(),open.end(),[&](const Shelf::Open& w) {return w.id==focus_.user;})) {
+            hub.homeAsked=true;
+            if(const DWORD desk=deskThread)PostThreadMessageW(desk,WM_NULL,0,0);
+        }
         ring_.tick(hand_,view_,sheet_,shelf_.dragging(),dt);
         events(p);
         answers(p.now);

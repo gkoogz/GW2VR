@@ -117,9 +117,10 @@ public:
     void stop() noexcept;                                    // hooks first, then join, 500 ms
     static void drop() noexcept;                             // any thread, only posts
     static AltTab altTab() noexcept;                         // any thread
-    bool arm() noexcept;                                     // M2: both hooks in and primed, 100 ms
-    void disarm() noexcept;                                  // M2: out as soon as no button is owned
-    bool settle() noexcept;                                  // M2: mute what is down, 20 ms
+    // For the desk thread, while a window is used.
+    static bool arm() noexcept;                              // the mouse hook stands, at most 100 ms
+    static void disarm() noexcept;                           // out as soon as no swallowed button is down
+    static bool settle() noexcept;                           // keys that are down type nothing until released, 20 ms
 private:
     Runner runner_;
 };

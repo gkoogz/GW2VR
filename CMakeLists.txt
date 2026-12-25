@@ -190,7 +190,7 @@ if(BUILD_TESTING)
     # Every header has to stand on its own.
     set(pane_headers)
     foreach(h Place Types Board WindowList WindowCapture PaneText PanePainter Switcher PaneLook KeyGate InputThread
-              DeskWorker UseMode MouseGate SurfaceHand Ring Shelf PaneRoom)
+              DeskWorker MouseGate SurfaceHand Ring Shelf PaneRoom)
         set(file "${CMAKE_CURRENT_BINARY_DIR}/pane-headers/${h}.cpp")
         file(CONFIGURE OUTPUT "${file}" CONTENT "#include \"panes/${h}.h\"\n")
         list(APPEND pane_headers "${file}")

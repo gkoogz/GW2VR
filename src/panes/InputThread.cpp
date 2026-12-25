@@ -1,4 +1,5 @@
 #include "InputThread.h"
+#include "MouseGate.h"
 #include "../Settings.h"
 #include <new>
 #include <process.h>
@@ -6,7 +7,10 @@
 // Package C.
 namespace vr::pane {
 namespace {
-constexpr UINT dropMessage=WM_APP+0x47;
+constexpr UINT dropMessage=WM_APP+0x47,mouseMessage=dropMessage+1,settleMessage=dropMessage+2;
+std::atomic<bool> mouseWanted{},mouseStands{};
+std::atomic<uint32_t> settleAsked{},settleDone{};
+void wakeDesk() noexcept {if(const DWORD desk=deskThread)PostThreadMessageW(desk,WM_NULL,0,0);}
 constexpr int homeId=0x4757;
 // Between the hook and the game's window callback. No keys, only times.
 std::atomic<DWORD> inputThread{};
@@ -31,7 +35,10 @@ unsigned __stdcall enter(void* raw) {
 }
 
 struct Input final:Loop,KeyPort,HomePort{
-    std::atomic<HHOOK> hook{};
+    std::atomic<HHOOK> hook{},mouseHook{};
+    MouseGate mouse;
+    Scene scene;Real real;Focus focus;                       // as the mouse hook read them last
+    bool homeTab{};                                          // a Tab that led home is still down
     KeyGate gate;
     HookKeeper keeper{*this};
     HomeKeeper home{*this};
@@ -71,6 +78,8 @@ struct Input final:Loop,KeyPort,HomePort{
     }
     void abandon() noexcept override {
         stands=false;
+        mouseStands=false;
+        if(const HHOOK old=mouseHook.exchange(nullptr))UnhookWindowsHookEx(old);
         if(const HHOOK old=hook.exchange(nullptr))UnhookWindowsHookEx(old);
     }
     // HomePort
@@ -102,6 +111,17 @@ struct Input final:Loop,KeyPort,HomePort{
             in.ctrl=isDown(VK_CONTROL);in.shift=isDown(VK_SHIFT);
             in.win=isDown(VK_LWIN) || isDown(VK_RWIN);
         }
+        // While a window is used, Alt+Tab leads back to the game.
+        if(in.key==VK_TAB && in.up && std::exchange(homeTab,false))return true;
+        if(in.key==VK_TAB && !in.up && homeTab)return true;
+        if(in.key==VK_TAB && !in.up && in.alt && !in.ctrl && !in.win && hub.enabled && hub.altTab &&
+           GetForegroundWindow()!=hub.game && hub.lease.use(now) && hub.focus.load(focus) && focus.mode==Mode::Using) {
+            homeTab=true;
+            quietUntil=now+1000;
+            hub.homeAsked=true;
+            wakeDesk();
+            return true;
+        }
         Event e;
         const bool before=gate.open(),swallow=gate.step(in,hookKeys(hub,GetForegroundWindow(),now),e);
         if(before || gate.open())quietUntil=now+500;
@@ -121,8 +141,53 @@ struct Input final:Loop,KeyPort,HomePort{
         return CallNextHookEx(nullptr,code,w,l);
     }
 
+    // Inside the mouse hook: the same rules.
+    bool pointer(UINT message,const MSLLHOOKSTRUCT& m) noexcept {
+        const auto now=GetTickCount64();
+        MouseIn in;
+        in.from=m.dwExtraInfo==ownInput?MouseIn::From::Own:MouseIn::From::Player;
+        in.message=message;in.to=m.pt;in.time=now;
+        in.wheel=GET_WHEEL_DELTA_WPARAM(m.mouseData);
+        if(!GetCursorPos(&in.now))return false;
+        hub.scene.load(scene);hub.real.load(real);
+        if(!hub.focus.load(focus))return false;
+        Event e;
+        const auto out=mouse.step(in,{scene,real,focus,hub.lease.use(now) && Lease::fresh(real.time,now,500),now},e);
+        tell(e);
+        auto hand=mouse.hand();
+        hand.time=now;
+        hub.desk.hand.store(hand);
+        if(out.place)SetCursorPos(out.at.x,out.at.y);
+        if(out.home) {hub.homeAsked=true;wakeDesk();}
+        return out.swallow;
+    }
+    static LRESULT CALLBACK mouseCallback(int code,WPARAM w,LPARAM l) {
+        if(code==HC_ACTION && self && self->pointer(UINT(w),*reinterpret_cast<const MSLLHOOKSTRUCT*>(l)))return 1;
+        return CallNextHookEx(nullptr,code,w,l);
+    }
+    void watchMouse() noexcept {
+        if(mouseWanted && !dropped && !mouseHook) {
+            HMODULE module{};
+            if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(&mouseCallback),&module))return;
+            mouse=MouseGate{};
+            mouseHook=SetWindowsHookExW(WH_MOUSE_LL,mouseCallback,module,0);
+            mouseStands=mouseHook!=nullptr;
+        } else if((!mouseWanted || dropped) && mouseHook && (!mouse.owns() || dropped)) {
+            mouseStands=false;
+            mouse.end();
+            UnhookWindowsHookEx(mouseHook.exchange(nullptr));
+        } else if(!mouseWanted && mouseHook)mouseStands=false;
+    }
+    void settle() noexcept {
+        uint8_t down[256]{};
+        for(int key=8;key<256;++key)if(isDown(key))down[key]=0x80;
+        gate.mute(down);
+    }
+
     void beat() noexcept {
         const auto now=GetTickCount64();
+        watchMouse();
         const HWND front=GetForegroundWindow(),game=hub.game;
         const bool on=!dropped && hub.enabled && hub.awake && game;
         if(missedAlt.exchange(false))keeper.missed();
@@ -145,7 +210,9 @@ struct Input final:Loop,KeyPort,HomePort{
     void run() noexcept override {
         SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_TIME_CRITICAL);
         self=this;
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         missedAlt=false;
+        mouseWanted=false;
         inputThread=id.load();
         UINT_PTR timer=0;
         UINT pace=0;
@@ -157,17 +224,20 @@ struct Input final:Loop,KeyPort,HomePort{
             MSG m;
             if(GetMessageW(&m,nullptr,0,0)<=0)break;
             if(m.message==dropMessage)dropped=true;
+            else if(m.message==settleMessage) {settle();settleDone=uint32_t(m.wParam);}
             else if(m.message==WM_HOTKEY && m.wParam==homeId && GetForegroundWindow()!=hub.game) {
                 home.used();
                 // The right to choose the front window came with this key.
                 // It has to hold for the desk thread too.
                 AllowSetForegroundWindow(GetCurrentProcessId());
                 hub.homeAsked=true;
-                if(const DWORD desk=deskThread)PostThreadMessageW(desk,WM_NULL,0,0);
+                wakeDesk();
             }
         }
         keeper.drop();
         home.drop();
+        mouseStands=false;
+        if(const HHOOK old=mouseHook.exchange(nullptr))UnhookWindowsHookEx(old);
         if(timer)KillTimer(nullptr,timer);
         publish();
         hub.homeKey=false;
@@ -311,8 +381,27 @@ bool InputThread::start() noexcept {
 void InputThread::stop() noexcept {runner_.stop();}
 void InputThread::drop() noexcept {if(const DWORD id=inputThread)PostThreadMessageW(id,dropMessage,0,0);}
 AltTab InputThread::altTab() noexcept {return status;}
-// Milestone 2.
-bool InputThread::arm() noexcept {return false;}
-void InputThread::disarm() noexcept {}
-bool InputThread::settle() noexcept {return false;}
+namespace {
+template<class Done> bool soon(DWORD ms,Done done) noexcept {
+    for(const auto end=GetTickCount64()+ms;!done();Sleep(1))if(GetTickCount64()>end)return false;
+    return true;
+}
+}
+bool InputThread::arm() noexcept {
+    const DWORD id=inputThread;
+    if(!id)return false;
+    mouseWanted=true;
+    PostThreadMessageW(id,mouseMessage,0,0);
+    return soon(100,[] {return mouseStands.load();});
+}
+void InputThread::disarm() noexcept {
+    mouseWanted=false;
+    if(const DWORD id=inputThread)PostThreadMessageW(id,mouseMessage,0,0);
+}
+bool InputThread::settle() noexcept {
+    const DWORD id=inputThread;
+    if(!id)return false;
+    const auto turn=++settleAsked;
+    return PostThreadMessageW(id,settleMessage,turn,0) && soon(20,[turn] {return settleDone.load()==turn;});
+}
 } // namespace vr::pane

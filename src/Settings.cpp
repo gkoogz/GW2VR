@@ -28,7 +28,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("key.nextMode",&s.keys[size_t(KeyAction::NextMode)]);
     at("key.performance",&s.keys[size_t(KeyAction::Performance)]);
     at("key.windows",&s.keys[size_t(KeyAction::Windows)]);
-    at("panes",&s.panes); at("paneAltTab",&s.paneAltTab); at("paneInput",&s.paneInput);
+    at("panes",&s.panes); at("paneAltTab",&s.paneAltTab); at("paneUse",&s.paneInput);
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
     at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
