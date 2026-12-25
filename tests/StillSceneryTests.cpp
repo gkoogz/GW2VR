@@ -338,6 +338,48 @@ void changes(Device& gpu) {
         }
     }
 }
+// A wall comes between the game's camera and a yellow panel, and the game stops
+// drawing the panel, though its place lies in the middle of the picture. An eye
+// three metres to the side looks past the wall. Later the wall goes and the panel
+// with it: then the game sees that its place is empty.
+void behindWall(Device& gpu) {
+    for(bool on:{false,true}) {
+        LiveSwitch::set("hidden-scenery",on);
+        World w;
+        w.panels=ring();
+        constexpr uint32_t yellow=0xff00ffff;
+        w.panels.push_back({10,10,yellow,9});
+        w.panels.push_back({10,4,blue,3,true,true,false,1.5f});
+        auto& post=w.panels[4];
+        auto& wall=w.panels[5];
+        Run run(gpu,w,true);
+        Eye aside=wide(0);aside.position[0]=3;
+        // As the headset thread does it: the scene from the game's place first.
+        auto view=[&](const Eye& eye) {
+            Eye source;source.left=source.down=-1;source.right=source.up=1;
+            run.live->drawReference(gpu.c.Get(),gpu.target.Get(),extent,extent,source,nullptr);
+            run.live->keepPrimaryDepth(Lens{1,1});
+            return gpu.image(*run.live,eye);
+        };
+        run.hold(0,600);run.turn(0,9);run.turn(9,0);
+        const auto before=pixels(view(aside),yellow);
+        post.drawn=false;wall.exists=true;
+        run.hold(0,900);
+        const auto hidden=pixels(view(aside),yellow);
+        const auto count=run.live->stillScenery().calls();
+        // Straight ahead the wall must still cover it.
+        const auto ahead=pixels(view(wide(0)),yellow);
+        post.exists=false;wall.exists=false;
+        run.hold(0,400);
+        const auto gone=pixels(view(aside),yellow);
+        std::printf("Behind a wall, hidden-scenery %d: %zu pixels, %zu when the game left it out, %zu ahead, %zu when it was taken away. Kept %zu.\n",
+                    int(on),before,hidden,ahead,gone,count);
+        expect(before>20,"The eye does not see the panel to begin with");
+        expect(on?hidden+3>=before && hidden<=before+3:!hidden,on?"A panel behind a wall went missing":"The test does not show the fault");
+        expect(!ahead,"A hidden panel shines through the wall");
+        expect(!gone,"A panel that was taken away is still there");
+    }
+}
 // Many panels leave the picture. The store must stay below each limit, drop
 // the oldest first and release what it no longer needs.
 void limits(Device& gpu) {
@@ -396,7 +438,9 @@ int main() try {
     Device gpu;
     coverage(gpu,true);
     coverage(gpu,false);
+    LiveSwitch::set("hidden-scenery",false);
     changes(gpu);
+    behindWall(gpu);
     limits(gpu);
     std::puts("PASS: still scenery stays while it is out of the picture, and only then.");
     return 0;
