@@ -35,6 +35,11 @@ def separate(prefix):
     if r.returncode:
         sys.exit('HudSteady failed: ' + r.stdout + r.stderr)
     raw = np.fromfile(out, dtype=np.uint8)
+    # For comparing two builds bit for bit: one line per separated sheet.
+    if os.environ.get('HUD_STEADY_HASHES'):
+        import hashlib
+        with open(os.environ['HUD_STEADY_HASHES'], 'a') as f:
+            f.write(hashlib.sha256(raw.tobytes()).hexdigest() + '\n')
     w, rows, extra, sep = (int(v) for v in np.frombuffer(raw[:16].tobytes(), dtype=np.uint32))
     h = rows  # of the whole sheet
     body = raw[16:].astype(np.float32) / 255

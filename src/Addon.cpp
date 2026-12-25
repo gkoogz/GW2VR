@@ -990,10 +990,10 @@ struct Addon {
                     // eyes: turned away before it is a candidate, or drawn again by
                     // the add-on in place of the game's own paint.
                     const auto& away=s.surfaceRefused;
-                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u.",
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u. Blended sheets that write depth, taken in as see-through %u.",
                         s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
                         away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
-                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback);
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback,away[SurfaceRefusal::Writers]);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
@@ -1014,7 +1014,7 @@ struct Addon {
                     api->Log(LOGL_INFO,title,msg);
                     const auto& a=axis::actions;
                     if(a.starts || a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, a gap walled in by interface %u, unknown %u.",
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, neither of these there %u (a gap walled in by interface, or the picture changed since), unknown %u.",
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
                             a.polls.load(),a.corrected.load(),a.presented.load(),

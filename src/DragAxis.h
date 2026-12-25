@@ -371,8 +371,10 @@ inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int w
 }
 // Why that was Panel, for the log only, asked once per key that went there:
 // 1 a click on the interface there a moment ago, 2 a dialog is open, 3 the
-// interface is drawn at that pixel, 4 a faint cover on or around it, 5 a
-// gap walled in by interface on all four sides. 0: no longer known.
+// interface is drawn at that pixel, 4 a faint cover on or around it, 5
+// neither: a gap walled in by interface on all four sides, or the picture
+// has changed since the route was decided (the walls are not looked at
+// again here). 0: no longer known.
 inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGLONG now) noexcept {
     RECT r{};
     if(!GetClientRect(w,&r) || r.right<=0 || r.bottom<=0)return 0;
@@ -1354,9 +1356,27 @@ struct LeftOrbit {
     }
 };
 inline LeftOrbit leftOrbit;
+// Ctrl shows names in the game and is held for seconds while the player
+// looks about. A held modifier stopped the head camera 26 times in 50
+// minutes of play, 78 s in all, 12 of them in the middle of a head turn. A
+// drag the game has already taken (our press is down, its cursor hidden)
+// needs no new press, so it can go on under the key. Starting one stays
+// forbidden: that press would be a Ctrl click. A skill key with Ctrl still
+// takes the press away in order (actionEdge), a mouse button too. Alt is
+// left out: its keys arrive as system keys and would not.
+inline bool underCtrl(HWND w) noexcept {
+    return !switches::ctrlRest.on() && w && orbitWindow.load()==w && !releaseQueued && hidden();
+}
+// Every button and key that ends a camera drag, but for Ctrl itself.
+inline bool nothingButCtrl() noexcept {
+    for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,VK_ESCAPE,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+        if(GetAsyncKeyState(key)&0x8000) return false;
+    return true;
+}
 inline bool idleMouse() noexcept {
     if(settleDue || actions.current(gameWindow,GetTickCount64()))return false;
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
+    if(underCtrl(gameWindow)) return !manualRecent() && !aiming() && !turning() && nothingButCtrl();
     if(manualRecent() || aiming() || turning()) return false;
     for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
                  VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})

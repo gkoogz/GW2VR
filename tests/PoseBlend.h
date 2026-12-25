@@ -1,6 +1,7 @@
 #pragma once
 #include "PartAnchor.h"
 #include "PoseContinuity.h"
+#include "LiveSwitch.h"
 #include <cmath>
 
 namespace vr {
@@ -44,6 +45,7 @@ private:
     Point fromPlayer_{},player_{},here_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
     float gap_{40},spread_{8};
+    bool wide_{true}; // switches::longGlide, read once per pair
     float shown_{1};
     // One rule for all the player's parts. Each is moved by the way from
     // the feet of the sample it shows to one shared place. A blended part
@@ -249,6 +251,7 @@ public:
         if(goal_ && scene_!=feed.scene) reset();
         const bool fresh=goal_!=frame;
         if(!smooth) settle();
+        wide_=switches::longGlide.on();
         if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
         const float t=progress(clock);
         const float before=shown_;
@@ -551,10 +554,23 @@ private:
         fromPlayer_=shownFeet;fromClock_=shownClock;
         // Play at the speed the game animates. Keep just enough in hand
         // for the usual gap between two samples, and catch up after a
-        // longer one instead of falling behind.
-        gap_+=.2f*(std::clamp(float(lead),8.f,120.f)-gap_);
-        spread_+=.2f*(std::abs(std::clamp(float(lead),8.f,120.f)-gap_)-spread_);
-        const float reserve=std::clamp(gap_+1.6f*spread_,12.f,100.f);
+        // longer one instead of falling behind. A game the eyes leave little
+        // of the card shows four to ten poses a second. That is its usual
+        // gap then: with at most 100 ms in hand he ran through every way and
+        // stood until the next pose, a third of the time at six a second.
+        // Poses further apart than 260 ms are not joined: a part that turns
+        // goes straight from one pose to the other, and the longer the way,
+        // the further that is from the arc the rest of him takes.
+        // One long frame of a fast game must not keep him far behind after
+        // it, so the usual gap can at most double with each pose.
+        const float longest=wide_?std::clamp(2*gap_,120.f,260.f):120.f;
+        const float pace=std::clamp(float(lead),8.f,longest);
+        gap_+=.2f*(pace-gap_);
+        spread_+=.2f*(std::min(112.f,std::abs(pace-gap_))-spread_);
+        // Above 100 ms no more than the usual gap itself: what is still in hand
+        // when the next pose comes makes the next way longer, and while he
+        // turns a longer way is a straighter one.
+        const float reserve=std::clamp(gap_+1.6f*spread_,12.f,wide_?std::max(100.f,gap_):100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
     }

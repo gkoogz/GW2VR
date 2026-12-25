@@ -366,6 +366,9 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     constexpr UINT inputCount=sizeof(sources)/sizeof(sources[0]);
     ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get(),proven_[provenAt_^1].out.Get()};
     c->UpdateSubresource(constants_.Get(),0,nullptr,&k,0,0);
+    // The pass writes only texels that carry something.
+    const float nothing[4]{};
+    c->ClearUnorderedAccessViewFloat(slot->output.Get(),nothing);
     {
         ComputeBindings saved(ctx_.Get());
         static_assert(inputCount==std::size(saved.inputs) && std::size(destinations)==std::size(saved.outputs));
