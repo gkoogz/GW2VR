@@ -537,8 +537,11 @@ void keyedSettings() {
     expect(!r.mode && r.autoStart && !r.quickMenu && r.iconX==-12.5f && r.aimLead==1 && r.nameSize==133.25f &&
            r.keys==s.keys && r.unknown==s.unknown,"keyed settings round trip");
     expect(Settings::read(old).mode==1,"the old profile was changed");
-    // Windows in VR: off by default, stored by name.
-    expect(!r.panes && !r.paneAltTab && !r.paneInput,"windows must be off by default");
+    // Windows in VR: on unless the player says otherwise, stored by name.
+    expect(r.panes && r.paneAltTab,"windows must be on by default");
+    s.panes=s.paneAltTab=s.paneInput=false;expect(s.write(ini),"save without windows");
+    r=Settings::load(folder);
+    expect(!r.panes && !r.paneAltTab && !r.paneInput,"windows stay off once switched off");
     s.panes=s.paneAltTab=s.paneInput=true;s.keys[size_t(KeyAction::Windows)]={0x12,KeyChord::ctrl};
     expect(s.write(ini),"save the windows");
     r=Settings::load(folder);

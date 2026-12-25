@@ -448,7 +448,9 @@ void menu() {
     require(!d.s.focusNotice,"Focus notice");
     // Windows of the PC: off, and nothing more to see until they are on.
     const std::vector<const char*> altTab{"##Tabs","Interface","Alt+Tab opens my windows in VR"},show{"##Tabs","Interface","Show my windows"};
-    require(!d.s.panes && !d.s.paneAltTab && !d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The windows must start off and short");
+    require(d.s.panes && d.s.paneAltTab,"The windows and their key start on");
+    d.s.panes=d.s.paneAltTab=false;d.frame();
+    require(!d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"Switched off, the page is short");
     require(d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"}).changed && d.s.panes && !d.s.paneAltTab,"Switching the windows on");
     require(d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The button needs a running session");
     d.v.busy=true;d.v.running=1;d.frame();
