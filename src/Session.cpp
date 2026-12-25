@@ -1079,7 +1079,8 @@ struct Runtime {
         float early=0;(void)early;
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         const bool ownWorldShown=inspecting && geometrySelected;
-        const bool lateOrder=ownWorldShown && lateImage.next(CameraTrack::now());
+        const bool lateOrder=ownWorldShown?lateImage.next(CameraTrack::now(),adaptive):LateImage::usual();
+        if(ownWorldShown) lateImage.size(worldSize.eye[0].width);
         const unsigned lateBefore=materialEyes.lateTakes;
 #endif
         for (unsigned i = 0; i < 2; ++i) {
@@ -1788,6 +1789,7 @@ void Session::run(LUID adapter) {
                 }
             }
 #endif
+            r.budget.hold(!threaded && r.lateImage.holdsSize(),GetTickCount64());
             if(!threaded && projected && geometrySelected && ownLoad && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag(),r.gpuTime.pixels());
 #endif

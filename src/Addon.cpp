@@ -762,9 +762,9 @@ struct Addon {
             }
             // Only the order and its times (LateImage.h, for one session of 0.9.51.6).
             if(const auto& o=display.imageOrder;o.oldPairs || o.newPairs) {
-                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
+                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s, world %u, blocks ended early %u. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
                     windowStats.serial,o.order(),o.block,o.oldPairs,o.newPairs,o.changes,o.alternates?", alternating":"",
-                    o.failed?", the new order failed and is off":"",
+                    o.failed?", the new order failed and is off":"",o.width,o.ended,
                     windowStats.elapsedMs>0?1000.*windowStats.intervals/windowStats.elapsedMs:0.,
                     windowStats.intervals?windowStats.elapsedMs/windowStats.intervals:0.,display.gpuParts.ms[GpuParts::headsetImage]);
                 int n=int(std::strlen(line));
