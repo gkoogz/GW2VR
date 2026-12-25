@@ -20,7 +20,18 @@ public:
     using Point=scenery::Point;
     using Slice=AnimationFrame::Slice;
     static constexpr unsigned slots=AnimationFrame::maxSlots+1;
-    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};};
+    // Why a part of this pose does not glide from the one on display. Fresh:
+    // that one has no row for it. Size: another length of constants. Place:
+    // no placement can be read. Far, Turned, Joints: it is not the same pose
+    // seen a little later. Cloth, Flown: its own vertices have another length
+    // or lie too far from the last ones. Only named, nothing depends on it.
+    enum Why:unsigned {Fresh,Size,Place,Far,Turned,Joints,Cloth,Flown,whys};
+    struct Report {
+        unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};
+        // Of the parts of this pose: by the reason they do not glide, how
+        // many are left to themselves, and whether one stopped all the others.
+        unsigned why[whys]{},alone{},stopped{};
+    };
 private:
     struct Part {
         UINT first{},bytes{},vertexFirst{},vertexBytes{};
@@ -476,7 +487,11 @@ private:
             p.held=false;
             const auto* now=f.data.data()+row.first;
             scenery::Placement view,old;
-            if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;continue;}
+            if(!matrix(now,row.bytes,clip_,p,view)) {
+                p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;
+                if(joined && smooth) ++report_.why[Place];
+                continue;
+            }
             // Show what is on display now, seen by the new game camera.
             bool blend=false,compared=false;
             const Point start=kept ? p.from : p.blend ? p.from+(player_-p.from)*t : player_;
@@ -496,16 +511,18 @@ private:
                 float m[16];
                 std::memcpy(m,out+16*p.row,sizeof m);
                 const auto mine=PoseLandmarks::read(out,row.bytes),theirs=PoseLandmarks::read(now,row.bytes);
-                blend=scenery::Placement::extract(m,p.transpose,clip_,old) &&
-                    apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
-                    old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
-                    mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
+                const bool read=scenery::Placement::extract(m,p.transpose,clip_,old);
+                const bool close=read && apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3);
+                const bool upright=close && old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f;
+                blend=upright && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
                         (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
+                Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
                     const auto id=pieceOf_[i];
                     blend=id && was.vertexBytes==row.vertexBytes && was.verticesFit(before->vertices.size()) &&
                           row.verticesFit(f.vertices.size());
+                    why=blend ? Flown : Cloth;
                     if(blend) {
                         nextVertices_.resize(vat+row.vertexBytes);
                         const auto* v=before->vertices.data()+was.vertexOffset;
@@ -521,8 +538,8 @@ private:
                     p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
                     if(kept) level(p,out,now,shownClock,content,feet);
-                } else {next_.resize(first);++report_.snapped;}
-            }
+                } else {next_.resize(first);++report_.snapped;++report_.why[why];}
+            } else ++report_.why[was.bytes ? Size : Fresh];
             p.blend=blend;
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
@@ -541,6 +558,10 @@ private:
         bool whole=true;
         for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
+        if(joined && smooth) {
+            report_.stopped=!whole;
+            for(unsigned i=1;i<slots;++i) report_.alone+=member(i) && parts_[i].alone;
+        }
         group(feed,f);
         from_.swap(next_);vertices_.swap(nextVertices_);
         goal_=frame;scene_=feed.scene;

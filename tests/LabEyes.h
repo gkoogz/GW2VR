@@ -1047,6 +1047,9 @@ public:
             lastImport_.evidence.poses=live_->poseTravel();
             const auto m=live_->poseMotion();
             lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed,{},live_->poseShown()};
+            static_assert(PoseBlend::whys==8,"MotionEvidence::why");
+            for(unsigned i=0;i<PoseBlend::whys;++i) lastImport_.evidence.motion.why[i]=m.why[i];
+            lastImport_.evidence.motion.alone=m.alone;lastImport_.evidence.motion.stopped=m.stopped;
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;

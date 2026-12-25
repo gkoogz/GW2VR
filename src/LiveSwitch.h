@@ -73,5 +73,10 @@ inline LiveSwitch longGlide{"long-glide"};
 // see-through effects and left alone by the solid route, is taken as a
 // see-through surface and drawn again. Off: nobody draws it, as before.
 inline LiveSwitch blendedWriters{"blended-writers"};
+// A pose whose draws are of the last camera report, or of a tick between it
+// and this one, is seated by where he stood then: his feet are set back by
+// the rest of his own way, also upward. Off: by the feet of this report, as
+// before, which lets him hop for that one pose while he jumps or falls.
+inline LiveSwitch feetWithDraws{"feet-with-draws"};
 } // namespace switches
 } // namespace vr

@@ -665,6 +665,16 @@ struct Addon {
                     std::snprintf(line,sizeof line,"Simplified materials %u. Draws by the reason their own program was refused: %s.",windowStats.serial,causes);
                     api->Log(LOGL_INFO,title,line);
                 }
+                // What keeps the gliding from a part of his: it shows the new pose
+                // at once while the rest of him is still on the way there.
+                if(unsigned n=m.alone+m.stopped;true) {
+                    for(unsigned w:m.why) n+=w;
+                    if(n) {
+                        std::snprintf(line,sizeof line,"Player gliding %u. Parts of his that did not glide into a new pose: new %u, size %u, no place %u, far %u, turned %u, joints %u, cloth size %u, cloth far %u. Left alone %u, poses where one stopped all %u.",
+                            windowStats.serial,m.why[0],m.why[1],m.why[2],m.why[3],m.why[4],m.why[5],m.why[6],m.why[7],m.alone,m.stopped);
+                        api->Log(LOGL_INFO,title,line);
+                    }
+                }
                 // Two eyes per pair. A split above zero is a part drawn beside the body.
                 const auto& s=m.spread;const auto& p=windowStats.evidence.parts;const float eyes=2.f*m.pairs;
                 std::snprintf(line,sizeof line,"Player parts %u. Per eye %.1f, with a new pose %.1f, moved with the scene %.1f. Largest split %.3f m, seat out of reach %u, CPU %.2f ms. Body sway %.3f m, on the pivot %.3f m. Sorted %u of %u nearby draws, new %u, without a place %u.",
