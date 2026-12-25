@@ -2794,6 +2794,22 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
     float4 boxed=float4(sum/max(total,1.e-7),total);
     return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
 }
+// The same for the common pixel: about as large as a texel of the game, with all
+// four texels around it on its surface. One look at their depths and one filtered
+// read by the card then give what sampleReceiver adds up from eight reads.
+bool sampleWhole(float2 uv,float z,float2 dx,float2 dy,float2 dz,out float4 result) {
+    result=0;
+    if((flags&33554432u)==0 || any(dx*dx+dy*dy>1.3)) return false;
+    float2 from=uv*sourceSize-.5;
+    float2 base=floor(from),f=from-base;
+    if(any(base<0) || any(base+1>=sourceSize)) return false;
+    float4 there=sourceDepth.GatherRed(skyLinear,(base+1)/sourceSize);
+    float4 px=float4(0,1,1,0)-f.x,py=float4(1,1,0,0)-f.y; // the order of a gather
+    float4 ray=z/(1+dz.x*px+dz.y*py);
+    if(!all(there>0 && there<1 && abs(there*zFar-ray)<=max(.015,.01*ray))) return false;
+    result=float4(decodedWorld.SampleLevel(skyLinear,uv,0).rgb,1);
+    return true;
+}
 // The desktop depth points to the bottom of a body of water. The
 // replayed surface can be displaced by waves. A broad height threshold
 // alone also selects beaches and props. Verify the tangent plane and the
@@ -3273,7 +3289,8 @@ R"hlsl(
 #endif
     float4 samples=0;
     [branch] if(matched || rim) {
-        samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
+        [branch] if(rim || z<=0 || !sampleWhole(uv,z,dx,dy,dz,samples))
+            samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
@@ -5521,6 +5538,7 @@ public:
         if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
+        if(decoded && !mask && switches::wholeSamples.on() && !reference_.steady && linear_) data.flags|=33554432u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
         ID3D11ShaderResourceView* archive[2]{};
         if(planes) {
