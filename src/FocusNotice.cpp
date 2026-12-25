@@ -13,17 +13,23 @@ Foreground Foreground::read(HWND game) noexcept {
         f.window=GetWindowThreadProcessId(front,&process)!=0;
         f.ours=f.window && process==GetCurrentProcessId();
     }
-    if(game)f.minimised=IsIconic(GetAncestor(game,GA_ROOT))!=FALSE;
+    if(game) {
+        const HWND root=GetAncestor(game,GA_ROOT);
+        f.minimised=IsIconic(root)!=FALSE;
+        POINT p{};
+        if(f.window && !f.ours && !f.minimised && GetCursorPos(&p))
+            if(const HWND under=WindowFromPoint(p))f.pointed=GetAncestor(under,GA_ROOT)==root;
+    }
     return f;
 }
 
 struct FocusNoticePainter::Constants {
     float corner[4][4];
-    float look[4]; // opacity, spinner angle, first text row, rows in the texture or 0
+    float look[4]; // opacity, spinner angle or -1 for the quiet line, first text row, rows in the texture or 0
 };
 namespace {
 // Wordings of two lines each, stacked in one texture.
-constexpr int textWidth=1024,textHeight=192,wordings=2;
+constexpr int textWidth=1024,textHeight=192,wordings=3;
 struct Words{std::wstring first,second;};
 constexpr char shader[]=R"hlsl(
 cbuffer C:register(b0){float4 corner[4];float4 look;}
@@ -41,9 +47,11 @@ float4 pixel(V i):SV_Target {
     float px=max(length(ddx(p))+length(ddy(p)),1.e-6)*.35; // half a soft pixel
     // A dark cushion that fades out. It keeps the notice readable over a
     // bright sky and hides that nearer scenery is drawn behind it.
-    float2 e=pow(abs(p-float2(0,-.004))/float2(HALF_W,HALF_H)*1.03,2.6);
+    bool quiet=look.y<0;
+    float2 e=quiet ? pow(abs(p-float2(0,-.066))/float2(.36,.085),2.6) :
+                     pow(abs(p-float2(0,-.004))/float2(HALF_W,HALF_H)*1.03,2.6);
     float shade=1-smoothstep(.30,1,pow(e.x+e.y,1/2.6));
-    float4 c=float4(.0012,.0015,.0022,1)*(.90*shade);
+    float4 c=float4(.0012,.0015,.0022,1)*((quiet?.72:.90)*shade);
 
     const float3 amber=float3(.62,.33,.075),ink=float3(.66,.63,.56);
     float2 q=p-float2(0,.070);
@@ -58,7 +66,7 @@ float4 pixel(V i):SV_Target {
     float bar=length(float2(q.x,q.y-clamp(q.y,-.0060,.0285)))-lerp(.0038,.0064,saturate((q.y+.006)/.0345));
     float dotted=length(q-float2(0,-.0260))-.0062;
     float mark=1-smoothstep(-px,px,min(bar,dotted));
-    float a=max(max(track,arc),mark);
+    float a=quiet?0:max(max(track,arc),mark);
     c=float4(amber*a,a)+c*(1-a);
 
     if(look.w>0) {
@@ -164,21 +172,26 @@ ComPtr<ID3DBlob> compile(const char* entry,const char* profile) {
     }
     return code;
 }
-// With a key that leads home, and when Windows did something of its own.
+// With a key that leads home, and when Windows did something of its own. A
+// click leads back only where the game can be seen on the desktop. Anywhere
+// else it would land in the other program, so it is not offered there.
+constexpr int specials=6;
 std::vector<Words> special(const std::wstring& key) {
     const auto press=key.empty()?std::wstring(L"Click the game"):L"Press "+key;
     const auto back=key.empty()?std::wstring(L"Click the game to continue"):press+L" to go back";
     const auto desk=press+L", or use the desktop view of SteamVR";
+    const auto either=key.empty()?back:L"Click in the game or press "+key;
     return {{L"Guild Wars 2 has lost focus",back},{L"Another window is in front",back},
-            {L"Windows kept the focus",desk},{L"An administrator window is in front",desk}};
+            {L"Windows kept the focus",desk},{L"An administrator window is in front",desk},
+            {L"Guild Wars 2 has lost focus",either},{L"Another window is in front",either}};
 }
 // Row of special(), or -1 for the two ordinary wordings.
 int specialRow(const FocusNotice::Picture& at,bool key) noexcept {
     switch(at.why) {
-    case pane::Refusal::Another: return 1;
+    case pane::Refusal::Another: return at.click?5:1;
     case pane::Refusal::KeptFocus: return 2;
     case pane::Refusal::ElevatedFront: return 3;
-    default: return key && !at.minimised?0:-1;
+    default: return key && !at.minimised?(at.click?4:0):-1;
     }
 }
 } // namespace
@@ -216,7 +229,8 @@ bool FocusNoticePainter::init(ID3D11Device* device,const wchar_t* homeKey) noexc
         const auto v=compile("vertex","vs_4_0"),p=compile("pixel","ps_4_0");
         if(!v || !p)return false;
         text_=upload(device,{{L"Guild Wars 2 has lost focus",L"Click the game to continue"},
-                             {L"Guild Wars 2 has lost focus",L"The game is minimized"}});
+                             {L"Guild Wars 2 has lost focus",L"The game is minimized"},
+                             {L"Another window has the keyboard",L"Click in Guild Wars 2 to go back to it"}});
         more_=upload(device,special(key_));
         D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         static_assert(sizeof(Constants)%16==0);
@@ -243,11 +257,11 @@ bool FocusNoticePainter::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,
     Constants data{};
     for(int i=0;i<4;++i)
         if(!corner(eye,scale,at,i&1?1.f:-1.f,i&2?-1.f:1.f,data.corner[i]))return false;
-    data.look[0]=std::min(at.opacity,1.f);data.look[1]=at.phase;
-    const int row=more_?specialRow(at,!key_.empty()):-1;
+    data.look[0]=std::min(at.opacity,1.f);data.look[1]=at.hung?-1.f:at.phase;
+    const int row=more_ && !at.hung?specialRow(at,!key_.empty()):-1;
     auto* const words=row<0?text_.Get():more_.Get();
-    const float rows=row<0?float(wordings):4.f;
-    data.look[2]=(row<0?float(at.minimised):float(row))/rows;data.look[3]=words?rows:0.f;
+    const float rows=float(row<0?wordings:specials);
+    data.look[2]=(row<0?(at.hung?2.f:float(at.minimised)):float(row))/rows;data.look[3]=words?rows:0.f;
     c->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
     const D3D11_VIEWPORT view{0,0,float(w),float(h),0,1};
     c->RSSetViewports(1,&view);c->RSSetState(raster_.Get());

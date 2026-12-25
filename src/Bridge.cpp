@@ -177,6 +177,28 @@ void Bridge::onWorld(const good_render::Moment& m,const DrawCamera::Ticket& regi
     pendingCamera_ = *m.camera;
     pendingView_ = registration;
     pending_ = m.z_far;
+    depthCamera_=pendingCamera_;depthLens_=pendingLens_;depthView_=registration;covered_=false;
+}
+bool Bridge::coverWorld(const good_render::Moment& m) {
+    discardWorld();
+    if(m.moment!=good_render::MOMENT_WORLD_FINISHED || m.map || !m.camera || !m.context ||
+       !world_ || !depth_ || !std::isfinite(m.z_far) || m.z_far<=0) return false;
+    ComPtr<ID3D11RenderTargetView> target;
+    m.context->OMGetRenderTargets(1,&target,nullptr);
+    if(!target) return false;
+    ComPtr<ID3D11Resource> rgb;target->GetResource(&rgb);
+    Texture color;
+    if(FAILED(rgb.As(&color))) return false;
+    ComPtr<ID3D11Device> device;m.context->GetDevice(&device);
+    auto c=descriptor(color.Get());
+    c.Format=sdr(c.Format);
+    if(!simple(c) || !matches(world_.Get(),device.Get(),c)) return false;
+    m.context->CopyResource(color.Get(),world_.Get());
+    pendingLens_=Lens::perspective(m.camera->fov,m.camera->aspect);
+    pendingCamera_=*m.camera;
+    pending_=m.z_far;
+    covered_=true;
+    return true;
 }
 
 // Only when starting an automatic orbit. Compare the central drag area

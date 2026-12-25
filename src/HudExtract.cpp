@@ -337,7 +337,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     auto& f=*slot->layout;
     f.width=width_;f.height=height_;f.time=now;f.sequence=++sequence_;
     f.capturedSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    f.generation=generation_;f.camera=view.camera;f.lens=view.lens;f.extraRows=extraRows_;
+    f.generation=generation_;f.camera=bridge.liveCamera();f.lens=bridge.liveLens();f.extraRows=extraRows_;
     D3D11_TEXTURE2D_DESC panel{};
     if(beforeWindows_ && panels_.texture)panels_.texture->GetDesc(&panel);
     const bool windows=panel.Width==ui.Width && panel.Height==ui.Height;

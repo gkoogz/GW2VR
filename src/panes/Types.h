@@ -44,7 +44,7 @@ struct Scene{
     Pane sheet{};                          // the game's rectangle. Everything inside is "gold"
     Item items[maxItems]{};                // front to back, as drawn. Panel and tiles come first
     uint8_t count{};
-    Box menus[maxMenus]{};                 // add-on windows in 0..1 of the sheet, in front of all windows
+    Box menus[maxMenus]{};                 // add-on windows in 0..1 of the sheet, behind all windows
     uint8_t menuCount{};
     bool pointer{};                        // the pointer may leave the rectangle now
     bool panel{},pinned{};
@@ -61,10 +61,10 @@ struct Scene{
 };
 
 struct Hit{Id id{};Part part{};
-           bool menu{};                    // an add-on window is in front here. No part, the click is the game's
+           bool menu{};                    // an add-on window, nothing of ours in front. No part, the click is the game's
            float u{},v{},range{};
            explicit operator bool() const noexcept {return part!=Part::None;}};
-Hit hit(const Scene&,const Sight&) noexcept;                               // panel, add-on windows, windows
+Hit hit(const Scene&,const Sight&) noexcept;                               // panel, windows, add-on windows
 bool onSheet(const Scene&,const Sight&,float& u,float& v) noexcept;        // inside the game's rectangle
 Sight goldSight(const Scene&,float u,float v) noexcept;                    // the hand's pixel as the player sees it
 bool underGold(const Scene&) noexcept;                                     // something of ours lies under the gold ring as shown

@@ -202,6 +202,11 @@ public:
         if(shown && reached) {reachedBy_=int(index);shownFrom_=eye;shownDepth_=&depth;}
         return shown;
     }
+    // Depth of the picture draw() has just made for this eye, reversed.
+    // Null when it was not asked for.
+    ID3D11ShaderResourceView* depth(unsigned index) const noexcept {
+        return reachedBy_==int(index) && shownDepth_?shownDepth_->view.Get():nullptr;
+    }
     // HUD, names and pointer, exactly as lab::Eyes::draw adds them. True:
     // the HUD was drawn. With late the pointer is left out, and point() has
     // to follow for this eye once everything in between is drawn.
