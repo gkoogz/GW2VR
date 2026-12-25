@@ -92,5 +92,8 @@ inline LiveSwitch feetWithDraws{"feet-with-draws"};
 // waits for the frame in which our camera drag has ended and is aimed anew
 // at the same ground from the camera the game then really has.
 inline LiveSwitch castAtOnce{"cast-at-once"};
+// A skill aimed at a body goes to the ground under it (GroundDrop). 0: where
+// the game's own line behind the body meets the terrain, as before.
+inline LiveSwitch castToFeet{"cast-to-feet"};
 } // namespace switches
 } // namespace vr

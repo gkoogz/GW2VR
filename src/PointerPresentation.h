@@ -56,6 +56,26 @@ struct PresentedPick {
             return false;
         return project(input,w,h,result);
     }
+    // A body under the pointer: aim at the ground it stands on instead. The
+    // reading may be a frame older and from another spot of the same body.
+    bool lower(const GroundDrop& d) noexcept {
+        if(!d || !time || d.generation!=generation)return false;
+        PointerCamera read{};
+        std::copy_n(d.position,3,read.position);std::copy_n(d.front,3,read.front);std::copy_n(d.up,3,read.up);
+        CameraDelta delta{};
+        if(!relativeCamera(read.camera(),source.camera(),delta))return false;
+        float y[3],off[3],above=0,side=0;
+        GroundDrop::vertical(source.front,source.up,y);
+        for(int k=0;k<3;++k) {
+            off[k]=local[k]-(delta.translation[k]+d.local[0]*delta.rotation[k]+d.local[1]*delta.rotation[k+3]+d.local[2]*delta.rotation[k+6]);
+            above+=off[k]*y[k];
+        }
+        for(int k=0;k<3;++k) {const float g=off[k]-above*y[k];side+=g*g;}
+        const float down=d.metres+above;
+        if(!(side<.7f*.7f && down>.12f && down<=GroundDrop::deepest+1))return false;
+        for(int k=0;k<3;++k)local[k]-=down*y[k];
+        return true;
+    }
     // The point alone, wherever the hand has gone since.
     bool project(const PointerInput& input,int w,int h,PointerMap::Pixel& result) const noexcept {
         if(!time || generation!=input.generation)return false;

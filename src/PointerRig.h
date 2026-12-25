@@ -1,6 +1,7 @@
 #pragma once
 #include "PointerAim.h"
 #include "HeadSample.h"
+#include "GroundDrop.h"
 
 namespace vr {
 // Keep one physical frame of reference for the game queue and both
@@ -96,6 +97,7 @@ struct PointerInput {
     uint64_t generation{},epoch{};
     bool orbit{};
     uint64_t travel{};
+    GroundDrop drop{}; // of the surface last read under the hand
     static PointerInput bind(PointerMap map,const good_render::Camera& camera,const PointerRig& rig) noexcept {
         PointerInput input{map,PointerCamera::capture(camera)};
         input.generation=rig.generation;input.epoch=rig.epoch;input.orbit=rig.orbit;

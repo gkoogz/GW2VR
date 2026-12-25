@@ -36,7 +36,7 @@ static void checkGround() {
                 name,count,sum/count,peak,large,bad);
         }
     } settled,moving,late;
-    std::vector<float> data(PointerRect::maxSide*PointerRect::maxSide);
+    std::vector<float> data(PointerRect::maxSide*PointerRect::maxRows);
     for(float slope:{-.08f,0.f,.12f}) {
         for(int scene=0;scene<4;++scene) {
             PointerAim solver;
