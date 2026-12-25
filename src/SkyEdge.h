@@ -17,4 +17,18 @@ namespace vr::switches {
 inline LiveSwitch sharpSkyEdge{"sharp-sky-edge"};
 // The shader's flag for "off"; the next free bit of Params.flags.
 inline constexpr unsigned softSkyEdge=2097152u;
+// The game camera stands behind the character and swings round it with every
+// turn, the eyes are at the character's head. What stands near the camera
+// hides a part of its sky that the eyes look past, and for that part there
+// is only the memory. On, as before: the memory of a direction inside the
+// game picture is dropped 1.6 s after something hid it, and a smooth guess
+// in the exact outline of that thing takes its place (clouds of contrast
+// 14.4 become 2.9: the pale patches with hard edges in open sky). Off: it is
+// kept for 20 to 60 s with all its detail and joined to the picture softly
+// (14.4 stay 14.4). The price of off: when the whole sky changes within
+// seconds, the old sky stays that long in the outline of what hides it
+// (moving trunk across two different skies: step 8 of 255 becomes 35). Not
+// the default until it has been compared in the game. No look-up more.
+inline LiveSwitch forgetHiddenSky{"forget-hidden-sky"};
+inline constexpr unsigned keepHiddenSky=4194304u;
 } // namespace vr::switches
