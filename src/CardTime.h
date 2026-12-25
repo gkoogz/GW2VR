@@ -48,6 +48,16 @@ struct CardShare {
     // gap between two pairs: a map, a loading screen, pictures without a stamp.
     float idle{},held{},longestIdle{},longestHeld{};
     unsigned gaps{},pauses{};
+    // In the late order the image of the headset is taken after the world of an
+    // eye. What the card waits for it, both eyes of a pair together.
+    float image{},longestImage{};
+    unsigned images{};
+    // How far ahead of the moment xrWaitFrame let us go the display time lies
+    // that it gave us: the middle one and nine in ten, ms, and one refresh.
+    float ahead{},aheadLow{},aheadHigh{},period{};
+    unsigned told{};
+    enum Order:unsigned {None,Early,Late,Mixed};
+    unsigned order{None};
     bool clocks{};                    // the card's and the processor's could be told apart for that
     bool shared{};                    // both devices use one clock, otherwise there is no share to tell
     bool complete() const noexcept {return pairs && 20*missedPairs<=pairs+missedPairs;}
@@ -64,12 +74,16 @@ struct CardShare {
             if(split) for(unsigned i=0;i<parts;++i) add("%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
             if(split) add(".");
         } else add(" Of each second the eyes %.0f ms, over %.1f s.",eyes,seconds);
-        if(complete()) {
+        if(order==Mixed) add(" Order changed, nothing to tell between two pairs.");
+        else if(complete()) {
+            add(order==Late?" Order late.":" Order early.");
             if(!gaps) add(" Between two pairs: nothing to tell, no common clock or no two in a row.");
             else if(!clocks) add(" Between two pairs: the clocks do not fit.");
             else add(" Between two pairs, middle and longest of %u, the card waited for us %.2f / %.1f ms, was busy elsewhere or held back %.2f / %.1f ms. Pauses left out %u.",
                 gaps,idle,longestIdle,held,longestHeld,pauses);
+            if(images) add(" Held at the headset image %.2f / %.1f ms.",image,longestImage);
         }
+        if(told && period>0) add(" Display time told %.1f ms ahead (%.1f to %.1f), %.2f refreshes of %.2f ms.",ahead,aheadLow,aheadHigh,ahead/period,period);
         add(" Not measured %u game pictures, %u of %u eye pairs.",missed,missedPairs,pairs+missedPairs);
         return n;
     }
@@ -82,6 +96,8 @@ public:
         // handed to the card, the result was seen. And the way to the card's clock.
         double issued{},handed{},seen{},shift{};
         unsigned number{};    // one after the other on one device
+        bool late{};          // the order of this pair, see CardShare::image
+        double image{-1};     // ms at the headset's image, below 0 if not stamped
         const void* device{};
         unsigned kind{CardShare::Full},marks{};
         std::array<double,CardShare::parts> mark{}; // the end of each part, 0 if it did not occur
@@ -90,6 +106,8 @@ private:
     static constexpr size_t most=2048;
     std::mutex lock_;
     std::vector<Span> game_,eyes_;
+    std::vector<float> ahead_;
+    float period_{};
     unsigned missed_[2]{};
     // The shortest way from asking to the card so far, for each device. It is
     // short only while the card is not behind, so keep it over the windows.
@@ -114,8 +132,14 @@ private:
     }
     // What was between the end of one pair and the start of the next.
     static void gaps(const std::vector<Span>& s,CardShare& out) {
-        std::vector<float> idle,held;
+        std::vector<float> idle,held,image;
         unsigned odd=0;
+        for(const auto& e:s) {
+            const unsigned now=e.late?CardShare::Late:CardShare::Early;
+            out.order=out.order==CardShare::None || out.order==now ? now : unsigned(CardShare::Mixed);
+            if(e.image>=0) image.push_back(float(e.image));
+        }
+        if(out.order==CardShare::Mixed) return;
         for(size_t i=1;i<s.size();++i) {
             const auto &a=s[i-1],&b=s[i];
             if(a.device!=b.device || b.number!=a.number+1 || !b.shift) continue;
@@ -134,6 +158,8 @@ private:
             std::nth_element(v.begin(),v.begin()+ptrdiff_t(v.size()/2),v.end());
             return v[v.size()/2];
         };
+        out.images=unsigned(image.size());
+        if(out.images) out.image=middle(image,out.longestImage);
         out.idle=middle(idle,out.longestIdle);out.held=middle(held,out.longestHeld);
         out.clocks=50*odd<=out.gaps;
     }
@@ -154,22 +180,34 @@ public:
         auto& to=eyes?eyes_:game_;
         try {if(to.size()<most) to.push_back(s);else ++missed_[eyes];} catch(...) {++missed_[eyes];}
     }
+    // From OpenXR alone, so it says the same of every headset.
+    void display(double ahead,double period) noexcept {
+        if(!(std::abs(ahead)<2000) || !(period>0 && period<200)) return;
+        const std::lock_guard hold(lock_);
+        try {if(ahead_.size()<most) ahead_.push_back(float(ahead));period_=float(period);} catch(...) {}
+    }
     void miss(bool eyes=false) noexcept {const std::lock_guard hold(lock_);++missed_[eyes];}
     void clear() noexcept {
         const std::lock_guard hold(lock_);
-        game_.clear();eyes_.clear();missed_[0]=missed_[1]=0;least_[0]=least_[1]=1e300;
+        game_.clear();eyes_.clear();ahead_.clear();missed_[0]=missed_[1]=0;least_[0]=least_[1]=1e300;
     }
     CardShare take() {
         std::vector<Span> game,eyes;
+        std::vector<float> ahead;
         CardShare out;
         {
             const std::lock_guard hold(lock_);
-            game.swap(game_);eyes.swap(eyes_);
+            game.swap(game_);eyes.swap(eyes_);ahead.swap(ahead_);out.period=period_;
             out.missed=missed_[0];out.missedPairs=missed_[1];missed_[0]=missed_[1]=0;
             least_[0]=std::min(least_[0],offset(game));least_[1]=std::min(least_[1],offset(eyes));
             out.shared=!eyes.empty() && std::abs(least_[0]-least_[1])<250;
         }
         out.pictures=unsigned(game.size());out.pairs=unsigned(eyes.size());
+        if(!ahead.empty()) {
+            std::sort(ahead.begin(),ahead.end());
+            const auto at=[&](double share){return ahead[size_t(share*double(ahead.size()-1)+.5)];};
+            out.told=unsigned(ahead.size());out.ahead=at(.5);out.aheadLow=at(.05);out.aheadHigh=at(.95);
+        }
         gaps(eyes,out);
         if(game.size()<2) {
             // Outside the test rig nobody stamps the game's pictures.
@@ -274,6 +312,9 @@ class CardStamps {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Set {
         Ptr<ID3D11Query> clock,from,to;
+        std::array<Ptr<ID3D11Query>,4> image; // before and after, for two eyes
+        unsigned images{};
+        bool late{};
         double issued{},handed{},shift{};
         unsigned number{};
         bool out{};
@@ -293,6 +334,10 @@ public:
         return 1000.*double(t.QuadPart)/double(f.QuadPart);
     }
 private:
+    void stamp(unsigned odd) noexcept {
+        if(!open_ || open_->images>=open_->image.size() || (open_->images&1)!=odd || !make(device_,D3D11_QUERY_TIMESTAMP,open_->image[open_->images])) return;
+        ctx_->End(open_->image[open_->images++].Get());
+    }
     static bool make(ID3D11Device* d,D3D11_QUERY kind,Ptr<ID3D11Query>& q) noexcept {
         const D3D11_QUERY_DESC desc{kind,0};
         return q || SUCCEEDED(d->CreateQuery(&desc,&q));
@@ -305,12 +350,19 @@ private:
             auto hr=c->GetData(s.clock.Get(),&f,sizeof f,flags);
             if(hr==S_OK) hr=c->GetData(s.from.Get(),&a,sizeof a,flags);
             if(hr==S_OK) hr=c->GetData(s.to.Get(),&b,sizeof b,flags);
+            UINT64 m[4]{};
+            for(unsigned i=0;i<s.images && hr==S_OK;++i) hr=c->GetData(s.image[i].Get(),m+i,sizeof m[i],flags);
             if(hr==S_FALSE) continue;
             s.out=false;
             if(hr!=S_OK || f.Disjoint || !f.Frequency || b<=a) {cardLedger.miss(eyes_);continue;}
             CardLedger::Span span;
             span.from=CardLedger::ms(a,f.Frequency);span.to=CardLedger::ms(b,f.Frequency);span.issued=s.issued;
             span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
+            span.late=s.late;
+            if(s.images && !(s.images&1)) {
+                span.image=0;
+                for(unsigned i=0;i+1<s.images;i+=2) if(m[i+1]>m[i]) span.image+=1000.*double(m[i+1]-m[i])/double(f.Frequency);
+            }
             cardLedger.add(eyes_,span);
         }
     }
@@ -330,11 +382,18 @@ public:
         if(s==sets_.end()) {cardLedger.miss(eyes_);return;}
         if(!make(d.Get(),D3D11_QUERY_TIMESTAMP_DISJOINT,s->clock) || !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->from) ||
            !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->to)) {broken_=true;return;}
+        s->images=0;s->late=lateOrder && lateOrder();
         s->shift=clock_.shift();s->number=number_;s->handed=0;
         s->issued=now();
         c->Begin(s->clock.Get());c->End(s->from.Get());
         open_=&*s;ctx_=c;current_=this;
     }
+    // Whether the pair that starts now takes the headset's image last.
+    inline static bool (*lateOrder)(){};
+    // Around taking it. The first belongs to the world before it and has to be
+    // flushed, or both would wait together. Free without an open pair.
+    static void beforeImage() noexcept {if(current_) current_->stamp(0);}
+    static void afterImage() noexcept {if(current_) current_->stamp(1);}
     // The commands so far went to the card just now. Only the first time counts.
     static void handed() noexcept {
         if(auto* t=current_;t && t->open_ && !t->open_->handed) t->open_->handed=now();

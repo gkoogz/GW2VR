@@ -378,6 +378,32 @@ static void between() {
     away.describe(line,sizeof line,6);std::puts(line);
     expect(away.pauses==1 && away.gaps==58 && std::abs(away.held-5)<.01f && std::abs(away.longestHeld-100)<.01f && std::abs(away.idle-3)<.01f && away.longestIdle<3.1f,
            "A stall or a pause hides the usual time between two pairs");
+    // Both orders of taking the headset's image, and what it holds up.
+    const auto order=[&](unsigned from,unsigned to) {
+        for(unsigned i=0;i<40;++i) {
+            CardLedger::Span e;
+            const double t=24.*i;
+            e.issued=t-3;e.handed=t+3;e.from=1.e6+t+8;e.to=1.e6+t+24;e.seen=t+30;e.shift=1.e6;e.number=i;e.device=&device;
+            e.late=i>=from && i<to;
+            if(e.late) e.image=i%10?2:40;
+            ledger.add(true,e);
+        }
+        return ledger.take();
+    };
+    const auto early=order(0,0),late=order(0,40),changed=order(20,40);
+    early.describe(line,sizeof line,8);
+    expect(early.order==CardShare::Early && !early.images && std::strstr(line,"Order early") && !std::strstr(line,"headset image"),"The early order is told wrongly");
+    late.describe(line,sizeof line,9);std::puts(line);
+    expect(late.order==CardShare::Late && late.images==40 && std::abs(late.image-2)<.01f && std::abs(late.longestImage-40)<.01f && std::strstr(line,"Order late"),
+           "The wait at the headset image is told wrongly");
+    changed.describe(line,sizeof line,10);
+    expect(changed.order==CardShare::Mixed && !changed.gaps && std::strstr(line,"Order changed") && !std::strstr(line,"waited for us"),"A window with both orders gave numbers");
+    // Seven refreshes ahead, at another rate than the owner's.
+    for(unsigned i=0;i<100;++i) ledger.display(7*1000./72+(i%2?.4:-.4),1000./72);
+    ledger.display(1.e9,11);ledger.display(50,0);
+    const auto told=fill(ledger,1.e6,0);
+    told.describe(line,sizeof line,11);std::puts(line);
+    expect(told.told==100 && std::abs(told.ahead/told.period-7)<.05f && std::strstr(line,"refreshes of 13.89 ms"),"The display time is told wrongly");
     // Windows can't tell both clocks: say so instead of nothing.
     const auto blind=fill(ledger,0,0);
     blind.describe(line,sizeof line,7);
@@ -403,13 +429,18 @@ static void twoDevices(bool warp) {
     {CardStamps off(true);off.begin(one[1].ctx.Get());expect(!off.open(),"Card time does not switch off");}
     LiveSwitch::set("card-time",true);
     cardLedger.clear();
+    CardStamps::lateOrder=[]{return true;};
     CardStamps stamps[2]{CardStamps(false),CardStamps(true)};
     const double began=CardStamps::now();
     constexpr unsigned n=24;
     for(unsigned i=0;i<n;++i) for(unsigned k=0;k<2;++k) {
         auto& o=one[k];
         stamps[k].begin(o.ctx.Get());
-        for(unsigned j=0;j<12;++j) o.ctx->CopyResource(o.b.Get(),o.a.Get());
+        for(unsigned j=0;j<12;++j) {
+            // Two eyes, each with its stamps around the image. Only for ours.
+            if(k && j%6==5) {CardStamps::beforeImage();o.ctx->Flush();CardStamps::handed();CardStamps::afterImage();}
+            o.ctx->CopyResource(o.b.Get(),o.a.Get());
+        }
         stamps[k].end();
         o.ctx->End(o.done.Get());o.ctx->Flush();
         BOOL ready=FALSE;
@@ -418,8 +449,11 @@ static void twoDevices(bool warp) {
     }
     const double real=CardStamps::now()-began;
     for(unsigned k=0;k<2;++k) {stamps[k].begin(one[k].ctx.Get());stamps[k].end();}
+    CardStamps::lateOrder=nullptr;
     const auto r=cardLedger.take();
     char line[960];r.describe(line,sizeof line,2);std::puts(line);
+    expect(r.order==CardShare::Late || r.order==CardShare::Mixed,"The order of a pair was lost");
+    if(!warp) expect(r.images>=n/2,"The stamps around the image were lost");
     // How soon the card begins depends on who else uses it right now (0.6 ms
     // alone, 3.8 beside a game). Whether both clocks agree does not.
     if(!warp) expect(r.gaps && r.clocks,"The card's clock and the processor's do not fit");
