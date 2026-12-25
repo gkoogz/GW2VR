@@ -115,6 +115,10 @@ inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
 // further along his way. On: a way that his speed
 // and the time since the last report explain keeps that report, for the world.
 inline LiveSwitch doubleReport{"double-report",false};
+// Where the camera of a world is set back to that of its draws, the report of his
+// feet is set back by the same way. Off: only the camera is, and the few parts of
+// him that the world draws stand up to 17 cm behind his body at a run.
+inline LiveSwitch worldFeet{"world-feet"};
 // The same for his poses, which ask for themselves. Apart, to see what each does.
 inline LiveSwitch doubleReportPoses{"double-report-poses",false};
 } // namespace switches

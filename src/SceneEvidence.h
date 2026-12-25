@@ -49,6 +49,8 @@ struct Registration {
     // between it and this one, and the pivot is his own way back to there.
     float pivot[3]{};
     unsigned behind{};
+    // How far the pivot of the camera moved with the correction, its arm unchanged.
+    float slip[3]{};
     TravelEvidence travel;
     // The draws agree on a view that the reported camera cannot explain, and
     // how many of those scenes were not shown.

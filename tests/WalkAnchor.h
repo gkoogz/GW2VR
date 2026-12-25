@@ -32,6 +32,7 @@ struct WalkAvatar {
         // a tick between the two, show him that much of it further back.
         float travel[3]{};
     } previous{};
+    float room{}; // as far as he can have come since the last picture, by his speed so far
 #ifdef GW2VR_RIG
     float way[3]{}; // since the last picture, also when it was taken for a leap
 #endif
@@ -104,6 +105,7 @@ public:
         for(float& v:current.step) v=0;
         current.previous={};
         current.moving=false;
+        current.room=count_ ? .04f+1.5f*std::max(pace_,latest_)*float(since(ms)+interval_) : 0.f;
         const double dt=ms-time_;
         if(!current.valid || !previous_.valid || !(dt>0 && dt<=500.)) return current;
         const auto* p=previous_.position;
