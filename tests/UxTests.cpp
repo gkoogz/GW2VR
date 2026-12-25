@@ -508,6 +508,8 @@ void menu() {
     d.click("GW2 VR",{"##Tabs","Keys","Use it here"});
     require(d.s.keys[start]==KeyChord{0x2f,KeyChord::ctrl|KeyChord::alt} && !d.s.keys[0],"Taking it over must clear the other one");
     // The key of the windows shows and counts only while they are on.
+    require(d.s.panes,"Windows start switched on");
+    d.s.panes=false;d.frame();
     const int panes=int(KeyAction::Windows);
     char last[8]="#i";
     std::memcpy(last+2,&panes,4);

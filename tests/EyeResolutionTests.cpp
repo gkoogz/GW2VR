@@ -551,7 +551,7 @@ void keyedSettings() {
     constexpr KeyChord fresh{0x11,KeyChord::ctrl|KeyChord::alt};
     {std::ofstream(ini)<<"gw2vr 4\nkey.menu=ctrl+alt+sc2f\n";}
     r=Settings::load(folder);
-    expect(!r.panes && r.keys==Settings{}.keys && r.keys[size_t(KeyAction::Windows)]==fresh,"the new key is missing in an old profile");
+    expect(r.panes && r.keys==Settings{}.keys && r.keys[size_t(KeyAction::Windows)]==fresh,"the new key is missing in an old profile");
     {std::ofstream(ini)<<"gw2vr 4\nkey.performance=ctrl+alt+sc11\n";}
     r=Settings::load(folder);
     expect(r.keys[size_t(KeyAction::Performance)]==fresh && !r.keys[size_t(KeyAction::Windows)],"the new key took one that was in use");
