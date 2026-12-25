@@ -5836,11 +5836,14 @@ public:
             Memory::Constants kept{};
             // Anew for every scene, and when the head has turned by about two
             // degrees since: what comes into view at the side has no estimate.
+            // With lasting-estimates such a place makes its own, so only a wide
+            // turn or a long way is worth all of them again.
+            const bool lasting=switches::lastingEstimates.on();
             const auto* a=eye.orientation;const auto* b=side.eye.orientation;
             const float alike=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
             bool fresh=side.known && side.info.sequence==f.sequence && side.info.capturedMs==f.capturedMs &&
-                       alike>.99985f && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
-                                                   eye.position[2]-side.eye.position[2])<.03f &&
+                       alike>(lasting?.9945f:.99985f) && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
+                                                   eye.position[2]-side.eye.position[2])<(lasting?1.f:.03f) &&
                        side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
             if(!eyeIndex) {
                 const bool scene=halves_.scene!=f.sequence;

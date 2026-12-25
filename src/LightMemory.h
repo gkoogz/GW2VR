@@ -49,6 +49,12 @@ inline LiveSwitch steadyCurve{"steady-curve"};
 // neighbour of the same surface has one does a pixel make its own.
 // Off: every pixel of every pair makes the whole estimate, as before.
 inline LiveSwitch halfEstimates{"half-estimates"};
+// Only with half-estimates. On: the estimates of a scene last as long as the scene.
+// Every pixel finds its place in them by its depth, so they stay right while the
+// eye moves on, and only a place they do not hold is worked out by the pixel.
+// Off: they are made again after two degrees or three centimetres, which a running
+// character passes in nearly every pair.
+inline LiveSwitch lastingEstimates{"lasting-estimates",false};
 // On: large shadow maps of the sun reach the eyes at half their width and height,
 // a third of the memory and of the copying (ShadowDepth.hlsl). Off: whole.
 inline LiveSwitch halfShadow{"half-shadow"};
