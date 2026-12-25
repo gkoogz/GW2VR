@@ -6,6 +6,7 @@
 #include "TestDevice.h"
 #include "good_render.h"
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -17,10 +18,18 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+// The game hands over a picture every frame. A single one can expire before
+// slow software rendering takes it, and nothing would ever follow it.
+std::function<void()> again;
 template<class Predicate>
 void waitFor(Session& session, Predicate ready, const char* message) {
     const auto deadline = GetTickCount64() + 5000;
+    auto next = GetTickCount64() + 100;
     while (!ready()) {
+        if (again && GetTickCount64() >= next) {
+            again();
+            next = GetTickCount64() + 100;
+        }
         const auto status = session.status();
         if (status.error) throw std::runtime_error(status.message);
         expect(fake::valid() && session.active() && GetTickCount64() < deadline, message);
@@ -39,6 +48,7 @@ fake::Frame observe(Session& session, fake::Head head, fake::Layer expected) {
 }
 
 void stop(Session& session) {
+    again = nullptr;
     session.requestStop();
     session.join();
     expect(!session.active() && !session.status().error && fake::valid() && fake::clean(),
@@ -94,10 +104,13 @@ struct Source {
     }
 
     void publish(Session& session, bool withDepth) {
-        waitFor(session, [&] {
+        again = nullptr;
+        const auto send = [this, &session, withDepth] {
             if (withDepth) session.bridge.onWorld(moment);
             return session.bridge.publish(color.Get(), -1, -1);
-        }, "game frame not accepted");
+        };
+        waitFor(session, send, "game frame not accepted");
+        again = send;
     }
 };
 
@@ -175,6 +188,7 @@ void stabilized(LUID id,Source& source) {
     session.configure(s);
     source.publish(session,true);
     waitFor(session,[&]{return session.status().remembered==1;},"history not restored");
+    again=nullptr; // the game stalls
     waitFor(session,[&]{
         const auto st=session.status();
         return !st.projected && !st.headingActive && !st.remembered && fake::emptyFrames()>0;
