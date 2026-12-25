@@ -3544,7 +3544,7 @@ public:
         c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
         c.size[0]=float((m.width+1)/2);c.size[1]=float((m.height+1)/2);
         c.glide=std::max(.001f,float(std::exp(-age/.35)));
-        c.fade=float(std::exp(-age/8));
+        c.fade=float(std::exp(-age/12));
         return true;
     }
     // Same scene, same light: only the first pair of a scene leaves one.
