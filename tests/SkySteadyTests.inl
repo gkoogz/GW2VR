@@ -317,6 +317,67 @@ void skyThroughLeaves(SteadySky& s,unsigned captures) {
     std::printf("Sky through leaves, 0.2 %% open: largest change of the unseen sky from capture to capture %.2f beside, %.2f above.\n",most[0],most[1]);
     expect(most[0]<=2 && most[1]<=2,"The unseen sky flickers when real sky shows only between leaves");
 }
+// Inside a gateway. The game camera, behind the player, sees one small piece of
+// sky through the opening. The eye, further ahead, sees much more of it. While
+// the camera swings round the player the opening slides over the sky and every
+// capture samples it at other points. The sky itself never changes, so what
+// the eye sees of it must not either.
+void saveSky(const Image& m,const char* name);
+void skyThroughAGate(SteadySky& s,unsigned captures) {
+    const float sizes[]{.05f,.09f,.16f};
+    double most[3]{},drift[3]{};
+    auto& f=s.f;
+    for(int size=0;size<3;++size) {
+        s.restart();
+        double phase=0,low=1e9,high=0;
+        Image last;
+        for(unsigned i=0;i<captures;++i) {
+            phase+=.1;
+            const float yaw=.35f*float(std::sin(phase)),wide=sizes[size];
+            const SteadySky::Paint sky=[](const float* d,float* c) {
+                const float up=std::clamp(std::asin(std::clamp(d[1],0.f,1.f))/.7f,0.f,1.f);
+                // Brighter towards the sun on one side, with small clouds.
+                const float az=std::atan2(d[0],d[2]);
+                const float glow=1+.18f*std::sin(3*az)+.05f*std::sin(az*23)*std::sin(up*17+az*7);
+                c[0]=(205-80*up)*glow;c[1]=(195-35*up)*glow;c[2]=(170+10*up)*glow;
+            };
+            s.look(yaw,.1f,&sky);
+            const auto& v=f.frame.info;
+            const float S=std::sin(yaw),k=std::cos(yaw),u=std::sin(.1f),t=std::cos(.1f);
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+                const float d[3]{S*t+a*k-b*S*u,u+b*t,k*t-a*S-b*k*u};
+                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+                const float side=std::atan2(d[0],d[2])-.5f*yaw,up=std::asin(d[1]/n);
+                // Narrower towards the top, its lower border a roof that rises to one side.
+                const bool open=up>.12f+.3f*std::abs(side) && up<.12f+1.4f*wide && std::abs(side)<wide*(1.6f-up);
+                if(!open) {f.rgb[y*W+x]=0xff30364au;f.depth[y*W+x]=.03f;}
+            }
+            f.upload();
+            // The same directions in every picture: up into the opening of the eye.
+            const auto m=s.draw(-yaw,.35f,60);
+            // Only where the eye looks past the wall in both pictures.
+            struct {double mean{},change{};} now;
+            double seen=0,both=0;
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const int g=SteadySky::green(m,x,y);
+                if(g<120) continue;
+                now.mean+=g;++seen;
+                if(!i) continue;
+                const int before=SteadySky::green(last,x,y);
+                if(before<120) continue;
+                now.change+=std::abs(g-before);++both;
+            }
+            now.mean/=std::max(seen,1.);now.change/=std::max(both,1.);
+            if(i>=20) {expect(seen>W*H/10,"The eye sees no sky past the gate");most[size]=std::max(most[size],now.change);low=std::min(low,now.mean);high=std::max(high,now.mean);}
+            if(std::getenv("GW2VR_SKY_SERIES")) {std::printf("%d %u %.3f %.2f %.2f\n",size,i,yaw,now.mean,now.change);char name[32];std::snprintf(name,sizeof name,"gate-%d-%02u",size,i);if(size==1 && i>=40 && i<72) saveSky(m,name);}
+            last=m;
+        }
+        drift[size]=high-low;
+    }
+    std::printf("Sky through a gate, openings of 5.7, 10 and 18 degrees: largest change of the sky in the eye from capture to capture %.2f, %.2f, %.2f, range %.1f, %.1f, %.1f.\n",most[0],most[1],most[2],drift[0],drift[1],drift[2]);
+    for(int k=0;k<3;++k) expect(most[k]<=.8,"The whole sky flickers when the game camera sees only a small piece of it");
+}
 // Two pieces of sky seen one after the other, the second a quarter darker,
 // as when the exposure or the clouds change. Seconds later the player looks
 // at where they meet and at their upper border: no line may show there.
@@ -780,6 +841,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyBesideDriftingClouds(s,full?900:220);});
     run([&]{guessedSky(s,full?300:40);});
     run([&]{skyThroughLeaves(s,full?160:90);});
+    run([&]{skyThroughAGate(s,full?160:90);});
     run([&]{rememberedPieces(s);});
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});

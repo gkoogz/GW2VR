@@ -1817,11 +1817,23 @@ float solidAt(float2 uv,float2 step) {
 // for every pixel of their strips. Ask once per capture, side by side.
 float skySolidity(float4 p:SV_Position):SV_Target {
     int2 at=int2(p.xy);
+    if(at.y>=24) {
+        // One more value: how much of the picture is sky at all. Through a
+        // gate or a window only a few fixed points hit it, others in every
+        // capture, and the whole unseen sky took its colour from them.
+        if(at.x>0) return 0;
+        uint hits=0;
+        [loop] for(uint i=0;i<48*27;++i) hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
+        return smoothstep(.04,.25,hits/float(48*27));
+    }
     float2 n=at.x<40?float2(40,24):float2(48,24);
     return solidAt((float2(at.x<40?at.x:at.x-40,at.y)+.5)/n,1/n);
 }
 Texture2D<float> solidity:register(t36);
 // The same for remembered sky, from the area that is known around it.
+// In a picture with little sky the memory changes as well: what the walls hide
+// is dropped soon and comes back with the next turn.
+float openPicture() { return solidity.Load(int3(0,24,0)); }
 float solidKnown(float area) { return smoothstep(.2,.6,area); }
 // Angular field of exterior sky colour. Gather once per scene on a
 // small Lambert azimuthal equal-area disk, shared by both eyes. Only
@@ -1843,13 +1855,14 @@ float4 skyField(float2 pixel) {
     // where the estimate from this scene ends.
     float4 beyond=0,sparse=0;
     float evidence=0,sparseEvidence=0;
+    const float open=openPicture();
     [loop] for(uint j=0;j<4*128+256;++j) {
         uint side=min(j/128,4);
         float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
         float4 known=radiance.SampleLevel(skyLinear,dir,4);
         float inverse=rsqrt(dot(dir,dir)); // cubed, the solid angle of the cell
-        float solid=solidKnown(known.a);
+        float solid=solidKnown(known.a)*open;
         evidence+=known.a*solid;
         sparseEvidence+=known.a*(1-solid);
         known*=exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
@@ -1883,7 +1896,7 @@ float4 skyField(float2 pixel) {
         if(!all(isfinite(c))) continue;
         float w=exp2(-2*falloff*(1-cosine));
         float4 add=float4(linearColor(c),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
-        float solid=solidity.Load(int3(i%nx,i/nx,0));
+        float solid=solidity.Load(int3(i%nx,i/nx,0))*open;
         sum+=add*solid;
         sparse+=add*(1-solid);
     }
@@ -1962,6 +1975,7 @@ float4 gatherStrips(float4 p) {
         // the evidence, and that of the memory for the field of the sky.
         float4 known=0,sparse=0;
         float3 firm=0,loose=0;
+        const float open=openPicture();
         float edges=0;
         [loop] for(uint k=0;k<48*24;k++) {
             float2 uv=(float2(k%48,k/48)+.5)/float2(48,24);
@@ -1973,7 +1987,7 @@ float4 gatherStrips(float4 p) {
             if(!all(isfinite(c))) continue;
             float rim=exp2(-30*abs(delta));
             float4 add=float4(linearColor(c),1)*(w+.02*rim);
-            float solid=solidity.Load(int3(40+k%48,k/48,0));
+            float solid=solidity.Load(int3(40+k%48,k/48,0))*open;
             known+=add*solid;
             sparse+=add*(1-solid);
             firm+=float3(w,1,0)*solid;
@@ -1988,7 +2002,7 @@ float4 gatherStrips(float4 p) {
             [loop] for(uint more=0;more<(side<4?1u:2u);++more) {
                 if(more) dir.z+=1;
                 float4 seen=radiance.SampleLevel(skyLinear,dir,4);
-                float solid=solidKnown(seen.a);
+                float solid=solidKnown(seen.a)*open;
                 float delta=normalize(dir).y-elevation;
                 float rim=exp2(-30*abs(delta));
                 float4 add=.06*seen*(exp2(-120*delta*delta)+.02*rim);
@@ -4399,7 +4413,7 @@ public:
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky bands");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&bandsRT_),"Sky target");
         check(device->CreateShaderResourceView(texture.Get(),nullptr,&bands_),"Sky samples");
-        bands.Width=40+48;bands.Height=24;
+        bands.Width=40+48;bands.Height=25; // the last row: openPicture
         bands.Format=DXGI_FORMAT_R16_UNORM;
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky solidity");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&solidRT_),"Sky solidity target");
@@ -5395,7 +5409,7 @@ public:
             if(!borrowed && (!share || reference_.bandFlags!=bandFlags)) {
                 // Which samples of the picture lie in sky of one piece: asked
                 // here once, not eight depths for each sample of each pixel.
-                const D3D11_VIEWPORT lattice{0,0,40+48,24,0,1};
+                const D3D11_VIEWPORT lattice{0,0,40+48,25,0,1};
                 ctx->RSSetViewports(1,&lattice);
                 ctx->OMSetRenderTargets(1,solidRT_.GetAddressOf(),nullptr);
                 ctx->PSSetShader(solidPS_.Get(),nullptr,0);

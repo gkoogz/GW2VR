@@ -5407,6 +5407,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--sky-steady") {steadySky(f,gpu);return 0;}
+    if(command=="--sky-gate") {SteadySky s(f);skyThroughAGate(s,90);return 0;}
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);
