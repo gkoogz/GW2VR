@@ -11,7 +11,10 @@ class CastSettle {
     std::array<MSG,10> queue_{};
     unsigned first_{},count_{};
 public:
-    static constexpr ULONGLONG limit=70;
+    // The game's camera glides on after our drag has ended. Wait until it is
+    // reported at rest, at most this long, then send whatever it does.
+    static constexpr ULONGLONG rest=100;
+    static constexpr ULONGLONG limit=140;
     PresentedPick point{};  // the ground under the ring at the key press
     MSG hover{};
     ULONGLONG due{};        // nonzero while waiting for the frame

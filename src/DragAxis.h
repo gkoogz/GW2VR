@@ -263,6 +263,7 @@ inline RingHold ringHold;
 inline PopupGuard popup;
 inline thread_local CastSettle settle{};
 inline std::atomic<ULONGLONG> settleDue{}; // a key waits, for other threads
+inline std::atomic<bool> cameraRests{};     // reported since that key was pressed
 inline std::atomic<CastView> castView{};
 // The game may also ask Windows for the cursor while a right click is on
 // its way, when the cursor is still hidden or at the last camera site.
@@ -828,7 +829,7 @@ inline std::atomic<ULONGLONG> lastPickFrame{},pickDue{};
 inline void pickFrame(HWND window,ULONGLONG now) noexcept {
     const bool usable=window && worldPointer && active(window);
     lastPickFrame=usable?now:0;
-    if(const auto cast=settleDue.load();cast && window)PostMessageW(window,gazeMessage,finishCast,LPARAM(cast));
+    if(const auto cast=settleDue.load();cast && window && (cameraRests || now-cast>=CastSettle::rest))PostMessageW(window,gazeMessage,finishCast,LPARAM(cast));
     const auto due=pickDue.load();
     if(!due) return;
     if(!window || GetForegroundWindow()!=window) {pickDue=0;return;}
@@ -1945,7 +1946,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
                 settle.clear();
                 settle.push(event);settle.hover=hover;settle.due=now;
                 settle.point=world.source==AimSource::Presented?presentedPick.load():ground;
-                settleDue=now;++actions.settled;
+                cameraRests=false;settleDue=now;++actions.settled;
             }
             event.message=WM_LBUTTONUP;event.wParam=0;event.lParam=orbitPoint.load();
             return true;

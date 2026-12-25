@@ -115,6 +115,13 @@ public:
         std::nth_element(sorted.begin(),sorted.begin()+n/2,sorted.begin()+n);
         return sorted[n/2];
     }
+    // The camera has stopped turning: its last step was next to nothing, or
+    // it has been repeated for longer than its reports usually take. A walk
+    // still moves it; lead() then carries that part ahead.
+    bool rests() const noexcept {
+        if(frames_<2)return false;
+        return turn_.angle<=.03f*rad || (repeats_ && age()>=1.25*interval_);
+    }
     // Two reports further apart than this teach no speed.
     static constexpr double slowest=180;
     // How long the camera has been reported unchanged.

@@ -260,6 +260,7 @@ struct Addon {
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
         aimAhead.sample(ms,world.camera,rig.generation);
+        axis::cameraRests=aimAhead.rests();
         const double lead=aimAhead.lead(AimLead::share(settings.aimLead,switches::aimAhead.on(),castDrift.learned.value()));
         castDrift.sample(axis::castView.load(),world.camera,ms,aimAhead.applied(lead),aimAhead.age(),aimAhead.frameMs());
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);

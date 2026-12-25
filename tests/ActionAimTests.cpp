@@ -340,6 +340,10 @@ int main(){
         const auto next=turnCamera(spot,.03f);
         PointerMap::Pixel follow{};
         REQUIRE(settle.point.project(next,1280,743,follow) && std::abs(follow.x-goal.x)>8);
+        // The camera still glides: the key waits. At rest it goes.
+        pickFrame(w,settleDue+CastSettle::rest-1);
+        REQUIRE(drain().empty() && settleDue);
+        cameraRests=true;
         pickFrame(w,GetTickCount64());
         const auto late=drain();
         REQUIRE(spell(late)==".EeQq" && late[0].lParam==MAKELPARAM(follow.x,follow.y) && !settleDue && !settle.size());
@@ -347,6 +351,12 @@ int main(){
         REQUIRE(gameCursor(&q) && same(q,place({follow.x,follow.y})));
         pickFrame(w,GetTickCount64());
         REQUIRE(drain().empty());
+    }
+    { // a camera that never comes to rest does not keep the key for good
+        cast(true);
+        REQUIRE(spell(drain())=="^." && !cameraRests);
+        pickFrame(w,settleDue+CastSettle::rest);
+        REQUIRE(spell(drain())==".EeQq" && !settleDue);
     }
     for(int reason=0;reason<5;++reason) {
         cast(true);
