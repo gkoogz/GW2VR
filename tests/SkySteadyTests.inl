@@ -470,6 +470,117 @@ void behindAfterTurn(SteadySky& s) {
     std::printf("In a dark room with an opening 3 %%, 30 %% and 45 %% wide: %zu, %zu and %zu pixels of the floor behind lit by the sky.\n",lit[0],lit[1],lit[2]);
     expect(lit[0]==0 && lit[1]==0 && lit[2]==0,"The sky behind a door lights the floor of a dark room after a quick turn");
 }
+// Near things stand at the side of the game picture: a dark mass with an
+// outline, reaching above the horizon. The camera turns at 60 degrees a
+// second, 25 pictures a second, the player looks ahead of it and around
+// afterwards. Whatever the eye shows where there is sky must be sky: not
+// black, not dark, not empty.
+void nearThingsBeside(SteadySky& s,float direction) {
+    const SteadySky::Paint clouds=[](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2]),b=std::asin(d[1]);
+        const float n=std::sin(a*9)*std::sin(b*11)*25;
+        c[0]=130+n;c[1]=155+n;c[2]=195+n*.6f;
+    };
+    auto& f=s.f;
+    // Fixed in the world, 34 to 63 degrees to the right, up to about 14 degrees high.
+    auto thing=[](const float* d) {
+        const float a=std::atan2(d[0],d[2]),b=std::asin(d[1]);
+        return a>.6f && a<1.1f && b<.2f+.05f*std::sin(a*40);
+    };
+    auto look=[&](float yaw) {
+        s.look(yaw,0,&clouds);
+        const auto& v=f.frame.info;
+        const float S=std::sin(yaw),k=std::cos(yaw);
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+            float d[3]{S+a*k,b,k-a*S};
+            const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+            for(float& i:d) i/=n;
+            if(thing(d)) {f.rgb[y*W+x]=0xff283c5au;f.depth[y*W+x]=.02f;}
+        }
+        f.upload();
+    };
+    // Darker than anything in the scene, or the empty eye (cyan, no red).
+    auto wrong=[](const Image& m,UINT y1) {
+        size_t n=0;
+        for(UINT y=0;y<y1;++y) for(UINT x=0;x<W;++x) {
+            const uint32_t p=m.at(x,y);
+            const int r=p&255,g=p>>8&255,b=p>>16&255;
+            n+=(r<60 && g<60 && b<60) || (r<40 && g>200 && b>200);
+        }
+        return n;
+    };
+    s.restart();
+    float yaw=0;
+    for(int i=0;i<25;++i) {look(0);s.draw(0,.3f,40);}
+    size_t most=0,after=0;
+    Image m;
+    char name[64];
+    // Half a turn. The eye looks up a little and 50 degrees ahead of the camera.
+    for(int i=0;i<75;++i) {
+        yaw=direction*.0419f*(i+1);
+        look(yaw);
+        m=s.draw(direction*.87f,.45f,40);
+        // The thing itself is in view while the eye passes it.
+        const bool passing=direction>0 && yaw+.87f>.1f && yaw+.87f<1.9f;
+        if(!passing) most=std::max(most,wrong(m,H/2));
+        if(i%12==11) {std::snprintf(name,sizeof name,"near-%s-turn-%02d",direction>0?"towards":"away",i);saveSky(m,name);}
+    }
+    // Five seconds later, looking round from where the camera stopped.
+    for(int i=0;i<25;++i) {look(yaw);s.draw(0,.45f,200);}
+    for(int k=0;k<8;++k) {
+        m=s.repeat(k*.785f,.45f);
+        const float world=yaw+k*.785f;
+        const float toThing=std::remainder(world-.85f,6.28318f);
+        if(std::abs(toThing)>1.3f) after=std::max(after,wrong(m,H/2));
+        std::snprintf(name,sizeof name,"near-%s-after-%d",direction>0?"towards":"away",k);saveSky(m,name);
+    }
+    std::printf("Near things at the side of the game picture, camera turning %s them: at most %zu black or empty pixels in the sky while turning, %zu five seconds after.\n",direction>0?"towards":"away from",most,after);
+    expect(most==0 && after==0,"Black or empty shapes in the sky after a turn past near things");
+}
+// The player stands on a ledge over a chasm. The game camera is behind the
+// figure, the eye is at its head, in front of it: where the camera sees the
+// figure, the eye sees the far side of the chasm. No hole in the outline of
+// the figure may stay there. In a room the same rays take no sky: there the
+// far background is not below the horizon.
+void pastThePlayer(SteadySky& s) {
+    const SteadySky::Paint sky=[](const float*,float* c) {c[0]=130;c[1]=155;c[2]=195;};
+    auto& f=s.f;
+    struct Count {size_t holes{},lit{};int step{};};
+    auto view=[&](bool chasm,const char* name) {
+        s.restart();
+        Image m;
+        for(int i=0;i<12;++i) {
+            s.look(0,0,&sky);
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const int dx=int(x)-int(W/2),dy=int(y)-int(H/2+10);
+                // Far haze below the horizon, or the floor of a room.
+                if(chasm && y>=H/2) {f.rgb[y*W+x]=0xffb48c6eu;f.depth[y*W+x]=1.f;}
+                // The figure, 4.5 m in front of the camera.
+                if(dx*dx+dy*dy<45*45) {f.rgb[y*W+x]=0xff283c5au;f.depth[y*W+x]=.045f;}
+            }
+            f.upload();
+            ++f.frame.info.sequence;f.frame.info.capturedMs+=40;
+            auto e=pose();e.position[2]=-5;
+            m=f.render(e,s.none,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+        }
+        saveSky(m,name);
+        // Below the horizon, in the middle third. The haze has red 110, the
+        // empty eye none.
+        Count c;
+        for(UINT y=H/2+3;y<H;++y) for(UINT x=W/3;x<2*W/3;++x) {
+            c.holes+=int(m.at(x,y)&255)<60;
+            // Three rows at the horizon beside the figure were sky before already.
+            c.lit+=y>=H/2+6 && int(m.at(x,y)&255)>=100;
+            c.step=std::max(c.step,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
+        }
+        return c;
+    };
+    const auto open=view(true,"past-player-chasm"),room=view(false,"past-player-room");
+    std::printf("Far background hidden from the game camera by the player's own figure: %zu pixels left black over a chasm, largest step between neighbouring pixels %d; over the floor of a room %zu pixels in the colour of the sky.\n",open.holes,open.step,room.lit);
+    expect(open.holes==0 && open.step<=4,"A black hole in the outline of the player over a chasm");
+    expect(room.lit==0,"Far background was made up below the horizon without a chasm");
+}
 void steadySky(Fixture& f,bool full) {
     const auto saved=f.frame;
     SteadySky s(f);
@@ -486,6 +597,9 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});
     run([&]{behindAfterTurn(s);});
+    run([&]{pastThePlayer(s);});
+    run([&]{nearThingsBeside(s,1);});
+    run([&]{nearThingsBeside(s,-1);});
     run([&]{unseparatedCapture(s);});
     if(full) run([&]{fadingSky(s);});
     // Last, because it cannot be undone: a device that cannot filter ages.

@@ -2017,7 +2017,9 @@ float4 unmatched(int2 pixel,float3 local,float d) {
 }
 // An eye may see sky hidden by a foreground silhouette from the source.
 // Find far samples just outside that silhouette without using its colour.
-float4 revealedSky(float2 uv) {
+// Below the horizon only what lies below it itself counts: the far side of
+// a chasm, never the sky above a wall or through a window.
+float4 revealedSky(float2 uv,bool low) {
     float3 sum=0;
     float n=0;
     [loop] for(int radius=2;radius<=512;radius*=2) {
@@ -2028,6 +2030,7 @@ float4 revealedSky(float2 uv) {
             float2 dir=float2(dirs[k])/float2(sourceSize);
             float2 sampleUv=uv+dir*radius;
             if(!farSample(readZ(sampleUv)) || !farSample(readZ(sampleUv+dir*2))) continue;
+            if(low && dot(float3((float2(sampleUv.x,sampleUv.y+min(dir.y,0)*2)-.5)*float2(2,-2)*lens,1),worldUp)>0) continue;
             float3 raw=world.Load(int3(int2((sampleUv+dir*2)*sourceSize),0)).rgb;
             if(!all(isfinite(raw))) continue;
             sum+=linearColor(raw);n+=1;
@@ -2713,6 +2716,7 @@ float4 ps(float4 p:SV_Position):SV_Target {
     if((flags&1u)!=0 && !((flags&16u)!=0 && d>0)) reconstructed=resolveScene(ray,map,d,uv,z);
     // A capture without a separated scene (262144) borrows the sky of the
     // one before, but keeps its own picture with the effects in front.
+    float4 thin=0;
     if((flags&264192u)!=0 && d==0 && (!reconstructed || (z==0 && (flags&2048u)!=0))) {
         float altitude=dot(float3(ray.xy,-ray.z),worldUp);
         bool revealed=false;
@@ -2721,7 +2725,13 @@ float4 ps(float4 p:SV_Position):SV_Target {
         if(altitude>0 || revealed || reconstructed ||
            ray.z>=-.0001 || !inside(.5+map*ray.xy/-ray.z)) {
             float4 sky=angularSky(ray,reconstructed,revealed);
-            if(sky.a>0) return float4(displayColor(sky.rgb),sky.a);
+            // Made-up sky fades out towards the horizon, and below it the
+            // memory knows little. Where the game picture hides this ray,
+            // what it shows beside the thing in the way comes first.
+            bool faint=!reconstructed && (flags&20u)==20u && (altitude<=0 || (sky.a<1 && !revealed)) &&
+                       ray.z<-.0001 && inside(.5+map*ray.xy/-ray.z);
+            if(sky.a>0 && !faint) return float4(displayColor(sky.rgb),sky.a);
+            if(faint) thin=sky;
         }
     }
     if(!reconstructed) {
@@ -2740,13 +2750,26 @@ float4 ps(float4 p:SV_Position):SV_Target {
                 }
             }
             if(inLens) {
-                if((flags&16u)==0 || dot(float3(ray.xy,-ray.z),worldUp)<=0) discard;
-                float4 revealed=revealedSky(.5+map*ray.xy/-ray.z);
+                if((flags&16u)==0) discard;
+                bool low=dot(float3(ray.xy,-ray.z),worldUp)<=0;
+                float4 revealed=revealedSky(.5+map*ray.xy/-ray.z,low);
+                // The eye has nothing on this ray, so it sees what lies far
+                // behind the thing that hides it from the game camera: the
+                // player's own figure or a ledge in front of a chasm. Never
+                // leave the outline of that thing as a black hole.
+                if(low) {
+                    if(revealed.a>0) return float4(displayColor(revealed.rgb),1);
+                    if(thin.a>0) return float4(displayColor(thin.rgb),thin.a);
+                    discard;
+                }
                 if(revealed.a==0 && painted.a>0) revealed=painted;
                 if(revealed.a==0 && (flags&256u)!=0) revealed=skyBands.Load(int3(0,3,0));
-                if(revealed.a==0) discard;
+                if(revealed.a==0) {
+                    if(thin.a>0) return float4(displayColor(thin.rgb),thin.a);
+                    discard;
+                }
                 if((flags&256u)!=0) revealed.rgb=skyTransition(revealed.rgb,ray,map,painted);
-                return float4(displayColor(revealed.rgb),1);
+                return float4(displayColor(lerp(revealed.rgb,thin.rgb,thin.a)),1);
             }
             float4 sky=skyEstimate(ray,map);
             if(sky.w==0 && (flags&64u)!=0) {
