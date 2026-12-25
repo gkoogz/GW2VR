@@ -1096,6 +1096,22 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         end(xr);
         expect(!xr.status().error && fake::valid() && fake::clean(),"The session after a failure did not end cleanly");
     }
+    // The display time the headset software tells, and every way of not telling it.
+    for(const auto kind:{fake::Clock::Seven,fake::Clock::Error,fake::Clock::Zero,fake::Clock::Over,fake::Clock::NoFunction,fake::Clock::Absent}) {
+        fake::reset(id);fake::displayClock(kind);
+        cardLedger.clear();
+        Session xr;
+        xr.start(id,settings);
+        waitFor(xr,[&]{return xr.capturing();},"Session with a display clock did not start");
+        const auto shown=fake::frames();
+        waitFor(xr,[&]{return fake::frames()>shown+20;},"The display clock stopped the headset");
+        xr.requestStop();xr.join();
+        const auto told=cardLedger.take();
+        std::printf("Display clock %d: told %u times, %.2f refreshes ahead.\n",int(kind),told.told,told.period>0?told.ahead/told.period:0.f);
+        expect(kind==fake::Clock::Seven?told.told>10 && std::abs(told.ahead/told.period-7)<.01f:!told.told,"The display time was told wrongly");
+        expect(!xr.status().error && fake::valid() && fake::clean(),"A display clock ended the session");
+    }
+    fake::displayClock(fake::Clock::Absent);
     LateImage::forget();
     LiveSwitch::set("late-image",false);LiveSwitch::set("late-alternate",true);
     std::puts("PASS: pictures taken late, held back and refused; the same eyes, and the old order after a failure.");
