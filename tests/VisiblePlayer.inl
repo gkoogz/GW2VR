@@ -55,17 +55,20 @@ struct VisiblePlayer {
     void verify(unsigned expected) const {
         expect(pairs==expected && pairs>1 && pairs<=samples.size(),"Missing visible player pairs");
         Edges origin{},low{},high{};
-        unsigned checked{},steps{},repeated{},skipped{};
+        unsigned checked{},steps{},repeated{},skipped{},ambiguous{};
         for(unsigned i=0;i<pairs;++i) {
             const auto& pair=samples[i];
             expect(pair.tick && pair.reads==3,"Missing visible player or part in one eye");
             const Post* post=nullptr;
+            bool two=false; // the game was late and posted twice at once
             for(unsigned j=0;j<count;++j) {
                 const auto t=posts[j].tick;
                 if((t>pair.tick ? t-pair.tick : pair.tick-t)>20)continue;
-                expect(!post,"Ambiguous visible player input");
+                two=post!=nullptr;
                 post=&posts[j];
+                if(two)break;
             }
+            if(two) {post=nullptr;++ambiguous;}
             if(post) {
                 for(unsigned k=0;k<origin.size();++k) {
                     const auto edge=pair.edges[k]-2*post->step;
@@ -77,6 +80,9 @@ struct VisiblePlayer {
             }
             if(!i)continue;
             const auto& prev=samples[i-1];
+            if(pair.tick<prev.tick || pair.changed!=(pair.tick!=prev.tick))
+                std::printf("Pair %u of %u. Pose time %lld after the one before, marked changed %d, moved %d.\n",i,pairs,
+                            static_cast<long long>(pair.tick-prev.tick),int(pair.changed),pair.edges[0]-prev.edges[0]);
             expect(pair.tick>=prev.tick && pair.changed==(pair.tick!=prev.tick),"Incorrect pose timestamp");
             const int dx=pair.edges[0]-prev.edges[0];
             for(unsigned k=1;k<origin.size();++k)
@@ -87,8 +93,8 @@ struct VisiblePlayer {
             } else if(dx)++steps;
             else ++skipped; // two inputs may straddle a direction change
         }
-        std::printf("Visible player. Measured %u, source matched %u, moved %u, repeated %u, same position %u.\n",
-                    pairs,checked,steps,repeated,skipped);
+        std::printf("Visible player. Measured %u, source matched %u, moved %u, repeated %u, same position %u, ambiguous %u.\n",
+                    pairs,checked,steps,repeated,skipped,ambiguous);
         expect(checked*20>=pairs*19 && steps>10 && steps>5*skipped,
                "Pose counter advanced without visible motion");
     }
