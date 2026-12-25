@@ -388,12 +388,14 @@ struct ViewRegistration {
             // way of their own, and both must lie on it. In 79 refused cameras
             // of one session every one lay between the reports, 75 within
             // these bounds; a camera as wrong as the report passes in 9%.
+            // Where the view is the report's and only the place lags behind, 670
+            // cameras of three recordings lay up to 0.24 of the way beside it.
             if(!between && switches::longWay.on() && length2>.004f*.004f && length2<=64.f && turnFront.norm2()<=.35f*.35f) {
                 const float metres=std::sqrt(length2),turn2=turnFront.norm2(),turned=std::sqrt(turn2);
                 const float place=(pose.p-from).dot(way)/length2;
                 const float view=turned>.0003f?(pose.z-front).dot(turnFront)/turn2:0.f;
                 const float spare=.002f/std::max(metres,.002f),spareView=.0003f/std::max(turned,.0003f);
-                const float beside=.008f+.13f*metres+.19f*reach*turn2,off=.0002f+.19f*turn2;
+                const float beside=.008f+(stats.inliers>=24?.3f:.13f)*metres+.19f*reach*turn2,off=.0002f+.19f*turn2;
                 between=place>-spare && place<1+spare && view>-spareView && view<1+spareView &&
                     (pose.p-from-way*place).norm2()<=beside*beside &&
                     nearPoint(pose.z,front+turnFront*view,off) &&

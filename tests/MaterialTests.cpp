@@ -200,7 +200,6 @@ struct NameCoverTest {
             HudDraw draw;Sample sample;
             const auto pair=present(world,ctx,draw,sample);
             std::vector<uint32_t> shot[3];
-            const unsigned before=eyes.ownResolves_;
             for(int way=0;way<3;++way) {
                 // 0: no display response. 1: in the headset picture. 2: own picture.
                 eyes.lighting_.separated=way!=0;
@@ -209,6 +208,10 @@ struct NameCoverTest {
                 const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
                 const Image out(world,size,format,old.data());
                 const auto e=eye(0);
+                // The first pair of a scene leaves the light the later ones
+                // read (LightMemory.h). Compare pairs that only read.
+                eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                const unsigned before=eyes.ownResolves_;
                 eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
                 expect(eyes.ownResolves_-before==(way==2?1u:0u),"The own world picture was used at the wrong time");
                 shot[way]=bytes(out);
@@ -284,12 +287,29 @@ ComPtr<ID3DBlob> compile(const char* text,const char* profile) {
                                  "Material shader compilation failed");
     return code;
 }
+// A completed event does not yet mean that every copy can be read on some
+// drivers. The product comes back at a later callback (DrawBatch::stageInputs).
+unsigned lateReads=0;
+template<class Try> bool comeBack(Try ready) {
+    if(ready()) return true;
+    ++lateReads;
+    for(const auto start=GetTickCount64();GetTickCount64()-start<1000;) {
+        Sleep(1);
+        if(ready()) return true;
+    }
+    return false;
+}
 bool read(ID3D11DeviceContext* c,ID3D11Buffer* buffer,std::vector<uint8_t>& bytes) {
     D3D11_BUFFER_DESC d{};
     buffer->GetDesc(&d);
     bytes.resize(d.ByteWidth);
     D3D11_MAPPED_SUBRESOURCE m{};
-    if(FAILED(c->Map(buffer,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return false;
+    HRESULT hr=E_FAIL;
+    comeBack([&] {
+        hr=c->Map(buffer,0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m);
+        return hr!=DXGI_ERROR_WAS_STILL_DRAWING;
+    });
+    if(FAILED(hr)) return false;
     std::memcpy(bytes.data(),m.pData,d.ByteWidth);
     c->Unmap(buffer,0);
     return true;
@@ -627,7 +647,10 @@ void lightDepth(const Snapshot& base,ID3D11Device* gameDevice=nullptr,ID3D11Devi
         c->PSSetShaderResources(2,1,&none);
         c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH,1.f-depth,0);
         capture.finishComparison(c,route!=partial);
-        game.wait();capture.resolve(c);
+        game.wait();
+        capture.mapReadback(c);
+        comeBack([&] {return capture.retryBusy(c);});
+        capture.copyReadback();capture.unmapReadback(c);
         auto draw=base;
         draw.material=capture.take(c,a,read);
         auto other=capture.take(c,b,read);
@@ -658,6 +681,7 @@ void lightDepth(const Snapshot& base,ID3D11Device* gameDevice=nullptr,ID3D11Devi
                 "Incorrect depth channel, comparison sampler or stale shadow");
         }
     }
+    std::printf("Copies not yet readable when their event had finished: %u.\n",lateReads);
     std::puts("PASS: staged, GPU, interrupted and resumed shadow transfers retain the comparison in both eyes.");
 }
 void retainedViewLight(const Snapshot& original) {
@@ -2669,6 +2693,15 @@ void run() {
 #include "TargetOutlineTests.inl"
 
 int main(int argc,char** argv) try {
+    // GW2VR_SWITCH_OFF=name,name: one or more live switches off, as in LitStereoTests.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
+        const std::string names=off;
+        for(size_t at=0;at<=names.size();) {
+            const size_t end=std::min(names.find(',',at),names.size());
+            expect(vr::LiveSwitch::set(names.substr(at,end-at).c_str(),false),"No live switch of that name");
+            at=end+1;
+        }
+    }
     const UINT requested=argc==2 && !std::strcmp(argv[1],"--frame-200")?6072:
                          argc==2 && !std::strcmp(argv[1],"--frame-100")?3036:0;
     if(requested || (argc==2 && !std::strcmp(argv[1],"--player-hardware"))) {
