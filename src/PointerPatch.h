@@ -27,7 +27,7 @@ struct PointerRect {
     // the last pick. Cover a depth change along that line while keeping
     // a full hand-sized patch across it. A matching pair of cameras
     // needs only the original patch.
-    static constexpr int maxSide=512;
+    static constexpr int maxSide=512,maxRows=800; // more rows for the ground below a body
     static PointerRect along(int w,int h,int x,int y,float dx,float dy) noexcept {
         const auto base=around(w,h,x,y,true);
         if(!base.cols || !std::isfinite(dx) || !std::isfinite(dy)) return base;
@@ -40,6 +40,16 @@ struct PointerRect {
         const int cols=std::min(w,2*pad+1+int(std::abs(dx)*scale));
         const int rows=std::min(h,2*pad+1+int(std::abs(dy)*scale));
         return {w,h,std::clamp(x-cols/2,0,w-cols),std::clamp(y-rows/2,0,h-rows),cols,rows};
+    }
+    // Reach down the image along (dx,dy) as well, to see what a picked body
+    // stands on. The first rectangle stays inside, and so does the budget.
+    PointerRect down(int x,int y,float slope,int reach) const noexcept {
+        if(!cols || !std::isfinite(slope)) return *this;
+        const int end=std::clamp(y+reach+6,top+rows,std::min(height,top+maxRows));
+        const int side=int(std::clamp(slope*float(end-y),-240.f,240.f));
+        const int l=std::max(0,std::min(left,x+side-6)),r=std::min(width,std::max(left+cols,x+side+7));
+        if(r-l>maxSide) return {width,height,left,top,cols,end-top};
+        return {width,height,l,top,r-l,end-top};
     }
     static PointerRect around(int w,int h,int x,int y,bool desk) noexcept {
         if(w<=0 || h<=0 || x<0 || x>=w || y<0 || y>=h) return {};

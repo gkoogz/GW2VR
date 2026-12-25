@@ -1,6 +1,7 @@
 #pragma once
 #include "Bridge.h"
 #include "PointerAim.h"
+#include "GroundDrop.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -35,6 +36,11 @@ public:
     PointerSample sample;
     const PointerPatch* patch() const noexcept {return patch_.pixels ? &patch_:nullptr;}
     float measured() const noexcept {return inverse_;}
+    // Below the pick of the newest finished read, in that read's own camera.
+    GroundDrop drop(uint64_t generation) const noexcept {
+        return patch_.pixels && sample.avatar ? GroundDrop::find(patch_,sample.relative,sample.feet,sample.lens,
+                                                                 sample.u,sample.v,inverse_,generation):GroundDrop{};
+    }
     void clear() noexcept {
         for(auto& r:slots_) r.retire();
         last_=0;
@@ -135,13 +141,13 @@ private:
         buffer->GetDesc(&d);
         if(d.Format!=DXGI_FORMAT_R32_FLOAT || d.SampleDesc.Count!=1 || !d.Width || !d.Height) return false;
         if(!pixels_) {
-            pixels_.reset(new(std::nothrow) float[PointerRect::maxSide*PointerRect::maxSide]);
+            pixels_.reset(new(std::nothrow) float[PointerRect::maxSide*PointerRect::maxRows]);
             if(!pixels_) return false;
         }
         for(auto& r:slots_) if(!r.when) {
             if(!r.stage) {
                 D3D11_TEXTURE2D_DESC desc{};
-                desc.Width=desc.Height=PointerRect::maxSide;
+                desc.Width=PointerRect::maxSide;desc.Height=PointerRect::maxRows;
                 desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
                 desc.Format=DXGI_FORMAT_R32_FLOAT;
                 desc.Usage=D3D11_USAGE_STAGING;

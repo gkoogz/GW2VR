@@ -717,8 +717,8 @@ void movingTarget() {
                 require(std::abs(mark.z-20)<.02f,"An expired foreground object still owned the cursor");
             sample=PointerSample::capture(c,lens,feet,.5f,.5f,mark.x,mark.y,step,arm);
             const auto box=sample.area(w,h);
-            require(box.cols<=PointerRect::maxSide && box.rows<=PointerRect::maxSide &&
-                    box.cols>box.rows,"The readback missed the horizontal baseline");
+            require(box.cols<=PointerRect::maxSide && box.rows<=PointerRect::maxRows &&
+                    box.cols>PointerRect::side,"The readback missed the horizontal baseline");
             pixels.assign(size_t(box.rows)*box.cols,.20f);
             const int centre=int((.5f+side*.1f)*w)+int(step)*2-33;
             if(visible || step==34) // Include a single-frame foreground flash.

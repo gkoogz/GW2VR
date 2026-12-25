@@ -1940,6 +1940,16 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     hover.pt=screen;
     PickSpace world{};
     if(!mapHover(w,hover,&world,&input))return actions.miss(actions.noProjection);
+    PresentedPick ground{},shown{};
+    RECT rc{};
+    if(world.generation && GetClientRect(w,&rc)) {
+        const auto map=input.updated(pointerRig.load(),now);
+        ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
+        shown=world.source==AimSource::Presented?presentedPick.load():ground;
+        PointerMap::Pixel feet{};
+        if(shown.lower(input.drop) && shown.project(input,rc.right,rc.bottom,feet))hover.lParam=MAKELPARAM(feet.x,feet.y);
+        if(event.message!=WM_KEYDOWN)ground={};
+    }
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
     if(!ClientToScreen(w,&game))return false;
@@ -1948,12 +1958,6 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     if(!hand.engaged() && hand.hold(w,screen))++actions.handGuards;
     const auto previous=lastHover.load();
     const bool refresh=returning || owned || previous.x!=pixel.x || previous.y!=pixel.y;
-    PresentedPick ground{};
-    RECT rc{};
-    if(world.generation && event.message==WM_KEYDOWN && GetClientRect(w,&rc)) {
-        const auto map=input.updated(pointerRig.load(),now);
-        ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
-    }
     const auto frame=lastPickFrame.load();
     const bool wait=(aimSettle || !switches::castAtOnce.on()) && owned && ground.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
     if(returning)pendingMouse.first=event;
@@ -1992,7 +1996,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
             if(wait) {
                 settle.clear();
                 settle.push(event);settle.hover=hover;settle.due=now;
-                settle.point=world.source==AimSource::Presented?presentedPick.load():ground;
+                settle.point=shown;
                 cameraRests=false;settleDue=now;++actions.settled;
             }
             event.message=WM_LBUTTONUP;event.wParam=0;event.lParam=orbitPoint.load();

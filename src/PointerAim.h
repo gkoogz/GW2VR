@@ -31,9 +31,16 @@ struct PointerSample {
             up+=delta*relative.up[k];
             front+=delta*relative.front[k];
         }
-        return PointerRect::along(width,height,x,y,
+        const auto box=PointerRect::along(width,height,x,y,
             .5f*width*(right/lens.tanX-(2*u-1)*front),
             .5f*height*(up/lens.tanY-(1-2*v)*front));
+        // Plumb lines meet where the camera would look straight down.
+        const auto& c=relative;
+        const float side=c.up[2]*c.front[0]-c.up[0]*c.front[2],ahead=c.front[1];
+        const float px=(2*u-1)*lens.tanX,py=(1-2*v)*lens.tanY;
+        const float dx=(-side+px*ahead)/lens.tanX*width,dy=(c.up[1]-py*ahead)/lens.tanY*height;
+        if(!(dy>0))return box;
+        return box.down(x,y,dx/dy,height/3);
     }
     // Only the image basis changes. Its pixel, lens and the translation
     // reference used by measure() must remain those of the original copy.

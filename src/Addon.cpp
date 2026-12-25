@@ -275,6 +275,7 @@ struct Addon {
         castDrift.sample(axis::castView.load(),world.camera,ms,aimAhead.applied(lead),aimAhead.age(),aimAhead.frameMs());
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
+        if(switches::castToFeet.on())input.drop=pick.depth.drop(rig.generation);
         axis::submitPointer(input,std::move(panels));
         axis::followTip(window);
         pt={pick.px,pick.py};
