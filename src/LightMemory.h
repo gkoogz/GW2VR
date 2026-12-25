@@ -14,4 +14,6 @@ namespace vr::switches {
 // and lets go of it over seconds. An estimate glides instead of jumping.
 // Off: every scene is estimated afresh, as before.
 inline LiveSwitch lightMemory{"light-memory"};
+// Rig only. Off: paints where the light of each place comes from.
+inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches
