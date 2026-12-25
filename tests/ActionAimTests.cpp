@@ -147,8 +147,12 @@ int main(){
         REQUIRE(same(p,pick)==panel);
         camera();
         REQUIRE(restorePosition(place(other).x,place(other).y));
+        const unsigned edges=actions.panels,faint=actions.panelWhy[4];
         key('E');key('W');key('E',true);key('W',true);
         auto messagesOut=drain();
+        // The log's "panel" counts edges, and says once per key why the
+        // interface took it: here an even, faint cover and no ink.
+        REQUIRE(actions.panelWhy[4]-faint==unsigned(panel) && (actions.panels-edges>0)==panel);
         REQUIRE(messagesOut.size()==6 && messagesOut[0].message==WM_LBUTTONUP &&
                 messagesOut[1].message==WM_MOUSEMOVE && messagesOut[1].lParam==coords(pick));
         for(int n=0;n<4;++n) {
@@ -467,6 +471,42 @@ int main(){
     }
     ringHold.enabled=false;ringHold.clear();
     std::puts("PASS: with the option no camera press reaches a ring that waits for a click, without it nothing changes.");
+    { // A tapped skill key keeps the head camera's press away until it is up.
+        reset();
+        const POINT spot{640,380};
+        cursorPos=place(spot);
+        aim(spot,false);
+        actions.gameplay=true;
+        keyTap.clear();
+        camera();
+        key('5');drain();
+        REQUIRE(keyTap.holds(GetTickCount64()) && keyTap.waited==1 && !keyTap.holds(GetTickCount64()+KeyTap::limit));
+        REQUIRE(LiveSwitch::set("tap-wait",false) && !keyTap.holds(GetTickCount64()) && LiveSwitch::set("tap-wait",true));
+        key('5',true);drain();
+        REQUIRE(!keyTap.holds(GetTickCount64()) && keyTap.released==1);
+        hide=false;
+        // A movement key and a key typed outside play are no skill keys.
+        key('W');drain();
+        REQUIRE(!keyTap.holds(GetTickCount64()));
+        key('W',true);drain();
+        actions.gameplay=false;
+        key('5');drain();
+        REQUIRE(!keyTap.holds(GetTickCount64()) && keyTap.keys==1);
+        key('5',true);drain();
+        actions.gameplay=true;
+        // A key held longer twice running is a strafe: no wait the third
+        // time, until it is tapped once.
+        KeyTap t;
+        t.down('Q',1000);REQUIRE(t.holds(1100) && !t.holds(1250));t.up('Q',1400);
+        t.down('Q',2000);REQUIRE(t.holds(2001));t.up('Q',2600);
+        t.down('Q',3000);REQUIRE(!t.holds(3001) && t.known==1);t.up('Q',3900);
+        t.down('5',4000);REQUIRE(t.holds(4001));t.up('Q',4050);REQUIRE(t.holds(4051));t.up('5',4100);
+        t.down('Q',5000);REQUIRE(!t.holds(5001));t.up('Q',5100);
+        t.down('Q',6000);REQUIRE(t.holds(6001));t.up('Q',6100);
+        REQUIRE(t.waited==4 && t.released==2 && t.keys==6);
+        keyTap.clear();
+        std::puts("PASS: the head camera waits for a tapped skill key to come up, not for a movement key, a typed key or a key that is held as a rule.");
+    }
     reset();worldPointer=false;enableFor(nullptr);
     checkGround();
     checkPan();

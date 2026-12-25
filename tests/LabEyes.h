@@ -76,6 +76,9 @@ struct SurfaceReport {
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     unsigned marksRead{};
+    // Private pictures made since the start for the marks and for the pair
+    // around the see-through pass. Steady once every lane has its own.
+    unsigned picturesMade{};
     unsigned markRuns{},markDraws{};
     std::array<unsigned,GroundMarks::Refusals> markRefused{};
     bool fxSent{},fxRead{};
@@ -412,12 +415,20 @@ class Eyes {
 #endif
             if(batch->matched.read(device,ctx,nextLight_,&imports_[lane])) {
                 Sample effect;
+                // The pictures before and after the see-through pass are let go
+                // by the separation too: write into the last scene's again.
+                fxImports_[lane].reuse(batch->fx.color && batch->fx.colorPair);
                 if(batch->fx.color && batch->fx.info.sequence==batch->matched.info.sequence &&
                    batch->fx.read(device,ctx,effect,&fxImports_[lane])) {
                     incomingStats_.fxRead=true;
                     if(batch->fx.colorPair) {
                         nextLight_.opaqueColor=std::move(effect.opaqueColor);
                         nextLight_.surfaceColor=std::move(effect.surfaceColor);
+                        // The separation lets go of a mark's two pictures, so the
+                        // next scene writes into them again. A run that is no
+                        // longer there gives its pictures back.
+                        for(unsigned i=0;i<GroundMarks::limit;++i)
+                            markImports_[lane][i].reuse(i<batch->marks.count);
                         for(unsigned i=0;i<batch->marks.count;++i) {
                             Sample mark;
                             if(batch->marks.runs[i].info.sequence!=batch->matched.info.sequence ||
@@ -427,6 +438,10 @@ class Eyes {
                             nextLight_.markAfter[at]=std::move(mark.surfaceColor);
                         }
                         incomingStats_.marksRead=nextLight_.marks;
+                        unsigned made=0;
+                        for(const auto& both:fxImports_) made+=both.color.made+both.depth.made;
+                        for(const auto& runs:markImports_) for(const auto& both:runs) made+=both.color.made+both.depth.made;
+                        incomingStats_.picturesMade=made;
                     } else {
                     // Derive the game depth curve from the current
                     // calibrated meshes. Good Render's near and far

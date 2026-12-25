@@ -17,6 +17,7 @@
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "HiddenJoin.h"
+#include "SkyEdge.h"
 #include <memory>
 #include <new>
 #include <algorithm>
@@ -307,7 +308,7 @@ private:
     // directional bands and a 64-square sky field). Doubling the height
     // makes the new normalized Y exactly half the old float. Only the
     // rows used by the aperture search are drawn in the lower half.
-    static constexpr UINT bandWidth=64,bandHeight=2*(24+bandWidth),bandRows=24+bandWidth+40;
+    static constexpr UINT bandWidth=64,bandHeight=2*(24+bandWidth),bandRows=24+bandWidth+40+2;
     ComPtr<ID3D11Buffer> constants_;
     LightingHistory history_;
     LightArchive archive_;
@@ -360,6 +361,9 @@ static const int BAND_WIDTH=64;
 static const int APERTURE_ROW=24+BAND_WIDTH;
 static const int APERTURE_ROWS=40;
 static const int BAND_HEIGHT=2*APERTURE_ROW;
+// One texel in the last row drawn (bandRows): the share of the picture's width that
+// shows sky at the horizon.
+static const int HORIZON_ROW=APERTURE_ROW+APERTURE_ROWS+1;
 cbuffer VisibleBounds:register(b3) { float4 lensRect[64]; }
 float4 lensVS(uint id:SV_VertexID):SV_Position {
     float4 r=lensRect[id/6];
@@ -977,8 +981,29 @@ void paintSky(uint3 tid:SV_DispatchThreadID) {
             InterlockedAdd(skyStats[2],1);
     }
     uint3 rgb=uint3(round(255*saturate(c)));
-    uint fresh=rgb.r|(rgb.g<<8)|(rgb.b<<16)|((1+uint(axisX.w)%120)<<24);
-    candidates[pixel]=fresh;
+    uint label=(1+uint(axisX.w)%120)<<24;
+    uint fresh=rgb.r|(rgb.g<<8)|(rgb.b<<16)|label;
+    // One sky, kept by direction. A game picture enters it at full strength
+    // in its middle only, and less and less towards its four edges. So no
+    // picture leaves an edge behind, however much brighter, darker or
+    // differently clouded it is than the last. Turns are mostly sideways:
+    // over the last twenty degrees there, three pictures of a quick turn
+    // share every direction and what differs between them evens out.
+    // At rest even the outermost rim follows the picture within seconds.
+    float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens)*rsqrt(dot(local,local));
+    float share=max(.08,smoothstep(0,.34,margin.x)*smoothstep(0,.14,margin.y));
+    uint blended=fresh;
+    // Only pictures of the same turn are mixed. What the camera left more
+    // than a second ago is another sky by now: mixed in, a second sweep
+    // would keep a streak of it along its upper and lower border, under a
+    // fresh label. It is replaced at once, and the eye joins the picture
+    // to older sky by their ages.
+    [branch] if(kept && share<1) share=lerp(share,1,smoothstep(8,20,float(skyAge(kept>>24))));
+    [branch] if(kept && share<1) {
+        uint3 mixed=uint3(round(255*lerp(skyColor(kept),saturate(c),share)));
+        blended=mixed.r|(mixed.g<<8)|(mixed.b<<16)|label;
+    }
+    candidates[pixel]=blended;
     if(measure && (anchor==0 || compare)) skyAnchor[pixel/16]=fresh;
     if(measure && compare) {
         uint3 then=uint3(round(255*skyColor(anchor)));
@@ -1000,10 +1025,12 @@ RWTexture2DArray<float4> skyBase:register(u0);
 TextureCube<float4> radiance:register(t19);
 RWTexture2DArray<float2> timeBase:register(u6);
 TextureCube<float2> skyTime:register(t26);
-float measuredAperture(float3 local) {
+// Sine of the angle to the nearest edge of the game picture, inside positive.
+float apertureMargin(float3 local) {
     float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens);
-    return smoothstep(0,.07,min(margin.x,margin.y)*rsqrt(dot(local,local)));
+    return min(margin.x,margin.y)*rsqrt(dot(local,local));
 }
+float measuredAperture(float3 local) {return smoothstep(0,.07,apertureMargin(local));}
 float skySupport(uint v,float exposed) {
     float age=skyAge(v>>24);
     // The last 40 s fade into the estimate instead of vanishing at once.
@@ -1149,10 +1176,15 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     float4 average=lerp(skyBands.Load(int3(int(e),20,0)),
                         skyBands.Load(int3(min(int(e)+1,BAND_WIDTH-1),20,0)),frac(e));
     float4 result=float4(average.a>0?average.rgb:tint.rgb,abs(tint.a)*smoothstep(0,.03,d.y));
-    // Past the edge of the game picture the far land can lie below the
-    // horizon. Let the known colour reach down to it instead of black.
-    if(!inside(.5+float2(.5,-.5)*ray.xy/(max(-ray.z,.0001)*lens)) || ray.z>-.0001)
-        result.a=max(result.a,abs(tint.a)*smoothstep(-.21,-.16,d.y));
+    // Past the edge of the game picture the land lies below the horizon,
+    // and right after a quick turn nothing of it is known. Under open sky
+    // the colour of the horizon reaches all the way down: haze, never a
+    // black hole. Open means sky along most of the horizon in the game
+    // picture: a room keeps its dark, however wide its door.
+    if(!inside(.5+float2(.5,-.5)*ray.xy/(max(-ray.z,.0001)*lens)) || ray.z>-.0001) {
+        float open=smoothstep(.35,.65,skyBands.Load(int3(0,HORIZON_ROW,0)).x)*saturate(average.a);
+        result.a=max(result.a,abs(tint.a)*max(smoothstep(-.21,-.16,d.y),open));
+    }
     if(revealed || currentSky) result.a=max(abs(tint.a),average.a);
     // At an exposed horizon outside the aperture, a measured band
     // of sky at this elevation is a better background than the
@@ -1186,7 +1218,44 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
         if(m.y>0) sharp*=1-smoothstep(-2.57,-.86,m.x);
     }
-    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999) {
+    // The game picture itself is such a piece. Clouds that cross its edge
+    // would be cut off there in a straight line, against soft sky nobody
+    // has seen or against a memory of another time. Towards that edge, on
+    // both sides of it, the sky loses its detail scale by scale: the six
+    // degree level over six degrees, everything finer over eleven. Only
+    // the levels of eleven degrees and more cross the edge, and they are
+    // the same on both sides. Not so where the sky seven degrees beyond
+    // the edge is known and as fresh as the picture: while the camera
+    // turns, what it has just left joins the picture without loss.
+    // Behind the live switch sharp-sky-edge (SkyEdge.h), not the default.
+    float join=1,join4=1;
+    float3 inPicture=float3(ray.xy,-ray.z);
+    [branch] if((flags&2097152u)!=0 && inPicture.z>0) {
+        // Sines of the angles to the side edges and to the upper and lower
+        // edge, inside positive.
+        float2 gap=(inPicture.z*lens-abs(inPicture.xy))*rsqrt(1+lens*lens)*rsqrt(dot(inPicture,inPicture));
+        [branch] if(min(gap.x,gap.y)>-.19 && min(gap.x,gap.y)<.19) {
+            [unroll] for(int i=0;i<2;++i) {
+                float near=abs(gap[i]),along=gap[1-i];
+                [branch] if(near<.19 && along>-.19) {
+                    float3 past=inPicture;
+                    past[i]=(inPicture[i]<0?-1.3:1.3)*inPicture.z*lens[i];
+                    float3 beyond=normalize(past.x*axisX.xyz+past.y*axisY.xyz+past.z*axisZ.xyz);
+                    float4 outside=radiance.SampleLevel(skyLinear,beyond,5);
+                    float alike=smoothstep(.55,.97,outside.a);
+                    [branch] if(outside.a>.05) {
+                        float2 m=skyTime.SampleLevel(skyLinear,beyond,5)/outside.a;
+                        if(m.y>0) alike*=1-smoothstep(-2.57,-.86,m.x);
+                    }
+                    // Past the corner the edge ends, and its fade with it.
+                    alike=max(alike,smoothstep(0,.19,-along));
+                    join*=lerp(smoothstep(.03,.19,near),1,alike);
+                    join4*=lerp(smoothstep(0,.10,near),1,alike);
+                }
+            }
+        }
+    }
+    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999 || join<.999) {
         // The source lens is rectangular. Resolve the low frequencies
         // on an equal-area disk above the world horizon so clouds need
         // not end at one of its four edges or at a foreground occluder.
@@ -1201,13 +1270,15 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         float4 coarse=wide+.4*broad;
         float w=smoothstep(.37,.91,wide.a)*smoothstep(.3,.91,broad.a);
         result=lerp(result,float4(coarse.rgb/max(coarse.a,1e-6),1),w);
-        w=smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
+        w=join4*smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
         result=lerp(result,float4(neighbourhood.rgb/max(neighbourhood.a,1e-6),1),w);
-        w=sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
+        w=join*sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
         result=lerp(result,float4(area.rgb/max(area.a,1e-6),1),w);
     }
-    float weight=sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
+    float weight=join*sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
     result=lerp(result,float4(local.rgb/max(local.a,1e-6),1),weight);
+    // How much of this pixel is the game picture itself.
+    float direct=currentSky?enclosed:0,shown=0;
     if(local.a>.75) {
         float4 detail=radiance.SampleLevel(skyLinear,d,0);
         float blend=sharp*smoothstep(.75,.98,local.a)*smoothstep(.6,lerp(.94,.80,enclosed),area.a);
@@ -1215,7 +1286,6 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // In a clear, current opening the source has more detail
         // than a cube texel. Keep the original filtered stars and fine
         // cloud edges. A reflected ray has no direct world image bound.
-        float direct=currentSky?enclosed:0;
         float4 raw=0;
         if(direct<1) raw=observedSky(d,at,face);
         [branch] if(direct>0) {
@@ -1225,7 +1295,9 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         }
         float3 fine=lerp(detail.rgb/max(detail.a,1e-6),raw.rgb,
                          density*smoothstep(.92,1,local.a)*raw.a);
-        result.rgb=lerp(result.rgb,fine,blend*smoothstep(.65,.99,detail.a));
+        float known=blend*smoothstep(.65,.99,detail.a);
+        result.rgb=lerp(result.rgb,fine,known*join);
+        shown=direct*known*density*smoothstep(.92,1,local.a)*raw.a;
     }
     // A coverage of one can be two different observations, with a hard
     // seam in the exact shape of the old occluder or lens. Use one time
@@ -1236,7 +1308,11 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         float spread=max(0,m.y-m.x*m.x);
         // The support is half precision. Allow for cancellation when
         // the entire neighbourhood is equally old.
-        float mixed=smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
+        // Fresh sky always meets older sky at the border of the game
+        // picture. Pictures enter the memory softly there, and the rim of
+        // the picture itself must not be blurred or cut off along it.
+        float rim=shown*shown*(1-smoothstep(.14,.24,apertureMargin(float3(ray.xy,-ray.z))));
+        float mixed=join4*(1-rim)*smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
     return result;
@@ -1733,6 +1809,8 @@ float4 skyField(float2 pixel) {
     if(!(sum.w>0)) return beyond;
     return lerp(beyond,float4(sum.rgb/sum.w,1),sum.w/(sum.w+.056));
 }
+)hlsl"
+R"hlsl(
 float4 gatherStrips(float4 p);
 struct Strips {
     float4 now:SV_Target0;
@@ -1749,6 +1827,23 @@ Strips gatherSky(float4 p:SV_Position) {
 }
 float4 gatherStrips(float4 p) {
     int edge=int(p.y);
+    if(edge==HORIZON_ROW) {
+        // Open land has sky along the whole horizon, a room with a door or
+        // a window only in a few columns, however bright it is there.
+        if(p.x>=1 || (flags&2048u)==0) return 0;
+        float wide=0;
+        [loop] for(uint column=0;column<48;++column) {
+            float best=0;
+            [loop] for(uint row=0;row<24;++row) {
+                float2 uv=(float2(column,row)+.5)/float2(48,24);
+                if(!farSample(readZ(uv))) continue;
+                float rise=dot(normalize(float3((uv-.5)*float2(2,-2)*lens,1)),worldUp);
+                best=max(best,exp2(-120*rise*rise)*solidity.Load(int3(40+column,row,0)));
+            }
+            wide+=best;
+        }
+        return wide/48;
+    }
     if(edge>=APERTURE_ROW) {
         // One shared depth-only visibility field per light sample. Never
         // add inferred radiance, eye colour or a previous frame here.
@@ -2003,7 +2098,9 @@ float4 unmatched(int2 pixel,float3 local,float d) {
 }
 // An eye may see sky hidden by a foreground silhouette from the source.
 // Find far samples just outside that silhouette without using its colour.
-float4 revealedSky(float2 uv) {
+// Below the horizon only what lies below it itself counts: the far side of
+// a chasm, never the sky above a wall or through a window.
+float4 revealedSky(float2 uv,bool low) {
     float3 sum=0;
     float n=0;
     [loop] for(int radius=2;radius<=512;radius*=2) {
@@ -2014,6 +2111,7 @@ float4 revealedSky(float2 uv) {
             float2 dir=float2(dirs[k])/float2(sourceSize);
             float2 sampleUv=uv+dir*radius;
             if(!farSample(readZ(sampleUv)) || !farSample(readZ(sampleUv+dir*2))) continue;
+            if(low && dot(float3((float2(sampleUv.x,sampleUv.y+min(dir.y,0)*2)-.5)*float2(2,-2)*lens,1),worldUp)>0) continue;
             float3 raw=world.Load(int3(int2((sampleUv+dir*2)*sourceSize),0)).rgb;
             if(!all(isfinite(raw))) continue;
             sum+=linearColor(raw);n+=1;
@@ -2775,15 +2873,22 @@ float4 lightEye(float4 p) {
     if((flags&1u)!=0 && !((flags&16u)!=0 && d>0)) reconstructed=resolveScene(ray,map,d,uv,z);
     // A capture without a separated scene (262144) borrows the sky of the
     // one before, but keeps its own picture with the effects in front.
+    float4 thin=0;
     if((flags&264192u)!=0 && d==0 && (!reconstructed || (z==0 && (flags&2048u)!=0))) {
         float altitude=dot(float3(ray.xy,-ray.z),worldUp);
         bool revealed=false;
         [branch] if(!reconstructed && altitude<.16*length(ray))
             revealed=skyBehindEdge(ray,map);
         if(altitude>0 || revealed || reconstructed ||
-           (altitude>-.21*length(ray) && (ray.z>=-.0001 || !inside(.5+map*ray.xy/-ray.z)))) {
+           ray.z>=-.0001 || !inside(.5+map*ray.xy/-ray.z)) {
             float4 sky=angularSky(ray,reconstructed,revealed);
-            if(sky.a>0) return float4(displayColor(sky.rgb),sky.a);
+            // Made-up sky fades out towards the horizon, and below it the
+            // memory knows little. Where the game picture hides this ray,
+            // what it shows beside the thing in the way comes first.
+            bool faint=!reconstructed && (flags&20u)==20u && (altitude<=0 || (sky.a<1 && !revealed)) &&
+                       ray.z<-.0001 && inside(.5+map*ray.xy/-ray.z);
+            if(sky.a>0 && !faint) return float4(displayColor(sky.rgb),sky.a);
+            if(faint) thin=sky;
         }
     }
     if(!reconstructed) {
@@ -2802,13 +2907,26 @@ float4 lightEye(float4 p) {
                 }
             }
             if(inLens) {
-                if((flags&16u)==0 || dot(float3(ray.xy,-ray.z),worldUp)<=0) discard;
-                float4 revealed=revealedSky(.5+map*ray.xy/-ray.z);
+                if((flags&16u)==0) discard;
+                bool low=dot(float3(ray.xy,-ray.z),worldUp)<=0;
+                float4 revealed=revealedSky(.5+map*ray.xy/-ray.z,low);
+                // The eye has nothing on this ray, so it sees what lies far
+                // behind the thing that hides it from the game camera: the
+                // player's own figure or a ledge in front of a chasm. Never
+                // leave the outline of that thing as a black hole.
+                if(low) {
+                    if(revealed.a>0) return float4(displayColor(revealed.rgb),1);
+                    if(thin.a>0) return float4(displayColor(thin.rgb),thin.a);
+                    discard;
+                }
                 if(revealed.a==0 && painted.a>0) revealed=painted;
                 if(revealed.a==0 && (flags&256u)!=0) revealed=skyBands.Load(int3(0,3,0));
-                if(revealed.a==0) discard;
+                if(revealed.a==0) {
+                    if(thin.a>0) return float4(displayColor(thin.rgb),thin.a);
+                    discard;
+                }
                 if((flags&256u)!=0) revealed.rgb=skyTransition(revealed.rgb,ray,map,painted);
-                return float4(displayColor(revealed.rgb),1);
+                return float4(displayColor(lerp(revealed.rgb,thin.rgb,thin.a)),1);
             }
             float4 sky=skyEstimate(ray,map);
             if(sky.w==0 && (flags&64u)!=0) {
@@ -4643,6 +4761,7 @@ public:
         if(eyeIndex!=1) cheapCorners_=!switches::cornerLight.on();
         if(carryLight && cheapCorners_) data.flags|=switches::cheapCornerLight;
         if(carryLight && !switches::fixedJoin.on()) data.flags|=switches::towardOutline;
+        if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
