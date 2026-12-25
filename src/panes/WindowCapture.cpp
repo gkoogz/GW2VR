@@ -412,7 +412,7 @@ class Worker{
             w.retry=now+1000;
             if(w.want.thumb)w.missed=true;
             w.stream->why=Refusal::Failed;
-            if(!refused && ++failures_>=3)core_.dead=true;
+            if(!refused && ++failures_>=3) {captureTrouble.step="three windows in a row";core_.dead=true;}
             return true;
         }
         failures_=0;w.tries=0;
@@ -555,21 +555,23 @@ public:
         try {core_.publish(&Core::streams,std::shared_ptr<const Streams>{});} catch(...) {}
     }
     bool begin(LUID adapter) {
+        const auto stopped=[](const char* step,HRESULT code) {captureTrouble.step=step;captureTrouble.code=code;return false;};
+        HRESULT hr=S_OK;
         using Make=HRESULT(WINAPI*)(REFIID,void**);
         const auto module=gw2vr::systemModule(L"dxgi.dll");
         const auto make=reinterpret_cast<Make>(module?reinterpret_cast<void*>(GetProcAddress(module,"CreateDXGIFactory1")):nullptr);
         ComPtr<IDXGIFactory1> factory;
-        if(!make || FAILED(make(IID_PPV_ARGS(&factory))))return false;
+        if(!make || FAILED(hr=make(IID_PPV_ARGS(&factory))))return stopped("graphics factory",hr);
         ComPtr<IDXGIAdapter1> card;
         for(UINT i=0;;++i) {
             DXGI_ADAPTER_DESC1 d{};
-            if(factory->EnumAdapters1(i,card.ReleaseAndGetAddressOf())!=S_OK)return false;
+            if((hr=factory->EnumAdapters1(i,card.ReleaseAndGetAddressOf()))!=S_OK)return stopped("the headset's graphics card",hr);
             if(SUCCEEDED(card->GetDesc1(&d)) && d.AdapterLuid.LowPart==adapter.LowPart && d.AdapterLuid.HighPart==adapter.HighPart)break;
         }
         D3D_FEATURE_LEVEL got{};
         const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
-        if(FAILED(gw2vr::createSystemDevice(card.Get(),D3D_DRIVER_TYPE_UNKNOWN,D3D11_CREATE_DEVICE_BGRA_SUPPORT,levels,2,
-                                            &device_,&got,&ctx_)))return false;
+        if(FAILED(hr=gw2vr::createSystemDevice(card.Get(),D3D_DRIVER_TYPE_UNKNOWN,D3D11_CREATE_DEVICE_BGRA_SUPPORT,levels,2,
+                                            &device_,&got,&ctx_)))return stopped("its own graphics device",hr);
         ComPtr<IDXGIDevice> scheduler;
         if(SUCCEEDED(device_.As(&scheduler)))scheduler->SetGPUThreadPriority(1); // the world has 2, the headset more
         ComPtr<ID3D11Multithread> guard;   // Windows fills the queue from its own threads
@@ -659,11 +661,11 @@ struct Runtime{
         text=reinterpret_cast<Text>(find(L"combase.dll","WindowsCreateStringReference"));
         device=reinterpret_cast<Device>(find(L"d3d11.dll","CreateDirect3D11DeviceFromDXGIDevice"));
     }
-    template<class T> bool get(const wchar_t* name,ComPtr<T>& out) const noexcept {
+    template<class T> HRESULT get(const wchar_t* name,ComPtr<T>& out) const noexcept {
         HSTRING_HEADER header;
         HSTRING h{};
-        return factory && text && SUCCEEDED(text(name,UINT32(wcslen(name)),&header,&h)) &&
-               SUCCEEDED(factory(h,IID_PPV_ARGS(out.ReleaseAndGetAddressOf())));
+        const HRESULT hr=text(name,UINT32(wcslen(name)),&header,&h);
+        return FAILED(hr)?hr:factory(h,IID_PPV_ARGS(out.ReleaseAndGetAddressOf()));
     }
 };
 
@@ -736,12 +738,18 @@ public:
         ComPtr<IDXGIDevice> dx;
         ComPtr<IInspectable> wrapped;
         boolean yes=FALSE;
-        return runtime.device && runtime.get(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem,items_) &&
-               runtime.get(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool,pools_) &&
-               runtime.get(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession,support) &&
-               SUCCEEDED(support->IsSupported(&yes)) && yes &&
-               SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dx))) &&
-               SUCCEEDED(runtime.device(dx.Get(),&wrapped)) && SUCCEEDED(wrapped.As(&device_));
+        const auto good=[](const char* step,HRESULT code) {
+            if(SUCCEEDED(code))return true;
+            captureTrouble.step=step;captureTrouble.code=code;
+            return false;
+        };
+        return good("the system's capture library",runtime.device && runtime.factory && runtime.text?S_OK:E_NOINTERFACE) &&
+               good("capture items",runtime.get(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem,items_)) &&
+               good("capture frames",runtime.get(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool,pools_)) &&
+               good("capture sessions",runtime.get(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession,support)) &&
+               good("the question whether it is supported",support->IsSupported(&yes)) && good("support",yes?S_OK:E_NOTIMPL) &&
+               good("the device's interface",device->QueryInterface(IID_PPV_ARGS(&dx))) &&
+               good("the device for captures",runtime.device(dx.Get(),&wrapped)) && good("the device's type",wrapped.As(&device_));
     }
     void end() noexcept override {
         shut(device_);

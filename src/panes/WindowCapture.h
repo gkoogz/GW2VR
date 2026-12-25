@@ -1,5 +1,6 @@
 #pragma once
 #include "WindowList.h"
+#include <atomic>
 #include <d3d11.h>
 #include <algorithm>
 #include <functional>
@@ -85,6 +86,9 @@ void errand(std::function<void()>);        // work for the capture worker that n
 struct Core;
 } // namespace feed
 
+// Where the capture gave up, for the log: a step and the answer of Windows.
+struct CaptureTrouble{std::atomic<const char*> step{};std::atomic<long> code{};};
+inline CaptureTrouble captureTrouble;
 class WindowCapture{
 public:
     static constexpr unsigned most=maxPanes+maxTiles+3;      // wishes
