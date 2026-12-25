@@ -975,6 +975,15 @@ struct Addon {
                     snprintf(msg,sizeof msg,"See-through surfaces %u. Candidates %u, staged %u, ready %u, drawn in the eyes %u.",
                         s.id,s.surfaceCandidates,s.surfaceStaged,s.surfaceReady,s.surfaceSubmitted);
                     api->Log(LOGL_INFO,title,msg);
+                    // The two ways an effect of the flat picture can still miss the
+                    // eyes: turned away before it is a candidate, or drawn again by
+                    // the add-on in place of the game's own paint.
+                    const auto& away=s.surfaceRefused;
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u.",
+                        s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
+                        away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
                     s.id,unsigned(s.dome),s.sky.sampled,s.sky.clear,s.sky.varied,s.sky.remembered);

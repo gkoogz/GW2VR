@@ -280,6 +280,9 @@ class DrawBatch {
     EffectLayer::Background background_{};
     struct CoverageBudget {
         UINT candidates{},count{},elements{},stored{};
+        // See-through draws of the scene turned away before they are counted
+        // as candidates: an effect the eyes lack may have left here.
+        std::array<UINT,SurfaceRefusal::Reasons> refused{};
         size_t bytes{};
 #ifdef GW2VR_EYE_AUDIT
         UINT stencil{},blend{},raster{},invalidVs{},missingLayout{},instanceMismatch{},badStreams{},capacity{};
@@ -812,6 +815,7 @@ class DrawBatch {
         frame->effectsPath={overlays_.differentTarget,overlays_.stencil,overlays_.blend,overlays_.raster,
                             overlays_.state,overlays_.original};
         frame->surfaceCandidates=coverage_.candidates;
+        frame->surfaceRefused=coverage_.refused;
         frame->surfaceStaged=coverage_.count;
         frame->mergeAngle=recalibrate_ && sequence_>1 && !learning_;
         frame->camera=pose_;
@@ -1612,6 +1616,7 @@ public:
         if(!groundMark(c,w,h,n,direct)) endMarks(c);
     }
     const GroundMarks& marks() const noexcept {return marks_;}
+    const std::array<UINT,SurfaceRefusal::Reasons>& surfaceRefusals() const noexcept {return coverage_.refused;}
     // Freeze the incident color before qualifying material replay. An
     // unsupported submission can still change the same target.
     void observeBlend(ID3D11DeviceContext* ctx,UINT w,UINT h) {
@@ -1697,6 +1702,7 @@ public:
         audit_.reset();
 #endif
         coverage_.count=coverage_.candidates=0;
+        coverage_.refused={};
     }
     void captureSurface(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,UINT first,INT base,UINT copies,UINT start,
                         bool direct=false) {
@@ -1729,19 +1735,26 @@ public:
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         c->IAGetPrimitiveTopology(&topology);
         const DrawShape shape{direct,topology==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
-        if((!shape.strip && topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) || !shape.valid(n)) return;
-        ledger::mark(ledger::State);
+        const bool shaped=(shape.strip || topology==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) && shape.valid(n);
+        if(!shaped && between) return;
+        if(shaped) ledger::mark(ledger::State);
         Ptr<ID3D11DepthStencilState> state;
         c->OMGetDepthStencilState(&state,nullptr);
         if(!state) return;
         D3D11_DEPTH_STENCIL_DESC depth{};
         state->GetDesc(&depth);
-        if(!depth.DepthEnable || depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO ||
-           (depth.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL && depth.DepthFunc!=D3D11_COMPARISON_LESS)) return;
+        // Solid scenery leaves here, as before. A draw without a depth test
+        // is a ground mark's business and is counted there.
+        if(!depth.DepthEnable || depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) return;
+        const auto refuse=[&](SurfaceRefusal::Reason why) {if(!between) ++coverage_.refused[why];};
+        if(!shaped) return refuse(SurfaceRefusal::Shape);
+        if(depth.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL && depth.DepthFunc!=D3D11_COMPARISON_LESS)
+            return refuse(SurfaceRefusal::Comparison);
         Ptr<ID3D11RenderTargetView> rt;
         Ptr<ID3D11DepthStencilView> z;
         c->OMGetRenderTargets(1,&rt,&z);
-        if(!rt || !z || (!between && overlays_.color!=reinterpret_cast<uintptr_t>(rt.Get()))) return;
+        if(!rt || !z || (!between && overlays_.color!=reinterpret_cast<uintptr_t>(rt.Get())))
+            return refuse(SurfaceRefusal::Target);
         if(between) {
             D3D11_RENDER_TARGET_VIEW_DESC view{};
             rt->GetDesc(&view);
@@ -1758,20 +1771,21 @@ public:
             // from a non-blended draw. It could be a depth prepass,
             // an auxiliary buffer or a postprocess.
             if(between || overlays_.depth!=reinterpret_cast<uintptr_t>(z.Get()) ||
-               !OverlayCapture::replacement(bs.Get(),desc,mask)) return;
+               !OverlayCapture::replacement(bs.Get(),desc,mask)) return refuse(SurfaceRefusal::Unblended);
             Ptr<ID3D11PixelShader> ps;
             c->PSGetShader(&ps,nullptr,nullptr);
-            if(!ps) return;
+            if(!ps) return refuse(SurfaceRefusal::Unblended);
         }
+        // Writes no colour: nothing an eye could miss.
         if(!(mask&1u) || !(desc.RenderTarget[0].RenderTargetWriteMask&7)) return;
         D3D11_VIEWPORT vp{};
         UINT count=1;
         c->RSGetViewports(&count,&vp);
         if(count!=1 || vp.TopLeftX || vp.TopLeftY || vp.Width!=w || vp.Height!=h ||
-           vp.MinDepth!=0 || vp.MaxDepth!=1) return;
+           vp.MinDepth!=0 || vp.MaxDepth!=1) return refuse(SurfaceRefusal::View);
         Ptr<ID3D11GeometryShader> gs;
         c->GSGetShader(&gs,nullptr,nullptr);
-        if(gs) return;
+        if(gs) return refuse(SurfaceRefusal::Generated);
         // A clipped or generated primitive cannot be reconstructed by
         // rerunning the vertex stage alone. Reject partial scissors.
         auto cull=D3D11_CULL_BACK;
@@ -1780,17 +1794,18 @@ public:
         if(raster) {
             D3D11_RASTERIZER_DESC rs{};
             raster->GetDesc(&rs);
-            if(rs.FillMode!=D3D11_FILL_SOLID) return;
+            if(rs.FillMode!=D3D11_FILL_SOLID) return refuse(SurfaceRefusal::Generated);
             cull=rs.CullMode;
             if(rs.ScissorEnable) {
                 D3D11_RECT area{};
                 count=1;
                 c->RSGetScissorRects(&count,&area);
-                if(count!=1 || area.left>0 || area.top>0 || area.right<LONG(w) || area.bottom<LONG(h)) return;
+                if(count!=1 || area.left>0 || area.top>0 || area.right<LONG(w) || area.bottom<LONG(h))
+                    return refuse(SurfaceRefusal::View);
             }
         }
         const bool unmasked=OverlayCapture::independentStencil(depth,cull);
-        if(replace && !unmasked) return;
+        if(replace && !unmasked) return refuse(SurfaceRefusal::Unblended);
         const bool strict=depth.DepthFunc==D3D11_COMPARISON_LESS;
         if(!between) {
             background_.blended();

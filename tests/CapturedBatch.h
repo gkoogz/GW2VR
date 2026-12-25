@@ -46,6 +46,7 @@ struct CapturedBatch {
     std::vector<Snapshot> surfaces;
     std::vector<BetweenFrame> between;
     unsigned surfaceCandidates{},surfaceStaged{};
+    std::array<unsigned,SurfaceRefusal::Reasons> surfaceRefused{};
     void splitSurfaceInputs() {
         if(!surfaceStaged) return;
         surfaces.reserve(surfaceStaged);

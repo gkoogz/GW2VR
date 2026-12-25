@@ -317,6 +317,32 @@ struct Fixture {
         expect(marks.copies==2,"A run of marks copied the picture more than twice");
         expect(marks.tested==1 && !marks.biased && !marks.uneven,"A depth-tested draw was not counted once");
         {
+            // A see-through draw that shows only BEHIND the scenery, or is not
+            // made of whole triangles, is no candidate for the eyes. Each is
+            // counted by its reason; solid scenery is not counted at all.
+            const auto& turned=batch.surfaceRefusals();
+            auto behind=test;
+            behind.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
+            auto writes=test;
+            writes.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+            ComPtr<ID3D11DepthStencilState> hidden,solid;
+            check(dev->CreateDepthStencilState(&behind,&hidden),"behind test");
+            check(dev->CreateDepthStencilState(&writes,&solid),"solid test");
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->OMSetDepthStencilState(solid.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,36,0,0,0,0);
+            batch.captureSurface(ctx.Get(),width,width,35,0,0,0,0);
+            const bool none=!turned[SurfaceRefusal::Comparison] && !turned[SurfaceRefusal::Shape];
+            ctx->OMSetDepthStencilState(hidden.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,36,0,0,0,0);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,35,0,0,0,0);
+            std::printf("Turned away: comparison %u, shape %u.\n",turned[SurfaceRefusal::Comparison],turned[SurfaceRefusal::Shape]);
+            if(single) expect(none && turned[SurfaceRefusal::Comparison]==1 && turned[SurfaceRefusal::Shape]==1,
+                              "A see-through draw turned away from the eyes was not counted by its reason");
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+        }
+        {
             // A sheet laid on the ground is pushed towards the eye. Only counted.
             D3D11_RASTERIZER_DESC lifted{};
             lifted.FillMode=D3D11_FILL_SOLID;lifted.CullMode=D3D11_CULL_NONE;lifted.DepthClipEnable=TRUE;lifted.DepthBias=-4;

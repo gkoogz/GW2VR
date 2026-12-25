@@ -59,5 +59,10 @@ inline LiveSwitch captureSpacing{"capture-spacing"};
 // particles over it. Off: the ring shares the fate of those particles, as
 // before the marks were caught. For telling in the game what the marks add.
 inline LiveSwitch groundMarks{"ground-marks"};
+// See-through effects whose own picture the add-on can draw again are taken
+// out of the game's picture and drawn for each eye. Off: none is drawn again,
+// every effect stays as the game painted it, laid at its own distance. For
+// telling in the game whether an effect is lost by being drawn again.
+inline LiveSwitch nativeEffects{"native-effects"};
 } // namespace switches
 } // namespace vr

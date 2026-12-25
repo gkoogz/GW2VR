@@ -65,9 +65,11 @@ struct SurfaceReport {
     unsigned effectsTested{},effectsStaged{},effectsRendered{};
     std::array<unsigned,6> effectsPath{};
     unsigned surfaceCandidates{},surfaceStaged{},surfaceReady{},surfaceSubmitted{};
-#ifdef GW2VR_EYE_AUDIT
+    std::array<unsigned,SurfaceRefusal::Reasons> surfaceRefused{};
+    // Of the surfaces drawn in the eyes: those the add-on draws again with
+    // their own picture (nativeReady), and those that only mark where the
+    // game's picture changed, by the reason they cannot be drawn again.
     unsigned stateFallback{},materialFallback{},linkFallback{},nativeReady{};
-#endif
     SourceProjection projection{};
     unsigned fxSeen{},fxDraws{},fxAdd{},fxSolid{},fxStart{},eyeMode{},neutralBinds{};
     bool fxSingle{};
@@ -376,6 +378,7 @@ class Eyes {
         incomingStats_.effectsPath=batch->effectsPath;
         incomingStats_.surfaceCandidates=batch->surfaceCandidates;
         incomingStats_.surfaceStaged=batch->surfaceStaged;
+        incomingStats_.surfaceRefused=batch->surfaceRefused;
         incomingStats_.surfaceReady=unsigned(batch->surfaces.size());
         const auto projection=incomingStats_.projection=SourceProjection::from(batch->mesh);
         incomingStats_.fxSeen=batch->fxSeen;incomingStats_.fxDraws=batch->fxDraws;
@@ -734,9 +737,10 @@ public:
                             incomingStats_.surfaceSubmitted=surfaceReplay_.submitted;
                         } catch(...) {coverage=nullptr;}
                         stage(4);
-                        auto* native=coverage?surfaceReplay_.nativeDepth():nullptr;
-#ifdef GW2VR_EYE_AUDIT
-                        if(coverage) coverageSequence_=building_;
+                        // Read once per scene. Off: no see-through effect is drawn
+                        // again, each stays as the game painted it (the route of a
+                        // scene whose effects cannot be linked).
+                        auto* native=coverage && switches::nativeEffects.on()?surfaceReplay_.nativeDepth():nullptr;
                         const auto& mask=result->surfaceMask();
                         for(size_t i=0;i<surfaces.packet->surfaces.size();++i) {
                             const auto& s=surfaces.packet->surfaces[i];
@@ -745,6 +749,8 @@ public:
                             else if(!native || i>=mask.size() || !mask[i]) ++incomingStats_.linkFallback;
                             else ++incomingStats_.nativeReady;
                         }
+#ifdef GW2VR_EYE_AUDIT
+                        if(coverage) coverageSequence_=building_;
                         if(building_%18==1) {
                             FILE* fp=nullptr;
                             const auto& errors=result->surfaceErrors();
