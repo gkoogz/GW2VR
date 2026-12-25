@@ -1945,6 +1945,48 @@ struct IntervalTest {
             stencil.FrontFace.StencilPassOp=D3D11_STENCIL_OP_REPLACE;
             stencil.FrontFace.StencilDepthFailOp=D3D11_STENCIL_OP_KEEP;
             expect(!OverlayCapture::independentStencil(stencil,D3D11_CULL_BACK),"Stencil writer was classified inert");
+            {
+                // A sheet that blends over the picture AND writes depth, drawn
+                // among the see-through effects (the bold rim of Chaos Storm in
+                // the census of 24 December: 5220 indices, alpha blend, taken by
+                // nobody). Left alone by the solid route it is a see-through
+                // surface; taken by the solid route, unblended or with the rig's
+                // switch off it stays where it was.
+                auto writing=d;
+                writing.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+                writing.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+                ComPtr<ID3D11DepthStencilState> writer;
+                expect(SUCCEEDED(gpu->CreateDepthStencilState(&writing,&writer)),"writing depth state");
+                ctx->OMSetDepthStencilState(writer.Get(),0);
+                const auto& counted=stage->surfaceRefusals()[SurfaceRefusal::Writers];
+                const auto held=stage->work_.size();
+                draw(bs.Get());
+                expect(stage->work_.size()==held && !counted,"A depth writer the solid route never saw became a see-through surface");
+                stage->observeMarks(ctx,width,height,6,false);
+                draw(off.Get());
+                expect(stage->work_.size()==held && !counted,"Solid scenery drawn late became a see-through surface");
+                expect(LiveSwitch::set("blended-writers",false),"Blended depth writers have no switch");
+                stage->observeMarks(ctx,width,height,6,false);
+                draw(bs.Get());
+                const bool rested=stage->work_.size()==held && !counted;
+                LiveSwitch::set("blended-writers",true);
+                expect(rested,"The switch does not keep blended depth writers out");
+                stage->observeMarks(ctx,width,height,6,false);
+                stage->work_.push_back(stage->work_.back()); // the solid route takes it
+                draw(bs.Get());
+                expect(stage->work_.size()==held+1 && !counted,"A sheet the solid route took was taken a second time");
+                stage->work_.pop_back();
+                stage->observeMarks(ctx,width,height,6,false);
+                draw(bs.Get());
+                expect(stage->work_.size()==held+1 && counted==1,"A blended sheet that writes depth was left to nobody");
+                const auto& sheet=stage->work_.back().draw;
+                expect(sheet.surfaceOnly && sheet.overlay==OverlayBlend::Add && !sheet.strictDepth && stage->work_.back().material.data,
+                       "The blended sheet that writes depth is not drawn again with its own blend and material");
+                draw(bs.Get());
+                expect(stage->work_.size()==held+1 && counted==1,"One look of the solid route served two draws");
+                std::printf("Blended sheet that writes depth: taken as a see-through surface %u time, way %u.\n",counted,unsigned(sheet.overlay));
+                ctx->OMSetDepthStencilState(depth.Get(),0);
+            }
             ctx->OMSetBlendState(bs.Get(),nullptr,~0u);
             std::puts("PASS: ordered read-only replacement, exact depth identity, sample and stencil masks.");
         }

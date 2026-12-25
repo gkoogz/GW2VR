@@ -37,6 +37,7 @@ struct SurfaceRefusal {
         Unblended,  // replaces the colour and is not a known replacement
         View,       // only a part of the picture (viewport or scissor)
         Generated,  // geometry program or outline drawing
+        Writers,    // no refusal: blended sheets that write depth, taken in as see-through
         Reasons
     };
 };

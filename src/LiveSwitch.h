@@ -64,5 +64,9 @@ inline LiveSwitch groundMarks{"ground-marks"};
 // every effect stays as the game painted it, laid at its own distance. For
 // telling in the game whether an effect is lost by being drawn again.
 inline LiveSwitch nativeEffects{"native-effects"};
+// A sheet that blends over the picture and writes depth, drawn among the
+// see-through effects and left alone by the solid route, is taken as a
+// see-through surface and drawn again. Off: nobody draws it, as before.
+inline LiveSwitch blendedWriters{"blended-writers"};
 } // namespace switches
 } // namespace vr
