@@ -1177,6 +1177,11 @@ public:
     // Another thread draws the names into these pictures. It gets the depth
     // here, just before water and glass go into it.
     std::function<void(ID3D11ShaderResourceView*)> beforeWater;
+    // On the finished world of one eye, before anything of the interface:
+    // target, its size, the eye in the space of the game's camera, that
+    // camera, and what the eye sees as reversed depth. Empty: nothing.
+    std::function<void(ID3D11RenderTargetView*,unsigned,unsigned,const Eye&,const good_render::Camera&,
+                       ID3D11ShaderResourceView*)> beforeHud;
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     // The last pass of the world, the display response, reads the whole eye
@@ -1651,6 +1656,7 @@ public:
         // aligned pose for labels. Post-processing is already complete.
         // The registered UI has its own generation, camera and clock.
         // A long scene build must not blink an otherwise current HUD.
+        if(beforeHud)beforeHud(rt,w,h,eye,anchor_,live_?live_->depthView():nullptr);
         const HudDraw::Scene surroundings{solidDepth(),eye,complete_[index]};
         const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);

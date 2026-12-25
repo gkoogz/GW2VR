@@ -58,7 +58,7 @@ public:
                 HudPlacement hud{};unsigned eyeWidth{};
                 int64_t display{};uint64_t now{}; // ns, and GetTickCount64
                 bool pointer{};            // the live world with the 3D pointer
-                bool menus{};              // add-on windows are drawn in front of it
+                bool menus{};              // add-on windows are drawn in front of it, behind ours
                 bool gold{};float u{},v{}; // the hand's pixel under the ordinary pointer
                 bool notice{};             // the line about lost focus is on display
                 unsigned ease{};LUID adapter{};
@@ -71,8 +71,6 @@ public:
     bool panelShown() const noexcept {return row_.visible();}
     // Something is drawn for this pair, so every pointer comes last.
     bool drawn() const noexcept {return shown_;}
-    // The add-on sheet hangs nearer than all windows and looks the same.
-    float sheetScale() const noexcept {return HudPlacement::distance/sheetAt_;}
     // What the lost focus notice should say, and how near it has to hang.
     void words(FocusNotice::Input&) const noexcept;
     Report report() const noexcept;
@@ -135,7 +133,7 @@ private:
     unsigned idle_{};                      // headset frames since the last pair
     int64_t display_{};
     uint64_t updated_{},listed_{},cardsAt_{};
-    float curve_{},hudNear_{HudPlacement::distance},sheetAt_{HudPlacement::distance};
+    float curve_{},hudNear_{HudPlacement::distance};
     bool started_{},capturing_{},awake_{},lost_{},shown_{},failed_{},pinned_{};
     const char* reason_{};
     char trouble_[200]{};

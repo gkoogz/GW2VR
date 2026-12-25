@@ -181,7 +181,9 @@ std::vector<uint8_t> compile(const char* text,const char* profile) {
     const auto* p=static_cast<const uint8_t*>(code->GetBufferPointer());
     return {p,p+code->GetBufferSize()};
 }
-// One dark blue wall two metres ahead.
+// One dark blue wall two metres ahead. wide: it goes on far beyond the view
+// of the game's camera, as a world does that was drawn before.
+std::atomic<bool> wide{};
 std::shared_ptr<CapturedBatch> wall(Lens lens,unsigned sequence) {
     auto packet=std::make_shared<CapturedBatch>();
     packet->sequence=sequence;
@@ -198,7 +200,8 @@ std::shared_ptr<CapturedBatch> wall(Lens lens,unsigned sequence) {
     const auto bytes=[](const void* p,size_t n) {const auto* b=static_cast<const uint8_t*>(p);return std::vector<uint8_t>(b,b+n);};
     s.cb=bytes(matrix,sizeof matrix);
     s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0},{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,12}};
-    const float v[][5]{{-1.4f,.8f,2,0,0},{1.4f,.8f,2,1,0},{-1.4f,-.8f,2,0,1},{1.4f,-.8f,2,1,1}};
+    const float x=wide?14.f:1.4f;
+    const float v[][5]{{-x,.8f,2,0,0},{x,.8f,2,1,0},{-x,-.8f,2,0,1},{x,-.8f,2,1,1}};
     s.stride=sizeof v[0];s.vb=bytes(v,sizeof v);s.indices={0,1,2,2,1,3};
     packet->mesh.parts.push_back({0,src});
     auto& m=*(s.material=std::make_shared<Material>());
@@ -294,6 +297,9 @@ struct Rig{
             const auto now=xr.status();
             if(now.error)throw std::runtime_error(now.message);
             expect(!lab::failed,"The scene of the test could not be prepared");
+            if(GetTickCount64()>=end)
+                std::printf("          windows on %d, failed %d %s, awake %d, message %s\n",now.panes.on,now.panes.failed,
+                            now.panes.reason?now.panes.reason:"",hub.awake.load(),now.message.c_str());
             expect(fake::valid() && GetTickCount64()<end,why);
             play();
         }
@@ -528,7 +534,7 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     expect(r.xr.status().panes.opened==1 && !r.xr.status().panes.failed,"The counts are wrong");
 }
 
-// An add-on window lies in front of a window, in the picture and for a click.
+// An add-on window lies behind a window, in the picture and for a click.
 void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     Rig r(device,ctx,way,true);
     constexpr uint32_t colour=0xd0d020;
@@ -541,7 +547,12 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     direction(p,to.yaw,to.pitch);
     float u=0,v=0;
     expect(onSheet(sc,to,u,v),"The window is beside the game's rectangle");
-    const Box box{u-.05f,v-.05f,u+.05f,v+.05f};
+    // As wide as before behind the window, and far enough to the side to show.
+    float side=0,ignored=0;
+    Sight rim;
+    direction(w->place.point(1.f,.5f),rim.yaw,rim.pitch);
+    expect(onSheet(sc,rim,side,ignored),"The window's edge is beside the game's rectangle");
+    const Box box{u-.05f,v-.05f,side+.08f,v+.05f};
     r.until([&]{
         auto* rt=r.xr.menus.begin(device,640,360);
         if(!rt)return false;
@@ -565,7 +576,12 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     const auto s=r.settled(1);
     const auto now=r.scene();
     const auto h=hit(now,to);
-    expect(h.menu && !h,"A click goes through the add-on window");
+    expect(!h.menu && h.part==Part::Content,"A click goes through the window to an add-on window behind it");
+    // Beside the window the add-on window has its click.
+    const auto open=now.sheet.point(side+.05f,v);
+    Sight free;
+    direction(open,free.yaw,free.pitch);
+    expect(hit(now,free).menu && !hit(now,free),"An add-on window beside the window gets no click");
     Sight edge;
     direction(w->place.point(.05f,.5f),edge.yaw,edge.pitch);
     const auto beside=hit(now,edge);
@@ -574,8 +590,9 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
         const auto f=find(s,e,colour);
         float x,y;
         project(s,e,p,0,x,y);
-        // Nearer than the window, so it moves a little to the side between the eyes.
-        expect(f.count>40 && std::abs(f.midX()-x)<8 && std::abs(f.midY()-y)<8,"The add-on window is not in front of the window");
+        expect(near3(s.at(e,unsigned(x+.5f),unsigned(y+.5f)),desktop->colour[0]),"The add-on window covers the window");
+        project(s,e,w->place.point(1.f,.5f),0,x,y);
+        expect(f.count>40 && f.left>x-3,"The add-on window beside the window is missing, or in front of it");
         expect(find(s,e,desktop->colour[0]).count>200,"The window is gone");
     }
 }
@@ -620,6 +637,99 @@ void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         r.pause(400);
         watchBoth=false;
         expect(!both,"The notice and the row were on display together");
+    }
+    DestroyWindow(window);
+}
+
+// A window in the headset has the keyboard. The game's camera stands still:
+// what lies outside its view gets dark, what lies inside stays as it is, and
+// a quiet line on the HUD, behind the window, says how to go back.
+void typing(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+    const HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,nullptr,nullptr);
+    expect(window!=nullptr,"No test window");
+    {
+        wide=true;
+        Rig r(device,ctx,way,true);
+        wide=false;
+        // The focus of this test is made up. No hook may act on it.
+        r.s.paneAltTab=r.s.paneInput=false;
+        r.xr.configure(r.s);
+        r.openFirst();
+        const auto sc=r.scene();
+        const auto* w=r.window(sc);
+        const Id user=w->id;
+        const auto place=w->place;
+        const auto use=[&](unsigned ms) {
+            const auto end=GetTickCount64()+ms;
+            r.until([&]{
+                hub.focus.store(Focus{Mode::Using,user,Refusal::None,1,1,1});
+                return GetTickCount64()>=end;
+            },"Clock",ms+20000);
+        };
+        // Ahead, and to the side past the edge of the game's view.
+        const float turns[]{0,1.15f};
+        Shot before[2],after[2];
+        for(int i=0;i<2;++i) {fake::setHead({turns[i]});r.pause(500);before[i]=r.settled();}
+        r.xr.gameWindow(window);               // the program behind the window is in front
+        use(3500);
+        for(int i=1;i>=0;--i) {
+            fake::setHead({turns[i]});
+            use(500);
+            after[i]=shot();
+        }
+        std::printf("          lost %d, message %s\n",r.xr.focus().lost,r.xr.status().message.c_str());
+        save(after[0],"typing-ahead.ppm");save(after[1],"typing-aside.ppm");save(before[1],"typing-aside-before.ppm");
+        for(int e=0;e<2;++e) {
+            const auto was=find(before[0],e,desktop->colour[0]).count,now=find(after[0],e,desktop->colour[0]).count;
+            float cx,cy,left,right,top,low,x;
+            const auto spot=r.scene().sheet.point(.5f,.5f*HudPlacement::skillCenter);
+            project(after[0],e,spot,0,cx,cy);
+            project(after[0],e,place.point(0,.5f),0,left,x);project(after[0],e,place.point(1,.5f),0,right,x);
+            project(after[0],e,place.point(.5f,0),0,x,top);project(after[0],e,place.point(.5f,1),0,x,low);
+            unsigned sign=0,letters=0,over=0,same=0,world=0;
+            for(int y=0;y<int(after[0].h);++y)for(int px=0;px<int(after[0].w);++px) {
+                const auto *a=before[0].at(e,px,y),*b=after[0].at(e,px,y);
+                const bool inside=px>left+2 && px<right-2 && y>top+2 && y<low-2;
+                sign+=amber(b) && !amber(a);
+                const bool lighter=std::abs(b[0]-a[0])>25 || std::abs(b[1]-a[1])>25; // letters or their dark cushion
+                if(lighter && std::abs(px-cx)<.16f*after[0].w && std::abs(y-cy)<.05f*after[0].h)++(inside?over:letters);
+                if(y>cy+.10f*after[0].h || y<cy-.10f*after[0].h) if(!inside && a[2]>40) {++world;same+=!std::memcmp(a,b,3);}
+            }
+            // With the head turned right the wall runs away to the right, out
+            // of the game's view at its far end and still inside at the near one.
+            double lit[2]{},kept[2]{};
+            size_t n=0;
+            for(int y=0;y<int(after[1].h);++y)for(int px=0;px<int(after[1].w);++px) {
+                const auto *a=before[1].at(e,px,y),*b=after[1].at(e,px,y);
+                if(a[0]+a[1]+a[2]<60)continue;
+                const bool far_=px<int(.50f*after[1].w),near_=px>int(.85f*after[1].w);
+                if(far_) {++n;lit[0]+=a[0]+a[1]+a[2];lit[1]+=b[0]+b[1]+b[2];}
+                if(near_) {kept[0]+=a[0]+a[1]+a[2];kept[1]+=b[0]+b[1]+b[2];}
+            }
+            expect(kept[0]>0 && std::abs(kept[1]/kept[0]-1)<.01,"The near end of the wall changed, inside the game's view");
+            std::printf("          %s, eye %d: window %u then %u pixels, sign %u, letters %u beside and %u on the window, "
+                        "world ahead unchanged %u of %u, world aside %zu pixels at %.2f of before\n",
+                        names[int(way)],e,was,now,sign,letters,over,same,world,n,n?lit[1]/lit[0]:0);
+            expect(now+20>was,"Something lies over the window in use");
+            expect(letters>20,"No quiet line");
+            expect(!sign,"The sign for a lost focus came while the player uses a window here");
+            expect(!over,"The quiet line lies over the window");
+            if(way!=Way::Stage && world>200)expect(same>.95f*world,"The world ahead changed, inside the game's view");
+            // A map or a loading picture has no view to be outside of.
+            if(way==Way::Stage)expect(!n || lit[1]>.98*lit[0],"The flat picture got dark");
+            else expect(n>200 && lit[1]<.45*lit[0] && lit[1]>.22*lit[0],"The world outside the game's view did not get dark");
+        }
+        // Back in the game: everything as before.
+        hub.focus.store(Focus{});
+        r.xr.gameWindow(nullptr);
+        r.pause(1500);
+        fake::setHead({turns[1]});r.pause(500);
+        const auto back=r.settled();
+        for(int e=0;e<2;++e) {
+            unsigned changed=0;
+            for(size_t i=0;i<back.eye[e].size();++i)changed+=std::abs(back.eye[e][i]-before[1].eye[e][i])>6;
+            expect(changed<back.eye[e].size()/200,"The shade or the line stayed after the return");
+        }
     }
     DestroyWindow(window);
 }
@@ -709,7 +819,7 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
-    // One part only: sums, places, menus, notice, trouble, quick or stops. "plain"
+    // One part only: sums, places, menus, typing, notice, trouble, quick or stops. "plain"
     // prints the sums without the setting, to compare with another build.
     const std::string only=argc>1?argv[1]:"";
     const auto wanted=[&](const char* part) {return only.empty() || only==part;};
@@ -719,6 +829,7 @@ int main(int argc,char** argv) try {
         if(wanted("places")) {step(names[int(way)]);places(device.Get(),ctx.Get(),way);}
     }
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
+    for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}
     for(const auto way:{Way::Stage,Way::Thread})if(wanted("trouble")) {step("A game that hangs, and an error");trouble(device.Get(),ctx.Get(),way);}
     if(wanted("quick")) {step("A quick Alt+Tab before the first list");quick(device.Get(),ctx.Get());}
