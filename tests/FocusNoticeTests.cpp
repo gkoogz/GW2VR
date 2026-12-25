@@ -3,6 +3,7 @@
 // headset, input or foreground change.
 #include "ConeShade.h"
 #include "FocusNotice.h"
+#include "GreenGuard.h"
 #include "FakeXR.h"
 #include "Scene.h"
 #include "Session.h"
@@ -452,6 +453,69 @@ void testCone() {
     std::puts("PASS: dark outside the game's view, soft at its edge, untouched inside, gently in and out.");
 }
 
+// While the headset's cameras show, greens keep out of the way of the colour
+// key and still read as green. Every other colour stays, to the bit.
+void testGreens() {
+    Gpu gpu;
+    GreenGuard guard;
+    constexpr unsigned w=512,h=64;
+    // Hue across, lightness and saturation down, then the opening at the left.
+    std::vector<uint8_t> px(size_t(w)*h*4);
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+        const float hue=6.f*x/w,light=.25f+.75f*float(y%16)/15,most=.25f+.25f*float(y/16);
+        const float c[]{std::clamp(std::abs(hue-3)-1,0.f,1.f),std::clamp(2-std::abs(hue-2),0.f,1.f),std::clamp(2-std::abs(hue-4),0.f,1.f)};
+        auto* p=&px[4*(size_t(y)*w+x)];
+        for(int i=0;i<3;++i)p[i]=x<8?0:uint8_t(255*light*(1-most*(1-c[i]))+.5f);
+        p[3]=x<8?0:255;
+    }
+    Target target(gpu,w,h);
+    const auto load=[&]{gpu.ctx->UpdateSubresource(target.texture.Get(),0,nullptr,px.data(),w*4,0);};
+    load();
+    const auto before=target.read();
+    expect(!guard.draw(gpu.device.Get(),gpu.ctx.Get(),target.view.Get(),w,h,0) && target.read().rgba==before.rgba,"Strength 0 drew something");
+    double last=1.e18;
+    for(float strength:{.3f,.6f,1.f}) {
+        load();
+        expect(guard.draw(gpu.device.Get(),gpu.ctx.Get(),target.view.Get(),w,h,strength),"The greens were not moved");
+        const auto after=target.read();
+        double leadBefore=0,leadAfter=0;
+        float worst=0;
+        unsigned greens=0,turned=0;
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const auto *a=before.at(x,y),*b=after.at(x,y);
+            expect(a[3]==b[3],"The alpha of the eye changed");
+            const int lead=a[1]-std::max(a[0],a[2]);
+            if(lead<=7) {expect(!std::memcmp(a,b,4),"A colour that is not green changed");continue;}
+            const float in[]{a[0]/255.f,a[1]/255.f,a[2]/255.f};
+            float out[3];
+            GreenGuard::move(in,strength,out);
+            for(int i=0;i<3;++i)worst=std::max(worst,std::abs(out[i]*255-b[i]));
+            if(lead<40)continue;
+            ++greens;
+            leadBefore+=lead;leadAfter+=std::max(0,b[1]-std::max(b[0],b[2]));
+            turned+=b[1]+1<std::max(b[0],b[2]);
+        }
+        std::printf("Greens at %.0f %%: lead over red and blue %.0f %% of before, %u of %u no longer green, largest difference to the wanted colour %.1f.\n",
+                    100*strength,100*leadAfter/leadBefore,turned,greens,worst);
+        expect(greens>1000 && worst<=2,"The shader and the wanted colour disagree");
+        expect(std::abs(leadAfter/leadBefore-(1-strength))<.12,"The lead of green has another size than wanted");
+        expect(leadAfter<last,"More strength does not help more");
+        last=leadAfter;
+        expect(!turned,"A green turned into another colour");
+    }
+    // Neighbouring greens stay neighbours: no step at the change from
+    // yellowish to bluish.
+    float was[3]{};
+    for(int i=0;i<=400;++i) {
+        const float t=i/400.f,in[]{.55f*(1-t),.75f,.55f*t};
+        float out[3];
+        GreenGuard::move(in,.6f,out);
+        if(i)for(int k=0;k<3;++k)expect(std::abs(out[k]-was[k])<.012f,"A step between two neighbouring greens");
+        std::copy_n(out,3,was);
+    }
+    std::puts("PASS: greens lose their lead while the cameras show, everything else is untouched.");
+}
+
 // GPU time of the full-screen passes of one eye at full size.
 template<class Draw> void cost(ID3D11Device* device,ID3D11DeviceContext* ctx,const char* what,Draw draw) {
     const auto query=[&](D3D11_QUERY kind) {
@@ -503,6 +567,11 @@ int costs() {
             expect(shade.draw(device.Get(),ctx.Get(),target.Get(),side,side,e,{1.24f,.70f},1,depth.Get()),"The shade was not drawn");
         });
     }
+    ctx->ClearRenderTargetView(target.Get(),grey);
+    GreenGuard guard;
+    cost(device.Get(),ctx.Get(),"Greens, a wholly green picture",[&]{
+        expect(guard.draw(device.Get(),ctx.Get(),target.Get(),side,side,.6f),"The greens were not moved");
+    });
     return 0;
 }
 
@@ -617,7 +686,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--session")) {session();return 0;}
     testWatch();testTiming();testFollow();testStage();
     std::puts("PASS: detection, timing, dead zone, wrap-around, level horizon and patience.");
-    testEyes();testQuiet();testCone();
+    testEyes();testQuiet();testCone();testGreens();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());
