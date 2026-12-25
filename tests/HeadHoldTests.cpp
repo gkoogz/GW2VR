@@ -70,6 +70,8 @@ struct World {
     bool rejectStart{},rejectMove{},releasing{};
     unsigned denied{};
     unsigned actions{};
+    uint64_t keyUntil{}; // a tapped skill key is still down
+    bool ctrl{},keepCtrl{}; // Ctrl is down; a drag the game has goes on under it
     int rawX{},arrow{},keyPresses{};
     unsigned orbitMoves{},starts{};
     unsigned droppedStarts{},silentStarts{};
@@ -129,8 +131,10 @@ struct Fake {
     static bool targeting(bool window) {return window && w.aiming;}
     static bool menuOpen() {return menu.blocks(w.ms);}
     static unsigned pointerSequence() {return w.actions;}
+    static bool keyTap() {return w.ms<w.keyUntil;}
+    static bool underCtrl(bool window) {return window && w.ctrl && w.keepCtrl && w.orbiting && w.hidden;}
     static bool window(AddonAPI_t* host) {return host!=nullptr;}
-    static bool game(bool window) {return window && w.focus;}
+    static bool game(bool window) {return window && w.focus && (!w.ctrl || underCtrl(window));}
     static vr::lab::HeadFocus focusState(bool window) {
         return window && w.focus ? w.focusBlock : vr::lab::HeadFocus::Background;
     }
@@ -1000,6 +1004,120 @@ void restartAfterKey() {
     // the third one paused for 360 ms, so the press came up to 22 frames late.
     require(late<=4,"A long hidden cursor still costs a long pause");
 }
+// A skill key tapped while the head turns: down, and 64 to 400 ms later up.
+// Each edge takes the camera's press away and shows the game its cursor for
+// a frame. How often is the game window pressed for one tap, how long did a
+// press live that the key's release took away, and when is the camera back.
+void tappedKey(bool wait) {
+    unsigned pressesShort=0,taken=0,longestTaken=0,backLong=0,worstBack=0,mostChecks=0;
+    for(int tap:{64,96,128,160,208,400}) {
+        unsigned checks=0;
+        Run r;
+        r.input.automaticAim();
+        r.input.splitSteering(true);
+        r.input.heading(0);
+        w.nexus.IsMoving=true;
+        float yaw=39;
+        // Every answered question is a readback of the game's picture on
+        // its render thread.
+        auto frame=[&] {
+            if(r.input.needsPatch()) {++checks;r.input.patch(true);}
+            r.frame(yaw+=1.f);
+        };
+        for(int i=0;i<18;++i) {if(r.input.needsPatch())r.input.patch(true);r.frame(39);}
+        require(w.orbiting && r.input.tracking(),"No capture before the tap");
+        checks=0;
+        const auto starts=w.starts;
+        const auto down=w.ms;
+        // An edge: our press is gone, the cursor is back a frame later, and
+        // the pointer has the game for 40 ms.
+        auto edge=[&] {
+            w.orbiting=false;w.hidden=true;
+            ++w.actions;w.aiming=true;frame();w.hidden=false;frame();w.aiming=false;
+        };
+        if(wait)w.keyUntil=down+250;
+        edge();
+        uint64_t pressed=0;
+        unsigned held=0;
+        while(w.ms<down+tap) {
+            frame();
+            if(w.orbiting && !pressed)pressed=w.ms;
+        }
+        w.keyUntil=0;
+        if(pressed && tap<=208) {held=unsigned(w.ms-pressed);++taken;longestTaken=std::max(longestTaken,held);}
+        edge();
+        unsigned frames=0;
+        while(!w.orbiting && frames<40) {frame();++frames;}
+        require(w.orbiting,"The camera did not come back after the tap");
+        const unsigned back=unsigned(w.ms-down);
+        std::printf("%d ms: %u press%s, %u looks at the picture, back after %u ms%s.  ",tap,w.starts-starts,w.starts-starts>1?"es":"",checks,back,
+                    pressed?" (one taken away by the release)":"");
+        mostChecks=std::max(mostChecks,checks);
+        if(tap<=208) {pressesShort+=w.starts-starts;worstBack=std::max(worstBack,back-tap);}
+        else backLong=pressed?unsigned(pressed-down):0;
+    }
+    std::printf("\nTapped skill key, %s: %u presses for five taps of 64 to 208 ms, %u of them taken away by the key's release after at most %u ms, camera back at most %u ms after the release. Key held 400 ms: camera pressed %u ms after the key went down.\n",
+                wait?"waiting for the key to come up":"as before",pressesShort,taken,longestTaken,worstBack,backLong);
+    if(wait) {
+        require(pressesShort==5 && !taken,"A tap still cost a press that its own release took away");
+        require(backLong>=250 && backLong<=250+48,"A held key must get its camera a quarter second after it went down");
+        require(worstBack<=96,"The camera came back late after the key's release");
+        require(mostChecks<=5,"Waiting for the key asked the game's picture for a place to press again and again");
+    }
+}
+// Ctrl held for two seconds in the middle of a head turn (it shows names in
+// the game). As before, the head camera lets go at once and the game camera
+// stands until the key is up. With the hold kept, the drag the game already
+// has goes on, also through a rest of the head. Nothing presses under the
+// key either way.
+void ctrlHold(bool keep) {
+    Run r;
+    r.input.automaticAim();
+    r.input.splitSteering(true);
+    r.input.heading(0);
+    float yaw=39;
+    auto frame=[&](float step) {
+        if(r.input.needsPatch())r.input.patch(true);
+        r.frame(yaw+=step);
+    };
+    for(int i=0;i<18;++i)frame(0);
+    require(w.orbiting && r.input.tracking(),"No capture before Ctrl");
+    for(int i=0;i<30;++i)frame(.25f);
+    const float before=std::abs(yaw-w.camera);
+    w.keepCtrl=keep;w.ctrl=true;
+    const auto starts=w.starts;
+    float worst=0;
+    unsigned held=0;
+    for(int i=0;i<125;++i) {frame(.25f);worst=std::max(worst,std::abs(yaw-w.camera));held+=w.orbiting;}
+    require(w.starts==starts,"A camera press under Ctrl");
+    // The head rests for 0.6 s, still under Ctrl, then turns on.
+    for(int i=0;i<38;++i)frame(0);
+    const bool rested=w.orbiting;
+    for(int i=0;i<30;++i)frame(.25f);
+    const float after=std::abs(yaw-w.camera);
+    require(w.starts==starts,"A camera press under Ctrl after the head rested");
+    // A skill key takes the press away under Ctrl: no new one until it is up.
+    w.orbiting=false;w.hidden=false;
+    ++w.actions;w.aiming=true;frame(.25f);w.aiming=false;
+    for(int i=0;i<30;++i)frame(.25f);
+    require(w.starts==starts && !w.orbiting,"A camera press under Ctrl after a skill key");
+    w.ctrl=false;
+    unsigned frames=0;
+    while(!w.orbiting && frames<80) {frame(.25f);++frames;}
+    require(w.orbiting,"The camera did not come back after Ctrl");
+    char report[700];
+    r.input.report(report,sizeof report);
+    std::printf("Ctrl held 2 s in a head turn of 15 deg/s, %s: the game camera was held on %u of 125 frames, at most %.1f deg behind the head (%.1f before the key), %s through a rest of 0.6 s, %.1f deg behind after it. Camera pressed again %u frames after the key came up.\n",
+                keep?"hold kept":"as before",held,worst,before,rested?"held":"let go",after,frames);
+    if(keep) {
+        require(held==125 && rested,"The hold did not last under Ctrl");
+        require(worst<before+1 && after<before+1,"The game camera fell behind the head under Ctrl");
+        require(std::strstr(report,"holds kept under Ctrl 1."),"The kept hold was not counted once");
+    } else {
+        require(!held && !rested && worst>25,"Ctrl no longer rests the head camera");
+        require(std::strstr(report,"holds kept under Ctrl 0."),"A hold was counted as kept");
+    }
+}
 // The game's camera is still running on when it takes our button (the drive
 // leaves those ticks out). Those degrees are not an answer to our counts and
 // must not end up in the sensitivity the hold teaches for the next one.
@@ -1289,7 +1407,7 @@ int main() try {
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     recheckSeparation(false);recheckSeparation(true);skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
-    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();
+    automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();tappedKey(false);tappedKey(true);ctrlHold(false);ctrlHold(true);
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);
     cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();

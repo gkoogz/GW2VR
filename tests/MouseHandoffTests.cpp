@@ -88,7 +88,48 @@ int main(){
     endOrbit();
     auto release=drain();
     REQUIRE(release.size()==1 && release[0].message==WM_LBUTTONUP);
-    focus=w;hide=shiftDown=true;
+    focus=w;
+    // Ctrl goes down while the game has our drag (it shows names there and
+    // is held for seconds). As before, the drag ends with the key.
+    begin();
+    REQUIRE(deliver(ULONG(tag),0,0).lLastX==3);
+    ctrlDown=true;
+    REQUIRE(!orbit(w,3,1,false));
+    REQUIRE(PostMessageW(w,WM_KEYDOWN,VK_CONTROL,0));
+    auto rested=drain();
+    REQUIRE(rested.size()==1 && rested[0].message==WM_LBUTTONUP && !orbitWindow);
+    ctrlDown=false;
+    // With the rest switched off the drag goes on: counts still arrive, the
+    // key and its repeats end nothing.
+    REQUIRE(vr::LiveSwitch::set("ctrl-rest",false));
+    begin();
+    REQUIRE(deliver(ULONG(tag),0,0).lLastX==3);
+    ctrlDown=true;
+    for(int i=0;i<8;++i) {
+        REQUIRE(PostMessageW(w,WM_KEYDOWN,VK_CONTROL,i?LPARAM(1)<<30:0));
+        REQUIRE(drain().empty() && orbitWindow.load()==w && !releaseQueued);
+        REQUIRE(orbit(w,3,1,false) && CameraPackets::tagged(tag));
+        const auto moved=deliver(ULONG(tag),0,0);
+        REQUIRE(moved.lLastX==3 && moved.lLastY==1);
+    }
+    // A mouse button under Ctrl still takes the drag away in order.
+    physicalRight=true;
+    REQUIRE(PostMessageW(w,WM_RBUTTONDOWN,MK_RBUTTON|MK_CONTROL,MAKELPARAM(51,63)));
+    auto taken=drain();
+    REQUIRE(taken.size()==2 && taken[0].message==WM_LBUTTONUP && taken[1].message==WM_RBUTTONDOWN && !orbitWindow);
+    physicalRight=false;
+    REQUIRE(PostMessageW(w,WM_RBUTTONUP,MK_CONTROL,MAKELPARAM(51,63)));
+    drain();
+    // And nothing presses for the camera while the key is down.
+    hide=false;manualUntil=turnUntil=0;enableFor(w);
+    REQUIRE(!orbit(w,5,0,true) && drain().empty() && !orbitWindow);
+    ctrlDown=false;
+    begin();
+    endOrbit();
+    REQUIRE(drain().size()==1 && !orbitWindow);
+    REQUIRE(vr::LiveSwitch::set("ctrl-rest",true));
+    std::puts("PASS: Ctrl ends the camera drag as before; with the rest off the drag goes on under it and no press starts under it.");
+    hide=shiftDown=true;
     original=mockRead;first=0;limit=UINTPTR_MAX;
     for(int i=0;i<384;++i) {
         enableFor(w);

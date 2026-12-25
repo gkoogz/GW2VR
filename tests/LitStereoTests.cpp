@@ -608,11 +608,17 @@ void lastingSky(Fixture& f) {
     std::printf("Unwatched sky at day %06x, after nightfall elsewhere %06x, night %06x.\n",
                 noon&0xffffffu,late&0xffffffu,night&0xffffffu);
     expect(off(noon,day)<=2 && off(late,night)<=30,"A bright patch of day was left in the night sky");
-    // Real sky wins at once over everything remembered. The half known rim of
-    // the memory is averaged over seconds and may hold it back by a few steps.
+    // Real sky wins at once over everything remembered, in the game picture
+    // and beside it: only pictures of the same turn are mixed softly. The
+    // half known rim of the memory is averaged over seconds and may hold it
+    // back by a few steps.
     face(-60);show(day,1);step(100);
-    {const auto fresh=render(turned(-60,.6f)).at(250,100);std::printf("New sky over the old %06x.\n",fresh&0xffffffu);
-    expect(off(fresh,day)<=8,"New sky did not replace the old");}
+    {const auto inside=render(turned(-20,.6f)).at(250,100),first=render(turned(-60,.6f)).at(250,100);
+    for(unsigned i=0;i<30;++i) {step(100);render(turned(-60,.6f));}
+    const auto fresh=render(turned(-60,.6f)).at(250,100);
+    std::printf("New sky over the old: %06x in the picture, beside it %06x at once and %06x after three seconds.\n",
+                inside&0xffffffu,first&0xffffffu,fresh&0xffffffu);
+    expect(off(inside,day)<=2 && off(first,day)<=8 && off(fresh,day)<=8,"New sky did not replace the old");}
     // Above the game picture the colour of its upper edge goes on.
     ++v.map;face(0);v.lens={1,.6f};
     std::fill(f.depth.begin(),f.depth.end(),1.f);
@@ -1900,11 +1906,12 @@ void widerSky(Fixture& f) {
     expect(inside>230,"Lost directly measured detail at the top of the game image");
     expect(fringe<=6,"Clear outdoor horizon faded to the empty eye target");
     expect(peak<=35,"Bright patch stretched into a ray above the source lens");
-    // Opaque geometry, steeply downward rays and interiors must not be painted.
+    // Opaque geometry and interiors must not be painted. A steeply downward
+    // ray beside the game picture shows the haze of the horizon, not a hole.
     eye[145*W+24]=.04f;
     const auto protectedView=render();
-    expect(protectedView.at(24,145)==cyan && protectedView.at(24,268)==cyan,
-           "Horizon crossed a native surface or flooded a downward view");
+    expect(protectedView.at(24,145)==cyan,"Horizon crossed a native surface");
+    expect(protectedView.at(24,268)!=cyan,"A downward view beside the game picture stayed empty");
     // Indoors on another map. The walls give the only known colour.
     ++v.sequence;++v.generation;v.capturedMs+=16000;
     std::fill(f.depth.begin(),f.depth.end(),.05f);
@@ -2055,7 +2062,9 @@ void cloudBoundary(Fixture& f) {
     f.upload();
     auto turn=render();
     int worst=0;
-    for(UINT y=94;y<144;y++) for(UINT x=213;x<280;x++) {
+    // From the upper edge of the game picture, where a picture is mixed
+    // softly with others of the same turn only, down to its middle.
+    for(UINT y=94;y<182;y++) for(UINT x=213;x<290;x++) {
         int a=turn.at(x,y)&255,b=turn.at(x+1,y)&255;
         worst=std::max(worst,std::abs(a-b));
     }
@@ -2081,14 +2090,16 @@ void cloudBoundary(Fixture& f) {
             int delta=std::abs(int(bank.at(x,y)&255)-int(bank.at(x,y-1)&255));
             if(delta>jump) {jump=delta;px=x;py=y;}
         }
-    if(jump>13) {
+    // The join is a slope over the four degrees in which the game picture
+    // itself fades in: 136 steps of brightness at 15 a pixel at most here.
+    if(jump>15) {
         std::printf("Cloud join at %d %d",px,py);
         for(int y=py-6;y<=py+6;y++) std::printf(" %u",bank.at(px,y)&255);
         std::puts("");
     }
     std::printf("Two fully measured cloud banks, step %d/255, centres %d -> %d.\n",
                 jump,bank.at(250,67)&255,bank.at(250,128)&255);
-    expect(jump<=13 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
+    expect(jump<=15 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
            "A field-of-view boundary is visible between sky observations");
     // A high-pitch view places the bottom of the game image above
     // the horizon. Left and right sky differ, but the lower edge is
@@ -3344,6 +3355,52 @@ void shoreline(Fixture& f) {
     }
     std::printf("Shoreline beyond source image: %u / %u overwritten.\n",errors,tested);
     expect(!errors,"A separate refraction pass painted the opaque bank before drawing water");
+    f.frame=saved;
+}
+// The eye's light in two passes (src/TwoPassLight.h) and in one: the same
+// picture, pixel for pixel, for eyes beside the camera whose own depth does
+// not match the game's along an outline. The two passes are really drawn,
+// and the switch gives the one pass back.
+void twoPassLight(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.position[1]=2.5f;
+    info.camera.front[2]=info.camera.up[1]=1;
+    info.lens={1,.6f};
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const bool wall=x>W/3 && x<W/2 && y>H/4;
+        f.rgb[y*W+x]=wall?red:((x/9+y/7)&1)?blue:yellow;
+        f.depth[y*W+x]=wall?.03f:.40f;
+    }
+    f.upload();
+    f.frame.separated=true;
+    std::vector<float> eyeZ(W*H);
+    std::vector<uint32_t> ground(W*H);
+    unsigned compared=0,differing=0;
+    for(float side:{-.06f,.032f,.2f}) for(unsigned shift:{0u,7u,31u}) {
+        Eye eye=pose(side);
+        eye.left=-1.01f+2*side;eye.right=1.01f+2*side;
+        eye.down=-1.f;eye.up=.93f;
+        const float zFar=info.zFar;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            // The eye's own wall stands a few pixels beside the game's and ends lower.
+            const bool wall=x>W/3+shift && x<W/2+shift+5 && y>H/4+shift/2;
+            eyeZ[y*W+x]=.08f/((wall?.03f:.40f)*zFar);
+            ground[y*W+x]=((x/17+y/8)&1)?red:yellow;
+        }
+        auto draw=[&]{return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                      false,true,false,true,2,false,ground.data(),{},LitStereo::Layer::OpaqueBeforeRefraction);};
+        const auto before=f.lit.restDraws;
+        const auto two=draw();
+        expect(f.lit.restDraws==before+1,"The eye's light was not drawn in two passes");
+        expect(vr::LiveSwitch::set("light-two-pass",false),"Switch light-two-pass missing");
+        const auto one=draw();
+        vr::LiveSwitch::set("light-two-pass",true);
+        expect(f.lit.restDraws==before+1,"Switched off, the eye's light was still drawn in two passes");
+        for(size_t i=0;i<two.rgb.size();++i) {++compared;differing+=two.rgb[i]!=one.rgb[i];}
+    }
+    std::printf("Light in two passes against one: %u of %u pixels differ.\n",differing,compared);
+    expect(!differing,"The light drawn in two passes differs from the light drawn in one");
     f.frame=saved;
 }
 void waterOcclusion(Fixture& f) {
@@ -5031,6 +5088,7 @@ int main(int argc,char** argv) try {
     }
     if(command=="--shore") {
         shoreline(f);
+        twoPassLight(f);
         waterOcclusion(f);
         waterSurfaceMotion(f);
         return 0;
@@ -5173,7 +5231,7 @@ int main(int argc,char** argv) try {
     remoteSupport(f);
     stereoSilhouette(f);
     transparentGeometry(f);
-    playerCrop();pointerStereo();shoreline(f);waterOcclusion(f);receiverRegressions();
+    playerCrop();pointerStereo();shoreline(f);twoPassLight(f);waterOcclusion(f);receiverRegressions();
     skySilhouette(f);
     lowerSky(f);
     paintedSky(f);

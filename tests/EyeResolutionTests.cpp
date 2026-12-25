@@ -6,11 +6,13 @@
 #include "XrVisibility.h"
 #include "imgui_internal.h"
 #include <windows.h>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace vr;
@@ -116,7 +118,71 @@ void lensForms() {
     expect(!off.forEye(session,0,fov) && off.report(0).result==LensReport::Empty && formReads[1]+formReads[2]==before,
            "Switched off, another form was still asked for");
     LiveSwitch::set("lens-forms",true);
+    // Flipped while a session runs, the trim made from another form goes and
+    // comes back, and the headset software is asked again only at the flip.
+    lensForm=3;
+    XrVisibility running;
+    running.bind(lensOther);
+    expect(running.forEye(session,0,fov) && running.report(0).kind==LensReport::Hidden,"No trim from the hidden mesh");
+    const unsigned asked=formReads[1]+formReads[2];
+    for(int i=0;i<3;i++) running.forEye(session,0,fov);
+    expect(formReads[1]+formReads[2]==asked,"The headset software was asked again without a change");
+    LiveSwitch::set("lens-forms",false);
+    expect(!running.forEye(session,0,fov) && !running.forEye(session,0,fov) && running.report(0).result==LensReport::Empty &&
+           formReads[1]+formReads[2]==asked,"Switched off while the session runs, the trim stayed");
+    LiveSwitch::set("lens-forms",true);
+    expect(running.forEye(session,0,fov) && running.report(0).result==LensReport::Used &&
+           running.report(0).kind==LensReport::Hidden && formReads[1]+formReads[2]>asked,
+           "Switched on again while the session runs, the trim did not come back");
     lensForm=0;
+    // A round lens whose four hidden corners come as many thin triangles
+    // (100 a corner), listed from the border inwards and the other way round.
+    // Listed backwards, each line once needed one pass over all triangles per
+    // triangle and gave up after 64. The cover is the same either way, never
+    // hides a point of the circle, and takes a few milliseconds. One triangle
+    // over the limit is refused.
+    struct P {float x,y;};
+    for(unsigned slices:{100u,512u,513u}) {
+        std::vector<P> points;
+        std::vector<uint32_t> indices;
+        for(unsigned c=0;c<4;c++) {
+            const float sx=c&1?1.f:-1.f,sy=c&2?1.f:-1.f;
+            const auto first=uint32_t(points.size());
+            points.push_back({sx,sy});
+            for(unsigned i=0;i<=slices;i++) {
+                const float a=1.5707963f*float(i)/float(slices);
+                points.push_back({sx*std::cos(a),sy*std::sin(a)});
+            }
+            for(unsigned i=0;i<slices;i++) {indices.push_back(first);indices.push_back(first+1+i);indices.push_back(first+2+i);}
+        }
+        LensBands made[2];
+        double ms[2]{};
+        for(unsigned back=0;back<2;back++) {
+            if(back) for(size_t i=0,n=indices.size()/3;i<n/2;i++) for(unsigned k=0;k<3;k++) std::swap(indices[3*i+k],indices[3*(n-1-i)+k]);
+            LARGE_INTEGER f,a,b;
+            QueryPerformanceFrequency(&f);QueryPerformanceCounter(&a);
+            made[back]=LensBands::projectHidden(points.data(),unsigned(points.size()),indices.data(),unsigned(indices.size()),-1.f,1.f,-1.f,1.f);
+            QueryPerformanceCounter(&b);
+            ms[back]=1000.*double(b.QuadPart-a.QuadPart)/double(f.QuadPart);
+        }
+        if(4*slices>LensBands::hiddenLimit) {
+            expect(!made[0].active() && !made[1].active(),"A hidden mesh over the limit was not refused");
+            continue;
+        }
+        expect(made[0].active() && made[1].active() && made[0].fraction>.785f && made[0].fraction<.88f,
+               "Many thin hidden triangles did not give the circle");
+        for(unsigned i=0;i<LensBands::count;i++) {
+            const auto& row=made[0].rows[i];const auto& other=made[1].rows[i];
+            expect(row.l==other.l && row.r==other.r,"The order of the hidden triangles changed the cover");
+            // The widest the circle gets inside this row.
+            const float y0=1-2*row.t,y1=1-2*row.b,nearest=y0*y1<=0?0.f:std::min(std::abs(y0),std::abs(y1));
+            const float half=std::sqrt(std::max(0.f,1-nearest*nearest));
+            expect(row.l<=.5f-.5f*half+1e-4f && row.r>=.5f+.5f*half-1e-4f,"The cover from many hidden triangles hides a point of the lens");
+        }
+        expect(ms[0]<150 && ms[1]<150,"The cover from a hidden mesh took too long for the headset thread");
+        std::printf("Lens mask from %u hidden triangles: %.1f%% of the picture in either order, %.2f and %.2f ms.\n",
+                    4*slices,100.f*made[0].fraction,ms[0],ms[1]);
+    }
 }
 void lensMask() {
     XrVisibility mask;

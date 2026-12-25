@@ -369,6 +369,33 @@ inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int w
     if(!hud || !hud->current(now,input.generation))return PointerRoute::FromOverlay;
     return hud->over(u,v)==HudPlane::None ? PointerRoute::World:PointerRoute::Panel;
 }
+// Why that was Panel, for the log only, asked once per key that went there:
+// 1 a click on the interface there a moment ago, 2 a dialog is open, 3 the
+// interface is drawn at that pixel, 4 a faint cover on or around it, 5
+// neither: a gap walled in by interface on all four sides, or the picture
+// has changed since the route was decided (the walls are not looked at
+// again here). 0: no longer known.
+inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGLONG now) noexcept {
+    RECT r{};
+    if(!GetClientRect(w,&r) || r.right<=0 || r.bottom<=0)return 0;
+    const float u=(client.x+.5f)/r.right,v=(client.y+.5f)/r.bottom;
+    const auto click=clickAnchor.load();
+    if(click.panel && click.live(input,now) && std::abs(u*r.right-click.client.x-.5f)<=ClickAnchor::radius &&
+       std::abs(v*r.bottom-click.client.y-.5f)<=ClickAnchor::radius)return 1;
+    const auto hud=std::atomic_load(&pointerHud);
+    if(!hud || !(u>=0 && u<1 && v>=0 && v<1))return 0;
+    if(hud->modal)return 2;
+    const unsigned cw=(hud->width+3)/4,ch=(hud->height+3)/4;
+    if(!cw || !ch || hud->coverage.size()!=size_t(cw)*ch)return 0;
+    const unsigned px=std::min(unsigned(u*hud->width),hud->width-1)/4,py=std::min(unsigned(v*hud->height),hud->height-1)/4;
+    const unsigned middle=hud->coverage[size_t(py)*cw+px];
+    if(middle&0x40)return 3;
+    if(middle&0x80)return 5;
+    unsigned total=0,n=0;
+    for(unsigned j=py?py-1:0;j<std::min(py+2,ch);++j)
+        for(unsigned i=px?px-1:0;i<std::min(px+2,cw);++i) {total+=hud->coverage[size_t(j)*cw+i]&31;++n;}
+    return (middle&31)>=6 || total>=6*n ? 4:5;
+}
 // GW2 picks from the last free pointer move. Button events are used
 // separately for travel/capture. Rewriting either button (even when both
 // are rewritten identically) can turn a valid click into a rejected drag.
@@ -1329,9 +1356,27 @@ struct LeftOrbit {
     }
 };
 inline LeftOrbit leftOrbit;
+// Ctrl shows names in the game and is held for seconds while the player
+// looks about. A held modifier stopped the head camera 26 times in 50
+// minutes of play, 78 s in all, 12 of them in the middle of a head turn. A
+// drag the game has already taken (our press is down, its cursor hidden)
+// needs no new press, so it can go on under the key. Starting one stays
+// forbidden: that press would be a Ctrl click. A skill key with Ctrl still
+// takes the press away in order (actionEdge), a mouse button too. Alt is
+// left out: its keys arrive as system keys and would not.
+inline bool underCtrl(HWND w) noexcept {
+    return !switches::ctrlRest.on() && w && orbitWindow.load()==w && !releaseQueued && hidden();
+}
+// Every button and key that ends a camera drag, but for Ctrl itself.
+inline bool nothingButCtrl() noexcept {
+    for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,VK_ESCAPE,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+        if(GetAsyncKeyState(key)&0x8000) return false;
+    return true;
+}
 inline bool idleMouse() noexcept {
     if(settleDue || actions.current(gameWindow,GetTickCount64()))return false;
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
+    if(underCtrl(gameWindow)) return !manualRecent() && !aiming() && !turning() && nothingButCtrl();
     if(manualRecent() || aiming() || turning()) return false;
     for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
                  VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})
@@ -1877,10 +1922,14 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
         const unsigned id=++actions.starts;
+        keyTap.down(event.wParam,now);
         // A held key goes out with a newer pixel than this one.
         if(!wait)castView=CastView{id,ground.source,{ground.local[0],ground.local[1],ground.local[2]}};
     }
-    if(!world.generation)++actions.panels;
+    if(!world.generation) {
+        ++actions.panels;
+        if(event.message==WM_KEYDOWN)++actions.panelWhy[panelReason(w,client,input,now)];
+    }
     if(world.source==AimSource::Presented)++actions.presented;
     if(queuedMotion && !owned)invalidateOrbit();
     if(!refresh)return false;
@@ -1991,6 +2040,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         auto& msg=*reinterpret_cast<MSG*>(data);
         if(probe.message(msg))return CallNextHookEx(nullptr,code,remove,data);
         const auto window=gameWindow.load(std::memory_order_relaxed);
+        // Every release, also one that is queued or leaves below before the key path.
+        if(msg.message==WM_KEYUP && window && msg.hwnd==window)keyTap.up(msg.wParam,GetTickCount64());
 #ifdef GW2VR_EYE_AUDIT
         const bool generated=gazeMessage && msg.message==gazeMessage &&
                              msg.wParam!=resumeMouse && msg.wParam!=finishPick && msg.wParam!=updateHover;
