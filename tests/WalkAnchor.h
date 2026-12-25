@@ -5,6 +5,7 @@
 #include "StereoFraming.h"
 #include "../src/LiveSwitch.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -31,6 +32,10 @@ struct WalkAvatar {
         // a tick between the two, show him that much of it further back.
         float travel[3]{};
     } previous{};
+    float room{}; // as far as he can have come since the last picture, by his speed so far
+#ifdef GW2VR_RIG
+    float way[3]{}; // since the last picture, also when it was taken for a leap
+#endif
 
     static WalkAvatar read(const good_render::Moment& m) noexcept {
         WalkAvatar a;
@@ -52,12 +57,55 @@ class WalkTravel {
     WalkAvatar previous_{};
     WalkAvatar::View view_{};
     double time_{};
+    // The game tells his position about 25 times a second, not once for every
+    // picture. So the way between two pictures is none, one report's or that of
+    // two, 0.79 m at ten metres a second and more on a mount. Whether such a way
+    // is his is asked of how fast he was just going and how long the last report
+    // is ago, not of a fixed length. The time between two reports is learned.
+    struct Told {float p[3]{};double ms{};};
+    std::array<Told,16> told_{};
+    unsigned count_{};
+    double changed_{},interval_{40};
+    float pace_{},latest_{};                      // metres in a ms: over the last quarter of a second, and of the last report
+    static constexpr float leap=.06f;             // no run and no mount: 60 metres a second
+    static float apart(const float* a,const float* b) noexcept {return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);}
+    // How long he can have been on a new way: since the last report that showed
+    // another place, but while he stood only since the last picture.
+    double since(double ms) const noexcept {return std::min(ms-changed_,ms-time_+interval_);}
+    bool explained(float distance,double ms) const noexcept {
+        if(!count_) return false;
+        const float since=float(this->since(ms)+interval_);
+        return distance<=.04f+1.5f*std::max(pace_,latest_)*since && distance<=leap*since;
+    }
+    void learn(const float* p,double ms) noexcept {
+        const auto last=[&](unsigned back)->const Told& {return told_[(count_-1-back)%told_.size()];};
+        if(count_) {
+            const float way=apart(p,last(0).p);
+            const double since=ms-changed_,took=this->since(ms);
+            if(way>.001f) {
+                const float speed=way/float(std::max(took,interval_));
+                if(speed>leap) {count_=0;pace_=latest_=0;}
+                else {
+                    latest_=speed;
+                    if(since<200) interval_+=.1*(std::clamp(since,10.,120.)-interval_);
+                }
+                changed_=ms;
+            } else if(since>3*interval_) latest_=0;
+        } else changed_=ms;
+        auto& now=told_[count_++%told_.size()];
+        std::memcpy(now.p,p,sizeof now.p);now.ms=ms;
+        unsigned back=0;
+        while(back+1<std::min<unsigned>(count_,unsigned(told_.size())) && ms-last(back).ms<250) ++back;
+        pace_=back ? apart(p,last(back).p)/float(std::max(80.,ms-last(back).ms)) : 0;
+    }
 public:
     void reset() noexcept { *this={}; }
-    WalkAvatar sample(WalkAvatar current,double ms) const noexcept {
+    // several: a way that more than one report explains keeps the last one.
+    WalkAvatar sample(WalkAvatar current,double ms,bool several=false) const noexcept {
         for(float& v:current.step) v=0;
         current.previous={};
         current.moving=false;
+        current.room=count_ ? .04f+1.5f*std::max(pace_,latest_)*float(since(ms)+interval_) : 0.f;
         const double dt=ms-time_;
         if(!current.valid || !previous_.valid || !(dt>0 && dt<=500.)) return current;
         const auto* p=previous_.position;
@@ -66,10 +114,20 @@ public:
         const float horizontal=std::hypot(x,z);
         const auto distance=std::hypot(horizontal,y);
         const bool lateral=horizontal>=.004f && std::abs(y)<=horizontal+.025f;
+#ifdef GW2VR_RIG
+        current.way[0]=x;current.way[1]=y;current.way[2]=z;
+#endif
+        // No step for these: that one is for the narrower gate of a single tick.
+        const auto keep=[&] {
+            current.moving=lateral;
+            current.previous=view_;
+            current.previous.travel[0]=x;current.previous.travel[1]=y;current.previous.travel[2]=z;
+        };
         // Hold a known world scale when the source is slow. Retain the
         // stricter 85 ms / 60 cm limit for matching the previous camera.
         if(dt>85.) {
             const bool plausible=distance<=std::min(8.,.04+.020*dt);
+            if(!plausible && several && explained(distance,ms)) {keep();return current;}
             current.moving=lateral && plausible;
             // The draws still lie between the two reports, or show the last.
             // No step: that one is for the narrower gate of a single tick.
@@ -88,11 +146,13 @@ public:
                 current.moving=true;
                 current.step[0]=x;current.step[1]=y;current.step[2]=z;
             }
-        }
+        } else if(several && explained(distance,ms)) keep();
         return current;
     }
-    WalkAvatar finish(WalkAvatar current,double ms,const good_render::Camera* camera=nullptr) noexcept {
-        const auto out=sample(current,ms);
+    WalkAvatar finish(WalkAvatar current,double ms,const good_render::Camera* camera=nullptr,bool several=false) noexcept {
+        const auto out=sample(current,ms,several);
+        if(current.valid && ms>time_ && ms-time_<=500.) learn(current.position,ms);
+        else {count_=0;pace_=latest_=0;if(current.valid) learn(current.position,ms);}
         previous_=current;
         view_={};
         if(camera && current.valid) {

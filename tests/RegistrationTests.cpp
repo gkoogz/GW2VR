@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 using namespace vr;
 using namespace vr::scenery;
 namespace {
@@ -1177,9 +1178,162 @@ void longWay() {
     expect(taken[0]*2<cases[0],"The fixture shows no fault without the switch");
     expect(!wrongTaken,"A camera beside the way was taken");
 }
+// The game tells his position about 25 times a second, not once per picture:
+// at ten metres a second the steps are 0, 0.40 and now and then 0.79 m. Some
+// pictures are drawn halfway from the last camera report to this one or at the
+// last one. A step was allowed 4 cm and 2 cm for every ms of the picture, 60 cm
+// at most. So ONE report in a SHORT picture was a leap, under 18 ms at this
+// speed (that is what the flight of 25 December shows, 0.40 m in the middle of
+// 868 refusals), and on a fast mount every one. The reported camera stayed
+// although ninety draws agreed on another, and the whole world stood 17 to 23 cm
+// further along, in one of four new worlds. The faster the PC, the more often.
+void doubleReports() {
+    const auto old=avatar;
+    std::string wrong;
+    enum Course {Runs,StartsAndStops,Turns,FastGame,courses};
+    static constexpr const char* names[courses]{"runs","starts, stops","head turns","fast game"};
+    for(const bool fix:{false,true}) for(unsigned course=0;course<courses;++course) for(const float speed:{5.4f,10.f,20.f,30.f}) {
+        unsigned off=0,twice=0,missed=0,poses=0,aligned=0;
+        float worst=0,worstPose=0,apart[2]{},starting[2]{};
+        for(unsigned start=1;start<=4;++start) {
+            Scene data;
+            CameraFit fit;
+            auto feed=std::make_shared<AnimationFeed>();
+            auto approx=clip;
+            approx.unitsPerMeter*=.99969f;
+            for(auto& part:data.mesh.parts) part.source=approx;
+            feed->reference=approx;
+            WalkTravel history;
+            unsigned seed=start*7919u;
+            double ms=1000,before=1000;
+            const auto from=Point::read(old.position);
+            Point told=from;
+            // Every other second he stands, in one of the courses.
+            const auto ran=[&](double t) {
+                const double s=(t-1000)*.001,whole=2*std::floor(s*.5);
+                return course==StartsAndStops ? .5*whole+std::min(1.,s-whole) : s;
+            };
+            const auto at=[&](double t){return from+Point{speed*float(ran(t)),0,0};};
+            const auto view=[&](double t) {
+                avatar=old;
+                auto c=orbit(.23f+(course==Turns ? .5f*float(std::sin(.0025*(t-1000))) : 0.f),-.21f);
+                (Point::read(c.position)+(at(t)-from)).write(c.position);
+                return c;
+            };
+            for(int i=0;i<400;++i) {
+                seed=seed*1103515245u+12345u;
+                // He stands at first, so that the scale of the world is known.
+                const bool ready=i>=24;
+                const double t=i<20 ? 1000 : ms,clock=1.+(i<20 ? i*33. : 660+t-1000);
+                const auto now=at(1000+40*std::floor((t-1000)/40));
+                auto reported=view(t);
+                now.write(avatar.position);
+                // As the add-on asks: before the end of the picture, then at it.
+                const auto measured=history.sample(avatar,clock,fix);
+                const auto own=history.finish(avatar,clock,&reported,fix); // the poses ask at its end
+                const float part=ready ? .5f*float((seed>>18)%3) : 1.f;
+                const auto truth=view(before+(t-before)*part);
+                now.write(avatar.position);
+                data.pose(truth,true);
+                AnimationFrame f;
+                f.camera=reported;f.player=own;
+                for(unsigned j=0;j<data.draws.size();++j) {
+                    auto& d=data.draws[j];
+                    feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+                    expect(f.place(j+1,d.cb.data(),unsigned(d.cb.size())),"Invalid pose of a fast runner");
+                }
+                feed->registerView(f);
+                const auto wanted=Point::read(truth.position);
+                const auto miss=[&](const good_render::Camera& c){return std::sqrt((Point::read(c.position)-wanted).norm2());};
+                const float shift=miss(reported);
+                const auto scene=fit.update(reported,measured,data.draws,data.mesh,i+1,uint64_t(99+clock));
+                if(ready && shift>.02f) {
+                    ++off;twice+=std::sqrt((now-told).norm2())>.06f*speed;missed+=!scene.corrected;poses+=!f.registered;
+                    worst=std::max(worst,miss(reported));
+                    // What the world draws of him stands at the moment of its
+                    // draws. How far from where a world without a correction
+                    // puts it, by the reported feet and by those set back.
+                    if(scene.corrected) for(int set:{0,1}) {
+                        auto seat=measured;
+                        if(set) seatWithDraws(seat,scene);
+                        const auto drawn=at(before+(t-before)*part)-Point::read(seat.position),usual=at(t)-now;
+                        // Once he has run for a quarter of a second his speed is known.
+                        const bool steady=std::sqrt((at(t)-at(std::max(1000.,t-250))).norm2())>.24f*speed;
+                        auto& most=steady ? apart[set] : starting[set];
+                        most=std::max(most,std::sqrt((drawn-usual).norm2()));
+                    }
+                    if(f.registered) worstPose=std::max(worstPose,miss(f.camera));
+                } else if(ready) {
+                    ++aligned;
+                    if(miss(reported)>.02f) wrong="An aligned picture was moved";
+                }
+                told=now;before=t;
+                if(i>=20) ms+=course==FastGame ? 8+double((seed>>24)%9) : 22+double((seed>>24)%24);
+            }
+        }
+        std::printf("%-13s %4.1f m/s, 25 reports a second, %s: %3u pictures drawn beside their report, %2u with two reports at once. Kept the wrong camera %2u, off by up to %.3f m. Poses withheld %2u, else within %.4f m. His parts in it beside his body by up to %.3f m, with the feet set back %.3f (starting and stopping %.3f and %.3f).\n",
+                    names[course],speed,fix?"several kept":"as before   ",off,twice,missed,worst,poses,worstPose,apart[0],apart[1],starting[0],starting[1]);
+        expect(off>150 && aligned>50,"The fast runner is empty");
+        if(fix) expect(speed<7 || apart[0]>.12f,"The fixture does not show his parts beside him");
+        // While he starts nobody can tell his way from a wall that pushes the
+        // camera, so little is set back. Never may it be worse than without.
+        if(apart[1]>.015f+.002f*speed || starting[1]>starting[0]+.001f) wrong="What the world draws of him stands beside his body";
+        if(!fix) expect(speed<7 || (missed && worst>.1f),"The fast runner does not show the hopping world");
+        // From a stand he can be too fast for what is known of him, once per start
+        // (four runs, eight starts in each of one course, one in the others).
+        else if(missed>(course==StartsAndStops ? 4*8u : 4u) || worstPose>.002f || (!missed && worst>.002f))
+            wrong="A world beside its report was shown with the reported camera";
+    }
+    // He stands and a wall pushes the camera, or he runs and it does: that is no
+    // way of his, and his parts may not go with it.
+    for(const float room:{0.f,.6f}) {
+        WalkAvatar he;he.valid=true;he.room=room;
+        Registration fit;fit.corrected=1;fit.slip[2]=-3;
+        auto seat=he;seatWithDraws(seat,fit);
+        if(Point::read(seat.position).norm2()>0) wrong="A wall moved his feet";
+        fit.behind=1;fit.pivot[0]=-.2f;
+        seat=he;seatWithDraws(seat,fit);
+        if(!scenery::nearPoint(Point::read(seat.position),Point{-.2f,0,0},.001f)) wrong="His own way back is not taken beside a wall";
+        fit.corrected=0;
+        seat=he;seatWithDraws(seat,fit);
+        if(Point::read(seat.position).norm2()>0) wrong="A world without a correction moved his feet";
+    }
+    // A leap is still none: a blink or a gate within one picture.
+    for(const float speed:{0.f,10.f}) for(const float leap:{3.f,50.f}) for(const bool aside:{false,true}) {
+        WalkTravel history;
+        avatar=old;
+        auto c=orbit(.23f,-.21f);
+        double ms=1000;
+        for(int i=0;i<30;++i) {ms+=30;avatar.position[0]=old.position[0]+speed*.001f*float(40*std::floor((ms-1000)/40));history.finish(avatar,ms,&c);}
+        avatar.position[aside?2:0]+=leap;
+        const auto after=history.sample(avatar,ms+30,true);
+        if(after.previous.valid || after.moving) wrong="A leap was taken for running";
+        history.finish(avatar,ms+30,&c);
+        // And the leap itself is no speed to judge the next one by. Three metres
+        // twice could be a mount that sets off. To keep the last report then does
+        // no harm, the draws still have to show a camera on the way from it.
+        avatar.position[0]+=leap;
+        if(leap>10 && history.sample(avatar,ms+60,true).previous.valid) wrong="A second leap was taken for running";
+        // Nor is it after he stood for a while: a few metres more are no run.
+        if(speed==0 && leap>10) {
+            WalkTravel still;
+            avatar=old;
+            for(int i=0;i<60;++i) still.finish(avatar,1000+30.*i,&c);
+            avatar.position[0]+=leap;still.finish(avatar,2800,&c);
+            avatar.position[0]+=2.5f;
+            if(still.sample(avatar,2830,true).previous.valid) wrong="After a long stand a leap passed for a run";
+            avatar=old;avatar.position[aside?2:0]+=2*leap;
+        }
+        // Another map: the capture forgets everything.
+        history.reset();avatar.position[0]+=700;
+        if(history.sample(avatar,ms+90,true).previous.valid) wrong="Another map kept the last report";
+    }
+    avatar=old;
+    expect(wrong.empty(),wrong.c_str());
+}
 int main() try {
     roughScale();
-    testSavedMotion();precision();running();jumping();longWay();travelChecks();circles();conflictedSamples();layerRegistration();
+    testSavedMotion();precision();running();jumping();longWay();doubleReports();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

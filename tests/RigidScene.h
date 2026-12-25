@@ -295,7 +295,7 @@ struct ViewRegistration {
     }
     static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
                       bool direct,bool calibrated,Registration& stats,good_render::Camera& camera,Point step={},
-                      const WalkAvatar::View* previous=nullptr,bool swept=true) noexcept {
+                      const WalkAvatar::View* previous=nullptr,bool swept=true,[[maybe_unused]] const float* way=nullptr) noexcept {
         const float reach=orbit.reach;
         const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
         const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
@@ -418,7 +418,8 @@ struct ViewRegistration {
                 put(reported.p);put(reported.z);put(reported.y);put(pose.p);put(pose.z);put(pose.y);put(step);
                 if(previous && previous->valid) {std::fprintf(log," 1");put(Point::read(previous->p));put(Point::read(previous->forward));put(Point::read(previous->up));put(Point::read(previous->travel));}
                 else std::fprintf(log," 0");
-                std::fprintf(log," %d",int(switches::longWay.on()));
+                // His own way since the last picture, also when no last report is kept.
+                std::fprintf(log," %d %d %.4f %.4f %.4f",int(switches::longWay.on()),int(switches::doubleReport.on()),way?way[0]:0.f,way?way[1]:0.f,way?way[2]:0.f);
                 std::fputc('\n',log);std::fflush(log);
             }
         }
@@ -459,12 +460,25 @@ struct ViewRegistration {
         // the head turns it a little in every frame.
         stats.behind=between || (last && !walked) || (certain && previous && previous->valid);
         (stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
+        (other-pivot).write(stats.slip);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);
         return true;
     }
 };
+
+// A world drawn at the moment of an earlier report shows him where he was then.
+// Its camera is set back to that moment, and so must be the feet its parts are
+// put on the seat by, or they stand behind the body by that way. He was carried
+// with the pivot of the camera, unless a wall or the wheel moved it as well:
+// further than he can have come. Then it is his own way back to that report.
+inline void seatWithDraws(WalkAvatar& avatar,const Registration& fit) noexcept {
+    if(!fit.corrected || !avatar.valid) return;
+    const auto slip=Point::read(fit.slip);
+    const auto back=slip.norm2()<=avatar.room*avatar.room ? slip : fit.behind ? Point::read(fit.pivot) : Point{};
+    (Point::read(avatar.position)+back).write(avatar.position);
+}
 
 class CameraFit : private ViewRegistration {
     using Entry=Landmark;
@@ -548,7 +562,11 @@ public:
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous))
+            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous,true
+#ifdef GW2VR_RIG
+                ,avatar.way
+#endif
+                ))
                 chosen=proposal;
         }
 #ifdef GW2VR_RIG
