@@ -235,12 +235,19 @@ private:
         ComPtr<ID3D11ShaderResourceView> taggedDepth;
         bool separated=true;
         ComPtr<ID3D11ShaderResourceView> neutral;
+        ComPtr<ID3D11ShaderResourceView> steady; // the picture sharpened for the steady filter
         bool belongsTo(const Sample& scene) const noexcept {
             return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
         }
         bool matches(const Sample& scene) const noexcept {return scene.separated && belongsTo(scene);}
     } reference_;
+    struct Steady {
+        ComPtr<ID3D11ComputeShader> make;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        UINT width{},height{};
+    } steady_;
     DXGI_FORMAT materialFormat_{DXGI_FORMAT_UNKNOWN};
     UINT materialWidth_{},materialHeight_{};
     static constexpr UINT tileSize=8;
@@ -2602,6 +2609,9 @@ float3 skyTransition(float3 rgb,float3 ray,float2 map,float4 patch) {
     float4 tint=skyEstimate(ray,map);
     return lerp(rgb,tint.rgb,tint.a*(1-weight));
 }
+)hlsl"
+#include "SteadyPicture.hlsli"
+R"hlsl(
 // Integrate each visible texel over the projected footprint of one
 // eye pixel. The sum of squared slopes along a source axis is invariant
 // under head roll. This gives a separable box with the same projected
@@ -2610,6 +2620,13 @@ float3 skyTransition(float3 rgb,float3 ray,float2 map,float4 patch) {
 // bounds traffic even for very oblique surfaces. Fetch no history here.
 float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
     float2 width=clamp(sqrt(dx*dx+dy*dy),1.,3.);
+    // The steady filter is as wide as a box of 1.7 texels. Hand over there.
+    float wide=smoothstep(1.6,2.2,max(width.x,width.y));
+    float4 steady=0;
+    [branch] if(z>0 && wide<1) {
+        steady=steadyReceiver(uv,z,dz,width);
+        if(steady.a>0 && wide<=0) return steady;
+    }
     float2 from=uv*sourceSize-.5;
     int2 anchor=int2(floor(from));
     float2 fraction=frac(from);
@@ -2643,7 +2660,8 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
             }
         }
     }
-    return float4(sum/max(total,1.e-7),total);
+    float4 boxed=float4(sum/max(total,1.e-7),total);
+    return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
 }
 // The desktop depth points to the bottom of a body of water. The
 // replayed surface can be displaced by waves. A broad height threshold
@@ -3964,6 +3982,37 @@ private:
         frame.observerLight=true;
         return true;
     }
+    // One picture for both eyes and every pair of a scene.
+    ID3D11ShaderResourceView* steadyPicture(ID3D11DeviceContext* ctx,const Sample& frame) {
+        const auto& f=frame.info;
+        if(!steady_.make || !switches::steadyPicture.on()) return nullptr;
+        if(steady_.width!=f.width || steady_.height!=f.height) {
+            steady_.view.Reset();steady_.output.Reset();steady_.width=f.width;steady_.height=f.height;
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=f.width;d.Height=f.height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> t;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,&t)) ||
+               FAILED(device_->CreateShaderResourceView(t.Get(),nullptr,&steady_.view)) ||
+               FAILED(device_->CreateUnorderedAccessView(t.Get(),nullptr,&steady_.output))) steady_.view.Reset();
+        }
+        if(!steady_.view) return nullptr;
+        ID3D11ShaderResourceView* source[]{frame.world.Get(),frame.depth.Get()};
+        ctx->CSSetShader(steady_.make.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        ctx->CSSetShaderResources(0,2,source);
+        ctx->CSSetUnorderedAccessViews(7,1,steady_.output.GetAddressOf(),nullptr);
+        ctx->Dispatch((f.width+7)/8,(f.height+7)/8,1);
+        ID3D11UnorderedAccessView* noOutput=nullptr;
+        ID3D11ShaderResourceView* noSource[2]{};
+        ID3D11Buffer* noBuffer=nullptr;
+        ctx->CSSetUnorderedAccessViews(7,1,&noOutput,nullptr);
+        ctx->CSSetShaderResources(0,2,noSource);
+        ctx->CSSetConstantBuffers(0,1,&noBuffer);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        return steady_.view.Get();
+    }
 public:
     // One neutral replay from the source camera for each adopted scene.
     // The neutral witness stays at the source pose. The optional light
@@ -4040,6 +4089,10 @@ public:
             reference_.taggedDepth=z;
             retainNeutral();
         }
+        if(planes_.valid) {
+            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+            reference_.steady=steadyPicture(ctx,frame);
+        }
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
         if(worldFormat==DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -4092,6 +4145,11 @@ public:
             auto keep=compile("keepLight","ps_5_0");
             check(device->CreatePixelShader(keep->GetBufferPointer(),keep->GetBufferSize(),nullptr,&memory_.keep),"Light memory");
         } catch(...) {memory_.keep.Reset();}
+        // Optional. Without it the picture is filtered bilinearly.
+        try {
+            auto make=compile("steadyPicture","cs_5_0");
+            check(device->CreateComputeShader(make->GetBufferPointer(),make->GetBufferSize(),nullptr,&steady_.make),"Steady picture");
+        } catch(...) {steady_.make.Reset();}
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -5009,6 +5067,7 @@ public:
             replayLights.restore(data.archive,archive,data.sceneOrigin[3]);
 #endif
         } else archive_.invalidate();
+        const bool steady=planes && reference_.steady;
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
         // A fresh scene can briefly show its original pose. Keep the
@@ -5210,6 +5269,7 @@ public:
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
+        if(steady) ctx->PSSetShaderResources(41,1,reference_.steady.GetAddressOf());
         // A scene without a draw that reads the picture behind it (no water,
         // no glass) is lit by the general program: two passes there as well.
         // Only where the leading pass can leave a pixel on purpose (flag 512).
@@ -5289,6 +5349,7 @@ public:
             ctx->PSSetShaderResources(26,1,none);
         }
         if(decoded) ctx->PSSetShaderResources(25,1,none);
+        if(steady) ctx->PSSetShaderResources(41,1,none);
         if(carryLight) ctx->PSSetShaderResources(13,4,none);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,none);
         if(dome_.active) ctx->PSSetShaderResources(6,1,none);
