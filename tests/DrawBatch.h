@@ -14,6 +14,7 @@
 #include "OverlayCapture.h"
 #include "EffectLayer.h"
 #include "SurfaceAudit.h"
+#include "EffectCensus.h"
 #include "VertexInput.h"
 #include "PlacementInput.h"
 #include "InputSurvey.h"
@@ -190,8 +191,16 @@ class DrawBatch {
     bool haveOpaque_{};
     // The scene target is held only between the first and last mark of a run.
     GroundMarks marks_;
+    // What the solid route held before it looked at the present draw.
+    size_t heldBefore_{SIZE_MAX};
+    // Rig tool, see EffectCensus.h. One flag is read per draw while it sleeps.
+    EffectCensus census_;
+    void closeCensus() {
+        const auto* last=work_.empty()?nullptr:&work_.back();
+        census_.close(work_.size(),last?&last->draw:nullptr,last?last->material.data.get():nullptr);
+    }
     std::array<FramePublisher,GroundMarks::limit> markSurfaces_;
-    Ptr<ID3D11Texture2D> markColor_,markTarget_;
+    Ptr<ID3D11Texture2D> markTarget_;
     bool beginMarks(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
         if(!camera_) {++marks_.refused[GroundMarks::Camera];return false;}
         if(marks_.count>=GroundMarks::limit) {++marks_.refused[GroundMarks::Limit];return false;}
@@ -200,35 +209,33 @@ class DrawBatch {
         rt->GetResource(&res);
         ++marks_.refused[GroundMarks::Copy];
         if(!res || FAILED(res.As(&tex))) return false;
-        D3D11_TEXTURE2D_DESC d{},prev{};
+        D3D11_TEXTURE2D_DESC d{};
         tex->GetDesc(&d);
-        if(d.Width!=w || d.Height!=h || d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1) return false;
-        if(markColor_) markColor_->GetDesc(&prev);
-        if(prev.Width!=d.Width || prev.Height!=d.Height || prev.Format!=d.Format) {
-            Ptr<ID3D11Device> dev;
-            tex->GetDevice(&dev);
-            d.Usage=D3D11_USAGE_DEFAULT;
-            d.BindFlags=d.MiscFlags=d.CPUAccessFlags=0;
-            markColor_.Reset();
-            if(FAILED(dev->CreateTexture2D(&d,nullptr,&markColor_))) return false;
-        }
+        if(d.Width!=w || d.Height!=h) return false;
+        // The colour before the run goes straight into the surface the eyes
+        // read. One mark is drawn in every scene of the game, so every
+        // captured scene pays for these copies.
+        if(!markSurfaces_[marks_.count].begin(ctx,tex.Get())) return false;
         --marks_.refused[GroundMarks::Copy];
-        ctx->CopyResource(markColor_.Get(),tex.Get());
+        ++marks_.copies;
         markTarget_=std::move(tex);
         return true;
     }
     void endMarks(ID3D11DeviceContext* ctx) {
         if(!markTarget_) return;
         const auto target=std::move(markTarget_);
-        if(!camera_) return; // released in the middle of a run
+        const auto i=marks_.count;
+        if(!camera_) {markSurfaces_[i].abandon();return;} // released in the middle of a run
         FrameInfo f{};
         f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=camera_->width;f.height=camera_->height;
         f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
-        const auto i=marks_.count;
-        if(markSurfaces_[i].capture(ctx,markColor_.Get(),target.Get(),f,marks_.runs[i],true)) ++marks_.count;
+        if(markSurfaces_[i].finish(ctx,target.Get(),f,marks_.runs[i])) {++marks_.count;++marks_.copies;}
         else ++marks_.refused[GroundMarks::Copy];
     }
-    void clearMarks() noexcept {marks_={};markTarget_.Reset();}
+    void clearMarks() noexcept {
+        for(auto& s:markSurfaces_) s.abandon();
+        marks_={};markTarget_.Reset();
+    }
     // Only a volume placed by a known vertex transform qualifies. A pass over
     // the whole screen has no such transform and stays out.
     bool groundMark(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
@@ -237,8 +244,10 @@ class DrawBatch {
         if(!state) return false;
         D3D11_DEPTH_STENCIL_DESC z{};
         state->GetDesc(&z);
-        if(z.DepthEnable && (z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO ||
-           z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
+        if(z.DepthEnable && z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) return false;
+        // A sheet tested against the depth takes the way of every see-through
+        // effect and is counted there (CoverageBudget::refused, candidates).
+        if(z.DepthEnable && (z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
         Ptr<ID3D11BlendState> bs;
         UINT mask{};
         c->OMGetBlendState(&bs,nullptr,&mask);
@@ -271,6 +280,9 @@ class DrawBatch {
     EffectLayer::Background background_{};
     struct CoverageBudget {
         UINT candidates{},count{},elements{},stored{};
+        // See-through draws of the scene turned away before they are counted
+        // as candidates: an effect the eyes lack may have left here.
+        std::array<UINT,SurfaceRefusal::Reasons> refused{};
         size_t bytes{};
 #ifdef GW2VR_EYE_AUDIT
         UINT stencil{},blend{},raster{},invalidVs{},missingLayout{},instanceMismatch{},badStreams{},capacity{};
@@ -800,7 +812,10 @@ class DrawBatch {
         frame->staged=unsigned(work_.size());
         frame->effectsTested=overlays_.tested;
         frame->effectsStaged=overlays_.staged;
+        frame->effectsPath={overlays_.differentTarget,overlays_.stencil,overlays_.blend,overlays_.raster,
+                            overlays_.state,overlays_.original};
         frame->surfaceCandidates=coverage_.candidates;
+        frame->surfaceRefused=coverage_.refused;
         frame->surfaceStaged=coverage_.count;
         frame->mergeAngle=recalibrate_ && sequence_>1 && !learning_;
         frame->camera=pose_;
@@ -1165,7 +1180,7 @@ public:
         pages_.clearGpu();
         materials_.clearGpu();
         shared_={};layer_={};fx_={};surfaces_={};opaqueColor_.Reset();haveOpaque_=false;
-        clearMarks();markColor_.Reset();markSurfaces_={};
+        clearMarks();markSurfaces_={};
         matched_={};
     }
     // A stopped producer and a retired XR reader can start a new calibration
@@ -1572,9 +1587,11 @@ public:
             }
             ctx->CopyResource(opaqueColor_.Get(),tex.Get());
             haveOpaque_=true;clearMarks();
+            census_.begin(sequence_);
             background_.begin(reinterpret_cast<uintptr_t>(rt));
         } else {
             endMarks(ctx);
+            if(census_.active()) {closeCensus();census_.write();}
             FrameInfo f{};
             f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=width;f.height=height;
             f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
@@ -1598,9 +1615,31 @@ public:
     // share one pair of copies.
     void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
         if(!orderedSurfaces()) return;
-        if(!groundMark(c,w,h,n,direct)) endMarks(c);
+        heldBefore_=work_.size();
+        const bool mark=groundMark(c,w,h,n,direct);
+        if(!mark) endMarks(c);
+        if(census_.active()) {closeCensus();census_.draw(c,n,direct,mark,overlays_.color,work_.size());}
+    }
+    // Asked only of a draw that writes depth after the solid picture was
+    // frozen and that the solid route left alone: a handful per scene.
+    bool blendedWriter(ID3D11DeviceContext* c) {
+        if(!switches::blendedWriters.on()) return false;
+        Ptr<ID3D11BlendState> bs;
+        UINT mask{};
+        c->OMGetBlendState(&bs,nullptr,&mask);
+        if(!bs) return false;
+        D3D11_BLEND_DESC desc{};
+        bs->GetDesc(&desc);
+        // Only a blend the eye pass can do again, and one that lets the
+        // picture behind it show.
+        SurfaceBlend factors;
+        const auto way=OverlayCapture::mode(desc,mask,&factors);
+        if(way==OverlayBlend::None || desc.RenderTarget[0].DestBlend==D3D11_BLEND_ZERO) return false;
+        return true;
     }
     const GroundMarks& marks() const noexcept {return marks_;}
+    EffectCensus& census() noexcept {closeCensus();return census_;}
+    const std::array<UINT,SurfaceRefusal::Reasons>& surfaceRefusals() const noexcept {return coverage_.refused;}
     // Freeze the incident color before qualifying material replay. An
     // unsupported submission can still change the same target.
     void observeBlend(ID3D11DeviceContext* ctx,UINT w,UINT h) {
@@ -1686,6 +1725,7 @@ public:
         audit_.reset();
 #endif
         coverage_.count=coverage_.candidates=0;
+        coverage_.refused={};
     }
     void captureSurface(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,UINT first,INT base,UINT copies,UINT start,
                         bool direct=false) {
@@ -1696,6 +1736,9 @@ public:
 #ifdef GW2VR_EYE_AUDIT
         auto before=coverage_;
 #endif
+        // The draw that froze the solid picture came past the marks' check
+        // before the pass had begun.
+        if(census_.fresh()) census_.draw(c,n,direct,false,overlays_.color,work_.size());
         if(n) observeSurface(c,w,h,n,first,base,copies,start,direct);
 #ifdef GW2VR_EYE_AUDIT
         if(sequence_%18==1) {
@@ -1718,19 +1761,34 @@ public:
         D3D11_PRIMITIVE_TOPOLOGY topology{};
         c->IAGetPrimitiveTopology(&topology);
         const DrawShape shape{direct,topology==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
-        if((!shape.strip && topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) || !shape.valid(n)) return;
-        ledger::mark(ledger::State);
+        const bool shaped=(shape.strip || topology==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) && shape.valid(n);
+        if(!shaped && between) return;
+        if(shaped) ledger::mark(ledger::State);
         Ptr<ID3D11DepthStencilState> state;
         c->OMGetDepthStencilState(&state,nullptr);
         if(!state) return;
         D3D11_DEPTH_STENCIL_DESC depth{};
         state->GetDesc(&depth);
-        if(!depth.DepthEnable || depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO ||
-           (depth.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL && depth.DepthFunc!=D3D11_COMPARISON_LESS)) return;
+        // Solid scenery leaves here, as before. A draw without a depth test
+        // is a ground mark's business and is counted there.
+        const bool untaken=!between && std::exchange(heldBefore_,SIZE_MAX)==work_.size();
+        if(!depth.DepthEnable) return;
+        // A sheet that blends over the picture and writes depth as well,
+        // drawn among the see-through effects (the bold rim of Chaos Storm:
+        // 5220 indices, alpha blend, census of 24 December). Where the solid
+        // route has not taken it, it is a see-through surface like the rest;
+        // until now nobody drew it and its paint went with the effects in
+        // front of it.
+        if(depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO && (!untaken || !blendedWriter(c))) return;
+        const auto refuse=[&](SurfaceRefusal::Reason why) {if(!between) ++coverage_.refused[why];};
+        if(!shaped) return refuse(SurfaceRefusal::Shape);
+        if(depth.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL && depth.DepthFunc!=D3D11_COMPARISON_LESS)
+            return refuse(SurfaceRefusal::Comparison);
         Ptr<ID3D11RenderTargetView> rt;
         Ptr<ID3D11DepthStencilView> z;
         c->OMGetRenderTargets(1,&rt,&z);
-        if(!rt || !z || (!between && overlays_.color!=reinterpret_cast<uintptr_t>(rt.Get()))) return;
+        if(!rt || !z || (!between && overlays_.color!=reinterpret_cast<uintptr_t>(rt.Get())))
+            return refuse(SurfaceRefusal::Target);
         if(between) {
             D3D11_RENDER_TARGET_VIEW_DESC view{};
             rt->GetDesc(&view);
@@ -1747,20 +1805,21 @@ public:
             // from a non-blended draw. It could be a depth prepass,
             // an auxiliary buffer or a postprocess.
             if(between || overlays_.depth!=reinterpret_cast<uintptr_t>(z.Get()) ||
-               !OverlayCapture::replacement(bs.Get(),desc,mask)) return;
+               !OverlayCapture::replacement(bs.Get(),desc,mask)) return refuse(SurfaceRefusal::Unblended);
             Ptr<ID3D11PixelShader> ps;
             c->PSGetShader(&ps,nullptr,nullptr);
-            if(!ps) return;
+            if(!ps) return refuse(SurfaceRefusal::Unblended);
         }
+        // Writes no colour: nothing an eye could miss.
         if(!(mask&1u) || !(desc.RenderTarget[0].RenderTargetWriteMask&7)) return;
         D3D11_VIEWPORT vp{};
         UINT count=1;
         c->RSGetViewports(&count,&vp);
         if(count!=1 || vp.TopLeftX || vp.TopLeftY || vp.Width!=w || vp.Height!=h ||
-           vp.MinDepth!=0 || vp.MaxDepth!=1) return;
+           vp.MinDepth!=0 || vp.MaxDepth!=1) return refuse(SurfaceRefusal::View);
         Ptr<ID3D11GeometryShader> gs;
         c->GSGetShader(&gs,nullptr,nullptr);
-        if(gs) return;
+        if(gs) return refuse(SurfaceRefusal::Generated);
         // A clipped or generated primitive cannot be reconstructed by
         // rerunning the vertex stage alone. Reject partial scissors.
         auto cull=D3D11_CULL_BACK;
@@ -1769,21 +1828,23 @@ public:
         if(raster) {
             D3D11_RASTERIZER_DESC rs{};
             raster->GetDesc(&rs);
-            if(rs.FillMode!=D3D11_FILL_SOLID) return;
+            if(rs.FillMode!=D3D11_FILL_SOLID) return refuse(SurfaceRefusal::Generated);
             cull=rs.CullMode;
             if(rs.ScissorEnable) {
                 D3D11_RECT area{};
                 count=1;
                 c->RSGetScissorRects(&count,&area);
-                if(count!=1 || area.left>0 || area.top>0 || area.right<LONG(w) || area.bottom<LONG(h)) return;
+                if(count!=1 || area.left>0 || area.top>0 || area.right<LONG(w) || area.bottom<LONG(h))
+                    return refuse(SurfaceRefusal::View);
             }
         }
         const bool unmasked=OverlayCapture::independentStencil(depth,cull);
-        if(replace && !unmasked) return;
+        if(replace && !unmasked) return refuse(SurfaceRefusal::Unblended);
         const bool strict=depth.DepthFunc==D3D11_COMPARISON_LESS;
         if(!between) {
             background_.blended();
             ++coverage_.candidates;
+            if(depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) ++coverage_.refused[SurfaceRefusal::Writers];
         }
         ledger::mark(ledger::Ceiling);
         if(!between && !SurfaceLimits::accepts(coverage_.count,coverage_.stored,coverage_.elements,

@@ -8,6 +8,7 @@
 #include "PairExchange.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
+#include "WorldPace.h"
 #include "host/SystemD3D.h"
 #include <atomic>
 #include <chrono>
@@ -78,7 +79,7 @@ public:
         StereoGpuTime::Counts queries{};
         int priority{};
     };
-    static constexpr float share=.5f;        // of the GPU at most, for a steady picture and the game
+    static constexpr float share=WorldPace::share;
     static constexpr float sideways=.035f,updown=.0175f; // spare view around the lens, radians
 
     explicit WorldThread(ID3D11Device* neighbour,Bridge& bridge):bridge_(bridge) {
@@ -257,6 +258,7 @@ private:
         eyes.displays=false;
         WorldBudget budget;
         StereoGpuTime gpu;
+        WorldPace pace;
         struct Finish {
             ID3D11DeviceContext* c;
             ~Finish(){StereoGpuTime::split(nullptr);c->ClearState();c->Flush();}
@@ -324,13 +326,13 @@ private:
                         if(lab::ownLoad)
                             budget.sample(GetTickCount64(),std::min(22.f,1.5f*q.periodMs),measured,gpu.tag(),gpu.pixels());
                         const float refresh=std::clamp(q.periodMs,4.f,25.f);
-                        due=started+std::max((2+ease_.load())*refresh-1.5f,std::min(cost/share,100.f));
+                        due=started+pace.interval(cost,refresh,ease_.load());
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
                         status_.queries=gpu.counts();status_.priority=priority;
                         status_.reuses=eyes.lightReuses();status_.boom=eyes.boomContact();
                         status_.materials=eyes.arrivalMaterialsReady();
-                        if(gpu.partCount()>=16)status_.parts=gpu.takeParts();
+                        if(gpu.partCount()>=16)pace.window(status_.parts=gpu.takeParts());
                     } else {
                         pairs.drop(unsigned(index));
                         due=now+4;
@@ -367,7 +369,7 @@ private:
         } else if(!q.hold || !eyes.hold(q.seats[0],q.seats[1]))return false;
         const auto tick=GetTickCount64();
         const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
-        budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld());
+        budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
         images(device,pair,adaptive?budget.world():q.output,q.format);
         pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
         pair.held=!live;pair.started=now;pair.heading=false;

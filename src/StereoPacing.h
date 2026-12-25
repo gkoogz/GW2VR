@@ -1,4 +1,6 @@
 #pragma once
+#include "FirstUse.h"
+#include "DriverCalls.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -25,12 +27,16 @@ public:
         // Parts of the same frame. flush and acquire lie inside eyes.
         // held is time given to a scene that was about to arrive.
         float wait{},begin{},flush{},acquire{},held{};
+        unsigned newPrograms{}; // made for the eye device since the last pair
+        DriverCalls::Count calls{}; // asked of the driver since the last pair
         unsigned age{};
         struct Import {
             float fence{},decode{},queue{},upload{};
             scenery::Evidence evidence{};
             // fence = gpu + pickup when the driver signals completion.
             float draw{},gpu{},pickup{},adopt{};
+            // The builder's own time inside adopt, on its own thread.
+            float build{};
             // Take over what describes a displayed pair instead of the
             // scene that came in: poses, the player and the work per eye.
             void display(const Import& pair) noexcept {
@@ -56,6 +62,8 @@ public:
         struct Step { float mean{},peak{}; } wait{},begin{},prepare{},eyes{},flush{},acquire{},submit{};
         unsigned heldPairs{};
         float maxHeld{};
+        FirstUse::Window firstUse{};
+        DriverCalls::Count calls{}; // sum over the intervals
         Work::Import averageImport{},maxImport{};
         unsigned timedImports{},adoptions{};
         scenery::Evidence evidence{};
@@ -124,6 +132,8 @@ public:
             step(sample_.prepare,work.prepare);step(sample_.eyes,work.eyes);
             step(sample_.flush,work.flush);step(sample_.acquire,work.acquire);
             step(sample_.submit,work.submit);
+            sample_.firstUse.add(work.newPrograms,work.flush);
+            sample_.calls+=work.calls;
             sample_.heldPairs+=work.held>0;
             sample_.maxHeld=std::max(sample_.maxHeld,work.held);
             if(work.gpu>0 && std::isfinite(work.gpu)) {
@@ -164,6 +174,8 @@ public:
                 ++sample_.adoptions;
                 sample_.averageImport.adopt+=work.packet.adopt;
                 sample_.maxImport.adopt=std::max(sample_.maxImport.adopt,work.packet.adopt);
+                sample_.averageImport.build+=work.packet.build;
+                sample_.maxImport.build=std::max(sample_.maxImport.build,work.packet.build);
             }
             sample_.peak=std::max(sample_.peak,interval);
             if(fixed && fixed_) {
@@ -219,7 +231,10 @@ public:
             sample_.averageImport.gpu/=sample_.timedImports;
             sample_.averageImport.pickup/=sample_.timedImports;
         }
-        if(sample_.adoptions) sample_.averageImport.adopt/=sample_.adoptions;
+        if(sample_.adoptions) {
+            sample_.averageImport.adopt/=sample_.adoptions;
+            sample_.averageImport.build/=sample_.adoptions;
+        }
         sample_.elapsedMs=float(ms-start_);
         sample_.serial=++serial_;
         out=sample_;

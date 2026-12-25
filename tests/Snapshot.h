@@ -27,6 +27,20 @@ struct SurfaceBlend {
     }
     bool valid() const {return supported(src) && supported(dst);}
 };
+// Why a see-through draw of the scene (tested against the depth, writing
+// none) did not become a candidate for the eyes.
+struct SurfaceRefusal {
+    enum Reason : unsigned {
+        Shape,      // not a list or strip of whole triangles
+        Comparison, // passes behind or regardless of the scenery, not in front of it
+        Target,     // not drawn into the scene's own picture
+        Unblended,  // replaces the colour and is not a known replacement
+        View,       // only a part of the picture (viewport or scissor)
+        Generated,  // geometry program or outline drawing
+        Writers,    // no refusal: blended sheets that write depth, taken in as see-through
+        Reasons
+    };
+};
 struct Attribute {
     std::string semantic;
     UINT index{};

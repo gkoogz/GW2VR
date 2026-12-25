@@ -291,14 +291,19 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     section("Resolution",true);
     out.changed|=resolution_.draw(s,v.state.eyeLimits,v.state.submitted,v.busy && v.state.projected,v.state.resizeFailed);
     ImGui::Spacing();
-    constexpr const char* levels[]{"No dynamic resolution","Light, down to 80%","Medium, down to 60%","Strong, as low as needed"};
+    const char* levels[DynamicLevel::count];
+    for(unsigned i=0;i<DynamicLevel::count;++i) levels[i]=DynamicLevel::of(i).name;
     unsigned level=dynamic(s);
-    if(pick("Dynamic resolution",level,levels,4,
-        "Draws the world smaller only while the graphics card falls behind, then goes back up. The percentage is of the resolution chosen above. Menus, names and the pointer always stay sharp.")) {
+    if(pick("Dynamic resolution",level,levels,int(DynamicLevel::count),
+        "Each step gives up more of the picture for speed. The world is drawn smaller only while the graphics card falls behind, then goes back up. The percentage is of the resolution chosen above. Menus, names and the pointer always stay sharp.")) {
         dynamic(s,level);
         out.changed=true;
     }
-    if(!level) note("The world always keeps the full resolution chosen above.");
+    // What the chosen level gives up. Two lines are reserved so that
+    // another choice does not move the page.
+    const float noteY=ImGui::GetCursorPosY();
+    note(DynamicLevel::of(level).note);
+    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),noteY+2*ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.y));
     if(v.busy && v.state.projected && v.state.worldSize.eye[0].valid()) {
         const auto& world=v.state.worldSize.eye[0];
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);
@@ -427,9 +432,11 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     section("Clicks and skills");
     out.changed|=check("Hold the camera while a right-click menu is open",s.menuGuard,
         "Your head can still look around, but the game camera waits, so the menu stays where it is.");
-    constexpr const char* leads[]{"Off","A little","More"};
-    out.changed|=pick("Ground skill aim",s.aimLead,leads,3,"Try A little if ground skills land behind the ring while you move or turn.");
+    constexpr const char* leads[]{"Automatic","A little","More","Off"};
+    out.changed|=pick("Ground skill aim",s.aimLead,leads,4,"Aims where the game camera will be when the skill starts. Try More if ground skills land behind the ring while you move or turn.");
     out.changed|=check("Settle the camera before a skill",s.aimSettle,"Try this if ground skills miss while you stand still. The skill starts a moment later.");
+    out.changed|=check("Wait for my click after a skill key",s.aimHold,
+        "For GW2's Normal ground targeting, where the key shows a ring and a click places it. The game camera rests for up to three seconds after any letter or number key except W A S D Q E F V, so the edge of your view fills in later.");
 }
 
 void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
@@ -532,6 +539,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         constexpr const char* details[]{"Low","Adaptive","High"};
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
         out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");
+        out.changed|=check("Smooth edges",s.smoothEdges,"Softens jagged edges of the world, like the game's own anti-aliasing.");
         out.changed|=slide("HUD curvature",s.hudCurve,0.f,100.f,"%.0f%%","0% is a flat HUD.");
     }
     if(group("Flat game screen")) {

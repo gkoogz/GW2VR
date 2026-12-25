@@ -25,6 +25,10 @@ struct WalkAvatar {
     struct View {
         float p[3]{},forward[3]{},up[3]{};
         bool valid{};
+        // His own way from that report to this one, upward as well: a
+        // step is a way along the ground only. Draws of that view, or of
+        // a tick between the two, show him that much of it further back.
+        float travel[3]{};
     } previous{};
 
     static WalkAvatar read(const good_render::Moment& m) noexcept {
@@ -71,6 +75,7 @@ public:
         // speeds. Tiny position noise is already covered by the static fit.
         if(distance<=std::min(.60,.04+.020*dt)) {
             current.previous=view_;
+            current.previous.travel[0]=x;current.previous.travel[1]=y;current.previous.travel[2]=z;
             if(lateral) {
                 current.moving=true;
                 current.step[0]=x;current.step[1]=y;current.step[2]=z;

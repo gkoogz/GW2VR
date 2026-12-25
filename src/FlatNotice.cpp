@@ -49,7 +49,9 @@ void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawD
     const float w=std::ceil(words),h=std::ceil(em*1.35f+small*1.35f+em*.45f+small*1.7f),glow=em*2.2f;
     card_=button_={};
     if(width<w+2*glow || height<h+2*glow) return;
-    card_.l=std::floor((width-w)*.5f);card_.t=std::floor((height-h)*.5f);
+    // The game puts its own questions (travel to a waypoint, yes or no) in
+    // the very middle, and its target bar at the top. Stay between them.
+    card_.l=std::floor((width-w)*.5f);card_.t=std::floor(height*above-h*.5f);
     card_.r=card_.l+w;card_.b=card_.t+h;
     const float mid=(card_.l+card_.r)*.5f,half=size(small,label).x*.5f+em*.8f;
     button_={std::round(mid-half),std::round(card_.b-small*1.7f),std::round(mid+half),card_.b};

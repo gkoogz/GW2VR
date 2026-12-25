@@ -2,6 +2,7 @@
 // same retained meshes, after their source bounds are known. No game or XR.
 #define GW2VR_TEST_VISIBILITY
 #include "NativeStereo.h"
+#include <chrono>
 #include <cstdio>
 #include <numeric>
 #include <random>
@@ -219,6 +220,104 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
                 pack?"ranged":"plain",views,ready,skips,history.size()*2*views,
                 static_cast<unsigned long long>(gpu.w)*gpu.h*views);
     expect(ready==14 && skips>views*3,"No significant culling");
+    // A dynamic resolution level leaves out kept scenery that is small in
+    // the eye (LevelCull.h). With a limit above every size: all that is
+    // measured and lies in front of the eye, and nothing else.
+    unsigned gone=0,without=0;
+    for(unsigned i=0;i<8;++i) for(unsigned pass=0;pass<2;++pass) {
+        keptSmallest=pass?0.f:4.f;
+        const Eye e=view(float(i*45),i&1);
+        gpu.image(base,e);gpu.image(test,e);
+        const auto& a=test.submission();
+        expect(a.merged+a.outside+a.leftOut==base.submission().merged,"Small kept scenery accounting");
+        (pass?without:gone)+=a.leftOut;
+    }
+    switches::levelSmall.set("level-small",false);
+    keptSmallest=4.f;
+    gpu.image(test,view(0,0));
+    expect(gone && !without && !test.submission().leftOut,"A level's size limit for kept scenery does nothing, or cannot be switched off");
+    switches::levelSmall.set("level-small",true);
+    // Real limits through the real eye: a larger limit never leaves out
+    // fewer, and between two of them lies a mesh that the smaller keeps.
+    const float steps[]{.004f,.016f,.05f,.1f,.2f,.4f,.8f};
+    unsigned swept[std::size(steps)]{},between=0;
+    for(unsigned k=0;k<std::size(steps);++k) for(unsigned i=0;i<8;++i) {
+        keptSmallest=steps[k];
+        gpu.image(test,view(float(i*45),i&1));
+        swept[k]+=test.submission().leftOut;
+    }
+    for(unsigned k=1;k<std::size(steps);++k) {
+        expect(swept[k]>=swept[k-1] && swept[k]<=gone,"A larger limit left out less kept scenery");
+        between+=swept[k]>swept[k-1];
+    }
+    expect(between>=2 && swept[0]<gone,"No kept mesh lies either side of a limit");
+    keptSmallest=0;
+    std::printf("Kept scenery left out as small with a limit above every size: %u draws in 8 views; at %.1f to %.0f %% of the view: %u %u %u %u %u %u %u.\n",
+                gone,100*steps[0],100*steps[6],swept[0],swept[1],swept[2],swept[3],swept[4],swept[5],swept[6]);
+}
+// The driver builds a survey program the first time it is drawn, inside the
+// Flush of that pair. Scenery whose every mesh has a vertex program of its own
+// must not bring them all in one packet. Same pictures, same bounds in the end.
+void firstPrograms(Device& gpu,const Fixture& f,bool hardware) {
+    constexpr unsigned kinds=6;
+    const unsigned rounds=hardware?3:1;
+    // A real driver remembers a program across runs. Give it new ones.
+    unsigned salt=hardware?unsigned(GetTickCount64()%900000)+1000:7;
+    double worst[2]{};
+    unsigned most[2]{},total[2]{},measured[2]{};
+    for(unsigned round=0;round<rounds;++round) for(unsigned way=0;way<2;++way) {
+        scenery::HistoryBounds::firstUseBudget=way?1:48;
+        const std::vector<Snapshot> front{f.panel({0,-.5f,2},.31f,.5f,blue)};
+        std::vector<Snapshot> history;
+        for(unsigned k=0;k<kinds;++k) {
+            auto s=f.panel({-.9f+.36f*k,.1f*k,-3},.8f,1,k&1?green:red,9);
+            const std::string source="#define VARIANT "+std::to_string(++salt)+R"(
+                cbuffer Camera:register(b0) {float4 base,tint,shape;};
+                struct V {float4 pos:SV_Position;float4 color:TEXCOORD0;};
+                V main(float3 p:POSITION) {
+                    V v;
+                    p=base.xyz+p*shape.xyz;
+                    float w=40*p.z;
+                    v.pos=float4(p.x*32,p.y*(40/.7),w-4*shape.w,w);
+                    v.color=tint*float4(1-(VARIANT%1024)*1e-5,1-(VARIANT/1024)*1e-5,1,1);
+                    return v;
+                }
+            )";
+            auto program=std::make_shared<Program>();
+            program->code=compile(source.c_str(),"vs_5_0");
+            s.vs=program;
+            history.push_back(std::move(s));
+        }
+        NativeStereo base,test;
+        for(auto* scene:{&base,&test}) {
+            init(gpu,*scene,front);
+            append(gpu,*scene,history);
+        }
+        base.ordinaryReplay=true;
+        test.testSmallBounds=true;
+        unsigned ready=0;
+        for(unsigned i=0;i<36;++i) {
+            test.beginPair(100+i*10);
+            const auto start=std::chrono::steady_clock::now();
+            test.measureHistory(gpu.c.Get());
+            gpu.c->Flush();
+            worst[way]=std::max(worst[way],std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+            if(hardware) Sleep(30);
+            const Eye e=view(float(140+i*11%80),i&1);
+            expect(gpu.image(base,e)==gpu.image(test,e),"Spreading the survey changed a color or depth sample");
+            ready=test.submission().historyMeasured;
+        }
+        most[way]=std::max(most[way],test.surveyMostFirstUses());
+        total[way]+=test.surveyFirstUses();
+        measured[way]+=ready;
+    }
+    scenery::HistoryBounds::firstUseBudget=1;
+    std::printf("Survey programs new to the driver (%s), %u rounds of %u: most in one packet %u before, %u now; all drawn %u / %u; measured in the last view %u / %u; worst survey hand-over %.2f ms before, %.2f ms now.\n",
+                hardware?"real card":"WARP",rounds,kinds,most[0],most[1],total[0],total[1],measured[0],measured[1],worst[0],worst[1]);
+    expect(most[0]>=3,"The fixture never brought several new survey programs in one packet");
+    expect(most[1]==1,"More than one new survey program in one packet");
+    expect(total[0]==total[1] && total[1]>=3*rounds,"A survey program was never drawn");
+    expect(measured[0]==measured[1] && measured[1],"Spreading the survey lost bounds");
 }
 void oneEye(Device& gpu,const Fixture& f) {
     // The same red patch is to the right of the left-eye frustum only.
@@ -432,6 +531,99 @@ void planes() {
            !planes.outside({{.8f,-1,1,1},{5.f,1,1,1}}),"Invalid box or straddled plane");
     std::printf("Support plane test rejected %u of 12000 boxes, every rejection proved by all 16 corners.\n",reject);
 }
+// A dynamic resolution level leaves out kept scenery by its size as an angle
+// from the eye (LevelCull.h). That size must be the true one and must not
+// depend on where the head points, or small objects would blink and pop.
+void smallAngles() {
+    unsigned looks=0,flatChanges=0,inFront=0;
+    const float limits[]{.004f,.008f,.016f};
+    for(const float limit:limits) for(unsigned side=0;side<2;++side) {
+        const Eye fov=view(0,side);
+        // Two cubes at 12 m, 3 m to the left and 1 m up, either side of the limit.
+        const double centre[3]{-3*40.,1*40.,12*40.},spot[3]{.02,.1,-.3};
+        const double range=std::sqrt(centre[0]*centre[0]+centre[1]*centre[1]+centre[2]*centre[2]);
+        for(unsigned larger=0;larger<2;++larger) {
+            const double wanted=limit*(fov.right-fov.left)*(larger?1.04:.96);
+            double half=wanted*range/3.5,truth=0;
+            scenery::ClipBox box;
+            for(unsigned round=0;round<3;++round) {
+                // The true widest angle between two corners, from the eye's place.
+                double corner[8][3];
+                for(unsigned c=0;c<8;++c) {
+                    const double x=centre[0]+(c&1?half:-half)-spot[0]*40,y=centre[1]+(c&2?half:-half)-spot[1]*40,
+                                 z=centre[2]+(c&4?half:-half)+spot[2]*40,length=std::sqrt(x*x+y*y+z*z);
+                    corner[c][0]=x/length;corner[c][1]=y/length;corner[c][2]=z/length;
+                }
+                truth=0;
+                for(unsigned a=0;a<8;++a) for(unsigned b=a+1;b<8;++b) {
+                    const double x=corner[a][0]-corner[b][0],y=corner[a][1]-corner[b][1],z=corner[a][2]-corner[b][2];
+                    truth=std::max(truth,2*std::asin(.5*std::sqrt(x*x+y*y+z*z)));
+                }
+                half*=wanted/truth;
+            }
+            half*=truth/wanted; // the size the last truth was measured for
+            for(unsigned j=0;j<4;++j) {
+                const double c=j==2?1:centre[j==3?2:j],r=j==2?0:half,scale=j==0?clip.lens.tanX:j==1?clip.lens.tanY:1;
+                box.low[j]=float((c-r)/scale);box.high[j]=float((c+r)/scale);
+            }
+            int first=-1;
+            for(int yaw=-60;yaw<=60;yaw+=4) for(int pitch=-40;pitch<=40;pitch+=8) {
+                Eye e=view(float(yaw),side,float(pitch));
+                for(unsigned j=0;j<3;++j) e.position[j]=float(spot[j]);
+                scenery::EyePlanes planes;
+                expect(planes.set(clip,e,identity),"An eye for the size of kept scenery");
+                const float chord=widthInEye(planes,box,e.left,e.right,e.down,e.up);
+                ++looks;
+                if(chord<0) continue; // a corner behind the eye
+                ++inFront;
+                expect(std::abs(2*std::asin(.5*std::sqrt(double(chord)))-truth)<.004*truth,
+                       "The size of kept scenery is not its angle from the eye");
+                expect(smallInEye(planes,box,limit,e.left,e.right,e.down,e.up)==!larger,
+                       "Small kept scenery comes and goes as the head turns");
+                // The size on the flat picture, as it was measured before:
+                // in how many looks its answer is not that of the first look.
+                float low[2]{9,9},high[2]{-9,-9};
+                for(unsigned c=0;c<16;++c) {
+                    float x=0,y=0,w=0;
+                    for(unsigned k=0;k<4;++k) {
+                        const float v=(c>>k&1)?box.high[k]:box.low[k];
+                        x+=.5f*(planes.plane[0][k]-planes.plane[1][k])*v;
+                        y+=.5f*(planes.plane[2][k]-planes.plane[3][k])*v;
+                        w+=.5f*(planes.plane[0][k]+planes.plane[1][k])*v;
+                    }
+                    low[0]=std::min(low[0],x/w);high[0]=std::max(high[0],x/w);
+                    low[1]=std::min(low[1],y/w);high[1]=std::max(high[1],y/w);
+                }
+                const bool flat=high[0]-low[0]<2*limit && high[1]-low[1]<2*limit;
+                if(first<0) first=flat;
+                flatChanges+=int(flat)!=first;
+            }
+        }
+    }
+    // A box that reaches behind the eye has no size, and is never small.
+    scenery::EyePlanes planes;
+    expect(planes.set(clip,Eye{},identity) && widthInEye(planes,scenery::ClipBox{{-1,-1,1,-5},{1,1,1,40}},-1,1,-1,1)<0 &&
+           !smallInEye(planes,scenery::ClipBox{{-1,-1,1,-5},{1,1,1,40}},1,-1,1,-1,1) &&
+           !smallInEye(planes,scenery::ClipBox{{-.001f,-.001f,1,400},{.001f,.001f,1,401}},0,-1,1,-1,1) &&
+           smallInEye(planes,scenery::ClipBox{{-.001f,-.001f,1,400},{.001f,.001f,1,401}},.004f,-1,1,-1,1),
+           "Size of a box behind the eye, or without a limit");
+    expect(inFront*2>looks,"The cubes were hardly ever in front of the eye");
+    // What the question costs the thread that records the eyes, per kept draw.
+    const scenery::ClipBox large{{-40,-20,1,300},{30,25,1,420}},little{{-.5f,-.5f,1,400},{.5f,.5f,1,401}};
+    unsigned answers=0;
+    const auto clock=[] {return std::chrono::steady_clock::now();};
+    const auto t0=clock();
+    for(unsigned i=0;i<200000;++i) answers+=smallInEye(planes,large,.016f+i*1.e-12f,-1.2f,1,-1.1f,1);
+    const auto t1=clock();
+    for(unsigned i=0;i<200000;++i) answers+=smallInEye(planes,little,.016f+i*1.e-12f,-1.2f,1,-1.1f,1);
+    const auto t2=clock();
+    expect(answers==200000,"A large box was small, or a small one was not");
+    std::printf("Asking whether a kept draw is small: %.0f ns for a large box, %.0f ns for a small one.\n",
+                std::chrono::duration<double,std::nano>(t1-t0).count()/200000,
+                std::chrono::duration<double,std::nano>(t2-t1).count()/200000);
+    std::printf("Size of kept scenery as an angle: %u of %u looks in front, the same answer in all of them; "
+                "the size on the flat picture changes its answer in %u of them.\n",inFront,looks,flatChanges);
+}
 #include "HistoryCost.inl"
 // Check the automatic whole-mesh budget without the tiny-fixture override.
 void admission(Device& gpu,const Fixture& f) {
@@ -471,8 +663,10 @@ int main(int argc,char** argv) try {
     Device gpu(hardware);
     Fixture f;
     planes();
+    smallAngles();
     triangleProof(gpu,f,hardware);
     replay(gpu,f,true,hardware);
+    firstPrograms(gpu,f,hardware);
     if(!hardware) {
         replay(gpu,f,false,false);
         oneEye(gpu,f);

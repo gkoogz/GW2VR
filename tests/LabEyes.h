@@ -6,6 +6,7 @@
 #include "NativeStereo.h"
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
+#include "EdgeSmooth.h"
 #include "SceneAngles.h"
 #include "Heading.h"
 #include "SceneGate.h"
@@ -17,6 +18,7 @@
 #include "PointerPresentation.h"
 #include "HudDraw.h"
 #include "WorldSurface.h"
+#include "ScenePictures.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -40,6 +42,13 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
+// Soften the staircases on edges of the finished world, as the game does
+// on the monitor. The counts say whether that really happened.
+inline std::atomic<bool> smoothEdges{};
+inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
+// Of the smoothed pictures, those that were smoothed at the smaller size
+// of the world, before they were enlarged for the headset.
+inline std::atomic<unsigned long long> edgesBeforeEnlarging{};
 inline std::atomic<bool> scanAllPixels{true};
 // Keep the previous scene while the draws of a new one dispute its camera.
 // Off, because a scene that is never displayed breaks the chain of poses:
@@ -55,16 +64,22 @@ struct SurfaceReport {
     int left{-1},right{-1};
     bool paired{},dense{},prefetched{};
     unsigned effectsTested{},effectsStaged{},effectsRendered{};
+    std::array<unsigned,6> effectsPath{};
     unsigned surfaceCandidates{},surfaceStaged{},surfaceReady{},surfaceSubmitted{};
-#ifdef GW2VR_EYE_AUDIT
+    std::array<unsigned,SurfaceRefusal::Reasons> surfaceRefused{};
+    // Of the surfaces drawn in the eyes: those the add-on draws again with
+    // their own picture (nativeReady), and those that only mark where the
+    // game's picture changed, by the reason they cannot be drawn again.
     unsigned stateFallback{},materialFallback{},linkFallback{},nativeReady{};
-#endif
     SourceProjection projection{};
     unsigned fxSeen{},fxDraws{},fxAdd{},fxSolid{},fxStart{},eyeMode{},neutralBinds{};
     bool fxSingle{};
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     unsigned marksRead{};
+    // Private pictures made since the start for the marks and for the pair
+    // around the see-through pass. Steady once every lane has its own.
+    unsigned picturesMade{};
     unsigned markRuns{},markDraws{};
     std::array<unsigned,GroundMarks::Refusals> markRefused{};
     bool fxSent{},fxRead{};
@@ -99,6 +114,8 @@ inline std::atomic<float> orbitMetres{},closer{};
 inline std::atomic<bool> liveFront{},frontHeld{},frontStopped{};
 inline std::atomic<bool> levelHorizon{true};
 inline std::atomic<bool> hasLighting{}, continuous{}, extendSky{true};
+// Draw a world of full size into the add-on's own picture (see Eyes::ownPicture).
+inline std::atomic<bool> ownWorld{true};
 inline std::atomic<unsigned> staleAfterMs{650};
 // Last sequence belonging to the previous uninterrupted view of the map.
 inline std::atomic<unsigned> mapThrough{};
@@ -185,6 +202,7 @@ public:
 class Eyes {
     friend struct vr::NameCoverTest;
     RetiredBatch retiredBatch_,withheldBatch_;
+    std::atomic<float> buildMs_{}; // the last builder's own time; declared before pending_ to outlive the builder
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
 #endif
@@ -196,6 +214,7 @@ class Eyes {
     Sample lighting_,nextLight_;
     study::Recorder record_;
     LitStereo lit_;
+    EdgeSmooth edges_;
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
@@ -359,8 +378,10 @@ class Eyes {
         incomingStats_.inputs=unsigned(batch->draws.size());incomingStats_.fitted=unsigned(batch->mesh.parts.size());
         incomingStats_.effectsTested=batch->effectsTested;
         incomingStats_.effectsStaged=batch->effectsStaged;
+        incomingStats_.effectsPath=batch->effectsPath;
         incomingStats_.surfaceCandidates=batch->surfaceCandidates;
         incomingStats_.surfaceStaged=batch->surfaceStaged;
+        incomingStats_.surfaceRefused=batch->surfaceRefused;
         incomingStats_.surfaceReady=unsigned(batch->surfaces.size());
         const auto projection=incomingStats_.projection=SourceProjection::from(batch->mesh);
         incomingStats_.fxSeen=batch->fxSeen;incomingStats_.fxDraws=batch->fxDraws;
@@ -393,14 +414,25 @@ class Eyes {
                 }
             }
 #endif
+            // The scene's own colour and depth: written into pictures that
+            // no scene shows any more (src/ScenePictures.h).
+            imports_[lane].keep(switches::scenePictures.on()?4u:0u);
             if(batch->matched.read(device,ctx,nextLight_,&imports_[lane])) {
                 Sample effect;
+                // The pictures before and after the see-through pass are let go
+                // by the separation too: write into the last scene's again.
+                fxImports_[lane].reuse(batch->fx.color && batch->fx.colorPair);
                 if(batch->fx.color && batch->fx.info.sequence==batch->matched.info.sequence &&
                    batch->fx.read(device,ctx,effect,&fxImports_[lane])) {
                     incomingStats_.fxRead=true;
                     if(batch->fx.colorPair) {
                         nextLight_.opaqueColor=std::move(effect.opaqueColor);
                         nextLight_.surfaceColor=std::move(effect.surfaceColor);
+                        // The separation lets go of a mark's two pictures, so the
+                        // next scene writes into them again. A run that is no
+                        // longer there gives its pictures back.
+                        for(unsigned i=0;i<GroundMarks::limit;++i)
+                            markImports_[lane][i].reuse(i<batch->marks.count);
                         for(unsigned i=0;i<batch->marks.count;++i) {
                             Sample mark;
                             if(batch->marks.runs[i].info.sequence!=batch->matched.info.sequence ||
@@ -410,6 +442,10 @@ class Eyes {
                             nextLight_.markAfter[at]=std::move(mark.surfaceColor);
                         }
                         incomingStats_.marksRead=nextLight_.marks;
+                        unsigned made=0;
+                        for(const auto& both:fxImports_) made+=both.color.made+both.depth.made;
+                        for(const auto& runs:markImports_) for(const auto& both:runs) made+=both.color.made+both.depth.made;
+                        incomingStats_.picturesMade=made;
                     } else {
                     // Derive the game depth curve from the current
                     // calibrated meshes. Good Render's near and far
@@ -471,16 +507,18 @@ class Eyes {
                 auditBuild_=GetTickCount64();
 #endif
                 pending_=std::async(std::launch::async,[dev,clip,programs=programs_,positions=pendingSurfaces_.positions,
-                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_)
+                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_),built=&buildMs_
 #ifdef GW2VR_EYE_AUDIT
                     ,finished=&auditFinished_
 #endif
                 ]() mutable {
+                    const auto from=monotonicMs();
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
+                    built->store(float(monotonicMs()-from),std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif
@@ -632,6 +670,7 @@ public:
         record_.abort();
         solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
+        for(auto& picture:own_) picture={};
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
@@ -714,9 +753,10 @@ public:
                             incomingStats_.surfaceSubmitted=surfaceReplay_.submitted;
                         } catch(...) {coverage=nullptr;}
                         stage(4);
-                        auto* native=coverage?surfaceReplay_.nativeDepth():nullptr;
-#ifdef GW2VR_EYE_AUDIT
-                        if(coverage) coverageSequence_=building_;
+                        // Read once per scene. Off: no see-through effect is drawn
+                        // again, each stays as the game painted it (the route of a
+                        // scene whose effects cannot be linked).
+                        auto* native=coverage && switches::nativeEffects.on()?surfaceReplay_.nativeDepth():nullptr;
                         const auto& mask=result->surfaceMask();
                         for(size_t i=0;i<surfaces.packet->surfaces.size();++i) {
                             const auto& s=surfaces.packet->surfaces[i];
@@ -725,6 +765,8 @@ public:
                             else if(!native || i>=mask.size() || !mask[i]) ++incomingStats_.linkFallback;
                             else ++incomingStats_.nativeReady;
                         }
+#ifdef GW2VR_EYE_AUDIT
+                        if(coverage) coverageSequence_=building_;
                         if(building_%18==1) {
                             FILE* fp=nullptr;
                             const auto& errors=result->surfaceErrors();
@@ -863,6 +905,7 @@ public:
                         sequence_=building_;stats_=incomingStats_;
                         stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
+                        lastImport_.build=buildMs_.load(std::memory_order_relaxed);
 #ifdef GW2VR_EYE_AUDIT
                         if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {
                             FILE* file=nullptr;
@@ -1004,6 +1047,9 @@ public:
             lastImport_.evidence.poses=live_->poseTravel();
             const auto m=live_->poseMotion();
             lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed,{},live_->poseShown()};
+            static_assert(PoseBlend::whys==8,"MotionEvidence::why");
+            for(unsigned i=0;i<PoseBlend::whys;++i) lastImport_.evidence.motion.why[i]=m.why[i];
+            lastImport_.evidence.motion.alone=m.alone;lastImport_.evidence.motion.stopped=m.stopped;
         }
         const bool allowShadows=chase && shadowScenery;
         shadowPair_=allowShadows && observer_.valid ? casters_.usable(anchor_,now) : 0;
@@ -1098,6 +1144,27 @@ public:
     std::function<void(ID3D11ShaderResourceView*)> beforeWater;
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
+    // The last pass of the world, the display response, reads the whole eye
+    // and writes it again. In the headset picture itself that takes a copy
+    // of the eye to read from. From a picture of the add-on's own it goes
+    // straight into the headset picture, as a scaled world already does
+    // (LitStereoTests finishRoutes: the same colours). That picture has no
+    // fixed type, so display-encoded materials need no copies either,
+    // whatever kind of picture the headset software hands out. Eyes of one
+    // size share one picture.
+    WorldSurface own_[2];
+    unsigned ownResolves_{};
+    WorldSurface::Target ownPicture(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,unsigned index) noexcept {
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        rt->GetDesc(&view);
+        if(view.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice || index>=2) return {};
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        ctx->GetDevice(&device);
+        const EyeSizePair sizes{{{w,h},{w,h}}};
+        unsigned use=index;
+        for(unsigned k=0;k<2;++k) if(const auto t=own_[k].get(0);t.view && t.size==sizes.eye[0]) {use=k;break;}
+        return own_[use].prepare(device.Get(),view.Format,sizes) ? own_[use].get(0) : WorldSurface::Target{};
+    }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
               const Sample* pointer=nullptr,float eyeOffset=0,
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
@@ -1107,6 +1174,13 @@ public:
         if(index>=2) return;
         auto* display=rt;
         const UINT outputW=w,outputH=h;
+#ifndef GW2VR_EYE_AUDIT // the audit records the eye before its display response, in place
+        if(!scene.view && ownWorld.load(std::memory_order_relaxed) && switches::ownPicture.on() && mode_ && hasLighting &&
+           lit_.canResolve() && lit_.grades(lighting_)) {
+            scene=ownPicture(ctx,rt,w,h,index);
+            ownResolves_+=scene.view!=nullptr;
+        }
+#endif
         if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
@@ -1473,6 +1547,7 @@ public:
 #endif
         }
         passMark(12,index);
+        bool smooth=smoothEdges.load(std::memory_order_relaxed),smoothed=false;
         if(scene.view) {
             // Preserve the world-sized intermediate even if the submitted
             // eye is larger. Arming the recorder must not change quality.
@@ -1483,6 +1558,17 @@ public:
                 parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
                     lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),scene.view,
                     nullptr,nullptr,&lit_.lightObservations());
+            }
+            // A world drawn smaller than the eye is smoothed before it is
+            // enlarged. Enlarged, each step of a staircase is several
+            // soft pixels wide, which no longer counts as an edge, and
+            // the passes would run on all pixels of the eye for nothing.
+            if(smooth && (w!=outputW || h!=outputH)) {
+                smoothed=edges_.apply(ctx,rt);
+                ++(smoothed?edgesSmoothed:edgesRefused);
+                if(smoothed) ++edgesBeforeEnlarging;
+                smoothMark();
+                smooth=false;
             }
             lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
             rt=display;w=outputW;h=outputH;
@@ -1499,6 +1585,12 @@ public:
             }
         }
         passMark(13,index);
+        // The world is finished and the interface not yet drawn: its
+        // letters must stay as sharp as they are.
+        if(smooth) {
+            ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
+            smoothMark();
+        }
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT
         audit_.step(ctx,rt,index,"graded");

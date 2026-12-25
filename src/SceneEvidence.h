@@ -44,8 +44,11 @@ struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
     float displacement{},degrees{};
     // How far the camera's pivot in the draws is from the reported player.
-    // The two reports can be a tick apart while he runs. Only measured.
+    // The two reports can be a tick apart while he runs. Only measured,
+    // unless `behind`: the draws are of the last camera report or of a tick
+    // between it and this one, and the pivot is his own way back to there.
     float pivot[3]{};
+    unsigned behind{};
     TravelEvidence travel;
     // The draws agree on a view that the reported camera cannot explain, and
     // how many of those scenes were not shown.
@@ -82,6 +85,9 @@ struct InputEvidence {
         uint64_t historyIndices{},outsideIndices{};
         // What one eye asks of the driver, and the time spent recording it.
         unsigned draws{},direct{},geometry{},retained{},late{};
+        // Whole eye pictures copied because the headset picture has a fixed
+        // type (see PlainView.h). Solid and late pass, not the water pass.
+        unsigned copies{},saved{};
         uint64_t indices{};
         float record{},peak{};
         template<class Work> void issue(const Work& now,const Work& before,bool after) noexcept {
@@ -89,6 +95,7 @@ struct InputEvidence {
             const float ms=float(now.cpuMs-before.cpuMs);
             draws+=n;direct+=now.direct-before.direct;geometry+=now.geometry-before.geometry;
             retained+=now.merged-before.merged;indices+=now.indices-before.indices;
+            copies+=now.eyeCopies-before.eyeCopies;saved+=now.eyeCopiesSaved-before.eyeCopiesSaved;
             if(after) late+=n;
             record+=ms;peak=record;
         }
@@ -112,6 +119,7 @@ struct InputEvidence {
             eye[i].outsideIndices+=e.eye[i].outsideIndices;
             eye[i].draws+=e.eye[i].draws;eye[i].direct+=e.eye[i].direct;eye[i].geometry+=e.eye[i].geometry;
             eye[i].retained+=e.eye[i].retained;eye[i].late+=e.eye[i].late;eye[i].indices+=e.eye[i].indices;
+            eye[i].copies+=e.eye[i].copies;eye[i].saved+=e.eye[i].saved;
             eye[i].record+=e.eye[i].record;eye[i].peak=std::max(eye[i].peak,e.eye[i].peak);
         }
     }
@@ -180,7 +188,12 @@ struct MotionEvidence {
     unsigned swayed{};
     PlayerSpread spread;
     ShownEvidence shown;
+    // His own parts that did not glide into a new pose, by PoseBlend::Why,
+    // those left to themselves, and the poses in which one stopped the rest.
+    unsigned why[8]{},alone{},stopped{};
     void add(const MotionEvidence& m) noexcept {
+        for(unsigned i=0;i<8;++i) why[i]+=m.why[i];
+        alone+=m.alone;stopped+=m.stopped;
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
         refused+=m.refused;ms+=m.ms;

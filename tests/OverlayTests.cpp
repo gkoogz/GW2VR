@@ -2,6 +2,7 @@
 #include "NativeStereo.h"
 #include "BoomProbe.h"
 #include <cstdio>
+#include <string>
 #include <cmath>
 
 namespace {
@@ -81,6 +82,95 @@ struct Fixture {
         sampler.ComparisonFunc=D3D11_COMPARISON_NEVER;
         sampler.MaxAnisotropy=1;
         return s;
+    }
+    // What the game's own device shows of a sheet over the ground, both
+    // drawn once from the camera with the source's depth test.
+    unsigned gameShows(const Snapshot& ground,const Snapshot& top,bool strict) {
+        ComPtr<ID3D11VertexShader> v;
+        ComPtr<ID3D11PixelShader> p;
+        ComPtr<ID3D11InputLayout> layout;
+        const auto pixel=compile("cbuffer C:register(b0){float4 c;} float4 main():SV_Target{return float4(c.z*2,0,1-c.z*2,1);}","ps_5_0");
+        const D3D11_INPUT_ELEMENT_DESC position{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
+        check(dev->CreateVertexShader(vs->code.data(),vs->code.size(),nullptr,&v),"Game vertex program");
+        check(dev->CreatePixelShader(pixel.data(),pixel.size(),nullptr,&p),"Game pixel program");
+        check(dev->CreateInputLayout(&position,1,vs->code.data(),vs->code.size(),&layout),"Game layout");
+        D3D11_DEPTH_STENCIL_DESC z{};
+        z.DepthEnable=TRUE;z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;z.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        ComPtr<ID3D11DepthStencilState> solid,readOnly;
+        check(dev->CreateDepthStencilState(&z,&solid),"Game depth");
+        z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        if(strict) z.DepthFunc=D3D11_COMPARISON_LESS;
+        check(dev->CreateDepthStencilState(&z,&readOnly),"Game read-only depth");
+        const float clear[4]{};
+        ctx->ClearRenderTargetView(target.Get(),clear);
+        ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        ctx->OMSetRenderTargets(1,target.GetAddressOf(),depth.Get());
+        ctx->OMSetBlendState(nullptr,nullptr,~0u);
+        D3D11_RASTERIZER_DESC both{};
+        both.FillMode=D3D11_FILL_SOLID;both.CullMode=D3D11_CULL_NONE;both.DepthClipEnable=TRUE;
+        ComPtr<ID3D11RasterizerState> sides;
+        check(dev->CreateRasterizerState(&both,&sides),"Game raster state");
+        ctx->RSSetState(sides.Get());
+        const D3D11_VIEWPORT vp{0,0,float(width),float(width),0,1};
+        ctx->RSSetViewports(1,&vp);
+        ctx->IASetInputLayout(layout.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(v.Get(),nullptr,0);
+        ctx->PSSetShader(p.Get(),nullptr,0);
+        ctx->GSSetShader(nullptr,nullptr,0);
+        for(const auto* s:{&ground,&top}) {
+            float coeff[4];
+            std::memcpy(coeff,s->cb.data(),sizeof(coeff));
+            coeff[2]=s==&top?.25f:0.f; // the sheet paints the red that tinted() counts
+            D3D11_BUFFER_DESC d{};
+            D3D11_SUBRESOURCE_DATA data{};
+            ComPtr<ID3D11Buffer> vb,ib,cb;
+            d.ByteWidth=UINT(s->vb.size());d.BindFlags=D3D11_BIND_VERTEX_BUFFER;data.pSysMem=s->vb.data();
+            check(dev->CreateBuffer(&d,&data,&vb),"Game vertices");
+            d.ByteWidth=UINT(s->indices.size()*sizeof(s->indices[0]));d.BindFlags=D3D11_BIND_INDEX_BUFFER;data.pSysMem=s->indices.data();
+            check(dev->CreateBuffer(&d,&data,&ib),"Game indices");
+            d.ByteWidth=sizeof(coeff);d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;data.pSysMem=coeff;
+            check(dev->CreateBuffer(&d,&data,&cb),"Game constants");
+            const UINT stride=12,offset=0;
+            ctx->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+            ctx->IASetIndexBuffer(ib.Get(),sizeof(s->indices[0])==4?DXGI_FORMAT_R32_UINT:DXGI_FORMAT_R16_UINT,0);
+            ctx->VSSetConstantBuffers(0,1,cb.GetAddressOf());
+            ctx->PSSetConstantBuffers(0,1,cb.GetAddressOf());
+            ctx->OMSetDepthStencilState(s==&top?readOnly.Get():solid.Get(),0);
+            ctx->DrawIndexed(UINT(s->indices.size()),0,0);
+        }
+        ID3D11Buffer* none=nullptr;
+        ctx->VSSetConstantBuffers(0,1,&none);
+        ctx->PSSetConstantBuffers(0,1,&none);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ctx->OMSetDepthStencilState(nullptr,0);
+        ctx->RSSetState(nullptr);
+        return tinted(output.Get());
+    }
+    // A sheet at one height under the camera, from x0 to x1 and z0 to z1.
+    Snapshot sheet(float y,float x0,float x1,float z0,float z1,UINT color,OverlayBlend mode) {
+        auto s=panel(1,color,mode);
+        const float xyz[]={x0,y,z0,x1,y,z0,x1,y,z1,x0,y,z1};
+        std::memcpy(s.vb.data(),xyz,sizeof(xyz));
+        return s;
+    }
+    // Pixels of the private picture that a half see-through red sheet tinted.
+    unsigned tinted(ID3D11Texture2D* input) {
+        D3D11_TEXTURE2D_DESC d{};
+        input->GetDesc(&d);
+        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> stage;
+        check(dev->CreateTexture2D(&d,nullptr,&stage),"Sheet probe");
+        ctx->CopyResource(stage.Get(),input);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&m),"Sheet readback");
+        unsigned n{};
+        for(UINT y=0;y<d.Height;++y) for(UINT x=0;x<d.Width;++x) {
+            const BYTE* p=static_cast<const BYTE*>(m.pData)+y*m.RowPitch+x*4;
+            if(p[2]>=100 && p[2]<=156) ++n;
+        }
+        ctx->Unmap(stage.Get(),0);
+        return n;
     }
     UINT centre(ID3D11Resource* input,DXGI_FORMAT format,UINT row=width/2) {
         D3D11_TEXTURE2D_DESC d{};
@@ -225,15 +315,211 @@ struct Fixture {
         ctx->ClearRenderTargetView(target.Get(),particle);
         const auto& marks=batch.marks();
         expect(marks.draws==2 && marks.count==1,"Two consecutive marks did not form one run");
+        expect(marks.copies==2,"A run of marks copied the picture more than twice");
+        {
+            // A see-through draw that shows only BEHIND the scenery, or is not
+            // made of whole triangles, is no candidate for the eyes. Each is
+            // counted by its reason; solid scenery is not counted at all.
+            const auto& turned=batch.surfaceRefusals();
+            auto behind=test;
+            behind.DepthFunc=D3D11_COMPARISON_GREATER_EQUAL;
+            auto writes=test;
+            writes.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+            ComPtr<ID3D11DepthStencilState> hidden,solid;
+            check(dev->CreateDepthStencilState(&behind,&hidden),"behind test");
+            check(dev->CreateDepthStencilState(&writes,&solid),"solid test");
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->OMSetDepthStencilState(solid.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,36,0,0,0,0);
+            batch.captureSurface(ctx.Get(),width,width,35,0,0,0,0);
+            const bool none=!turned[SurfaceRefusal::Comparison] && !turned[SurfaceRefusal::Shape];
+            ctx->OMSetDepthStencilState(hidden.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,36,0,0,0,0);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            batch.captureSurface(ctx.Get(),width,width,35,0,0,0,0);
+            std::printf("Turned away: comparison %u, shape %u.\n",turned[SurfaceRefusal::Comparison],turned[SurfaceRefusal::Shape]);
+            if(single) expect(none && turned[SurfaceRefusal::Comparison]==1 && turned[SurfaceRefusal::Shape]==1,
+                              "A see-through draw turned away from the eyes was not counted by its reason");
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+        }
+        {
+            // A sheet laid on the ground is pushed towards the eye. No mark.
+            D3D11_RASTERIZER_DESC lifted{};
+            lifted.FillMode=D3D11_FILL_SOLID;lifted.CullMode=D3D11_CULL_NONE;lifted.DepthClipEnable=TRUE;lifted.DepthBias=-4;
+            ComPtr<ID3D11RasterizerState> sheet,before;
+            check(dev->CreateRasterizerState(&lifted,&sheet),"biased raster");
+            ctx->RSGetState(&before);
+            ctx->RSSetState(sheet.Get());
+            batch.observeMarks(ctx.Get(),width,width,21,false);
+            expect(marks.draws==2 && marks.count==1,"A biased sheet became a mark or cut the run twice");
+            // What the check costs on every draw of the game's scene: one
+            // question about the depth state, for solid and see-through alike.
+            auto solid=test;
+            solid.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+            ComPtr<ID3D11DepthStencilState> writing;
+            check(dev->CreateDepthStencilState(&solid,&writing),"depth write");
+            constexpr int rounds=200000;
+            double cost[2]{};
+            for(int kind=0;kind<2;++kind) {
+                ctx->OMSetDepthStencilState(kind?tested.Get():writing.Get(),0);
+                LARGE_INTEGER a,b,f;
+                QueryPerformanceFrequency(&f);QueryPerformanceCounter(&a);
+                for(int i=0;i<rounds;++i) batch.observeMarks(ctx.Get(),width,width,36,false);
+                QueryPerformanceCounter(&b);
+                cost[kind]=1e9*double(b.QuadPart-a.QuadPart)/double(f.QuadPart)/rounds;
+            }
+            std::printf("Ground mark check for one draw: %.0f ns where it writes depth, %.0f ns where it is see-through.\n",cost[0],cost[1]);
+            ctx->RSSetState(before.Get());
+        }
         Sample pair;
         expect(marks.runs[0].read(dev.Get(),ctx.Get(),pair),"Mark colours were not published");
         ComPtr<ID3D11Resource> a,b;
         pair.opaqueColor->GetResource(&a);pair.surfaceColor->GetResource(&b);
         expect(centre(a.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
                centre(b.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"A run of marks holds the wrong colours");
+        {
+            // A run that is cut off: the game goes back to solid scenery while
+            // a mark is open. The half-written pair must not reach the eyes,
+            // and the next run publishes as usual with two copies.
+            ctx->OMSetDepthStencilState(noTest.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            expect(marks.copies==3 && marks.count==1,"A second run did not open");
+            for(int i=0;i<64;++i) batch.observeOpaque(target.Get());
+            expect(!marks.count && !marks.copies && !marks.draws,"A run cut off by solid scenery was kept");
+            Sample lost;
+            expect(!marks.runs[0].read(dev.Get(),ctx.Get(),lost),"A cut-off run left a pair for the eyes");
+            const float ground[]{0,0,1,1};
+            ctx->ClearRenderTargetView(target.Get(),ground);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            // The rig's census, switched to 0 for this pass: one line per draw.
+            expect(LiveSwitch::set("effect-census",false),"The effect census has no switch");
+            batch.observeBlend(ctx.Get(),width,width);
+            ctx->OMSetDepthStencilState(noTest.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            ctx->ClearRenderTargetView(target.Get(),purple);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            expect(marks.draws==1 && marks.count==1 && marks.copies==2,"The run after a cut-off one was not published with two copies");
+            {
+                auto& census=batch.census();
+                const auto& rows=census.rows();
+                expect(census.active() && rows.size()==2,"The census did not note each draw of the see-through pass once");
+                expect(rows[0].mark && !rows[0].depthOn && rows[0].n==36 && rows[0].sceneTarget && !rows[0].staged &&
+                       !rows[1].mark && rows[1].depthOn && !rows[1].depthWrite && rows[1].depthFunc==D3D11_COMPARISON_LESS_EQUAL,
+                       "The census holds another state than the game bound for a mark and a sheet");
+                char folder[MAX_PATH]{};
+                GetTempPathA(MAX_PATH,folder);
+                const auto path=std::string(folder)+"gw2vr-census-test-"+std::to_string(GetCurrentProcessId())+".txt";
+                DeleteFileA(path.c_str());
+                expect(census.write(path) && !census.active(),"The census was not written");
+                std::string text;
+                FILE* file=nullptr;
+                if(!fopen_s(&file,path.c_str(),"rb") && file) {
+                    char part[4096];
+                    for(size_t got;(got=std::fread(part,1,sizeof part,file))>0;) text.append(part,got);
+                    std::fclose(file);
+                }
+                DeleteFileA(path.c_str());
+                expect(text.find(": 2 draws after the solid picture")!=std::string::npos &&
+                       text.find("0 n=36 direct=0")!=std::string::npos && text.find("| mark=1 taken=0")!=std::string::npos &&
+                       text.find(" z=1/0/4 ")!=std::string::npos && text.find("| mark=0 taken=0")!=std::string::npos,
+                       "The written census does not hold the mark and the sheet");
+                LiveSwitch::set("effect-census",true);
+            }
+            Sample next;
+            expect(marks.runs[0].read(dev.Get(),ctx.Get(),next),"The run after a cut-off one cannot be read");
+            ComPtr<ID3D11Resource> first,second;
+            next.opaqueColor->GetResource(&first);next.surfaceColor->GetResource(&second);
+            expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
+                   centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"The run after a cut-off one holds the wrong colours");
+        }
+        {
+            // The eye side's private copies of a mark's two pictures are made
+            // once and written again for each later scene, unless a scene
+            // still shows them: then that scene keeps its own.
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=d.Height=width;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> picture[2];
+            ComPtr<ID3D11RenderTargetView> paint[2];
+            for(int i=0;i<2;++i) {
+                check(dev->CreateTexture2D(&d,nullptr,&picture[i]),"mark picture");
+                check(dev->CreateRenderTargetView(picture[i].Get(),nullptr,&paint[i]),"mark picture view");
+            }
+            const float colour[3][4]{{1,0,0,1},{0,1,0,1},{0,0,1,1}};
+            const UINT value[3]{0xffff0000,0xff00ff00,0xff0000ff};
+            FrameInfo info{};info.width=info.height=width;info.lens={1,1};info.zFar=100;
+            FramePublisher publisher;
+            MatchedFrame::Imports cache;
+            cache.reuse(true);
+            Sample held;
+            for(int scene=0;scene<6;++scene) {
+                ctx->ClearRenderTargetView(paint[0].Get(),colour[scene%3]);
+                ctx->ClearRenderTargetView(paint[1].Get(),colour[(scene+1)%3]);
+                MatchedFrame frame;
+                Sample mark;
+                expect(publisher.capture(ctx.Get(),picture[0].Get(),picture[1].Get(),info,frame,true) &&
+                       frame.read(dev.Get(),ctx.Get(),mark,&cache),"A pair of mark pictures was not handed over");
+                ComPtr<ID3D11Resource> first,second;
+                mark.opaqueColor->GetResource(&first);mark.surfaceColor->GetResource(&second);
+                expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[scene%3] &&
+                       centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[(scene+1)%3],
+                       "A mark picture written again holds another scene's colours");
+                // Scenes 0 to 3 share one pair. Scene 3 is kept by a reader, so
+                // scene 4 gets its own, and scene 5 writes into that again.
+                const unsigned made=scene<4?1u:2u;
+                expect(cache.color.made==made && cache.depth.made==made,"Mark pictures were made anew although the last were free, or shared although held");
+                if(scene==3) held=mark;
+            }
+            ComPtr<ID3D11Resource> first,second;
+            held.opaqueColor->GetResource(&first);held.surfaceColor->GetResource(&second);
+            expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[0] &&
+                   centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[1],"A scene's mark pictures were overwritten while it still showed them");
+            cache.reuse(false);
+            expect(!cache.color.keeps() && !cache.depth.keeps(),"A run that ended kept its pictures");
+            std::printf("Mark pictures on the eye side: %u made for 6 scenes (was 6), one of them because a scene still held the last.\n",cache.color.made);
+            if(single) {
+                // The price of making them anew, at the monitor's size, old and
+                // new by turns in the same minute. Processor time of the calls
+                // with the driver's queue flushed, not the card's time.
+                d.Width=2560;d.Height=1440;
+                ComPtr<ID3D11Texture2D> large[2];
+                check(dev->CreateTexture2D(&d,nullptr,&large[0]),"large mark picture");
+                check(dev->CreateTexture2D(&d,nullptr,&large[1]),"large mark picture");
+                info.width=d.Width;info.height=d.Height;
+                FramePublisher big;
+                MatchedFrame::Imports lane[2];
+                lane[1].reuse(true);
+                std::vector<double> cost[2];
+                LARGE_INTEGER f;
+                QueryPerformanceFrequency(&f);
+                for(int round=0;round<4;++round) for(int kind=0;kind<2;++kind) {
+                    double sum=0;
+                    constexpr int reads=30;
+                    for(int i=0;i<reads;++i) {
+                        MatchedFrame frame;
+                        expect(big.capture(ctx.Get(),large[0].Get(),large[1].Get(),info,frame,true),"large pair");
+                        ctx->Flush();
+                        LARGE_INTEGER a,b;
+                        QueryPerformanceCounter(&a);
+                        {
+                            Sample mark;
+                            expect(frame.read(dev.Get(),ctx.Get(),mark,&lane[kind]),"large pair read");
+                        }
+                        ctx->Flush();
+                        QueryPerformanceCounter(&b);
+                        sum+=1e6*double(b.QuadPart-a.QuadPart)/double(f.QuadPart);
+                    }
+                    cost[kind].push_back(sum/reads);
+                }
+                for(auto& c:cost) std::sort(c.begin(),c.end());
+                std::printf("Reading a pair of 2560 x 1440 mark pictures, microseconds per scene over 4 turns each: made anew least %.0f median %.0f, written again least %.0f median %.0f.\n",
+                            cost[0][0],.5*(cost[0][1]+cost[0][2]),cost[1][0],.5*(cost[1][1]+cost[1][2]));
+            }
+        }
         ID3D11ShaderResourceView* none=nullptr;
         ctx->PSSetShaderResources(12,1,&none);
-        std::puts("PASS: ground marks isolated between particles, screen passes refused.");
+        std::puts("PASS: ground marks isolated between particles, screen passes refused, a cut-off run dropped.");
     }
     void privateLayer() {
         auto v=compile(R"(float4 main(uint id:SV_VertexID):SV_Position {
@@ -491,6 +777,43 @@ struct Fixture {
             if(!sample || sample!=depthBits) std::fprintf(stderr,"depth %x expected %x eye %.3f\n",sample,depthBits,offset);
             expect(sample && sample==depthBits,"Overlay changed eye depth");
           }
+        }
+        // A ring laid flat on the ground (Chaos Storm) as a see-through sheet in
+        // the plane of solid paving, tested against the depth and writing
+        // none. The eyes draw both again from other places. A sheet drawn
+        // with the ground's own corners, or lifted off it, must fare there
+        // as it does in the game.
+        for(bool whole:{false,true}) for(bool strict:{false,true}) {
+            auto ground=sheet(-1,-2,2,1.5f,8,0xffff0000,OverlayBlend::None);
+            auto lying=sheet(-1,-.5f,.5f,2.5f,4,0x800000ff,OverlayBlend::Alpha);
+            auto lifted=sheet(-.999f,-.5f,.5f,2.5f,4,0x800000ff,OverlayBlend::Alpha);
+            if(whole) {
+                lying=sheet(-1,-2,2,1.5f,8,0x800000ff,OverlayBlend::Alpha);
+                lifted=sheet(-.999f,-2,2,1.5f,8,0x800000ff,OverlayBlend::Alpha);
+            }
+            lying.strictDepth=lifted.strictDepth=strict;
+            const unsigned game[2]{gameShows(ground,lying,strict),gameShows(ground,lifted,strict)};
+            mesh.parts={{0,source},{1,source}};
+            unsigned shown[2]{},least=~0u;
+            for(int which:{0,1}) {
+                NativeStereo floor;
+                floor.init(dev.Get(),{ground,which?lifted:lying},mesh);
+                expect(floor.count()==2 && floor.overlayDraws()==1,"A sheet on the ground was not prepared");
+                for(float offset:{0.f,-.032f,.032f,.2f}) for(float height:{0.f,.3f}) {
+                    Eye eye;eye.position[0]=offset;eye.position[1]=height;
+                    floor.draw(ctx.Get(),target.Get(),width,width,eye,false,false,true);
+                    const auto n=tinted(output.Get());
+                    shown[which]+=n;
+                    if(!which) least=std::min(least,n);
+                }
+            }
+            std::printf("Sheet on the ground%s, source test %s: %u pixels lying in the plane, %u lifted 1 mm, least in one view %u. The game's device from its own camera: %u and %u.\n",
+                        whole?" with the ground's own corners":"",strict?"LESS":"LESS_EQUAL",shown[0],shown[1],least,game[0],game[1]);
+            // With other corners the game's own device loses the lying sheet too
+            // (depth fight), so no game art is made that way: reported only.
+            expect(shown[1]>=(whole?30000u:1600u) && game[1]>=(whole?3000u:200u),"A sheet lifted off the ground was lost");
+            if(whole) expect(strict ? !shown[0] && !game[0] : shown[0]*1000>=shown[1]*995 && game[0]==game[1],
+                             "A sheet with the ground's own corners fared differently in the eyes than in the game");
         }
         auto shine=panel(1,0xff000080,OverlayBlend::Captured);
         auto tint=panel(1,0xff808080,OverlayBlend::Captured);

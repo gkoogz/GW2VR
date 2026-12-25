@@ -1215,7 +1215,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
 }
 // The rates of a real session on a real GPU. Everybody walks, the game is
 // uneven and answers late. Several windows give stable shares.
-struct Live {unsigned refresh{},windows{1};} live;
+struct Live {unsigned refresh{},windows{1};} liveRun; // not "live": vr::live holds the rig switches
 void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outfit outfit,unsigned postHz) {
     auto host=std::make_unique<Host>(gpu,outfit);
     std::printf("Character fixture. Parts %u, streamed %u, vertex bytes %u.\n",
@@ -1245,7 +1245,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
             if(remaining>0)postInterval(unsigned(remaining));
             next=Clock::now()+std::chrono::microseconds((1000000+postHz-1)/postHz);
             // A frame can take 7 ms more or less, always in the same order.
-            if(live.refresh)next+=std::chrono::microseconds(int(host->serial*2654435761u>>18)%14001-7000);
+            if(liveRun.refresh)next+=std::chrono::microseconds(int(host->serial*2654435761u>>18)%14001-7000);
         }
         auto& h=*host;
         const float phase=.054f*h.serial;
@@ -1277,7 +1277,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
         }
         ++posts;
         const auto report=h.xr.status().pacing;
-        if(report.serial!=warmup || GetTickCount64()-started>16000+5500*(live.windows-1)) {
+        if(report.serial!=warmup || GetTickCount64()-started>16000+5500*(liveRun.windows-1)) {
             const auto& a=report.evidence.actor;
             const auto& travel=report.evidence.poses;
             if(strafe!=StrafeCase::Off) {
@@ -1320,10 +1320,10 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                     vr::test::Producer::ms/std::max(1u,posts),vr::test::Producer::cycles/1000/std::max(1u,posts),posts);
                 vr::test::Producer::ms=vr::test::Producer::cycles=0;posts=0;
                 // At real rates none of his poses waits for the crowd.
-                if(live.refresh && report.serial) expect(20*lane.count(vr::PoseJournal::Held)<=lane.total(),"His pose was held for an unread scene");
+                if(liveRun.refresh && report.serial) expect(20*lane.count(vr::PoseJournal::Held)<=lane.total(),"His pose was held for an unread scene");
             }
             expect(report.poseIntervals && report.poseChanges && !a.reversed,"Invalid actor timing");
-            if(report.serial && report.serial<=(live.refresh?live.windows:!warmup)) {
+            if(report.serial && report.serial<=(liveRun.refresh?liveRun.windows:!warmup)) {
                 warmup=report.serial;
                 postBase=h.serial;
                 h.poseFrames=h.shifted=0;
@@ -1413,7 +1413,7 @@ int main(int argc,char** argv) try {
     if(argc==6 && !std::strcmp(argv[1],"--player-live")) {
         for(int i=0;i<4;++i) given[i]=std::atoi(argv[2+i]);
         expect(given[2]>=5 && given[2]<=120 && given[3]>=4 && given[3]<=100,"Expected delays in ms, game Hz and refresh ms");
-        live={unsigned(given[3]),4};
+        liveRun={unsigned(given[3]),4};
         argc=2;
     }
     // WARP-only integration fixture for the actual producer, worker and
@@ -1492,18 +1492,21 @@ int main(int argc,char** argv) try {
             visible.eye(eye,bytes,w,h,pitch);
         });
     }
-    const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off ||
+    // The same run with the edges of the finished eyes smoothed.
+    const bool edges=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-edges");
+    vr::lab::smoothEdges=edges;
+    const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off || edges ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
-    const bool native=argc==2 && (live.refresh || !std::strcmp(argv[1],"--player-hardware"));
-    if(live.refresh) {
+    const bool native=argc==2 && (liveRun.refresh || !std::strcmp(argv[1],"--player-hardware"));
+    if(liveRun.refresh) {
         vr::test::sceneDelayMs=given[0];vr::test::poseDelayMs=given[1];postHz=given[2];
         vr::test::decodeDelayMs=12; // materials and textures of a full scene
         strafe=StrafeCase::MatchingOpaque;outfit={7,4,false,127,60,true};
         vr::lab::smoothCharacters=!raw;
-        fake::refreshEvery(live.refresh);
+        fake::refreshEvery(liveRun.refresh);
     }
     const bool actor=player || native;
-    expect(!postHz || live.refresh || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
+    expect(!postHz || liveRun.refresh || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
     const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
     const auto sample=[](const char* phase) {
         char line[320];
@@ -1522,6 +1525,12 @@ int main(int argc,char** argv) try {
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());
+    {
+        const auto smoothed=vr::lab::edgesSmoothed.load(),refused=vr::lab::edgesRefused.load();
+        if(edges) std::printf("Edges smoothed on %llu finished eyes, refused on %llu.\n",smoothed,refused);
+        expect(edges ? smoothed>0 && !refused : !smoothed && !refused,
+               edges ? "The finished eyes were not smoothed" : "Edges were smoothed without the switch");
+    }
     if(ledger::observer) {
         ledger::observer->stop();
         expect(!ledger::observer->stopped(),"worker failed during a Geometry transition");

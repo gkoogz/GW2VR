@@ -172,6 +172,67 @@ struct NameCoverTest {
             }
         }
         std::puts("PASS: names behind water, each eye with its own cover, on both threads.");
+        // The whole eye, water, name and display response, drawn in the
+        // headset picture and by way of the add-on's own world picture.
+        {
+            lab::hasLighting=true;
+            const auto bytes=[&](const Image& image) {
+                D3D11_TEXTURE2D_DESC t{};
+                image.texture->GetDesc(&t);
+                t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                ComPtr<ID3D11Texture2D> copy;
+                D3D11_MAPPED_SUBRESOURCE m{};
+                expect(SUCCEEDED(world->CreateTexture2D(&t,nullptr,&copy)),"Whole eye readback");
+                ctx->CopyResource(copy.Get(),image.texture.Get());
+                expect(SUCCEEDED(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m)),"Read whole eye");
+                std::vector<uint32_t> out(size_t(t.Width)*t.Height);
+                for(UINT y=0;y<t.Height;++y)
+                    std::memcpy(out.data()+size_t(y)*t.Width,static_cast<const uint8_t*>(m.pData)+size_t(m.RowPitch)*y,4*t.Width);
+                ctx->Unmap(copy.Get(),0);
+                for(auto& v:out) v&=0xffffff; // the headset ignores alpha, or the desk opening replaces it
+                return out;
+            };
+            float bend[28]{};
+            for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+            const Image curve(world,{7,1},DXGI_FORMAT_R32G32B32A32_FLOAT,bend);
+            const EyeExtent size{500,300};
+            HudDraw draw;Sample sample;
+            const auto pair=present(world,ctx,draw,sample);
+            std::vector<uint32_t> shot[3];
+            const unsigned before=eyes.ownResolves_;
+            for(int way=0;way<3;++way) {
+                // 0: no display response. 1: in the headset picture. 2: own picture.
+                eyes.lighting_.separated=way!=0;
+                eyes.lighting_.displayCurve=way?curve.view:nullptr;
+                lab::ownWorld=way==2;
+                const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
+                const Image out(world,size,format,old.data());
+                const auto e=eye(0);
+                eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                expect(eyes.ownResolves_-before==(way==2?1u:0u),"The own world picture was used at the wrong time");
+                shot[way]=bytes(out);
+            }
+            lab::ownWorld=true;
+            {   // A rig switches the own picture off while the game runs: the old route, the same eye.
+                expect(LiveSwitch::set("own-picture",false),"The own world picture has no switch");
+                eyes.lighting_.separated=true;eyes.lighting_.displayCurve=curve.view;
+                const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
+                const Image out(world,size,format,old.data());
+                const auto e=eye(0);
+                const unsigned own=eyes.ownResolves_;
+                eyes.draw(ctx,out.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                LiveSwitch::set("own-picture",true);
+                expect(eyes.ownResolves_==own,"The switched-off own world picture was still used");
+                expect(bytes(out)==shot[1],"The switched-off own world picture left another eye");
+            }
+            eyes.lighting_.separated=false;eyes.lighting_.displayCurve=nullptr;
+            size_t graded=0,differ=0;
+            for(size_t i=0;i<shot[1].size();++i) {graded+=shot[0][i]!=shot[1][i];differ+=shot[1][i]!=shot[2][i];}
+            std::printf("Whole eye with water and a name, %ux%u: display response changed %zu pixels, the own world picture %zu.\n",
+                        size.width,size.height,graded,differ);
+            expect(graded>1000,"The display response was not applied");
+            expect(!differ,"The own world picture changed the eye");
+        }
     }
 };
 } // namespace vr
@@ -1361,7 +1422,7 @@ void polishedPart(const Snapshot& solid) {
     expect(SUCCEEDED(game.gpu->CreateTexture2D(&d,&flat,&mask)) &&
            SUCCEEDED(game.gpu->CreateShaderResourceView(mask.Get(),nullptr,&maskView)),"Dye mask");
     d.Width=d.Height=8;d.ArraySize=6;d.MipLevels=4;d.Format=DXGI_FORMAT_BC1_UNORM;
-    d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+    d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;d.Usage=D3D11_USAGE_IMMUTABLE; // as the game's own files are
     // Green at the second level of every face, blue elsewhere.
     const uint8_t green[8]{0xe0,0x07,0xe0,0x07},blue[8]{0x1f,0,0x1f,0};
     uint8_t top[32];for(int i=0;i<4;++i) std::memcpy(top+8*i,blue,8);
@@ -1384,6 +1445,9 @@ void polishedPart(const Snapshot& solid) {
            exact->textures[5] && exact->textures[5]->cubeMips==2,"Solid polished material was simplified");
     auto count=capture.takeSubstitutes();
     expect(count.polished==1 && !count.simple && !count.missed,"Polished draw miscounted");
+    // What the game can't change is read back once, not for every capture.
+    const auto first=capture.keptImages();
+    capture.nextFrame();
     const auto clip=ClipSource::perspective(lens,1,n,f);
     SurfaceMesh mesh;mesh.parts={{0,clip}};
     auto centre=[&](std::shared_ptr<Material> m) {
@@ -1411,12 +1475,128 @@ void polishedPart(const Snapshot& solid) {
     };
     auto shown=centre(exact);
     expect(shown.g>200 && shown.r<20 && shown.b<20,"Wrong level or colour from the compressed cube");
+    // In the game a solid material also reads the light of its view at t14,
+    // at the pixel's own place. A polished one must keep its shader all the same.
+    {
+        auto lit=compile(R"(
+            Texture2D<float4> mask:register(t0);
+            TextureCube<float4> env:register(t5);
+            Texture2D<float4> light:register(t14);
+            SamplerState s:register(s0);
+            float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                float4 m=mask.Sample(s,uv);
+                return float4(env.SampleLevel(s,float3(uv.x-1.5,0,1),1).rgb*m.r*light.Sample(s,p.xy/512.0).rgb,1);
+            })","ps_5_0");
+        ComPtr<ID3D11PixelShader> own;
+        expect(SUCCEEDED(game.gpu->CreatePixelShader(lit->GetBufferPointer(),lit->GetBufferSize(),nullptr,&own)),"Lit polished shader");
+        capture.program(own.Get(),lit->GetBufferPointer(),lit->GetBufferSize());
+        D3D11_TEXTURE2D_DESC v{};
+        v.Width=v.Height=512;v.Format=DXGI_FORMAT_B8G8R8A8_UNORM;v.MipLevels=v.ArraySize=v.SampleDesc.Count=1;
+        v.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        const std::vector<uint32_t> white(512*512,0xffffffffu);
+        const D3D11_SUBRESOURCE_DATA all{white.data(),512*4,0};
+        ComPtr<ID3D11Texture2D> light;ComPtr<ID3D11ShaderResourceView> lightView;
+        expect(SUCCEEDED(game.gpu->CreateTexture2D(&v,&all,&light)) &&
+               SUCCEEDED(game.gpu->CreateShaderResourceView(light.Get(),nullptr,&lightView)),"Light of the view");
+        // The same picture at t13 first: that one is copied to memory, and
+        // this eye, which imports no shared light, can show it.
+        auto other=compile(R"(
+            Texture2D<float4> light:register(t13);
+            SamplerState s:register(s0);
+            float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {return light.Sample(s,p.xy/512.0+uv*.001);})","ps_5_0");
+        ComPtr<ID3D11PixelShader> aliased;
+        expect(SUCCEEDED(game.gpu->CreatePixelShader(other->GetBufferPointer(),other->GetBufferSize(),nullptr,&aliased)),"Second reader of the light");
+        capture.program(aliased.Get(),other->GetBufferPointer(),other->GetBufferSize());
+        MaterialCapture::Pending alias,pending;
+        c->PSSetShader(aliased.Get(),nullptr,0);c->PSSetSamplers(0,1,sampler.GetAddressOf());
+        c->PSSetShaderResources(13,1,lightView.GetAddressOf());
+        capture.sample(c,alias);
+        c->ClearState();
+        c->PSSetShader(own.Get(),nullptr,0);c->PSSetSamplers(0,1,sampler.GetAddressOf());
+        c->PSSetShaderResources(0,1,maskView.GetAddressOf());
+        c->PSSetShaderResources(5,1,cubeView.GetAddressOf());
+        c->PSSetShaderResources(14,1,lightView.GetAddressOf());
+        capture.sample(c,pending);
+        c->ClearState();game.wait();capture.resolve(c);
+        const auto kept=capture.take(c,pending,read);
+        std::printf("The cube of the place: kept images used %zu in the first capture and %zu in the next, %zu bytes not read back again. ",
+                    first,capture.keptImages(),capture.keptBytes());
+        expect(!first && capture.keptImages()==1 && capture.keptBytes()>=6*24 && kept && kept->textures[5]==exact->textures[5],
+               "An environment cube the game can't change was read back again");
+        count=capture.takeSubstitutes();
+        std::printf("A polished part that reads the light of its view: kept %u, missed %u, simplified %u. ",count.polished,count.missed,count.simple);
+        expect(kept && !kept->program->needsDiffuse && kept->program->cubes==(1u<<5) && kept->textures[5] &&
+               kept->textures[5]->cubeMips==2 && kept->textures[14] && kept->viewLight14 && !kept->screenInputs && !kept->refractive,
+               "A polished part that reads the light of its view was simplified");
+        expect(count.polished==1 && !count.simple && !count.missed,"Lit polished draw miscounted");
+        shown=centre(kept);
+        std::printf("In the eye %u/%u/%u.\n",shown.r,shown.g,shown.b);
+        expect(shown.g>200 && shown.r<20 && shown.b<20,"A lit polished part lost its cube in the eye");
+    }
     auto simple=run(nullptr);
     expect(simple && simple->program->needsDiffuse,"No fallback without the cube");
     count=capture.takeSubstitutes();
     expect(count.missed==1 && count.simple==1,"Fallback miscounted");
     shown=centre(simple);
     expect(std::abs(int(shown.r)-int(shown.b))<8 && shown.r>40,"Dye mask is still red");
+    // The log of a session has to say why a part is drawn simplified.
+    char causes[120];count.causes(causes,sizeof causes);
+    std::printf("A polished part without its cube: %s. ",causes);
+    expect(!std::strcmp(causes,"exact inputs missing 1"),"Wrong reason for the fallback");
+    char losses[120];count.losses(losses,sizeof losses);
+    std::printf("Its own material failed for: %s. ",losses);
+    expect(!std::strcmp(losses,"t5 1"),"The input that could not be copied is not named");
+    // Three tries in a row failed: the next draws don't pay for another.
+    for(int i=0;i<4;++i) run(nullptr);
+    count=capture.takeSubstitutes();
+    std::printf("Four more draws without the cube: tried %u, simplified %u. ",count.missed,count.simple);
+    expect(count.missed==2 && count.simple==4 && !count.polished,"A program whose inputs keep missing was tried on every draw");
+    // The next capture tries once, and the capture after the cube is back
+    // shows the part with its own look again.
+    capture.nextFrame();
+    run(nullptr);run(nullptr);run(nullptr);
+    count=capture.takeSubstitutes();
+    std::printf("Three draws in the next capture: tried %u. ",count.missed);
+    expect(count.missed==1 && count.simple==3 && !count.polished,"A program whose inputs keep missing is not tried once per capture");
+    capture.nextFrame();
+    auto back=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    std::printf("The cube is back in the capture after: kept %u, simplified %u.\n",count.polished,count.simple);
+    expect(back && !back->program->needsDiffuse && count.polished==1 && !count.simple && !count.missed,
+           "A polished part stayed simplified after its cube was back");
+    // A rig compares both looks and their cost in the same minute. The
+    // switch is read where a capture begins.
+    expect(LiveSwitch::set("own-material",false),"The game's own material has no switch");
+    auto during=run(cubeView.Get());
+    capture.nextFrame();
+    auto plain=run(cubeView.Get());
+    count=capture.takeSubstitutes();
+    LiveSwitch::set("own-material",true);
+    auto stillPlain=run(cubeView.Get());
+    capture.nextFrame();
+    auto own=run(cubeView.Get());
+    const auto after=capture.takeSubstitutes();
+    std::printf("Switch \"own-material\" off: kept %u, tried %u, simplified %u. On again: kept %u, simplified %u.\n",
+                count.polished,count.missed,count.simple,after.polished,after.simple);
+    expect(during && !during->program->needsDiffuse && plain && plain->program->needsDiffuse && count.polished==1 &&
+           count.simple==1 && !count.missed,"The switch did not choose the plain material from the next capture on");
+    expect(stillPlain && stillPlain->program->needsDiffuse && own && !own->program->needsDiffuse && after.polished==1 &&
+           after.simple==1 && !after.missed,"The switch did not bring the game's own material back");
+    auto looped=compile(R"(
+        Texture2D<float4> mask:register(t0);
+        SamplerState s:register(s0);
+        cbuffer lights:register(b0) {uint count;float3 tint[8];}
+        float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float3 sum=0;
+            [loop] for(uint i=0;i<count;++i) sum+=tint[i]*mask.SampleLevel(s,uv+i,0).rgb;
+            return float4(sum,1);
+        })","ps_5_0");
+    expect(SUCCEEDED(game.gpu->CreatePixelShader(looped->GetBufferPointer(),looped->GetBufferSize(),nullptr,ps.ReleaseAndGetAddressOf())),"Looped shader");
+    capture.program(ps.Get(),looped->GetBufferPointer(),looped->GetBufferSize());
+    run(nullptr);run(nullptr);
+    capture.takeSubstitutes().causes(causes,sizeof causes);
+    std::printf("Two draws of a program with a loop: %s.\n",causes);
+    expect(!std::strcmp(causes,"loop 2"),"A program with a loop is not named as the reason");
     std::puts("PASS: solid polished part keeps its shader and compressed cube, and a mask never reads as red.");
 }
 

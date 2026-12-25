@@ -19,7 +19,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("showIcon",&s.showIcon); at("iconPlace",&s.iconPlace); at("iconSlots",&s.iconSlots);
     at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
     at("performance",&s.performance); at("focusNotice",&s.focusNotice); at("flatNotice",&s.flatNotice);
-    at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle);
+    at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle); at("aimHold",&s.aimHold);
     at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery); at("shareGpu",&s.shareGpu);
     at("key.menu",&s.keys[size_t(KeyAction::Menu)]);
     at("key.recenter",&s.keys[size_t(KeyAction::Recenter)]);
@@ -32,7 +32,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
     at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
-    at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion);
+    at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion); at("smoothEdges",&s.smoothEdges);
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);
@@ -184,7 +184,7 @@ void Settings::clamp() {
     iconX=safe(iconX,-8000.f,8000.f,0.f);
     iconY=safe(iconY,-8000.f,8000.f,0.f);
     interfaceScale=safe(interfaceScale,.5f,4.f,1.f);
-    if(aimLead>2) aimLead=defaults.aimLead;
+    if(aimLead>3) aimLead=defaults.aimLead;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);
     cursorSpeed=safe(cursorSpeed,50.f,300.f,defaults.cursorSpeed);

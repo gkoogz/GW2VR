@@ -3,8 +3,62 @@
 #include "StereoPacing.h"
 #include "GamePostTiming.h"
 #include "OrbitCapture.h"
+#include "WorldPace.h"
+#include "StereoGpuTime.h"
+#include "EarlyFlush.h"
+#include "CornerLight.h"
+#include "FirstUse.h"
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <string>
 #include <iostream>
 namespace {
+// The owner's session of 24 December, 11:41:00, head thread on, 90 Hz: a
+// world pair measured 25.2 ms on the GPU, its stages 24.92 ms in the mean
+// and 11.31 ms at their cheapest, and the world came at 18.9 pairs a second.
+bool worldPace() {
+    const float refresh=11.11f;
+    vr::WorldPace pace;
+    // Unmeasured, the whole span counts as before: one pair every 50.4 ms.
+    if(pace.own()!=1 || std::abs(pace.interval(25.2f,refresh,0)-50.4f)>.01f)return false;
+    vr::GpuParts parts;
+    const float mean[]{0,.36f,1.46f,.26f,.51f,.05f,.41f,.18f,1.60f,2.72f,.19f,1.00f,.72f,4.91f,1.09f,3.23f,.65f,1.37f,.79f,2.83f,.54f,.03f};
+    const float quiet[]{0,.31f,1.16f,.11f,.41f,.05f,0,.03f,.33f,1.98f,.17f,.56f,.54f,4.16f,.05f,.05f,.27f,.22f,.11f,.55f,.22f,0};
+    for(unsigned i=0;i<22;++i) {parts.ms[i]=mean[i];parts.quiet[i]=quiet[i];}
+    // Too few timed pairs say nothing.
+    parts.pairs=7;pace.window(parts);
+    if(pace.own()!=1)return false;
+    parts.pairs=16;
+    for(unsigned i=0;i<6;++i)pace.window(parts);
+    // 11.28 of 24.90 ms were its own: a pair every 22.9 ms, not every 50.4.
+    if(std::abs(pace.own()-.46f)>.02f)return false;
+    const float after=pace.interval(25.2f,refresh,0);
+    if(after<22.f || after>24.f)return false;
+    // While the headset thread misses refreshes the old interval holds, and
+    // half of the room comes back with half of the easing.
+    if(std::abs(pace.interval(25.2f,refresh,2)-50.4f)>.5f)return false;
+    const float half=pace.interval(25.2f,refresh,1);
+    if(half<=after+10.f || half>=50.4f-10.f)return false;
+    // Never sooner than every second refresh, later while the headset
+    // thread misses, and never slower than ten pairs a second.
+    if(std::abs(pace.interval(8.f,refresh,0)-(2*refresh-1.5f))>.01f ||
+       std::abs(pace.interval(8.f,refresh,2)-(4*refresh-1.5f))>.01f ||
+       pace.interval(900.f,refresh,0)!=100.f)return false;
+    // One window of cheap runs must not be believed beyond the limit, and a
+    // GPU the world has to itself counts in full.
+    for(auto& v:parts.quiet)v*=.2f;
+    for(unsigned i=0;i<12;++i)pace.window(parts);
+    if(pace.own()<vr::WorldPace::least-.001f || pace.own()>vr::WorldPace::least+.01f)return false;
+    parts.quiet=parts.ms;
+    for(unsigned i=0;i<12;++i)pace.window(parts);
+    if(pace.own()<.99f)return false;
+    // A stage seen in one pair of sixteen is dearer at its cheapest than in
+    // the mean. That must never count as more than the whole span.
+    parts.quiet[15]=40.f;
+    for(unsigned i=0;i<4;++i)pace.window(parts);
+    return pace.own()<=1.f && pace.interval(25.2f,refresh,0)<=50.41f;
+}
 bool gamePostTiming() {
     vr::GamePostTiming timer;
     if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
@@ -129,6 +183,159 @@ bool boundedWait() {
     }
     return true;
 }
+// The owner's session of 24 December, 11:53, as a model: 90 Hz, every pair
+// takes two refreshes, xrBeginFrame returns after 4.8 ms, preparing and
+// recording take 4.05 ms, so the runtime holds each pair for about 13 ms. A
+// scene arrives every 60 ms, its import costs the headset thread 3.1 ms and
+// its builder then needs 'build' ms; the eyes can use it from the first pair
+// prepared after that. 'mixed': the runtime takes every fourth pair after
+// one refresh. 'quickFrom': from that pair on it takes every pair after one.
+struct HeldPairs {
+    unsigned early{},after{},late{};
+    double wait{}; // mean ms from a scene's arrival to the pair that uses it
+};
+// jitter: xrBeginFrame takes 4.8 ms give or take this much. slowEvery, slow:
+// every so many pairs it takes that much longer. With either, a late pair is
+// taken at the runtime's next refresh, not at once.
+HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30,double jitter=0,int slowEvery=0,double slow=0) {
+    vr::ImportWindow q;
+    HeldPairs r;
+    const double period=1000./90,draw=4.05,cost=3.1;
+    const bool nextRefresh=jitter>0 || slowEvery>0;
+    uint32_t seed=12345;
+    double free=1000,now=1000.3,scene=1010,ready=0,arrived=0,sum=0;
+    unsigned used=0;
+    float upload=0;
+    bool building=false;
+    for(int i=0;i<4000;++i) {
+        seed=seed*1664525u+1013904223u;
+        double begin=4.8+jitter*(double(seed>>8)/double(1u<<23)-1.);
+        if(slowEvery>0 && i%slowEvery==slowEvery-1)begin+=slow;
+        now+=begin;
+        if(building && ready<=now) {sum+=now-arrived;++used;building=false;}
+        now+=draw;
+        const double rendered=now;
+        const bool open=q.open(4,now,float(period),float(draw),upload);
+        upload=0;
+        float launch=0,held=0;
+        if(open && !building) {
+            const double end=q.until(now);
+            if(scene>now && scene<=end)now=scene;
+            held=float(now-rendered);
+            if(scene<=now) {
+                arrived=scene;scene+=60;
+                now+=cost;launch=upload=float(cost);
+                ready=now+build;building=true;++r.early;
+            }
+        }
+        const double called=now,next=free+((mixed && i%4==3) || i>=quickFrom?period:2*period);
+        if(called>next) {++r.late;free=nextRefresh?next+std::ceil((called-next)/period)*period:called;}
+        else free=next;
+        now=free+.3;
+        q.finish(now,float(now-called),launch,held);
+        if(!building && scene<=now) {
+            arrived=scene;scene+=60;
+            now+=cost;upload=float(cost);
+            ready=now+build;building=true;++r.after;
+        }
+    }
+    r.wait=used?sum/used:0;
+    return r;
+}
+bool steadyBlock() {
+    if(!vr::LiveSwitch::set("steady-import",false))return false;
+    const auto before=heldPairs(false,8),beforeMixed=heldPairs(true,8),beforeQuick=heldPairs(false,4);
+    const auto beforeQuicker=heldPairs(false,8,2000);
+    const auto beforeUneven=heldPairs(false,8,1<<30,3),beforeSlow=heldPairs(false,8,1<<30,1,15,13);
+    if(!vr::LiveSwitch::set("steady-import",true))return false;
+    const auto nowQuicker=heldPairs(false,8,2000);
+    const auto nowUneven=heldPairs(false,8,1<<30,3),nowSlow=heldPairs(false,8,1<<30,1,15,13);
+    std::printf("begin 4.8 +-3 ms: early imports %u of %u -> %u of %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                beforeUneven.early,beforeUneven.early+beforeUneven.after,nowUneven.early,nowUneven.early+nowUneven.after,
+                beforeUneven.wait,nowUneven.wait,beforeUneven.late,nowUneven.late);
+    std::printf("every 15th pair 13 ms slow, late pairs taken a refresh later: early imports %u -> %u, late pairs %u -> %u of 4000\n",
+                beforeSlow.early,nowSlow.early,beforeSlow.late,nowSlow.late);
+    // The owner's runtime holds a pair for 9 to 15 ms, not for the same time
+    // every pair. An import that ran after the block must not start the
+    // count again: most scenes still start early and none makes a pair late.
+    if(nowUneven.late>beforeUneven.late || nowUneven.early*2<=nowUneven.early+nowUneven.after ||
+       !(nowUneven.wait<beforeUneven.wait-8))return false;
+    // A runtime with a slow pair now and then, which takes a late pair one
+    // refresh later: no import starts in a pair that is already behind, so
+    // none is lost to it, and imports moved into the block no longer make
+    // the pair after them late.
+    if(nowSlow.late>beforeSlow.late || !nowSlow.early)return false;
+    const auto now=heldPairs(false,8),nowMixed=heldPairs(true,8),nowQuick=heldPairs(false,4);
+    std::printf("steady block, builder 8 ms: early imports %u of %u -> %u of %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                before.early,before.early+before.after,now.early,now.early+now.after,before.wait,now.wait,before.late,now.late);
+    std::printf("steady block, builder 4 ms: early imports %u -> %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                beforeQuick.early,nowQuick.early,beforeQuick.wait,nowQuick.wait,beforeQuick.late,nowQuick.late);
+    std::printf("mixed runtime: early imports %u -> %u, late pairs %u -> %u, arrival to use %.1f -> %.1f ms\n",
+                beforeMixed.early,nowMixed.early,beforeMixed.late,nowMixed.late,beforeMixed.wait,nowMixed.wait);
+    // Before: a block of 1.17 refreshes never opened the window.
+    if(before.early || before.late)return false;
+    // Now most scenes start their builder inside the block, no pair is late
+    // for it, and a scene is in the eyes at least 8 ms sooner on average.
+    if(now.late || now.early*2<=now.early+now.after || !(now.wait<before.wait-8))return false;
+    if(nowQuick.late || nowQuick.wait>beforeQuick.wait+.5)return false;
+    // The runtime gets quicker for good: one pair late at most, then shut.
+    if(nowQuicker.late>beforeQuicker.late+1)return false;
+    // A runtime that takes some pairs at once keeps the window shut.
+    return !nowMixed.early && nowMixed.late==beforeMixed.late;
+}
+// Speed changes a rig can switch while the game runs. All start on.
+bool liveSwitches() {
+    std::string names;
+    bool allOn=true;
+    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
+    if(!allOn || names.find("early-flush ")==std::string::npos) return false;
+    // The cheap light of the far corners is a switch of its own header and starts as before: full.
+    if(names.find("corner-light ")==std::string::npos || !vr::switches::cornerLight.on()) return false;
+    if(vr::LiveSwitch::set("no such switch",false) || vr::LiveSwitch::set(nullptr,false)) return false;
+    if(!vr::switches::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::switches::earlyFlush.on()) return false;
+    // Switched off, the left eye is not handed over early: the context is not touched.
+    struct Trap {} trap;
+    const bool untouched=vr::EarlyFlush::left(reinterpret_cast<ID3D11DeviceContext*>(&trap))==0;
+    bool listedOff=false;
+    vr::LiveSwitch::each([&](const char* name,bool on){if(!std::strcmp(name,"early-flush")) listedOff=!on;});
+    return untouched && listedOff && vr::LiveSwitch::set("early-flush",true) && vr::switches::earlyFlush.on();
+}
+// A session that starts later does not report the programs made before it.
+bool firstUseStart() {
+    vr::FirstUse::count();vr::FirstUse::count();
+    vr::FirstUse later;
+    if(later.take()!=0) return false;
+    vr::FirstUse::count();
+    return later.take()==1 && later.take()==0;
+}
+// The driver's work per pair reaches the log as a mean over the window, and
+// a session that starts later does not report earlier calls.
+bool driverCalls() {
+    vr::DriverCalls::add({1,10,6,4,40,8,2,3});
+    vr::DriverCalls session;
+    if(session.take().draws) return false;
+    vr::DriverCalls::add({0,0,9,9,9,9,9,9});   // a pass without draws is not a pass
+    vr::DriverCalls::add({7,1200,900,700,2800,1500,600,300,50});
+    vr::DriverCalls::add({1,1200,900,700,2800,1500,600,300,50});
+    const auto pair=session.take();
+    if(pair.passes!=2 || pair.draws!=2400 || pair.programs!=1800 || pair.textures!=1400 || pair.slots!=5600 ||
+       pair.constants!=3000 || pair.uploads!=1200 || pair.other!=600 || pair.blends!=100 || session.take().draws) return false;
+    // 2400 draws with these changes: 0.192 + 0.846 + 0.21 + 0.27 + 0.132 ms,
+    // other state 0.03 and a hundred blend changes 0.064.
+    if(std::abs(pair.estimateMs()-1.744f)>.01f) return false;
+    vr::StereoPacing p;
+    vr::StereoPacing::Report r;
+    for(unsigned i=0;i<=100;++i) {
+        vr::StereoPacing::Work w{};
+        w.calls=pair;
+        if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
+    }
+    char line[640];
+    const int n=vr::DriverCalls::text(line,sizeof line,r.serial,r.calls,r.intervals);
+    return r.calls.draws==2400*r.intervals && n>0 && n<int(sizeof line) &&
+        std::strstr(line,"passes 2.0, draws 2400, of them with a program change 1800, texture sets 1400 (5600 slots), constant sets 3000, matrix uploads 1200, other state 600, blend changes 100. By the price list about 1.74 ms.") &&
+        std::strstr(line,"about 1.74 ms");
+}
 bool stepTimes() {
     vr::StereoPacing p;
     vr::StereoPacing::Report r;
@@ -138,11 +345,16 @@ bool stepTimes() {
         // One bad frame decides the peak and hardly moves the mean.
         w.submit=i==50?61.f:11.f;
         w.held=i==20?7.f:0.f;
+        // Two pairs drew programs new to the driver. Their Flush is kept apart.
+        if(i==30) {w.newPrograms=3;w.flush=76.f;}
+        if(i==31) {w.newPrograms=1;w.flush=24.f;}
+        if(i==70) w.flush=6.f;
         if(p.pair(r,1000+50*i,12.5f,1,2,0,0,false,0,w)!=(i==100))return false;
     }
     return r.submit.mean==11.5f && r.submit.peak==61 && r.maxSubmit==61 && r.wait.mean==2 && r.begin.peak==.5f &&
-        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.mean==.25f && r.acquire.peak==.125f &&
-        r.heldPairs==1 && r.maxHeld==7;
+        r.prepare.mean==1 && r.eyes.mean==4 && r.flush.peak==76 && r.acquire.peak==.125f &&
+        r.heldPairs==1 && r.maxHeld==7 &&
+        r.firstUse.pairs==2 && r.firstUse.programs==4 && r.firstUse.mean()==50 && r.firstUse.peak==76 && r.firstUse.other==6;
 }
 bool holdDetails() {
     // A 400 ms absence from the display and eight short repeated pairs
@@ -184,20 +396,25 @@ bool cadence() {
 }
 // Work of one eye is the main pass plus what the later pass added.
 bool eyeDraws() {
-    struct Work {unsigned draws,direct,geometry,merged;uint64_t indices;double cpuMs;};
+    struct Work {unsigned draws,direct,geometry,merged;uint64_t indices;double cpuMs;unsigned eyeCopies,eyeCopiesSaved;};
     vr::scenery::InputEvidence a,sum;
-    const Work solids{100,60,30,20,5000,1.5},all{112,64,37,20,5600,1.9};
+    const Work solids{100,60,30,20,5000,1.5,1,0},all{112,64,37,20,5600,1.9,3,2};
     a.eye[0].issue(solids,Work{},false);
     a.eye[0].issue(all,solids,true);
     sum.add(a);sum.add(a);
     const auto& e=sum.eye[0];
-    return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 &&
+    return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 && e.copies==6 && e.saved==4 &&
            std::abs(e.record-3.8f)<.001f && std::abs(e.peak-1.9f)<.001f && !sum.eye[1].draws;
 }
 int main() {
+    if(!worldPace())return 37;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
+    if(!steadyBlock())return 48;
     if(!stepTimes())return 36;
+    if(!liveSwitches())return 46;
+    if(!firstUseStart())return 47;
+    if(!driverCalls())return 52;
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;
@@ -214,6 +431,9 @@ int main() {
         work.gpu=ms==1062.5?15.f:ms==1075?5.f:0.f;
         if(ms==1062.5 || ms==1075) work.packet={15,2,2,ms==1075?4.f:6.f};
         if(ms==1062.5) work.packet.evidence.fit={15,12,10,0,10,1,.23f,.87f};
+        // A scene is taken into use; its builder ran for part of that time.
+        if(ms==1087.5) {work.packet.adopt=20.f;work.packet.build=6.f;}
+        if(ms==1100) {work.packet.adopt=30.f;work.packet.build=10.f;}
         if(ms==1075) work.packet.evidence.fit={11,11,10,2,10,0,0,0};
         if(ms==1100) work.packet.evidence.held=3;
         return pace.pair(result,ms,period,generation,scene,scene>10?4.f:3.7f,4.f,scene==8,scene*3,work);
@@ -235,6 +455,8 @@ int main() {
        result.maxSceneGap!=62.5f || result.imports!=2 || result.averageImport.upload!=5.f ||
        result.maxImport.upload!=6.f || result.averageImport.fence!=15.f || result.serial!=1)
         return 24;
+    if(result.adoptions!=2 || result.averageImport.adopt!=25.f || result.maxImport.adopt!=30.f ||
+       result.averageImport.build!=8.f || result.maxImport.build!=10.f) return 49;
     if(result.evidence.fit.examined!=26 || result.evidence.supported!=2 || result.evidence.held!=3 ||
        result.evidence.fit.corrected!=1 || result.evidence.fit.degrees!=.87f) return 25;
     if(frame(6010,0) || frame(6009,3) || frame(7000,4,10,5) || frame(8000,5) ||

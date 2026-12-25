@@ -13,6 +13,7 @@ struct GroundMarks {
     enum Refusal : unsigned {Target, View, Vertex, Program, DepthInput, Camera, Limit, Copy, Refusals};
     std::array<MatchedFrame,limit> runs;
     unsigned count{},draws{};
+    unsigned copies{}; // whole pictures copied for the runs, two for each
     std::array<unsigned,Refusals> refused{};
 };
 }

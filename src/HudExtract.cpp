@@ -117,6 +117,17 @@ bool HudExtract::resize(unsigned w,unsigned h) {
     map.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
     if(FAILED(d->CreateTexture2D(&map,nullptr,&grid_)) ||
        FAILED(d->CreateUnorderedAccessView(grid_.Get(),nullptr,&gridOut_)))return false;
+    auto memory=map;
+    // Sums, mean backdrop and mean result of every block, side by side.
+    memory.Width*=3;memory.Height=(h+3)/4;memory.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    memory.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+    provenValid_=false;
+    for(auto& m:proven_) {
+        m={};
+        if(FAILED(d->CreateTexture2D(&memory,nullptr,&m.texture)) ||
+           FAILED(d->CreateShaderResourceView(m.texture.Get(),nullptr,&m.view)) ||
+           FAILED(d->CreateUnorderedAccessView(m.texture.Get(),nullptr,&m.out)))return false;
+    }
     auto ink=map;
     ink.Width=w;ink.Height=h+extraRows_+nameRows_+letterRows_;ink.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     map.BindFlags=0;map.Usage=D3D11_USAGE_STAGING;map.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -299,7 +310,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     if(!bg || !output || !view.depth || !view.lens.valid() || !initialize(c))return false;
     const auto world=bridge.generation();
     if(generation_!=world){
-        latest_={};generation_=world;
+        latest_={};generation_=world;provenValid_=false;
         for(auto& slot:slots_)slot.pending=false;
     }
     D3D11_TEXTURE2D_DESC ui{},scene{},z{};
@@ -349,21 +360,27 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
         f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,
-        resumed?resumedEnd_.view.Get():nullptr,f.letterWidth?native_.sheet():nullptr};
+        resumed?resumedEnd_.view.Get():nullptr,f.letterWidth?native_.sheet():nullptr,
+        // After a pause the interface may be another one.
+        provenValid_ && now-provenTime_<500?proven_[provenAt_].view.Get():nullptr};
     constexpr UINT inputCount=sizeof(sources)/sizeof(sources[0]);
-    ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get()};
+    ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get(),proven_[provenAt_^1].out.Get()};
     c->UpdateSubresource(constants_.Get(),0,nullptr,&k,0,0);
+    // The pass writes only texels that carry something.
+    const float nothing[4]{};
+    c->ClearUnorderedAccessViewFloat(slot->output.Get(),nothing);
     {
         ComputeBindings saved(ctx_.Get());
-        static_assert(inputCount==std::size(saved.inputs));
+        static_assert(inputCount==std::size(saved.inputs) && std::size(destinations)==std::size(saved.outputs));
         c->CSSetShader(extract_.Get(),nullptr,0);
-        c->CSSetUnorderedAccessViews(0,2,destinations,nullptr);
+        c->CSSetUnorderedAccessViews(0,UINT(std::size(destinations)),destinations,nullptr);
         c->CSSetShaderResources(0,inputCount,sources);
         ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};
         c->CSSetConstantBuffers(0,2,buffers);
         c->CSSetSamplers(0,1,linear_.GetAddressOf());
         c->Dispatch((width_+63)/64,(height_+63)/64,1); // 16 blocks of 4 pixels
     }
+    provenAt_^=1;provenValid_=true;provenTime_=now;
     c->CopyResource(slot->read.Get(),grid_.Get());
     native_.transfer(c,view.farMetres,slot->quads);
     if(!f.namePass)slot->quads.isolated=0;

@@ -1,6 +1,7 @@
 #pragma once
 #include "PartAnchor.h"
 #include "PoseContinuity.h"
+#include "LiveSwitch.h"
 #include <cmath>
 
 namespace vr {
@@ -19,7 +20,18 @@ public:
     using Point=scenery::Point;
     using Slice=AnimationFrame::Slice;
     static constexpr unsigned slots=AnimationFrame::maxSlots+1;
-    struct Report {unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};};
+    // Why a part of this pose does not glide from the one on display. Fresh:
+    // that one has no row for it. Size: another length of constants. Place:
+    // no placement can be read. Far, Turned, Joints: it is not the same pose
+    // seen a little later. Cloth, Flown: its own vertices have another length
+    // or lie too far from the last ones. Only named, nothing depends on it.
+    enum Why:unsigned {Fresh,Size,Place,Far,Turned,Joints,Cloth,Flown,whys};
+    struct Report {
+        unsigned blended{},seated{},snapped{};float carry{},span{},ms{},sway[2]{};unsigned swayed{};bool refused{},riding{};
+        // Of the parts of this pose: by the reason they do not glide, how
+        // many are left to themselves, and whether one stopped all the others.
+        unsigned why[whys]{},alone{},stopped{};
+    };
 private:
     struct Part {
         UINT first{},bytes{},vertexFirst{},vertexBytes{};
@@ -32,6 +44,8 @@ private:
         Point from{};          // his feet when the blend's first pose was shown
         uint8_t failed{};      // packets in a row it could not be paired
         bool alone{};
+        bool held{};           // a first pose is kept for it, see hold()
+        double heldClock{};    // the moment of that pose
     };
     std::array<Part,slots> parts_{};
     std::vector<uint8_t> from_,vertices_,next_,nextVertices_;
@@ -42,6 +56,7 @@ private:
     Point fromPlayer_{},player_{},here_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
     float gap_{40},spread_{8};
+    bool wide_{true}; // switches::longGlide, read once per pair
     float shown_{1};
     // One rule for all the player's parts. Each is moved by the way from
     // the feet of the sample it shows to one shared place. A blended part
@@ -247,6 +262,7 @@ public:
         if(goal_ && scene_!=feed.scene) reset();
         const bool fresh=goal_!=frame;
         if(!smooth) settle();
+        wide_=switches::longGlide.on();
         if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
         const float t=progress(clock);
         const float before=shown_;
@@ -310,7 +326,7 @@ private:
     }
     void settle() noexcept {
         if(!blending()) return;
-        for(auto& p:parts_) p.blend=false;
+        for(auto& p:parts_) p.blend=p.held=false;
         from_.clear();vertices_.clear();
         fromPlayer_=player_;fromClock_=goalClock_;span_=0;
     }
@@ -344,16 +360,95 @@ private:
         for(int k=0;k<9;++k) off=std::max(off,std::abs(d.rotation[k]-(k%4?0.f:1.f)));
         for(float v:d.translation) off=std::max(off,std::abs(v));
         readLayouts(feed);
-        for(unsigned i=1;i<slots;++i) if(auto& p=parts_[i];p.blend) {
+        bool whole=true;
+        const bool moving=blending() && shown_<1;
+        for(unsigned i=1;i<slots;++i) {
+            auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
-            p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
-                    row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
-            if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+            const bool joins=p.held && row.bytes && moving && join(p,f,row);
+            if(p.held && row.bytes) {p.blend=joins;p.held=false;}
+            if(p.blend) {
+                p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
+                        row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
+                if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position));
+            } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
+        if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
         player_=Point::read(f.player.position);
         return true;
+    }
+    // One of two equal weapons is told from the other by the whole scene only,
+    // so his poses that go ahead have no row for it. It stays at the pose it
+    // showed and gets the body's moment with the next whole packet. Keep that
+    // pose as the start of its way, or it could only jump there and stand
+    // beside the hand while the rest of him is still between two poses.
+    bool hold(const AnimationFeed& feed,const AnimationFrame& before,unsigned slot,Part& p,float t,const CameraDelta& turnTo) {
+        const auto& was=shownRow(before,feed,slot);
+        const auto first=next_.size();
+        if(was.bytes && was.valid(before.data.size(),was.bytes) && !was.vertexBytes) {
+            if(p.row<0 || 16u*(unsigned(p.row)+4)>was.bytes) return false;
+            next_.resize(first+was.bytes);
+            const auto* goal=before.data.data()+was.first;
+            if(p.blend && p.bytes==was.bytes) mix(next_.data()+first,from_.data()+p.first,goal,was.bytes,t);
+            else std::memcpy(next_.data()+first,goal,was.bytes);
+            p.from=p.blend ? p.from+(player_-p.from)*t : player_;
+            p.heldClock=p.blend ? fromClock_+(goalClock_-fromClock_)*t : goalClock_;
+            p.bytes=was.bytes;
+        } else if(p.held && size_t(p.first)+p.bytes<=from_.size()) {
+            next_.resize(first+p.bytes);
+            std::memcpy(next_.data()+first,from_.data()+p.first,p.bytes);
+        } else return false;
+        turnRow(next_.data()+first,p,turnTo);
+        p.first=UINT(first);p.vertexFirst=p.vertexBytes=0;
+        return true;
+    }
+    // The kept pose is older than the one the rest of him starts from, by the
+    // poses that went ahead without it. Begin where it stood at that moment,
+    // on the straight way between its two known poses, so that it is with the
+    // body from the first picture on and not only at the end of the way.
+    void level(Part& p,uint8_t* mine,const uint8_t* theirs,double from,double goal,Point feet) const noexcept {
+        const double whole=goal-p.heldClock;
+        const float s=whole>1 ? std::clamp(float((from-p.heldClock)/whole),0.f,1.f) : 0.f;
+        mix(mine,mine,theirs,p.bytes,s);
+        p.from=p.from+(feet-p.from)*s;
+    }
+    // The whole packet of the moment he is on the way to has its row.
+    bool join(Part& p,const AnimationFrame& f,const Slice& row) const noexcept {
+        if(row.bytes!=p.bytes || row.vertexBytes || !row.valid(f.data.size(),row.bytes) || size_t(p.first)+p.bytes>from_.size()) return false;
+        const auto *mine=from_.data()+p.first,*theirs=f.data.data()+row.first;
+        scenery::Placement view,old;
+        float m[16];
+        if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
+        std::memcpy(m,mine+16*p.row,sizeof m);
+        const Point way=Point::read(f.player.position)-p.from;
+        const auto a=PoseLandmarks::read(mine,row.bytes),b=PoseLandmarks::read(theirs,row.bytes);
+        return scenery::Placement::extract(m,p.transpose,clip_,old) &&
+            apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
+            old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
+            a.count==b.count && (a.count<3 || a.distance2(b)<68.f*68.f || sameJoints(a,b,constantsWay(view,f.camera,way)));
+    }
+    // A part of his that the packet before did not hold, a weapon just drawn,
+    // has no way to go and shows the newest pose at once. The rest of him would
+    // be a moment behind it, the blade beside the hand. It counts like a part
+    // that could not be paired: all of him shows the newest pose once. False
+    // if he has to.
+    static bool arrive(Part& p) noexcept {
+        p.failed=uint8_t(std::min(3,p.failed+1));
+        p.alone=p.alone ? p.failed>0 : p.failed==3;
+        return p.alone;
+    }
+    // New to the scene on display: the scene before had no such part. One of
+    // two equal weapons is not, its rows only never go ahead. It joins the
+    // moment of the body with every whole packet, and the rest of him must
+    // not lose its way for that each time.
+    static bool newcomer(const AnimationFeed& feed,const AnimationFrame& f,unsigned slot) noexcept {
+        return f.scene==feed.scene && !feed.toPrevious[slot];
+    }
+    bool travels(const AnimationFeed& feed,unsigned slot) const noexcept {
+        return feed.sorted ? follows(feed,slot)>0 : parts_[slot].follow>0;
     }
     // Clothing, the body under it and whatever follows him, such as a weapon,
     // must share one time.
@@ -382,39 +477,52 @@ private:
         for(unsigned i=1;i<slots;++i) {
             auto& p=parts_[i];
             const auto& row=source(f,feed.scene,i);
-            if(!feed.owns(lane_,i) || !row.bytes || !row.valid(f.data.size(),row.bytes)) {p.blend=false;continue;}
+            if(!feed.owns(lane_,i) || !row.bytes || !row.valid(f.data.size(),row.bytes)) {
+                p.held=!row.bytes && joined && smooth && feed.owns(lane_,i) && travels(feed,i) && hold(feed,*before,i,p,t,turnTo);
+                p.blend=false;continue;
+            }
+            // What was kept for a part without a row is its pose on display.
+            const bool kept=p.held && !p.blend && joined && smooth && p.bytes==row.bytes && !row.vertexBytes &&
+                            size_t(p.first)+p.bytes<=from_.size() && !shownRow(*before,feed,i).bytes;
+            p.held=false;
             const auto* now=f.data.data()+row.first;
             scenery::Placement view,old;
-            if(!matrix(now,row.bytes,clip_,p,view)) {p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;continue;}
+            if(!matrix(now,row.bytes,clip_,p,view)) {
+                p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;
+                if(joined && smooth) ++report_.why[Place];
+                continue;
+            }
             // Show what is on display now, seen by the new game camera.
             bool blend=false,compared=false;
-            const Point start=p.blend ? p.from+(player_-p.from)*t : player_;
+            const Point start=kept ? p.from : p.blend ? p.from+(player_-p.from)*t : player_;
             // A runner covers metres between two poses. Compare the pose
             // itself, whichever part of the constants holds the way.
             const bool rides=feed.sorted ? feed.member[i]!=0 : p.follow>0;
             const Point way=rides && joined ? feet-start : Point{};
-            if(joined && smooth) if(const auto& was=shownRow(*before,feed,i);was.bytes==row.bytes && was.valid(before->data.size(),was.bytes)) {
+            if(joined && smooth) if(const auto& was=shownRow(*before,feed,i);kept || (was.bytes==row.bytes && was.valid(before->data.size(),was.bytes))) {
                 compared=true;
                 const auto first=next_.size();
                 next_.resize(first+row.bytes);
                 auto* out=next_.data()+first;
-                const auto* goal=before->data.data()+was.first;
-                if(p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
+                const auto* goal=kept ? from_.data()+p.first : before->data.data()+was.first;
+                if(!kept && p.blend && p.bytes==row.bytes) mix(out,from_.data()+p.first,goal,row.bytes,t);
                 else std::memcpy(out,goal,row.bytes);
                 turnRow(out,p,turnTo);
                 float m[16];
                 std::memcpy(m,out+16*p.row,sizeof m);
                 const auto mine=PoseLandmarks::read(out,row.bytes),theirs=PoseLandmarks::read(now,row.bytes);
-                blend=scenery::Placement::extract(m,p.transpose,clip_,old) &&
-                    apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
-                    old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
-                    mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
+                const bool read=scenery::Placement::extract(m,p.transpose,clip_,old);
+                const bool close=read && apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3);
+                const bool upright=close && old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f;
+                blend=upright && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
                         (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
+                Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
                     const auto id=pieceOf_[i];
                     blend=id && was.vertexBytes==row.vertexBytes && was.verticesFit(before->vertices.size()) &&
                           row.verticesFit(f.vertices.size());
+                    why=blend ? Flown : Cloth;
                     if(blend) {
                         nextVertices_.resize(vat+row.vertexBytes);
                         const auto* v=before->vertices.data()+was.vertexOffset;
@@ -429,13 +537,14 @@ private:
                 if(blend) {
                     p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
-                } else {next_.resize(first);++report_.snapped;}
-            }
+                    if(kept) level(p,out,now,shownClock,content,feet);
+                } else {next_.resize(first);++report_.snapped;++report_.why[why];}
+            } else ++report_.why[was.bytes ? Size : Fresh];
             p.blend=blend;
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
                 p.alone=p.alone ? p.failed>0 : p.failed==3;
-            }
+            } else if(joined && smooth && newcomer(feed,f,i) && !shownRow(*before,feed,i).bytes) arrive(p);
             if(feed.sorted) continue;
             const auto at=place(now,row.bytes,view,clip_,f.camera,feet);
             if(feed.cohort[i]) {p.follow=4;p.placed=false;}
@@ -449,6 +558,10 @@ private:
         bool whole=true;
         for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
+        if(joined && smooth) {
+            report_.stopped=!whole;
+            for(unsigned i=1;i<slots;++i) report_.alone+=member(i) && parts_[i].alone;
+        }
         group(feed,f);
         from_.swap(next_);vertices_.swap(nextVertices_);
         goal_=frame;scene_=feed.scene;
@@ -456,16 +569,29 @@ private:
         begun_=clock;
         if(!joined || from_.empty()) {
             fromPlayer_=feet;fromClock_=content;span_=0;
-            for(auto& p:parts_) p.blend=false;
+            for(auto& p:parts_) p.blend=p.held=false;
             return;
         }
         fromPlayer_=shownFeet;fromClock_=shownClock;
         // Play at the speed the game animates. Keep just enough in hand
         // for the usual gap between two samples, and catch up after a
-        // longer one instead of falling behind.
-        gap_+=.2f*(std::clamp(float(lead),8.f,120.f)-gap_);
-        spread_+=.2f*(std::abs(std::clamp(float(lead),8.f,120.f)-gap_)-spread_);
-        const float reserve=std::clamp(gap_+1.6f*spread_,12.f,100.f);
+        // longer one instead of falling behind. A game the eyes leave little
+        // of the card shows four to ten poses a second. That is its usual
+        // gap then: with at most 100 ms in hand he ran through every way and
+        // stood until the next pose, a third of the time at six a second.
+        // Poses further apart than 260 ms are not joined: a part that turns
+        // goes straight from one pose to the other, and the longer the way,
+        // the further that is from the arc the rest of him takes.
+        // One long frame of a fast game must not keep him far behind after
+        // it, so the usual gap can at most double with each pose.
+        const float longest=wide_?std::clamp(2*gap_,120.f,260.f):120.f;
+        const float pace=std::clamp(float(lead),8.f,longest);
+        gap_+=.2f*(pace-gap_);
+        spread_+=.2f*(std::min(112.f,std::abs(pace-gap_))-spread_);
+        // Above 100 ms no more than the usual gap itself: what is still in hand
+        // when the next pose comes makes the next way longer, and while he
+        // turns a longer way is a straighter one.
+        const float reserve=std::clamp(gap_+1.6f*spread_,12.f,wide_?std::max(100.f,gap_):100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
     }

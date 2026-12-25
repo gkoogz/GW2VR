@@ -13,6 +13,7 @@
 #include "StagePool.h"
 #include "ImmutableImages.h"
 #include "EyeInputs.h"
+#include "LiveSwitch.h"
 #include <wrl/client.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -35,7 +36,10 @@ inline std::atomic<unsigned> textureQuality{1};
 // GPU copies are ephemeral inputs of a separate renderer, never file data.
 class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    struct Entry {Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;};
+    struct Entry {
+        Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;
+        uint8_t missed{}; unsigned tried{}; // see polished()
+    };
     struct Plane {
         Ptr<ID3D11ShaderResourceView> source;
         Ptr<ID3D11Texture2D> staging;
@@ -60,6 +64,7 @@ public:
         std::vector<DiffusePair> pairs;
         size_t codeBytes{},diffuse{};
         unsigned registered{},unsupported{};
+        std::atomic<unsigned> captures{1}; // numbers the captures of both lanes
     };
 private:
     std::shared_ptr<Directory> directory_=std::make_shared<Directory>();
@@ -70,6 +75,8 @@ private:
     size_t& diffusePrograms_=directory_->diffuse;
     unsigned& registered_=directory_->registered;
     unsigned& unsupported_=directory_->unsupported;
+    unsigned capture_{1};
+    bool own_{true}; // switches::ownMaterial, read once per capture
     std::vector<Plane> planes_;
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
@@ -123,6 +130,9 @@ private:
     size_t bytes_{}, visited_{}, matched_{}, ready_{}, sampled_{}, failed_{};
     size_t diffuseDraws_{},diffuseStaged_{};
     std::atomic<unsigned> polishedDraws_{},polishedMisses_{},simpleDraws_{};
+    std::array<std::atomic<unsigned>,15> simpleWhy_{}; // by Refusal
+    std::array<std::atomic<unsigned>,17> ownLost_{}; // failed tries of polished() by texture slot, 16: another input
+    int lastLost_{-1};
     size_t lostSlot_[16]{},lightPlanes_{},lightBinds_{},missingProgram_{};
     NormalCapture normals_;
     LightPublisher lighting_,reflections_,atlasPublisher_;
@@ -185,10 +195,17 @@ private:
         mask|=1u<<n;
         return true;
     }
-    static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false) {
-        if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return false;
+    // Why a program is drawn with the simplified material, which shows a
+    // dyed part's channel mask. Counted per draw so a session names the cause.
+    enum Refusal : uint8_t {Accepted,Bytecode,Cube,Volume,Array,Kind,Slot,Flow,Loop,DepthOutput,Inputs,Plain,Budget,SceneDepth,Blended,refusals};
+    static constexpr const char* refusalNames[refusals]{"exact inputs missing","bytecode","cube","volume texture","texture array",
+        "other texture kind","slot","call","loop","depth output","inputs","no texture","budget","reads the scene depth","blended"};
+    static_assert(refusals==15); // simpleWhy_
+    static bool describe(const void* code,SIZE_T len,PixelProgram& result,bool allowCube=false,uint8_t* why=nullptr) {
+        const auto no=[&](Refusal cause) {if(why) *why=cause;return false;};
+        if(!code || len<32 || len>256*1024 || std::memcmp(code,"DXBC",4)) return no(Bytecode);
         Ptr<ID3DBlob> blob;
-        if(FAILED(D3DDisassemble(code,len,0,nullptr,&blob))) return false;
+        if(FAILED(D3DDisassemble(code,len,0,nullptr,&blob))) return no(Bytecode);
         std::istringstream in(std::string(static_cast<const char*>(blob->GetBufferPointer()),blob->GetBufferSize()));
         bool body=false,fixedCoverage=true;
         ViewportUse use;
@@ -205,19 +222,23 @@ private:
             }
             if(line.find("dcl_resource")!=std::string::npos) {
                 const bool cube=allowCube && line.find("dcl_resource_texturecube ")!=std::string::npos;
-                if((!cube && line.find("dcl_resource_texture2d ")==std::string::npos) ||
-                   !slot(line," t",16,result.textures)) return false;
-                if(cube && !slot(line," t",16,result.cubes)) return false;
+                if(!cube && line.find("dcl_resource_texture2d ")==std::string::npos)
+                    return no(line.find("texturecube ")!=std::string::npos ? Cube : line.find("texture3d")!=std::string::npos ? Volume :
+                              line.find("array")!=std::string::npos ? Array : Kind);
+                if(!slot(line," t",16,result.textures)) return no(Slot);
+                if(cube && !slot(line," t",16,result.cubes)) return no(Slot);
             } else if(line.find("dcl_sampler")!=std::string::npos) {
-                if(!slot(line," s",16,result.samplers)) return false;
+                if(!slot(line," s",16,result.samplers)) return no(Slot);
             } else if(line.find("dcl_constantbuffer")!=std::string::npos) {
                 // The register prefix is upper or lower case, by compiler version.
-                if(!slot(line," CB",4,result.constants) && !slot(line," cb",4,result.constants)) return false;
-            } else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
-                      line.find("dcl_function")!=std::string::npos || line.find("loop")!=std::string::npos ||
-                      line.find("call")!=std::string::npos || line.find("oDepth")!=std::string::npos) return false;
+                if(!slot(line," CB",4,result.constants) && !slot(line," cb",4,result.constants)) return no(Slot);
+            } else if(line.find("loop")!=std::string::npos) return no(Loop);
+            else if(line.find("oDepth")!=std::string::npos) return no(DepthOutput);
+            else if(line.find("dcl_uav")!=std::string::npos || line.find("dcl_interface")!=std::string::npos ||
+                    line.find("dcl_function")!=std::string::npos || line.find("call")!=std::string::npos) return no(Flow);
         }
-        if(!body || !supportsMaterialInputs(code,len)) return false;
+        if(!body) return no(Bytecode);
+        if(!supportsMaterialInputs(code,len)) return no(Inputs);
         if(!result.textures) {
             // Procedural colour and vertex tint need no diffuse binding.
             // Exclude screen-generated masks and depth-only programs.
@@ -228,11 +249,11 @@ private:
                FAILED(shader->GetDesc(&desc)) || desc.OutputParameters!=1 ||
                FAILED(shader->GetOutputParameterDesc(0,&output)) || output.Register ||
                output.SystemValueType!=D3D_NAME_TARGET || (output.Mask&7)!=7 ||
-               output.ComponentType!=D3D_REGISTER_COMPONENT_FLOAT32) return false;
+               output.ComponentType!=D3D_REGISTER_COMPONENT_FLOAT32) return no(Plain);
             for(UINT i=0;i<desc.InputParameters;++i) {
                 D3D11_SIGNATURE_PARAMETER_DESC input{};
                 if(FAILED(shader->GetInputParameterDesc(i,&input)) ||
-                   (input.SystemValueType==D3D_NAME_POSITION && input.ReadWriteMask)) return false;
+                   (input.SystemValueType==D3D_NAME_POSITION && input.ReadWriteMask)) return no(Plain);
             }
             result.colorOnly=true;
         }
@@ -275,6 +296,10 @@ private:
     std::shared_ptr<TransientImage> cube(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view) {
         if(!view) return {};
         for(auto& p:planes_) if(p.source.Get()==view && p.result->cubeMips) return p.result;
+        // One cube lights every polished part of a place. If the game can't
+        // change it, it is read back once and not for every capture.
+        if(!intervalLimit_) if(auto kept=immutable_.find(view,sceneLimit-std::min(sceneLimit,bytes_+immutable_.saved())))
+            return kept->cubeMips ? kept : nullptr;
         if(planes_.size()>=2048) return {};
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
         if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURECUBE || !cubes::supported(srv.Format)) return {};
@@ -301,6 +326,7 @@ private:
         const size_t bytes=size_t(cubes::pitch(srv.Format,side))*rows;
         if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
         Plane p;
+        p.immutable=!intervalLimit_ && d.Usage==D3D11_USAGE_IMMUTABLE;
         d.Width=side;d.Height=packed?4*rows:rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
         d.Format=srv.Format;
         d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -616,7 +642,9 @@ public:
         std::shared_ptr<PixelProgram> surface;
         if(!good) {
             auto exact=std::make_shared<PixelProgram>();
-            if(describe(bytes,len,*exact,true) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+            uint8_t why=Budget;
+            if(describe(bytes,len,*exact,true,&why) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+                why=exact->screenSamples&Material::softDepth ? SceneDepth : Accepted;
                 exact->code.assign(code,code+len);
                 codeBytes_+=len;
 #ifdef GW2VR_EYE_AUDIT
@@ -624,6 +652,7 @@ public:
 #endif
                 surface=std::move(exact);
             }
+            item->refusal=why;
         }
         programs_[ps]={ps,item,surface};
         if(!good) ++diffusePrograms_;
@@ -838,24 +867,87 @@ public:
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
                 MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
         if(!overlay && !surface && polished(c)) {
+            lastLost_=-1;
             sample(c,pending,overlay,surface,programsFrom,pages,true);
+            polished(c,bool(pending.data));
             if(pending.data) {++polishedDraws_;return;}
             pending={};
             ++polishedMisses_;
+            ++ownLost_[lastLost_<0 ? 16 : lastLost_];
         }
         sample(c,pending,overlay,surface,programsFrom,pages,false);
     }
     bool polished(ID3D11DeviceContext* c) {
+        if(!own_) return false;
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
         const auto it=programs_.find(ps.Get());
-        return it!=programs_.end() && it->second.program->needsDiffuse && it->second.surface &&
-               !(it->second.surface->screenSamples&(Material::softDepth|Material::background));
+        // Nearly every solid material of the game reads the light of its view
+        // at t14 by the pixel's place, a polished one too. That input is
+        // frozen like for any other solid draw. Only the scene's depth is not.
+        if(it==programs_.end() || !it->second.program->needsDiffuse || !it->second.surface ||
+           (it->second.surface->screenSamples&Material::softDepth)) return false;
+        // A try that fails costs the game's thread every copy made up to the
+        // missing input. After three in a row one draw per capture tries
+        // again, so the part has its own look back in the capture after its
+        // inputs are.
+        auto& e=it->second;
+        if(e.missed<3) return true;
+        if(e.tried==capture_) return false;
+        e.tried=capture_;
+        return true;
     }
-    struct Substitutes {unsigned polished{},missed{},simple{};};
+    void polished(ID3D11DeviceContext* c,bool kept) {
+        Ptr<ID3D11PixelShader> ps;
+        c->PSGetShader(&ps,nullptr,nullptr);
+        std::lock_guard guard(guard_);
+        if(const auto it=programs_.find(ps.Get());it!=programs_.end()) {
+            auto& e=it->second;
+            e.missed=kept ? 0 : uint8_t(std::min(3,e.missed+1));
+            if(e.missed==3) e.tried=capture_;
+        }
+    }
+    struct Substitutes {
+        unsigned polished{},missed{},simple{};
+        std::array<unsigned,refusals> why{};
+        std::array<unsigned,17> lost{}; // missed, by the texture slot that could not be copied
+        void add(const Substitutes& more) noexcept {
+            polished+=more.polished;missed+=more.missed;simple+=more.simple;
+            for(unsigned i=0;i<refusals;++i) why[i]+=more.why[i];
+            for(unsigned i=0;i<lost.size();++i) lost[i]+=more.lost[i];
+        }
+        // "t5 12, another input 1", the most frequent first.
+        void losses(char* out,size_t bytes) const noexcept {
+            if(bytes) *out=0;
+            auto left=lost;
+            for(int n=0;;) {
+                unsigned top=0;
+                for(unsigned i=1;i<left.size();++i) if(left[i]>left[top]) top=i;
+                if(!left[top] || n<0 || size_t(n)+32>bytes) return;
+                if(top<16) n+=std::snprintf(out+n,bytes-n,"%st%u %u",n?", ":"",top,left[top]);
+                else n+=std::snprintf(out+n,bytes-n,"%sanother input %u",n?", ":"",left[top]);
+                left[top]=0;
+            }
+        }
+        // "loop 2100, cube 40", the most frequent first.
+        void causes(char* out,size_t bytes) const noexcept {
+            if(bytes) *out=0;
+            auto left=why;
+            for(int n=0;;) {
+                unsigned top=0;
+                for(unsigned i=1;i<refusals;++i) if(left[i]>left[top]) top=i;
+                if(!left[top] || n<0 || size_t(n)+40>bytes) return;
+                n+=std::snprintf(out+n,bytes-n,"%s%s %u",n?", ":"",refusalNames[top],left[top]);
+                left[top]=0;
+            }
+        }
+    };
     Substitutes takeSubstitutes() noexcept {
-        return {polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
+        Substitutes s{polishedDraws_.exchange(0),polishedMisses_.exchange(0),simpleDraws_.exchange(0)};
+        for(unsigned i=0;i<refusals;++i) s.why[i]=simpleWhy_[i].exchange(0);
+        for(unsigned i=0;i<s.lost.size();++i) s.lost[i]=ownLost_[i].exchange(0);
+        return s;
     }
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
                 MaterialCapture* programsFrom,ConstantReadback* pages,bool exact) {
@@ -895,7 +987,12 @@ public:
         const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
         if(refractive) program=std::move(opaque);
         ++matched_;
-        if(program->needsDiffuse) {++diffuseDraws_;++simpleDraws_;}
+        if(program->needsDiffuse) {
+            ++diffuseDraws_;++simpleDraws_;
+            // A blended draw never takes its own program on this way.
+            const unsigned why=program->refusal<refusals?program->refusal:0;
+            ++simpleWhy_[overlay && (why==Accepted || why==SceneDepth) ? Blended : why];
+        }
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
@@ -990,7 +1087,7 @@ public:
                     lost(*program,v.Get(),i,surface,!v?2:overlayBytes_>=(15u<<20)?3:4);
 #endif
 #endif
-                    ++lostSlot_[i];return;
+                    ++lostSlot_[i];lastLost_=int(i);return;
                 }
             }
         }
@@ -1205,7 +1302,12 @@ public:
         surfaceTiles_.clear();
         positionTiles_.clear();
     }
+    // Images the game can't change that this capture took from an earlier one.
+    size_t keptImages() const noexcept {return immutable_.hits();}
+    size_t keptBytes() const noexcept {return immutable_.saved();}
     void nextFrame() {
+        capture_=++directory_->captures;
+        own_=switches::ownMaterial.on();
         versions_.reset();
         normals_.reset();
 #ifdef GW2VR_EYE_AUDIT

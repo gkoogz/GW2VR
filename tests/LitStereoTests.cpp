@@ -608,9 +608,17 @@ void lastingSky(Fixture& f) {
     std::printf("Unwatched sky at day %06x, after nightfall elsewhere %06x, night %06x.\n",
                 noon&0xffffffu,late&0xffffffu,night&0xffffffu);
     expect(off(noon,day)<=2 && off(late,night)<=30,"A bright patch of day was left in the night sky");
-    // Real sky wins at once over everything remembered.
+    // Real sky wins at once over everything remembered, in the game picture
+    // and beside it: only pictures of the same turn are mixed softly. The
+    // half known rim of the memory is averaged over seconds and may hold it
+    // back by a few steps.
     face(-60);show(day,1);step(100);
-    expect(off(render(turned(-60,.6f)).at(250,100),day)<=2,"New sky did not replace the old");
+    {const auto inside=render(turned(-20,.6f)).at(250,100),first=render(turned(-60,.6f)).at(250,100);
+    for(unsigned i=0;i<30;++i) {step(100);render(turned(-60,.6f));}
+    const auto fresh=render(turned(-60,.6f)).at(250,100);
+    std::printf("New sky over the old: %06x in the picture, beside it %06x at once and %06x after three seconds.\n",
+                inside&0xffffffu,first&0xffffffu,fresh&0xffffffu);
+    expect(off(inside,day)<=2 && off(first,day)<=8 && off(fresh,day)<=8,"New sky did not replace the old");}
     // Above the game picture the colour of its upper edge goes on.
     ++v.map;face(0);v.lens={1,.6f};
     std::fill(f.depth.begin(),f.depth.end(),1.f);
@@ -1525,6 +1533,67 @@ void hiddenOutline(Fixture& f,float figureZ) {
     expect(std::max({inLeft,middle,inRight})<=0xb0 && std::min({inLeft,middle,inRight})>=0x44,"The hidden wall took a foreign colour");
     f.frame=saved;
 }
+// The same from an eye beside the game camera, as in a headset: a near
+// figure hides 28 columns of a wall from the game and none of them from
+// the eye, which stands 0.3 m to the right. The figure stands in a dark
+// band that ends 8 columns to its right. The whole hidden part must take
+// the light of the band beside the outline, not that of the bright wall
+// further out. Returns the worst distance from the band, in steps.
+double hiddenBeside(Fixture& f,bool toward) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=57;info.capturedMs=66000;info.generation=19;
+    f.frame.separated=true;
+    const float side=.3f,shift=250*side/9;
+    auto eye=pose(side);
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H,0xff505050),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool figure=x>=230 && x<258,band=x>=224 && x<266;
+        const float z=figure?2.f:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=figure?0xff40c0f0:band?0xff484848:0xffb0b0b0;
+        material[i]=(x&1)?0xff484848:0xff585858;
+        // The figure's edges at 2 m, seen from the eye.
+        const float left=250+125*(-.16f-side),right=250+125*(.064f-side);
+        eyeZ[i]=.08f/(x+.5f>=left && x+.5f<right?2.f:9.f);
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Wall beside target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No wall beside reference");
+    expect(vr::LiveSwitch::set("fixed-join",!toward),"The switch of the hidden join is missing");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    vr::LiveSwitch::set("fixed-join",true);
+    auto mean=[&](float gameColumn) {
+        const UINT from=UINT(gameColumn-shift+.5f);
+        double sum=0;
+        for(UINT x=from;x<from+4;++x) sum+=image.at(x,150)&255;
+        return sum/4;
+    };
+    // Game columns 230..257 are hidden, 258..265 are the band beside them.
+    const double beside=mean(260),bright=mean(275);
+    double worst=0;
+    std::printf("Wall beside a near figure, search %s: hidden",toward?"towards the outline":"at fixed distances");
+    for(float c:{232.f,236.f,240.f,244.f,248.f,252.f}) {
+        const double v=mean(c);
+        worst=std::max(worst,std::abs(v-beside));
+        std::printf(" %.0f",v);
+    }
+    std::printf(" | band beside %.0f | wall beyond %.0f, worst %.0f steps off the band.\n",beside,bright,worst);
+    f.frame=saved;
+    return worst;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1837,11 +1906,12 @@ void widerSky(Fixture& f) {
     expect(inside>230,"Lost directly measured detail at the top of the game image");
     expect(fringe<=6,"Clear outdoor horizon faded to the empty eye target");
     expect(peak<=35,"Bright patch stretched into a ray above the source lens");
-    // Opaque geometry, steeply downward rays and interiors must not be painted.
+    // Opaque geometry and interiors must not be painted. A steeply downward
+    // ray beside the game picture shows the haze of the horizon, not a hole.
     eye[145*W+24]=.04f;
     const auto protectedView=render();
-    expect(protectedView.at(24,145)==cyan && protectedView.at(24,268)==cyan,
-           "Horizon crossed a native surface or flooded a downward view");
+    expect(protectedView.at(24,145)==cyan,"Horizon crossed a native surface");
+    expect(protectedView.at(24,268)!=cyan,"A downward view beside the game picture stayed empty");
     // Indoors on another map. The walls give the only known colour.
     ++v.sequence;++v.generation;v.capturedMs+=16000;
     std::fill(f.depth.begin(),f.depth.end(),.05f);
@@ -1992,7 +2062,9 @@ void cloudBoundary(Fixture& f) {
     f.upload();
     auto turn=render();
     int worst=0;
-    for(UINT y=94;y<144;y++) for(UINT x=213;x<280;x++) {
+    // From the upper edge of the game picture, where a picture is mixed
+    // softly with others of the same turn only, down to its middle.
+    for(UINT y=94;y<182;y++) for(UINT x=213;x<290;x++) {
         int a=turn.at(x,y)&255,b=turn.at(x+1,y)&255;
         worst=std::max(worst,std::abs(a-b));
     }
@@ -2018,14 +2090,16 @@ void cloudBoundary(Fixture& f) {
             int delta=std::abs(int(bank.at(x,y)&255)-int(bank.at(x,y-1)&255));
             if(delta>jump) {jump=delta;px=x;py=y;}
         }
-    if(jump>13) {
+    // The join is a slope over the four degrees in which the game picture
+    // itself fades in: 136 steps of brightness at 15 a pixel at most here.
+    if(jump>15) {
         std::printf("Cloud join at %d %d",px,py);
         for(int y=py-6;y<=py+6;y++) std::printf(" %u",bank.at(px,y)&255);
         std::puts("");
     }
     std::printf("Two fully measured cloud banks, step %d/255, centres %d -> %d.\n",
                 jump,bank.at(250,67)&255,bank.at(250,128)&255);
-    expect(jump<=13 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
+    expect(jump<=15 && (bank.at(250,67)&255)<64 && (bank.at(250,128)&255)>149,
            "A field-of-view boundary is visible between sky observations");
     // A high-pitch view places the bottom of the game image above
     // the horizon. Left and right sky differ, but the lower edge is
@@ -2293,6 +2367,17 @@ void mountedGlass(Fixture& f) {
             const auto im=f.render(pose(x),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
             expect(im.at(75)==blue && im.at(130)==gray,"A mark on the ground vanished behind a particle, or spread");
         }
+        // A rig can switch the marks off to show what they add in the game:
+        // then the ring goes with the particle over it, as before.
+        expect(LiveSwitch::set("ground-marks",false),"Ground marks have no switch");
+        f.frame=sources;
+        f.frame.markBefore[0]=sources.opaqueColor;
+        f.frame.markAfter[0]=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        f.frame.marks=1;
+        expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.3f,z.Get()),"Separation without marks failed");
+        expect(f.render(pose(),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true).at(75)==gray,
+               "Switched off, a mark still reached the eyes");
+        LiveSwitch::set("ground-marks",true);
     }
     // A scene reader sits in front of the exported opaque depth. A
     // different reader behind the wall cannot erase the true wall decal.
@@ -2443,7 +2528,11 @@ void clearGlassSky(Fixture& f) {
     const auto remembered=f.render(back,eye,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
     if(remembered.at(70,50)!=gray || remembered.at(165,50)!=blue)
         std::fprintf(stderr,"Cached cloud %08X and clear sky %08X.\n",remembered.at(70,50),remembered.at(165,50));
-    expect(remembered.at(70,50)==gray && remembered.at(165,50)==blue,"Glass persisted in the sky cube");
+    // The cloud lies within ten degrees of the border of the remembered piece,
+    // where its detail begins to fade into the sky around it.
+    int cloudOff=0;
+    for(int c:{0,8,16}) cloudOff=std::max(cloudOff,std::abs(int(remembered.at(70,50)>>c&255)-int(gray>>c&255)));
+    expect(cloudOff<=8 && remembered.at(165,50)==blue,"Glass persisted in the sky cube");
     f.frame=saved;
     std::puts("PASS: foreground lattice stays in both eyes without a duplicate in direct or retained sky.");
 }
@@ -2666,6 +2755,212 @@ void worldResolve(Fixture& f) {
            scratch.get(0).color!=scratch.get(1).color,"Aliased asymmetric eyes");
     expect(!scratch.prepare(f.device.Get(),format,{{{64,40},{0,0}}}) &&
            !scratch.get(0).color && !scratch.get(1).color,"Accepted a single eye");
+}
+
+// An eye of full size can be finished in two ways: in the headset picture
+// itself, which needs a copy of the whole eye to read from, or from a world
+// picture of the add-on's own straight into the headset picture. Both must
+// show the same colours, whatever the headset picture held before.
+void finishRoutes(Fixture& f) {
+    constexpr UINT n=96;
+    const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    std::vector<uint32_t> eye(size_t(n)*n),stale(size_t(n)*n,0x40c020f0);
+    for(UINT y=0;y<n;++y) for(UINT x=0;x<n;++x)
+        eye[size_t(y)*n+x]=0xff000000u|((x*255/(n-1))<<16)|((y*255/(n-1))<<8)|((x*7+y*13)&255);
+    float bend[28]{};
+    for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+    float neutral[28]{};
+    auto staging=f.texture(n,n,format,0);
+    auto read=[&](ID3D11Texture2D* from) {
+        f.ctx->CopyResource(staging.Get(),from);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"Finished eye readback");
+        std::vector<uint32_t> out(size_t(n)*n);
+        for(UINT y=0;y<n;++y) std::memcpy(out.data()+size_t(y)*n,static_cast<const char*>(m.pData)+y*m.RowPitch,n*4);
+        f.ctx->Unmap(staging.Get(),0);
+        return out;
+    };
+    WorldSurface own;
+    expect(own.prepare(f.device.Get(),format,{{{n,n},{n,n}}}),"Own world picture unavailable");
+    unsigned changed=0;
+    for(const float* values:{neutral,bend}) {
+        Sample frame=f.frame;
+        frame.separated=true;
+        frame.displayCurve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,values,7,1);
+        // In place, as an eye of full size is finished today.
+        auto direct=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> target;
+        check(f.device->CreateRenderTargetView(direct.Get(),nullptr,&target),"Headset picture");
+        f.ctx->UpdateSubresource(direct.Get(),0,nullptr,eye.data(),4*n,0);
+        expect(f.lit.finishEye(f.ctx.Get(),target.Get(),n,n,frame),"Display response failed");
+        const auto a=read(direct.Get());
+        // From the own picture into a headset picture with old content.
+        auto shown=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> display;
+        check(f.device->CreateRenderTargetView(shown.Get(),nullptr,&display),"Headset picture");
+        f.ctx->UpdateSubresource(shown.Get(),0,nullptr,stale.data(),4*n,0);
+        const auto scene=own.get(0);
+        ComPtr<ID3D11Resource> image;
+        scene.color->GetResource(&image);
+        f.ctx->UpdateSubresource(image.Get(),0,nullptr,eye.data(),4*n,0);
+        f.lit.resolveWorld(f.ctx.Get(),display.Get(),n,n,scene.view,n,n,frame.displayCurve.Get());
+        const auto b=read(shown.Get());
+        for(size_t i=0;i<a.size();++i) {
+            expect((a[i]&0xffffff)==(b[i]&0xffffff),"The two ways to finish an eye show different colours");
+            changed+=(a[i]&0xffffff)!=(eye[i]&0xffffff);
+        }
+    }
+    std::printf("PASS: an eye finished in place and from its own picture, %u x %u, two curves, same colours (%u changed by the curve).\n",
+                n,n,changed);
+}
+
+// What the last pass of one eye costs on the real GPU either way, at the
+// size of the headset. A B interleaved, since another program uses the card.
+void finishCost() {
+    Fixture f(true);
+    constexpr UINT n=3036;
+    constexpr unsigned passes=20,rounds=6;
+    const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    float bend[28]{};
+    for(unsigned i=0;i<28;++i) bend[i]=.01f*float(int(i%5)-2);
+    Sample frame=f.frame;
+    frame.separated=true;
+    frame.displayCurve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,bend,7,1);
+    auto shown=f.texture(n,n,format,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> display;
+    check(f.device->CreateRenderTargetView(shown.Get(),nullptr,&display),"Headset picture");
+    WorldSurface own;
+    expect(own.prepare(f.device.Get(),format,{{{n,n},{n,n}}}),"Own world picture unavailable");
+    const auto scene=own.get(0);
+    const float grey[4]{.3f,.5f,.7f,1};
+    f.ctx->ClearRenderTargetView(display.Get(),grey);
+    f.ctx->ClearRenderTargetView(scene.color,grey);
+    ComPtr<ID3D11Query> clock,from,to;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    check(f.device->CreateQuery(&q,&clock),"GPU clock");
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    check(f.device->CreateQuery(&q,&from),"GPU stamp");
+    check(f.device->CreateQuery(&q,&to),"GPU stamp");
+    auto timed=[&](bool ownPicture) {
+        f.ctx->Begin(clock.Get());
+        f.ctx->End(from.Get());
+        for(unsigned i=0;i<passes;++i) {
+            if(ownPicture) f.lit.resolveWorld(f.ctx.Get(),display.Get(),n,n,scene.view,n,n,frame.displayCurve.Get());
+            else expect(f.lit.finishEye(f.ctx.Get(),display.Get(),n,n,frame),"Display response failed");
+        }
+        f.ctx->End(to.Get());
+        f.ctx->End(clock.Get());
+        f.ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+        UINT64 a{},b{};
+        bool ready=false;
+        for(unsigned i=0;i<4000 && !ready;++i) {
+            ready=f.ctx->GetData(clock.Get(),&d,sizeof d,0)==S_OK && f.ctx->GetData(from.Get(),&a,sizeof a,0)==S_OK &&
+                  f.ctx->GetData(to.Get(),&b,sizeof b,0)==S_OK;
+            if(!ready) Sleep(1);
+        }
+        expect(ready && d.Frequency,"GPU time of the last pass");
+        return d.Disjoint ? -1. : 1000.*double(b-a)/double(d.Frequency)/passes;
+    };
+    timed(false);timed(true);
+    std::vector<double> a,b;
+    for(unsigned i=0;i<rounds;++i) {
+        const double x=timed(false),y=timed(true);
+        if(x>0 && y>0) {a.push_back(x);b.push_back(y);}
+    }
+    expect(a.size()>=3,"The GPU clock was interrupted too often");
+    std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
+    std::printf("Last pass of one eye at %u px, GPU ms, median / cheapest of %u rounds. In the headset picture (copy and response) "
+                "%.3f / %.3f, from the own picture (response) %.3f / %.3f.\n",n,unsigned(a.size()),a[a.size()/2],a[0],b[b.size()/2],b[0]);
+}
+
+// Real card: what the reflection on water costs one eye at the owner's eye
+// size and at half of it. In a session it is the stage "mirror" of "GPU
+// parts": reflection() and linearDepth(), three compute passes over the
+// whole eye picture (1.28 to 1.45 ms per pair of 3036 px eyes in the owner's
+// logs of 24 December whenever water is in view). The guide is made up: a
+// mirrored shore below the horizon of a game picture of 1920 x 1200.
+void mirrorCost() {
+    Fixture f(true);
+    constexpr unsigned passes=10,rounds=6;
+    auto info=f.frame.info;
+    info.width=1920;info.height=1200;info.lens={.9f,.5625f};info.zFar=1000;
+    info.sequence=7;info.capturedMs=1000;
+    info.camera={};
+    info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=1.8f;
+    std::vector<uint32_t> picture(size_t(info.width)*info.height);
+    for(size_t i=0;i<picture.size();++i) {
+        const unsigned x=unsigned(i%info.width),y=unsigned(i/info.width);
+        picture[i]=0xff000000u|((x*7+y*3)&255u)|(((x/5+y)&255u)<<8)|(((x^y)&255u)<<16);
+    }
+    const auto source=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,picture.data(),info.width,info.height);
+    Eye eye;
+    eye.left=-1.70f;eye.right=1.19f;eye.down=-1.74f;eye.up=1.16f;
+    eye.position[0]=.03f;
+    LitStereo halved;
+    halved.init(f.device.Get());
+    struct Size {LitStereo* lit;UINT n;ComPtr<ID3D11ShaderResourceView> guide,depth;std::vector<double> ms;};
+    Size sizes[2]{{&f.lit,3036},{&halved,1518}};
+    for(auto& size:sizes) {
+        const UINT n=size.n;
+        std::vector<float> z(size_t(n)*n),eyeDepth(size_t(n)*n,.01f);
+        for(UINT y=0;y<n;++y) for(UINT x=0;x<n;++x) {
+            // Tangent of the game picture's row, up positive. The mirrored
+            // scene lies below the horizon: water to 400 m with nearer things.
+            const float t=(1-2*(y+.5f)/n)*info.lens.tanY;
+            if(t>=-.004f) continue;
+            float reach=std::min(400.f,1.8f/-t*2);
+            if((x*20/n)%4==1) reach=std::max(2.f,reach*.5f);
+            z[size_t(y)*n+x]=reach;
+        }
+        size.guide=f.input(DXGI_FORMAT_R32_FLOAT,z.data(),n,n);
+        size.depth=f.input(DXGI_FORMAT_R32_FLOAT,eyeDepth.data(),n,n);
+        expect(size.lit->restoreGuide(info,source.Get(),size.guide.Get(),n,n),"No guide for the reflection");
+    }
+    ComPtr<ID3D11Query> clock,from,to;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    check(f.device->CreateQuery(&q,&clock),"GPU clock");
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    check(f.device->CreateQuery(&q,&from),"GPU stamp");
+    check(f.device->CreateQuery(&q,&to),"GPU stamp");
+    auto timed=[&](Size& size,unsigned parts) {
+        f.ctx->Begin(clock.Get());
+        f.ctx->End(from.Get());
+        for(unsigned i=0;i<passes;++i) {
+            if(parts&1) expect(size.lit->reflection(f.ctx.Get(),size.n,size.n,eye,info,source.Get()) &&
+                               size.lit->reflectedOwners(),"No reflection from the measured guide");
+            if(parts&2) expect(size.lit->linearDepth(f.ctx.Get(),size.depth.Get(),size.n,size.n,info.zFar,eye),"No linear depth");
+        }
+        f.ctx->End(to.Get());
+        f.ctx->End(clock.Get());
+        f.ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+        UINT64 a{},b{};
+        bool ready=false;
+        for(unsigned i=0;i<8000 && !ready;++i) {
+            ready=f.ctx->GetData(clock.Get(),&d,sizeof d,0)==S_OK && f.ctx->GetData(from.Get(),&a,sizeof a,0)==S_OK &&
+                  f.ctx->GetData(to.Get(),&b,sizeof b,0)==S_OK;
+            if(!ready) Sleep(1);
+        }
+        expect(ready && d.Frequency,"GPU time of the reflection");
+        return d.Disjoint ? -1. : 1000.*double(b-a)/double(d.Frequency)/passes;
+    };
+    for(auto& size:sizes) timed(size,3);
+    std::vector<double> alone[2];
+    for(unsigned i=0;i<rounds;++i) for(unsigned k=0;k<2;++k) {
+        const double both=timed(sizes[k],3),first=timed(sizes[k],1);
+        if(both>0) sizes[k].ms.push_back(both);
+        if(first>0) alone[k].push_back(first);
+    }
+    for(unsigned k=0;k<2;++k) {
+        expect(sizes[k].ms.size()>=3 && alone[k].size()>=3,"The GPU clock was interrupted too often");
+        std::sort(sizes[k].ms.begin(),sizes[k].ms.end());std::sort(alone[k].begin(),alone[k].end());
+    }
+    std::printf("Reflection on water for one eye, GPU ms, median / cheapest of %u rounds. At %u px %.3f / %.3f (of that the reflection "
+                "without the linear depth %.3f / %.3f), at %u px %.3f / %.3f (%.3f / %.3f).\n",unsigned(sizes[0].ms.size()),
+                sizes[0].n,sizes[0].ms[sizes[0].ms.size()/2],sizes[0].ms[0],alone[0][alone[0].size()/2],alone[0][0],
+                sizes[1].n,sizes[1].ms[sizes[1].ms.size()/2],sizes[1].ms[0],alone[1][alone[1].size()/2],alone[1][0]);
 }
 
 void pointerStereo(bool hardware=false) {
@@ -3060,6 +3355,68 @@ void shoreline(Fixture& f) {
     }
     std::printf("Shoreline beyond source image: %u / %u overwritten.\n",errors,tested);
     expect(!errors,"A separate refraction pass painted the opaque bank before drawing water");
+    f.frame=saved;
+}
+// The eye's light in two passes (src/TwoPassLight.h) and in one: the same
+// picture, pixel for pixel, for eyes beside the camera whose own depth does
+// not match the game's along an outline. The two passes are really drawn,
+// and the switch gives the one pass back.
+void twoPassLight(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.position[1]=2.5f;
+    info.camera.front[2]=info.camera.up[1]=1;
+    info.lens={1,.6f};
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const bool wall=x>W/3 && x<W/2 && y>H/4;
+        f.rgb[y*W+x]=wall?red:((x/9+y/7)&1)?blue:yellow;
+        f.depth[y*W+x]=wall?.03f:.40f;
+    }
+    f.upload();
+    f.frame.separated=true;
+    std::vector<float> eyeZ(W*H);
+    std::vector<uint32_t> ground(W*H);
+    unsigned compared=0,differing=0;
+    // Both programs that light an eye: the one before water and glass, and
+    // the general one of a scene that holds neither.
+    for(auto layer:{LitStereo::Layer::OpaqueBeforeRefraction,LitStereo::Layer::Combined})
+    for(float side:{-.06f,.032f,.2f}) for(unsigned shift:{0u,7u,31u}) {
+        Eye eye=pose(side);
+        eye.left=-1.01f+2*side;eye.right=1.01f+2*side;
+        eye.down=-1.f;eye.up=.93f;
+        const float zFar=info.zFar;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            // The eye's own wall stands a few pixels beside the game's and ends lower.
+            const bool wall=x>W/3+shift && x<W/2+shift+5 && y>H/4+shift/2;
+            eyeZ[y*W+x]=.08f/((wall?.03f:.40f)*zFar);
+            ground[y*W+x]=((x/17+y/8)&1)?red:yellow;
+        }
+        auto draw=[&]{return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                      false,true,false,true,2,false,ground.data(),{},layer);};
+        const auto before=f.lit.restDraws;
+        const auto two=draw();
+        expect(f.lit.restDraws==before+1,"The eye's light was not drawn in two passes");
+        expect(vr::LiveSwitch::set("light-two-pass",false),"Switch light-two-pass missing");
+        const auto one=draw();
+        vr::LiveSwitch::set("light-two-pass",true);
+        expect(f.lit.restDraws==before+1,"Switched off, the eye's light was still drawn in two passes");
+        for(size_t i=0;i<two.rgb.size();++i) {++compared;differing+=two.rgb[i]!=one.rgb[i];}
+    }
+    std::printf("Light in two passes against one: %u of %u pixels differ.\n",differing,compared);
+    expect(!differing,"The light drawn in two passes differs from the light drawn in one");
+    // A scene whose see-through pass was not captured: the leading pass could
+    // leave nothing on purpose there and the second would shade the eye's own
+    // pixels all over again, so such a scene is lit in one pass.
+    f.frame.separated=false;
+    for(auto layer:{LitStereo::Layer::OpaqueBeforeRefraction,LitStereo::Layer::Combined}) {
+        Eye eye=pose(.032f);
+        eye.left=-1.01f+.064f;eye.right=1.01f+.064f;
+        eye.down=-1.f;eye.up=.93f;
+        const auto before=f.lit.restDraws;
+        f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                 false,true,false,true,2,false,ground.data(),{},layer);
+        expect(f.lit.restDraws==before,"A scene without a see-through pass was lit in two passes");
+    }
     f.frame=saved;
 }
 void waterOcclusion(Fixture& f) {
@@ -4772,9 +5129,21 @@ void panePointer(bool hardware=false) {
 
 int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
+    // GW2VR_SWITCH_OFF=name: a redraw of a recording with one live switch off.
+    // Several names with commas between them.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
+        std::string names=off;
+        for(size_t at=0;at<=names.size();) {
+            const size_t end=std::min(names.find(',',at),names.size());
+            expect(vr::LiveSwitch::set(names.substr(at,end-at).c_str(),false),"No live switch of that name");
+            at=end+1;
+        }
+    }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);panePointer(gpu);return 0;}
+    if(gpu && command=="--finish") {finishCost();return 0;}
+    if(gpu && command=="--mirror") {mirrorCost();return 0;}
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
         hudSweep(gpu,argc==3?argv[2]:"");
@@ -4823,12 +5192,17 @@ int main(int argc,char** argv) try {
     }
     if(command=="--shore") {
         shoreline(f);
+        twoPassLight(f);
         waterOcclusion(f);
         waterSurfaceMotion(f);
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
+        const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
+        expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
+        expect(fixed>2*toward+20,"The search towards the outline no longer decides the light behind a near figure");
+        return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -4930,7 +5304,7 @@ int main(int argc,char** argv) try {
         }
         return 0;
     }
-    worldResolve(f);visibleLens(f);
+    worldResolve(f);finishRoutes(f);visibleLens(f);
     stereo(f);
     screenInputs(f);
     reflectedPattern(f);
@@ -4961,7 +5335,7 @@ int main(int argc,char** argv) try {
     remoteSupport(f);
     stereoSilhouette(f);
     transparentGeometry(f);
-    playerCrop();pointerStereo();shoreline(f);waterOcclusion(f);receiverRegressions();
+    playerCrop();pointerStereo();shoreline(f);twoPassLight(f);waterOcclusion(f);receiverRegressions();
     skySilhouette(f);
     lowerSky(f);
     paintedSky(f);

@@ -195,6 +195,7 @@ void pieces() {
     float gone=9000;std::memcpy(c->vertices.data(),&gone,4);
     blend.step(feed,c,c->camera,same,2060,nullptr);
     expect(!blend.report().blended,"Body and coat were split");
+    expect(blend.report().why[PoseBlend::Flown]==1 && blend.report().snapped==1,"The coat that flew off is not named");
     // A jump to another place is never drawn as a slide.
     auto d=make(.4f,4,1.15);d->player.position[0]=80;
     blend.step(feed,d,d->camera,same,2110,nullptr);
@@ -229,7 +230,7 @@ void group() {
     // 14 m/s with 66 ms between poses is almost a metre. The sword turns
     // over between two poses and can't be blended.
     PoseBlend blend;
-    unsigned smooth=0,stepped=0;
+    unsigned smooth=0,stepped=0,why[PoseBlend::whys]{},alone=0,stopped=0;
     double worst=0,stranger=0;
     for(unsigned n=1;n<=12;++n) {
         const double ms=1000+66*n;
@@ -239,6 +240,8 @@ void group() {
         for(double t:{1.,20.,45.}) {
             WalkAvatar seat{};seat.valid=true;seat.position[0]=x+.014f*float(30+t);
             blend.step(feed,f,view,same,ms+30+t,&seat);
+            for(unsigned k=0;k<PoseBlend::whys;++k) why[k]+=blend.report().why[k];
+            alone+=blend.report().alone;stopped+=blend.report().stopped;
             // The first bone is off the axis and turns with the sword.
             for(unsigned slot:{1u,2u}) if(slot==1 || !flips || n%2==0) worst=std::max(worst,double(std::abs(body(blend,*f,slot)-seat.position[0])));
             stranger=std::max(stranger,double(body(blend,*f,3)-x));
@@ -250,6 +253,10 @@ void group() {
         }
     }
     std::printf("Runner at 14 m/s. Body and sword from the seat %.4f m, whole groups %u, stepped together %u.\n",worst,smooth,stepped);
+    std::printf("Why his parts did not glide: new %u, size %u, no place %u, far %u, turned %u, joints %u, cloth size %u, cloth far %u. Left alone %u, poses where one stopped all %u.\n",
+                why[0],why[1],why[2],why[3],why[4],why[5],why[6],why[7],alone,stopped);
+    expect(why[PoseBlend::Turned]==6 && alone==2 && stopped==4 && !why[PoseBlend::Fresh] && !why[PoseBlend::Far] && !why[PoseBlend::Joints],
+           "The sword that turns over is not named as the part that does not glide");
     expect(worst<.002,"A part without a pair has another place than the body");
     expect(stranger<.002,"A stranger ran ahead of his newest pose");
     expect(smooth==15 && stepped==12,"The group doesn't act as one");
@@ -444,8 +451,10 @@ void instants() {
         expect(f->place(slot,cb.data(),UINT(cb.size())),"Instant fixture");
         return f;
     };
-    double worst[2]{};
-    for(int marked:{1,0}) {
+    // Marked by the scene (1) or, for a pose rewritten for another scene,
+    // by its game frame (2).
+    double worst[3]{};
+    for(int marked:{2,1,0}) {
         AnimationFeed first,second;
         for(auto* feed:{&first,&second}) {
             const unsigned slot=feed==&first?1:4;
@@ -454,9 +463,11 @@ void instants() {
         second.link(4,1);
         std::vector<std::shared_ptr<const AnimationFrame>> plain,anew;
         for(unsigned n=0;n<8;++n) {
-            plain.push_back(make(1,n+1,1,1000+40*n,n==5?2:0));
-            const auto f=make(2,n>4?n-4:1,4,1000+40*n,n==5 && marked?2:0);
+            const auto old=make(1,n+1,1,1000+40*n,n==5 && marked!=2?2:0);
+            plain.push_back(old);
+            const auto f=make(2,n>4?n-4:1,4,1000+40*n,n==5 && marked==1?2:0);
             if(n==5) f->time+=16;
+            if(n==5 && marked==2) old->game=f->game=77;
             anew.push_back(f);
         }
         PoseBlend moving,still;
@@ -477,7 +488,9 @@ void instants() {
         }
     }
     std::printf("The scene's frame arrives twice. The body moved %.5f m, %.3f m if the packets are not known to be one.\n",worst[1],worst[0]);
+    std::printf("The same game frame under the numbers of another scene. The body moved %.5f m.\n",worst[2]);
     expect(worst[1]<.0005,"A second packet of the same frame moved the body");
+    expect(worst[2]<.0005,"A pose rewritten for another scene moved the body");
     expect(worst[0]>.05,"The fixture proves nothing");
 }
 // The pose on display came from a scene still being read. That scene comes up

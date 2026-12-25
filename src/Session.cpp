@@ -20,6 +20,7 @@
 #include <openxr/openxr_platform.h>
 #include "KeyboardSearch.h"
 #include "XrExtensions.h"
+#include "EarlyFlush.h"
 #ifdef GW2VR_LAB
 #include "DisplayWait.h"
 #include "PointerPace.h"
@@ -214,11 +215,18 @@ struct Runtime {
     HudDraw hud;
     WorldBudget budget;
     XrVisibility visibility;
+    LevelRim levelRim[2]; // the circle a dynamic resolution level still shades
+    const LensBands* shaded(unsigned i,const Settings& s,const XrFovf& fov,const LensBands* visible) noexcept {
+        return levelRim[i].select(s.level(),std::tan(fov.angleLeft),std::tan(fov.angleRight),
+                                  std::tan(fov.angleDown),std::tan(fov.angleUp),visible);
+    }
     float cover[2]{1,1};
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
     double locateAt{};
     float flushMs{};
+    FirstUse firstUse;
+    DriverCalls driverCalls;
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
 #endif
@@ -803,7 +811,8 @@ struct Runtime {
                 if(scene) {
                     auto eye=seats[i];
                     if(settings.lockHeading) materialEyes.align(eye);
-                    materialEyes.lensCover(i,visibility.forEye(session,i,poses[i].fov));
+                    const auto* visible=visibility.forEye(session,i,poses[i].fov);
+                    materialEyes.lensCover(i,world ? visible : shaded(i,settings,poses[i].fov,visible));
                     materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
@@ -971,7 +980,8 @@ struct Runtime {
         // swapchains or the projected FOV to relieve fragment pressure.
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
-        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld());
+        budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld(),
+                         budgetShare(settings.level()));
         bool scaled=adaptive && budget.percent()<100 &&
             sceneBuffer.prepare(device.Get(),format,budget.world());
         if(!adaptive || budget.percent()==100)sceneBuffer={};
@@ -985,6 +995,7 @@ struct Runtime {
             stepRoom(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),settings,when,stage,&pointer.info);
 #endif
 #endif
+        float early=0;(void)early;
         for (unsigned i = 0; i < 2; ++i) {
             auto& target = projected[i];
             const unsigned w=target.width,h=target.height;
@@ -1015,7 +1026,7 @@ struct Runtime {
                     // The angular mask comes from this eye's actual
                     // projection. Never trim evidence or reference surfaces.
                     const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
-                    cover[i]=materialEyes.lensCover(i,visible);
+                    cover[i]=materialEyes.lensCover(i,geometrySelected ? shaded(i,settings,poses[i].fov,visible) : nullptr);
 #ifdef GW2VR_PANES
                     if(geometrySelected && paneRoom.drawn()) {
                         const auto* aimed=settings.worldCursor && !paneRoom.pointer().on?&pointer:nullptr;
@@ -1052,6 +1063,8 @@ struct Runtime {
                 }
             });
             submitEye(views[i],poses[i],target);
+            // The GPU draws the left eye while the right one is recorded.
+            if(!i) early=EarlyFlush::left(ctx.Get());
         }
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
@@ -1064,7 +1077,7 @@ struct Runtime {
 #endif
         ctx->Flush();
 #ifdef GW2VR_LAB
-        flushMs=float(CameraTrack::now()-drawn);
+        flushMs=float(CameraTrack::now()-drawn)+early;
 #endif
 #ifdef GW2VR_EYE_AUDIT
         timing.afterFlush();
@@ -1621,6 +1634,8 @@ void Session::run(LUID adapter) {
                 work.eyes=float(rendered-r.locateAt);
                 work.submit=float(submitted-submitting);
                 work.flush=r.flushMs;
+                work.newPrograms=r.firstUse.take();
+                work.calls=r.driverCalls.take();
                 work.acquire=r.projected[0].acquiredMs+r.projected[1].acquiredMs;
             }
 #ifndef GW2VR_EYE_AUDIT

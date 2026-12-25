@@ -1,5 +1,6 @@
 #pragma once
 #include "DrawBatch.h"
+#include "LiveSwitch.h"
 #include <dxgi1_4.h>
 
 namespace vr {
@@ -35,7 +36,11 @@ class CaptureRing : public DrawBatch {
     DrawBatch* front_=this;       // the newest scene, recording or sent
     unsigned age_{},checked_{};   // game frames since it was started
     bool tight_{};
-    static constexpr unsigned spacing=2;                // game frames per scene
+    // Game frames per scene. Two lanes at two frames can never beat one
+    // lane that is free again after a frame (the real game on 24 December:
+    // every second game frame became a scene with the option off AND on).
+    // The rig can try one frame through the switch, in the same minute.
+    static unsigned spacing() noexcept {return switches::captureSpacing.on()?2u:1u;}
     static constexpr uint64_t headroom=1024ull<<20;
     DrawBatch* older() noexcept {
         return !second_ ? nullptr : front_==second_.get() ? this : second_.get();
@@ -68,7 +73,7 @@ public:
     // The first scenes compile shaders and prove the calibration. Leave
     // them alone, as well as a view that is not yet on the headset.
     bool canOverlap() const noexcept {
-        return lab::sceneSlots.load() && !tight_ && age_>=spacing && consumedBatch.load()>=4 &&
+        return lab::sceneSlots.load() && !tight_ && age_>=spacing() && consumedBatch.load()>=4 &&
                front_->sealedLive() && !front_->idle() && !front_->emptyResult() && settled();
     }
     // An older scene that has not reached the headset yet.
@@ -164,7 +169,7 @@ public:
         auto total=DrawBatch::substitutes();
         if(second_) {
             const auto more=second_->substitutes();
-            total.polished+=more.polished;total.missed+=more.missed;total.simple+=more.simple;
+            total.add(more);
         }
         return total;
     }

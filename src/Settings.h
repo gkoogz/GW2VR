@@ -7,6 +7,7 @@
 #include <vector>
 #include "HudPlacement.h"
 #include "DeskWindow.h"
+#include "DynamicLevels.h"
 
 namespace vr {
 // One key or side mouse button with modifiers. Scan codes follow the
@@ -61,13 +62,16 @@ struct Settings {
     float nameSize = 100.f;
     bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
     unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.
+    // What the chosen level gives up: DynamicLevels.h. Level 0 is "No dynamic resolution".
+    const DynamicLevel& level() const noexcept {return DynamicLevel::of(adaptiveWorld ? dynamicLevel : 0);}
     // The smallest world, in percent of the chosen eye resolution. WorldBudget has its own floor below that.
-    unsigned leastWorld() const noexcept {return dynamicLevel==1 ? 80 : dynamicLevel==2 ? 60 : 1;}
+    unsigned leastWorld() const noexcept {return DynamicLevel::of(dynamicLevel).least;}
     float cursorSpeed = 125.f; // Percent. Slow aim stays precise at any value.
     bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
     DeskWindow::Place keyboardPlace;
     bool keyboardAuto = false; // Find the place from typing hands. The place above holds until then.
     bool smoothMotion = true; // Fill the time between two poses of the game.
+    bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
 
     // Version 4 fields, stored by name in settings.ini.
@@ -83,8 +87,9 @@ struct Settings {
     bool focusNotice = true;    // Say in the headset that the game lost focus.
     bool flatNotice = true;     // Say on the monitor that VR runs.
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.
-    unsigned aimLead = 0;       // Game frames to predict the camera for a ground cast.
+    unsigned aimLead = 0;       // Camera prediction for a ground cast: 0 automatic, 1 or 2 game frames, 3 none.
     bool aimSettle = false;     // Let our camera drag end before a cast key is sent.
+    bool aimHold = false;       // Rest the camera from a skill key until its ring is placed.
     bool headThread = false;    // Experimental: own thread and rate for head motion.
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.
@@ -92,8 +97,8 @@ struct Settings {
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},
         {0x30,KeyChord::ctrl|KeyChord::alt},{},{},{0x11,KeyChord::ctrl|KeyChord::alt}}};
-    bool panes = false;         // Windows of the desktop as floating windows in True VR.
-    bool paneAltTab = false;    // Alt+Tab opens them. Needs a keyboard hook.
+    bool panes = true;          // Windows of the desktop as floating windows in True VR.
+    bool paneAltTab = true;     // Alt+Tab opens them. Needs a keyboard hook.
     bool paneInput = false;     // Click and type in them.
     std::vector<std::pair<std::string,std::string>> unknown; // Kept for newer builds.
 

@@ -1,0 +1,87 @@
+#pragma once
+#include <atomic>
+#include <cstring>
+
+namespace vr {
+// A speed change that a test rig can turn off and on again while the game
+// runs, so that before and after are measured in the same minute, in the
+// same crowd, on the same card. Every switch starts on and the released
+// add-on never calls set(): there a switch costs one relaxed load.
+//
+// The rig's control file command "flag <name> 0|1" is one call:
+//     vr::LiveSwitch::set(name,value!=0)   // false: no switch of that name
+// and LiveSwitch::each() lists the names and states for its status file.
+//
+// A switch may only choose between two routes that both stay tested, and
+// the choice must be read where one pass or one pair begins.
+class LiveSwitch {
+    std::atomic<bool> on_{true};
+    const char* name_;
+    LiveSwitch* next_{};
+    static inline std::atomic<LiveSwitch*> first_{};
+public:
+    explicit LiveSwitch(const char* name) noexcept : name_(name) {
+        next_=first_.load();
+        while(!first_.compare_exchange_weak(next_,this)) {}
+    }
+    LiveSwitch(const LiveSwitch&)=delete;
+    LiveSwitch& operator=(const LiveSwitch&)=delete;
+    bool on() const noexcept {return on_.load(std::memory_order_relaxed);}
+    static bool set(const char* name,bool on) noexcept {
+        if(!name) return false;
+        for(auto* s=first_.load();s;s=s->next_) if(!std::strcmp(s->name_,name)) {
+            s->on_.store(on,std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+    template<class F> static void each(F&& f) {
+        for(auto* s=first_.load();s;s=s->next_) f(s->name_,s->on());
+    }
+};
+namespace switches {
+// Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
+inline LiveSwitch earlyFlush{"early-flush"};
+// Commit fda7c03: display-encoded materials drawn through a second view of
+// the eye picture. Off: a scratch target and a copy of the whole eye per pass.
+inline LiveSwitch plainView{"plain-view"};
+// Commit 8c57bc9: a world of full size drawn into the add-on's own picture.
+// Off: the last pass copies the headset picture and writes it back.
+inline LiveSwitch ownPicture{"own-picture"};
+// Commit d5adeff: shiny parts (armour, metal, mounts) keep the game's own
+// material. Off: one texture and the add-on's plain light, as before.
+inline LiveSwitch ownMaterial{"own-material"};
+// With "Faster world updates" (two capture lanes): on, a new scene starts no
+// sooner than two game frames after the last, as before. Off, it may start
+// in the very next game frame when the other lane is free.
+inline LiveSwitch captureSpacing{"capture-spacing"};
+// A ring painted on the ground is carried to the eyes apart from the
+// particles over it. Off: the ring shares the fate of those particles, as
+// before the marks were caught. For telling in the game what the marks add.
+inline LiveSwitch groundMarks{"ground-marks"};
+// See-through effects whose own picture the add-on can draw again are taken
+// out of the game's picture and drawn for each eye. Off: none is drawn again,
+// every effect stays as the game painted it, laid at its own distance. For
+// telling in the game whether an effect is lost by being drawn again.
+inline LiveSwitch nativeEffects{"native-effects"};
+// "Smooth character motion": a character glides from one pose to the next
+// for as long as the game takes between them, up to 260 ms, so that he keeps
+// moving when the game shows only four to ten poses a second. Off: every way
+// is played in at most 100 ms and he stands until the next pose, as before.
+inline LiveSwitch longGlide{"long-glide"};
+// A sheet that blends over the picture and writes depth, drawn among the
+// see-through effects and left alone by the solid route, is taken as a
+// see-through surface and drawn again. Off: nobody draws it, as before.
+inline LiveSwitch blendedWriters{"blended-writers"};
+// A pose whose draws are of the last camera report, or of a tick between it
+// and this one, is seated by where he stood then: his feet are set back by
+// the rest of his own way, also upward. Off: by the feet of this report, as
+// before, which lets him hop for that one pose while he jumps or falls.
+inline LiveSwitch feetWithDraws{"feet-with-draws"};
+// A skill key goes out in the tick it was pressed, aimed with a predicted
+// camera. Off: as with "Settle the camera before a skill" ticked, the key
+// waits for the frame in which our camera drag has ended and is aimed anew
+// at the same ground from the camera the game then really has.
+inline LiveSwitch castAtOnce{"cast-at-once"};
+} // namespace switches
+} // namespace vr

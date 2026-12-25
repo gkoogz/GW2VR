@@ -221,6 +221,7 @@ struct Addon {
     HWND lastAimWindow{};
     AimLead aimAhead;
     CastDrift castDrift;
+    bool castAhead{true};
     void releasePointer() {
         lastAimWindow=nullptr;
         pick.clear();
@@ -267,9 +268,11 @@ struct Addon {
         lastAimWindow=window;
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        castDrift.sample(axis::castView.load(),world.camera,ms);
+        if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
         aimAhead.sample(ms,world.camera,rig.generation);
-        const double lead=aimAhead.lead(settings.aimLead);
+        axis::cameraRests=aimAhead.rests();
+        const double lead=aimAhead.lead(AimLead::share(settings.aimLead,switches::aimAhead.on(),castDrift.learned.value()));
+        castDrift.sample(axis::castView.load(),world.camera,ms,aimAhead.applied(lead),aimAhead.age(),aimAhead.frameMs());
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
@@ -342,11 +345,11 @@ struct Addon {
         if(api->Log && (std::abs(mouseYaw)>.01f || (settings.arrowTurn && !leftTurn))) {
             if(settings.arrowTurn && !leftTurn) {
                 const auto& g=axis::grip;
-                char note[420];
+                char note[480];
                 snprintf(note,sizeof note,"Right holds. Reserved %u, taps %u, unarmed %u, other button or modifier %u, busy %u, other cursor capture %u. "
-                    "Began on interface %u, world %u. Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
+                    "Began on interface %u (of these beside its text %u), world %u (of these with no picture to ask %u). Not a click: moved %u, cursor moved %u, too long %u (longest %u ms), not isolated %u, queue %u.",
                     g.starts.load(),g.taps.load(),g.refused.load(),g.other.load(),g.busy.load(),g.foreign.load(),
-                    g.panels.load(),g.worlds.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
+                    g.panels.load(),g.beside.load(),g.worlds.load(),g.unseen.load(),g.movedRaw.load(),g.movedCursor.load(),g.slow.load(),g.longest.load(),
                     g.blocked.load(),g.crowded.load());
                 api->Log(LOGL_INFO,title,note);
             }
@@ -443,6 +446,8 @@ struct Addon {
         captureOverlays=settings.effects;
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
+        lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
+        keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -653,18 +658,23 @@ struct Addon {
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
             const auto flow=scenePipeline.take();
-            std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u.",
+            std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u, of that the builder %.2f/%.2f.",
                 windowStats.serial,drawsurvey::batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
                 a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
-                a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions);
+                a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions,a.build,h.build);
             api->Log(LOGL_INFO,title,line);
             // "Submission" above is this xrEndFrame time. The OpenXR runtime
             // decides how long that call blocks, our drawing does not.
             const auto& w=windowStats;
-            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms.",
+            std::snprintf(line,sizeof line,"Frame steps %u. Mean/peak ms waiting for display %.2f/%.2f, begin %.2f/%.2f, prepare %.2f/%.2f, record eyes %.2f/%.2f (headset images %.2f/%.2f, flush %.2f/%.2f), blocked in xrEndFrame %.2f/%.2f. Held for a new scene %u times, longest %.2f ms. Pairs that drew new shader programs %u (%u programs), their flush %.2f/%.2f, peak flush of all other pairs %.2f.",
                 w.serial,w.wait.mean,w.wait.peak,w.begin.mean,w.begin.peak,w.prepare.mean,w.prepare.peak,w.eyes.mean,w.eyes.peak,
-                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld);
+                w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
+                w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
+            if(w.calls.draws) {
+                DriverCalls::text(line,sizeof line,w.serial,w.calls,w.intervals);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(apart.active && apart.serial) {
                 std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
                     apart.serial,apart.shown,apart.world,apart.size.eye[0].width,apart.size.eye[0].height,apart.ageMs,
@@ -689,6 +699,26 @@ struct Addon {
                     windowStats.serial,m.pairs,float(m.blended)/m.pairs,float(m.seated)/m.pairs,m.snapped,m.carry,m.span/m.pairs,
                     used.polished,used.missed,used.simple);
                 api->Log(LOGL_INFO,title,line);
+                if(used.missed) {
+                    char losses[200];used.losses(losses,sizeof losses);
+                    std::snprintf(line,sizeof line,"Own material missed %u. Tries by the input that could not be copied: %s.",windowStats.serial,losses);
+                    api->Log(LOGL_INFO,title,line);
+                }
+                if(used.simple) {
+                    char causes[200];used.causes(causes,sizeof causes);
+                    std::snprintf(line,sizeof line,"Simplified materials %u. Draws by the reason their own program was refused: %s.",windowStats.serial,causes);
+                    api->Log(LOGL_INFO,title,line);
+                }
+                // What keeps the gliding from a part of his: it shows the new pose
+                // at once while the rest of him is still on the way there.
+                if(unsigned n=m.alone+m.stopped;true) {
+                    for(unsigned w:m.why) n+=w;
+                    if(n) {
+                        std::snprintf(line,sizeof line,"Player gliding %u. Parts of his that did not glide into a new pose: new %u, size %u, no place %u, far %u, turned %u, joints %u, cloth size %u, cloth far %u. Left alone %u, poses where one stopped all %u.",
+                            windowStats.serial,m.why[0],m.why[1],m.why[2],m.why[3],m.why[4],m.why[5],m.why[6],m.why[7],m.alone,m.stopped);
+                        api->Log(LOGL_INFO,title,line);
+                    }
+                }
                 // Two eyes per pair. A split above zero is a part drawn beside the body.
                 const auto& s=m.spread;const auto& p=windowStats.evidence.parts;const float eyes=2.f*m.pairs;
                 std::snprintf(line,sizeof line,"Player parts %u. Per eye %.1f, with a new pose %.1f, moved with the scene %.1f. Largest split %.3f m, seat out of reach %u, CPU %.2f ms. Body sway %.3f m, on the pivot %.3f m. Sorted %u of %u nearby draws, new %u, without a place %u.",
@@ -732,6 +762,11 @@ struct Addon {
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
+                std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
+                    windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& i=e.inputs;i.ordinary || i.vertexReads || i.layouts || i.unbound || i.varying || i.placed || i.split) {
                 std::snprintf(line,sizeof line,"Geometry inputs %u. Missing layouts %u. Ordinary placement / missing stream / varying stream / placed %u/%u/%u/%u. Position textures requested / staged / ready / over budget %u/%u/%u/%u, %u KiB. Placement / position draws L %u/%u R %u/%u. Split vertex draws staged %u L %u R %u.",
                     windowStats.serial,i.layouts,i.ordinary,i.unbound,i.varying,i.placed,i.vertexReads,i.vertexStaged,
@@ -746,6 +781,14 @@ struct Addon {
                     windowStats.serial,l.history,l.bounded,l.outside,r.history,r.bounded,r.outside,
                     l.outsideIndices,l.historyIndices,r.outsideIndices,r.historyIndices);
                 api->Log(LOGL_INFO,title,line);
+                if(keptLimit()>0) {
+                    static unsigned long long before=0;
+                    const auto leftOut=keptLeftOut.load();
+                    std::snprintf(line,sizeof line,"Small kept scenery %u. Left out in this window %llu draws, since the start %llu.",
+                        windowStats.serial,leftOut-before,leftOut);
+                    before=leftOut;
+                    api->Log(LOGL_INFO,title,line);
+                }
             }
             if(e.inputs.vertexReads) {
                 const auto& v=e.inputs.position;
@@ -763,17 +806,23 @@ struct Addon {
                 // Per pair. Direct draws have no geometry shader between the
                 // game's vertices and the eye.
                 const float n=float(windowStats.intervals);
-                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f.",
+                std::snprintf(line,sizeof line,"Eye draws %u. Draws / direct / geometry shader / retained / effects L %.0f/%.0f/%.0f/%.0f/%.0f R %.0f/%.0f/%.0f/%.0f/%.0f. Thousand indices L %.0f R %.0f. Recording ms mean/peak L %.2f/%.2f R %.2f/%.2f. Whole eye copies made / avoided L %.1f/%.1f R %.1f/%.1f.",
                     windowStats.serial,l.draws/n,l.direct/n,l.geometry/n,l.retained/n,l.late/n,
                     r.draws/n,r.direct/n,r.geometry/n,r.retained/n,r.late/n,
-                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak);
+                    double(l.indices)/n*.001,double(r.indices)/n*.001,l.record/n,l.peak,r.record/n,r.peak,l.copies/n,l.saved/n,r.copies/n,r.saved/n);
                 api->Log(LOGL_INFO,title,line);
             }
             if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
                 lensReported=true;
                 const auto& m=display.lensMask;
-                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%.",
-                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share);
+                // -1: that form was not asked for (the visible mesh was there, or no extension).
+                const auto n=[&](unsigned eye,unsigned kind) {
+                    return m[eye].given[kind]==LensReport::notAsked?-1:int(m[eye].given[kind]);
+                };
+                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%. Made from the %s / %s. Points the headset software gave as visible mesh, outline, hidden mesh: L %d, %d, %d R %d, %d, %d.",
+                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share,
+                    LensReport::from(m[0].kind),LensReport::from(m[1].kind),
+                    n(0,0),n(0,1),n(0,2),n(1,0),n(1,1),n(1,2));
                 api->Log(LOGL_INFO,title,line);
             }
             if(display.projected && display.worldSize.eye[0].valid()) {
@@ -860,6 +909,7 @@ struct Addon {
         head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
+        axis::ringHold.enabled=settings.aimHold;
         head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
@@ -974,10 +1024,30 @@ struct Addon {
                 api->Log(LOGL_INFO,title,msg);
                 {
                     const auto& r=s.markRefused;
-                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u. Private pictures made since the start %u.",
                         s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
                         r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
-                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],s.picturesMade);
+                    api->Log(LOGL_INFO,title,msg);
+                    // An effect the eyes lack left this chain somewhere: the figure
+                    // that rises with the effect and is not followed by "taken" names it.
+                    const auto& e=s.effectsPath;
+                    snprintf(msg,sizeof msg,"See-through draws %u. Tested %u. Left out for another target %u, comparison or stencil %u, blend %u, raster state or depth bias %u. State that can be drawn again %u, of them with a pixel program that can %u, taken %u, drawn in the eyes %u.",
+                        s.id,s.effectsTested,e[0],e[1],e[2],e[3],e[4],e[5],s.effectsStaged,s.effectsRendered);
+                    api->Log(LOGL_INFO,title,msg);
+                    // In the game's ordered mode the see-through draws do not pass the
+                    // gate counted above; this is the route they really take.
+                    snprintf(msg,sizeof msg,"See-through surfaces %u. Candidates %u, staged %u, ready %u, drawn in the eyes %u.",
+                        s.id,s.surfaceCandidates,s.surfaceStaged,s.surfaceReady,s.surfaceSubmitted);
+                    api->Log(LOGL_INFO,title,msg);
+                    // The two ways an effect of the flat picture can still miss the
+                    // eyes: turned away before it is a candidate, or drawn again by
+                    // the add-on in place of the game's own paint.
+                    const auto& away=s.surfaceRefused;
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u. Blended sheets that write depth, taken in as see-through %u.",
+                        s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
+                        away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback,away[SurfaceRefusal::Writers]);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
@@ -998,10 +1068,11 @@ struct Addon {
                     api->Log(LOGL_INFO,title,msg);
                     const auto& a=axis::actions;
                     if(a.starts || a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u.",
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, neither of these there %u (a gap walled in by interface, or the picture changed since), unknown %u.",
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
-                            a.polls.load(),a.corrected.load(),a.presented.load());
+                            a.polls.load(),a.corrected.load(),a.presented.load(),
+                            a.panelWhy[1].load(),a.panelWhy[2].load(),a.panelWhy[3].load(),a.panelWhy[4].load(),a.panelWhy[5].load(),a.panelWhy[0].load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     const auto& menu=axis::popup;
@@ -1011,13 +1082,37 @@ struct Addon {
                             a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
+                    if(const auto& ring=axis::ringHold;ring.armed) {
+                        snprintf(msg,sizeof msg,"Ring holds. Skill keys that rested the camera %u, ended by a click %u, by the same key or Escape %u, camera starts held back %u.",
+                            ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
+                    if(const auto& k=axis::keyTap;k.keys) {
+                        snprintf(msg,sizeof msg,"Key taps. Skill keys %u. The head camera waited for the key to come up %u times, it came up within %u ms %u times, keys held as a rule and not waited for %u.",
+                            k.keys.load(),k.waited.load(),unsigned(axis::KeyTap::limit),k.released.load(),k.known.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     if(castDrift.lag[0].count) {
                         const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
-                        snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
-                            n.count,settings.aimLead,aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
+                        snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %.2f frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
+                            n.count,AimLead::share(settings.aimLead,switches::aimAhead.on(),castDrift.learned.value()),aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
+                        if(const auto& b=castDrift.before;b.count) {
+                            const auto& t=castDrift.turn[0];const auto& u=castDrift.turn[1];
+                            snprintf(msg,sizeof msg,"Cast camera while it turned. Casts %u. The camera turned a median of %.2f deg in the frame before the key (peak %.2f). The pixel's camera against the next: median %.2f m %.2f deg, peak %.2f m. One later: median %.2f m %.2f deg, peak %.2f m.",
+                                b.count,b.median(b.degrees),b.peakDegrees,t.median(t.metres),t.median(t.degrees),t.peakMetres,
+                                u.median(u.metres),u.median(u.degrees),u.peakMetres);
+                            api->Log(LOGL_INFO,title,msg);
+                            if(const auto& q=castDrift.need[0];q.count) {
+                                const auto& r=castDrift.need[1];const auto& m=castDrift.made;
+                                snprintf(msg,sizeof msg,"Cast lead. Casts %u. In ms of the turn before the key: to meet the next camera the pixel's camera would have had to be a median of %.0f further ahead, to meet the one after %.0f. It was made %.0f ahead (as applied, the age of the camera report included). A game frame is %.1f. Learned from %u casts: %.2f of a game frame on top of that age.",
+                                    q.count,q.median(q.metres),r.median(r.metres),m.median(m.metres),aimAhead.frameMs(),
+                                    castDrift.learned.count,castDrift.learned.value());
+                                api->Log(LOGL_INFO,title,msg);
+                            }
+                        }
                     }
                     if(a.unavailable) {
                         snprintf(msg,sizeof msg,"Pointer gaps. Invalid field %u (empty %u), missing hand %u, projection %u, queue %u.",
@@ -1830,6 +1925,8 @@ void load(AddonAPI_t* api) {
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
+    lab::smoothEdges=a.settings.smoothEdges && a.settings.level().smoothEdges;
+    keptSmallest=a.settings.level().leastKept;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

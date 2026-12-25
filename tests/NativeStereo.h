@@ -24,6 +24,10 @@
 #include "EyeOwners.h"
 #include "LateTrace.h"
 #include "OrbitCapture.h"
+#include "PlainView.h"
+#include "FirstUse.h"
+#include "DriverCalls.h"
+#include "LevelCull.h"
 #include "good_render.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -70,8 +74,12 @@ public:
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
         unsigned backgroundCopies{},direct{};
+        // Whole eye pictures moved to or from the scratch target, and those
+        // a picture without a fixed type made unnecessary.
+        unsigned eyeCopies{},eyeCopiesSaved{};
         unsigned historyCandidates{},historyMeasured{},outside{};
         uint64_t historyIndices{},outsideIndices{};
+        unsigned leftOut{}; // kept scenery left out by a dynamic resolution level
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
         PlayerSubmission player;
@@ -759,6 +767,7 @@ private:
             if(links_->get(code.data(),code.size(),link,kind))
                 check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
                                                     link.bytecode->GetBufferSize(),nullptr,&stage));
+            if(stage) FirstUse::count();
             return stage;
         };
         if(use==LinkUse::CurrentOnly) try {
@@ -791,6 +800,7 @@ private:
                 const UINT stride=16;
                 device_->CreateGeometryShaderWithStreamOutput(link.bytecode->GetBufferPointer(),
                     link.bytecode->GetBufferSize(),&entry,1,&stride,1,0,nullptr,&cached->paired);
+                if(cached->paired) FirstUse::count();
             } catch(...) {} // Ordinary rendering remains available.
         }
         d.paired=cached->paired;
@@ -1458,6 +1468,9 @@ public:
         particles_.select(base,player,start,now);
     }
     void inheritAnimation(const NativeStereo& old) noexcept {animation_.inherit(old.animation_);}
+    // Survey programs drawn for the first time: all so far, and the most in one packet.
+    unsigned surveyFirstUses() const noexcept {return bounds_?bounds_->firstUses():0;}
+    unsigned surveyMostFirstUses() const noexcept {return bounds_?bounds_->mostFirstUses():0;}
     // Only the private XR thread calls this, once before both eyes. First
     // accept outstanding results, then sample at most one retained angle.
     // Extra VS work only pays for large, reused side/rear packets. The
@@ -1504,7 +1517,10 @@ public:
                 auto probe=still_.probe();
                 Ptr<ID3D11DeviceContext1> ranged;
                 if(probe.packed) ctx->QueryInterface(IID_PPV_ARGS(&ranged));
-                if(bounds_->submit(ctx,ranged.Get(),probe,3)) return;
+                // Kept scenery without a measured size is let go after
+                // 1.6 s (StillScenery.h): its survey cannot wait a pair per
+                // new program. Experimental option, off unless chosen.
+                if(bounds_->submit(ctx,ranged.Get(),probe,3,scenery::HistoryBounds::wholePacket)) return;
             }
             for(size_t i=0;i<rolling_.used;++i)
                 if(rolling_.frames[i].visible && measure(rolling_.frames[i])) return;
@@ -2301,12 +2317,22 @@ public:
         // Match the source shader's plain UNORM output convention. Writing
         // display values through an sRGB view would encode them a second time.
         Ptr<ID3D11Resource> destination;
+        Ptr<ID3D11RenderTargetView> plain;
         if(displayEncoded_ && !reflected && !privateDepth) {
             D3D11_RENDER_TARGET_VIEW_DESC view{};
             rt->GetDesc(&view);
             const auto fmt=view.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM :
                            view.Format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_UNKNOWN;
             if(fmt!=DXGI_FORMAT_UNKNOWN && view.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D && !view.Texture2D.MipSlice) {
+                rt->GetResource(&destination);
+                plain=plainView(device_.Get(),destination.Get(),fmt);
+            }
+            if(plain) {
+                // Same memory, same numbers, no copy of the eye.
+                rt=plain.Get();
+                destination.Reset();
+                submission_.eyeCopiesSaved+=effectsOnly || transmission ? 2 : 1;
+            } else if(destination) {
                 if(!encoded_ || encodedFormat_!=fmt) {
                     D3D11_TEXTURE2D_DESC output{};
                     output.Width=w;output.Height=h;
@@ -2318,7 +2344,6 @@ public:
                     check(device_->CreateRenderTargetView(tex.Get(),nullptr,&target));
                     encoded_=tex;encodedTarget_=target;encodedFormat_=fmt;
                 }
-                rt->GetResource(&destination);
                 rt=encodedTarget_.Get();
             }
         }
@@ -2332,6 +2357,7 @@ public:
                                        D3D11_CLEAR_DEPTH|(tagSource?D3D11_CLEAR_STENCIL:0),0,0);
         } else if(destination) {
             ctx->CopySubresourceRegion(encoded_.Get(),0,0,0,0,destination.Get(),0,nullptr);
+            ++submission_.eyeCopies;
         }
 #ifdef GW2VR_FRAME_AUDIT
         // Display-encoded programs draw into a private UNORM scratch
@@ -2369,6 +2395,7 @@ public:
         // Otherwise the first observed version pays for the first copy.
         if(updateBackdrop && (initialBackground_ || (visibleInputs_&Material::background))) refreshBackground();
         const Changes full;
+        const float smallest=keptLimit(); // LevelCull.h, 0 unless a dynamic resolution level is chosen
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
         auto* activeDepth=opaqueDepth;
@@ -2380,6 +2407,7 @@ public:
         // its rounding near the waterline. Only project ordinary eyes.
         auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
             projections_.upload(ctx,eye) : nullptr;
+        DriverCalls::Count calls;
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,const Angle* angle,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
             const bool merged=angle!=nullptr;
@@ -2436,6 +2464,12 @@ public:
                             if(planes.outside(box)) {
                                 ++submission_.outside;
                                 submission_.outsideIndices+=indices;
+                                continue;
+                            }
+                            // A dynamic resolution level leaves out kept scenery that looks small from this eye.
+                            if(smallInEye(planes,box,smallest,eye.left,eye.right,eye.down,eye.up)) {
+                                ++submission_.leftOut;
+                                keptLeftOut.fetch_add(1,std::memory_order_relaxed);
                                 continue;
                             }
                         } else if(angle->slotted && expired) continue;
@@ -2554,12 +2588,14 @@ public:
                     }
                     ctx->UpdateSubresource(transform_.Get(),0,nullptr,&transform,0,0);
                     ++submission_.transformUploads;
+                    ++calls.uploads;
                 }
                 auto* nextBlend=call.capturedBlend?call.capturedBlend.Get():blend_[unsigned(call.overlay)].Get();
                 if(call.overlay!=overlay || nextBlend!=activeBlend) {
                     overlay=call.overlay;
                     activeBlend=nextBlend;
                     ctx->OMSetBlendState(activeBlend,nullptr,~0u);
+                    ++calls.blends;
                 }
                 // Read-only effects can share a blend equation and still
                 // disagree on fragments coplanar with an opaque surface.
@@ -2574,12 +2610,14 @@ public:
                     activeDepth=nextDepth;
                     activeTag=tag;
                     ctx->OMSetDepthStencilState(activeDepth,tag);
+                    ++calls.other;
                 }
                 // A barrier may be one-sided in the main camera view.
                 const auto raster=boom?0u:call.rasterIndex;
                 if(raster!=currentRaster) {
                     currentRaster=raster;
                     ctx->RSSetState(raster_[currentRaster].Get());
+                    ++calls.other;
                 }
                 const bool bindStreams=c.streams || stream || priorStream || particle || priorParticle;
                 if(bindStreams) {
@@ -2638,7 +2676,8 @@ public:
                     wrotePairs=true;
                     gs=call.paired.Get();
                 }
-                if(changeGS || paired!=priorPair) ctx->GSSetShader(gs,nullptr,0);
+                const bool setGS=changeGS || paired!=priorPair;
+                if(setGS) ctx->GSSetShader(gs,nullptr,0);
                 priorPair=paired;
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
                 const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
@@ -2736,6 +2775,13 @@ public:
                 submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
                                           bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
                 ++submission_.draws;
+                // What the driver was asked, by kind (src/DriverCalls.h).
+                ++calls.draws;
+                calls.programs+=c.vs || setGS || c.ps;
+                calls.textures+=bindTextures;
+                if(bindTextures) calls.slots+=c.textures.count;
+                calls.constants+=changeBuffer+(!depthOnly && c.pixelConstants);
+                calls.other+=bindStreams+c.index+c.layout+(!depthOnly && c.samplers.count);
                 submission_.geometry+=gs!=nullptr;
                 submission_.indices+=uint64_t(particle?particle->count:call.count)*(call.perInstance?call.instanceCount:1);
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}
@@ -2778,7 +2824,11 @@ public:
         ctx->PSSetShaderResources(0,16,blank);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
-        if(destination) ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
+        if(destination) {
+            ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
+            ++submission_.eyeCopies;
+        }
+        DriverCalls::add(calls);
         submission_.cpuMs+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
     }
 };
