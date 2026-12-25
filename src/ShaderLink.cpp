@@ -306,7 +306,11 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 [branch] if(depthParams.x>0) {
                     float3 z=float3(src[0].pos.z,src[1].pos.z,src[2].pos.z);
                     float3 w=float3(src[0].pos.w,src[1].pos.w,src[2].pos.w);
-                    if(all(w>0) && all(abs(z-w*depthParams.x)<=w*depthParams.y)) return;
+                    // Also with a corner beside or behind the game's camera. One
+                    // half of a sky quad used to pass this way, and the sky
+                    // ended in a straight line along its diagonal. No finite
+                    // surface fits: near the camera z keeps its offset.
+                    if(any(w!=0) && all(abs(z-w*depthParams.x)<=abs(w)*depthParams.y)) return;
                 }
                 float4 projected[3];
                 [unroll] for (int i=0;i<3;++i) {
