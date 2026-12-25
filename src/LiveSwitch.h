@@ -86,5 +86,8 @@ inline LiveSwitch castAtOnce{"cast-at-once"};
 // A skill aimed at a body goes to the ground under it (GroundDrop). 0: where
 // the game's own line behind the body meets the terrain, as before.
 inline LiveSwitch castToFeet{"cast-to-feet"};
+// The game places a ground skill where its cursor pointed in the frame before
+// the key. Send the pixel first and the key one frame later. 0: both at once.
+inline LiveSwitch castAfterPick{"cast-after-pick"};
 } // namespace switches
 } // namespace vr

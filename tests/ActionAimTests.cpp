@@ -321,6 +321,7 @@ int main(){
         return s;
     };
     const POINT spot{737,416};
+    LiveSwitch::set("cast-after-pick",false);
     const auto cast=[&](bool wait) {
         reset();aimSettle=wait;
         cursorPos=place(spot);
@@ -358,6 +359,56 @@ int main(){
         pickFrame(w,settleDue+CastSettle::rest);
         REQUIRE(spell(drain())==".EeQq" && !settleDue);
     }
+    // The game places a skill where its cursor pointed a frame earlier. The
+    // pixel goes ahead, the key follows after one drawn frame.
+    LiveSwitch::set("cast-after-pick",true);
+    {   // with a camera drag to end and the camera to come to rest first
+        cast(true);
+        REQUIRE(spell(drain())=="^.");
+        cameraRests=true;
+        pickFrame(w,GetTickCount64());
+        REQUIRE(spell(drain())=="." && settleDue && settleSent);
+        POINT q{};
+        REQUIRE(gameCursor(&q) && same(q,place(lastHover.load())));
+        REQUIRE(drain().empty());
+        pickFrame(w,GetTickCount64());
+        REQUIRE(spell(drain())=="EeQq" && !settleDue && !settleSent && !settle.size());
+        pickFrame(w,GetTickCount64());
+        REQUIRE(drain().empty());
+    }
+    {   // with a free pointer that moved since the last frame
+        reset();aimSettle=false;
+        cursorPos=place(spot);
+        const auto goal=aim(spot,false);
+        lastHover=POINT{goal.x+40,goal.y};
+        pickFrame(w,GetTickCount64());
+        key('E');key('E',true);key('Q');key('Q',true);
+        const auto early=drain();
+        REQUIRE(spell(early)=="." && early[0].lParam==coords(goal) && settleDue && settleSent);
+        pickFrame(w,GetTickCount64());
+        REQUIRE(spell(drain())=="EeQq" && !settleDue);
+        // The same pixel again needs no wait.
+        reset();cursorPos=place(spot);
+        const auto still=aim(spot,false);
+        lastHover=still;
+        pickFrame(w,GetTickCount64());
+        key('E');key('E',true);
+        const auto now=spell(drain());
+        REQUIRE(now.find('E')!=std::string::npos && now.find('e')!=std::string::npos && !settleDue);
+    }
+    {   // a frame that never comes does not swallow the key
+        reset();cursorPos=place(spot);
+        const auto goal=aim(spot,false);
+        lastHover=POINT{goal.x+40,goal.y};
+        pickFrame(w,GetTickCount64());
+        key('E');
+        REQUIRE(spell(drain())=="." && settleDue);
+        settle.due-=CastSettle::limit+1;settleDue=settle.due;
+        key('R');
+        const auto late=spell(drain());
+        REQUIRE(late=="ER" && !settleDue && !settle.size());
+    }
+    LiveSwitch::set("cast-after-pick",false);
     for(int reason=0;reason<5;++reason) {
         cast(true);
         auto all=drain();
@@ -391,6 +442,7 @@ int main(){
         physicalLeft=false;
         if(!reason) {REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();}
     }
+    LiveSwitch::set("cast-after-pick",true);
     aimSettle=false;
     std::puts("PASS: a held cast follows the ground, keeps every key in order and ends on a click, a full queue, a late frame and a map.");
     std::puts("PASS: unchanged keys, moving hand, control pixels, game-only reads and inactive contexts.");
