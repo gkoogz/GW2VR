@@ -29,14 +29,14 @@ struct DynamicLevel {
         static constexpr DynamicLevel table[count]{
             {100,plainShare,0,0,true,"No dynamic resolution",
              "Nothing is given up. In a heavy place the game and the world update more slowly instead."},
-            // Light draws the whole eye and Medium's circle stays beyond the
-            // farthest edge of the picture until someone has looked for the
-            // black corner through the lenses (log of 24 December). A circle
-            // at 1.15 hides 2 % of the eye and saves nothing that can be measured.
+            // Light and Medium draw the whole eye: nobody has looked for a
+            // black corner through the lenses yet, and Medium is what a fresh
+            // install starts with (log of 24 December). Only Strong keeps its
+            // circle, and its note says so.
             {80,plainShare,0,.004f,true,"Light, down to 80%",
              "A little softer when the graphics card falls behind. Tiny objects at the sides are left out."},
-            {60,.62f,1.07f,.008f,true,"Medium, down to 60%",
-             "Softer, sooner: the game gets more of the card. Black corners, small objects at the sides left out."},
+            {60,.62f,0,.008f,true,"Medium, down to 60%",
+             "Softer, and sooner: the game gets more of the card. Small objects at the sides are left out."},
             {1,.50f,.9f,.016f,false,"Strong, as low as needed",
              "As soft as needed: the game gets half the card. Each eye a circle, jagged edges, less at the sides."}};
         return table[level<count?level:0];

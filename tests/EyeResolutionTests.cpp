@@ -593,7 +593,7 @@ void levels() {
     expect(budgetShare(DynamicLevel::of(3))==DynamicLevel::plainShare,"The share switch does nothing");
     switches::levelShare.set("level-share",true);
     expect(budgetShare(DynamicLevel::of(3))==.5f,"The share switch stuck");
-    // The shaded part of an eye: whole, whole, far corners, a circle.
+    // The shaded part of an eye: whole for every level but Strong, a circle there.
     float kept[DynamicLevel::count]{};
     for(unsigned level=0;level<DynamicLevel::count;++level) {
         const auto& l=DynamicLevel::of(level);
@@ -604,7 +604,7 @@ void levels() {
         LevelRim rim;
         const auto* bands=rim.select(l,-1,1,-1,1,nullptr);
         kept[level]=bands?bands->fraction:1;
-        if(level<2) {expect(!bands && !(l.rim>0),"No dynamic resolution and Light must shade the whole eye");continue;}
+        if(level<3) {expect(!bands && !(l.rim>0),"Only Strong may leave a part of the eye black");continue;}
         expect(bands && bands->active(),"A level shades the whole eye");
         // Rows are whole, so the cover is a little larger than the circle, never smaller.
         expect(kept[level]>=l.kept() && kept[level]<l.kept()+.04f,"The cover is not the circle of the level");
@@ -631,14 +631,21 @@ void levels() {
             expect(rim.spans()[i].l<=.25f && rim.spans()[i].r>=.75f,"A level cut into the middle of the eye");
     }
     std::printf("Levels shade %.1f / %.1f / %.1f / %.1f %% of a square eye.\n",100*kept[0],100*kept[1],100*kept[2],100*kept[3]);
-    expect(kept[0]==1 && kept[1]==1 && kept[2]<.95f && kept[3]<kept[2]-.03f && kept[3]>.6f,
-           "The shaded part does not shrink step by step");
+    expect(kept[0]==1 && kept[1]==1 && kept[2]==1 && kept[3]<.9f && kept[3]>.6f,
+           "Only Strong shades a circle, and no less than three fifths of the eye");
     // An eye whose lens axis is off the middle: the circle follows the axis
     // and reaches the farthest edge, so only far corners go.
+    // No level of the table uses a circle beyond the edge today; the route stays.
     LevelRim rim;
-    const auto* off=rim.select(DynamicLevel::of(2),-1.2f,.8f,-1,1,nullptr);
+    DynamicLevel beyond=DynamicLevel::of(3);
+    beyond.rim=1.07f;
+    const auto* off=rim.select(beyond,-1.2f,.8f,-1,1,nullptr);
     expect(off && rim.spans()[32].l==0 && rim.spans()[32].r==1 && rim.spans()[0].l>.05f && rim.spans()[0].r>rim.spans()[0].l,
            "The circle is not around the lens axis");
+    // Strong's own circle on that eye: its middle is the lens axis, six tenths across the picture.
+    expect(rim.select(DynamicLevel::of(3),-1.2f,.8f,-1,1,nullptr) && rim.spans()[32].r==1 && rim.spans()[32].l>0 &&
+           rim.spans()[32].l<.1f && std::abs(.5f*(rim.spans()[0].l+rim.spans()[0].r)-.6f)<.01f && rim.spans()[0].r<.9f,
+           "Strong's circle is not around the lens axis");
     // A cover the headset reported is never widened.
     LensBands narrow;
     for(unsigned i=0;i<LensBands::count;++i) narrow.rows[i]={.1f,float(i)/LensBands::count,.9f,float(i+1)/LensBands::count};
