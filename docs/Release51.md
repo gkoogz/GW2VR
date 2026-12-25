@@ -1,3 +1,18 @@
+# 0.9.51.6 (preview for a play test)
+
+Checked in the running game with a simulated headset. **Not tested on Meta Quest or any other headset yet.** Please report how it runs on yours.
+
+- **The world no longer hops while you run or ride.** At speed, many new pictures of the world stood up to about 27 cm beside their place. The faster the PC, the more often. In the test runs 11 to 21 of about 45 were off before, none after.
+- **Less work for the graphics card.** The light for the eyes costs about 1.8 ms less per picture pair while you stand, measured in one place. While you run it is less.
+- **Cleaner edges.** Fewer bright specks along the outlines of figures in front of a bright background.
+- **When another window has the keyboard,** the world outside the game's own view turns darker, to 30 % at the least, because the game stops drawing there. A quiet notice tells you how to go back.
+- **Menus, the VR icon and the performance display** lie behind external windows.
+- Messages name the software of every headset, not only SteamVR.
+
+For this preview only: the add-on changes the order in which it hands pictures to the headset, every minute or two, and writes timings and the active order to its log. The picture stays the same. The **GPU** number in the performance display jumps by a few milliseconds when it changes. That is no fault. If the new order runs worse, the old one returns by itself.
+
+Known gap: after you come back to the game by keyboard, the surroundings may not follow your head until you move the mouse a little. Your own character still moves unevenly while running.
+
 # 0.9.51.5 (preview for a play test)
 
 Not fully tested yet. Checked in the running game with a simulated headset.
