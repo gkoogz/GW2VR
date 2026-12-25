@@ -3,6 +3,7 @@
 #include "PointerPresentation.h"
 #include "PointerHand.h"
 #include "PointerAction.h"
+#include "RigTrace.h"
 #include "HudFrame.h"
 #include "OrbitSites.h"
 #include "PopupGuard.h"
@@ -854,6 +855,10 @@ inline constexpr WPARAM finishPick=resumeMouse-1;
 inline constexpr WPARAM finishCast=resumeMouse-3,resumeCast=resumeMouse-4,castPicked=resumeMouse-6;
 inline std::atomic<ULONGLONG> lastPickFrame{},pickDue{};
 inline void pickFrame(HWND window,ULONGLONG now) noexcept {
+    RIG_TRACE("FRAME",settleSent.load());
+#ifdef GW2VR_RIG
+    rigtrace::flush();
+#endif
     const bool usable=window && worldPointer && active(window);
     lastPickFrame=usable?now:0;
     if(const auto cast=settleDue.load();cast && window) {
@@ -1857,6 +1862,9 @@ inline BOOL WINAPI gameCursor(LPPOINT point) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
     if(caller>=first && caller<limit && probe.cursorRead(point))return TRUE;
     const BOOL result=previousRead(point);
+#ifdef GW2VR_RIG
+    struct Told {LPPOINT p;bool game;~Told(){if(game && p)RIG_TRACE("asked",p->x,p->y);}} told{point,caller>=first && caller<limit};
+#endif
     if(!result || !point || caller<first || caller>=limit || !worldPointer)return result;
     const auto w=gameWindow.load();
     // With a chat line open only a right click needs an answer here.
@@ -1952,6 +1960,8 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
         ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
         shown=world.source==AimSource::Presented?presentedPick.load():ground;
         PointerMap::Pixel feet{};
+        RIG_TRACE("hand",client.x,client.y,event.message==WM_KEYDOWN,int(world.source));
+        RIG_TRACE("mapped",short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam)),int(1000*input.drop.metres));
         const bool lowered=shown.lower(input.drop) && shown.project(input,rc.right,rc.bottom,feet);
         if(lowered)hover.lParam=MAKELPARAM(feet.x,feet.y);
         if(event.message!=WM_KEYDOWN)ground={};
@@ -1960,6 +1970,10 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     }
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
+    RIG_TRACE("sent",pixel.x,pixel.y,lastHover.load().x,lastHover.load().y);
+#ifdef GW2VR_RIG
+    if(event.message==WM_KEYDOWN)rigtrace::cast();
+#endif
     if(!ClientToScreen(w,&game))return false;
     // Mouse motion may already have advanced past the published grid.
     // Use that fresh point, never the coordinates of an older render.
@@ -2292,6 +2306,12 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                              msg.wParam!=resumeMouse && msg.wParam!=finishPick && msg.wParam!=updateHover;
 #endif
         const auto forward=[&]() {
+#ifdef GW2VR_RIG
+            if(window && msg.hwnd==window && ((msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST) || PointerAction::key(msg.message))) {
+                const bool k=PointerAction::key(msg.message);
+                RIG_TRACE(k?(msg.message==WM_KEYDOWN?"KEYDOWN":"KEYUP"):"mouse",k?0:short(LOWORD(msg.lParam)),k?0:short(HIWORD(msg.lParam)),int(msg.message),k?0:int(msg.wParam));
+            }
+#endif
             // Record the outgoing message. This includes an uncorrected
             // move during a slow frame and a hover released from the queue.
             // Preparing a correction does not mean it reached this point.
