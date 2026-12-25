@@ -8,6 +8,7 @@ namespace vr::pane {
 using Id=uint32_t;                         // 0 is nobody. Counts up, never used twice in a session
 constexpr unsigned maxPanes=6,maxTiles=12,maxItems=maxPanes+maxTiles+1; // the last one is the panel
 constexpr unsigned maxPopups=3,maxCovers=8,maxMenus=12;
+constexpr Id menuIds=0xc0000000u;          // from here on: menus and dialogs of the window in use
 constexpr ULONG_PTR ownInput=0x47575042;   // dwExtraInfo of all input the panes send. Not a CameraPackets tag
 
 enum class Part:uint8_t{None,Content,Popup,Bar,Corner,Close,Tile,Panel};
@@ -100,7 +101,8 @@ struct Real{                               // the used window on the desktop, ph
     uint64_t time{};
     bool front{};                          // it or its own pop-up is the front window
     RECT bounds{};                         // DWMWA_EXTENDED_FRAME_BOUNDS
-    RECT popups[maxPopups]{};uint8_t popupCount{};
+    RECT popups[maxPopups]{};uint8_t popupCount{};           // its menus and dialogs, the front one last
+    struct Menu{Id id{};HWND window{};DWORD pid{},tid{};} menus[maxPopups]{}; // the same ones
     RECT covers[maxCovers]{};uint8_t coverCount{};
 };
 

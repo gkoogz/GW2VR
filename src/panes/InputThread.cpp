@@ -156,7 +156,8 @@ struct Input final:Loop,KeyPort,HomePort{
         tell(e);
         auto hand=mouse.hand();
         hand.time=now;
-        hub.desk.hand.store(hand);
+        // Our own click says nothing about the player's hand.
+        if(in.from==MouseIn::From::Player)hub.desk.hand.store(hand);
         if(out.place)SetCursorPos(out.at.x,out.at.y);
         if(out.home) {hub.homeAsked=true;wakeDesk();}
         return out.swallow;

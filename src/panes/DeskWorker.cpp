@@ -99,11 +99,22 @@ struct Desk final:Loop{
             DWORD cloaked=0;
             if(IsWindowVisible(w) && belongs(w,f.user) &&
                !(SUCCEEDED(DwmGetWindowAttribute(w,DWMWA_CLOAKED,&cloaked,sizeof cloaked)) && cloaked)) {
+                // Its menus and dialogs, but not a second main window of the
+                // same program, and nothing that only casts a shadow.
+                const auto style=GetWindowLongPtrW(w,GWL_STYLE),ex=GetWindowLongPtrW(w,GWL_EXSTYLE);
                 const RECT r=bounds(w);
-                if(r.right-r.left>1 && r.bottom-r.top>1 && f.real.popupCount<maxPopups)f.real.popups[f.real.popupCount++]=r;
+                if((root(w)==root(f.user.window) || (style&WS_CAPTION)!=WS_CAPTION) && !(ex&WS_EX_TRANSPARENT) &&
+                   r.right-r.left>=32 && r.bottom-r.top>=16 && f.real.popupCount<maxPopups) {
+                    auto& menu=f.real.menus[f.real.popupCount];
+                    menu.id=menuIds|(uint32_t(reinterpret_cast<uintptr_t>(w))&0x3fffffffu);menu.window=w;
+                    menu.tid=GetWindowThreadProcessId(w,&menu.pid);
+                    f.real.popups[f.real.popupCount++]=r;
+                }
             }
             return TRUE;
         },reinterpret_cast<LPARAM>(&find));
+        std::reverse(real.popups,real.popups+real.popupCount);
+        std::reverse(real.menus,real.menus+real.popupCount);
         hub.real.store(real);
     }
     static void click(bool own=true) noexcept {

@@ -23,7 +23,8 @@ struct Picture{ID3D11ShaderResourceView* view{};float uv[4]{0,0,1,1};unsigned wi
 
 // The inner parts. Only tests use them directly.
 namespace feed {
-struct Frame{ID3D11Texture2D* image{};unsigned width{},height{};int64_t time{};}; // the content may be larger or smaller than the image
+struct Frame{ID3D11Texture2D* image{};unsigned width{},height{};int64_t time{};  // the content may be larger or smaller than the image
+             unsigned x{},y{};};           // where it begins, for a piece of the monitor
 class Session{                             // one window being captured
 public:
     virtual ~Session()=default;
@@ -46,6 +47,8 @@ public:
     virtual Bitmap icon(HWND)=0;
     virtual State state(HWND,DWORD pid,DWORD tid) noexcept=0;
     virtual std::unique_ptr<Session> open(HWND,bool& refused) noexcept=0; // refused: this window only, not a fault
+    // A menu or a dialog of the window in use, cut out of the monitor's picture.
+    virtual std::unique_ptr<Session> piece(HWND w,bool& refused) noexcept {return open(w,refused);}
 };
 std::shared_ptr<Desktop> windowsDesktop();
 
