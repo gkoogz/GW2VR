@@ -201,6 +201,27 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
     uint2 start=uint2(clamp(tile,0,last))*4;
     Fit hud=(Fit)0,win=(Fit)0;
     const bool lower=(flags&4)!=0 && windowRow(start.y+3,extra);
+    // Most blocks of a picture carry no interface at all. A block without
+    // one changed texel weighs nothing anywhere (every use of its evidence
+    // is multiplied by its cover, and its memory is empty), so it needs no
+    // sums: the same sheet bit for bit, for less work.
+    bool touched=false;
+    [loop] for(uint j=0;j<16;j++){
+        uint2 p=min(start+uint2(j&3,j>>2),size-1);
+        float3 a=after.Load(int3(p,0)).rgb;
+        [branch] if(lower){
+            float3 bar=fixedHud.Load(int3(p,0)).rgb;
+            if(peak(abs(a-bar))>2./255.){touched=true;break;}
+            if(windowRow(p.y,extra))a=bar;
+        }
+        if(peak(abs(a-beneath(p)))>changeFloor()){touched=true;break;}
+    }
+    [branch] if(!touched){
+        if(keep)proving[clamp(tile,0,last)]=0;
+        hudEvidence[slot]=(Evidence)0;
+        windowEvidence[slot]=(Evidence)0;
+        return;
+    }
     [loop] for(uint i=0;i<16;i++){
         uint2 p=min(start+uint2(i&3,i>>2),size-1);
         float3 a=after.Load(int3(p,0)).rgb;
