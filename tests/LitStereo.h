@@ -429,6 +429,7 @@ Texture2D<float> surfaceCoverage:register(t12);
 Texture2D<float4> markBefore[3]:register(t34);
 Texture2D<float4> markAfter[3]:register(t37);
 Texture2D<float> nativeCoverage:register(t17);
+Texture2D<float> otherCoverage:register(t22); // surfaces the eyes do not draw again, alone
 Texture2D<float> readers:register(t20); // current source lens, .08 / metres
 RWTexture2D<float4> opaqueResult:register(u2);
 RWTexture2D<float4> effectResult:register(u3);
@@ -756,6 +757,21 @@ void separateSurface(uint3 id:SV_DispatchThreadID) {
     // Compare in forward clip depth, allowing the round trip through the
     // game's linear depth and the two nearest D32 steps below 1.0.
     float clipZ=axisX.w+axisZ.w/max(.08,solid);
+    // A sheet the eyes do not draw again (an unusual blend, a stencil) can lie
+    // behind one they do, on the ground or before it. Its paint exists only
+    // in the game's picture: dropped with the nearer effect's, a ring on the
+    // ground vanishes under every spark above it. Keep the picture's change
+    // there, at that sheet's own distance. The nearer effect then shows once
+    // more as the game painted it; that is the lesser fault. Not over sky,
+    // where a painted backdrop lies behind every effect.
+    [branch] if(native && (flags&64u)!=0 && !sky) {
+        float other=otherCoverage.Load(int3(p,0))*axisY.w;
+        if(other>0 && other<1 && other<=clipZ+1.1920929e-7) {
+            native=false;
+            raw=other;
+            measured=axisZ.w/(other-axisX.w);
+        }
+    }
     bool front=measured>.08 && measured<zFar && solid>.08 &&
         (native ? raw<=clipZ+1.1920929e-7 : measured+max(.015,.001*solid)<solid);
     bool changed=any(abs(pre-post)>.5/255.0);
@@ -3863,7 +3879,7 @@ public:
     bool separate(ID3D11DeviceContext* ctx,Sample& frame,
                   ID3D11ShaderResourceView* surface=nullptr,float slope=0,float offset=0,
                   ID3D11ShaderResourceView* native=nullptr,ID3D11ShaderResourceView* readers=nullptr,
-                  float coverageEnd=1.f) {
+                  float coverageEnd=1.f,ID3D11ShaderResourceView* others=nullptr) {
         const auto& f=frame.info;
         if(!owns(ctx) || !frame.world || !frame.depth || !frame.opaqueColor || !frame.surfaceColor ||
            !f.width || !f.height || !f.lens.valid() || !(f.zFar>0) || frame.separated) return false;
@@ -3912,7 +3928,11 @@ public:
         if(native) {
             if(!surface || format(native,f.width,f.height)!=DXGI_FORMAT_R32_FLOAT) return false;
             data.flags|=2u;
-        }
+            // Read once per scene. Off: as before, such paint goes with the effect in front.
+            if(others && switches::paintUnderEffects.on() && format(others,f.width,f.height)==DXGI_FORMAT_R32_FLOAT)
+                data.flags|=64u;
+            else others=nullptr;
+        } else others=nullptr;
         if(readers) {
             if(format(readers,f.width,f.height)!=DXGI_FORMAT_R32_FLOAT) return false;
             data.flags|=4u;
@@ -3951,6 +3971,7 @@ public:
         ctx->CSSetShaderResources(12,1,&surface);
         ctx->CSSetShaderResources(17,1,&native);
         ctx->CSSetShaderResources(20,1,&readers);
+        ctx->CSSetShaderResources(22,1,&others);
         ctx->CSSetShaderResources(34,6,marks);
         ctx->CSSetUnorderedAccessViews(2,3,out,nullptr);
         ctx->Dispatch((f.width+15)/16,(f.height+15)/16,1);
@@ -3961,6 +3982,7 @@ public:
         ctx->CSSetShaderResources(12,1,empty);
         ctx->CSSetShaderResources(17,2,empty);
         ctx->CSSetShaderResources(20,1,empty);
+        ctx->CSSetShaderResources(22,1,empty);
         ctx->CSSetShaderResources(27,1,empty);
         ID3D11ShaderResourceView* noMarks[6]{};
         ctx->CSSetShaderResources(34,6,noMarks);
