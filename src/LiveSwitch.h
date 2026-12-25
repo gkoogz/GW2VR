@@ -98,12 +98,6 @@ inline LiveSwitch leaveWritingMarks{"leave-writing-marks"};
 // the rest of his own way, also upward. Off: by the feet of this report, as
 // before, which lets him hop for that one pose while he jumps or falls.
 inline LiveSwitch feetWithDraws{"feet-with-draws"};
-// The game reports his position only about 25 times a second, his body moves in
-// every picture, and he hopped on the seat by up to 40 cm while he ran. On: his
-// feet are taken from their usual place before the camera the pose was drawn
-// with, along his own way only. Off: as reported. Starts off until the game has
-// shown it. (Build 016 took them from the skeleton under this name.)
-inline LiveSwitch feetFromBody{"feet-from-body",false};
 // The draws of a scene can be of a moment between the last two reports of the
 // game's camera. A wall behind the player, a quick turn or a game frame of more
 // than 85 ms makes that way long, and the measured camera was refused: the whole
@@ -127,5 +121,13 @@ inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
 // game cursor along, so never while landings are measured.
 inline LiveSwitch freePointer{"free-pointer"};
 #endif
+// The game tells his position about 25 times a second. Two such reports can come
+// in one picture, 0.79 m at ten metres a second. That was taken for a leap: the
+// last report was forgotten, the camera the draws agree on was refused, and the
+// whole world stood 17 to 23 cm further along his way. On: a way that his speed
+// and the time since the last report explain keeps that report, for the world.
+inline LiveSwitch doubleReport{"double-report",false};
+// The same for his poses, which ask for themselves. Apart, to see what each does.
+inline LiveSwitch doubleReportPoses{"double-report-poses",false};
 } // namespace switches
 } // namespace vr

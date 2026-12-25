@@ -1507,7 +1507,7 @@ public:
         else if(enabled_)animation_.boundary(m);
         if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
             const auto player=running && !m.map ?
-                travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera) : WalkAvatar{};
+                travel_.finish(WalkAvatar::read(m),CameraTrack::now(),m.camera,switches::doubleReportPoses.on()) : WalkAvatar{};
             animation_.end(m,running && enabled_,player,view);
             particles_.finish(m,player,view);
         }
@@ -2252,7 +2252,7 @@ public:
         camera_->width=d.Width; camera_->height=d.Height;
         camera_->lens=Lens::perspective(m.camera->fov,m.camera->aspect); camera_->zFar=m.z_far;
         pose_=*m.camera;
-        avatar_=travel_.sample(WalkAvatar::read(m),CameraTrack::now());
+        avatar_=travel_.sample(WalkAvatar::read(m),CameraTrack::now(),switches::doubleReport.on());
         // This callback sometimes fires before ANY opaque colours are
         // drawn. Never subtract a clear colour from a complete scene.
         if(layer_.single && allowFx_ && !haveOpaque_ && overlays_.color && overlays_.depth) {

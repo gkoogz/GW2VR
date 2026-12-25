@@ -4,10 +4,6 @@
 #include "LiveSwitch.h"
 #include <bitset>
 #include <cmath>
-#ifdef GW2VR_RIG
-#include <cstdio>
-#include <share.h>
-#endif
 
 namespace vr {
 // The game shows a new pose perhaps twenty or thirty times a second. The
@@ -61,24 +57,6 @@ private:
     AnimationFeed::Lane lane_;
     ClipSource clip_{};
     Point fromPlayer_{},player_{},here_{};
-    // His own speed, metres in a ms, from the way over the last reports. From one
-    // report it would be nothing or twice as much.
-    Point pace_{};
-    struct Step {Point feet;double ms{};};
-    std::array<Step,24> steps_{};
-    unsigned walked_{};
-    double moved_{}; // the last time his position changed
-    // See ground(): his feet in the axes of the game's camera, from how many
-    // poses they are known, and as they were for the pose on display.
-    Point arm_{},shownArm_{};
-    unsigned learned_{};
-    bool sure_{};
-    Point reported_{},ground_{}; // the feet of the last report, and the way from there to player_
-    // The same for the last poses on display. A piece of his that a later
-    // packet leaves out still stands on the feet of its own.
-    struct Told {Point feet,ground;uint64_t time{};bool set{};};
-    std::array<Told,24> told_{};
-    unsigned tellings_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
     float gap_{40},spread_{8};
     bool wide_{true}; // switches::longGlide, read once per pair
@@ -246,7 +224,6 @@ private:
     }
 public:
     void reset() noexcept {
-        reported_=ground_=pace_=arm_=shownArm_={};learned_=walked_=0;sure_=false;told_.fill({});
         goal_.reset();scene_=0;span_=0;shown_=1;moves_=goalMoves_=refused_=false;
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
         report_={};
@@ -269,23 +246,6 @@ public:
     // Feet of the sample a slot shows.
     Point feet(unsigned slot) const noexcept {
         return slot<slots && parts_[slot].blend ? parts_[slot].from+(player_-parts_[slot].from)*shown_ : player_;
-    }
-    // The feet under a piece that shows an older pose of his: those of its
-    // report, moved as the body was when that pose was on display.
-    WalkAvatar under(WalkAvatar actor,uint64_t time) const noexcept {
-        const auto feet=Point::read(actor.position);
-        for(unsigned i=0;i<told_.size();++i) {
-            const auto& t=told_[(tellings_+told_.size()-1-i)%told_.size()];
-            if(!t.set || t.time!=time || (t.feet-feet).norm2()>1.e-8f) continue;
-            (feet+t.ground).write(actor.position);
-            break;
-        }
-        return actor;
-    }
-    // The feet under what the complete scene shows of him, from its camera.
-    Point under(const good_render::Camera& camera,Point feet) const noexcept {
-        if(!switches::feetFromBody.on()) return feet;
-        return feet+(sure_ ? along(fromCamera(camera,shownArm_)-feet) : pace_*lateMean);
     }
     // Farther than a scene, its next pose and a seat can be apart.
     static constexpr float reach=8;
@@ -436,15 +396,13 @@ private:
                 p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
                         row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
                 if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
-                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position)+ground_);
+                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position));
             } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
-        reported_=Point::read(f.player.position);
-        player_=reported_+ground_; // the same instant, so the same feet
-        remember(f);
+        player_=Point::read(f.player.position);
         return true;
     }
     // One of two equal weapons is told from the other by the whole scene only,
@@ -491,7 +449,7 @@ private:
         float m[16];
         if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
         std::memcpy(m,mine+16*p.row,sizeof m);
-        const Point way=Point::read(f.player.position)+ground_-p.from;
+        const Point way=Point::read(f.player.position)-p.from;
         const auto b=PoseLandmarks::read(theirs,row.bytes),a=b.along(mine,row.bytes);
         return standing(m,p.transpose,clip_,old) &&
             apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
@@ -529,17 +487,13 @@ private:
         const auto& f=*frame;
         const auto before=goal_;
         const float t=progress(clock);
-        const auto told=Point::read(f.player.position);
+        const auto feet=Point::read(f.player.position);
         const double content=f.clock>0 ? f.clock : double(f.time);
         const double lead=before ? content-goalClock_ : 0;
         CameraDelta turnTo{};
-        const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (told-reported_).norm2()<36.f &&
+        const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (feet-player_).norm2()<36.f &&
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
-        ground_=ground(f,joined,told-reported_,float(lead));
-        reported_=told;
-        remember(f);
-        const auto feet=told+ground_;
         const Point moved=joined ? feet-player_ : Point{};
         const float covered=std::sqrt(moved.norm2());
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
@@ -683,90 +637,6 @@ private:
         const float reserve=std::clamp(gap_+1.6f*spread_,12.f,wide_?std::max(100.f,gap_):100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
-    }
-    // The game reports his position only about 25 times a second, at ten metres
-    // a second in steps of 40 cm, while his body goes on in every picture. The
-    // feet of the report are what is put on the seat, so he hopped in front of
-    // the wearer by up to that step with every pose.
-    // The camera the game draws with goes along with him just as evenly, and it
-    // is measured from the draws of each pose. So his feet are where they always
-    // are in the axes of that camera. That place is learned from the reports.
-    // On average they are half a step old, which is allowed for, and the steps
-    // cancel out. In its own axes, because the head turns the camera around him.
-    // The skeleton is no help, it swings by half a metre with the stride. Nor is
-    // the clock, a picture is not drawn at the moment it is noted.
-    // Only along his way, never aside or up, and no more than one report can be
-    // late. A wall, the wheel or a mount moves the camera on its own: until his
-    // place was learned anew only the half step stays, or he would leap by it.
-    static constexpr float lateMost=48,lateMean=20,armTime=1800; // ms
-    static constexpr unsigned armKnown=6;            // poses
-    void walk(Point feet,double ms) noexcept {
-        const auto at=[&](unsigned back)->const Step& {return steps_[(walked_-1-back)%steps_.size()];};
-        if(!walked_ || (feet-at(0).feet).norm2()>1.e-8f) moved_=ms;
-        steps_[walked_++%steps_.size()]={feet,ms};
-        unsigned back=1;
-        while(back<std::min<unsigned>(walked_-1,unsigned(steps_.size())-1) && ms-at(back).ms<250) ++back;
-        pace_={};
-        // No new report for more than two of them: he stands.
-        if(walked_<2 || ms-moved_>90) return;
-        const auto way=feet-at(back).feet;
-        pace_=Point{way.x,0,way.z}*(1.f/float(std::max(80.,ms-at(back).ms)));
-    }
-    void remember(const AnimationFrame& f) noexcept {
-        told_[tellings_++%told_.size()]={reported_,ground_,f.time,true};
-    }
-    static Point fromCamera(const good_render::Camera& c,Point arm) noexcept {
-        const auto view=scenery::Rigid::from(c);
-        return view.p+view.rotate(arm);
-    }
-    // The part of a way that lies along his own, as far as a report can be late.
-    Point along(Point off) const noexcept {
-        const float pace=std::sqrt(pace_.norm2());
-        if(!(pace>.001f)) return {};
-        const float most=std::min(.6f,pace*lateMost);
-        return pace_*(std::clamp(off.dot(pace_)/pace,-most,most)/pace);
-    }
-    Point ground(const AnimationFrame& f,bool joined,Point moved,float lead) noexcept {
-        if(lane_==AnimationFeed::Lane::Others) return {};
-        const double ms=f.clock>0 ? f.clock : double(f.time);
-        const auto feet=Point::read(f.player.position);
-        const auto view=scenery::Rigid::from(f.camera);
-        sure_=false;
-        if(!joined || !learned_) {arm_=view.unrotate(feet-view.p);learned_=1;walked_=0;walk(feet,ms);return {};}
-        walk(feet,ms);
-        const float pace=std::sqrt(pace_.norm2());
-        const auto arm=view.unrotate(feet+pace_*lateMean-view.p);
-        const auto off=fromCamera(f.camera,arm_)-feet;
-        const float late=pace>.001f ? off.dot(pace_)/pace : 0.f;
-        const auto aside=pace>.001f ? off-pace_*(late/pace) : off;
-        Point out=pace_*lateMean;
-        // How late a report was in 1300 poses of a runner: 20 ms in the middle,
-        // -5 to 48 for nine in ten, -13 to 65 at the ends. With 10 cm to spare
-        // a good place was thrown away every sixteen poses. A place known from a
-        // few poses can itself be off by half a step.
-        const float spare=.3f+(learned_<armKnown ? pace*lateMean : 0.f);
-        if(late<-spare || late>pace*2*lateMean+spare || aside.norm2()>.15f*.15f) {arm_=arm;learned_=1;}
-        else {
-            sure_=learned_>=armKnown;
-            shownArm_=arm_;
-            if(sure_) out=along(off);
-            const float share=std::max(1.f/float(1+std::min(learned_++,1000u)),1.f-std::exp(-lead/armTime));
-            arm_=arm_+(arm-arm_)*share;
-        }
-#ifdef GW2VR_RIG
-        // Rig only, one line per pose. For scratch/motion/feet2.py.
-        {
-            static FILE* log=nullptr;static unsigned lines=0;
-            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/feet.txt","w",_SH_DENYNO);
-            if(log && ++lines<40000) {
-                std::fprintf(log,"%.3f %u %u %.3f %.4f %.4f %.4f %u %d %d",ms,f.game,f.scene,lead,
-                             std::hypot(moved.x,moved.z),late,std::sqrt(aside.norm2()),learned_,int(sure_),int(switches::feetFromBody.on()));
-                for(const Point& a:{feet,pace_,view.p,view.z,arm,arm_}) std::fprintf(log," %.4f %.4f %.4f",a.x,a.y,a.z);
-                std::fputc('\n',log);std::fflush(log);
-            }
-        }
-#endif
-        return switches::feetFromBody.on() ? out : Point{};
     }
     // A tick between the reported player and his draws shakes the body on
     // its feet while he runs. Compare both readings, change nothing.
