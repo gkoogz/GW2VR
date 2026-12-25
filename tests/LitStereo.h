@@ -4664,6 +4664,11 @@ public:
         ctx->CSSetShaderResources(27,1,empty);
         ID3D11ShaderResourceView* noMarks[6]{};
         ctx->CSSetShaderResources(34,6,noMarks);
+#ifdef GW2VR_RIG
+        if(SkyDump::wanted()) SkyDump::write(ctx,f.sequence,f.capturedMs,f.camera.position,{{"finished",frame.world.Get()},{"depth",frame.depth.Get()},
+            {"pre",frame.opaqueColor.Get()},{"post",frame.surfaceColor.Get()},{"cover",surface},{"native",native},{"readers",readers},
+            {"clean",result[0].Get()},{"layer",result[1].Get()},{"curve",result[3].Get()}});
+#endif
         frame.markBefore={};frame.markAfter={};frame.marks=0;
         ctx->CSSetConstantBuffers(0,1,&blank);
         ctx->CSSetShader(nullptr,nullptr,0);
