@@ -1041,6 +1041,15 @@ void lampBehind(Fixture& f) {
     missing.lamps.clear();
     const double coneKnown=test(std::make_shared<NormalTicket>(aimed),nullptr,true),coneLeft=test(std::make_shared<NormalTicket>(missing),nullptr,true);
     cone=false;
+    // The same picture, and nothing is known of the lamp: a kind of light we
+    // cannot read. Its light must come from the places beside the figure, as
+    // it did before anything was worked out.
+    const auto without=std::make_shared<NormalTicket>(missing);
+    vr::LiveSwitch::set("light-rest",false);
+    const double dark=test(without,nullptr,true);
+    vr::LiveSwitch::set("light-rest",true);
+    const double carried=test(without,nullptr,true),still=test(ticket,nullptr,true),shadeStill=test(shadowed,shadow.Get(),true);
+    std::printf("Unknown lamp: %.1f without the rest, %.1f with it, guessed %.1f; known lamp %.1f, shadow %.1f. ",dark,carried,guess,still,shadeStill);
     std::printf("Lamp with a cone: left out %.1f, worked out %.1f. ",coneLeft,coneKnown);
     follows=.4f;
     const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
@@ -1050,6 +1059,8 @@ void lampBehind(Fixture& f) {
     vr::LiveSwitch::set("true-light",before);
     f.frame=saved;f.rgb=rgb;f.depth=depths;
     expect(known<4 && known<.4*guess,"The lamp does not light the wall behind the figure");
+    expect(carried<1.15*guess && carried<.85*dark,"Light of an unknown kind is missing behind the figure");
+    expect(still<1.5*known+1 && shadeStill<1.5*knownShade+1,"Carrying the rest spoils light that is known");
     expect(coneKnown<4 && coneKnown<.5*coneLeft,"The cone of a lamp does not reach the wall behind the figure");
     expect(mistyKnown<4 && mistyKnown<.5*misty,"The haze in front of the wall was lit as if it were wall");
     expect(knownShade<6 && knownShade<.5*guessShade,"The sun's shadow does not reach behind the figure");

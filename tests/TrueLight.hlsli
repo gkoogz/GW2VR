@@ -11,7 +11,7 @@ cbuffer TrueLight:register(b6) {
     float4 trueRight,trueUp,trueForward; // w: game units per metre, neutral light, 1 when in use
     float4 trueCamera;                   // w: number of lamps
     float4 trueSky[3];
-    float4 trueSun,trueSunColour,trueSunRay; // w of the ray: how dark a shadow is
+    float4 trueSun,trueSunColour,trueSunRay; // w of the colour: carry what is not explained; of the ray: how dark a shadow is
     float4 trueCascade[12];
     float4 trueCentre[4];
     float4 trueReach,trueBias,trueSpread;    // spread: xy, number of cascades, 1 when the maps are known
