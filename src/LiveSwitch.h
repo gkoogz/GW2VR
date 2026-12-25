@@ -64,5 +64,10 @@ inline LiveSwitch groundMarks{"ground-marks"};
 // every effect stays as the game painted it, laid at its own distance. For
 // telling in the game whether an effect is lost by being drawn again.
 inline LiveSwitch nativeEffects{"native-effects"};
+// "Smooth character motion": a character glides from one pose to the next
+// for as long as the game takes between them, up to 260 ms, so that he keeps
+// moving when the game shows only four to ten poses a second. Off: every way
+// is played in at most 100 ms and he stands until the next pose, as before.
+inline LiveSwitch longGlide{"long-glide"};
 } // namespace switches
 } // namespace vr
