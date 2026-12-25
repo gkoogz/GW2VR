@@ -3528,7 +3528,7 @@ public:
         }
         for(auto& s:m.side) for(auto& k:s.kept)
             if(!make((w+1)/2,(h+1)/2,DXGI_FORMAT_R16G16B16A16_FLOAT,k.light,k.lightTarget) ||
-               !make((w+1)/2,(h+1)/2,DXGI_FORMAT_R32_FLOAT,k.depth,k.depthTarget)) {for(auto& x:m.side) x={};return false;}
+               !make((w+1)/2,(h+1)/2,DXGI_FORMAT_R32G32_FLOAT,k.depth,k.depthTarget)) {for(auto& x:m.side) x={};return false;}
         if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
         return true;
     }

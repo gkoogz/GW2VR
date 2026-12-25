@@ -14,7 +14,8 @@ cbuffer LightMemory:register(b1) {
     float3 keepSpare;
 };
 Texture2D<float4> keptLight:register(t38);
-Texture2D<float> keptDepth:register(t39);
+Texture2D<float2> keptDepth:register(t39); // depth, and how far inside the known light it lies
+static float recalledInside=0;
 static float3 keptWhy=0; // rig view: memory, measured now, an earlier picture
 static float4 keptNow=0; // what this pixel leaves for the next scene
 float3 lightRatio(float3 raw,float3 lit) {
@@ -33,16 +34,19 @@ float4 recallLight(float3 hit,float slack) {
     float2 f=from-base;
     float allowed=.012+min(.10,4*slack);
     float4 sum=0;
-    float total=0;
+    float total=0,within=0;
     [unroll] for(int i=0;i<4;++i) {
         int2 delta=int2(i&1,i>>1);
         int2 at=clamp(base+delta,0,int2(keepSize)-1);
         float2 w=lerp(1-f,f,float2(delta));
         float4 t=keptLight.Load(int3(at,0));
-        float share=(t.a>0 && abs(keptDepth.Load(int3(at,0))*v.z/.08-1)<allowed) ? w.x*w.y : 0;
+        float2 there=keptDepth.Load(int3(at,0));
+        float share=(t.a>0 && abs(there.x*v.z/.08-1)<allowed) ? w.x*w.y : 0;
         sum+=t*share;
+        within+=there.y*share;
         total+=share;
     }
+    recalledInside=total>.12 ? within/total : 0;
     return total>.12 ? sum/total : 0;
 }
 float3 lightBy(float3 raw,float3 ratio) {return saturate((max(raw,0)+.006)*exp2(ratio)-.006);}
@@ -62,7 +66,8 @@ float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
     // an estimate within a moment, and earlier measured light at once.
     // Both shares are of the time since the last scene, for they add up
     // from scene to scene.
-    float keep=lerp(lerp(keepGlide,keepFade,sure),keepGlide*(1-sure),shown);
+    // Where the known light ends beside an estimate it passes softly.
+    float keep=lerp(lerp(keepGlide,keepFade,min(sure,recalledInside)),keepGlide*(1-sure),shown);
     if(late) keep=keepGlide;
     sure*=keepFade;
     now=lerp(now,then.rgb,keep);
@@ -71,7 +76,7 @@ float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
 }
 // Halve what a pair left, on one surface.
 Texture2D<float4> leftLight:register(t40);
-struct KeptLight {float4 light:SV_Target0;float depth:SV_Target1;};
+struct KeptLight {float4 light:SV_Target0;float2 depth:SV_Target1;};
 KeptLight keepLight(float4 p:SV_Position) {
     int2 corner=int2(p.xy)*2;
     float4 t[4];float d[4];
@@ -83,8 +88,21 @@ KeptLight keepLight(float4 p:SV_Position) {
     }
     KeptLight o=(KeptLight)0;
     float n=0;
-    [unroll] for(int k=0;k<4;++k) if(best>0 && t[k].a>0 && d[k]>best*.98) {o.light+=t[k];o.depth+=d[k];n+=1;}
-    if(n>0) {o.light/=n;o.depth/=n;}
+    [unroll] for(int k=0;k<4;++k) if(best>0 && t[k].a>0 && d[k]>best*.98) {o.light+=t[k];o.depth.x+=d[k];n+=1;}
+    if(n<=0) return o;
+    o.light/=n;o.depth.x/=n;
+    // The share of known light around here on the same surface: half at the
+    // border, which counts as nothing, and all of it sixteen pixels inside.
+    float known=0,seen=0;
+    [branch] if(o.light.a>.02) [loop] for(int m=0;m<24;++m) {
+        float turn=(m%8)*.785398+(m/8)*.2618;
+        int2 at=corner+int2(round((6+5*(m/8))*float2(cos(turn),sin(turn))));
+        if(any(at<0) || any(at>=int2(targetSize))) continue;
+        float a=leftLight.Load(int3(at,0)).a,z=nativeDepth.Load(int3(at,0));
+        if(!(a>0 && abs(z-o.depth.x)<.08*o.depth.x)) continue;
+        known+=saturate((a-.01)/.99);seen+=1;
+    }
+    o.depth.y=seen>0 ? saturate(2*known/seen-1) : 1;
     return o;
 }
 )hlsl"
