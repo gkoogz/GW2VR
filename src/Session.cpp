@@ -10,6 +10,8 @@
 #include "host/SystemD3D.h"
 #include "ConeShade.h"
 #include "FocusNotice.h"
+#include "LateImage.h"
+#include <functional>
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
@@ -115,6 +117,7 @@ struct Target {
     std::vector<ComPtr<ID3D11RenderTargetView>> rt;
     unsigned width = 0, height = 0;
     float acquiredMs = 0; // taking the last image, including its wait
+    uint32_t taken = 0;   // which one of the chain that was
 
     Target()=default;
     Target(const Target&)=delete;
@@ -157,7 +160,9 @@ struct Target {
             check(device->CreateRenderTargetView(images[i].texture, &desc, &rt[i]), "Create XR render view");
     }
 
-    template<class Draw> void draw(Draw render) {
+    // Any picture of the chain, only to ask what kind it is.
+    ID3D11RenderTargetView* kind() const noexcept {return rt.empty()?nullptr:rt.front().Get();}
+    ID3D11RenderTargetView* take() {
         uint32_t i = 0;
         const auto asked=CameraTrack::now();
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -171,9 +176,33 @@ struct Target {
             throw std::runtime_error("Timed out waiting for a headset image. Restart VR.");
         xr(waited, "Wait for XR texture");
         acquiredMs=float(CameraTrack::now()-asked);
-        render(rt.at(i).Get());
+        taken=i;
+        return rt.at(i).Get();
+    }
+    void release() {
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xr(xrReleaseSwapchainImage(swap, &ri), "Release XR texture");
+    }
+    template<class Draw> void draw(Draw render) {
+        render(take());
+        release();
+    }
+    // The renderer asks for the picture when it needs it (LateImage.h). If that
+    // fails even once, the old order holds until the program ends. The failure
+    // itself ends VR like any other one here: an image that was not handed over
+    // in half a second can neither be drawn nor given back.
+    template<class Draw> void drawLate(Draw render) try {
+        ID3D11RenderTargetView* got=nullptr;
+        const std::function<ID3D11RenderTargetView*()> once=[&] {
+            if(!got) got=take();
+            return got;
+        };
+        render(kind(),once);
+        once();
+        release();
+    } catch(...) {
+        LateImage::fail();
+        throw;
     }
 };
 
@@ -253,6 +282,9 @@ struct Runtime {
                                   std::tan(fov.angleDown),std::tan(fov.angleUp),visible);
     }
     float cover[2]{1,1};
+#ifndef GW2VR_EYE_AUDIT
+    LateImage lateImage;
+#endif
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
     double locateAt{};
@@ -1034,6 +1066,11 @@ struct Runtime {
 #endif
 #endif
         float early=0;(void)early;
+#if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
+        const bool ownWorldShown=inspecting && geometrySelected;
+        const bool lateOrder=ownWorldShown && lateImage.next(CameraTrack::now());
+        const unsigned lateBefore=materialEyes.lateTakes;
+#endif
         for (unsigned i = 0; i < 2; ++i) {
             auto& target = projected[i];
             const unsigned w=target.width,h=target.height;
@@ -1045,7 +1082,7 @@ struct Runtime {
             headingActive = !seated && settings.lockHeading && !settings.demo &&
                 (desk ? Heading::desk(frame.info.camera,frame.info.deskYaw,eye) : heading.align(frame.info.camera,eye));
             coverage += .5f * (settings.demo ? 1.f : rotationCoverage(eye, seated?theater.aperture:frame.info.lens));
-            target.draw([&](ID3D11RenderTargetView* rt) {
+            const auto paint=[&](ID3D11RenderTargetView* rt,[[maybe_unused]] const std::function<ID3D11RenderTargetView*()>& taken) {
 #ifdef GW2VR_SIM
                 if(diagnostic>=0) {
                     probe.draw(ctx.Get(),rt,w,h,recordedEye,i,diagnostic);
@@ -1065,6 +1102,8 @@ struct Runtime {
                     // projection. Never trim evidence or reference surfaces.
                     const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
                     cover[i]=materialEyes.lensCover(i,geometrySelected ? shaded(i,settings,poses[i].fov,visible) : nullptr);
+                    materialEyes.takeDisplay=taken;
+                    struct Taken {lab::Eyes& e;~Taken(){e.takeDisplay=nullptr;}} once{materialEyes};
 #ifdef GW2VR_PANES
                     if(geometrySelected && paneRoom.drawn()) {
                         const auto* aimed=settings.worldCursor && !paneRoom.pointer().on?&pointer:nullptr;
@@ -1072,6 +1111,7 @@ struct Runtime {
                         bool shown=false;
                         materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aimed,side,&hud,&overlay,&recordedEye,settings.worldScale,
                                           scaled?sceneBuffer.get(i):WorldSurface::Target{},&shown);
+                        if(taken)rt=taken();
                         drawRoom(rt,w,h,recordedEye,settings,stage,settings.menus,side,[&] {
                             materialEyes.point(ctx.Get(),rt,w,h,materialEyes.placed(i),i,aimed,side,&overlay,&recordedEye,
                                                settings.worldScale,shown,true);
@@ -1083,6 +1123,7 @@ struct Runtime {
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
+                    if(taken)rt=taken();
                     foreground(rt,w,h,recordedEye,settings,stage,settings.menus);
                     openDesk(rt,w,h,recordedEye,settings);
                     drawNotice(rt,w,h,recordedEye,settings);
@@ -1099,13 +1140,22 @@ struct Runtime {
                         theaterAudit.theater(ctx.Get(),rt,i,frame.info,eye,theater.aperture);
 #endif
                 }
-            });
+            };
+#if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
+            if(lateOrder) target.drawLate(paint);
+            else
+#endif
+            target.draw([&](ID3D11RenderTargetView* rt) {paint(rt,{});});
             submitEye(views[i],poses[i],target);
             // The GPU draws the left eye while the right one is recorded.
             if(!i) early=EarlyFlush::left(ctx.Get());
         }
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
+        if(ownWorldShown) {
+            lateImage.drawn(materialEyes.lateTakes-lateBefore==2);
+            lateImage.image(projected[0].taken,unsigned(projected[0].rt.size()));
+        }
 #endif
 #ifdef GW2VR_EYE_AUDIT
         timing.beforeFlush();
@@ -1793,6 +1843,7 @@ void Session::run(LUID adapter) {
                     state_.gpuQueries=r.gpuTime.counts();
                     state_.gpuParts=r.gpuTime.takeParts();
                     state_.gpuPriority=r.gpuPriority;
+                    state_.imageOrder=r.lateImage.take();
 #ifdef GW2VR_HEAD_THREAD
                     if(r.world) {
                         // The windows are drawn on this side.
@@ -1800,6 +1851,8 @@ void Session::run(LUID adapter) {
                         state_.gpuQueries=r.worldState.queries;state_.gpuParts=r.world->takeParts();
                         state_.gpuParts.ms[GpuParts::windows]=here.ms[GpuParts::windows];
                         state_.gpuParts.quiet[GpuParts::windows]=here.quiet[GpuParts::windows];
+                        if(here.pairs)state_.gpuParts.runs[GpuParts::windows]=
+                            unsigned(float(here.runs[GpuParts::windows])*float(state_.gpuParts.pairs)/float(here.pairs)+.5f);
                     }
 #endif
 #endif

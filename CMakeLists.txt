@@ -655,6 +655,9 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_link_libraries(GpuSamplesTests PRIVATE video)
     add_test(NAME GpuSamplesSoftware COMMAND GpuSamplesTests --warp)
     set_tests_properties(GpuSamplesSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 20 RUN_SERIAL TRUE)
+    # A picture the headset software holds back must not hold back the world.
+    add_test(NAME HeldImageHardware COMMAND GpuSamplesTests --held)
+    set_tests_properties(HeldImageHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40 RUN_SERIAL TRUE)
     add_executable(EyeResolutionTests tests/EyeResolutionTests.cpp)
     target_include_directories(EyeResolutionTests PRIVATE ${openxr_SOURCE_DIR}/include)
     target_link_libraries(EyeResolutionTests PRIVATE video imgui)

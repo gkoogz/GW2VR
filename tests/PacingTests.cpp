@@ -6,6 +6,7 @@
 #include "WorldPace.h"
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
+#include "LateImage.h"
 #include "CornerLight.h"
 #include "FirstUse.h"
 #include <cstdio>
@@ -242,6 +243,51 @@ HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30,double jitter=0,
     r.wait=used?sum/used:0;
     return r;
 }
+// Old, new, new, old, a minute of shown world each, and only between pairs.
+bool imageOrder() {
+    using vr::LateImage;
+    if(!vr::LiveSwitch::set("late-alternate",true) || !vr::LiveSwitch::set("late-image",false))return false;
+    LateImage order;
+    double now=1000;
+    std::string seen;
+    unsigned changes=0,pairs=0;
+    for(int window=0;window<96;++window) { // eight minutes in windows of five seconds
+        for(int i=0;i<200;++i) {now+=25;const bool late=order.next(now);if(late!=LateImage::late())return false;order.drawn(late);}
+        const auto w=order.take();
+        pairs+=w.oldPairs+w.newPairs;changes+=w.changes;
+        if(w.oldPairs && w.newPairs && !w.changes)return false;        // a change that nobody could leave out
+        if(window%12==6)seen+=w.newPairs?'n':'o';
+        if(!w.alternates || w.failed)return false;
+    }
+    std::printf("Image order by the minute: %s, %u changes.\n",seen.c_str(),changes);
+    if(seen!="onnoonno" || changes!=4 || pairs!=96*200)return false;
+    // Three pictures in turn, then two in a row of the same one.
+    LateImage chain;
+    for(unsigned i=0;i<30;++i)chain.image(i%3,3);
+    const auto three=chain.take();
+    chain.image(2,3);
+    if(three.images!=3 || three.apart!=3 || three.taken[0]!=10 || three.taken[2]!=10 || chain.take().apart!=1)return false;
+    // A map, a loading screen or a pause does not count, however long.
+    LateImage paused;
+    now=1000;
+    for(int i=0;i<2000;++i)paused.next(now+=25);                      // 50 s
+    now+=600000;
+    for(int i=0;i<200;++i)if(paused.next(now+=25))return false;       // 55 s: still the first minute
+    for(int i=0;i<400;++i)paused.next(now+=25);
+    if(!paused.next(now+=25))return false;
+    // Fixed, as in a rig.
+    if(!vr::LiveSwitch::set("late-alternate",false))return false;
+    LateImage fixed;
+    for(int i=0;i<9000;++i)if(fixed.next(now+=25))return false;
+    vr::LiveSwitch::set("late-image",true);
+    if(!fixed.next(now+=25) || fixed.take().changes!=1)return false;
+    // Once failed, always the old one, whatever the switches say.
+    LateImage::fail();
+    if(fixed.next(now+=25) || LateImage{}.next(now) || !fixed.take().failed)return false;
+    vr::LiveSwitch::set("late-alternate",true);vr::LiveSwitch::set("late-image",false);
+    for(int i=0;i<9000;++i)if(fixed.next(now+=25))return false;
+    return true;
+}
 bool steadyBlock() {
     if(!vr::LiveSwitch::set("steady-import",false))return false;
     const auto before=heldPairs(false,8),beforeMixed=heldPairs(true,8),beforeQuick=heldPairs(false,4);
@@ -287,7 +333,8 @@ bool steadyBlock() {
 bool liveSwitches() {
     std::string names;
     bool allOn=true;
-    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
+    // Two start off: the order of taking the headset's picture, and the feet.
+    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';if(!on && std::strcmp(name,"late-image") && std::strcmp(name,"feet-from-body")) {allOn=false;std::printf("Switch %s starts off.\n",name);}});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
     // The cheap light of the far corners is a switch of its own header and starts as before: full.
     if(names.find("corner-light ")==std::string::npos || !vr::switches::cornerLight.on()) return false;
@@ -411,6 +458,7 @@ int main() {
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!steadyBlock())return 48;
+    if(!imageOrder())return 49;
     if(!stepTimes())return 36;
     if(!liveSwitches())return 46;
     if(!firstUseStart())return 47;

@@ -101,6 +101,7 @@ std::array<fake::PoseStats, 128> history{}; // bounded, numeric observations onl
 std::mutex trackingLock;
 std::atomic<fake::Display> requestedDisplay{fake::Display::Focused};
 
+std::atomic<bool> imageRepeats{},imageRefused{};
 // Deliberately model the subset used by GW2VR: one instance, one session,
 // one frame in flight and at most one outstanding image per swapchain.
 struct Runtime {
@@ -364,6 +365,11 @@ bool valid() { return ok; }
 bool clean() { return live == 0; }
 }
 
+namespace {std::atomic<unsigned> imageHold{},imagesUntilRefusal{},imagesHandedOut{};}
+void fake::holdImages(unsigned ms) {imageHold=ms;}
+void fake::refuseImageAfter(unsigned count) {imagesUntilRefusal=count;}
+unsigned fake::imagesTaken() {return imagesHandedOut;}
+void fake::repeatImage(bool on) {imageRepeats=on;}
 extern "C" {
 XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* layer, uint32_t capacity,
                                                          uint32_t* count, XrExtensionProperties* out) {
@@ -506,7 +512,10 @@ XrResult XRAPI_CALL xrCreateSession(XrInstance instance, const XrSessionCreateIn
 }
 
 XrResult XRAPI_CALL xrDestroySession(XrSession session) {
-    REQUIRE(active(session) && !runtime.running && live == 2 && runtime.phase == Runtime::Idle);
+    // After a picture that never came VR ends in the middle of a frame.
+    // OpenXR allows that at any time.
+    REQUIRE(active(session) && live == 2 && ((!runtime.running && runtime.phase == Runtime::Idle) || imageRefused));
+    if(imageRefused.exchange(false)) {runtime.running=false;runtime.phase=Runtime::Idle;}
 #ifdef GW2VR_FRAME_AUDIT
     const bool drained=displayQueue.available(true);
     FILE* out=nullptr;
@@ -684,7 +693,9 @@ XrResult XRAPI_CALL xrCreateSwapchain(XrSession session, const XrSwapchainCreate
 }
 
 XrResult XRAPI_CALL xrDestroySwapchain(XrSwapchain chain) {
-    REQUIRE(active(chain) && chain->phase == XrSwapchain_T::Free);
+    // A picture that never came stays taken. OpenXR lets the chain be destroyed
+    // then too, and it is the only way out.
+    REQUIRE(active(chain) && (chain->phase == XrSwapchain_T::Free || (imageRefused && chain->phase == XrSwapchain_T::Acquired)));
     // Recreating a swapchain can preserve the tracking token. No sample
     // of the retired images may satisfy a request on the replacement.
     for(auto& frame:runtime.samples)frame={};
@@ -712,6 +723,7 @@ XrResult XRAPI_CALL xrAcquireSwapchainImage(XrSwapchain chain, const XrSwapchain
     REQUIRE(active(chain) && chain->phase == XrSwapchain_T::Free && index);
     REQUIRE(!info || info->type == XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO);
     chain->phase = XrSwapchain_T::Acquired;
+    if(imageRepeats && chain->nextImage) --chain->nextImage;
     *index = chain->nextImage++ % 2;
     return XR_SUCCESS;
 }
@@ -719,6 +731,9 @@ XrResult XRAPI_CALL xrAcquireSwapchainImage(XrSwapchain chain, const XrSwapchain
 XrResult XRAPI_CALL xrWaitSwapchainImage(XrSwapchain chain, const XrSwapchainImageWaitInfo* info) {
     REQUIRE(active(chain) && chain->phase == XrSwapchain_T::Acquired);
     REQUIRE(info && info->type == XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO);
+    ++imagesHandedOut;
+    if(const unsigned left=imagesUntilRefusal.load();left && imagesUntilRefusal.fetch_sub(1)==1) {imageRefused=true;return XR_TIMEOUT_EXPIRED;}
+    if(const unsigned ms=imageHold.load()) Sleep(ms);
     chain->phase = XrSwapchain_T::Waited;
     return XR_SUCCESS;
 }

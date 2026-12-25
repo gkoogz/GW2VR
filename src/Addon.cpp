@@ -632,6 +632,10 @@ struct Addon {
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
         const bool projected=inWorld && display.projected;
+        if(static bool told=false;!told && LateImage::failed()) {
+            told=true;
+            if(api->Log)api->Log(LOGL_WARNING,title,"Image order. The new order failed and is off until the game is started again.");
+        }
         if(projected || display.stage || !xr.capturing()) reportStage(display.stage,GetTickCount64());
         // Sample even during calibration and loading, when a stereo
         // coverage report is unavailable. Do no work while VR is off.
@@ -748,6 +752,19 @@ struct Addon {
                     apart.warpMs,apart.gpuMs,apart.missed,apart.ease);
                 api->Log(LOGL_INFO,title,line);
             }
+            // Only the order and its times (LateImage.h, for one session of 0.9.51.6).
+            if(const auto& o=display.imageOrder;o.oldPairs || o.newPairs) {
+                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
+                    windowStats.serial,o.order(),o.block,o.oldPairs,o.newPairs,o.changes,o.alternates?", alternating":"",
+                    o.failed?", the new order failed and is off":"",
+                    windowStats.elapsedMs>0?1000.*windowStats.intervals/windowStats.elapsedMs:0.,
+                    windowStats.intervals?windowStats.elapsedMs/windowStats.intervals:0.,display.gpuParts.ms[GpuParts::headsetImage]);
+                int n=int(std::strlen(line));
+                n+=std::snprintf(line+n,sizeof line-size_t(n)," Pictures of an eye %u, taken",o.images);
+                for(unsigned i=0;i<std::min(o.images,LateImage::Window::most);++i) n+=std::snprintf(line+n,sizeof line-size_t(n),"%c%u",i?'/':' ',o.taken[i]);
+                std::snprintf(line+n,sizeof line-size_t(n),", the same one again after %u at the earliest.",o.apart);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
@@ -755,10 +772,13 @@ struct Addon {
                 api->Log(LOGL_INFO,title,line);
                 float mean=0,quiet=0;
                 for(unsigned i=0;i<GpuParts::limit;++i) {mean+=parts.ms[i];quiet+=parts.quiet[i];}
-                n=std::snprintf(line,sizeof line,"GPU parts quiet %u. Cheapest pair per stage, sum %.2f of mean %.2f ms.",windowStats.serial,quiet,mean);
+                n=std::snprintf(line,sizeof line,"GPU parts quiet %u. Cheapest pair per stage, sum %.2f of mean %.2f ms. Per pair, by how often each ran, %.2f ms.",windowStats.serial,quiet,mean,parts.perPair());
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.quiet[i]>=.02f)
                     n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.quiet[i]);
                 api->Log(LOGL_INFO,title,line);
+#if defined(GW2VR_LAB) && defined(GW2VR_RIG)
+                if(const auto solid=solidCount.report();!solid.empty()) api->Log(LOGL_INFO,title,solid.c_str());
+#endif
             }
             if(const auto& m=windowStats.evidence.motion;m.pairs) {
                 const auto used=drawsurvey::batch.substitutes();

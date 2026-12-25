@@ -217,6 +217,29 @@ struct NameCoverTest {
                 shot[way]=bytes(out);
             }
             lab::ownWorld=true;
+            {   // The headset's picture is taken late (LateImage.h): the same
+                // eye, asked for once, untouched until then. Without an own
+                // picture it is taken first.
+                eyes.lighting_.separated=true;eyes.lighting_.displayCurve=curve.view;
+                for(const bool own:{true,false}) {
+                    lab::ownWorld=own;
+                    const std::vector<UINT> old(size_t(size.width)*size.height,0x40c020f0);
+                    const Image kind(world,size,format,old.data()),out(world,size,format,old.data());
+                    const auto fresh=bytes(out);
+                    const auto e=eye(0);
+                    unsigned asked=0;
+                    bool untouched=false;
+                    const unsigned late=eyes.lateTakes;
+                    eyes.takeDisplay=[&] {++asked;untouched=bytes(out)==fresh;return out.target.Get();};
+                    eyes.draw(ctx,kind.target.Get(),size.width,size.height,e,0,nullptr,0,&draw,&pair,&e);
+                    eyes.takeDisplay=nullptr;
+                    expect(asked==1 && untouched && eyes.lateTakes-late==(own?1u:0u),"The headset picture was not taken once and at the right time");
+                    expect(bytes(kind)==fresh,"The eye was drawn into a picture that was not taken");
+                    expect(bytes(out)==shot[own?2:1],"Taking the headset picture late changed the eye");
+                }
+                lab::ownWorld=true;
+                std::puts("PASS: the headset picture taken late or first, the same bytes.");
+            }
             {   // A rig switches the own picture off while the game runs: the old route, the same eye.
                 expect(LiveSwitch::set("own-picture",false),"The own world picture has no switch");
                 eyes.lighting_.separated=true;eyes.lighting_.displayCurve=curve.view;
