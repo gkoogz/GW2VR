@@ -84,6 +84,13 @@ inline LiveSwitch blendedWriters{"blended-writers"};
 // the rest of his own way, also upward. Off: by the feet of this report, as
 // before, which lets him hop for that one pose while he jumps or falls.
 inline LiveSwitch feetWithDraws{"feet-with-draws"};
+// The draws of a scene can be of a moment between the last two reports of the
+// game's camera. A wall behind the player, a quick turn or a game frame of more
+// than 85 ms makes that way long, and the measured camera was refused: the whole
+// scene stood up to a metre beside its place for one picture. On: a camera on
+// the way between the two reports is taken however long the way is, and the last
+// report is remembered through a slow frame. Off: ways up to 60 cm, as before.
+inline LiveSwitch longWay{"long-way"};
 // A skill key goes out in the tick it was pressed, aimed with a predicted
 // camera. Off: as with "Settle the camera before a skill" ticked, the key
 // waits for the frame in which our camera drag has ended and is aimed anew

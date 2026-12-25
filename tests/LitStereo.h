@@ -63,7 +63,7 @@ struct ShineInput {
         return r;
     }
     bool valid(float x,float y) const noexcept {
-        return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
+        return light && normals && !field.sunless() && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
                LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
     }
     static ShineInput from(const LightField& data,ID3D11ShaderResourceView* light,
@@ -1831,6 +1831,7 @@ float skySolidity(float4 p:SV_Position):SV_Target {
         // gate or a window only a few fixed points hit it, others in every
         // capture, and the whole unseen sky took its colour from them.
         if(at.x>0) return 0;
+        if(flags&16777216u) return 1;
         uint hits=0;
         [loop] for(uint i=0;i<48*27;++i) hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
         return smoothstep(.04,.25,hits/float(48*27));
@@ -2321,6 +2322,10 @@ LightingFit measureGain(float4 p:SV_Position) {
     float3 meanRaw=0,meanScene=0;
     float rawEnergy=0,crossEnergy=0,sceneEnergy=0;
     float count=0;
+    float3 barePlain=0,shownLight=0,ownLight=0;
+    float owned=0;
+    const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
+    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0);
     // Integrate the neutral 8 by 8 footprint. The old four-sample grid
     // skipped every other reference texel even at equal resolutions.
     [loop] for(int i=0;i<(neutral?64:16);++i) {
@@ -2341,7 +2346,14 @@ LightingFit measureGain(float4 p:SV_Position) {
         if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
         float3 lit=linearColor(src);
         // The game's own light here, bumps, soft shadows and all.
-        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb,gameDistance(at,depth));
+        [branch] if(lightKnown()) {
+            float3 shown=trueSeen.Load(int3(at,0)).rgb;
+            [branch] if(checked) {
+                barePlain+=raw;shownLight+=shown;
+                [branch] if(i==18 || i==21 || i==42 || i==45) {ownLight+=trueLight(r,ownNormal);owned+=1;}
+            }
+            raw=underLight(raw,shown,gameDistance(at,depth));
+        }
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
         meanRaw+=raw; meanScene+=lit;
         rawEnergy+=dot(raw,raw);
@@ -2351,6 +2363,18 @@ LightingFit measureGain(float4 p:SV_Position) {
     }
     if(count<3) return fit;
     exposure/=count;
+    // Not everything the game shines with is known here: blocks of baked
+    // light, lamps with a shadow of their own, whatever another map brings.
+    // Where our sum does not explain the light the game shows, the difference
+    // is carried to hidden places nearby, as all light was before. Below 7 %
+    // it is texture and rounding, from 27 % on it counts in full.
+    [branch] if(owned>0) {
+        float metres=ref*zFar;
+        float3 plain=barePlain/count;
+        float3 rest=log2((underLight(plain,shownLight/count,metres)+.006)/(underLight(plain,ownLight/owned,metres)+.006));
+        float size=max(abs(rest.r),max(abs(rest.g),abs(rest.b)));
+        exposure+=clamp(rest,-2.7,3.5)*smoothstep(.1,.35,size);
+    }
     fit.gain=float4(exposure,ref*zFar);
     fit.surface.w=dot(meanRaw,float3(.2126,.7152,.0722))/count;
     fit.ambient.rgb=meanScene/count;
@@ -3926,6 +3950,7 @@ public:
             // The mirrored sky follows the same rule as the eyes' sky.
             if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
             if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+            if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
             if(dome_.filtered) {
                 data.axisX[3]=dome_.tick();
                 data.flags|=2048u;
@@ -4113,11 +4138,14 @@ private:
         row(c.camera,s[13]);c.camera[3]=float(t.lamps.size());
         for(int i=0;i<3;++i) {row(c.sky[i],s[50+i]);for(auto& v:c.sky[i]) v*=scale;}
         row(c.sun,s[53]);row(c.colour,s[54]);for(auto& v:c.colour) v*=scale;
+        c.colour[3]=switches::lightRest.on()?1.f:0.f;
         row(c.ray,s[55]);
         // Only maps this shader can address. Without them the sun has no shadows
         // where the game's camera does not look, as the carried ratio then says.
         const float cascades=s[14][1];
-        const bool shadows=sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
+        const bool sunless=sample.field.sunless();
+        if(sunless) {std::fill(std::begin(c.sun),std::end(c.sun),0.f);std::fill(std::begin(c.colour),std::begin(c.colour)+3,0.f);}
+        const bool shadows=!sunless && sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
         for(int i=0;i<4 && shadows && i<int(cascades);++i) {
             for(int k=0;k<3;++k) row(c.cascade[3*i+k],s[16+4*i+k]);
             row(c.centre[i],s[32+i]);
@@ -4853,6 +4881,7 @@ public:
         data.flags|=64u;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         if(frame.separated && dome_.radiance) data.flags|=2048u;
         dome_.active=true;
         if(dome_.pending) {
@@ -5374,6 +5403,7 @@ public:
         if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);

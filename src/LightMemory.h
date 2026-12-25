@@ -19,6 +19,11 @@ inline LiveSwitch lightMemory{"light-memory"};
 // Off: that light is guessed from the nearest places the camera does see
 // (TrueLight.hlsli).
 inline LiveSwitch trueLight{"true-light"};
+// Only with true-light. On: where our sum of lamps and sun does not explain the
+// light the game shows, the difference is carried to hidden places nearby.
+// Off: it is missing there (dark patches on far buildings, whose lamps the game
+// keeps in blocks of baked light).
+inline LiveSwitch lightRest{"light-rest"};
 // The game's picture reaches the eyes through a filter that is equally sharp
 // at every position. Off: bilinear filtering, which sharpens and blurs fine
 // texture in turn as the head moves (SteadyPicture.hlsli).
