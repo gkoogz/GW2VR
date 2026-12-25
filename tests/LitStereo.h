@@ -3515,6 +3515,44 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
+// Between two scenes the world stands still and only the eye moves a little. The
+// first pair of a scene keeps its lit picture, its plain material and its depth.
+// A pixel of a later pair looks where its place lay in that picture. If the depth
+// there agrees all around, it takes that light: the lit colour times what its own
+// plain material differs from the one there. So the texture stays as sharp as it
+// is drawn, a figure that has moved keeps its own texture, and gloss, signs and
+// relief come along. Always from the first pair, never from the last one: nothing
+// adds up. What finds nothing is left for the long program.
+struct KeptPixel {float4 colour:SV_Target0;float depth:SV_Depth;};
+KeptPixel keptPS(float4 p:SV_Position) {
+    KeptPixel o;
+    int2 at=int2(p.xy);
+    float d=nativeDepth.Load(int3(at,0));
+    const float steep=(abs(ddx_fine(d))+abs(ddy_fine(d)))/max(d,1e-6);
+    if(!(d>=0 && d<=1)) discard;
+    if((flags&1024u)!=0 && winners.Load(int3(at,0))!=0) discard; // filled in this pair
+    float2 screen=p.xy/targetSize;
+    float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
+    float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
+    // The sky lies at no distance: only the direction counts.
+    float4 place=d>0 ? float4(origin+ray*(.08/d),1) : float4(ray,0);
+    place.z=-place.z;
+    float3 v=float3(dot(keepX,place),dot(keepY,place),dot(keepZ,place));
+    if(!(v.z>(d>0?.08:1e-3))) discard;
+    float2 uv=(v.xy/v.z-keepTangents.xz)/(keepTangents.yw-keepTangents.xz);
+    uv.y=1-uv.y;
+    float2 corner=floor(uv*keepSize-.5)+1;
+    if(any(corner<1) || any(corner>=keepSize)) discard;
+    float4 there=keptDepth.GatherRed(skyLinear,corner/keepSize);
+    float then=d>0?.08/v.z:0;
+    if(any(abs(there-then)>then*(.012+min(.10,3*steep)))) discard;
+    float3 lit=keptLight.SampleLevel(skyLinear,uv,0).rgb,plain=leftLight.SampleLevel(skyLinear,uv,0).rgb;
+    float3 change=(eyeMaterial.Load(int3(at,0)).rgb+.012)/(plain+.012);
+    if(any(change>3) || any(change<.33)) discard; // another material: not this place
+    o.colour=float4(lit*change,1);
+    o.depth=1;
+    return o;
+}
 #ifdef LIGHT_HALF
 // Everything the game's picture does not show is estimated here once per scene
 // for every second pixel in each direction, and only the ratio of light to
@@ -3753,6 +3791,52 @@ public:
             if(!make((w+1)/2,(h+1)/2,DXGI_FORMAT_R16G16B16A16_FLOAT,k.light,k.lightTarget) ||
                !make((w+1)/2,(h+1)/2,DXGI_FORMAT_R32G32_FLOAT,k.depth,k.depthTarget)) {for(auto& x:m.side) x={};return false;}
         if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
+        return true;
+    }
+    // The first pair of a scene as each eye drew it, before the late effects (live
+    // switch keep-picture): lit, plain, and the depth both belong to.
+    struct FirstPair {
+        struct Side {
+            ComPtr<ID3D11Texture2D> texture[3];
+            ComPtr<ID3D11ShaderResourceView> lit,depth,plain;
+            bool known{};
+            Eye eye;
+            FrameInfo info{};
+        } side[2];
+        ComPtr<ID3D11PixelShader> read;
+        ComPtr<ID3D11Buffer> constants;
+        UINT width{},height{},refused{};
+        DXGI_FORMAT format{};
+        unsigned long long kept{},reused{}; // eye pictures
+    } first_;
+    bool prepareFirst(UINT w,UINT h,DXGI_FORMAT format) noexcept {
+        auto& m=first_;
+        if(!m.read || !switches::keepPicture.on()) {
+            for(auto& s:m.side) s.known=false;
+            return false;
+        }
+        if(m.width==w && m.height==h && m.format==format) {
+            if(m.side[1].plain) return true;
+            if(m.refused && --m.refused) return false;
+        }
+        for(auto& s:m.side) s={};
+        m.width=w;m.height=h;m.format=format;m.refused=400; // asked again some seconds later
+        if(!m.constants) {
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(Memory::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device_->CreateBuffer(&b,nullptr,&m.constants))) return false;
+        }
+        const auto make=[&](DXGI_FORMAT whole,DXGI_FORMAT read,ComPtr<ID3D11Texture2D>& t,ComPtr<ID3D11ShaderResourceView>& view) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=w;d.Height=h;d.Format=whole;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+            v.Format=read;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) && SUCCEEDED(device_->CreateShaderResourceView(t.Get(),&v,&view));
+        };
+        for(auto& s:m.side)
+            if(!make(format,format,s.texture[0],s.lit) || !make(DXGI_FORMAT_R32_TYPELESS,DXGI_FORMAT_R32_FLOAT,s.texture[1],s.depth) ||
+               !make(format,format,s.texture[2],s.plain)) {for(auto& x:m.side) x={};return false;}
         return true;
     }
     // The estimates of both eyes at half their resolution (live switch
@@ -4642,6 +4726,10 @@ public:
             check(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&halves_.opaque),"Half estimates");
             check(device->CreatePixelShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&halves_.general),"Half estimates");
         } catch(...) {halves_.opaque.Reset();} // Then every pixel makes its own estimate.
+        try {
+            auto a=compile("keptPS","ps_5_0");
+            check(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&first_.read),"Kept picture");
+        } catch(...) {first_.read.Reset();} // Then every pair is lit anew.
         // Optional. Without it every scene is estimated afresh.
         try {
             auto keep=compile("keepLight","ps_5_0");
@@ -5869,6 +5957,17 @@ public:
                 ctx->PSSetConstantBuffers(1,1,&noBuffer);
             }
         }
+        // A later pair of the scene whose first pair this eye has kept.
+        const bool keeps=!memory && carryLight && planes && eyeIndex<2 && prepareFirst(w,h,target.Format);
+        Memory::Constants firstAxes{};
+        bool later=false;
+        if(keeps) {
+            auto& s=first_.side[eyeIndex];
+            const auto* a=eye.orientation;const auto* b=s.eye.orientation;
+            // Turned by more than twelve degrees since, too much of it is gone.
+            later=s.known && s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs &&
+                  std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3])>.9945f && recall(f,s,w,h,firstAxes);
+        }
         if(auto* rest=restFor(rt,leading)) {
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass
@@ -5879,14 +5978,43 @@ public:
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
 #endif
-            ctx->PSSetShader(leading,nullptr,0);
-            shadeEye(ctx);
+            if(later) {
+                auto& s=first_.side[eyeIndex];
+                ctx->UpdateSubresource(first_.constants.Get(),0,nullptr,&firstAxes,0,0);
+                ComPtr<ID3D11Buffer> estimate;
+                ctx->PSGetConstantBuffers(1,1,&estimate);
+                ID3D11ShaderResourceView* pictures[]{s.lit.Get(),s.depth.Get(),s.plain.Get()};
+                ctx->PSSetConstantBuffers(1,1,first_.constants.GetAddressOf());
+                ctx->PSSetShaderResources(38,3,pictures);
+                ctx->PSSetShader(first_.read.Get(),nullptr,0);
+                shadeEye(ctx);
+                ID3D11ShaderResourceView* estimates[3]{};
+                if(halves && estimate) {estimates[0]=halves_.side[eyeIndex].light.Get();estimates[1]=halves_.side[eyeIndex].depth.Get();}
+                ctx->PSSetShaderResources(38,3,estimates);
+                ctx->PSSetConstantBuffers(1,1,estimate.GetAddressOf());
+                ++first_.reused;
+            } else {
+                ctx->PSSetShader(leading,nullptr,0);
+                shadeEye(ctx);
+            }
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
             ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
             shadeEye(ctx);
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
-        } else shadeEye(ctx);
+        } else {later=false;shadeEye(ctx);}
+        if(keeps && !later) {
+            auto& s=first_.side[eyeIndex];
+            ComPtr<ID3D11Resource> depth;
+            eyeDepth->GetResource(&depth);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            ctx->CopySubresourceRegion(s.texture[0].Get(),0,0,0,0,targetResource.Get(),0,nullptr);
+            ctx->CopySubresourceRegion(s.texture[1].Get(),0,0,0,0,depth.Get(),0,nullptr);
+            ctx->CopySubresourceRegion(s.texture[2].Get(),0,0,0,0,materialCopy_.Get(),0,nullptr);
+            s.eye=eye;s.info=f;s.known=true;
+            ctx->OMSetRenderTargets(1,&rt,nullptr);
+            ++first_.kept;
+        }
         if(halves) {
             ID3D11Buffer* noBuffer=nullptr;
             ctx->PSSetShaderResources(38,2,none);

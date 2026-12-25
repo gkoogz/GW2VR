@@ -14,6 +14,8 @@
 // GW2VR_COST_COMBINED=1 lights with the general program (no water or glass).
 // GW2VR_COST_REPEAT=1 times the second pair of a scene: the first, which may
 // leave something for the others, is drawn before the clock starts.
+// GW2VR_COST_TURN=degrees: in that first pair the head looked this much further to
+// the left. Its picture is the recorded one, turned; what lies outside is empty.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -182,6 +184,35 @@ struct Cost {
         UINT w=0,h=0;
         auto native=color("native.ppm",w,h,rgb);
         auto nz=depth("native-depth.f32",w,h,bits,world);
+        const float turn=std::getenv("GW2VR_COST_TURN")?float(std::atof(std::getenv("GW2VR_COST_TURN")))*.0174533f:0.f;
+        Eye earlier=eye;
+        ComPtr<ID3D11Texture2D> nativeThen,nzThen;
+        if(turn!=0) {
+            // Eye axes: x right, y up, z backward. The turn is about the eye's own y.
+            const float half=.5f*turn,qy=std::sin(half),qw=std::cos(half);
+            const auto* o=eye.orientation;
+            const float was[4]{o[0]*qw-o[2]*qy,o[1]*qw+o[3]*qy,o[2]*qw+o[0]*qy,o[3]*qw-o[1]*qy};
+            std::copy(was,was+4,earlier.orientation);
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> then(size_t(side)*rows,0xff000000u);
+            std::vector<float> thenZ(size_t(side)*rows);
+            const float c=std::cos(turn),sn=std::sin(turn);
+            for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                // The direction (a,b,-1) of the earlier eye in the axes of the recorded one.
+                const float dx=c*a-sn,dz1=-sn*a-c;
+                if(!(dz1<-.05f)) continue;
+                const float u=dx/-dz1,v=b/-dz1;
+                const int i=int(std::floor((u-eye.left)/(eye.right-eye.left)*side)),j=int(std::floor((eye.up-v)/(eye.up-eye.down)*rows));
+                if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
+                float d;std::memcpy(&d,&dz[size_t(j)*side+i],4);
+                then[size_t(y)*side+x]=px[size_t(j)*side+i];
+                thenZ[size_t(y)*side+x]=d*-dz1; // the axial distance is that much shorter
+            }
+            nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
+            nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
+        }
         auto ref=color("reference.ppm",w,h,rgb);
         auto rz=srv(depth("reference-depth.f32",w,h,zf,world).Get(),zf);
         if(world)w=h=world;
@@ -265,7 +296,11 @@ struct Cost {
                 measure(light);
                 if(std::getenv("GW2VR_COST_REPEAT")) for(unsigned side=0;side<2;++side) {
                     light.selectCover(side,cover);
-                    require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                    if(turn!=0) {
+                        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                        ctx->CopyResource(rt.Get(),nativeThen.Get());ctx->CopyResource(z.Get(),nzThen.Get());
+                    }
+                    require(light.draw(ctx.Get(),target.Get(),w,h,earlier,scene,in.Get(),true,false,true,false,true,
                         depthTarget.Get(),true,side,layer),"first pair of the scene");
                     ctx->OMSetRenderTargets(0,nullptr,nullptr);
                     ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
@@ -423,7 +458,11 @@ int main(int argc,char** argv) try {
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     // GW2VR_SWITCH_OFF=name: the cost with one live switch off (src/LiveSwitch.h).
-    // Several with commas between them.
+    // Several with commas between them. GW2VR_SWITCH_ON the same for those that start off.
+    if(const char* on=std::getenv("GW2VR_SWITCH_ON")) {
+        std::istringstream names(on);
+        for(std::string name;std::getline(names,name,',');) require(LiveSwitch::set(name.c_str(),true),"no live switch of that name");
+    }
     if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
         std::istringstream names(off);
         for(std::string name;std::getline(names,name,',');) require(LiveSwitch::set(name.c_str(),false),"no live switch of that name");

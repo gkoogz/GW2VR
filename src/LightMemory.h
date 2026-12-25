@@ -62,6 +62,10 @@ inline LiveSwitch wholeSamples{"whole-samples"};
 // On: the texture inside one of the game's texels is averaged from eight reads.
 // Off: from twelve.
 inline LiveSwitch fewerFineReads{"fewer-fine-reads"};
+// On: the first eye picture of each scene is kept, and the later pairs of that
+// scene take their light from it (keptPS in LitStereo.h). Off: every pair is lit
+// anew.
+inline LiveSwitch keepPicture{"keep-picture",false};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches
