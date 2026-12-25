@@ -3346,6 +3346,52 @@ void shoreline(Fixture& f) {
     expect(!errors,"A separate refraction pass painted the opaque bank before drawing water");
     f.frame=saved;
 }
+// The eye's light in two passes (src/TwoPassLight.h) and in one: the same
+// picture, pixel for pixel, for eyes beside the camera whose own depth does
+// not match the game's along an outline. The two passes are really drawn,
+// and the switch gives the one pass back.
+void twoPassLight(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.position[1]=2.5f;
+    info.camera.front[2]=info.camera.up[1]=1;
+    info.lens={1,.6f};
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const bool wall=x>W/3 && x<W/2 && y>H/4;
+        f.rgb[y*W+x]=wall?red:((x/9+y/7)&1)?blue:yellow;
+        f.depth[y*W+x]=wall?.03f:.40f;
+    }
+    f.upload();
+    f.frame.separated=true;
+    std::vector<float> eyeZ(W*H);
+    std::vector<uint32_t> ground(W*H);
+    unsigned compared=0,differing=0;
+    for(float side:{-.06f,.032f,.2f}) for(unsigned shift:{0u,7u,31u}) {
+        Eye eye=pose(side);
+        eye.left=-1.01f+2*side;eye.right=1.01f+2*side;
+        eye.down=-1.f;eye.up=.93f;
+        const float zFar=info.zFar;
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            // The eye's own wall stands a few pixels beside the game's and ends lower.
+            const bool wall=x>W/3+shift && x<W/2+shift+5 && y>H/4+shift/2;
+            eyeZ[y*W+x]=.08f/((wall?.03f:.40f)*zFar);
+            ground[y*W+x]=((x/17+y/8)&1)?red:yellow;
+        }
+        auto draw=[&]{return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                      false,true,false,true,2,false,ground.data(),{},LitStereo::Layer::OpaqueBeforeRefraction);};
+        const auto before=f.lit.restDraws;
+        const auto two=draw();
+        expect(f.lit.restDraws==before+1,"The eye's light was not drawn in two passes");
+        expect(vr::LiveSwitch::set("light-two-pass",false),"Switch light-two-pass missing");
+        const auto one=draw();
+        vr::LiveSwitch::set("light-two-pass",true);
+        expect(f.lit.restDraws==before+1,"Switched off, the eye's light was still drawn in two passes");
+        for(size_t i=0;i<two.rgb.size();++i) {++compared;differing+=two.rgb[i]!=one.rgb[i];}
+    }
+    std::printf("Light in two passes against one: %u of %u pixels differ.\n",differing,compared);
+    expect(!differing,"The light drawn in two passes differs from the light drawn in one");
+    f.frame=saved;
+}
 void waterOcclusion(Fixture& f) {
     const auto saved=f.frame;
     auto& cam=f.frame.info.camera;
@@ -5031,6 +5077,7 @@ int main(int argc,char** argv) try {
     }
     if(command=="--shore") {
         shoreline(f);
+        twoPassLight(f);
         waterOcclusion(f);
         waterSurfaceMotion(f);
         return 0;
@@ -5173,7 +5220,7 @@ int main(int argc,char** argv) try {
     remoteSupport(f);
     stereoSilhouette(f);
     transparentGeometry(f);
-    playerCrop();pointerStereo();shoreline(f);waterOcclusion(f);receiverRegressions();
+    playerCrop();pointerStereo();shoreline(f);twoPassLight(f);waterOcclusion(f);receiverRegressions();
     skySilhouette(f);
     lowerSky(f);
     paintedSky(f);
