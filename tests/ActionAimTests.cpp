@@ -396,6 +396,47 @@ int main(){
         const auto now=spell(drain());
         REQUIRE(now.find('E')!=std::string::npos && now.find('e')!=std::string::npos && !settleDue);
     }
+    for(const bool keep:{false,true}) { // seen in the game: a body under the pointer, and a stray move right behind our pixel
+        LiveSwitch::set("cast-after-pick",keep);
+        reset();cursorPos=place(spot);
+        const auto body=aim(spot,false);
+        auto input=pointerField.load();
+        const auto hit=input.updated(pointerRig.load(),GetTickCount64()).projection.contact((spot.x+.5f)/1280,(spot.y+.5f)/743);
+        const auto pick=PresentedPick::aimed(input,hit,GetTickCount64());
+        REQUIRE(pick.time);
+        input.drop.metres=1.2f;input.drop.generation=input.generation;
+        std::copy_n(pick.local,3,input.drop.local);
+        std::copy_n(input.source.position,3,input.drop.position);
+        std::copy_n(input.source.front,3,input.drop.front);std::copy_n(input.source.up,3,input.drop.up);
+        pointerField=input;
+        lastHover=body;
+        pickFrame(w,GetTickCount64());
+        const auto stray=[&] {REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,coords(spot)));};
+        const auto last=[&](const std::vector<MSG>& all) {
+            LPARAM at=0;
+            for(const auto& m:all)if(m.message==WM_MOUSEMOVE)at=m.lParam;
+            return POINT{short(LOWORD(at)),short(HIWORD(at))};
+        };
+        key('E');stray();
+        auto all=drain();
+        const POINT feet{short(LOWORD(all[0].lParam)),short(HIWORD(all[0].lParam))};
+        REQUIRE(all[0].message==WM_MOUSEMOVE && feet.y>body.y+10);
+        if(!keep) { // the old way: the game ends up on the body again
+            REQUIRE(last(all).y==body.y);
+            key('E',true);drain();
+            continue;
+        }
+        REQUIRE(spell(all)==".." && last(all).y==feet.y);
+        pickFrame(w,GetTickCount64());
+        REQUIRE(spell(drain())=="E" && !settleDue);
+        stray();
+        REQUIRE(last(drain()).y==feet.y);
+        // The game has drawn with the key: the hand is free again.
+        for(unsigned i=0;i<CastPoint::frames;++i)pickFrame(w,GetTickCount64());
+        stray();
+        REQUIRE(last(drain()).y==body.y);
+        key('E',true);drain();
+    }
     {   // a frame that never comes does not swallow the key
         reset();cursorPos=place(spot);
         const auto goal=aim(spot,false);

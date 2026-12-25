@@ -34,4 +34,28 @@ public:
         return true;
     }
 };
+
+// Windows and the hand keep sending moves around a key press, and the last
+// one before the game's own tick decides where the skill lands. A move that
+// followed 0.1 ms after our pixel put the pick back on the body. From the key
+// press until the game has drawn with the key, every free move carries the
+// ground that was aimed at. Window thread only, frames are counted elsewhere.
+struct CastPoint {
+    static constexpr unsigned frames=2;
+    PresentedPick point{};
+    LPARAM pixel{};
+    ULONGLONG until{};
+    unsigned frame{};
+    bool gone{};      // the game has the key
+    void aim(const PresentedPick& p,LPARAM at,ULONGLONG now) noexcept {
+        point=p;pixel=at;until=now+CastSettle::limit+80;frame=0;gone=false;
+    }
+    void key(unsigned drawn,ULONGLONG now) noexcept {
+        if(until && !gone) {gone=true;frame=drawn;until=now+80;}
+    }
+    void clear() noexcept {until=0;}
+    bool live(unsigned drawn,ULONGLONG now) const noexcept {
+        return until && now<=until && (!gone || drawn-frame<frames);
+    }
+};
 } // namespace vr::axis

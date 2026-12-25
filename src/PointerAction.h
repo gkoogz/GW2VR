@@ -79,7 +79,7 @@ struct PointerAction {
     std::atomic<bool> gameplay{},armed{};
     std::atomic<unsigned> starts{},releases{},refreshes{},unavailable{},panels{},presented{},
                           polls{},corrected{},arrived{},mismatch{},handGuards{},
-                          freePolls{},hoverPolls{},clickPolls{},settled{},hurried{},lowered{},hidden{},picked{};
+                          freePolls{},hoverPolls{},clickPolls{},settled{},hurried{},lowered{},hidden{},picked{},kept{};
     std::atomic<float> lastDrop{};
     std::atomic<unsigned> noField{},emptyField{},noHand{},noProjection{},noQueue{};
     // Key presses that went to the interface and not to the world, by the
