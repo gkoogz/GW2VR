@@ -191,6 +191,8 @@ class DrawBatch {
     bool haveOpaque_{};
     // The scene target is held only between the first and last mark of a run.
     GroundMarks marks_;
+    // What the solid route held before it looked at the present draw.
+    size_t heldBefore_{SIZE_MAX};
     // Rig tool, see EffectCensus.h. One flag is read per draw while it sleeps.
     EffectCensus census_;
     void closeCensus() {
@@ -1613,9 +1615,27 @@ public:
     // share one pair of copies.
     void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
         if(!orderedSurfaces()) return;
+        heldBefore_=work_.size();
         const bool mark=groundMark(c,w,h,n,direct);
         if(!mark) endMarks(c);
         if(census_.active()) {closeCensus();census_.draw(c,n,direct,mark,overlays_.color,work_.size());}
+    }
+    // Asked only of a draw that writes depth after the solid picture was
+    // frozen and that the solid route left alone: a handful per scene.
+    bool blendedWriter(ID3D11DeviceContext* c) {
+        if(!switches::blendedWriters.on()) return false;
+        Ptr<ID3D11BlendState> bs;
+        UINT mask{};
+        c->OMGetBlendState(&bs,nullptr,&mask);
+        if(!bs) return false;
+        D3D11_BLEND_DESC desc{};
+        bs->GetDesc(&desc);
+        // Only a blend the eye pass can do again, and one that lets the
+        // picture behind it show.
+        SurfaceBlend factors;
+        const auto way=OverlayCapture::mode(desc,mask,&factors);
+        if(way==OverlayBlend::None || desc.RenderTarget[0].DestBlend==D3D11_BLEND_ZERO) return false;
+        return true;
     }
     const GroundMarks& marks() const noexcept {return marks_;}
     EffectCensus& census() noexcept {closeCensus();return census_;}
@@ -1751,7 +1771,15 @@ public:
         state->GetDesc(&depth);
         // Solid scenery leaves here, as before. A draw without a depth test
         // is a ground mark's business and is counted there.
-        if(!depth.DepthEnable || depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) return;
+        const bool untaken=!between && std::exchange(heldBefore_,SIZE_MAX)==work_.size();
+        if(!depth.DepthEnable) return;
+        // A sheet that blends over the picture and writes depth as well,
+        // drawn among the see-through effects (the bold rim of Chaos Storm:
+        // 5220 indices, alpha blend, census of 24 December). Where the solid
+        // route has not taken it, it is a see-through surface like the rest;
+        // until now nobody drew it and its paint went with the effects in
+        // front of it.
+        if(depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO && (!untaken || !blendedWriter(c))) return;
         const auto refuse=[&](SurfaceRefusal::Reason why) {if(!between) ++coverage_.refused[why];};
         if(!shaped) return refuse(SurfaceRefusal::Shape);
         if(depth.DepthFunc!=D3D11_COMPARISON_LESS_EQUAL && depth.DepthFunc!=D3D11_COMPARISON_LESS)
@@ -1816,6 +1844,7 @@ public:
         if(!between) {
             background_.blended();
             ++coverage_.candidates;
+            if(depth.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) ++coverage_.refused[SurfaceRefusal::Writers];
         }
         ledger::mark(ledger::Ceiling);
         if(!between && !SurfaceLimits::accepts(coverage_.count,coverage_.stored,coverage_.elements,

@@ -9,6 +9,7 @@
 // tools/hud_steady.py drives it.
 #include "HudExtract.h"
 #include "TestDevice.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -77,6 +78,12 @@ int main(int argc,char** argv) try {
     // and the result is the sheet of its first showing.
     D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
     ComPtr<ID3D11Query> done;check(d->CreateQuery(&event,&done),"Query");
+    // What the end of the interface costs the card in each frame: the copy of
+    // the finished picture and the one dispatch that separates the interface.
+    D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP,0},steady{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+    ComPtr<ID3D11Query> from,to,whole;
+    check(d->CreateQuery(&stamp,&from),"Query");check(d->CreateQuery(&stamp,&to),"Query");check(d->CreateQuery(&steady,&whole),"Query");
+    std::vector<double> cost;
     uint64_t now=1000;
     unsigned submitted=0;
     for(size_t frame=0;frame<=frames.size();++frame) {
@@ -92,10 +99,17 @@ int main(int argc,char** argv) try {
         c->UpdateSubresource(target.Get(),0,nullptr,hud.data(),4*w,0);
         m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,now);
         c->UpdateSubresource(target.Get(),0,nullptr,ui.data(),4*w,0);
+        c->Flush();
+        c->Begin(whole.Get());c->End(from.Get());
         m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,now);
+        c->End(to.Get());c->End(whole.Get());
         c->End(done.Get());
         BOOL finished=FALSE;
         for(unsigned n=0;n<5000 && c->GetData(done.Get(),&finished,sizeof finished,0)!=S_OK;++n)Sleep(1);
+        UINT64 a=0,b=0;D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+        if(c->GetData(from.Get(),&a,sizeof a,0)==S_OK && c->GetData(to.Get(),&b,sizeof b,0)==S_OK &&
+           c->GetData(whole.Get(),&clock,sizeof clock,0)==S_OK && !clock.Disjoint && clock.Frequency && b>=a)
+            cost.push_back(1000.*double(b-a)/double(clock.Frequency));
         latest=extract.current(now,bridge.generation());
     }
     if(!latest.color || latest.layout->sequence!=frames.size())throw std::runtime_error("The recording gave no interface");
@@ -112,5 +126,11 @@ int main(int argc,char** argv) try {
     for(unsigned y=0;y<rows;++y)out.write(static_cast<const char*>(map.pData)+size_t(map.RowPitch)*y,4*size_t(desc.Width));
     c->Unmap(read.Get(),0);
     std::printf("%u x %u, %u rows of windows, separate %u, modal %u, %u dispatches.\n",desc.Width,rows,f.extraRows,unsigned(f.separateWindows),unsigned(f.modal),submitted);
+    if(!cost.empty()) {
+        std::printf("End of the interface on the card, ms per frame in order:");
+        for(const auto v:cost)std::printf(" %.3f",v);
+        std::sort(cost.begin(),cost.end());
+        std::printf(". Cheapest %.3f, median %.3f of %zu.\n",cost.front(),cost[cost.size()/2],cost.size());
+    }
     return out?0:1;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

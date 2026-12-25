@@ -201,6 +201,27 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
     uint2 start=uint2(clamp(tile,0,last))*4;
     Fit hud=(Fit)0,win=(Fit)0;
     const bool lower=(flags&4)!=0 && windowRow(start.y+3,extra);
+    // Most blocks of a picture carry no interface at all. A block without
+    // one changed texel weighs nothing anywhere (every use of its evidence
+    // is multiplied by its cover, and its memory is empty), so it needs no
+    // sums: the same sheet bit for bit, for less work.
+    bool touched=false;
+    [loop] for(uint j=0;j<16;j++){
+        uint2 p=min(start+uint2(j&3,j>>2),size-1);
+        float3 a=after.Load(int3(p,0)).rgb;
+        [branch] if(lower){
+            float3 bar=fixedHud.Load(int3(p,0)).rgb;
+            if(peak(abs(a-bar))>2./255.){touched=true;break;}
+            if(windowRow(p.y,extra))a=bar;
+        }
+        if(peak(abs(a-beneath(p)))>changeFloor()){touched=true;break;}
+    }
+    [branch] if(!touched){
+        if(keep)proving[clamp(tile,0,last)]=0;
+        hudEvidence[slot]=(Evidence)0;
+        windowEvidence[slot]=(Evidence)0;
+        return;
+    }
     [loop] for(uint i=0;i<16;i++){
         uint2 p=min(start+uint2(i&3,i>>2),size-1);
         float3 a=after.Load(int3(p,0)).rgb;
@@ -355,7 +376,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         // original name-pass mask authorizes a stereo sample.
         [branch] if(p.y<256 && p.x<(flags>>8)){
             float4 letterColor=lettering.Load(int3(p,0));
-            ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);
+            if(letterColor.a>0)ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);
         }
         float4 between=0;
         [branch] if((flags&8)!=0){
@@ -381,7 +402,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
                     changed=first.a>0;
                 }
             }
-            ink[p+uint2(0,size.y+extra)]=first;
+            if(any(first!=0))ink[p+uint2(0,size.y+extra)]=first;
             if(changed){
                 nameMask|=bit;
                 // Controls must stay on their own plane, even where a
@@ -399,7 +420,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
                 float alpha=opacity(p,origin,a,fixedColor,true,2./255.);
                 pane=float4(clamp(a-fixedColor*(1-alpha),0,alpha),alpha);
             }
-            ink[p+uint2(0,extra)]=pane;
+            if(any(pane!=0))ink[p+uint2(0,extra)]=pane;
             a=fixedColor;
         }
         if(compass){
@@ -435,7 +456,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         if(change>.027)distinct++;
         if(change>.027 || color.a>.1)baseCount++;
         if(change>.027 || color.a>.1 || window)count++;
-        ink[p]=color;
+        if(any(color!=0))ink[p]=color;
     }
     // The CPU looks for a modal dimmer in these votes.
     [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size))

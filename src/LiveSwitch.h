@@ -69,5 +69,9 @@ inline LiveSwitch nativeEffects{"native-effects"};
 // moving when the game shows only four to ten poses a second. Off: every way
 // is played in at most 100 ms and he stands until the next pose, as before.
 inline LiveSwitch longGlide{"long-glide"};
+// A sheet that blends over the picture and writes depth, drawn among the
+// see-through effects and left alone by the solid route, is taken as a
+// see-through surface and drawn again. Off: nobody draws it, as before.
+inline LiveSwitch blendedWriters{"blended-writers"};
 } // namespace switches
 } // namespace vr
