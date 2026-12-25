@@ -74,15 +74,18 @@ struct LensBands {
     // of the picture, on any of nine lines through the row and its guard:
     // hidden ground that does not hang on the left or right border stays
     // visible, so the cover can only be too large, never too small.
-    static constexpr unsigned hiddenLimit=2048;
+    static constexpr unsigned hiddenLimit=512;
     template<class Point>
     static LensBands projectHidden(const Point* points,unsigned vertices,
                                    const uint32_t* indices,unsigned size,
                                    float left,float right,float down,float up) noexcept {
         // At most hiddenLimit triangles: the cover is worked out on the headset
         // thread (session start, a changed mask or field of view). 400
-        // triangles take 2 to 4 ms, the limit 15 to 22 ms on a Ryzen 7 5800X.
-        // A larger mesh is refused at once, not half used.
+        // triangles take 2 to 4 ms on a Ryzen 7 5800X when they are thin
+        // corner pieces and 6 ms when every one crosses every line; the
+        // limit about 8 ms at worst (2048 took 50). The hidden corners of a
+        // lens are a few dozen triangles. A larger mesh is refused at once,
+        // not half used.
         if(!points || !indices || vertices<3 || vertices>8192 || !size || size%3 || size>3*hiddenLimit ||
            !(right>left && up>down && std::isfinite(right-left) && std::isfinite(up-down)))return {};
         for(unsigned k=0;k<size;k++) {

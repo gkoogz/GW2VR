@@ -142,7 +142,7 @@ void lensForms() {
     // hides a point of the circle, and takes a few milliseconds. One triangle
     // over the limit is refused.
     struct P {float x,y;};
-    for(unsigned slices:{100u,512u,513u}) {
+    for(unsigned slices:{100u,128u,129u}) {
         std::vector<P> points;
         std::vector<uint32_t> indices;
         for(unsigned c=0;c<4;c++) {
@@ -179,7 +179,7 @@ void lensForms() {
             const float half=std::sqrt(std::max(0.f,1-nearest*nearest));
             expect(row.l<=.5f-.5f*half+1e-4f && row.r>=.5f+.5f*half-1e-4f,"The cover from many hidden triangles hides a point of the lens");
         }
-        expect(ms[0]<150 && ms[1]<150,"The cover from a hidden mesh took too long for the headset thread");
+        expect(ms[0]<60 && ms[1]<60,"The cover from a hidden mesh took too long for the headset thread");
         std::printf("Lens mask from %u hidden triangles: %.1f%% of the picture in either order, %.2f and %.2f ms.\n",
                     4*slices,100.f*made[0].fraction,ms[0],ms[1]);
     }
