@@ -279,6 +279,10 @@ private:
     std::array<Ptr<ID3D11BlendState>,5> blend_;
     size_t overlayDraws_{};
     std::vector<uint8_t> surfaceMask_;
+    // Why the largest see-through surface of this scene could not be drawn
+    // again (one of this file's own fixed texts), and how many indices it has.
+    char unlinkedWhy_[48]{};
+    unsigned unlinkedIndices_{};
 #ifdef GW2VR_EYE_AUDIT
     std::vector<std::string> surfaceErrors_;
 #endif
@@ -1238,6 +1242,7 @@ public:
         referenceLens_={};
         overlayDraws_=0;
         surfaceMask_.clear();surfaceReady_=intervalReady_=false;screenInputs_=refractiveInputs_=0;
+        unlinkedWhy_[0]=0;unlinkedIndices_=0;
         reflectors_={};
         initialBackground_=false;
         intervalCount_=visibleIntervals_=visibleInputs_=0;
@@ -1428,11 +1433,16 @@ public:
             try {
                 prepare((*surfaces)[part.draw],part.source,cache,part.draw);
                 surfaceMask_[part.draw]=1;
-            } catch([[maybe_unused]] const std::runtime_error& error) {
+            } catch(const std::runtime_error& error) {
 #ifdef GW2VR_EYE_AUDIT
                 surfaceErrors_[part.draw]=error.what();
 #endif
                 // Source observations still apply.
+                const auto size=unsigned((*surfaces)[part.draw].indices.size());
+                if(size>=unlinkedIndices_) {
+                    unlinkedIndices_=size;
+                    strncpy_s(unlinkedWhy_,error.what(),_TRUNCATE);
+                }
             }
         }
         // These calls have no corresponding pixel in this frame's flat
@@ -1549,6 +1559,8 @@ public:
             }
     }
     const std::vector<uint8_t>& surfaceMask() const {return surfaceMask_;}
+    const char* unlinkedWhy() const noexcept {return unlinkedWhy_;}
+    unsigned unlinkedIndices() const noexcept {return unlinkedIndices_;}
 #ifdef GW2VR_EYE_AUDIT
     const std::vector<std::string>& surfaceErrors() const {return surfaceErrors_;}
 #endif

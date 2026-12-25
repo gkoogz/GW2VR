@@ -294,6 +294,9 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         if(phase!=Phase::Color) return false;
 #ifdef GW2VR_LAB
         try {batch.observeMarks(c,width,height,n,direct);} catch(...) {++captureErrors;}
+        // A mark that writes depth (rig switch) is carried by the game's own
+        // paint: the solid and the see-through route must not take it too.
+        if(batch.writingMark()) return true;
         if(n==3 && !copies && !afterOpaque) {
             try { batch.directional(c,width,height); } catch(...) { ++captureErrors; }
         }
@@ -324,7 +327,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             // A verified depth writer cannot also enter the read-only
             // surface pass. Audit runs keep observing the boundary.
             if constexpr(!descriptors) {
-                if(overlay==vr::OverlayBlend::None && batch.effects().single) staged=true;
+                if(overlay==vr::OverlayBlend::None && batch.effects().single && !batch.leftBlendedWriter(c)) staged=true;
             }
             return descriptors && signature(vs);
         },&strip,descriptors);

@@ -201,6 +201,9 @@ class DrawBatch {
     }
     std::array<FramePublisher,GroundMarks::limit> markSurfaces_;
     Ptr<ID3D11Texture2D> markTarget_;
+    // The draw now being looked at is a mark that writes depth (rig switch):
+    // the game's own paint carries it, no other route may take it as well.
+    bool writingMark_{};
     bool beginMarks(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
         if(!camera_) {++marks_.refused[GroundMarks::Camera];return false;}
         if(marks_.count>=GroundMarks::limit) {++marks_.refused[GroundMarks::Limit];return false;}
@@ -244,10 +247,16 @@ class DrawBatch {
         if(!state) return false;
         D3D11_DEPTH_STENCIL_DESC z{};
         state->GetDesc(&z);
-        if(z.DepthEnable && z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO) return false;
+        // A draw that writes depth is solid scenery and leaves here, as always.
+        // Only with the rig's switch at 0 does it go on: a blended one that
+        // reads the scene depth is then a mark too (the bold rim of a combo
+        // field has a depth test and writes depth, yet it finds the ground in
+        // the scene depth and paints on it like every other mark).
+        const bool writer=z.DepthEnable && z.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO;
+        if(writer && switches::leaveWritingMarks.on()) return false;
         // A sheet tested against the depth takes the way of every see-through
         // effect and is counted there (CoverageBudget::refused, candidates).
-        if(z.DepthEnable && (z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
+        if(!writer && z.DepthEnable && (z.DepthFunc==D3D11_COMPARISON_LESS_EQUAL || z.DepthFunc==D3D11_COMPARISON_LESS)) return false;
         Ptr<ID3D11BlendState> bs;
         UINT mask{};
         c->OMGetBlendState(&bs,nullptr,&mask);
@@ -256,6 +265,7 @@ class DrawBatch {
         bs->GetDesc(&blend);
         const auto& b=blend.RenderTarget[0];
         if(!b.BlendEnable || !(mask&1u) || !(b.RenderTargetWriteMask&7)) return false;
+        if(writer && b.DestBlend==D3D11_BLEND_ZERO) return false; // it lets nothing of the ground show
         const auto refuse=[&](GroundMarks::Refusal why) {++marks_.refused[why];return false;};
         Ptr<ID3D11RenderTargetView> rt;
         c->OMGetRenderTargets(1,&rt,nullptr);
@@ -275,7 +285,9 @@ class DrawBatch {
         if(depth!=MaterialCapture::DepthUse::Ready)
             return refuse(depth==MaterialCapture::DepthUse::NoProgram?GroundMarks::Program:GroundMarks::DepthInput);
         ++marks_.draws;
-        return markTarget_ || beginMarks(c,rt.Get(),w,h);
+        const bool begun=markTarget_ || beginMarks(c,rt.Get(),w,h);
+        writingMark_=writer && begun;
+        return begun;
     }
     EffectLayer::Background background_{};
     struct CoverageBudget {
@@ -1614,6 +1626,7 @@ public:
     // first blend already belong to the incident colour. Two consecutive marks
     // share one pair of copies.
     void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
+        writingMark_=false;
         if(!orderedSurfaces()) return;
         heldBefore_=work_.size();
         const bool mark=groundMark(c,w,h,n,direct);
@@ -1623,7 +1636,7 @@ public:
     // Asked only of a draw that writes depth after the solid picture was
     // frozen and that the solid route left alone: a handful per scene.
     bool blendedWriter(ID3D11DeviceContext* c) {
-        if(!switches::blendedWriters.on()) return false;
+        if(switches::leaveBlendedWriters.on() || writingMark_) return false;
         Ptr<ID3D11BlendState> bs;
         UINT mask{};
         c->OMGetBlendState(&bs,nullptr,&mask);
@@ -1637,7 +1650,17 @@ public:
         if(way==OverlayBlend::None || desc.RenderTarget[0].DestBlend==D3D11_BLEND_ZERO) return false;
         return true;
     }
+    // Asked by the draw survey once the solid route has had its look at a
+    // draw that writes depth: true where that route added nothing and the
+    // draw is a blended sheet the see-through pass can draw again. The survey
+    // then lets the draw go on to captureSurface, where the rule above sits;
+    // before, every depth writer ended at the survey and the rule was never
+    // reached in the game (checker, 24 December).
+    bool leftBlendedWriter(ID3D11DeviceContext* c) {
+        return orderedSurfaces() && heldBefore_!=SIZE_MAX && heldBefore_==work_.size() && blendedWriter(c);
+    }
     const GroundMarks& marks() const noexcept {return marks_;}
+    bool writingMark() const noexcept {return writingMark_;}
     EffectCensus& census() noexcept {closeCensus();return census_;}
     const std::array<UINT,SurfaceRefusal::Reasons>& surfaceRefusals() const noexcept {return coverage_.refused;}
     // Freeze the incident color before qualifying material replay. An

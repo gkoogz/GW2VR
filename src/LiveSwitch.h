@@ -70,9 +70,18 @@ inline LiveSwitch nativeEffects{"native-effects"};
 // is played in at most 100 ms and he stands until the next pose, as before.
 inline LiveSwitch longGlide{"long-glide"};
 // A sheet that blends over the picture and writes depth, drawn among the
-// see-through effects and left alone by the solid route, is taken as a
-// see-through surface and drawn again. Off: nobody draws it, as before.
-inline LiveSwitch blendedWriters{"blended-writers"};
+// see-through effects and left alone by the solid route, is left to nobody,
+// as it always was. Off ("flag leave-blended-writers 0", rig only): it is
+// taken as a see-through surface and drawn again. The rule rests unused
+// because the game showed no gain from it (Chaos Storm, 24 December 23:25:
+// the sheet was taken and drawn again, the eyes looked the same).
+inline LiveSwitch leaveBlendedWriters{"leave-blended-writers"};
+// A draw that writes depth is never a ground mark, as it always was. Off
+// ("flag leave-writing-marks 0", rig only): a blended one that reads the
+// scene depth is carried like a mark, by the colour the game itself painted
+// with it, and neither the solid nor the see-through route takes it. A
+// second way to bring the bold rim of a combo field to the eyes; unproven.
+inline LiveSwitch leaveWritingMarks{"leave-writing-marks"};
 // A pose whose draws are of the last camera report, or of a tick between it
 // and this one, is seated by where he stood then: his feet are set back by
 // the rest of his own way, also upward. Off: by the feet of this report, as

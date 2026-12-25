@@ -2,11 +2,13 @@
 #include "Snapshot.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <windows.h>
 #include <vector>
 #include <string>
 #include <cstdio>
+#include <cstring>
 
 namespace vr {
 namespace switches {
@@ -48,6 +50,10 @@ public:
     };
 private:
     std::vector<Row> rows_;
+    // The pixel programs of blended sheets that write depth, kept until the
+    // scene is written: their listing says what each texture slot is for.
+    struct Listing {UINT hash{};std::vector<uint8_t> code;};
+    std::vector<Listing> listings_;
     bool active_{},idle_{true},open_{},fresh_{};
     unsigned left_{},gap_{},series_{},sequence_{},restarts_{};
     size_t work_{};
@@ -83,7 +89,7 @@ public:
         if(!left_) return;
         if(gap_) {--gap_;return;}
         gap_=spacing-1;--left_;
-        rows_.clear();rows_.reserve(2048);
+        rows_.clear();rows_.reserve(2048);listings_.clear();
         sequence_=sequence;restarts_=0;
         active_=fresh_=true;
     }
@@ -162,6 +168,11 @@ public:
             row.programBytes=UINT(code.size());row.programHash=hash;
             row.programTextures=p->textures;row.programConstants=p->constants;
             row.diffuseOnly=p->needsDiffuse;row.refusal=p->refusal;
+            if(row.depthWrite && row.blendOn && !code.empty() && listings_.size()<4) {
+                bool known=false;
+                for(const auto& l:listings_) known|=l.hash==hash;
+                if(!known) listings_.push_back({hash,std::vector<uint8_t>(code.begin(),code.end())});
+            }
         }
         for(unsigned i=0;i<slots;++i) if(const auto* image=material->textures[i].get())
             row.copy[i]={image->w,image->h,UINT(image->format),image->level+1000u};
@@ -218,6 +229,19 @@ public:
             std::fputc('\n',file);
         }
         std::fclose(file);
+        // Beside the census: gw2vr-effect-census.txt.program-<hash>.txt, the
+        // listing of each such program, written anew each time.
+        for(const auto& l:listings_) {
+            Ptr<ID3DBlob> text;
+            if(FAILED(D3DDisassemble(l.code.data(),l.code.size(),0,nullptr,&text)) || !text) continue;
+            char name[32];
+            std::snprintf(name,sizeof name,".program-%08x.txt",l.hash);
+            FILE* out=nullptr;
+            if(fopen_s(&out,(path+name).c_str(),"w") || !out) continue;
+            std::fwrite(text->GetBufferPointer(),1,strnlen(static_cast<const char*>(text->GetBufferPointer()),text->GetBufferSize()),out);
+            std::fclose(out);
+        }
+        listings_.clear();
         return true;
     }
 };

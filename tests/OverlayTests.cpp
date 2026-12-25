@@ -434,6 +434,50 @@ struct Fixture {
                    centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"The run after a cut-off one holds the wrong colours");
         }
         {
+            // The bold rim of a combo field has a depth test and writes depth,
+            // yet it reads the scene depth and paints on the ground it finds.
+            // At rest it is left alone, as always. With the rig's switch at 0
+            // it is a mark: a run of its own with the colour before and after.
+            auto rim=test;
+            rim.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;
+            ComPtr<ID3D11DepthStencilState> writing;
+            check(dev->CreateDepthStencilState(&rim,&writing),"rim state");
+            struct {unsigned draws,count,copies;} before{marks.draws,marks.count,marks.copies};
+            ComPtr<ID3D11BlendState> blended;
+            FLOAT factor[4]{};
+            UINT sampleMask{};
+            ctx->OMGetBlendState(&blended,factor,&sampleMask);
+            expect(blended && before.count==1,"The mark test lost its blend or its one run");
+            ctx->OMSetDepthStencilState(writing.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            expect(marks.draws==before.draws && marks.count==before.count && marks.copies==before.copies && !batch.writingMark(),
+                   "At rest a sheet that writes depth became a ground mark");
+            expect(LiveSwitch::set("leave-writing-marks",false),"Marks that write depth have no switch");
+            const float ground[]{0,1,1,1},magenta[]{1,0,.5f,1};
+            ctx->ClearRenderTargetView(target.Get(),ground);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            const bool taken=marks.draws==before.draws+1 && marks.count==before.count && marks.copies==before.copies+1 &&
+                             batch.writingMark();
+            ctx->ClearRenderTargetView(target.Get(),magenta);
+            // Solid scenery that blends nothing stays out with the switch at 0 too.
+            ctx->OMSetBlendState(nullptr,nullptr,~0u);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            const bool solidOut=marks.draws==before.draws+1 && marks.count==before.count+1 && marks.copies==before.copies+2 &&
+                                !batch.writingMark();
+            LiveSwitch::set("leave-writing-marks",true);
+            ctx->OMSetBlendState(blended.Get(),factor,sampleMask);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            expect(taken,"With the rig's switch a blended sheet that writes depth and reads the scene depth is no mark");
+            expect(solidOut,"Solid scenery became a ground mark, or the rim's run took more than two copies");
+            Sample rimPair;
+            expect(marks.count==2 && marks.runs[1].read(dev.Get(),ctx.Get(),rimPair),"The rim's run was not published");
+            ComPtr<ID3D11Resource> under,over;
+            rimPair.opaqueColor->GetResource(&under);rimPair.surfaceColor->GetResource(&over);
+            const auto a=centre(under.Get(),DXGI_FORMAT_B8G8R8A8_UNORM),b=centre(over.Get(),DXGI_FORMAT_B8G8R8A8_UNORM);
+            std::printf("Mark that writes depth: ground %08x, with the rim %08x.\n",a,b);
+            expect(a==0xff00ffff && b==0xffff0080,"The rim's run holds the wrong colours");
+        }
+        {
             // The eye side's private copies of a mark's two pictures are made
             // once and written again for each later scene, unless a scene
             // still shows them: then that scene keeps its own.

@@ -957,6 +957,10 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
     std::vector<Snapshot> surfaces{glass,invalid};
     xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&surfaces,clip);
     expect(xr.native.surfaceMask()==std::vector<uint8_t>{1,0},"Unknown scale claimed coverage");
+    // The log names why the largest refused surface cannot be drawn again.
+    expect(xr.native.unlinkedIndices()==invalid.indices.size() &&
+           !std::strcmp(xr.native.unlinkedWhy(),"Unknown screen-coordinate convention"),"A refused surface left no reason");
+    std::printf("Refused surface: %u indices, reason \"%s\".\n",xr.native.unlinkedIndices(),xr.native.unlinkedWhy());
     xr.native.enableSurfaces(true);
     std::vector<UINT> red(w*h);
     std::vector<float> z(w*h);
