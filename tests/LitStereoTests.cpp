@@ -944,6 +944,52 @@ void lampLimit() {
     std::printf("Walk of 60 m among 300 lamps, largest step of the light in 6 cm: %.4f with the fade, %.4f without, %.4f with all lamps.\n",most,hard,whole);
     expect(most<.5*hard && most<4*whole+.02,"The choice of lamps shows while walking");
 }
+// The sun's shadow maps leave the game's device at half their size when they are
+// large, whole when they are small, with the coarse far map below them.
+void smallerShadow(Fixture& f) {
+    for(const UINT width:{4096u,2048u}) {
+        constexpr UINT height=64;
+        const auto depth=[](UINT x,UINT y) {return (x*37+y*101)%65536*256u;}; // of 24 bits, exact in 16
+        std::vector<uint32_t> texels(width*height);
+        for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) texels[y*width+x]=depth(x,y);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{texels.data(),width*4,0};
+        ComPtr<ID3D11Texture2D> atlas,coarse;
+        ComPtr<ID3D11ShaderResourceView> nearView,farView;
+        check(f.device->CreateTexture2D(&d,&data,&atlas),"Shadow atlas");
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        v.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
+        check(f.device->CreateShaderResourceView(atlas.Get(),&v,&nearView),"Shadow atlas view");
+        std::vector<float> moments(1024*1024*2);
+        for(size_t i=0;i<moments.size();i+=2) {moments[i]=.25f;moments[i+1]=.25f*.25f+.01f;}
+        d.Width=d.Height=1024;d.Format=DXGI_FORMAT_R32G32_FLOAT;
+        data={moments.data(),1024*8,0};
+        check(f.device->CreateTexture2D(&d,&data,&coarse),"Far shadow");
+        check(f.device->CreateShaderResourceView(coarse.Get(),nullptr,&farView),"Far shadow view");
+        vr::SunShadow shadow;
+        auto* out=shadow.convert(f.ctx.Get(),nearView.Get(),farView.Get());
+        expect(out,"The shadow maps were not converted");
+        D3D11_TEXTURE2D_DESC o{};out->GetDesc(&o);
+        const UINT part=width>=4096?2:1;
+        expect(o.Width==width/part && o.Height==height/part+vr::SunShadow::farSide,"Wrong size of the shadow maps");
+        o.Usage=D3D11_USAGE_STAGING;o.BindFlags=o.MiscFlags=0;o.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> read;
+        check(f.device->CreateTexture2D(&o,nullptr,&read),"Read shadow maps");
+        f.ctx->CopyResource(read.Get(),out);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read shadow maps");
+        const auto at=[&](UINT x,UINT y) {return int(reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData)+size_t(m.RowPitch)*y)[x]);};
+        int worst=0;
+        for(UINT y=0;y<height/part;++y) for(UINT x=0;x<width/part;++x)
+            worst=std::max(worst,std::abs(at(x,y)-int(std::lround(depth(x*part+part-1,y*part+part-1)/16777215.*65535))));
+        const int mean=at(500,height/part+500),spread=at(1524,height/part+500);
+        f.ctx->Unmap(read.Get(),0);
+        std::printf("Shadow maps %u wide: kept at %u, largest error %d of 65535, far mean %d, spread %d.\n",width,width/part,worst,mean,spread);
+        expect(worst<=1 && std::abs(mean-16384)<=1 && std::abs(spread-6554)<=2,"The shadow maps were changed on the way");
+    }
+}
 // A lamp beside a wall, and a figure in front of the wall that only the game's
 // camera is looking at. The eye sees the wall behind the figure. What the lamp
 // does there must come from the lamp, not from the wall beside the figure.
@@ -1626,7 +1672,17 @@ void unseenFacets(Fixture& f) {
 // Fine texture on a wall, seen with the eye's pixels on the game's texels and
 // half a texel beside them. It must keep its contrast in both places, or it
 // shimmers with every small movement of the head.
+// A switch for the length of one test, whatever the add-on ships with.
+struct SwitchFor {
+    const char* name;bool was{};
+    SwitchFor(const char* n,bool on):name(n) {
+        LiveSwitch::each([&](const char* other,bool now){if(!std::strcmp(other,n))was=now;});
+        expect(LiveSwitch::set(n,on),"No live switch of that name");
+    }
+    ~SwitchFor() {LiveSwitch::set(name,was);}
+};
 void steadyTexture(Fixture& f) {
+    const SwitchFor filter("steady-picture",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -1679,6 +1735,7 @@ void steadyTexture(Fixture& f) {
 // An earlier view knew a shadow on a wall, up to a post standing at a slant.
 // Now the wall is hidden. The remembered shadow must end in a soft line.
 void rememberedEdge(Fixture& f) {
+    const SwitchFor memory("light-memory",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -1788,6 +1845,97 @@ void hiddenOutline(Fixture& f,float figureZ) {
     // the bright wall, but nothing may leave the range of the two.
     expect(std::abs(left-inLeft)<25 && std::abs(right-inRight)<25,"A figure left its outline on the wall behind it");
     expect(std::max({inLeft,middle,inRight})<=0xb0 && std::min({inLeft,middle,inRight})>=0x44,"The hidden wall took a foreign colour");
+    f.frame=saved;
+}
+// The game smooths its outlines: the first pixel of the wall beside a bright
+// figure is part figure, on some rows more than on others, and has the depth of
+// the wall. The eye sees past the figure and must not find his outline as
+// bright dashes on the wall. Then leaves with narrow gaps, where every pixel of
+// the wall may be mixed: that must not get worse. Returns the brightest stray.
+void mixedOutline(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=300;info.capturedMs=99000;info.generation=41;
+    f.frame.separated=true;
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Mixed outline target");
+    const std::vector<uint32_t> neutral(W*H,0xff505050);
+    struct Look {double worst{},off{};Image image;};
+    // gap 0: one figure. Otherwise leaves two pixels wide with such gaps.
+    auto look=[&](int gap,bool close,float shift,bool clean) {
+        LiveSwitch::set("clean-edges",clean);
+        ++info.sequence;++info.generation;info.capturedMs+=40;
+        std::vector<float> reference(W*H),eyeZ(W*H,close?.08f/3:.08f/9);
+        auto leaf=[&](int x){return gap?x>=200 && x<300 && (x-200)%(gap+2)<2:x>=242 && x<258;};
+        for(int y=0;y<int(H);++y) for(int x=0;x<int(W);++x) {
+            const auto i=size_t(y)*W+x;
+            const bool figure=leaf(x),beside=!figure && (leaf(x-1) || leaf(x+1));
+            const float z=figure?2.f:9.f;
+            f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+            const uint32_t v=figure?0xf0:beside?(y%12<5?0x90:0x50):0x48;
+            f.rgb[i]=0xff000000|v*0x10101;
+        }
+        f.upload();
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No mixed outline reference");
+        auto eye=pose();
+        if(close) eye.position[2]=-6; // three pixels of the eye for one of the game
+        else {
+            eye.left=-info.lens.tanX+2*shift*info.lens.tanX/W;eye.right=eye.left+2*info.lens.tanX;
+        }
+        Look r;
+        r.image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                         false,true,false,true,0,false,neutral.data());
+        int n=0;
+        for(UINT y=100;y<200;++y) for(UINT x=close?190:210;x<(close?310u:290u);++x) {
+            const double v=std::abs(int(r.image.at(x,y)&255)-0x48);
+            // Behind the figure the light is an estimate, another matter.
+            const float from=close?250+(x+.5f-250)/3:x+.5f+shift;
+            if(gap || from<242 || from>=258) r.worst=std::max(r.worst,v);
+            r.off+=v;++n;
+        }
+        r.off/=n;
+        if(std::getenv("GW2VR_MIXED_ROWS")) for(UINT y:{102u,110u}) {
+            std::printf("\ngap %d close %d shift %g clean %d row %u:",gap,close,shift,clean,y);
+            for(UINT x=close?214:234;x<(close?286u:266u);++x) std::printf(" %02x",r.image.at(x,y)&255);
+        }
+        return r;
+    };
+    const bool before=vr::switches::cleanEdges.on(),filter=vr::switches::steadyPicture.on();
+    // With the plain filter and with the steady one.
+    for(const bool smooth:{false,true}) {
+    LiveSwitch::set("steady-picture",smooth);
+    std::printf(smooth?"Steady filter. ":"Plain filter. ");
+    double old=1e9,now=0;
+    for(bool close:{false,true}) for(float shift:{0.f,.5f}) {
+        const double a=look(0,close,shift,false).worst,b=look(0,close,shift,true).worst;
+        std::printf("%s, half a pixel %g: %.0f, before %.0f. ",close?"Close":"As the game",shift,b,a);
+        old=std::min(old,a);now=std::max(now,b);
+    }
+    std::printf("Outline of a bright figure on the dark wall behind him: stray light up to %.0f, before at least %.0f.\n",now,old);
+    double off[2][4]{},moves[2][4]{};
+    for(int gap=1;gap<4;++gap) for(int clean=0;clean<2;++clean) {
+        const auto a=look(gap,false,0,clean!=0),b=look(gap,false,.5f,clean!=0);
+        off[clean][gap]=(a.off+b.off)/2;
+        for(UINT y=100;y<200;++y) for(UINT x=210;x<290;++x)
+            moves[clean][gap]+=std::abs(int(a.image.at(x,y)&255)-int(b.image.at(x,y)&255))/8000.;
+    }
+    std::printf("Wall between leaves, gaps of 1, 2 and 3 pixels: error %.1f %.1f %.1f, before %.1f %.1f %.1f. "
+                "Change over half a pixel %.1f %.1f %.1f, before %.1f %.1f %.1f.\n",
+                off[1][1],off[1][2],off[1][3],off[0][1],off[0][2],off[0][3],
+                moves[1][1],moves[1][2],moves[1][3],moves[0][1],moves[0][2],moves[0][3]);
+    LiveSwitch::set("clean-edges",before);LiveSwitch::set("steady-picture",filter);
+    expect(old>30,"The test does not show the dashes without the change");
+    expect(now<=12,"A figure's outline lies on the wall behind him as bright dashes");
+    for(int gap=1;gap<4;++gap) expect(off[1][gap]<=off[0][gap]+1 && moves[1][gap]<=moves[0][gap]+1,"The wall between leaves got worse");
+    }
     f.frame=saved;
 }
 // The same from an eye beside the game camera, as in a headset: a near
@@ -5455,13 +5603,14 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--true-light") {lampLimit();lampBehind(f);return 0;}
+    if(command=="--true-light") {lampLimit();smallerShadow(f);lampBehind(f);return 0;}
     if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
         steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
         expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
         expect(fixed>2*toward+20,"The search towards the outline no longer decides the light behind a near figure");
         return 0;}
+    if(command=="--mixed-outline") {mixedOutline(f);return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
@@ -5490,7 +5639,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--sky-steady") {steadySky(f,gpu);return 0;}
-    if(command=="--sky-gate") {SteadySky s(f);skyUnderACurve(s,80);skyThroughAGate(s,90);return 0;}
+    if(command=="--sky-gate") {SteadySky s(f);skyUnderACurve(s,80,false);skyUnderACurve(s,80,true);skyThroughAGate(s,90);return 0;}
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);
@@ -5586,12 +5735,13 @@ int main(int argc,char** argv) try {
     measuredLighting(f);
     directionalReference(f);
     stationaryReference(f);
-    lampLimit();lampBehind(f);
+    lampLimit();smallerShadow(f);lampBehind(f);
     grazingReceiver(f);
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
     steadyTexture(f);
+    mixedOutline(f);
     hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);

@@ -28,6 +28,12 @@ inline LiveSwitch lightRest{"light-rest"};
 // at every position. Off: bilinear filtering, which sharpens and blurs fine
 // texture in turn as the head moves (SteadyPicture.hlsli).
 inline LiveSwitch steadyPicture{"steady-picture",false};
+// The game smooths its outlines. The first pixel of the ground beside a figure
+// already has some of his colour, but the depth of the ground, and lay on the
+// ground as a dashed outline of him wherever the eye sees past him.
+// On: the clean pixels next to it stand in for it (MixedPixels.hlsli).
+// Off: it counts as ground, as before.
+inline LiveSwitch cleanEdges{"clean-edges"};
 // Remembered sky is kept without the colour curve the game lays over a finished
 // picture, and gets the curve of the present scene when it is drawn. That curve
 // is fitted to each scene. Under a gate only a small piece of sky is bright, the
@@ -37,6 +43,18 @@ inline LiveSwitch steadyPicture{"steady-picture",false};
 // itself is exact with any curve, it is taken off and laid on again.
 // Off: every scene has a curve of its own, as before.
 inline LiveSwitch steadyCurve{"steady-curve"};
+// On: what the game's picture does not show is estimated once per scene, for
+// every second pixel in each direction, and all pairs of that scene read it. The
+// estimate is a smooth ratio, every pixel keeps its own texture. Only where no
+// neighbour of the same surface has one does a pixel make its own.
+// Off: every pixel of every pair makes the whole estimate, as before.
+inline LiveSwitch halfEstimates{"half-estimates"};
+// On: large shadow maps of the sun reach the eyes at half their width and height,
+// a third of the memory and of the copying (ShadowDepth.hlsl). Off: whole.
+inline LiveSwitch halfShadow{"half-shadow"};
+// On: beyond 140 m hidden places get the light of their neighbours, as before
+// true-light (TrueLight.hlsli). Off: the sum of lamps and sun at any distance.
+inline LiveSwitch nearLight{"near-light"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches
