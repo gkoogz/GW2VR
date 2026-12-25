@@ -48,9 +48,9 @@ int main(int argc,char** argv) try {
     pass("bounds",vr::scenery::HistoryBounds::compile,{{"cs_5_0",{"reduce"}}});
     pass("lighting",vr::LitStereo::compile,{
         {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS","lensVS"}},
-        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","keepLight","gatherSky","skySolidity","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
+        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","separateSurface","linearEyeDepth",
-                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","clearCount","clearResolve"}}
+                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","markMixed","clearCount","clearResolve"}}
     });
     pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
     out<<"}\n";

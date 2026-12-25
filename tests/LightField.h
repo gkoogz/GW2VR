@@ -1,6 +1,8 @@
 #pragma once
 #include "SharedLight.h"
 #include "../src/ShadowDepth.h"
+#include "../src/LightMemory.h"
+#include "RigCost.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -136,6 +138,10 @@ class NormalCapture {
     std::array<bool,NormalTicket::recordedLamps> cone_{};
     unsigned lamps_{},others_{};
     bool overflow_{};
+    bool wanted_{}; // true-light when this frame began: off, none of this work is done
+#ifdef GW2VR_RIG
+    rigcost::Producer cost_;
+#endif
     static constexpr UINT lampBytes=352,coneBytes=432;
     ComPtr<ID3D11ShaderResourceView> sunView_,farView_;
     SunShadow sunShadow_;
@@ -186,6 +192,8 @@ public:
         width_=w;height_=h;
         destination_=std::move(dst);input_=std::move(source);
         lamps_=others_=0;overflow_=false;
+        wanted_=switches::trueLight.on();
+        if(!wanted_) {sunView_.Reset();farView_.Reset();return;}
         c->PSGetShaderResources(11,1,sunView_.ReleaseAndGetAddressOf());
         if(!SunShadow::usable(sunView_.Get())) sunView_.Reset();
         c->PSGetShaderResources(15,1,farView_.ReleaseAndGetAddressOf());
@@ -201,7 +209,10 @@ public:
     // Every further draw into the light until a material reads it. Only its
     // constants are copied, by the GPU, in the order of the game's own work.
     void lamp(ID3D11DeviceContext* c) {
-        if(!destination_ || !lampStage_) return;
+        if(!destination_ || !lampStage_ || !wanted_) return;
+#ifdef GW2VR_RIG
+        rigcost::Producer::Timer timer(cost_,rigcost::Producer::Lamps);
+#endif
         ComPtr<ID3D11RenderTargetView> rt;
         c->OMGetRenderTargets(1,&rt,nullptr);
         ComPtr<ID3D11Resource> to;
@@ -234,9 +245,22 @@ public:
     }
     // At the completed world. The atlas still holds this frame's shadows.
     void finish(ID3D11DeviceContext* c,bool complete) noexcept {
+#ifdef GW2VR_RIG
+        struct Frame {
+            rigcost::Producer& cost;ID3D11DeviceContext* c;unsigned lamps;bool count;
+            ~Frame() {if(count) {cost.collect(c);cost.frame(lamps);}}
+        } frame{cost_,c,lamps_,complete && pending_};
+        rigcost::Producer::Timer timer(cost_,rigcost::Producer::Shadow);
+#endif
         auto view=std::move(sunView_),distant=std::move(farView_);
         if(!complete || !pending_ || !view || !sunPublisher_.available()) return;
         try {
+#ifdef GW2VR_RIG
+            struct Card {
+                ID3D11DeviceContext* c;decltype(cost_.begin(nullptr)) q;
+                ~Card() {rigcost::Producer::end(c,q);}
+            } card{c,cost_.begin(c)};
+#endif
             auto* map=sunShadow_.convert(c,view.Get(),distant.Get());
             if(!map) return;
             D3D11_TEXTURE2D_DESC d{};map->GetDesc(&d);
@@ -274,7 +298,10 @@ public:
     }
 private:
     void readLamps(ID3D11DeviceContext* c,NormalTicket& ticket) noexcept {
-        if(overflow_ || !lampStage_) return;
+        if(overflow_ || !lampStage_ || !wanted_) return;
+#ifdef GW2VR_RIG
+        rigcost::Producer::Timer timer(cost_,rigcost::Producer::Read);
+#endif
         if(!lamps_) {ticket.lampsKnown=true;return;}
         D3D11_MAPPED_SUBRESOURCE m{};
         if(FAILED(c->Map(lampStage_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return;
