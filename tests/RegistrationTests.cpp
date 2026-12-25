@@ -1146,6 +1146,28 @@ void longWay() {
             if(ok) expect(Rigid::from(sample).agrees(pose,.00001f,.001f) && !evidence.behind,"The measured camera was changed");
         }
     }
+    // The view is already the report's, only the place lags behind on a crooked
+    // way. Not half the way beside it, not past its ends, not with few draws.
+    {
+        const auto camera=orbit(.32f,-.21f);
+        const auto reported=Rigid::from(camera);
+        const auto arm=OrbitSample::read(camera.position,camera.front,old.position);
+        const Point way{1.2f,.3f,-.5f},across=Point{0,1,0}-way*(Point{0,1,0}.dot(way)/way.norm2());
+        const float length=std::sqrt(way.norm2()/across.norm2());
+        WalkAvatar::View last{};
+        (reported.p-way).write(last.p);reported.z.write(last.forward);reported.y.write(last.up);last.valid=true;
+        for(int i=0;i<6;++i) {
+            LiveSwitch::set("long-way",i!=1);
+            Registration evidence{};evidence.inliers=i==2?18:40;
+            auto pose=reported;
+            const float part=i==4?1.3f:i==5?-.3f:.7f,beside=i==3?.5f:.2f;
+            pose.p=reported.p-way*(1-part)+across*(length*beside);
+            auto sample=camera;
+            const bool ok=ViewRegistration::apply(reported,pose,arm,true,true,evidence,sample,{},&last);
+            expect(ok==(i==0),"A camera lagging behind its report was refused, or a wrong one taken");
+            if(ok) expect(Rigid::from(sample).agrees(pose,.00001f,.001f) && evidence.behind,"The lagging camera was changed");
+        }
+    }
     avatar=old;
     LiveSwitch::set("long-way",true);
     std::printf("A long way between two camera reports, up to %.2f m: %u of %u drawn cameras taken without the switch, %u of %u with it, off by at most %.4f m. Wrong cameras taken: %u of %u.\n",
