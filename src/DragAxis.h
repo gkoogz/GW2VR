@@ -994,7 +994,7 @@ struct PendingTap {
         if(!down.hwnd) {
             // One deadline for both admission and delivery. Windows
             // can report a 47 ms gap even on consecutive input ticks.
-            const auto mature=lastOrbitEnd.load()+62;
+            const auto mature=std::max(lastOrbitEnd.load()+62,castPoint.clicked+CastPoint::catchUp);
             if(pendingMouse.first.hwnd || orbitWindow || !worldPointer) return;
             // A map lasts 90 ms, but we only queue an ordinary tap
             // behind a recent (62 ms) game tick. Decide in one place.
@@ -2354,7 +2354,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 actions.clear();
             // Before the hover that goes ahead of the click is made. Our own
             // camera press never comes this way.
-            if(press(msg.message))castPoint.clear();
+            if(press(msg.message))castPoint.click(GetTickCount64());
             if(msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK)ringHold.end(GetTickCount64(),ringHold.placed);
             else if(msg.message==WM_KEYDOWN && active(window))ringHold.key(msg,GetTickCount64(),actions.gameplay);
             if(splitMessage(window,msg)) return forward();
