@@ -423,7 +423,11 @@ int main(int argc,char** argv) try {
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
     auto repeats=std::stoul(argv[start]);require(repeats>0 && repeats<=30,"use 1 through 30 repeats");
     // GW2VR_SWITCH_OFF=name: the cost with one live switch off (src/LiveSwitch.h).
-    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) require(LiveSwitch::set(off,false),"no live switch of that name");
+    // Several with commas between them.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
+        std::istringstream names(off);
+        for(std::string name;std::getline(names,name,',');) require(LiveSwitch::set(name.c_str(),false),"no live switch of that name");
+    }
     Cost app(hardware);
     app.level=level;app.save=save;
     if(compare) std::printf("variant,specialized,");
