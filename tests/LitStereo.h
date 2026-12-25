@@ -3515,6 +3515,8 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
+)hlsl"
+R"hlsl(
 // Between two scenes the world stands still and only the eye moves a little. The
 // first pair of a scene keeps its lit picture, its plain material and its depth.
 // A pixel of a later pair looks where its place lay in that picture. If the depth
