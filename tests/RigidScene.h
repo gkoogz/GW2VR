@@ -258,6 +258,19 @@ struct ViewRegistration {
             mean.z=mean.z+(i->pose.z-mean.z)*w;
             mean.p=mean.p+(i->pose.p-mean.p)*w;
         }
+#ifdef GW2VR_RIG
+        // Rig only: why the comparison with the last scene gives no answer.
+        if(!global) {
+            static FILE* log=nullptr;static unsigned lines=0;
+            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/relative.txt","w",_SH_DENYNO);
+            if(log && ++lines<6000) {
+                std::fprintf(log,"%u votes, %u agree, %u places, programs differ %d, first places",n,agreed,origins,int(diverse));
+                unsigned shown=0;
+                for(auto i=votes.begin();i!=end && shown<4;++i,++shown) std::fprintf(log," (%.2f %.2f %.2f | pose %.3f %.3f %.3f)",i->anchor.x,i->anchor.y,i->anchor.z,i->pose.p.x,i->pose.p.y,i->pose.p.z);
+                std::fputc('\n',log);std::fflush(log);
+            }
+        }
+#endif
         // Many different draw calls can be submeshes of a single
         // rigid actor. A moving actor cannot register the whole scene.
         if(!diverse || agreed<(global?4u:8u) || agreed*4<n*3 || (!global && origins<3)) return false;
@@ -396,19 +409,34 @@ struct ViewRegistration {
             if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/hops.txt","w",_SH_DENYNO); // readable while the game runs
             if(log && lines<20000) {
                 ++lines;
-                const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) && std::abs(pose.x.y-reported.x.y)<.001f;
+                const bool sure=switches::longWay.on() && stats.inliers>=24 && radians>.0005f;
+                const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || sure) && std::abs(pose.x.y-reported.x.y)<.001f;
                 std::fprintf(log,"%d %d %d %d %d %u %.3f",int(taken),int(plausibleArm),int(prior),int(between),int(plausible(pose,reported,wide)),stats.inliers,reach);
                 auto put=[&](const Point& a) {std::fprintf(log," %.5f %.5f %.5f",a.x,a.y,a.z);};
                 put(reported.p);put(reported.z);put(reported.y);put(pose.p);put(pose.z);put(pose.y);put(step);
                 if(previous && previous->valid) {std::fprintf(log," 1");put(Point::read(previous->p));put(Point::read(previous->forward));put(Point::read(previous->up));put(Point::read(previous->travel));}
                 else std::fprintf(log," 0");
+                std::fprintf(log," %d",int(switches::longWay.on()));
                 std::fputc('\n',log);std::fflush(log);
             }
         }
 #endif
-        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) &&
+        // The measured camera is read from the matrices the game drew this very
+        // picture with. Where so many different draws agree on it to twelve
+        // millimetres it is the camera of the picture, and the report is what
+        // is wrong, whatever a wall or a slow frame did in between. (A wall
+        // moves the pivot and the arm by different shares: one in five long
+        // ways left the bounds above.) Still upright and within reach.
+        // Only where the view differs as well: a wrong scale of the world shifts
+        // the measured camera, with every draw agreeing, but never turns it.
+        const bool certain=!plausibleArm && !prior && !between && switches::longWay.on() && swept && wide && stats.inliers>=24 && radians>.0005f;
+        if(certain && previous && previous->valid) {
+            const auto from=Point::read(previous->p),way=reported.p-from;
+            part=way.norm2()>.004f*.004f?std::clamp((pose.p-from).dot(way)/way.norm2(),0.f,1.f):1.f;
+        } else if(certain) part=1;
+        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || certain) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
-            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between) ? 2 :
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between || certain) ? 2 :
                 !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
@@ -427,7 +455,7 @@ struct ViewRegistration {
         // this is his place in these draws and not a guess along a step.
         // Also where a turn of the camera would have explained them alone:
         // the head turns it a little in every frame.
-        stats.behind=between || (last && !walked);
+        stats.behind=between || (last && !walked) || (certain && previous && previous->valid);
         (stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
