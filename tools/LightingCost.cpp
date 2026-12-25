@@ -248,6 +248,30 @@ struct Cost {
                 const size_t to=size_t(j)*side+i;
                 if(d*scale>thenZ[to]) {thenZ[to]=d*scale;then[to]=px[from];}
             }
+            // The nearest recorded pixel lies up to half a pixel beside the centre, and
+            // where two fall on one the slope of the depth jumps: lines a real picture
+            // does not have. GW2VR_COST_ROUGH=1 leaves them, to see what they do.
+            if(!std::getenv("GW2VR_COST_ROUGH")) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const size_t to=size_t(y)*side+x;
+                if(!(thenZ[to]>0)) continue;
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                float reach=.08f/thenZ[to]-back,got=0,u=0,v=0;
+                bool whole=reach>.01f;
+                for(int k=0;k<6 && whole;++k) {
+                    const float grow=(reach+back)/reach;
+                    u=(a*grow-eye.left)/(eye.right-eye.left)*side-.5f;v=(eye.up-b*grow)/(eye.up-eye.down)*rows-.5f;
+                    const int i=int(std::floor(u)),j=int(std::floor(v));
+                    if(i<0 || j<0 || i+1>=int(side) || j+1>=int(rows)) {whole=false;break;}
+                    float z4[4];
+                    for(int n=0;n<4;++n) std::memcpy(&z4[n],&dz[size_t(j+(n>>1))*side+i+(n&1)],4);
+                    const float lo=std::min({z4[0],z4[1],z4[2],z4[3]}),hi=std::max({z4[0],z4[1],z4[2],z4[3]});
+                    if(!(lo>0) || hi>lo*1.05f) {whole=false;break;}
+                    const float fx=u-i,fy=v-j;
+                    got=(z4[0]*(1-fx)+z4[1]*fx)*(1-fy)+(z4[2]*(1-fx)+z4[3]*fx)*fy; // 1/z is flat on a plane
+                    reach=.08f/got;
+                }
+                if(whole) thenZ[to]=.08f/(reach+back);
+            }
             nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
             nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
         }
