@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace vr {
 // A conservative cover of the runtime's visible triangle mesh. Keep
@@ -73,11 +74,16 @@ struct LensBands {
     // of the picture, on any of nine lines through the row and its guard:
     // hidden ground that does not hang on the left or right border stays
     // visible, so the cover can only be too large, never too small.
+    static constexpr unsigned hiddenLimit=2048;
     template<class Point>
     static LensBands projectHidden(const Point* points,unsigned vertices,
                                    const uint32_t* indices,unsigned size,
                                    float left,float right,float down,float up) noexcept {
-        if(!points || !indices || vertices<3 || vertices>8192 || !size || size%3 || size>49152 ||
+        // At most hiddenLimit triangles: the cover is worked out on the headset
+        // thread (session start, a changed mask or field of view). 400
+        // triangles take 2 to 4 ms, the limit 15 to 22 ms on a Ryzen 7 5800X.
+        // A larger mesh is refused at once, not half used.
+        if(!points || !indices || vertices<3 || vertices>8192 || !size || size%3 || size>3*hiddenLimit ||
            !(right>left && up>down && std::isfinite(right-left) && std::isfinite(up-down)))return {};
         for(unsigned k=0;k<size;k++) {
             if(indices[k]>=vertices)return {};
@@ -87,33 +93,38 @@ struct LensBands {
         LensBands mask;
         constexpr float guard=.025f,join=1e-4f;
         constexpr unsigned lines=8;
+        std::array<std::pair<float,float>,hiddenLimit> span;
         unsigned i=0;
         for(auto& row:mask.rows){
             row={1,float(i)/count,0,float(i+1)/count};
             ++i;
             for(unsigned s=0;s<=lines;s++) {
                 const float y=std::clamp(row.t-guard+s*(row.b-row.t+2*guard)/lines,0.f,1.f);
-                // Where the hidden triangles stop covering this line, from each side.
-                float lo=0,hi=1;
-                for(unsigned pass=0,grew=1;grew && pass<64;pass++) {
-                    grew=0;
-                    for(unsigned k=0;k<size;k+=3) {
-                        float x0=8,x1=-8;
-                        for(unsigned a=0;a<3;a++) {
-                            const auto& p=points[indices[k+a]];
-                            const auto& q=points[indices[k+(a+1)%3]];
-                            const float ya=(up-p.y)/(up-down),yb=(up-q.y)/(up-down);
-                            if((ya<y && yb<y) || (ya>y && yb>y))continue;
-                            const float xa=(p.x-left)/(right-left),xb=(q.x-left)/(right-left);
-                            if(ya==yb){x0=std::min({x0,xa,xb});x1=std::max({x1,xa,xb});continue;}
-                            const float x=xa+(y-ya)/(yb-ya)*(xb-xa);
-                            x0=std::min(x0,x);x1=std::max(x1,x);
-                        }
-                        if(x0>x1)continue;
-                        if(x0<=lo+join && x1>lo){lo=x1;grew=1;}
-                        if(x1>=hi-join && x0<hi){hi=x0;grew=1;}
+                // Where the hidden triangles stop covering this line, from each
+                // side. Each triangle's stretch of the line is taken once, then
+                // the stretches are joined in order: the same answer as asking
+                // every triangle again until nothing grows, for any number of
+                // triangles and in one pass.
+                unsigned spans=0;
+                for(unsigned k=0;k<size;k+=3) {
+                    float x0=8,x1=-8;
+                    for(unsigned a=0;a<3;a++) {
+                        const auto& p=points[indices[k+a]];
+                        const auto& q=points[indices[k+(a+1)%3]];
+                        const float ya=(up-p.y)/(up-down),yb=(up-q.y)/(up-down);
+                        if((ya<y && yb<y) || (ya>y && yb>y))continue;
+                        const float xa=(p.x-left)/(right-left),xb=(q.x-left)/(right-left);
+                        if(ya==yb){x0=std::min({x0,xa,xb});x1=std::max({x1,xa,xb});continue;}
+                        const float x=xa+(y-ya)/(yb-ya)*(xb-xa);
+                        x0=std::min(x0,x);x1=std::max(x1,x);
                     }
+                    if(x0<=x1)span[spans++]={x0,x1};
                 }
+                float lo=0,hi=1;
+                std::sort(span.begin(),span.begin()+spans);
+                for(unsigned k=0;k<spans && span[k].first<=lo+join;k++) lo=std::max(lo,span[k].second);
+                std::sort(span.begin(),span.begin()+spans,[](const auto& a,const auto& b){return a.second>b.second;});
+                for(unsigned k=0;k<spans && span[k].second>=hi-join;k++) hi=std::min(hi,span[k].first);
                 if(lo>=hi)continue; // this line is hidden from side to side
                 row.l=std::min(row.l,std::max(0.f,lo-guard));
                 row.r=std::max(row.r,std::min(1.f,hi+guard));

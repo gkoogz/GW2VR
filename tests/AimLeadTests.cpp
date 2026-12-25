@@ -213,16 +213,61 @@ void learned() {
         log.restart();
         REQUIRE(!log.need[0].count && log.learned.value()==kept);
     }
-    // A report that only repeats the camera from before the key teaches
-    // nothing, and no more than two frames are ever learned.
+    // A first report that only repeats the camera from before the key stands
+    // for the moment that camera was first heard of: 125 ms. The next, two
+    // frames after it, is two steps on, so a frame and a half after 125 ms
+    // the camera was a step and a half on. No more than two frames are ever
+    // learned.
     CastDrift log;
     for(int i=0;i<6;++i)log.sample({},view(i*rad,-.42,2100,-1400),i*25.,0,0,25);
     const CastView cast{1,PointerCamera::capture(view(5*rad,-.42,2100,-1400)),{0,0,20}};
-    log.sample(cast,view(5*rad,-.42,2100,-1400),150,0,0,25);log.sample(cast,view(9*rad,-.42,2100,-1400),175,0,0,25);
+    log.sample(cast,view(5*rad,-.42,2100,-1400),150,0,0,25);
     REQUIRE(log.need[0].count==1 && !log.learned.count);
+    log.sample(cast,view(7*rad,-.42,2100,-1400),175,0,0,25);
+    REQUIRE(log.learned.count==1 && std::abs(log.learned.share[0]-1.5f)<.02f);
     CastDrift::Learned cap;
     for(int i=0;i<9;++i)cap.add(7);
     REQUIRE(cap.value()==2);
+}
+// The same in a crowd: the add-on hears of the game's camera only every
+// second or third game frame, and the key falls anywhere between two
+// reports. The game's camera goes on, or brakes by `blend` of its step per
+// frame once our drag is let go at the key. Right is where it is a frame
+// and a half after the frame the pixel was made in.
+void learnedInCrowd() {
+    constexpr double frame=28,step=60*rad*frame*.001;
+    for(int every:{1,2,3}) for(double blend:{0.,.46}) {
+        AimLead lead;
+        CastDrift log;
+        double ms=0,yaw=0,shown=0;
+        unsigned id=0,frames=0,taught=0;
+        CastView cast{};
+        Camera field{};
+        const auto game=[&](double to) {
+            yaw=to;ms+=frame;
+            if(frames++%every==0)shown=yaw;
+            const auto c=view(shown,-.42,2100,-1400);
+            lead.sample(ms,c,3);
+            const double l=lead.lead(AimLead::share(0,true,log.learned.value()));
+            log.sample(cast,c,ms,lead.applied(l),lead.age(),lead.frameMs());
+            field=lead.at(l);
+        };
+        float low=9,high=-9;
+        for(int n=0;n<24;++n) {
+            for(int i=0;i<15+n%every;++i)game(yaw+step);
+            cast={++id,PointerCamera::capture(field),{0,0,20}};
+            const unsigned before=log.learned.count;
+            double glide=step;
+            for(int i=0;i<10;++i) {glide*=1-blend;game(yaw+glide);}
+            if(blend>0)for(int i=0;i<8;++i)game(yaw);
+            taught+=log.learned.count-before;
+            if(n>=9) {low=std::min(low,log.learned.value());high=std::max(high,log.learned.value());}
+        }
+        const double right=blend>0?.5*((1-blend)+(1-blend)*(2-blend)):1.5;
+        std::printf("Learned lead, a new camera every %d game frames, camera %s (right: %.2f of a frame): %.2f to %.2f after ten casts, %u of 24 casts taught.\n",
+                    every,blend>0?"brakes":"goes on turning",right,low,high,taught);
+        REQUIRE(taught==24 && std::abs(low-right)<.1 && std::abs(high-right)<.1);
+    }
 }
 // A crowd: the add-on hears of a new game camera only every second or third
 // game frame. The reported camera is then one or two frames old before the
@@ -368,6 +413,6 @@ void drift() {
 }
 } // namespace
 int main() {
-    unchanged();accuracy();released();repeats();stopped();limits();drift();learned();slowReports();
+    unchanged();accuracy();released();repeats();stopped();limits();drift();learned();learnedInCrowd();slowReports();
     std::puts("PASS: 0 changes nothing, 1 follows a game that is one frame late, stops, cuts, noise, limits, the cast log, the learned lead and slow camera reports.");
 }

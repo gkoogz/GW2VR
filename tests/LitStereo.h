@@ -15,6 +15,7 @@
 #include "SkyTiles.h"
 #include "LiveSwitch.h"
 #include "CornerLight.h"
+#include "TwoPassLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
 #include <memory>
@@ -151,6 +152,45 @@ private:
         ctx->VSSetShader(vs_.Get(),nullptr,0);
     }
     ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_,solidPS_;
+    // The light of an eye in two passes (src/TwoPassLight.h).
+    ComPtr<ID3D11PixelShader> opaqueFirstPS_;
+    ComPtr<ID3D11DepthStencilView> restDepth_;
+    ComPtr<ID3D11DepthStencilState> restMark_,restOnly_;
+    UINT restW_{},restH_{},restRefused_{};
+    // The private depth picture of the size of this eye picture, or nothing:
+    // then the eye is lit in one pass. A refusal is asked for again later
+    // (another program fills the card's memory at times).
+    ID3D11DepthStencilView* restFor(ID3D11RenderTargetView* rt) {
+        if(!opaqueFirstPS_ || !rt || !switches::lightTwoPass.on()) return nullptr;
+        ComPtr<ID3D11Resource> resource;
+        ComPtr<ID3D11Texture2D> picture;
+        rt->GetResource(&resource);
+        if(FAILED(resource.As(&picture))) return nullptr;
+        D3D11_TEXTURE2D_DESC d{};
+        picture->GetDesc(&d);
+        if(d.SampleDesc.Count!=1 || d.ArraySize!=1) return nullptr;
+        if(restDepth_ && restW_==d.Width && restH_==d.Height) return restDepth_.Get();
+        if(restRefused_ && restW_==d.Width && restH_==d.Height && --restRefused_) return nullptr;
+        restDepth_.Reset();
+        restW_=d.Width;restH_=d.Height;restRefused_=400;
+        try {
+            if(!restMark_) {
+                D3D11_DEPTH_STENCIL_DESC z{};
+                z.DepthEnable=TRUE;z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL;z.DepthFunc=D3D11_COMPARISON_ALWAYS;
+                check(device_->CreateDepthStencilState(&z,&restMark_),"Light mark");
+                z.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;z.DepthFunc=D3D11_COMPARISON_EQUAL;
+                check(device_->CreateDepthStencilState(&z,&restOnly_),"Light rest");
+            }
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width=d.Width;t.Height=d.Height;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+            t.Format=DXGI_FORMAT_D16_UNORM;t.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+            ComPtr<ID3D11Texture2D> depth;
+            check(device_->CreateTexture2D(&t,nullptr,&depth),"Light depth");
+            check(device_->CreateDepthStencilView(depth.Get(),nullptr,&restDepth_),"Light depth view");
+            restRefused_=0;
+        } catch(...) {restDepth_.Reset();restMark_.Reset();restOnly_.Reset();return nullptr;}
+        return restDepth_.Get();
+    }
 #ifdef GW2VR_COMPARE_LIGHTING
 public:
     bool useGeneralLighting{},usedOpaqueLighting{};
@@ -2825,7 +2865,7 @@ float4 distantLight(float3 hit,out float4 limits) {
     }
     return air;
 }
-float4 ps(float4 p:SV_Position):SV_Target {
+float4 lightEye(float4 p) {
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
     // Around the lens axis, not the middle of the picture: a headset's eye
@@ -3047,6 +3087,10 @@ R"hlsl(
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
         [branch] if(!matched || coarse>0 || margin<.035) {
             float supported;
+#ifdef LIGHT_FIRST
+            // Left for the second pass, where these pixels fill their batches.
+            if(inside(uv) && !matched) {discard;return 0;}
+#endif
             extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
                 float4 limits;
@@ -3219,6 +3263,19 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
+// The first of two passes also marks what it finished in a private depth
+// picture. The second pass is the plain program behind a depth test.
+#ifdef LIGHT_FIRST
+struct LightFirst {float4 colour:SV_Target;float depth:SV_Depth;};
+LightFirst ps(float4 p:SV_Position) {
+    LightFirst o;
+    o.colour=lightEye(p);
+    o.depth=1;
+    return o;
+}
+#else
+float4 ps(float4 p:SV_Position):SV_Target {return lightEye(p);}
+#endif
 )hlsl"
 #include "PoseLighting.hlsli"
     ;
@@ -3231,8 +3288,10 @@ public:
 #else
         ComPtr<ID3DBlob> code,err;
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
-        const bool before=std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",before?opaque:nullptr,nullptr,before?"ps":name,target,
+        const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+        const bool first=std::strcmp(name,"opaqueFirstPS")==0;
+        const bool before=first || std::strcmp(name,"opaquePS")==0;
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",first?leading:before?opaque:nullptr,nullptr,before?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -3579,6 +3638,7 @@ public:
         return guide_.matches(f,mirror);
     }
     unsigned bandDraws{};
+    unsigned restDraws{}; // eyes lit in two passes
     audit::LightTape replayLights;
     ID3D11ShaderResourceView* reflectedOwners() const {return candidateView_.Get();}
 #endif
@@ -3858,6 +3918,11 @@ public:
             check(device->CreatePixelShader(opaque->GetBufferPointer(),opaque->GetBufferSize(),nullptr,&opaquePS_),
                   "Pre-refraction lighting");
         } catch(...) {opaquePS_.Reset();} // The general shader handles both layers.
+        try {
+            auto first=compile("opaqueFirstPS","ps_5_0");
+            check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&opaqueFirstPS_),
+                  "First light pass");
+        } catch(...) {opaqueFirstPS_.Reset();} // Then the eye is lit in one pass.
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -4902,7 +4967,24 @@ public:
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
-        shadeEye(ctx);
+        if(auto* rest=before?restFor(rt):nullptr) {
+            // Depth 0 everywhere. The first pass writes 1 where it finishes a
+            // pixel; both vertex programs draw at depth 0, so the second pass
+            // ("equal") reaches only what the first left.
+            ctx->ClearDepthStencilView(rest,D3D11_CLEAR_DEPTH,0,0);
+            ctx->OMSetRenderTargets(1,&rt,rest);
+            ctx->OMSetDepthStencilState(restMark_.Get(),0);
+#ifdef GW2VR_TEST_MIRROR_INPUTS
+            ++restDraws;
+#endif
+            ctx->PSSetShader(opaqueFirstPS_.Get(),nullptr,0);
+            shadeEye(ctx);
+            ctx->OMSetDepthStencilState(restOnly_.Get(),0);
+            ctx->PSSetShader(opaquePS_.Get(),nullptr,0);
+            shadeEye(ctx);
+            ctx->OMSetDepthStencilState(nullptr,0);
+            ctx->OMSetRenderTargets(1,&rt,nullptr);
+        } else shadeEye(ctx);
 #ifdef GW2VR_FRAME_AUDIT
         if(actors.beforeTransport) actors.beforeTransport();
         if(actors.directOnly) {

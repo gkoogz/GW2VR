@@ -2425,6 +2425,71 @@ struct Scene {
                     n,wrong/n,opacity/n,solid/solidN,100.*bad/n,ratio);
         expect(wrong/n<.013 && solid/solidN<.012 && bad*50<n && ratio<1.35,"Translucent art lost its shape or shows blocks");
     }
+    // The tracked quest: a faint coloured backing over smooth sky with white
+    // lettering on it. The backing beside a letter is as faint as the backing
+    // between the lines, not a solid patch of the flat picture's sky.
+    void tintedText() {
+        Target start,hud,full;
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        const float sky[3]{.09f,.35f,.57f},tint[3]{.42f,.46f,.18f},strength=.22f;
+        const auto boxed=[&](unsigned x,unsigned y){return x>=200 && x<520 && y>=100 && y<220;};
+        // Strokes two texels wide, six apart, in rows of text twelve high.
+        const auto letter=[&](unsigned x,unsigned y){return boxed(x,y) && x>=216 && x<504 && (y-100)%20>=4 && (y-100)%20<16 && ((x+y/20)%6<2 || (y-100)%20==9);};
+        const auto paint=[&](bool art_) {
+            for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                UINT v=0xff000000;
+                for(int k=0;k<3;++k) {
+                    float b=sky[k]+.02f*float(y)/h;
+                    if(art_ && boxed(x,y))b=letter(x,y)?1.f:tint[k]*strength+b*(1-strength);
+                    v|=UINT(std::lround(255*std::clamp(b,0.f,1.f)))<<(8*k);
+                }
+                art[y*w+x]=v;
+            }
+        };
+        paint(false);create(art.data(),format,&start);
+        paint(true);create(art.data(),format,&hud);create(art.data(),format,&full);
+        ComPtr<ID3D11ShaderResourceView> linear;
+        create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;HudExtract extract;
+        for(unsigned i=0;i<36 && !extract.counts().ready;++i){
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;bridge.onWorld(m);extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,hud.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,full.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,1000+i);
+            c->Flush();Sleep(1);
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        const auto latest=extract.current(1040,bridge.generation());
+        expect(latest.color && latest.layout,"No capture of tinted text");
+        D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image read;check(d->CreateTexture2D(&desc,nullptr,&read),"Tint transfer");
+        c->CopyResource(read.Get(),latest.color);
+        D3D11_MAPPED_SUBRESOURCE data{};check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Tint read");
+        const auto opacity=[&](unsigned x,unsigned y){return (reinterpret_cast<const UINT*>(static_cast<const uint8_t*>(data.pData)+data.RowPitch*y)[x]>>24)/255.f;};
+        double beside=0,between=0,letters=0;unsigned besideN=0,solidBeside=0,betweenN=0,lettersN=0;
+        for(unsigned y=104;y<216;++y)for(unsigned x=220;x<500;++x) {
+            const float got=opacity(x,y);
+            if(letter(x,y)) {letters+=got;++lettersN;continue;}
+            // A block of four by four that holds a letter, or none in reach.
+            bool shared=false,reach=false;
+            for(unsigned v=y&~3u;v<(y&~3u)+4;++v)for(unsigned u=x&~3u;u<(x&~3u)+4;++u)shared=shared || letter(u,v);
+            for(int v=-2;v<=2;++v)for(int u=-2;u<=2;++u)reach=reach || letter(x+u,y+v);
+            if(shared) {beside+=got;++besideN;solidBeside+=got>.6f;}
+            else if(!reach) {between+=got;++betweenN;}
+        }
+        c->Unmap(read.Get(),0);
+        std::printf("Tinted backing of strength %.2f under lettering: opacity beside a letter %.3f (%u texels, %.1f%% over 0.6), between the lines %.3f (%u), letters %.3f.\n",
+                    strength,beside/std::max(1u,besideN),besideN,100.*solidBeside/std::max(1u,besideN),
+                    between/std::max(1u,betweenN),betweenN,letters/std::max(1u,lettersN));
+        expect(besideN>2000 && lettersN>2000,"The tinted text holds no letters");
+        expect(letters/lettersN>.9,"Letters on a tinted backing lost their opacity");
+        expect(beside/besideN<.45 && solidBeside*10<besideN,"A faint backing came out solid beside its letters");
+    }
     void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
         // Draw a textured scene, a skill strip, then a modal dimmer and
         // its buttons. Verify both possible sides of BEFORE_WINDOWS.
@@ -3087,6 +3152,7 @@ int main(int argc,char** argv) try {
     f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
+    Scene{f.d.Get(),f.c.Get()}.tintedText();
     Scene{f.d.Get(),f.c.Get()}.namePass(1);
     Scene{f.d.Get(),f.c.Get()}.namePass(2);
     for(bool late:{false,true}) {
