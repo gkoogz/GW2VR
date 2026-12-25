@@ -155,6 +155,7 @@ private:
 #endif
         unsigned rasterIndex{};
         bool retainable{},hidden{};
+        bool inPicture{}; // kept scenery: its place lies inside the game's picture
         OverlayBlend overlay{};
         Ptr<ID3D11BlendState> capturedBlend;
         bool surface{},surfaceLight{},refractive{},fixedCoverage{};
@@ -2474,6 +2475,8 @@ public:
             for(const auto& call:packet) {
                 if(labelled && !labelled->includes(call.poseTag,call.count,call.vs.Get())) continue;
                 if(boom && (!call.retainable || !call.fixedCoverage || call.screenInputs)) continue;
+                // Only the depth of this scene tells hidden from destroyed.
+                if(call.inPicture && !comparePrimary) continue;
                 if(call.hidden || (expired && call.token>scenery::liveOnly) ||
                    call.refractive!=bool(transmission)) continue;
                 if(visibility && !(call.screenInputs&Material::reflection)) continue;
@@ -2617,6 +2620,7 @@ public:
                             primary[row]/=referenceLens_.tanX;
                             primary[row+1]/=referenceLens_.tanY;
                         }
+                        primary[11]=angle && angle->slotted && still_.mayHide() ? 1.f : 0.f;
                     }
                     if(clipHistory) {
                         // Even at the smallest supported size this exceeds

@@ -253,6 +253,32 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 float band=clamp(.0025*p.z,.006,.075);
                 return z>0 && abs(p.z*z-.08)<=z*band;
             }
+            // The game shows something farther here, or sky: nothing stands
+            // at this place any more. The other side of the same band.
+            bool vacant(float3 p) {
+                uint w,h;
+                liveDepth.GetDimensions(w,h);
+                float2 uv=p.xy/p.z*float2(.5,-.5)+.5;
+                float z=liveDepth.Load(int3(uv*float2(w,h),0));
+                float band=clamp(.0025*p.z,.006,.075);
+                return p.z*z<.08-z*band;
+            }
+            // Kept scenery the game no longer draws. What a wall hides from
+            // the game's camera stays. Where every point of the triangle
+            // that lies in the game's picture is seen to be empty, it goes.
+            bool removed(float4 pa,float4 pb,float4 pc) {
+                float3 a=mul(float4(pa.xyw,1),toPrimary).xyz;
+                float3 b=mul(float4(pb.xyw,1),toPrimary).xyz;
+                float3 c=mul(float4(pc.xyw,1),toPrimary).xyz;
+                float3 m=(a+b+c)/3;
+                float3 at[4]={m,lerp(m,a,.75),lerp(m,b,.75),lerp(m,c,.75)};
+                uint seen=0;
+                [unroll] for(int i=0;i<4;++i) if(insideSource(at[i])) {
+                    if(!vacant(at[i])) return false;
+                    ++seen;
+                }
+                return seen>0;
+            }
             bool currentSurface(float4 pa,float4 pb,float4 pc) {
                 float3 a=mul(float4(pa.xyw,1),toPrimary).xyz;
                 float3 b=mul(float4(pb.xyw,1),toPrimary).xyz;
@@ -333,6 +359,9 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
                 }
                 [branch] if(toPrimary._44!=0) {
                     if(currentSurface(src[0].pos,src[1].pos,src[2].pos)) return;
+                    [branch] if(toPrimary._34!=0) {
+                        if(removed(src[0].pos,src[1].pos,src[2].pos)) return;
+                    }
                 }
                 [branch] if(toAvatar._44!=0) {
                     float3 a=mul(float4(src[0].pos.xyw,1),toAvatar).xyz;

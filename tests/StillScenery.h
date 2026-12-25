@@ -2,6 +2,7 @@
 #include "HistoryBounds.h"
 #include "SceneryMotion.h"
 #include "ViewHistory.h"
+#include "../src/LiveSwitch.h"
 #include <unordered_map>
 
 namespace vr::scenery {
@@ -101,7 +102,8 @@ template<class Frame> class StillScenery {
     }
     // The game draws what its camera can see. A surface whose middle lies
     // well inside that picture and still is not drawn has not just been left
-    // outside: it was destroyed, faded out or hidden by the game.
+    // outside: it was destroyed, faded out or hidden by the game. With
+    // hiddenScenery the depth of the scene tells these apart, see mayHide.
     static bool exposed(const EyePlanes& view,const ClipBox& box) noexcept {
         if(!view.ready || !box.valid()) return false;
         const float at[]{.5f*(box.low[0]+box.high[0]),.5f*(box.low[1]+box.high[1]),1,.5f*(box.low[3]+box.high[3])};
@@ -112,6 +114,8 @@ template<class Frame> class StillScenery {
         }
         return true;
     }
+    // Asked once for a scene, so that no surface is judged by both rules.
+    bool mayHide_{};
     bool retired(Id id) const noexcept {return std::binary_search(gone_.begin(),gone_.end(),id);}
     bool retire(Id id) {
         const auto at=std::lower_bound(gone_.begin(),gone_.end(),id);
@@ -139,6 +143,8 @@ public:
     struct Report {unsigned added{},evicted{},gone{};};
     Report report{};
     bool empty() const noexcept {return shelves_.empty();}
+    // Surfaces inside the picture are kept and compared with its depth.
+    bool mayHide() const noexcept {return mayHide_;}
     size_t calls() const noexcept {return calls_;}
     size_t bytes() const noexcept {return bytes_;}
     size_t resourcesHeld() const noexcept {return held_.size();}
@@ -148,7 +154,10 @@ public:
     // show that a surface was destroyed.
     void beginPair(uint64_t now) {
         for(auto& kept:shelves_) for(auto& d:kept.draws)
-            if(!d.hidden && exposed(kept,d)) {d.hidden=true;late_+=retire(d.stationary);}
+            if(!d.hidden && exposed(kept,d)) {
+                if(mayHide_) d.inPicture=true;
+                else {d.hidden=true;late_+=retire(d.stationary);}
+            }
         if(now) for(auto& kept:shelves_) {
             kept.visible=now>=kept.time && now-kept.time<=MotionPermits::duration;
             // Without a measured size nothing can tell whether either eye
@@ -168,9 +177,10 @@ public:
         source_=current;
         view_={};
         report.gone=late_;late_=0;
+        mayHide_=switches::hiddenScenery.on();
         gone_.erase(std::remove_if(gone_.begin(),gone_.end(),[&](Id id){return !permits.find(id);}),gone_.end());
         for(const auto& e:permits.absent)
-            if(e.exposed) report.gone+=retire(e.id);
+            if(e.exposed && !mayHide_) report.gone+=retire(e.id);
         for(size_t i=0;i<shelves_.size();) {
             auto& kept=shelves_[i];
             view_={};
@@ -179,7 +189,7 @@ public:
             kept.draws.erase(std::remove_if(kept.draws.begin(),kept.draws.end(),[&](const Call& d) {
                 bool stay=permits.find(d.stationary)!=nullptr && !retired(d.stationary) &&
                           (survey_->items[d.slot].extent.valid() || currentMs-kept.time<=unmeasuredMs);
-                if(stay && exposed(kept,d)) {report.gone+=retire(d.stationary);stay=false;}
+                if(stay && !mayHide_ && exposed(kept,d)) {report.gone+=retire(d.stationary);stay=false;}
                 if(!stay) drop(d);
                 return !stay;
             }),kept.draws.end());
@@ -196,8 +206,15 @@ public:
             kept.survey=survey_;
             kept.visible=true;
             kept.locatedExpired=currentMs-kept.time>unmeasuredMs;
-            for(auto& d:kept.draws) d.hidden=!permits.claim(d.stationary);
+            view_={};
+            for(auto& d:kept.draws) {
+                const auto* missing=permits.find(d.stationary);
+                d.hidden=!permits.claim(d.stationary);
+                d.inPicture=mayHide_ && ((missing && missing->exposed) || exposed(kept,d));
+            }
         }
+        // The other old views are not compared with the depth.
+        if(mayHide_) for(const auto& e:permits.absent) if(e.exposed) permits.claim(e.id);
         view_={};
     }
 private:

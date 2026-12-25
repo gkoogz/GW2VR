@@ -23,16 +23,18 @@ void steadyPicture(uint3 pos:SV_DispatchThreadID) {
         if(k==4 || any(q<0) || any(q>=int2(sourceSize))) continue;
         float3 c=linearColor(world.Load(int3(q,0)).rgb);
         float same=saturate(2-abs(sourceDepth.Load(int3(q,0))-depth)/(.02*depth));
+        // A mixed neighbour would leave a fringe of the opposite tone.
+        if(mixedTexel(q)) same=0;
         if(all(isfinite(c))) change+=(c-centre)*(same*(o.x?1:2)*(o.y?1:2)/16.);
     }
-    steadyResult[p]=float4(centre-.9*change,1);
+    steadyResult[p]=float4(centre-.9*change,mixedTexel(p)?.25:1);
 }
 // Sixteen texels in four filtered taps where all of them belong to this
 // surface, texel by texel along its edges. Alpha is the area found, on the
 // scale of sampleReceiver. Zero: use that instead.
 float4 steadyReceiver(float2 uv,float z,float2 dz,float2 width) {
     float2 from=uv*sourceSize-.5,corner=floor(from),f=from-corner,g=1-f;
-    if(steadyWorld.Load(int3(clamp(int2(from+.5),0,int2(sourceSize)-1),0)).a<.5) return 0;
+    if(steadyWorld.Load(int3(clamp(int2(from+.5),0,int2(sourceSize)-1),0)).a<.1) return 0;
     float2 w0=g*g*g/6,w1=(4+f*f*(3*f-6))/6,w3=f*f*f/6;
     float2 near=w0+w1,far=1-near;
     float4 sum=0;
