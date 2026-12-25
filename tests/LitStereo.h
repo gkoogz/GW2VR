@@ -993,8 +993,12 @@ float apertureMargin(float3 local) {
 float measuredAperture(float3 local) {return smoothstep(0,.07,apertureMargin(local));}
 float skySupport(uint v,float exposed) {
     float age=skyAge(v>>24);
+    // A direction inside the game picture that something hides from the
+    // game camera now: its memory is dropped within 1.6 s, as before, or
+    // kept for 20 to 60 s (live switch forget-hidden-sky off, SkyEdge.h).
+    float hidden=(flags&4194304u)!=0?smoothstep(200.,600.,age):smoothstep(1.,16.,age);
     // The last 40 s fade into the estimate instead of vanishing at once.
-    return (1-exposed*smoothstep(1.,16.,age))*(1-smoothstep(SKY_LIFE-400.,SKY_LIFE,age));
+    return (1-exposed*hidden)*(1-smoothstep(SKY_LIFE-400.,SKY_LIFE,age));
 }
 [numthreads(8,8,1)]
 void reduceSky(uint3 id:SV_DispatchThreadID) {
@@ -1176,7 +1180,8 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     [branch] if(wide.a>.05) {
         float2 m=skyTime.SampleLevel(skyLinear,d,5)/wide.a;
         // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
-        if(m.y>0) sharp*=1-smoothstep(-2.57,-.86,m.x);
+        // Kept sky that is hidden inside the game picture keeps its detail.
+        if(m.y>0) sharp*=lerp(1-smoothstep(-2.57,-.86,m.x),1,(flags&4194304u)!=0?enclosed:0);
     }
     // The game picture itself is such a piece. Clouds that cross its edge
     // would be cut off there in a straight line, against soft sky nobody
@@ -1273,6 +1278,17 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // the picture itself must not be blurred or cut off along it.
         float rim=shown*shown*(1-smoothstep(.14,.24,apertureMargin(float3(ray.xy,-ray.z))));
         float mixed=join4*(1-rim)*smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
+        // With kept sky inside the game picture one of the two is the
+        // picture itself, of no age. Mean and spread then tell the share
+        // of the older one, and the two are mixed as their shares: most
+        // where they meet, less and less to either side. A threshold on
+        // the spread alone lays a flat band with hard borders along the
+        // outline of whatever hides a part of the sky from the game camera.
+        [branch] if((flags&4194304u)!=0) {
+            float lead=max(0,m.x+6.03);
+            float older=lead*lead/max(lead*lead+spread,1e-4);
+            mixed*=lerp(1,smoothstep(0,1,4*older*(1-older)),enclosed);
+        }
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
     return result;
@@ -4216,6 +4232,7 @@ public:
         }
         data.axisX[3]=dome_.tick();
         data.flags|=64u;
+        if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(frame.separated && dome_.radiance) data.flags|=2048u;
         dome_.active=true;
         if(dome_.pending) {
@@ -4697,6 +4714,7 @@ public:
         if(carryLight && cheapCorners_) data.flags|=switches::cheapCornerLight;
         if(carryLight && !switches::fixedJoin.on()) data.flags|=switches::towardOutline;
         if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
+        if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
