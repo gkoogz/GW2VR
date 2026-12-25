@@ -249,6 +249,7 @@ private:
         bool separated=true;
         ComPtr<ID3D11ShaderResourceView> neutral;
         ComPtr<ID3D11ShaderResourceView> steady; // the picture sharpened for the steady filter
+        ComPtr<ID3D11ShaderResourceView> mixed; // its pixels that have part of a nearer thing's colour
         bool trueLight{}; // measured against the light of the game's own lamps
         bool belongsTo(const Sample& scene) const noexcept {
             return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
@@ -285,7 +286,7 @@ private:
         ComPtr<ID3D11ShaderResourceView> view;
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT width{},height{};
-    } steady_;
+    } steady_,mixed_;
     DXGI_FORMAT materialFormat_{DXGI_FORMAT_UNKNOWN};
     UINT materialWidth_{},materialHeight_{};
     static constexpr UINT tileSize=8;
@@ -2738,6 +2739,7 @@ float3 skyTransition(float3 rgb,float3 ray,float2 map,float4 patch) {
     return lerp(rgb,tint.rgb,tint.a*(1-weight));
 }
 )hlsl"
+#include "MixedPixels.hlsli"
 #include "SteadyPicture.hlsli"
 R"hlsl(
 // Integrate each visible texel over the projected footprint of one
@@ -2762,7 +2764,7 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
     int2 anchor=int2(floor(from));
     float2 fraction=frac(from);
     float3 sum=0;
-    float total=0;
+    float total=0,tainted=0;
     // Central four taps first. Common non-minified pixels use only these.
     [loop] for(int quad=0;quad<4;++quad) {
         if((quad&1) && width.x<=1) continue;
@@ -2780,6 +2782,8 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
             // eye sees. Inverse axial depth is affine on a planar receiver.
             float rayZ=z/(1+dot(dz,float2(address)-from));
             if(!agrees(opaque,rayZ) || coveredByEffect(address,opaque)) continue;
+            // Counts only where nothing clean is in reach, as between leaves.
+            if(mixedTexel(address)) {tainted+=weight;weight*=.005;}
             // Sample the same incident texel through the hardware sRGB
             // view when available. The packed sky and history remain encoded.
             [branch] if((flags&16384u)!=0) {
@@ -2790,6 +2794,11 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
                 if(all(isfinite(value))) {sum+=linearColor(value)*weight;total+=weight;}
             }
         }
+    }
+    // From near by the box is one texel. Look a little further then.
+    [branch] if(total<.01*tainted) {
+        float4 clean=cleanReceiver(uv,z,dz);
+        if(clean.a>0) return float4(clean.rgb,width.x*width.y);
     }
     float4 boxed=float4(sum/max(total,1.e-7),total);
     return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
@@ -4397,6 +4406,36 @@ private:
         ctx->CSSetShader(nullptr,nullptr,0);
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&own,0,0);
     }
+    // The pixels of this scene the game has mixed with something nearer.
+    ID3D11ShaderResourceView* markMixed(ID3D11DeviceContext* ctx,const Sample& frame) {
+        const auto& f=frame.info;
+        if(!mixed_.make || !switches::cleanEdges.on()) return nullptr;
+        if(mixed_.width!=f.width || mixed_.height!=f.height) {
+            mixed_.view.Reset();mixed_.output.Reset();mixed_.width=f.width;mixed_.height=f.height;
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=f.width;d.Height=f.height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R8_UNORM;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> t;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,&t)) ||
+               FAILED(device_->CreateShaderResourceView(t.Get(),nullptr,&mixed_.view)) ||
+               FAILED(device_->CreateUnorderedAccessView(t.Get(),nullptr,&mixed_.output))) mixed_.view.Reset();
+        }
+        if(!mixed_.view) return nullptr;
+        ctx->CSSetShader(mixed_.make.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        ctx->CSSetShaderResources(1,1,frame.depth.GetAddressOf());
+        ctx->CSSetUnorderedAccessViews(6,1,mixed_.output.GetAddressOf(),nullptr);
+        ctx->Dispatch((f.width+7)/8,(f.height+7)/8,1);
+        ID3D11UnorderedAccessView* noOutput=nullptr;
+        ID3D11ShaderResourceView* noSource=nullptr;
+        ID3D11Buffer* noBuffer=nullptr;
+        ctx->CSSetUnorderedAccessViews(6,1,&noOutput,nullptr);
+        ctx->CSSetShaderResources(1,1,&noSource);
+        ctx->CSSetConstantBuffers(0,1,&noBuffer);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        return mixed_.view.Get();
+    }
     // One picture for both eyes and every pair of a scene.
     ID3D11ShaderResourceView* steadyPicture(ID3D11DeviceContext* ctx,const Sample& frame) {
         const auto& f=frame.info;
@@ -4418,7 +4457,10 @@ private:
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShaderResources(0,2,source);
         ctx->CSSetUnorderedAccessViews(7,1,steady_.output.GetAddressOf(),nullptr);
+        ctx->CSSetShaderResources(47,1,reference_.mixed.GetAddressOf());
         ctx->Dispatch((f.width+7)/8,(f.height+7)/8,1);
+        ID3D11ShaderResourceView* noMarks=nullptr;
+        ctx->CSSetShaderResources(47,1,&noMarks);
         ID3D11UnorderedAccessView* noOutput=nullptr;
         ID3D11ShaderResourceView* noSource[2]{};
         ID3D11Buffer* noBuffer=nullptr;
@@ -4530,6 +4572,7 @@ public:
         }
         if(planes_.valid) {
             ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+            reference_.mixed=markMixed(ctx,frame);
             reference_.steady=steadyPicture(ctx,frame);
         }
         reference_.trueLight=lamps;
@@ -4595,6 +4638,11 @@ public:
             auto make=compile("steadyPicture","cs_5_0");
             check(device->CreateComputeShader(make->GetBufferPointer(),make->GetBufferSize(),nullptr,&steady_.make),"Steady picture");
         } catch(...) {steady_.make.Reset();}
+        // Optional. Without it a mixed pixel counts as ground.
+        try {
+            auto make=compile("markMixed","cs_5_0");
+            check(device->CreateComputeShader(make->GetBufferPointer(),make->GetBufferSize(),nullptr,&mixed_.make),"Mixed pixels");
+        } catch(...) {mixed_.make.Reset();}
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -5549,6 +5597,7 @@ public:
 #endif
         } else archive_.invalidate();
         const bool steady=planes && reference_.steady;
+        const bool marks=planes && reference_.mixed;
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
         // A fresh scene can briefly show its original pose. Keep the
@@ -5753,6 +5802,7 @@ public:
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
         if(steady) ctx->PSSetShaderResources(41,1,reference_.steady.GetAddressOf());
+        if(marks) ctx->PSSetShaderResources(47,1,reference_.mixed.GetAddressOf());
         const bool lamps=planes && reference_.trueLight;
         if(lamps) bindTrueLight(ctx,true);
         // A scene without a draw that reads the picture behind it (no water,
@@ -5881,6 +5931,7 @@ public:
         }
         if(decoded) ctx->PSSetShaderResources(25,1,none);
         if(steady) ctx->PSSetShaderResources(41,1,none);
+        if(marks) ctx->PSSetShaderResources(47,1,none);
         if(lamps) bindTrueLight(ctx,false);
         if(carryLight) ctx->PSSetShaderResources(13,4,none);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,none);
