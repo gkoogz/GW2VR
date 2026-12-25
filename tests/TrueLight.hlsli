@@ -19,7 +19,7 @@ cbuffer TrueLight:register(b6) {
     float4 trueFar[3];                       // the coarse map of everything farther away
     float4 trueAtlas;                        // share of the height the near maps take, 1 with the coarse one, size of its part
 };
-struct TrueLamp {float3 position;float reach;float3 colour;float fall;};
+struct TrueLamp {float3 position;float reach;float3 colour;float fall;float3 axis;float open;};
 StructuredBuffer<TrueLamp> trueLamps:register(t42);
 StructuredBuffer<uint4> trueCells:register(t43); // which lamps reach a cell, two grids of 32 x 32 x 16
 Texture2D<float> trueShadow:register(t44);
@@ -97,7 +97,8 @@ float3 trueLight(float3 hit,float3 normal) {
             TrueLamp l=trueLamps[32*w+b];
             float3 to=l.position-p;
             float far=length(to);
-            light+=l.colour*(saturate((l.reach-far)*l.fall)*saturate(dot(to,n)/max(far,1e-3)));
+            light+=l.colour*(saturate((l.reach-far)*l.fall)*saturate(dot(to,n)/max(far,1e-3))*
+                             saturate(l.open-dot(to,l.axis)/max(far,1e-3)));
         }
     }
     // The game adds this up in a picture that ends at one.
