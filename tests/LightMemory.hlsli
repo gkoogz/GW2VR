@@ -92,17 +92,19 @@ KeptLight keepLight(float4 p:SV_Position) {
     if(n<=0) return o;
     o.light/=n;o.depth.x/=n;
     // The share of known light around here on the same surface: half at the
-    // border, which counts as nothing, and all of it twenty-eight pixels inside.
+    // border, which counts as nothing, and all of it 48 pixels inside.
+    // Squared, so that it begins without a kink.
     float known=0,seen=0;
-    [branch] if(o.light.a>.02) [loop] for(int m=0;m<32;++m) {
-        float turn=(m%8)*.785398+(m/8)*.19635;
-        int2 at=corner+int2(round((7+7*(m/8))*float2(cos(turn),sin(turn))));
+    [branch] if(o.light.a>.02) [loop] for(int m=0;m<40;++m) {
+        float turn=(m%10)*.628319+(m/10)*.0785398;
+        int2 at=corner+int2(round((12+12*(m/10))*float2(cos(turn),sin(turn))));
         if(any(at<0) || any(at>=int2(targetSize))) continue;
         float a=leftLight.Load(int3(at,0)).a,z=nativeDepth.Load(int3(at,0));
         if(!(a>0 && abs(z-o.depth.x)<.08*o.depth.x)) continue;
         known+=saturate((a-.01)/.99);seen+=1;
     }
-    o.depth.y=seen>0 ? saturate(2*known/seen-1) : 0;
+    float within=seen>0 ? saturate(2*known/seen-1) : 0;
+    o.depth.y=within*within;
     return o;
 }
 )hlsl"
