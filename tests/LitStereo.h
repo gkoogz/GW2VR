@@ -1176,7 +1176,43 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
         if(m.y>0) sharp*=1-smoothstep(-2.57,-.86,m.x);
     }
-    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999) {
+    // The game picture itself is such a piece. Clouds that cross its edge
+    // would be cut off there in a straight line, against soft sky nobody
+    // has seen or against a memory of another time. Towards that edge, on
+    // both sides of it, the sky loses its detail scale by scale: the six
+    // degree level over six degrees, everything finer over eleven. Only
+    // the levels of eleven degrees and more cross the edge, and they are
+    // the same on both sides. Not so where the sky seven degrees beyond
+    // the edge is known and as fresh as the picture: while the camera
+    // turns, what it has just left joins the picture without loss.
+    float join=1,join4=1;
+    float3 inPicture=float3(ray.xy,-ray.z);
+    [branch] if(inPicture.z>0) {
+        // Sines of the angles to the side edges and to the upper and lower
+        // edge, inside positive.
+        float2 gap=(inPicture.z*lens-abs(inPicture.xy))*rsqrt(1+lens*lens)*rsqrt(dot(inPicture,inPicture));
+        [branch] if(min(gap.x,gap.y)>-.19 && min(gap.x,gap.y)<.19) {
+            [unroll] for(int i=0;i<2;++i) {
+                float near=abs(gap[i]),along=gap[1-i];
+                [branch] if(near<.19 && along>-.19) {
+                    float3 past=inPicture;
+                    past[i]=(inPicture[i]<0?-1.3:1.3)*inPicture.z*lens[i];
+                    float3 beyond=normalize(past.x*axisX.xyz+past.y*axisY.xyz+past.z*axisZ.xyz);
+                    float4 outside=radiance.SampleLevel(skyLinear,beyond,5);
+                    float alike=smoothstep(.55,.97,outside.a);
+                    [branch] if(outside.a>.05) {
+                        float2 m=skyTime.SampleLevel(skyLinear,beyond,5)/outside.a;
+                        if(m.y>0) alike*=1-smoothstep(-2.57,-.86,m.x);
+                    }
+                    // Past the corner the edge ends, and its fade with it.
+                    alike=max(alike,smoothstep(0,.19,-along));
+                    join*=lerp(smoothstep(.03,.19,near),1,alike);
+                    join4*=lerp(smoothstep(0,.10,near),1,alike);
+                }
+            }
+        }
+    }
+    if(neighbourhood.a<.999 || area.a<.999 || local.a<.999 || sharp<.999 || join<.999) {
         // The source lens is rectangular. Resolve the low frequencies
         // on an equal-area disk above the world horizon so clouds need
         // not end at one of its four edges or at a foreground occluder.
@@ -1191,12 +1227,12 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         float4 coarse=wide+.4*broad;
         float w=smoothstep(.37,.91,wide.a)*smoothstep(.3,.91,broad.a);
         result=lerp(result,float4(coarse.rgb/max(coarse.a,1e-6),1),w);
-        w=smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
+        w=join4*smoothstep(.07,lerp(.48,.33,enclosed),neighbourhood.a)*smoothstep(.17,lerp(.95,.67,enclosed),wide.a);
         result=lerp(result,float4(neighbourhood.rgb/max(neighbourhood.a,1e-6),1),w);
-        w=sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
+        w=join*sharp*smoothstep(.02,lerp(.50,.24,enclosed),area.a)*smoothstep(.14,lerp(.95,.54,enclosed),neighbourhood.a);
         result=lerp(result,float4(area.rgb/max(area.a,1e-6),1),w);
     }
-    float weight=sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
+    float weight=join*sharp*smoothstep(.10,lerp(.89,.50,enclosed),local.a)*smoothstep(.28,lerp(.93,.62,enclosed),area.a);
     result=lerp(result,float4(local.rgb/max(local.a,1e-6),1),weight);
     // How much of this pixel is the game picture itself.
     float direct=currentSky?enclosed:0,shown=0;
@@ -1217,7 +1253,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         float3 fine=lerp(detail.rgb/max(detail.a,1e-6),raw.rgb,
                          density*smoothstep(.92,1,local.a)*raw.a);
         float known=blend*smoothstep(.65,.99,detail.a);
-        result.rgb=lerp(result.rgb,fine,known);
+        result.rgb=lerp(result.rgb,fine,known*join);
         shown=direct*known*density*smoothstep(.92,1,local.a)*raw.a;
     }
     // A coverage of one can be two different observations, with a hard
@@ -1233,7 +1269,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         // picture. Pictures enter the memory softly there, and the rim of
         // the picture itself must not be blurred or cut off along it.
         float rim=shown*shown*(1-smoothstep(.14,.24,apertureMargin(float3(ray.xy,-ray.z))));
-        float mixed=(1-rim)*smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
+        float mixed=join4*(1-rim)*smoothstep(.019,.095,spread)*smoothstep(.05,.55,neighbourhood.a);
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
     return result;

@@ -424,10 +424,9 @@ void cloudsAtPictureEdge(SteadySky& s) {
         saveSky(m,old?"edge-remembered":"edge-unseen");
     }
     std::printf("Clouds crossing the left edge of the game picture: largest step between pixels side by side %d against unseen sky, %d against sky remembered darker.\n",most[0],most[1]);
-    // Not cured yet: the picture still ends in a line, as in the game on
-    // 24 December. These limits only keep it from getting worse; a sky
-    // without a seam shows 4 or less.
-    expect(most[0]<=12 && most[1]<=18,"The edge of the game picture cuts the clouds off harder than before");
+    // Against unseen sky the clouds end like a brush stroke. Against a memory
+    // of other brightness a soft slope is left: 8 where a line of 16 was.
+    expect(most[0]<=5 && most[1]<=9,"The edge of the game picture cuts the clouds off in a line");
 }
 // The camera sweeps over sky it has seen seconds ago, when that was a quarter
 // darker. Nothing of the older sky may stay behind in what it sweeps, also
