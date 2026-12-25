@@ -21,6 +21,8 @@
 // estimates are made again.
 // GW2VR_COST_MOVE=metres: in the first pair the eye was this much further back.
 // Its picture is the recorded one, moved by its depth.
+// GW2VR_COST_LENS=left,right,down,up[,degrees]: the recorded picture as an eye with
+// these tangents, turned to the left, would show it. For other headsets.
 // GW2VR_COST_NOFINE=1: without the fine texture inside one of the game's pixels, to
 // see what its reads cost.
 // --compare runs both lighting programs on the same input in alternating
@@ -219,6 +221,34 @@ struct Cost {
             for(int k=0;k<3;++k) colour|=uint32_t(rgb[k]+.5f)<<(8*k);
             return true;
         };
+        if(const char* lens=std::getenv("GW2VR_COST_LENS")) {
+            float l,r,b,t,out=0;
+            require(std::sscanf(lens,"%f,%f,%f,%f,%f",&l,&r,&b,&t,&out)>=4 && l<r && b<t,"lens: left,right,down,up tangents[,degrees turned to the left]");
+            const float half=.5f*out*.0174533f,qy=std::sin(half),qw=std::cos(half),co=std::cos(2*half),si=std::sin(2*half);
+            const float o[4]{eye.orientation[0],eye.orientation[1],eye.orientation[2],eye.orientation[3]};
+            const float now[4]{o[0]*qw-o[2]*qy,o[1]*qw+o[3]*qy,o[2]*qw+o[0]*qy,o[3]*qw-o[1]*qy};
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> shown(size_t(side)*rows,0xff000000u);
+            std::vector<float> deep(size_t(side)*rows);
+            size_t empty=0;
+            for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const float a=l+(r-l)*(x+.5f)/side,e=t+(b-t)*(y+.5f)/rows,dx=co*a-si,ahead=si*a+co;
+                const float u=(dx/ahead-eye.left)/(eye.right-eye.left)*side-.5f,v=(eye.up-e/ahead)/(eye.up-eye.down)*rows-.5f;
+                const int i=int(std::floor(u+.5f)),j=int(std::floor(v+.5f));
+                if(!(ahead>.05f) || i<0 || j<0 || i>=int(side) || j>=int(rows)) {++empty;continue;}
+                const size_t to=size_t(y)*side+x,from=size_t(j)*side+i;
+                float d;std::memcpy(&d,&dz[from],4);
+                shown[to]=px[from];
+                between(px,dz,side,rows,u,v,shown[to],d);
+                deep[to]=d*ahead;
+            }
+            std::fprintf(stderr,"lens %s: %.1f %% of it was not recorded\n",lens,100.*double(empty)/double(deep.size()));
+            native=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,shown.data());
+            nz=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,deep.data());
+            std::copy(now,now+4,eye.orientation);
+            eye.left=l;eye.right=r;eye.down=b;eye.up=t;
+        }
         const float turn=std::getenv("GW2VR_COST_TURN")?float(std::atof(std::getenv("GW2VR_COST_TURN")))*.0174533f:0.f;
         Eye earlier=eye;
         ComPtr<ID3D11Texture2D> nativeThen,nzThen;
