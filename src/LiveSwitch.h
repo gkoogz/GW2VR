@@ -5,8 +5,9 @@
 namespace vr {
 // A speed change that a test rig can turn off and on again while the game
 // runs, so that before and after are measured in the same minute, in the
-// same crowd, on the same card. Every switch starts on and the released
-// add-on never calls set(): there a switch costs one relaxed load.
+// same crowd, on the same card. A switch starts on unless its
+// line says false; the released add-on never calls set(), so that is what ships,
+// and there a switch costs one relaxed load. Test builds start the same way.
 //
 // The rig's control file command "flag <name> 0|1" is one call:
 //     vr::LiveSwitch::set(name,value!=0)   // false: no switch of that name
@@ -15,12 +16,13 @@ namespace vr {
 // A switch may only choose between two routes that both stay tested, and
 // the choice must be read where one pass or one pair begins.
 class LiveSwitch {
-    std::atomic<bool> on_{true};
+    std::atomic<bool> on_;
     const char* name_;
     LiveSwitch* next_{};
     static inline std::atomic<LiveSwitch*> first_{};
 public:
-    explicit LiveSwitch(const char* name) noexcept : name_(name) {
+    // starts: what the released add-on uses, which never calls set().
+    explicit LiveSwitch(const char* name,bool starts=true) noexcept : on_{starts}, name_(name) {
         next_=first_.load();
         while(!first_.compare_exchange_weak(next_,this)) {}
     }

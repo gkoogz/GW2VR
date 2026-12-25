@@ -276,6 +276,10 @@ private:
         bool counted{};
         std::vector<std::array<uint32_t,4>> masks;
         bool attempted{},last{};
+#ifdef GW2VR_RIG
+        Constants used{};
+        std::vector<Lamp> usedLamps;
+#endif
     } true_;
     struct Steady {
         ComPtr<ID3D11ComputeShader> make;
@@ -710,8 +714,9 @@ float3 encodeRGB(float3 c) {
     return lerp(c*12.92,1.055*pow(max(c,0),1.0/2.4)-.055,step(.0031308,c));
 }
 // The sky is kept in the colours the player saw (live switch finished-sky).
-// The scene's curve is fitted almost without sky and says little about its
-// colours. Taken off with one curve and laid on with the next, all remembered
+// The scene's curve fits its colours badly, and in every scene differently: by
+// night hardly any sky is among its samples, by day it is made flatter than
+// the game's by a changing factor to stay reversible. Taken off with one curve and laid on with the next, all remembered
 // sky changed with every scene. Now what the picture shows of the sky enters
 // its memory and its estimates finished, and what they give is prepared so
 // that this scene's own curve ends in exactly that colour. Without a curve
@@ -2369,7 +2374,7 @@ LightingFit measureGain(float4 p:SV_Position) {
     float3 barePlain=0,shownLight=0,ownLight=0;
     float owned=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
-    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0);
+    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
     // Integrate the neutral 8 by 8 footprint. The old four-sample grid
     // skipped every other reference texel even at equal resolutions.
     [loop] for(int i=0;i<(neutral?64:16);++i) {
@@ -3052,6 +3057,7 @@ float4 distantLight(float3 hit,out float4 limits) {
 }
 // Set where the colour returned is sky as the player should see it.
 static bool skyPixel=false;
+static float4 halfNow=0; // LIGHT_HALF: the light of this place as a ratio to its plain material
 float4 lightEye(float4 p) {
     keptNow=0;
     float2 screen=p.xy/targetSize;
@@ -3271,6 +3277,9 @@ R"hlsl(
     }
     // A single ownership-aware footprint, shared by direct and rim
     // samples. No colour samples in the true disocclusion path.
+#ifdef LIGHT_HALF
+    if(!independent || (matched && coarse<=0 && margin>=.035)) {discard;return 0;}
+#endif
     float4 samples=0;
     [branch] if(matched || rim) {
         samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
@@ -3280,9 +3289,14 @@ R"hlsl(
         // What the eye knows of this place from the scene before is enough
         // for a pair in between. The estimate costs a hundred look-ups.
         float4 then=0;
+#ifndef LIGHT_HALF
         [branch] if(independent && keepReuse>0 && (!matched || coarse>0 || margin<.035))
             then=recallLight(r.hit,dot(abs(r.slope),1));
-        [branch] if(then.a>0) {
+#endif
+        [branch] if(then.a>0 && keepSpare.z>0) {
+            // From this scene's estimate at half the resolution (half-estimates).
+            extension=lightBy(eyeMaterial.Load(int3(at,0)).rgb,then.rgb);
+        } else if(then.a>0) {
             extension=lightBy(plainAt(r,at),then.rgb);
             keptWhy=float3(saturate((then.a-.01)/.99),0,0);
             if(!matched) return float4(extension,1);
@@ -3290,7 +3304,7 @@ R"hlsl(
             float supported;
 #ifdef LIGHT_FIRST
             // Left for the second pass, where these pixels fill their batches.
-            if(inside(uv) && !matched) {discard;return 0;}
+            if((inside(uv) && !matched) || keepSpare.z>0) {discard;return 0;}
 #endif
             extension=relight(r,plainAt(r,at),matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
@@ -3315,6 +3329,11 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
+#ifdef LIGHT_HALF
+        if(matched && coarse<=0 && margin>=.035) {discard;return 0;}
+        halfNow=float4(lightRatio(eyeMaterial.Load(int3(at,0)).rgb,extension),1);
+        return 0;
+#endif
         if(!inside(uv)) return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
@@ -3468,6 +3487,21 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
+#ifdef LIGHT_HALF
+// Everything the game's picture does not show is estimated here once per scene
+// for every second pixel in each direction, and only the ratio of light to
+// plain material is kept. The eye's own pixels keep their own texture.
+struct LightHalf {float4 light:SV_Target0;float depth:SV_Target1;};
+LightHalf ps(float4 p:SV_Position) {
+    int2 at=int2(p.xy)*2;
+    LightHalf o;
+    lightEye(float4(at+.5,p.zw));
+    if(halfNow.a<=0) discard;
+    o.light=halfNow;
+    o.depth=nativeDepth.Load(int3(at,0));
+    return o;
+}
+#else
 // The first of two passes also marks what it finished in a private depth
 // picture. The second pass is the plain program behind a depth test.
 #ifdef LIGHT_FIRST
@@ -3494,6 +3528,7 @@ LightWhole ps(float4 p:SV_Position) {
     return o;
 }
 #endif
+#endif
 )hlsl"
 #include "PoseLighting.hlsli"
     ;
@@ -3508,10 +3543,13 @@ public:
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO generalLeading[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO halves[]={{"BEFORE_REFRACTION","1"},{"LIGHT_HALF","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO generalHalves[]={{"LIGHT_HALF","1"},{nullptr,nullptr}};
+        const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
-                                   before || generalFirst?"ps":name,target,
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+                                   before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -3689,10 +3727,54 @@ public:
         if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
         return true;
     }
+    // The estimates of both eyes at half their resolution (live switch
+    // half-estimates): made once per scene, read by all its pairs.
+    struct Halves {
+        struct Side {
+            ComPtr<ID3D11ShaderResourceView> light,depth;
+            ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
+            bool known{};
+            Eye eye;
+            FrameInfo info{};
+        } side[2];
+        ComPtr<ID3D11PixelShader> opaque,general;
+        ComPtr<ID3D11Buffer> constants;
+        UINT width{},height{},refused{};
+    } halves_;
+    bool prepareHalves(UINT w,UINT h) noexcept {
+        auto& m=halves_;
+        if(!m.opaque || !m.general || !switches::halfEstimates.on()) return false;
+        if(m.width==w && m.height==h) {
+            if(m.side[1].depth) return true;
+            if(m.refused && --m.refused) return false;
+        }
+        for(auto& s:m.side) s={};
+        m.width=w;m.height=h;m.refused=400;
+        if(!m.constants) {
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(Memory::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device_->CreateBuffer(&b,nullptr,&m.constants))) return false;
+        }
+        const auto make=[&](DXGI_FORMAT format,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11RenderTargetView>& target) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=(w+1)/2;d.Height=(h+1)/2;d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> t;
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) &&
+                SUCCEEDED(device_->CreateShaderResourceView(t.Get(),nullptr,&view)) &&
+                SUCCEEDED(device_->CreateRenderTargetView(t.Get(),nullptr,&target));
+        };
+        for(auto& s:m.side) if(!make(DXGI_FORMAT_R16G16B16A16_FLOAT,s.light,s.lightTarget) || !make(DXGI_FORMAT_R32_FLOAT,s.depth,s.depthTarget)) {
+            for(auto& x:m.side) x={};
+            return false;
+        }
+        return true;
+    }
     // What this eye may read of its last scene. False: nothing fits.
     bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
-        auto& m=memory_;
-        auto& s=m.side[index];
+        return recall(f,memory_.side[index],memory_.width,memory_.height,c);
+    }
+    template<class Side> bool recall(const FrameInfo& f,Side& s,UINT width,UINT height,Memory::Constants& c) noexcept {
         // The time between the two scenes. Pairs can follow each other faster
         // or slower than the game's pictures.
         const double age=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
@@ -3713,7 +3795,7 @@ public:
                          (delta.translation[2]+s.eye.position[2])*g[2];
         }
         c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
-        c.size[0]=float((m.width+1)/2);c.size[1]=float((m.height+1)/2);
+        c.size[0]=float((width+1)/2);c.size[1]=float((height+1)/2);
         c.glide=std::max(.001f,float(std::exp(-age/.35)));
         c.fade=float(std::exp(-age/12));
         return true;
@@ -4210,6 +4292,7 @@ private:
             row(c.centre[i],s[32+i]);
             c.reach[i]=s[15][i];c.bias[i]=s[4][i];
         }
+        c.centre[0][3]=switches::nearLight.on()?140.f:1e6f;
         c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
         const float tall=float(t.shadowHeight),part=float(SunShadow::farSide);
         for(int k=0;k<3;++k) row(c.distant[k],s[1+k]);
@@ -4250,6 +4333,9 @@ private:
             ctx->UpdateSubresource(true_.lamps.Get(),0,&box,lamps.data(),0,0);
         }
         true_.shadow=shadows?sample.shadow:nullptr;
+#ifdef GW2VR_RIG
+        true_.used=c;true_.usedLamps=t.lamps;
+#endif
 #ifdef GW2VR_RIG
         if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
             std::fprintf(log,"%llu lamps %zu other %u shadow %d far %d cascades %g ray %.4f %.4f %.4f %.4f colour %.3f\n",
@@ -4442,8 +4528,16 @@ public:
         measure(ctx);
         if(lamps) bindTrueLight(ctx,false);
 #ifdef GW2VR_RIG
+        if(!switches::referenceDump.on() && lamps) {
+            // What our own sum of the light is made of, to repeat it on the desk.
+            ReferenceDump::bytes("true.bin",&true_.used,sizeof true_.used);
+            const float view[]{info.zFar,info.lens.tanX,info.lens.tanY};
+            ReferenceDump::bytes("view.bin",view,sizeof view);
+            ReferenceDump::bytes("lamps.bin",true_.usedLamps.data(),true_.usedLamps.size()*sizeof(Lamp));
+        }
         ReferenceDump::write(ctx,{{"material",materialSRV_.Get()},{"eyedepth",z},{"world",frame.world.Get()},
-                                  {"depth",frame.depth.Get()},{"light",sample.light}});
+                                  {"depth",frame.depth.Get()},{"light",sample.light},{"normals",sample.normals},
+                                  {"shadow",lamps?true_.shadow.Get():nullptr}});
 #endif
         lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
@@ -4512,6 +4606,11 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
                   "First general light pass");
         } catch(...) {firstPS_.Reset();}
+        try {
+            auto a=compile("opaqueHalfPS","ps_5_0"),b=compile("halfPS","ps_5_0");
+            check(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&halves_.opaque),"Half estimates");
+            check(device->CreatePixelShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&halves_.general),"Half estimates");
+        } catch(...) {halves_.opaque.Reset();} // Then every pixel makes its own estimate.
         // Optional. Without it every scene is estimated afresh.
         try {
             auto keep=compile("keepLight","ps_5_0");
@@ -5695,6 +5794,47 @@ public:
         // no depth mark is written there, and the second pass would shade
         // nearly the whole eye a second time.
         auto* const leading=!carryLight?nullptr:before?opaqueFirstPS_.Get():firstPS_.Get();
+        const bool halves=!memory && carryLight && planes && eyeIndex<2 && prepareHalves(w,h);
+        if(halves) {
+            auto& side=halves_.side[eyeIndex];
+            Memory::Constants kept{};
+            // Anew for every scene, and when the head has turned by about two
+            // degrees since: what comes into view at the side has no estimate.
+            const auto* a=eye.orientation;const auto* b=side.eye.orientation;
+            const float alike=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
+            bool fresh=side.known && side.info.sequence==f.sequence && side.info.capturedMs==f.capturedMs &&
+                       alike>.99985f && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
+                                                   eye.position[2]-side.eye.position[2])<.03f &&
+                       side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
+            if(!fresh) {
+                ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
+                ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
+                constexpr float nothing[4]{};
+                ID3D11RenderTargetView* to[]{side.lightTarget.Get(),side.depthTarget.Get()};
+                ctx->ClearRenderTargetView(to[0],nothing);
+                const D3D11_VIEWPORT half{0,0,float((w+1)/2),float((h+1)/2),0,1};
+                ctx->OMSetRenderTargets(2,to,nullptr);
+                ctx->OMSetBlendState(nullptr,nullptr,~0u);
+                ctx->RSSetViewports(1,&half);
+                ctx->PSSetShader(before?halves_.opaque.Get():halves_.general.Get(),nullptr,0);
+                shadeEye(ctx);
+                ctx->RSSetViewports(1,&viewport);
+                ctx->OMSetRenderTargets(litCount,lit,nullptr);
+                if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
+                ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
+                side.eye=eye;side.info=f;side.known=true;
+            }
+            if(recall(f,side,halves_.width,halves_.height,kept)) {
+                kept.reuse=1;kept.spare[2]=1;
+                ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
+                ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
+                ID3D11ShaderResourceView* estimates[]{side.light.Get(),side.depth.Get()};
+                ctx->PSSetShaderResources(38,2,estimates);
+            } else {
+                ID3D11Buffer* noBuffer=nullptr;
+                ctx->PSSetConstantBuffers(1,1,&noBuffer);
+            }
+        }
         if(auto* rest=restFor(rt,leading)) {
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass
@@ -5713,6 +5853,11 @@ public:
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else shadeEye(ctx);
+        if(halves) {
+            ID3D11Buffer* noBuffer=nullptr;
+            ctx->PSSetShaderResources(38,2,none);
+            ctx->PSSetConstantBuffers(1,1,&noBuffer);
+        }
         if(memory) {
             ID3D11Buffer* noBuffer=nullptr;
             ctx->PSSetShaderResources(38,2,none);

@@ -513,7 +513,8 @@ if(BUILD_TESTING)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
     set_tests_properties(HeadMouse HeadHold Strafe MouseHandoff ActionAim CameraDrive CameraAim CameraBudget Heading WalkAnchor Registration
         PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
-    set_tests_properties(SkySteadySoftware PROPERTIES TIMEOUT 420)
+    # Took 558 s beside two builds (25 December). The limit is for a hang, not for a busy PC.
+    set_tests_properties(SkySteadySoftware PROPERTIES TIMEOUT 1500)
     set_tests_properties(ShorelineSoftware PROPERTIES TIMEOUT 40)
     set_tests_properties(DrawBatch PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 90)
     add_executable(BakeStereo tools/BakeStereo.cpp)

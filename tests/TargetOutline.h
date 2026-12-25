@@ -20,7 +20,7 @@ namespace switches {
 // shape the game camera saw. Off: it is taken off the picture whole and each
 // eye gets a line around the target as that eye sees it (TargetOutline.h).
 // On until the new way has been seen to work in the game.
-inline LiveSwitch flatOutline{"flat-outline"};
+inline LiveSwitch flatOutline{"flat-outline",false};
 }
 // The outline of the figure under the pointer, for each eye.
 //

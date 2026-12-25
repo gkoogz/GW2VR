@@ -3,7 +3,7 @@
 // and producerlog.txt in scratch/motion. Never waits for the graphics card.
 #ifdef GW2VR_RIG
 #include "../src/LightMemory.h"
-#include "../src/SkyEdge.h"
+#include "../src/LiveSwitch.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -11,25 +11,40 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 namespace vr::rigcost {
-inline unsigned state() {
-    return (switches::trueLight.on()?1u:0u)|(switches::lightMemory.on()?2u:0u)|(switches::lightRest.on()?4u:0u)|
-           (switches::steadyPicture.on()?8u:0u)|(switches::finishedSky.on()?16u:0u)|(switches::steadyCurve.on()?32u:0u);
+// All live switches of this build, so that a new one needs no line here.
+inline uint64_t state() {
+    uint64_t key=1469598103934665603ull;
+    LiveSwitch::each([&](const char* name,bool on) {
+        if(!on) for(;*name;++name) key=(key^uint8_t(*name))*1099511628211ull;
+        key*=31;
+    });
+    return key;
 }
 // Every eye pair, summed as long as no switch changes. The first pairs after a
 // change still belong to the state before and are left out.
 inline void pair(float ms) {
-    static unsigned key=~0u,skip=0,n=0;
+    static uint64_t key=0;
+    static unsigned skip=0,n=0;
+    static char off[1024]{};
     static double sum=0,square=0;
-    const unsigned now=state();
+    const uint64_t now=state();
     if(now!=key || n>=400) {
         if(n>=20) if(FILE* f=nullptr;!fopen_s(&f,"D:/GW2VR/Claude/swarm/scratch/motion/gpulog.txt","a") && f) {
             const double mean=sum/n;
-            std::fprintf(f,"%llu state %u pairs %u mean %.4f sd %.4f\n",static_cast<unsigned long long>(GetTickCount64()),key,n,mean,
-                         std::sqrt(std::max(0.,square/n-mean*mean)));
+            std::fprintf(f,"%llu pairs %u mean %.4f sd %.4f off %s\n",static_cast<unsigned long long>(GetTickCount64()),n,mean,
+                         std::sqrt(std::max(0.,square/n-mean*mean)),off);
             std::fclose(f);
         }
-        if(now!=key) skip=25;
+        if(now!=key) {
+            skip=25;
+            size_t used=0;off[0]=0;
+            LiveSwitch::each([&](const char* name,bool on) {
+                if(on || used+std::strlen(name)+2>sizeof off) return;
+                used+=size_t(std::snprintf(off+used,sizeof off-used,"%s,",name));
+            });
+        }
         key=now;n=0;sum=square=0;
     }
     if(skip) {--skip;return;}

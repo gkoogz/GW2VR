@@ -944,6 +944,52 @@ void lampLimit() {
     std::printf("Walk of 60 m among 300 lamps, largest step of the light in 6 cm: %.4f with the fade, %.4f without, %.4f with all lamps.\n",most,hard,whole);
     expect(most<.5*hard && most<4*whole+.02,"The choice of lamps shows while walking");
 }
+// The sun's shadow maps leave the game's device at half their size when they are
+// large, whole when they are small, with the coarse far map below them.
+void smallerShadow(Fixture& f) {
+    for(const UINT width:{4096u,2048u}) {
+        constexpr UINT height=64;
+        const auto depth=[](UINT x,UINT y) {return (x*37+y*101)%65536*256u;}; // of 24 bits, exact in 16
+        std::vector<uint32_t> texels(width*height);
+        for(UINT y=0;y<height;++y) for(UINT x=0;x<width;++x) texels[y*width+x]=depth(x,y);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data{texels.data(),width*4,0};
+        ComPtr<ID3D11Texture2D> atlas,coarse;
+        ComPtr<ID3D11ShaderResourceView> nearView,farView;
+        check(f.device->CreateTexture2D(&d,&data,&atlas),"Shadow atlas");
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+        v.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;v.Texture2D.MipLevels=1;
+        check(f.device->CreateShaderResourceView(atlas.Get(),&v,&nearView),"Shadow atlas view");
+        std::vector<float> moments(1024*1024*2);
+        for(size_t i=0;i<moments.size();i+=2) {moments[i]=.25f;moments[i+1]=.25f*.25f+.01f;}
+        d.Width=d.Height=1024;d.Format=DXGI_FORMAT_R32G32_FLOAT;
+        data={moments.data(),1024*8,0};
+        check(f.device->CreateTexture2D(&d,&data,&coarse),"Far shadow");
+        check(f.device->CreateShaderResourceView(coarse.Get(),nullptr,&farView),"Far shadow view");
+        vr::SunShadow shadow;
+        auto* out=shadow.convert(f.ctx.Get(),nearView.Get(),farView.Get());
+        expect(out,"The shadow maps were not converted");
+        D3D11_TEXTURE2D_DESC o{};out->GetDesc(&o);
+        const UINT part=width>=4096?2:1;
+        expect(o.Width==width/part && o.Height==height/part+vr::SunShadow::farSide,"Wrong size of the shadow maps");
+        o.Usage=D3D11_USAGE_STAGING;o.BindFlags=o.MiscFlags=0;o.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> read;
+        check(f.device->CreateTexture2D(&o,nullptr,&read),"Read shadow maps");
+        f.ctx->CopyResource(read.Get(),out);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read shadow maps");
+        const auto at=[&](UINT x,UINT y) {return int(reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData)+size_t(m.RowPitch)*y)[x]);};
+        int worst=0;
+        for(UINT y=0;y<height/part;++y) for(UINT x=0;x<width/part;++x)
+            worst=std::max(worst,std::abs(at(x,y)-int(std::lround(depth(x*part+part-1,y*part+part-1)/16777215.*65535))));
+        const int mean=at(500,height/part+500),spread=at(1524,height/part+500);
+        f.ctx->Unmap(read.Get(),0);
+        std::printf("Shadow maps %u wide: kept at %u, largest error %d of 65535, far mean %d, spread %d.\n",width,width/part,worst,mean,spread);
+        expect(worst<=1 && std::abs(mean-16384)<=1 && std::abs(spread-6554)<=2,"The shadow maps were changed on the way");
+    }
+}
 // A lamp beside a wall, and a figure in front of the wall that only the game's
 // camera is looking at. The eye sees the wall behind the figure. What the lamp
 // does there must come from the lamp, not from the wall beside the figure.
@@ -1626,7 +1672,17 @@ void unseenFacets(Fixture& f) {
 // Fine texture on a wall, seen with the eye's pixels on the game's texels and
 // half a texel beside them. It must keep its contrast in both places, or it
 // shimmers with every small movement of the head.
+// A switch for the length of one test, whatever the add-on ships with.
+struct SwitchFor {
+    const char* name;bool was{};
+    SwitchFor(const char* n,bool on):name(n) {
+        LiveSwitch::each([&](const char* other,bool now){if(!std::strcmp(other,n))was=now;});
+        expect(LiveSwitch::set(n,on),"No live switch of that name");
+    }
+    ~SwitchFor() {LiveSwitch::set(name,was);}
+};
 void steadyTexture(Fixture& f) {
+    const SwitchFor filter("steady-picture",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -1679,6 +1735,7 @@ void steadyTexture(Fixture& f) {
 // An earlier view knew a shadow on a wall, up to a post standing at a slant.
 // Now the wall is hidden. The remembered shadow must end in a soft line.
 void rememberedEdge(Fixture& f) {
+    const SwitchFor memory("light-memory",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -5546,7 +5603,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--true-light") {lampLimit();lampBehind(f);return 0;}
+    if(command=="--true-light") {lampLimit();smallerShadow(f);lampBehind(f);return 0;}
     if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
         steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
@@ -5582,7 +5639,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--sky-steady") {steadySky(f,gpu);return 0;}
-    if(command=="--sky-gate") {SteadySky s(f);skyUnderACurve(s,80);skyThroughAGate(s,90);return 0;}
+    if(command=="--sky-gate") {SteadySky s(f);skyUnderACurve(s,80,false);skyUnderACurve(s,80,true);skyThroughAGate(s,90);return 0;}
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);
@@ -5678,7 +5735,7 @@ int main(int argc,char** argv) try {
     measuredLighting(f);
     directionalReference(f);
     stationaryReference(f);
-    lampLimit();lampBehind(f);
+    lampLimit();smallerShadow(f);lampBehind(f);
     grazingReceiver(f);
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);

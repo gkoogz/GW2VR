@@ -55,7 +55,7 @@ static float3 plainKnown=-1;
 float3 plainAt(Receiver r,int2 at) {
     [branch] if(plainKnown.x<0) {
         plainKnown=max(0,eyeMaterial.Load(int3(at,0)).rgb);
-        [branch] if(lightKnown()) plainKnown=underLight(plainKnown,trueLight(r.hit,-r.normal),length(r.hit)); // that normal points away from the eye
+        [branch] if(lightKnown() && dot(r.hit,r.hit)<lightEnds()*lightEnds()) plainKnown=underLight(plainKnown,trueLight(r.hit,-r.normal),length(r.hit)); // that normal points away from the eye
     }
     return plainKnown;
 }
