@@ -23,6 +23,15 @@ inline LiveSwitch trueLight{"true-light"};
 // at every position. Off: bilinear filtering, which sharpens and blurs fine
 // texture in turn as the head moves (SteadyPicture.hlsli).
 inline LiveSwitch steadyPicture{"steady-picture"};
+// Remembered sky is kept without the colour curve the game lays over a finished
+// picture, and gets the curve of the present scene when it is drawn. That curve
+// is fitted to each scene. Under a gate only a small piece of sky is bright, the
+// upper end of the fit rests on a few samples, and with every scene all the
+// remembered sky changed its brightness, by up to 11 of 255 steps.
+// On: the curve follows the fits within about a second. What the game shows
+// itself is exact with any curve, it is taken off and laid on again.
+// Off: every scene has a curve of its own, as before.
+inline LiveSwitch steadyCurve{"steady-curve"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches

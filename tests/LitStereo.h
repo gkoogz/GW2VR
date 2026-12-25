@@ -580,8 +580,11 @@ void fitDisplay(uint lane:SV_GroupIndex) {
     float chroma=count*(m[0]+2*m[8]+m[16]-2*(m[1]+m[9]))-dot(tint,tint);
     // A flat colour or a scene with almost no clear samples cannot
     // identify a transform. Identity keeps measured opaque colours exact.
+    // With the curve of the last scene bound (steady-curve, LightMemory.h) the
+    // result follows it: axisX.x is this scene's share, below one.
+    const bool follow=(flags&8u)!=0;
     if(count<256 || variation<.0001*count*count || chroma<.00001*count*count) {
-        [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=0;
+        [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=follow?curve.Load(int3(i,0,0)):0;
         return;
     }
     // Solve for a regularized *difference* from identity. The diagonal
@@ -604,7 +607,12 @@ void fitDisplay(uint lane:SV_GroupIndex) {
     [unroll] for(int i=0;i<3;++i)
         bound+=max(abs(b[i]-.8*b[i+3]),abs(b[i]+1.2*b[i+3]));
     float scale=.6/max(.6,max(bound.x,max(bound.y,bound.z)));
-    [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=float4(b[i]*scale,scale);
+    // A mixture of two curves keeps the bound on the derivative.
+    [unroll] for(int i=0;i<7;++i) {
+        float4 fresh=float4(b[i]*scale,scale);
+        float4 last=follow?curve.Load(int3(i,0,0)):0;
+        fitResult[uint2(i,0)]=last.a>0?lerp(last,fresh,axisX.x):fresh;
+    }
 }
 )hlsl"
 R"hlsl(
@@ -4529,6 +4537,21 @@ public:
         view=std::move(sr);output=std::move(ua);
         return true;
     }
+    // The colour curve of the last scene, and how much of the next fit counts.
+    // A scene from elsewhere or after a pause stands on its own.
+    struct LastCurve {
+        ComPtr<ID3D11ShaderResourceView> view;
+        uint64_t capturedMs{};
+        decltype(FrameInfo::sequence) sequence{};
+        decltype(FrameInfo::generation) generation{};
+        decltype(FrameInfo::map) map{};
+    } lastCurve_;
+    float curveShare(const FrameInfo& f) const noexcept {
+        const auto& l=lastCurve_;
+        if(!switches::steadyCurve.on() || !l.view || !f.capturedMs || f.generation!=l.generation || f.map!=l.map ||
+           f.sequence<=l.sequence || f.capturedMs<=l.capturedMs || f.capturedMs-l.capturedMs>1500) return 1;
+        return 1.f-std::exp(-float(f.capturedMs-l.capturedMs)/1000.f);
+    }
     bool separate(ID3D11DeviceContext* ctx,Sample& frame,
                   ID3D11ShaderResourceView* surface=nullptr,float slope=0,float offset=0,
                   ID3D11ShaderResourceView* native=nullptr,ID3D11ShaderResourceView* readers=nullptr,
@@ -4598,6 +4621,10 @@ public:
         const unsigned markCount=switches::groundMarks.on()?std::min(frame.marks,3u):0u;
         for(unsigned i=0;i<markCount;++i) {marks[i]=frame.markBefore[i].Get();marks[3+i]=frame.markAfter[i].Get();}
         data.flags|=markCount<<4;
+        // The fit has its own flags. The other passes read theirs below.
+        const uint32_t separateFlags=data.flags;
+        const float share=curveShare(f);
+        data.flags=share<1?8u:0u;data.axisX[0]=share;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ID3D11ShaderResourceView* inputs[]={frame.world.Get(),frame.depth.Get(),frame.opaqueColor.Get(),frame.surfaceColor.Get()};
         ID3D11UnorderedAccessView* out[]={outputs[0].Get(),outputs[1].Get(),outputs[2].Get(),outputs[3].Get()};
@@ -4607,9 +4634,13 @@ public:
         ID3D11UnorderedAccessView* none[4]{};
         ID3D11ShaderResourceView* empty[2]{};
         ctx->CSSetShader(fitCS_.Get(),nullptr,0);
+        if(share<1) ctx->CSSetShaderResources(18,1,lastCurve_.view.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(5,1,out+3,nullptr);
         ctx->Dispatch(1,1,1);
         ctx->CSSetUnorderedAccessViews(5,1,none,nullptr);
+        lastCurve_={result[3],f.capturedMs,f.sequence,f.generation,f.map};
+        data.flags=separateFlags;data.axisX[0]=0;
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->CSSetShaderResources(18,1,result[3].GetAddressOf());
         ctx->CSSetShader(responseCS_.Get(),nullptr,0);
         ctx->CSSetUnorderedAccessViews(6,1,responseSum_.GetAddressOf(),nullptr);
