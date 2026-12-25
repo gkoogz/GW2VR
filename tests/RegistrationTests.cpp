@@ -1124,6 +1124,28 @@ void longWay() {
             worst=std::max(worst,std::sqrt((Point::read(f.camera.position)-Point::read(truth.position)).norm2()));
         }
     }
+    // Many draws that agree are the camera of the picture, without any report to
+    // lean on. Not a tilted view, not one far beyond the arm, not a few draws.
+    {
+        const auto camera=orbit(.32f,-.21f);
+        const auto reported=Rigid::from(camera);
+        const auto arm=OrbitSample::read(camera.position,camera.front,old.position);
+        const auto elsewhere=Rigid::from(orbit(.47f,-.24f));
+        for(int i=0;i<7;++i) {
+            LiveSwitch::set("long-way",i!=1);
+            Registration evidence{};evidence.inliers=i==2?18:40;
+            auto pose=elsewhere;
+            pose.p=pose.p+Point{.7f,.25f,-.4f};
+            if(i==3) {const float c=std::cos(.02f),t=std::sin(.02f);const auto x=pose.x,y=pose.y;pose.x=x*c+y*t;pose.y=y*c-x*t;}
+            if(i==4) pose.p=pose.p+Point{14,0,0};
+            // Shifted but not turned, as a wrong scale of the world would do it.
+            if(i==6) {pose=reported;pose.p=pose.p*1.0008f+Point{.3f,0,0};}
+            auto sample=camera;
+            const bool ok=ViewRegistration::apply(reported,pose,arm,true,i!=5,evidence,sample,{},nullptr);
+            expect(ok==(i==0),"The camera of the picture was refused, or a doubtful one taken");
+            if(ok) expect(Rigid::from(sample).agrees(pose,.00001f,.001f) && !evidence.behind,"The measured camera was changed");
+        }
+    }
     avatar=old;
     LiveSwitch::set("long-way",true);
     std::printf("A long way between two camera reports, up to %.2f m: %u of %u drawn cameras taken without the switch, %u of %u with it, off by at most %.4f m. Wrong cameras taken: %u of %u.\n",
