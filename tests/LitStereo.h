@@ -16,6 +16,7 @@
 #include "LiveSwitch.h"
 #include "CornerLight.h"
 #include "HiddenJoin.h"
+#include "SkyEdge.h"
 #include <memory>
 #include <new>
 #include <algorithm>
@@ -1186,9 +1187,10 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // the same on both sides. Not so where the sky seven degrees beyond
     // the edge is known and as fresh as the picture: while the camera
     // turns, what it has just left joins the picture without loss.
+    // Behind the live switch sharp-sky-edge (SkyEdge.h), not the default.
     float join=1,join4=1;
     float3 inPicture=float3(ray.xy,-ray.z);
-    [branch] if(inPicture.z>0) {
+    [branch] if((flags&2097152u)!=0 && inPicture.z>0) {
         // Sines of the angles to the side edges and to the upper and lower
         // edge, inside positive.
         float2 gap=(inPicture.z*lens-abs(inPicture.xy))*rsqrt(1+lens*lens)*rsqrt(dot(inPicture,inPicture));
@@ -4694,6 +4696,7 @@ public:
         if(eyeIndex!=1) cheapCorners_=!switches::cornerLight.on();
         if(carryLight && cheapCorners_) data.flags|=switches::cheapCornerLight;
         if(carryLight && !switches::fixedJoin.on()) data.flags|=switches::towardOutline;
+        if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);

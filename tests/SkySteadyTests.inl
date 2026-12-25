@@ -410,23 +410,33 @@ void cloudsAtPictureEdge(SteadySky& s) {
             top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
         return top;
     };
-    int most[2]{};
-    for(int old=0;old<2;++old) {
-        s.restart();
-        if(old) {
-            gain=.75f;
-            for(int i=0;i<10;++i) {s.look(-1.1f,.3f,&bands);s.draw(0,.35f,100);}
-            gain=1;
+    // Both routes of the live switch sharp-sky-edge (SkyEdge.h): on, as
+    // before and the default, the picture keeps its detail up to its edge;
+    // off, the sky loses its detail towards that edge.
+    int most[2][2]{};
+    for(int soft=0;soft<2;++soft) {
+        expect(vr::LiveSwitch::set("sharp-sky-edge",!soft),"The switch of the sky's picture edge is missing");
+        for(int old=0;old<2;++old) {
+            s.restart();
+            if(old) {
+                gain=.75f;
+                for(int i=0;i<10;++i) {s.look(-1.1f,.3f,&bands);s.draw(0,.35f,100);}
+                gain=1;
+            }
+            Image m;
+            for(int i=0;i<(old?250:30);++i) {s.look(0,.3f,&bands);m=s.draw(-.78f,.2f,100);}
+            most[soft][old]=sideways(m);
+            saveSky(m,soft?(old?"edge-soft-remembered":"edge-soft-unseen"):(old?"edge-remembered":"edge-unseen"));
         }
-        Image m;
-        for(int i=0;i<(old?250:30);++i) {s.look(0,.3f,&bands);m=s.draw(-.78f,.2f,100);}
-        most[old]=sideways(m);
-        saveSky(m,old?"edge-remembered":"edge-unseen");
     }
-    std::printf("Clouds crossing the left edge of the game picture: largest step between pixels side by side %d against unseen sky, %d against sky remembered darker.\n",most[0],most[1]);
-    // Against unseen sky the clouds end like a brush stroke. Against a memory
-    // of other brightness a soft slope is left: 8 where a line of 16 was.
-    expect(most[0]<=5 && most[1]<=9,"The edge of the game picture cuts the clouds off in a line");
+    vr::LiveSwitch::set("sharp-sky-edge",true);
+    std::printf("Clouds crossing the left edge of the game picture: largest step between pixels side by side %d against unseen sky, %d against sky remembered darker; with sharp-sky-edge off %d and %d.\n",most[0][0],most[0][1],most[1][0],most[1][1]);
+    // As before the picture ends in a line (10 and 16); the limits only keep
+    // it from getting worse. Off, against unseen sky the clouds end like a
+    // brush stroke, and against a memory of other brightness a soft slope
+    // is left: 8 where a line of 16 was.
+    expect(most[0][0]<=12 && most[0][1]<=18,"The edge of the game picture cuts the clouds off harder than before");
+    expect(most[1][0]<=5 && most[1][1]<=9,"The edge of the game picture cuts the clouds off in a line with sharp-sky-edge off");
 }
 // The camera sweeps over sky it has seen seconds ago, when that was a quarter
 // darker. Nothing of the older sky may stay behind in what it sweeps, also
