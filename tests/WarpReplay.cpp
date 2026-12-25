@@ -306,6 +306,12 @@ float median(std::vector<float>& samples) {
     return *middle;
 }
 
+// Units per metre as the game has them, if the measurement says so.
+float wholeInch(float units) {
+    constexpr float inch=39.3700787f;
+    return std::abs(units-inch)<=.0075f*inch ? inch : units;
+}
+
 struct Estimate {
     float units{};
     UINT samples{}, inliers{}, tight{}, matches{};
@@ -691,6 +697,12 @@ static std::string replayBatch(const std::vector<Snapshot>& batch,SurfaceMesh* m
         result.firstQuartile=s[s.size()/4]; result.midpoint=s[s.size()/2]; result.thirdQuartile=s[s.size()*3/4];
     }
     if(!result.units) result.units=cluster(draws,result.score);
+    // One unit of the game is one inch. The fit reads a small raster in the
+    // first scene and can miss that by some thousandths, for the whole
+    // session. The camera check then finds the world at another distance
+    // than reported, refuses every correction, and scenes drawn a tick
+    // beside their camera report make the still world jump.
+    result.units=wholeInch(result.units);
     // Ambiguous scales must not leak into downstream refreshes or shared
     // eye depth via independently scaled material draws.
     if(diagnostic && mesh && result.units) {
