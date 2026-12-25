@@ -63,6 +63,7 @@ struct SurfaceReport {
     int left{-1},right{-1};
     bool paired{},dense{},prefetched{};
     unsigned effectsTested{},effectsStaged{},effectsRendered{};
+    std::array<unsigned,6> effectsPath{};
     unsigned surfaceCandidates{},surfaceStaged{},surfaceReady{},surfaceSubmitted{};
 #ifdef GW2VR_EYE_AUDIT
     unsigned stateFallback{},materialFallback{},linkFallback{},nativeReady{};
@@ -371,6 +372,7 @@ class Eyes {
         incomingStats_.inputs=unsigned(batch->draws.size());incomingStats_.fitted=unsigned(batch->mesh.parts.size());
         incomingStats_.effectsTested=batch->effectsTested;
         incomingStats_.effectsStaged=batch->effectsStaged;
+        incomingStats_.effectsPath=batch->effectsPath;
         incomingStats_.surfaceCandidates=batch->surfaceCandidates;
         incomingStats_.surfaceStaged=batch->surfaceStaged;
         incomingStats_.surfaceReady=unsigned(batch->surfaces.size());

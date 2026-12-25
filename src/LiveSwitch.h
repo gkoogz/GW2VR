@@ -55,5 +55,9 @@ inline LiveSwitch ownMaterial{"own-material"};
 // sooner than two game frames after the last, as before. Off, it may start
 // in the very next game frame when the other lane is free.
 inline LiveSwitch captureSpacing{"capture-spacing"};
+// A ring painted on the ground is carried to the eyes apart from the
+// particles over it. Off: the ring shares the fate of those particles, as
+// before the marks were caught. For telling in the game what the marks add.
+inline LiveSwitch groundMarks{"ground-marks"};
 } // namespace switches
 } // namespace vr

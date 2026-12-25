@@ -809,6 +809,8 @@ class DrawBatch {
         frame->staged=unsigned(work_.size());
         frame->effectsTested=overlays_.tested;
         frame->effectsStaged=overlays_.staged;
+        frame->effectsPath={overlays_.differentTarget,overlays_.stencil,overlays_.blend,overlays_.raster,
+                            overlays_.state,overlays_.original};
         frame->surfaceCandidates=coverage_.candidates;
         frame->surfaceStaged=coverage_.count;
         frame->mergeAngle=recalibrate_ && sequence_>1 && !learning_;

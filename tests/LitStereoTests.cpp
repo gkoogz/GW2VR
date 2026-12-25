@@ -2295,6 +2295,17 @@ void mountedGlass(Fixture& f) {
             const auto im=f.render(pose(x),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
             expect(im.at(75)==blue && im.at(130)==gray,"A mark on the ground vanished behind a particle, or spread");
         }
+        // A rig can switch the marks off to show what they add in the game:
+        // then the ring goes with the particle over it, as before.
+        expect(LiveSwitch::set("ground-marks",false),"Ground marks have no switch");
+        f.frame=sources;
+        f.frame.markBefore[0]=sources.opaqueColor;
+        f.frame.markAfter[0]=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        f.frame.marks=1;
+        expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.3f,z.Get()),"Separation without marks failed");
+        expect(f.render(pose(),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true).at(75)==gray,
+               "Switched off, a mark still reached the eyes");
+        LiveSwitch::set("ground-marks",true);
     }
     // A scene reader sits in front of the exported opaque depth. A
     // different reader behind the wall cannot erase the true wall decal.

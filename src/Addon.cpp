@@ -955,6 +955,12 @@ struct Addon {
                         r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],
                         s.markTested,s.markBiased,s.markUneven);
                     api->Log(LOGL_INFO,title,msg);
+                    // An effect the eyes lack left this chain somewhere: the figure
+                    // that rises with the effect and is not followed by "taken" names it.
+                    const auto& e=s.effectsPath;
+                    snprintf(msg,sizeof msg,"See-through draws %u. Tested %u. Left out for another target %u, comparison or stencil %u, blend %u, raster state or depth bias %u. State that can be drawn again %u, of them with a pixel program that can %u, taken %u, drawn in the eyes %u.",
+                        s.id,s.effectsTested,e[0],e[1],e[2],e[3],e[4],e[5],s.effectsStaged,s.effectsRendered);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
                     s.id,unsigned(s.dome),s.sky.sampled,s.sky.clear,s.sky.varied,s.sky.remembered);
