@@ -121,8 +121,12 @@ inline HRESULT compile(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MAC
         std::error_code e;
         if(!at.empty() && std::filesystem::exists(at,e)) {
             std::ifstream f(at,std::ios::binary);
-            const std::string bytes{std::istreambuf_iterator<char>(f),{}};
-            if(bytes.size()>32 && !bytes.compare(0,4,"DXBC") && SUCCEEDED(D3DCreateBlob(bytes.size(),code))) {
+            std::string bytes{std::istreambuf_iterator<char>(f),{}};
+            // The last 64 characters are the fingerprint of the rest. A damaged
+            // file is translated again, and never copied into a build.
+            const bool whole=bytes.size()>96 && fingerprint(bytes.substr(0,bytes.size()-64))==bytes.substr(bytes.size()-64);
+            if(whole) bytes.resize(bytes.size()-64);
+            if(whole && !bytes.compare(0,4,"DXBC") && SUCCEEDED(D3DCreateBlob(bytes.size(),code))) {
                 std::memcpy((*code)->GetBufferPointer(),bytes.data(),bytes.size());
                 ++hits;
                 return S_OK;
@@ -137,7 +141,8 @@ inline HRESULT compile(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MAC
         std::filesystem::create_directories(at.parent_path(),e);
         auto aside=at;aside+="."+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetCurrentThreadId());
         bool written=false;
-        {std::ofstream f(aside,std::ios::binary);f.write(static_cast<const char*>((*code)->GetBufferPointer()),std::streamsize((*code)->GetBufferSize()));written=bool(f);}
+        const std::string bytes(static_cast<const char*>((*code)->GetBufferPointer()),(*code)->GetBufferSize()),seal=fingerprint(bytes);
+        {std::ofstream f(aside,std::ios::binary);f<<bytes<<seal;written=bool(f) && seal.size()==64;}
         if(written) std::filesystem::rename(aside,at,e);
         if(!written || e) std::filesystem::remove(aside,e);
     }

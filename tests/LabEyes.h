@@ -48,6 +48,10 @@ inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's pictu
 // Rig only: "flag keep-scenery 1" keeps it whatever the setting says. Starts off.
 inline LiveSwitch keepSceneryTest{"keep-scenery"};
 inline const bool keepSceneryStartsOff=LiveSwitch::set("keep-scenery",false);
+// Rig only: "flag smooth-motion 1" fills the time between two poses whatever the
+// owner's setting says, which stays untouched. Starts off.
+inline LiveSwitch smoothMotionTest{"smooth-motion"};
+inline const bool smoothMotionStartsOff=LiveSwitch::set("smooth-motion",false);
 #endif
 // Soften the staircases on edges of the finished world, as the game does
 // on the monitor. The counts say whether that really happened.
@@ -1057,7 +1061,11 @@ public:
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
             const double glide=CameraTrack::now();
+#ifdef GW2VR_RIG
+            const bool smooth=smoothCharacters.load() || smoothMotionTest.on();
+#else
             const bool smooth=smoothCharacters.load();
+#endif
 #ifdef GW2VR_FRAME_AUDIT
             static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
             live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr,smooth);
