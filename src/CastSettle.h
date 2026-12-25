@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "PointerPresentation.h"
+#include "RigTrace.h"
 #include <array>
 
 namespace vr::axis {
@@ -56,10 +57,18 @@ struct CastPoint {
     }
     void key(unsigned drawn,ULONGLONG now) noexcept {
         if(until && !gone) {gone=true;frame=drawn;until=now+80;}
+#ifdef GW2VR_RIG
+        until=now+2500;
+#endif
     }
     void clear() noexcept {until=0;}
     bool live(unsigned drawn,ULONGLONG now) const noexcept {
-        return until && now<=until && (!gone || drawn-frame<frames);
+        return until && now<=until && (!gone || drawn-frame<
+#ifdef GW2VR_RIG
+            rigtrace::holdFrames.load());
+#else
+            frames);
+#endif
     }
 };
 } // namespace vr::axis

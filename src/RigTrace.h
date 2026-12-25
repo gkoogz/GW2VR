@@ -34,9 +34,11 @@ inline void flush() noexcept {
     castAt=0;
 }
 // How many frames the pixel goes ahead of its key, for measuring only.
+inline std::atomic<unsigned> holdFrames{2};
 inline int waitFrames() noexcept {
-    int n=1;FILE* f{};
-    if(!fopen_s(&f,"D:/GW2VR/Claude/swarm/scratch/rig/castframes.txt","r") && f) {if(fscanf_s(f,"%d",&n)!=1)n=1;std::fclose(f);}
+    int n=1,after=2;FILE* f{};
+    if(!fopen_s(&f,"D:/GW2VR/Claude/swarm/scratch/rig/castframes.txt","r") && f) {if(fscanf_s(f,"%d %d",&n,&after)<1)n=1;std::fclose(f);}
+    holdFrames=unsigned(after<1?1:after>60?60:after);
     return n<1?1:n>20?20:n;
 }
 }
