@@ -1200,16 +1200,25 @@ int main(int argc,char** argv) {
     focus=w;enableFor(w);
     REQUIRE(messages && hookThread==GetCurrentThreadId());
     const bool record=argc==2 && std::string(argv[1])=="--record";
+    // A ground skill now keeps its point under the cursor. That is meant, and
+    // must be the only thing that differs from the recording.
+    uint64_t wanted=recorded;
     const auto same=[&](const char* when) {
         const auto r=session();
+        if(!wanted)wanted=r.hash;
         std::printf("Session %s: %016llx. Messages %u, moves %u, left %u, right %u, wheel %u, keys %u, packets %u, "
                     "polls %u with a hand %u, casts %u. In total head drags %u, right holds %u, right clicks %u, waiting clicks %u.\n",
                     when,static_cast<unsigned long long>(r.hash),r.messages,r.moves,r.lefts,r.rights,r.wheels,r.keys,r.packets,
                     r.polls,r.hands,r.casts,orbitStarts.load(),grip.starts.load(),grip.taps.load(),deferredClicks.load());
-        if(!record)expect(r.hash==recorded,"Without a window the game must receive exactly what it received before");
+        if(!record)expect(r.hash==wanted,"Without a window the game must receive exactly what it received before");
     };
-    same("before any window");
+    LiveSwitch::set("cast-keeps-point",false);
+    same("without held ground skills");
     if(record)return 0;
+    LiveSwitch::set("cast-keeps-point",true);
+    wanted=0;
+    same("before any window");
+    expect(wanted!=recorded,"The held point of a ground skill never showed");
     same("once more");
     floating();
     same("after windows were open");

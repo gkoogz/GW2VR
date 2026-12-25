@@ -2328,6 +2328,9 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             const bool trackedRelease=msg.message==WM_LBUTTONUP && leftOrbit.mirrored.load()!=0;
             if(press(msg.message) || msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL)
                 actions.clear();
+            // Before the hover that goes ahead of the click is made. Our own
+            // camera press never comes this way.
+            if(press(msg.message))castPoint.clear();
             if(msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK)ringHold.end(GetTickCount64(),ringHold.placed);
             else if(msg.message==WM_KEYDOWN && active(window))ringHold.key(msg,GetTickCount64(),actions.gameplay);
             if(splitMessage(window,msg)) return forward();

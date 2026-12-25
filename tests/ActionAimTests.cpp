@@ -405,10 +405,14 @@ int main(){
         castPoint.until=GetTickCount64()-1;
         stray();
         REQUIRE(!same(last(drain()),turned) && !castPoint.until);
+        // The hover that goes ahead of the click already belongs to the click.
         castPoint.until=GetTickCount64()+500;
+        stray();
+        const auto held=last(drain());
+        REQUIRE(castPoint.until && same(held,lastHover.load()) && !same(held,spot));
         physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));drain();
         Sleep(70);pickFrame(w,GetTickCount64());drain();
-        REQUIRE(!castPoint.until);
+        REQUIRE(!castPoint.until && !same(lastHover.load(),held));
         physicalLeft=false;REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();
     }
     for(int reason=0;reason<5;++reason) {
