@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdio>
+#include <share.h>
 #include "Snapshot.h"
 #include "SceneEvidence.h"
 #include "SurfaceMesh.h"
@@ -373,7 +374,7 @@ struct ViewRegistration {
         // the two reports it should lie between. For scratch/motion/hops.py.
         if(direct && calibrated && swept && !pose.agrees(reported,.0008f,.02f)) {
             static FILE* log=nullptr;static unsigned lines=0;
-            if(!log && fopen_s(&log,"D:/GW2VR/Claude/swarm/scratch/motion/hops.txt","w")) log=nullptr;
+            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/hops.txt","w",_SH_DENYNO); // readable while the game runs
             if(log && lines<20000) {
                 ++lines;
                 const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between) && std::abs(pose.x.y-reported.x.y)<.001f;
