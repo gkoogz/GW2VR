@@ -391,10 +391,12 @@ void skyThroughAGate(SteadySky& s,unsigned captures) {
 // gateway hardly anything but a small piece of sky is bright: what glows on the
 // walls in this scene or that bends the upper end of the fit, and all the
 // remembered sky with it. Neither the sky nor the game's curve changes here.
-// As in the game the sky is painted after the solid things, so the fit, which
-// leaves out what the late passes change, has none of it among its samples
-// (0 to 2 % of the sky in 80 scenes from the game).
-void skyUnderACurve(SteadySky& s,unsigned captures) {
+// Two cases, as measured in the game inside a gate (40 scenes each):
+// Night: the sky is painted after the solid things, so the fit, which leaves
+// out what the late passes change, has almost none of it among its samples.
+// Day: the sky is in the fit, but the game's curve is steeper than ours may be.
+// Ours is made flatter by a factor that differs from scene to scene.
+void skyUnderACurve(SteadySky& s,unsigned captures,bool day) {
     auto& f=s.f;auto& v=f.frame.info;
     const auto saved=f.frame;
     struct Restore {bool was=vr::switches::steadyCurve.on();~Restore() {vr::LiveSwitch::set("steady-curve",was);}} restore;
@@ -418,6 +420,7 @@ void skyUnderACurve(SteadySky& s,unsigned captures) {
             const float S=std::sin(yaw),k=std::cos(yaw),u=std::sin(.1f),t=std::cos(.1f);
             std::vector<uint32_t> plain(W*H),solid(W*H,0xff000000u);
             std::vector<float> late(W*H);
+            std::vector<bool> sight(W*H);
             for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
                 const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
                 const float d[3]{S*t+a*k-b*S*u,u+b*t,k*t-a*S-b*k*u};
@@ -437,12 +440,13 @@ void skyUnderACurve(SteadySky& s,unsigned captures) {
                          .05f*float(hash(int(i),9)%1000)/1000*std::exp(-60*((az+.4f)*(az+.4f)+up*up));
                 }
                 plain[y*W+x]=f.rgb[y*W+x];
-                if(open) late[y*W+x]=farther;
+                if(open && !day) late[y*W+x]=farther;
                 else solid[y*W+x]=plain[y*W+x];
+                sight[y*W+x]=open;
                 uint32_t p=0xff000000u;
                 for(int e=0;e<3;++e) {
                     const float c=(plain[y*W+x]>>(8*e)&255)/255.f;
-                    p|=uint32_t(std::clamp(std::lround(255*(c+.08f*c+.1f*c*(c-.5f)+glow+shine*c)),0l,255l))<<(8*e);
+                    p|=uint32_t(std::clamp(std::lround(255*(c+(day?.85f*c*(1-c):.08f*c+.1f*c*(c-.5f))+glow+shine*c)),0l,255l))<<(8*e);
                 }
                 f.rgb[y*W+x]=p;
             }
@@ -466,7 +470,7 @@ void skyUnderACurve(SteadySky& s,unsigned captures) {
             mean/=n;change/=n;
             // What the game shows of the sky in its opening, against the eye beside it.
             double shown=0;size_t seen=0;
-            for(UINT k=0;k<W*H;++k) if(late[k]>0) {shown+=f.rgb[k]>>8&255;++seen;}
+            for(UINT k=0;k<W*H;++k) if(sight[k]) {shown+=f.rgb[k]>>8&255;++seen;}
             shown/=std::max<size_t>(seen,1);
             if(i>=20) apart[steady]=std::max(apart[steady],std::abs(mean-shown));
             if(std::getenv("GW2VR_SKY_SERIES")) std::printf("curve %d %u %.2f %.2f\n",steady,i,mean,change);
@@ -477,7 +481,7 @@ void skyUnderACurve(SteadySky& s,unsigned captures) {
     }
     f.frame=saved;
     ++f.frame.info.generation;
-    std::printf("Remembered sky under the game's colour curve, largest change from capture to capture: %.2f with a curve for every scene, %.2f with a curve that follows, %.2f kept finished; range %.1f, %.1f, %.1f; farthest from the sky the game shows %.1f, %.1f, %.1f.\n",
+    std::printf("Remembered sky under the game's colour curve by %s, largest change from capture to capture: %.2f with a curve for every scene, %.2f with a curve that follows, %.2f kept finished; range %.1f, %.1f, %.1f; farthest from the sky the game shows %.1f, %.1f, %.1f.\n",day?"day":"night",
         most[0],most[1],most[2],range[0],range[1],range[2],apart[0],apart[1],apart[2]);
     expect(most[0]>=3,"This test shows no fault");
     expect(most[2]<=1 && most[2]<=.3*most[0],"The remembered sky flickers with the colour curve of each scene");
@@ -946,7 +950,8 @@ void steadySky(Fixture& f,bool full) {
     run([&]{guessedSky(s,full?300:40);});
     run([&]{skyThroughLeaves(s,full?160:90);});
     run([&]{skyThroughAGate(s,full?160:90);});
-    run([&]{skyUnderACurve(s,full?160:80);});
+    run([&]{skyUnderACurve(s,full?160:80,false);});
+    run([&]{skyUnderACurve(s,full?160:80,true);});
     run([&]{rememberedPieces(s);});
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});

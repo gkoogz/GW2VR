@@ -12,6 +12,10 @@ void shadowDepth(uint3 p:SV_DispatchThreadID) {
 }
 // The whole atlas of the sun's shadow maps at half the bits. The step of
 // 1/65535 is a twentieth of the smallest bias the game subtracts.
+// An atlas of 4096 texels or more is kept at half its width and height: a texel
+// then covers 6 to 35 cm of the world. On a frame from the game that made 0.24 %
+// of the places wrong by more than a quarter, for a third of the memory. One of
+// four texels, not their mean or an extreme: that moves no edge to one side.
 // Below it, 1024 texels a side: the mean depth and the spread of the one
 // coarse map the game uses for everything farther away.
 Texture2D<float2> farMap : register(t1);
@@ -21,7 +25,9 @@ void sunShadow(uint3 p:SV_DispatchThreadID) {
     sunMap.GetDimensions(w,h);
     samples.GetDimensions(aw,ah);
     if(any(p.xy>=uint2(w,h))) return;
-    if(p.y<ah) {sunMap[p.xy]=samples.Load(int3(p.xy,0));return;}
+    uint part=aw>=4096?2:1; // SunShadow::part
+    ah/=part;
+    if(p.y<ah) {sunMap[p.xy]=samples.Load(int3(p.xy*part+part-1,0));return;}
     farMap.GetDimensions(fw,fh);
     uint2 at=uint2(p.x&1023,p.y-ah);
     if(p.x>=2048 || fw<1024) {sunMap[p.xy]=1;return;}

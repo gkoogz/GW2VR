@@ -52,6 +52,7 @@ inline constexpr unsigned quickSmallSky=16777216u;
 // On: remembered and estimated sky is kept in the finished colours of the game's
 // picture and reaches the eye in them, whatever colour curve is fitted to the
 // scene. Off: it is kept without the curve and gets the one of the scene, which
-// is fitted almost without sky (0 to 2 % of its samples).
+// is another one in every scene: by night it is fitted almost without sky, by day
+// it is made flatter than the game's own by a factor that keeps changing.
 inline LiveSwitch finishedSky{"finished-sky"};
 } // namespace vr::switches

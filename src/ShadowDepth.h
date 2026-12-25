@@ -29,6 +29,7 @@ class SunShadow {
     UINT width_{},height_{};
 public:
     static constexpr UINT farSide=1024; // the rows added below the atlas
+    static constexpr UINT part(UINT width) noexcept {return width>=4096?2:1;} // kept at half its size
     static bool usable(ID3D11ShaderResourceView*) noexcept;
     static bool usableFar(ID3D11ShaderResourceView*) noexcept;
     // The second one may be missing.

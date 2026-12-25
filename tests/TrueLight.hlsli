@@ -116,9 +116,16 @@ float clearShare(float metres) {
     int i=int(floor(at));
     return lerp(trueClear[clamp(i,0,CLEAR_STEPS-1)],trueClear[clamp(i+1,0,CLEAR_STEPS-1)],at-i);
 }
+// Far away the sum misses more of what the game shows (gloss, baked light, a
+// border of a shadow map), by day visibly so from about 200 m on. In two places
+// it was clearly better up to 120 m. Between 90 and 140 m it hands over to the
+// light carried from the neighbours, on the shown and the hidden side alike, so
+// that there is no edge. Beyond that nothing of it is worked out.
+static const float LIGHT_ENDS=140;
+float lightReach(float metres) {return 1-smoothstep(90,LIGHT_ENDS,metres);}
 // A plain material under this light instead of the even one it was drawn in.
 float3 underLight(float3 raw,float3 light,float metres) {
-    float3 c=encodeRGB(max(raw,0))*(1+clearShare(metres)*(light/trueUp.w-1));
+    float3 c=encodeRGB(max(raw,0))*(1+clearShare(metres)*lightReach(metres)*(light/trueUp.w-1));
     return lerp(c/12.92,pow(max((c+.055)/1.055,0),2.4),step(.04045,c));
 }
 bool lightKnown() {return trueForward.w>0;}
