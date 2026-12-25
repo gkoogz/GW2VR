@@ -895,6 +895,116 @@ void directionalReference(Fixture& f) {
     expect(s.world==paired && read(paired.Get())==result,"Duplicate correction on second eye");
     f.frame=saved;f.rgb=rgb;f.depth=depths;
 }
+// A lamp beside a wall, and a figure in front of the wall that only the game's
+// camera is looking at. The eye sees the wall behind the figure. What the lamp
+// does there must come from the lamp, not from the wall beside the figure.
+void lampBehind(Fixture& f) {
+    const auto saved=f.frame;
+    const auto rgb=f.rgb;
+    const auto depths=f.depth;
+    const bool before=vr::switches::trueLight.on();
+    LightField::Source src{};
+    src[0]={.25f,4,1.f/128,128};
+    src[7]={1.f/W,1.f/H,0,0};
+    src[8][0]=1;src[9][1]=.6f;src[10][3]=1;
+    src[11]={0,0,-.099f,.1f};
+    src[50][3]=src[51][3]=src[52][3]=.5f;
+    src[53]=src[55]={0,0,-1,0}; // straight at the wall
+    src[54]={1.2f,1.2f,1.2f,1};
+    LightField field;
+    expect(field.decode(src,W,H),"Lamp test camera");
+    // The wall is 10 m away. The lamp hangs 1 m in front of it.
+    constexpr float unit=39.3700787f;
+    auto ticket=std::make_shared<NormalTicket>();
+    ticket->field=field;ticket->sun=src;ticket->sunKnown=ticket->lampsKnown=true;
+    ticket->lamps.push_back({{0,0,9*unit},3*unit,{2.4f,1.6f,.8f},1/(2*unit)});
+    // The sun's shadow map: the left half of the wall lies in shadow.
+    auto shaded=*ticket;
+    shaded.sun[14]={0,1,1.f/64,1.f/64};
+    shaded.sun[15][0]=1000*unit;
+    shaded.sun[16]={.5f/(12*unit),0,0,.5f};
+    shaded.sun[17]={0,.5f/(12*unit),0,.5f};
+    shaded.sun[18]={0,0,0,.5f};
+    shaded.sun[32]={0,0,10*unit,0};
+    shaded.shadowWidth=64;shaded.shadowHeight=64+1024;
+    std::vector<uint16_t> map(64*(64+1024),65535);
+    for(int y=0;y<64;++y) for(int x=0;x<32;++x) map[y*64+x]=0;
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=64;d.Height=64+1024;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R16_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{map.data(),64*2,0};
+    ComPtr<ID3D11Texture2D> image;
+    ComPtr<ID3D11ShaderResourceView> shadow;
+    check(f.device->CreateTexture2D(&d,&data,&image),"Shadow map");
+    check(f.device->CreateShaderResourceView(image.Get(),nullptr,&shadow),"Shadow map");
+    auto light=[&](float x,float y,bool shadows,int channel) {
+        const float wx=x*10,wy=y*10; // metres on the wall
+        float sum=.5f+1.2f*(shadows && wx<0?0.f:1.f);
+        const float dist=std::sqrt(wx*wx+wy*wy+1);
+        sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist;
+        return std::clamp(sum*.25f,0.f,1.f);
+    };
+    constexpr float neutral=38.f/255;
+    constexpr int plain=0x50;
+    float follows=1; // the share of the colour that is not haze
+    auto finished=[&](float l) {return int(std::lround(std::clamp(plain*(1+follows*(l/neutral-1)),0.f,255.f)));};
+    auto test=[&](const std::shared_ptr<const NormalTicket>& records,ID3D11ShaderResourceView* maps,bool on) {
+        vr::LiveSwitch::set("true-light",on);
+        auto& info=f.frame.info;
+        info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+        ++info.sequence;++info.generation;info.capturedMs+=100;
+        f.frame.separated=true;
+        std::vector<uint32_t> seen(W*H),raw(W*H,0xff000000u|plain*0x10101u),normal(W*H,0xff808000);
+        std::vector<float> reference(W*H,.008f),eyeZ(W*H,.008f);
+        auto figure=[](UINT x,UINT y){return x>=W/2-30 && x<W/2+30 && y>=H/2-60 && y<H/2+60;};
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const auto i=y*W+x;
+            const float tx=2*(x+.5f)/W-1,ty=.6f*(1-2*(y+.5f)/H);
+            uint32_t l=0,c=0;
+            for(int k=0;k<3;++k) {
+                const float v=light(tx,ty,maps!=nullptr,k);
+                l|=uint32_t(std::lround(v*255))<<(16-8*k); // BGRA
+                c|=uint32_t(finished(v))<<(8*k);
+            }
+            f.rgb[i]=c|0xff000000;seen[i]=l;f.depth[i]=.1f;
+            if(figure(x,y)) {f.rgb[i]=0xff000000;f.depth[i]=.025f;reference[i]=.032f;seen[i]=0;}
+        }
+        f.upload();
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        auto a=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,normal.data()),b=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,seen.data());
+        auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> target;
+        check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Lamp test target");
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,raw.data(),W*4,0);
+            return z.Get();
+        },ShineInput::from(field,b.Get(),a.Get(),pose(0),0,neutral).with(records,maps)),"Lamp test reference");
+        const auto view=f.render(pose(0),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                 false,true,false,true,0,false,raw.data());
+        double sum=0;int n=0;
+        for(UINT y=H/2-54;y<H/2+54;y+=3) for(UINT x=W/2-27;x<W/2+27;x+=3) {
+            const float tx=2*(x+.5f)/W-1,ty=.6f*(1-2*(y+.5f)/H);
+            if(maps && std::abs(tx*10)<.6f) continue; // the soft edge of the shadow
+            const auto c=view.at(x,y);
+            for(int k=0;k<3;++k) {sum+=std::abs(int((c>>(8*k))&255)-finished(light(tx,ty,maps!=nullptr,k)));++n;}
+        }
+        return sum/n;
+    };
+    const std::shared_ptr<const NormalTicket> shadowed=std::make_shared<NormalTicket>(shaded);
+    const double guess=test(ticket,nullptr,false),known=test(ticket,nullptr,true);
+    const double guessShade=test(shadowed,shadow.Get(),false),knownShade=test(shadowed,shadow.Get(),true);
+    follows=.4f;
+    const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
+    std::printf("In haze guessed %.1f, worked out %.1f. ",misty,mistyKnown);
+    std::printf("Wall behind a figure, mean error of 255: beside a lamp guessed %.1f, worked out %.1f. "
+                "Across a shadow's edge %.1f and %.1f.\n",guess,known,guessShade,knownShade);
+    vr::LiveSwitch::set("true-light",before);
+    f.frame=saved;f.rgb=rgb;f.depth=depths;
+    expect(known<4 && known<.4*guess,"The lamp does not light the wall behind the figure");
+    expect(mistyKnown<4 && mistyKnown<.5*misty,"The haze in front of the wall was lit as if it were wall");
+    expect(knownShade<6 && knownShade<.5*guessShade,"The sun's shadow does not reach behind the figure");
+}
 void stationaryReference(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1430,6 +1540,59 @@ void unseenFacets(Fixture& f) {
     expect(channel(turned,0)-channel(turned,2)>50,"A turned facet of a lit body stayed unlit");
     f.frame=saved;
 }
+// Fine texture on a wall, seen with the eye's pixels on the game's texels and
+// half a texel beside them. It must keep its contrast in both places, or it
+// shimmers with every small movement of the head.
+void steadyTexture(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=90;info.capturedMs=90000;info.generation=23;
+    f.frame.separated=true;
+    const std::vector<float> reference(W*H,.08f/5);
+    const std::vector<uint32_t> neutral(W*H,0xff808080);
+    uint32_t seed=1;
+    for(UINT i=0;i<W*H;++i) {
+        seed=seed*1664525+1013904223;
+        f.depth[i]=5.f/info.zFar;
+        f.rgb[i]=0xff000000|(0x60+(seed>>26))*0x010101;
+    }
+    f.upload();
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Fine texture target");
+    auto look=[&](float shift) {
+        ++info.sequence;info.capturedMs+=40;
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No fine texture reference");
+        auto eye=pose();
+        eye.left=-info.lens.tanX+2*shift*info.lens.tanX/W;eye.right=eye.left+2*info.lens.tanX;
+        eye.down=-info.lens.tanY-2*shift*info.lens.tanY/H;eye.up=eye.down+2*info.lens.tanY;
+        const auto image=f.render(eye,reference,true,true,W,H,false,true,nullptr,false,nullptr,
+                                  false,true,false,true,0,false,neutral.data());
+        double sum=0,mean=0;
+        unsigned n=0;
+        for(UINT y=60;y<240;++y) for(UINT x=100;x<400;++x,++n) {
+            const double v=image.at(x,y)&255;
+            sum+=v*v;mean+=v;
+        }
+        return std::sqrt(sum/n-mean*mean/n/n);
+    };
+    const double on=look(0),between=look(.5f);
+    LiveSwitch::set("steady-picture",false);
+    const double before=look(0),beforeBetween=look(.5f);
+    LiveSwitch::set("steady-picture",true);
+    std::printf("Fine texture has contrast %.1f on the texels and %.1f between them, bilinear %.1f and %.1f.\n",
+                on,between,before,beforeBetween);
+    expect(between>.85*on && between<1.15*on,"Fine texture is sharp in one place and soft in the next");
+    expect(between>beforeBetween,"The steady filter blurs");
+    f.frame=saved;
+}
 // An earlier view knew a shadow on a wall, up to a post standing at a slant.
 // Now the wall is hidden. The remembered shadow must end in a soft line.
 void rememberedEdge(Fixture& f) {
@@ -1482,6 +1645,17 @@ void rememberedEdge(Fixture& f) {
                 image.at(430,150)&255,image.at(60,150)&255,mean+75,wave,step);
     expect((image.at(430,150)&255)<0x3c && (image.at(60,150)&255)>0x90,"The remembered shadow or the light beside it was lost");
     expect(wave<4 && step<8,"A remembered shadow ends in a staircase");
+    if(switches::lightMemory.on()) {
+        LiveSwitch::set("light-memory",false);
+        view(false);
+        const auto plain=view(true);
+        LiveSwitch::set("light-memory",true);
+        int apart=0;
+        for(UINT y=60;y<240;++y) for(UINT x=60;x<440;++x)
+            apart=std::max(apart,std::abs(int(image.at(x,y)&255)-int(plain.at(x,y)&255)));
+        std::printf("The eye's own memory changes it by up to %d.\n",apart);
+        expect(apart>=3,"The eye did not use what it saw before");
+    }
     f.frame=saved;
 }
 // A figure stands in a narrow dark band on a bright wall and hides its
@@ -1493,7 +1667,7 @@ void hiddenOutline(Fixture& f,float figureZ) {
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
     info.camera.position[1]=20;
-    info.sequence=50;info.capturedMs=62000;info.generation=18;
+    info.sequence=50;info.capturedMs=62000;info.generation=figureZ<5?18:180;
     f.frame.separated=true;
     auto eye=pose();eye.position[2]=-6;
     // Eye column 250+3x sees source column 250+x.
@@ -1544,7 +1718,7 @@ double hiddenBeside(Fixture& f,bool toward) {
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
     info.camera.position[1]=20;
-    info.sequence=57;info.capturedMs=66000;info.generation=19;
+    info.sequence=57;info.capturedMs=66000;info.generation=toward?190:19;
     f.frame.separated=true;
     const float side=.3f,shift=250*side/9;
     auto eye=pose(side);
@@ -5198,7 +5372,9 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
+    if(command=="--true-light") {lampBehind(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
+        steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
         expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
         expect(fixed>2*toward+20,"The search towards the outline no longer decides the light behind a near figure");
@@ -5326,10 +5502,12 @@ int main(int argc,char** argv) try {
     measuredLighting(f);
     directionalReference(f);
     stationaryReference(f);
+    lampBehind(f);
     grazingReceiver(f);
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
+    steadyTexture(f);
     hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);

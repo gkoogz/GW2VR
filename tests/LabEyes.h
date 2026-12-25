@@ -221,7 +221,7 @@ class Eyes {
     // Overlapping captures alternate between two sets of shared surfaces.
     std::array<MatchedFrame::Imports,2> imports_,fxImports_;
     std::array<std::array<MatchedFrame::Imports,GroundMarks::limit>,2> markImports_;
-    std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_;
+    std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_,sunReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
         std::shared_ptr<StreamTicket> ticket;
@@ -401,7 +401,7 @@ class Eyes {
             stage(10);
             const auto lane=batch->lane&1;
             auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_[lane],&blocks_[lane],&streams_[lane],
-                &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane]);
+                &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane],&sunReader_[lane]);
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -674,7 +674,7 @@ public:
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
-        for(auto* readers:{&lightReader_,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_})
+        for(auto* readers:{&lightReader_,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_,&sunReader_})
             for(auto& reader:*readers) reader.reset();
         stableLight_={};
         surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
@@ -1132,6 +1132,9 @@ public:
         bool aim{},lit{},delayed{};
         bool complete[2]{}; // no depth means sky, see HudDraw::Scene
     };
+#ifdef GW2VR_RIG
+    const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
+#endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
                 pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]}};
@@ -1243,7 +1246,7 @@ public:
             bool captured=false;
             const ShineInput shine=live_->encodedOutput() && !basicGeometry.load() ?
                 ShineInput::from(live_->field(),live_->primaryLight(),live_->normals(),
-                                 eye,eyeOffset,stableLight_.value()):ShineInput{};
+                                 eye,eyeOffset,stableLight_.value()).with(live_->lamps(),live_->sunShadow()):ShineInput{};
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
                 auto* sourceDepth=live_->drawReference(ctx,reference,w,h,camera,&stableLight_);

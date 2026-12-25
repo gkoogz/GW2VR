@@ -10,11 +10,13 @@
 #include "LightTape.h"
 #endif
 #include "LightField.h"
+#include "ReferenceDump.h"
 #include "PoseCoverage.h"
 #include "EyeResolution.h"
 #include "LensBands.h"
 #include "SkyTiles.h"
 #include "LiveSwitch.h"
+#include "LightMemory.h"
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "HiddenJoin.h"
@@ -52,6 +54,14 @@ struct ShineInput {
     ID3D11ShaderResourceView *light{},*normals{};
     LightField field{};
     LightField::Row center{};
+    // What it takes to work out the light of places the game does not show.
+    std::shared_ptr<const NormalTicket> lamps;
+    ID3D11ShaderResourceView* shadow{};
+    ShineInput with(std::shared_ptr<const NormalTicket> records,ID3D11ShaderResourceView* map) const {
+        auto r=*this;
+        r.lamps=std::move(records);r.shadow=map;
+        return r;
+    }
     bool valid(float x,float y) const noexcept {
         return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
                LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
@@ -234,12 +244,40 @@ private:
         ComPtr<ID3D11ShaderResourceView> taggedDepth;
         bool separated=true;
         ComPtr<ID3D11ShaderResourceView> neutral;
+        ComPtr<ID3D11ShaderResourceView> steady; // the picture sharpened for the steady filter
+        bool trueLight{}; // measured against the light of the game's own lamps
         bool belongsTo(const Sample& scene) const noexcept {
             return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
         }
         bool matches(const Sample& scene) const noexcept {return scene.separated && belongsTo(scene);}
     } reference_;
+    struct TrueLight {
+        // As TrueLight.hlsli reads it.
+        struct Constants {
+            float right[4]{},up[4]{},forward[4]{},camera[4]{},sky[3][4]{};
+            float sun[4]{},colour[4]{},ray[4]{},cascade[12][4]{},centre[4][4]{},reach[4]{},bias[4]{},spread[4]{},grid[2][4]{},distant[3][4]{},atlas[4]{};
+        };
+        static_assert(sizeof(Constants)==35*16);
+        static constexpr unsigned cells=32*32*16;
+        ComPtr<ID3D11Buffer> constants,lamps,cellBuffer;
+        ComPtr<ID3D11ShaderResourceView> lampView,cellView,shadow;
+        ComPtr<ID3D11SamplerState> compare;
+        // How much of a colour the haze leaves to the light, by distance.
+        ComPtr<ID3D11ComputeShader> count,resolve;
+        ComPtr<ID3D11UnorderedAccessView> clear[3];
+        ComPtr<ID3D11ShaderResourceView> clearView;
+        ULONGLONG generation{};
+        bool counted{};
+        std::vector<std::array<uint32_t,4>> masks;
+        bool attempted{},last{};
+    } true_;
+    struct Steady {
+        ComPtr<ID3D11ComputeShader> make;
+        ComPtr<ID3D11ShaderResourceView> view;
+        ComPtr<ID3D11UnorderedAccessView> output;
+        UINT width{},height{};
+    } steady_;
     DXGI_FORMAT materialFormat_{DXGI_FORMAT_UNKNOWN};
     UINT materialWidth_{},materialHeight_{};
     static constexpr UINT tileSize=8;
@@ -2208,6 +2246,7 @@ float3 fieldRay(float2 cell) {
     return float3(((cell+.5)/fieldSize()-.5)*float2(2,-2)*lens,-1);
 }
 )hlsl"
+#include "TrueLight.hlsli"
 #include "PlaneLight.hlsli"
 R"hlsl(
 struct LightingFit {
@@ -2278,6 +2317,8 @@ LightingFit measureGain(float4 p:SV_Position) {
         float3 raw=eyeMaterial.Load(int3(dst,0)).rgb;
         if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
         float3 lit=linearColor(src);
+        // The game's own light here, bumps, soft shadows and all.
+        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb,gameDistance(at,depth));
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
         meanRaw+=raw; meanScene+=lit;
         rawEnergy+=dot(raw,raw);
@@ -2601,6 +2642,9 @@ float3 skyTransition(float3 rgb,float3 ray,float2 map,float4 patch) {
     float4 tint=skyEstimate(ray,map);
     return lerp(rgb,tint.rgb,tint.a*(1-weight));
 }
+)hlsl"
+#include "SteadyPicture.hlsli"
+R"hlsl(
 // Integrate each visible texel over the projected footprint of one
 // eye pixel. The sum of squared slopes along a source axis is invariant
 // under head roll. This gives a separable box with the same projected
@@ -2608,7 +2652,17 @@ float3 skyTransition(float3 rgb,float3 ray,float2 map,float4 patch) {
 // A one-texel box reduces exactly to bilinear filtering. The 3-texel cap
 // bounds traffic even for very oblique surfaces. Fetch no history here.
 float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
-    float2 width=clamp(sqrt(dx*dx+dy*dy),1.,3.);
+    float2 width=sqrt(dx*dx+dy*dy);
+    // The steady filter is as wide as a box of 1.7 texels. Hand over there.
+    // From very near, many eye pixels share a texel. All positions show at
+    // once, nothing shimmers, and the sharpened edges would show instead.
+    float wide=max(smoothstep(1.6,2.2,max(width.x,width.y)),1-smoothstep(.3,.6,min(width.x,width.y)));
+    width=clamp(width,1.,3.);
+    float4 steady=0;
+    [branch] if(z>0 && wide<1) {
+        steady=steadyReceiver(uv,z,dz,width);
+        if(steady.a>0 && wide<=0) return steady;
+    }
     float2 from=uv*sourceSize-.5;
     int2 anchor=int2(floor(from));
     float2 fraction=frac(from);
@@ -2642,7 +2696,8 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
             }
         }
     }
-    return float4(sum/max(total,1.e-7),total);
+    float4 boxed=float4(sum/max(total,1.e-7),total);
+    return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
 }
 // The desktop depth points to the bottom of a body of water. The
 // replayed surface can be displaced by waves. A broad height threshold
@@ -2873,6 +2928,7 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     return estimate*lerp(1,ratio,strength*total/(total+.1));
 }
 )hlsl"
+#include "LightMemory.hlsli"
 R"hlsl(
 // The game has a finite far clip. Our reverse projection is infinite.
 // Beyond the last illuminated receiver, prefer light at the same radial
@@ -2896,6 +2952,7 @@ float4 distantLight(float3 hit,out float4 limits) {
     return air;
 }
 float4 lightEye(float4 p) {
+    keptNow=0;
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
     // Around the lens axis, not the middle of the picture: a headset's eye
@@ -3115,13 +3172,22 @@ R"hlsl(
         if(rim) matched=samples.a>.06;
     }
     if(carry && (independent || matched || sourceZ*zFar<z*1.07 || margin<=0)) {
-        [branch] if(!matched || coarse>0 || margin<.035) {
+        // What the eye knows of this place from the scene before is enough
+        // for a pair in between. The estimate costs a hundred look-ups.
+        float4 then=0;
+        [branch] if(independent && keepReuse>0 && (!matched || coarse>0 || margin<.035))
+            then=recallLight(r.hit,dot(abs(r.slope),1));
+        [branch] if(then.a>0) {
+            extension=lightBy(plainAt(r,at),then.rgb);
+            keptWhy=float3(saturate((then.a-.01)/.99),0,0);
+            if(!matched) return float4(extension,1);
+        } else if(!matched || coarse>0 || margin<.035) {
             float supported;
 #ifdef LIGHT_FIRST
             // Left for the second pass, where these pixels fill their batches.
             if(inside(uv) && !matched) {discard;return 0;}
 #endif
-            extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
+            extension=relight(r,plainAt(r,at),matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
                 float4 limits;
                 float4 air=distantLight(r.hit,limits);
@@ -3144,7 +3210,7 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
-        if(!inside(uv)) return float4(extension,1);
+        if(!inside(uv)) return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
@@ -3156,7 +3222,8 @@ R"hlsl(
         if(known.w==0) known=observeReceiver(hit,previous[1],baselineColor,baselineDepth);
         if(known.w>0) {
             [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
-            return float4(lerp(known.rgb,extension,coarse),1);
+            known.rgb=lerp(known.rgb,extension,coarse);
+            return float4(independent?rememberLight(r,at,known.rgb,1-coarse,true):known.rgb,1);
         }
     }
     if(!matched) {
@@ -3237,7 +3304,8 @@ R"hlsl(
         }
         // Without a neutral measurement retain the conservative bound
         // on the old eye-only estimate. Never transfer mismatched colour.
-        if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07)) return float4(extension,1);
+        if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07))
+            return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
         return unmatched(int2(p.xy),local,d);
     }
     // Check depth and transparent ownership for every source texel.
@@ -3270,6 +3338,7 @@ R"hlsl(
                     coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
+                if(independent) rgb=rememberLight(r,at,rgb,edgeBlend*(1-coarse),false);
             }
             else alpha=edgeBlend;
         }
@@ -3296,15 +3365,24 @@ R"hlsl(
 // The first of two passes also marks what it finished in a private depth
 // picture. The second pass is the plain program behind a depth test.
 #ifdef LIGHT_FIRST
-struct LightFirst {float4 colour:SV_Target;float depth:SV_Depth;};
+struct LightFirst {float4 colour:SV_Target0;float4 kept:SV_Target1;float depth:SV_Depth;};
 LightFirst ps(float4 p:SV_Position) {
     LightFirst o;
     o.colour=lightEye(p);
+    o.kept=keptNow;
+    if(keepSpare.x>0) o.colour=float4(keptWhy,1);
     o.depth=1;
     return o;
 }
 #else
-float4 ps(float4 p:SV_Position):SV_Target {return lightEye(p);}
+struct LightWhole {float4 colour:SV_Target0;float4 kept:SV_Target1;};
+LightWhole ps(float4 p:SV_Position) {
+    LightWhole o;
+    o.colour=lightEye(p);
+    o.kept=keptNow;
+    if(keepSpare.x>0) o.colour=float4(keptWhy,1);
+    return o;
+}
 #endif
 )hlsl"
 #include "PoseLighting.hlsli"
@@ -3444,6 +3522,106 @@ public:
         neutralPair_.view.Swap(materialSRV_);
         neutralPair_.target.Swap(materialRT_);
         reference_.neutral=neutralPair_.view;
+    }
+    // The light memory of both eyes (src/LightMemory.h). It is read by every
+    // pair and written once per scene, so that a picture carried along is
+    // sampled again 15 times a second and not 90.
+    struct Memory {
+        struct Constants {float axes[3][4]{},tangents[4]{},size[2]{},glide{},fade{},reuse{},spare[3]{};};
+        static_assert(sizeof(Constants)==96);
+        struct Kept {
+            ComPtr<ID3D11ShaderResourceView> light,depth;
+            ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
+        };
+        struct Side {
+            Kept kept[2];
+            unsigned now{};
+            bool known{};
+            Eye eye;
+            FrameInfo info{};
+        } side[2];
+        ComPtr<ID3D11PixelShader> keep;
+        ComPtr<ID3D11BlendState> blend;
+        ComPtr<ID3D11Buffer> constants;
+        ComPtr<ID3D11ShaderResourceView> left;
+        ComPtr<ID3D11RenderTargetView> leftTarget;
+        UINT width{},height{},refused{};
+        // The scene of this pair, how many pairs it has had, and the scene before.
+        unsigned scene{},before{},pairs{};
+    } memory_;
+    bool prepareMemory(UINT w,UINT h) noexcept {
+        auto& m=memory_;
+        if(!m.keep || !m.blend) return false;
+        if(m.width==w && m.height==h) {
+            if(m.left) return true;
+            if(m.refused && --m.refused) return false;
+        }
+        for(auto& s:m.side) s={};
+        m.left.Reset();m.leftTarget.Reset();
+        m.width=w;m.height=h;m.refused=400; // asked again some seconds later
+        const auto make=[&](UINT width,UINT height,DXGI_FORMAT format,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11RenderTargetView>& target) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=width;d.Height=height;d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> t;
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) &&
+                SUCCEEDED(device_->CreateShaderResourceView(t.Get(),nullptr,&view)) &&
+                SUCCEEDED(device_->CreateRenderTargetView(t.Get(),nullptr,&target));
+        };
+        if(!m.constants) {
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(Memory::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device_->CreateBuffer(&b,nullptr,&m.constants))) return false;
+        }
+        for(auto& s:m.side) for(auto& k:s.kept)
+            if(!make((w+1)/2,(h+1)/2,DXGI_FORMAT_R16G16B16A16_FLOAT,k.light,k.lightTarget) ||
+               !make((w+1)/2,(h+1)/2,DXGI_FORMAT_R32G32_FLOAT,k.depth,k.depthTarget)) {for(auto& x:m.side) x={};return false;}
+        if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
+        return true;
+    }
+    // What this eye may read of its last scene. False: nothing fits.
+    bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
+        auto& m=memory_;
+        auto& s=m.side[index];
+        // The time between the two scenes. Pairs can follow each other faster
+        // or slower than the game's pictures.
+        const double age=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
+        CameraDelta delta;
+        if(!s.known || age<0 || age>1.5 || s.info.generation!=f.generation || s.info.width!=f.width ||
+           s.info.height!=f.height || !relativeCamera(f.camera,s.info.camera,delta)) {s.known=false;return false;}
+        // Row vectors: capture now -> capture then (both z forward) -> eye then.
+        const auto* q=s.eye.orientation;
+        const float x=q[0],y=q[1],z=q[2],w=q[3];
+        const float axis[3][3]{{1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w)},
+                               {2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w)},
+                               {2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)}}; // the eye's x, y, z in the capture, z backward
+        for(int a=0;a<3;++a) {
+            const float sign=a==2?-1.f:1.f;
+            const float g[3]{sign*axis[a][0],sign*axis[a][1],-sign*axis[a][2]}; // forward axes
+            for(int k=0;k<3;++k) c.axes[a][k]=delta.rotation[3*k]*g[0]+delta.rotation[3*k+1]*g[1]+delta.rotation[3*k+2]*g[2];
+            c.axes[a][3]=(delta.translation[0]-s.eye.position[0])*g[0]+(delta.translation[1]-s.eye.position[1])*g[1]+
+                         (delta.translation[2]+s.eye.position[2])*g[2];
+        }
+        c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
+        c.size[0]=float((m.width+1)/2);c.size[1]=float((m.height+1)/2);
+        c.glide=std::max(.001f,float(std::exp(-age/.35)));
+        c.fade=float(std::exp(-age/12));
+        return true;
+    }
+    // Same scene, same light: one pair of a scene leaves it, the others only
+    // read. The left eye does so in the first pair of a scene and the right
+    // eye in the second, so that no pair carries both. An eye that missed a
+    // whole scene does not wait.
+    bool leaves(const FrameInfo& f,unsigned index) noexcept {
+        auto& m=memory_;
+        if(!index) {
+            if(m.scene!=f.sequence) {m.before=m.scene;m.scene=f.sequence;m.pairs=0;}
+            else ++m.pairs;
+        }
+        const auto& s=m.side[index];
+        if(!s.known) return true;
+        if(s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs && s.info.generation==f.generation) return false;
+        return !index || m.pairs || s.info.sequence!=m.before;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
         if(!gainPS_) return false;
@@ -3840,6 +4018,204 @@ private:
         frame.observerLight=true;
         return true;
     }
+    bool prepareTrueLight() noexcept {
+        auto& t=true_;
+        if(t.attempted) return t.compare!=nullptr;
+        t.attempted=true;
+        try {
+            t.masks.resize(2*TrueLight::cells);
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(TrueLight::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            check(device_->CreateBuffer(&b,nullptr,&t.constants),"True light constants");
+            b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            b.StructureByteStride=sizeof(Lamp);b.ByteWidth=sizeof(Lamp)*NormalTicket::maxLamps;
+            check(device_->CreateBuffer(&b,nullptr,&t.lamps),"Lamps");
+            b.StructureByteStride=16;b.ByteWidth=16*2*TrueLight::cells;
+            check(device_->CreateBuffer(&b,nullptr,&t.cellBuffer),"Lamp cells");
+            check(device_->CreateShaderResourceView(t.lamps.Get(),nullptr,&t.lampView),"Lamps");
+            check(device_->CreateShaderResourceView(t.cellBuffer.Get(),nullptr,&t.cellView),"Lamp cells");
+            D3D11_SAMPLER_DESC s{};
+            s.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+            s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+            s.ComparisonFunc=D3D11_COMPARISON_LESS_EQUAL;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;
+            const std::vector<float> zero(48);
+            const D3D11_SUBRESOURCE_DATA start{zero.data(),0,0};
+            const std::pair<UINT,UINT> shapes[]{{4,48},{8,24},{4,24}};
+            for(int i=0;i<3;++i) {
+                ComPtr<ID3D11Buffer> buffer;
+                b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+                b.StructureByteStride=shapes[i].first;b.ByteWidth=shapes[i].first*shapes[i].second;
+                check(device_->CreateBuffer(&b,&start,&buffer),"Haze sums");
+                check(device_->CreateUnorderedAccessView(buffer.Get(),nullptr,&t.clear[i]),"Haze sums");
+                if(i==2) check(device_->CreateShaderResourceView(buffer.Get(),nullptr,&t.clearView),"Clear share");
+            }
+            auto count=compile("clearCount","cs_5_0"),resolve=compile("clearResolve","cs_5_0");
+            check(device_->CreateComputeShader(count->GetBufferPointer(),count->GetBufferSize(),nullptr,&t.count),"Haze sums");
+            check(device_->CreateComputeShader(resolve->GetBufferPointer(),resolve->GetBufferSize(),nullptr,&t.resolve),"Clear share");
+            check(device_->CreateSamplerState(&s,&t.compare),"Shadow comparison");
+        } catch(...) {t=TrueLight{};t.attempted=true;}
+        return t.compare!=nullptr;
+    }
+    // The lamps, the sun and the sky of this scene, for both eyes.
+    bool loadTrueLight(ID3D11DeviceContext* ctx,const Sample& frame,const ShineInput& sample) {
+        const auto& f=frame.info;
+        if(!switches::trueLight.on() || !sample.lamps || !sample.lamps->sunKnown || !sample.lamps->lampsKnown ||
+           !sample.light || !sample.field.fits(f.lens.tanX,f.lens.tanY) || !(sample.center[3]>0 && sample.center[3]<=1) || !planes_.valid ||
+           format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) {
+#ifdef GW2VR_RIG
+            if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+                std::fprintf(log,"%llu NONE: switch %d records %d sun %d lamps %d picture %d planes %d\n",
+                    static_cast<unsigned long long>(f.sequence),int(switches::trueLight.on()),int(sample.lamps!=nullptr),
+                    int(sample.lamps && sample.lamps->sunKnown),int(sample.lamps && sample.lamps->lampsKnown),int(sample.light!=nullptr),int(planes_.valid));
+                std::fclose(log);
+            }
+#endif
+            return false;
+        }
+        const auto& t=*sample.lamps;
+        const auto& s=t.sun;
+        const float scale=s[0][0];
+        TrueLight::Constants c;
+        auto row=[](float (&to)[4],const LightField::Row& from) {std::copy(from.begin(),from.end(),to);};
+        row(c.right,sample.field.right);row(c.up,sample.field.up);row(c.forward,sample.field.forward);
+        c.right[3]=39.3700787f;c.up[3]=sample.center[3];c.forward[3]=1;
+        row(c.camera,s[13]);c.camera[3]=float(t.lamps.size());
+        for(int i=0;i<3;++i) {row(c.sky[i],s[50+i]);for(auto& v:c.sky[i]) v*=scale;}
+        row(c.sun,s[53]);row(c.colour,s[54]);for(auto& v:c.colour) v*=scale;
+        row(c.ray,s[55]);
+        // Only maps this shader can address. Without them the sun has no shadows
+        // where the game's camera does not look, as the carried ratio then says.
+        const float cascades=s[14][1];
+        const bool shadows=sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
+        for(int i=0;i<4 && shadows && i<int(cascades);++i) {
+            for(int k=0;k<3;++k) row(c.cascade[3*i+k],s[16+4*i+k]);
+            row(c.centre[i],s[32+i]);
+            c.reach[i]=s[15][i];c.bias[i]=s[4][i];
+        }
+        c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
+        const float tall=float(t.shadowHeight),part=float(SunShadow::farSide);
+        for(int k=0;k<3;++k) row(c.distant[k],s[1+k]);
+        c.atlas[0]=shadows?(tall-part)/tall:1;c.atlas[1]=shadows && t.farShadow?1.f:0.f;
+        if(shadows) {c.atlas[2]=part/t.shadowWidth;c.atlas[3]=part/tall;}
+        c.spread[2]=shadows?cascades:0;c.spread[3]=shadows?1.f:0.f;
+        std::fill(true_.masks.begin(),true_.masks.end(),std::array<uint32_t,4>{});
+        for(int g=0;g<2;++g) {
+            const float size=g?640.f:160.f,half[]{16*size,16*size,8*size};
+            for(int i=0;i<3;++i) c.grid[g][i]=(std::floor(c.camera[i]/size))*size-half[i];
+            c.grid[g][3]=size;
+            for(size_t l=0;l<t.lamps.size();++l) {
+                const auto& lamp=t.lamps[l];
+                int lo[3],hi[3];
+                constexpr int sides[]{32,32,16};
+                for(int i=0;i<3;++i) {
+                    lo[i]=int(std::clamp(std::floor((lamp.position[i]-lamp.reach-c.grid[g][i])/size),0.f,float(sides[i])));
+                    hi[i]=int(std::clamp(std::floor((lamp.position[i]+lamp.reach-c.grid[g][i])/size),-1.f,float(sides[i]-1)));
+                }
+                for(int z=lo[2];z<=hi[2];++z) for(int y=lo[1];y<=hi[1];++y) for(int x=lo[0];x<=hi[0];++x) {
+                    const int at[]{x,y,z};
+                    float away=0;
+                    for(int i=0;i<3;++i) {
+                        const float a=c.grid[g][i]+at[i]*size,d=std::max({a-lamp.position[i],lamp.position[i]-a-size,0.f});
+                        away+=d*d;
+                    }
+                    if(away<lamp.reach*lamp.reach)
+                        true_.masks[g*TrueLight::cells+x+32*(y+32*z)][l>>5]|=1u<<(l&31);
+                }
+            }
+        }
+        ctx->UpdateSubresource(true_.constants.Get(),0,nullptr,&c,0,0);
+        ctx->UpdateSubresource(true_.cellBuffer.Get(),0,nullptr,true_.masks.data(),0,0);
+        if(!t.lamps.empty()) {
+            auto lamps=t.lamps;
+            for(auto& l:lamps) for(auto& v:l.color) v*=scale;
+            const D3D11_BOX box{0,0,0,UINT(lamps.size()*sizeof(Lamp)),1,1};
+            ctx->UpdateSubresource(true_.lamps.Get(),0,&box,lamps.data(),0,0);
+        }
+        true_.shadow=shadows?sample.shadow:nullptr;
+#ifdef GW2VR_RIG
+        if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+            std::fprintf(log,"%llu lamps %zu other %u shadow %d far %d cascades %g ray %.4f %.4f %.4f %.4f colour %.3f\n",
+                static_cast<unsigned long long>(f.sequence),t.lamps.size(),t.otherLamps,int(shadows),int(t.farShadow),cascades,s[55][0],s[55][1],s[55][2],s[55][3],s[54][0]);
+            std::fclose(log);
+        }
+#endif
+        return true;
+    }
+    void bindTrueLight(ID3D11DeviceContext* ctx,bool on,ID3D11ShaderResourceView* seen=nullptr) const {
+        ID3D11Buffer* buffer=on?true_.constants.Get():nullptr;
+        ID3D11ShaderResourceView* views[]{on?true_.lampView.Get():nullptr,on?true_.cellView.Get():nullptr,
+                                          on?true_.shadow.Get():nullptr,seen};
+        ID3D11SamplerState* compare=on?true_.compare.Get():nullptr;
+        ctx->PSSetConstantBuffers(6,1,&buffer);
+        ctx->PSSetShaderResources(42,4,views);
+        ID3D11ShaderResourceView* clear=on?true_.clearView.Get():nullptr;
+        ctx->PSSetShaderResources(46,1,&clear);
+        ctx->PSSetSamplers(11,1,&compare);
+    }
+    // Once per scene, before anything is lit by the lamps.
+    void measureHaze(ID3D11DeviceContext* ctx,const Sample& frame,ID3D11ShaderResourceView* z,ID3D11ShaderResourceView* light,const Constants& own) {
+        auto& t=true_;
+        const auto& f=frame.info;
+        auto data=own;
+        data.mode=t.counted && t.generation==f.generation;
+        t.counted=true;t.generation=f.generation;
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+        ID3D11Buffer* buffers[]{constants_.Get(),t.constants.Get()};
+        ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
+        ID3D11UnorderedAccessView* output[]{t.clear[0].Get(),t.clear[1].Get(),t.clear[2].Get()};
+        ctx->CSSetConstantBuffers(0,1,&buffers[0]);
+        ctx->CSSetConstantBuffers(6,1,&buffers[1]);
+        ctx->CSSetShaderResources(0,3,input);
+        ctx->CSSetShaderResources(10,1,materialSRV_.GetAddressOf());
+        ctx->CSSetShaderResources(45,1,&light);
+        ctx->CSSetUnorderedAccessViews(0,3,output,nullptr);
+        ctx->CSSetShader(t.count.Get(),nullptr,0);
+        ctx->Dispatch((f.width+63)/64,(f.height+63)/64,1);
+        ctx->CSSetShader(t.resolve.Get(),nullptr,0);
+        ctx->Dispatch(1,1,1);
+        ID3D11ShaderResourceView* none[3]{};
+        ID3D11UnorderedAccessView* closed[3]{};
+        ID3D11Buffer* noBuffer=nullptr;
+        ctx->CSSetUnorderedAccessViews(0,3,closed,nullptr);
+        ctx->CSSetShaderResources(0,3,none);
+        ctx->CSSetShaderResources(10,1,none);
+        ctx->CSSetShaderResources(45,1,none);
+        ctx->CSSetConstantBuffers(0,1,&noBuffer);
+        ctx->CSSetConstantBuffers(6,1,&noBuffer);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&own,0,0);
+    }
+    // One picture for both eyes and every pair of a scene.
+    ID3D11ShaderResourceView* steadyPicture(ID3D11DeviceContext* ctx,const Sample& frame) {
+        const auto& f=frame.info;
+        if(!steady_.make || !switches::steadyPicture.on()) return nullptr;
+        if(steady_.width!=f.width || steady_.height!=f.height) {
+            steady_.view.Reset();steady_.output.Reset();steady_.width=f.width;steady_.height=f.height;
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=f.width;d.Height=f.height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> t;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,&t)) ||
+               FAILED(device_->CreateShaderResourceView(t.Get(),nullptr,&steady_.view)) ||
+               FAILED(device_->CreateUnorderedAccessView(t.Get(),nullptr,&steady_.output))) steady_.view.Reset();
+        }
+        if(!steady_.view) return nullptr;
+        ID3D11ShaderResourceView* source[]{frame.world.Get(),frame.depth.Get()};
+        ctx->CSSetShader(steady_.make.Get(),nullptr,0);
+        ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        ctx->CSSetShaderResources(0,2,source);
+        ctx->CSSetUnorderedAccessViews(7,1,steady_.output.GetAddressOf(),nullptr);
+        ctx->Dispatch((f.width+7)/8,(f.height+7)/8,1);
+        ID3D11UnorderedAccessView* noOutput=nullptr;
+        ID3D11ShaderResourceView* noSource[2]{};
+        ID3D11Buffer* noBuffer=nullptr;
+        ctx->CSSetUnorderedAccessViews(7,1,&noOutput,nullptr);
+        ctx->CSSetShaderResources(0,2,noSource);
+        ctx->CSSetConstantBuffers(0,1,&noBuffer);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        return steady_.view.Get();
+    }
 public:
     // One neutral replay from the source camera for each adopted scene.
     // The neutral witness stays at the source pose. The optional light
@@ -3897,11 +4273,27 @@ public:
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
         adaptLight(ctx,frame,z,sample);
         lab::passMark(1);
+        const bool lamps=loadTrueLight(ctx,frame,sample);
+        if(lamps!=true_.last) {
+            // Ratios to the one and to the other material do not mix.
+            archive_.invalidate();
+            for(auto& side:memory_.side) side.known=false;
+            true_.last=lamps;
+        }
+        if(lamps) {
+            measureHaze(ctx,frame,z,sample.light,data);
+            bindTrueLight(ctx,true,sample.light);
+        }
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         measure(ctx);
+        if(lamps) bindTrueLight(ctx,false);
+#ifdef GW2VR_RIG
+        ReferenceDump::write(ctx,{{"material",materialSRV_.Get()},{"eyedepth",z},{"world",frame.world.Get()},
+                                  {"depth",frame.depth.Get()},{"light",sample.light}});
+#endif
         lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
         ctx->PSSetShaderResources(10,1,none);
@@ -3916,6 +4308,11 @@ public:
             reference_.taggedDepth=z;
             retainNeutral();
         }
+        if(planes_.valid) {
+            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+            reference_.steady=steadyPicture(ctx,frame);
+        }
+        reference_.trueLight=lamps;
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
         if(worldFormat==DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -3963,6 +4360,16 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
                   "First general light pass");
         } catch(...) {firstPS_.Reset();}
+        // Optional. Without it every scene is estimated afresh.
+        try {
+            auto keep=compile("keepLight","ps_5_0");
+            check(device->CreatePixelShader(keep->GetBufferPointer(),keep->GetBufferSize(),nullptr,&memory_.keep),"Light memory");
+        } catch(...) {memory_.keep.Reset();}
+        // Optional. Without it the picture is filtered bilinearly.
+        try {
+            auto make=compile("steadyPicture","cs_5_0");
+            check(device->CreateComputeShader(make->GetBufferPointer(),make->GetBufferSize(),nullptr,&steady_.make),"Steady picture");
+        } catch(...) {steady_.make.Reset();}
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -4007,6 +4414,11 @@ public:
         blend.BlendOp=blend.BlendOpAlpha=D3D11_BLEND_OP_ADD;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         check(device->CreateBlendState(&blends,&edgeBlend_),"Lighting edge blend");
+        // The same for the eye, and the light it leaves for later as it is.
+        blends.IndependentBlendEnable=TRUE;
+        blends.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        device->CreateBlendState(&blends,&memory_.blend);
+        blends.IndependentBlendEnable=FALSE;blends.RenderTarget[1]={};
         blend.SrcBlend=D3D11_BLEND_ONE;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
         check(device->CreateBlendState(&blends,&effectBlend_),"Translucent layer blend");
@@ -4875,6 +5287,7 @@ public:
             replayLights.restore(data.archive,archive,data.sceneOrigin[3]);
 #endif
         } else archive_.invalidate();
+        const bool steady=planes && reference_.steady;
         const bool scatter=recover && dense && uint64_t(f.width)*f.height<=4096u*4096 && prepareCoverage(w,h);
         if(carryLight && scatter) data.flags|=1024u;
         // A fresh scene can briefly show its original pose. Keep the
@@ -4902,6 +5315,8 @@ public:
         ctx->VSSetShader(vs_.Get(),nullptr,0);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        const bool memory=carryLight && planes && eyeIndex<2 && switches::lightMemory.on() && prepareMemory(w,h);
+        if(!memory && eyeIndex<2) memory_.side[eyeIndex].known=false;
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),eyeDepth};
         ID3D11ShaderResourceView* none[4]{};
         if(carryLight) {
@@ -5041,7 +5456,31 @@ public:
             ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
         }
         ctx->RSSetViewports(1,&viewport);
-        ctx->OMSetRenderTargets(1,&rt,nullptr);
+        // With the memory of this eye, and once per scene its next one.
+        ID3D11RenderTargetView* lit[2]{rt,nullptr};
+        bool leave=false;
+        if(memory) {
+            Memory::Constants kept;
+            leave=leaves(f,eyeIndex);
+            const bool known=recall(f,eyeIndex,kept);
+            if(!known) {kept={};leave=true;}
+            kept.reuse=leave?0.f:1.f;
+            kept.spare[0]=switches::plainLight.on()?0.f:1.f;
+            kept.spare[1]=1;
+            ctx->UpdateSubresource(memory_.constants.Get(),0,nullptr,&kept,0,0);
+            ctx->PSSetConstantBuffers(1,1,memory_.constants.GetAddressOf());
+            const auto& side=memory_.side[eyeIndex];
+            ID3D11ShaderResourceView* before[]{side.kept[side.now].light.Get(),side.kept[side.now].depth.Get()};
+            if(known) ctx->PSSetShaderResources(38,2,before);
+            if(leave) {
+                constexpr float nothing[4]{};
+                lit[1]=memory_.leftTarget.Get();
+                ctx->ClearRenderTargetView(lit[1],nothing);
+                ctx->OMSetBlendState(memory_.blend.Get(),nullptr,~0u);
+            }
+        }
+        const UINT litCount=leave?2:1;
+        ctx->OMSetRenderTargets(litCount,lit,nullptr);
         bool before=opaquePS_ && (data.flags&4096u)!=0;
 #ifdef GW2VR_COMPARE_LIGHTING
         usedOpaqueLighting=before=before && !useGeneralLighting;
@@ -5051,6 +5490,9 @@ public:
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
+        if(steady) ctx->PSSetShaderResources(41,1,reference_.steady.GetAddressOf());
+        const bool lamps=planes && reference_.trueLight;
+        if(lamps) bindTrueLight(ctx,true);
         // A scene without a draw that reads the picture behind it (no water,
         // no glass) is lit by the general program: two passes there as well.
         // Only where the leading pass can leave a pixel on purpose (flag 512).
@@ -5063,7 +5505,7 @@ public:
             // pixel; both vertex programs draw at depth 0, so the second pass
             // ("equal") reaches only what the first left.
             ctx->ClearDepthStencilView(rest,D3D11_CLEAR_DEPTH,0,0);
-            ctx->OMSetRenderTargets(1,&rt,rest);
+            ctx->OMSetRenderTargets(litCount,lit,rest);
             ctx->OMSetDepthStencilState(restMark_.Get(),0);
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
@@ -5076,6 +5518,28 @@ public:
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else shadeEye(ctx);
+        if(memory) {
+            ID3D11Buffer* noBuffer=nullptr;
+            ctx->PSSetShaderResources(38,2,none);
+            ctx->PSSetConstantBuffers(1,1,&noBuffer);
+            if(leave) {
+                auto& side=memory_.side[eyeIndex];
+                auto& next=side.kept[side.now^=1];
+                ID3D11RenderTargetView* to[]{next.lightTarget.Get(),next.depthTarget.Get()};
+                const D3D11_VIEWPORT half{0,0,float((w+1)/2),float((h+1)/2),0,1};
+                ctx->OMSetRenderTargets(2,to,nullptr);
+                ctx->OMSetBlendState(nullptr,nullptr,~0u);
+                ctx->RSSetViewports(1,&half);
+                ctx->PSSetShader(memory_.keep.Get(),nullptr,0);
+                ctx->PSSetShaderResources(40,1,memory_.left.GetAddressOf());
+                ctx->Draw(3,0);
+                ctx->PSSetShaderResources(40,1,none);
+                ctx->RSSetViewports(1,&viewport);
+                side.eye=eye;side.info=f;side.known=true;
+                if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
+            }
+            ctx->OMSetRenderTargets(1,&rt,nullptr);
+        }
 #ifdef GW2VR_FRAME_AUDIT
         if(actors.beforeTransport) actors.beforeTransport();
         if(actors.directOnly) {
@@ -5108,6 +5572,8 @@ public:
             ctx->PSSetShaderResources(26,1,none);
         }
         if(decoded) ctx->PSSetShaderResources(25,1,none);
+        if(steady) ctx->PSSetShaderResources(41,1,none);
+        if(lamps) bindTrueLight(ctx,false);
         if(carryLight) ctx->PSSetShaderResources(13,4,none);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,none);
         if(dome_.active) ctx->PSSetShaderResources(6,1,none);

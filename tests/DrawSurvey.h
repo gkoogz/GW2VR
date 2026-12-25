@@ -4,6 +4,7 @@
 #include "CaptureRing.h"
 #include "../src/host/Abi.h"
 #include "VertexSignature.h"
+#include "LightDump.h"
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
 #include "HudQuads.h"
@@ -38,6 +39,9 @@ using CreateLayout = HRESULT (STDMETHODCALLTYPE*)(ID3D11Device*,const D3D11_INPU
 inline CreateLayout originalLayout{};
 inline void* layoutAddress{};
 inline vr::CaptureRing batch;
+#ifdef GW2VR_RIG
+inline vr::LightDump lightDump;
+#endif
 inline std::atomic<unsigned> captureErrors{};
 inline void* drawAddress{};
 inline void* createAddress{};
@@ -213,6 +217,9 @@ inline HRESULT STDMETHODCALLTYPE create(ID3D11Device* device,const void* src,SIZ
 #ifdef GW2VR_LAB
         if(vr::ledger::observer) vr::ledger::observer->program(*vs,src,len);
 #endif
+#ifdef GW2VR_RIG
+        lightDump.program(*vs,src,len);
+#endif
         if(++inspected>4096) return hr;
         batch.program(*vs,src,len);
         if(reflect(src,len)) {
@@ -228,6 +235,9 @@ inline HRESULT STDMETHODCALLTYPE pixel(ID3D11Device* device,const void* src,SIZE
     if(device==watching.load() && SUCCEEDED(hr) && ps && *ps && !link) try {
 #ifdef GW2VR_LAB
         if(vr::ledger::observer) vr::ledger::observer->program(*ps,src,bytes);
+#endif
+#ifdef GW2VR_RIG
+        lightDump.program(*ps,src,bytes);
 #endif
         batch.pixel(*ps,src,bytes);
     } catch(...) { ++captureErrors; }
@@ -251,6 +261,9 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         if(!afterOpaque && batch.ready()) {Drawing scope;batch.pickup(c);}
         if(direct && phase!=Phase::Color) return false;
         Drawing scope;
+#ifdef GW2VR_RIG
+        try {lightDump.draw(c,n,first,base,copies);} catch(...) {++captureErrors;}
+#endif
         if(phase==Phase::Off && !afterOpaque) batch.nextDraw(c);
         if(retry && phase==Phase::Off && !afterOpaque && !copies && n==4 && linearDepth(c)) {
             const auto attempt=retry;
@@ -294,8 +307,11 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         if(phase!=Phase::Color) return false;
 #ifdef GW2VR_LAB
         try {batch.observeMarks(c,width,height,n,direct);} catch(...) {++captureErrors;}
-        if(n==3 && !copies && !afterOpaque) {
-            try { batch.directional(c,width,height); } catch(...) { ++captureErrors; }
+        if(!copies && !afterOpaque) {
+            try {
+                batch.lamp(c);
+                if(n==3) batch.directional(c,width,height);
+            } catch(...) { ++captureErrors; }
         }
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))

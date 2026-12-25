@@ -86,7 +86,8 @@ class LightPublisher {
         catch(...) { return false; }
         handle->width=desc.Width;
         handle->height=desc.Height;
-        if(desc.Format!=DXGI_FORMAT_R32G32_FLOAT && desc.Format!=DXGI_FORMAT_R32_FLOAT)
+        if(desc.Format!=DXGI_FORMAT_R32G32_FLOAT && desc.Format!=DXGI_FORMAT_R32_FLOAT &&
+           desc.Format!=DXGI_FORMAT_R16_UNORM)
             desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         handle->format=desc.Format;
         if(desc.Format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,desc.Width,desc.Height)) return false;
@@ -140,12 +141,20 @@ public:
                d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
                d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;
     }
+    // Only the private output of SunShadow.
+    static bool sunMap(const D3D11_TEXTURE2D_DESC& d) {
+        return d.Format==DXGI_FORMAT_R16_UNORM && d.Width>=64 && d.Width<=8192 && d.Height>=64 && d.Height<=8192 &&
+               d.MipLevels==1 && d.ArraySize==1 && d.SampleDesc.Count==1 && !d.SampleDesc.Quality &&
+               d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
+               d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;
+    }
     std::shared_ptr<LightTicket> publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* input,
                                           DXGI_FORMAT requested=DXGI_FORMAT_B8G8R8A8_UNORM) {
         if(disabled_ || !ctx || !input || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
         D3D11_TEXTURE2D_DESC desc{};
         input->GetDesc(&desc);
         if(requested==DXGI_FORMAT_R32G32_FLOAT ? !atlas(desc) :
+           requested==DXGI_FORMAT_R16_UNORM ? !sunMap(desc) :
            requested==DXGI_FORMAT_R32_FLOAT ? !scalar(desc) : !eligible(14,requested,desc))return {};
         ComPtr<ID3D11Device> device,owner;
         ctx->GetDevice(&device);
@@ -258,7 +267,7 @@ public:
         const auto& handle=*ticket->handle;
         if(!handle.value || handle.width!=w || handle.height!=h || handle.format!=format ||
            (format!=DXGI_FORMAT_B8G8R8A8_UNORM && format!=DXGI_FORMAT_R32G32_FLOAT &&
-            format!=DXGI_FORMAT_R32_FLOAT)) return false;
+            format!=DXGI_FORMAT_R32_FLOAT && format!=DXGI_FORMAT_R16_UNORM)) return false;
         auto expected=LightTicket::fresh;
         if(!ticket->state.compare_exchange_strong(expected,LightTicket::reading)) return false;
         auto fail=[&]{ticket->state.store(LightTicket::failed);return false;};
@@ -285,6 +294,11 @@ public:
         if(format==DXGI_FORMAT_R32_FLOAT) {
             UINT flags{};
             if(w!=h || w<64 || w>2048 || FAILED(device->CheckFormatSupport(format,&flags)) ||
+               !(flags&D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON))return fail();
+        }
+        if(format==DXGI_FORMAT_R16_UNORM) {
+            UINT flags{};
+            if(FAILED(device->CheckFormatSupport(format,&flags)) ||
                !(flags&D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON))return fail();
         }
         if(format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,w,h)) return fail();
