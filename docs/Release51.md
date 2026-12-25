@@ -1,3 +1,9 @@
+# 0.9.51.4
+
+Checked in the running game with a simulated headset, not yet on a real one.
+
+- **A still world stays still when you turn your head.** In some sessions the whole picture jumped by a small step while the camera turned, until you closed the game. The add-on measures the scale of the game once when a world opens. A slightly wrong result switched off the correction of the camera for the whole session.
+
 # 0.9.51.3
 
 Checked in the running game with a simulated headset, not yet on a real one.
