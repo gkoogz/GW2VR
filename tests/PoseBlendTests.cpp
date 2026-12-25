@@ -250,6 +250,8 @@ void group() {
             if((n>1 && n<5) || n==7 || n==8) smooth+=blend.report().blended==3;
             if(n==5 || n==6 || n==9 || n==10) stepped+=blend.report().blended==1;
             if(n==12) expect(blend.report().blended==2,"One restless part took the motion from all others");
+            // Stepped to the new pose, he is at its moment and not on the way.
+            if(n==5 || n==6) expect(std::abs(blend.content()-ms)<.001,"The clock says he glides though he stands at the new pose");
         }
     }
     std::printf("Runner at 14 m/s. Body and sword from the seat %.4f m, whole groups %u, stepped together %u.\n",worst,smooth,stepped);
@@ -288,6 +290,80 @@ void group() {
     expect(n>=6 && std::abs(sway[0]/n-tick)<.003 && sway[1]/n<.002,"The tick between feet and draws isn't seen");
 }
 // Ten game frames with known ends. Each is counted once and in one place.
+// A runner. His limbs turn eight to fifteen degrees between two poses, each about
+// an axis of its own, and so does the weapon on his back. The next pose arrives
+// while he is still on the way to the last, so what is on display is a mixture of
+// two, for many poses in a row. He must glide into every one of them, nothing may
+// jump on display, and another body in his place must still not be glided into.
+void runner() {
+    const auto view=camera({0,2,-4},0,0);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    auto turned=[](unsigned seed,float a) {
+        // Rows of a rotation about an axis that no coordinate axis lies on.
+        const float x=.36f+.1f*(seed%3),y=.48f-.07f*(seed%4),z=std::sqrt(1-x*x-y*y),c=std::cos(a),s=std::sin(a),k=1-c;
+        return std::array<Point,3>{Point{c+x*x*k,x*y*k-z*s,x*z*k+y*s},Point{y*x*k+z*s,c+y*y*k,y*z*k-x*s},Point{z*x*k-y*s,z*y*k+x*s,c+z*z*k}};
+    };
+    constexpr float degree=.0174532925f;
+    auto make=[&](unsigned ordinal,double ms,float angle,float apart) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->camera=view;f->player.valid=true;f->player.position[0]=.0098f*float(ms-1000);f->clock=ms;f->time=uint64_t(ms);
+        f->scene=1;f->ordinal=ordinal;
+        const Point feet=Point::read(f->player.position);
+        auto body=constants({at(feet),0,1,false},view);
+        for(unsigned j=0;j<5;++j) {
+            const auto r=turned(j,angle*(j%2?-1.f:1.f)*(1+.1f*j));
+            const float place[]{8.f*j+1+6*std::sin(angle)+apart,10.f*j+4+6*std::cos(angle),2.f};
+            float m[12];
+            for(int i=0;i<3;++i) {r[i].write(m+4*i);m[4*i+3]=place[i];}
+            std::memcpy(body.data()+(28+16*j)*4,m,sizeof m);
+        }
+        expect(f->place(1,body.data(),UINT(body.size())),"Runner fixture");
+        const auto r=turned(1,angle);
+        std::vector<float> spear(20);
+        project({r[0],r[1],r[2],feet+Point{0,1.2f,.2f}},view,spear.data(),false);
+        spear[16]=.5f;
+        std::vector<uint8_t> bytes(spear.size()*4);std::memcpy(bytes.data(),spear.data(),bytes.size());
+        expect(f->place(2,bytes.data(),UINT(bytes.size())),"Spear fixture");
+        return f;
+    };
+    AnimationFeed feed;feed.scene=1;feed.reference=clip;feed.sorted=true;
+    feed.member[1]=feed.member[2]=2;feed.selected[1]=feed.selected[2]=1;
+    for(const float step:{8.f,15.f}) {
+        PoseBlend blend;
+        std::shared_ptr<const AnimationFrame> f;
+        double nextPose=1000,lastContent=0;
+        unsigned n=0,poses=0,glided=0,stopped=0,pairs=0,stood=0,why[PoseBlend::whys]{};
+        float last=0,jump=0,most=0;
+        for(double t=1030;t<2400;t+=24.4) {
+            const auto before=f;
+            while(nextPose<=t-30) {++n;f=make(n,nextPose,step*degree*n,0);nextPose+=n%3?24:38;}
+            WalkAvatar seat=f->player;
+            blend.step(feed,f,view,same,t,&seat);
+            stopped+=blend.report().stopped;
+            for(unsigned k=0;k<PoseBlend::whys;++k) why[k]+=blend.report().why[k];
+            if(f!=before && before) {++poses;glided+=blend.report().blended==2;}
+            auto data=f->data;
+            if(blend.blending()) blend.write(data.data(),nullptr,1);
+            // How the third joint stands to the body, in inches.
+            float x;std::memcpy(&x,data.data()+f->rows[1].first+(28+16*2+3)*4,4);
+            if(t>1200) {jump=std::max(jump,std::abs(x-last));++pairs;stood+=!(blend.content()>lastContent);}
+            last=x;lastContent=blend.content();
+        }
+        // The way of that joint in one pair at even speed.
+        most=6*step*degree*24.4f/28.7f;
+        std::printf("Runner, joints turn %.0f degrees between poses: glided into %u of %u, one part stopped all %u times (joints %u, no place %u). He stood still in %u of %u pairs. Largest step of a joint %.2f inches, even motion has %.2f.\n",
+                    step,glided,poses,stopped,why[PoseBlend::Joints],why[PoseBlend::Place],stood,pairs,jump,most);
+        expect(poses>30 && glided==poses && !stopped,"A runner stops gliding because his joints turn");
+        expect(!stood,"He stood still or went back between two pairs");
+        expect(jump<1.7f*most,"A joint jumps on display");
+        // Two metres further along is no pose of the same body a moment later.
+        const auto other=make(n+1,nextPose,step*degree*(n+1),2*68.f);
+        WalkAvatar seat=other->player;
+        blend.step(feed,other,view,same,nextPose+30,&seat);
+        expect(blend.report().why[PoseBlend::Joints]==1 && blend.report().stopped==1 && blend.report().halt[PoseBlend::Joints]==1 && !blend.report().blended,
+               "Another body in his place was glided into");
+    }
+}
 void fates() {
     using J=PoseJournal;
     J journal;
@@ -569,6 +645,7 @@ int main() try {
     expect(b[2]<.35*a[2],"Walking is not even");
     pieces();
     group();
+    runner();
     std::puts("PASS: even motion between poses, body and mount on the seat, integers, scene changes, coats and teleports.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}

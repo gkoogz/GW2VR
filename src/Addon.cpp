@@ -734,8 +734,9 @@ struct Addon {
                 if(unsigned n=m.alone+m.stopped;true) {
                     for(unsigned w:m.why) n+=w;
                     if(n) {
-                        std::snprintf(line,sizeof line,"Player gliding %u. Parts of his that did not glide into a new pose: new %u, size %u, no place %u, far %u, turned %u, joints %u, cloth size %u, cloth far %u. Left alone %u, poses where one stopped all %u.",
-                            windowStats.serial,m.why[0],m.why[1],m.why[2],m.why[3],m.why[4],m.why[5],m.why[6],m.why[7],m.alone,m.stopped);
+                        std::snprintf(line,sizeof line,"Player gliding %u. Parts of his that did not glide into a new pose: new %u, size %u, no place %u, far %u, turned %u, joints %u, cloth size %u, cloth far %u. Left alone %u, poses where one stopped all %u, by the same reasons %u/%u/%u/%u/%u/%u/%u/%u.",
+                            windowStats.serial,m.why[0],m.why[1],m.why[2],m.why[3],m.why[4],m.why[5],m.why[6],m.why[7],m.alone,m.stopped,
+                            m.halt[0],m.halt[1],m.halt[2],m.halt[3],m.halt[4],m.halt[5],m.halt[6],m.halt[7]);
                         api->Log(LOGL_INFO,title,line);
                     }
                 }

@@ -197,8 +197,9 @@ struct MotionEvidence {
     // His own parts that did not glide into a new pose, by PoseBlend::Why,
     // those left to themselves, and the poses in which one stopped the rest.
     unsigned why[8]{},alone{},stopped{};
+    unsigned halt[8]{}; // the same reasons, of the part that stopped the rest
     void add(const MotionEvidence& m) noexcept {
-        for(unsigned i=0;i<8;++i) why[i]+=m.why[i];
+        for(unsigned i=0;i<8;++i) {why[i]+=m.why[i];halt[i]+=m.halt[i];}
         alone+=m.alone;stopped+=m.stopped;
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
