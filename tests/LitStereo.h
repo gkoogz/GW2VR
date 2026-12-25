@@ -15,6 +15,7 @@
 #include "LensBands.h"
 #include "SkyTiles.h"
 #include "LiveSwitch.h"
+#include "LightMemory.h"
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "HiddenJoin.h"
@@ -2873,6 +2874,7 @@ float3 joinMeasured(int2 at,float d,Receiver r,float2 uv,float z,float2 dz,float
     return estimate*lerp(1,ratio,strength*total/(total+.1));
 }
 )hlsl"
+#include "LightMemory.hlsli"
 R"hlsl(
 // The game has a finite far clip. Our reverse projection is infinite.
 // Beyond the last illuminated receiver, prefer light at the same radial
@@ -2896,6 +2898,7 @@ float4 distantLight(float3 hit,out float4 limits) {
     return air;
 }
 float4 lightEye(float4 p) {
+    keptNow=0;
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
     // Around the lens axis, not the middle of the picture: a headset's eye
@@ -3144,7 +3147,7 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
-        if(!inside(uv)) return float4(extension,1);
+        if(!inside(uv)) return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
@@ -3156,7 +3159,8 @@ R"hlsl(
         if(known.w==0) known=observeReceiver(hit,previous[1],baselineColor,baselineDepth);
         if(known.w>0) {
             [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
-            return float4(lerp(known.rgb,extension,coarse),1);
+            known.rgb=lerp(known.rgb,extension,coarse);
+            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,known.rgb,1-coarse):known.rgb,1);
         }
     }
     if(!matched) {
@@ -3237,7 +3241,8 @@ R"hlsl(
         }
         // Without a neutral measurement retain the conservative bound
         // on the old eye-only estimate. Never transfer mismatched colour.
-        if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07)) return float4(extension,1);
+        if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07))
+            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0):extension,1);
         return unmatched(int2(p.xy),local,d);
     }
     // Check depth and transparent ownership for every source texel.
@@ -3270,6 +3275,7 @@ R"hlsl(
                     coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
+                if(independent) rgb=rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,rgb,edgeBlend*(1-coarse));
             }
             else alpha=edgeBlend;
         }
@@ -3296,15 +3302,22 @@ R"hlsl(
 // The first of two passes also marks what it finished in a private depth
 // picture. The second pass is the plain program behind a depth test.
 #ifdef LIGHT_FIRST
-struct LightFirst {float4 colour:SV_Target;float depth:SV_Depth;};
+struct LightFirst {float4 colour:SV_Target0;float4 kept:SV_Target1;float depth:SV_Depth;};
 LightFirst ps(float4 p:SV_Position) {
     LightFirst o;
     o.colour=lightEye(p);
+    o.kept=keptNow;
     o.depth=1;
     return o;
 }
 #else
-float4 ps(float4 p:SV_Position):SV_Target {return lightEye(p);}
+struct LightWhole {float4 colour:SV_Target0;float4 kept:SV_Target1;};
+LightWhole ps(float4 p:SV_Position) {
+    LightWhole o;
+    o.colour=lightEye(p);
+    o.kept=keptNow;
+    return o;
+}
 #endif
 )hlsl"
 #include "PoseLighting.hlsli"
@@ -3444,6 +3457,100 @@ public:
         neutralPair_.view.Swap(materialSRV_);
         neutralPair_.target.Swap(materialRT_);
         reference_.neutral=neutralPair_.view;
+    }
+    // The light memory of both eyes (src/LightMemory.h). It is read by every
+    // pair and written once per scene, so that a picture carried along is
+    // sampled again 15 times a second and not 90.
+    struct Memory {
+        struct Constants {float axes[3][4]{},tangents[4]{},size[2]{},glide{},fade{};};
+        static_assert(sizeof(Constants)==80);
+        struct Kept {
+            ComPtr<ID3D11ShaderResourceView> light,depth;
+            ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
+        };
+        struct Side {
+            Kept kept[2];
+            unsigned now{};
+            bool known{};
+            Eye eye;
+            FrameInfo info{};
+            double at{};
+        } side[2];
+        ComPtr<ID3D11PixelShader> keep;
+        ComPtr<ID3D11BlendState> blend;
+        ComPtr<ID3D11Buffer> constants;
+        ComPtr<ID3D11ShaderResourceView> left;
+        ComPtr<ID3D11RenderTargetView> leftTarget;
+        UINT width{},height{},refused{};
+        double pairAt{};
+    } memory_;
+    static double seconds() noexcept {
+        LARGE_INTEGER f,t;
+        QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t);
+        return double(t.QuadPart)/double(f.QuadPart);
+    }
+    bool prepareMemory(UINT w,UINT h) noexcept {
+        auto& m=memory_;
+        if(!m.keep || !m.blend) return false;
+        if(m.width==w && m.height==h) {
+            if(m.left) return true;
+            if(m.refused && --m.refused) return false;
+        }
+        for(auto& s:m.side) s={};
+        m.left.Reset();m.leftTarget.Reset();
+        m.width=w;m.height=h;m.refused=400; // asked again some seconds later
+        const auto make=[&](UINT width,UINT height,DXGI_FORMAT format,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11RenderTargetView>& target) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=width;d.Height=height;d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> t;
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) &&
+                SUCCEEDED(device_->CreateShaderResourceView(t.Get(),nullptr,&view)) &&
+                SUCCEEDED(device_->CreateRenderTargetView(t.Get(),nullptr,&target));
+        };
+        if(!m.constants) {
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(Memory::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device_->CreateBuffer(&b,nullptr,&m.constants))) return false;
+        }
+        for(auto& s:m.side) for(auto& k:s.kept)
+            if(!make((w+1)/2,(h+1)/2,DXGI_FORMAT_R16G16B16A16_FLOAT,k.light,k.lightTarget) ||
+               !make((w+1)/2,(h+1)/2,DXGI_FORMAT_R32_FLOAT,k.depth,k.depthTarget)) {for(auto& x:m.side) x={};return false;}
+        if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
+        return true;
+    }
+    // What this eye may read of its last scene. False: nothing fits.
+    bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
+        auto& m=memory_;
+        auto& s=m.side[index];
+        if(!index) m.pairAt=seconds();
+        const double age=m.pairAt-s.at;
+        CameraDelta delta;
+        if(!s.known || age<0 || age>1.5 || s.info.generation!=f.generation || s.info.width!=f.width ||
+           s.info.height!=f.height || !relativeCamera(f.camera,s.info.camera,delta)) {s.known=false;return false;}
+        // Row vectors: capture now -> capture then (both z forward) -> eye then.
+        const auto* q=s.eye.orientation;
+        const float x=q[0],y=q[1],z=q[2],w=q[3];
+        const float axis[3][3]{{1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w)},
+                               {2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w)},
+                               {2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)}}; // the eye's x, y, z in the capture, z backward
+        for(int a=0;a<3;++a) {
+            const float sign=a==2?-1.f:1.f;
+            const float g[3]{sign*axis[a][0],sign*axis[a][1],-sign*axis[a][2]}; // forward axes
+            for(int k=0;k<3;++k) c.axes[a][k]=delta.rotation[3*k]*g[0]+delta.rotation[3*k+1]*g[1]+delta.rotation[3*k+2]*g[2];
+            c.axes[a][3]=(delta.translation[0]-s.eye.position[0])*g[0]+(delta.translation[1]-s.eye.position[1])*g[1]+
+                         (delta.translation[2]+s.eye.position[2])*g[2];
+        }
+        c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
+        c.size[0]=float((m.width+1)/2);c.size[1]=float((m.height+1)/2);
+        c.glide=std::max(.001f,float(std::exp(-age/.35)));
+        c.fade=float(std::exp(-age/8));
+        return true;
+    }
+    // Same scene, same light: only the first pair of a scene leaves one.
+    bool leaves(const FrameInfo& f,unsigned index) const noexcept {
+        const auto& s=memory_.side[index];
+        return !s.known || s.info.sequence!=f.sequence || s.info.capturedMs!=f.capturedMs;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
         if(!gainPS_) return false;
@@ -3963,6 +4070,11 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
                   "First general light pass");
         } catch(...) {firstPS_.Reset();}
+        // Optional. Without it every scene is estimated afresh.
+        try {
+            auto keep=compile("keepLight","ps_5_0");
+            check(device->CreatePixelShader(keep->GetBufferPointer(),keep->GetBufferSize(),nullptr,&memory_.keep),"Light memory");
+        } catch(...) {memory_.keep.Reset();}
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -4007,6 +4119,11 @@ public:
         blend.BlendOp=blend.BlendOpAlpha=D3D11_BLEND_OP_ADD;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
         check(device->CreateBlendState(&blends,&edgeBlend_),"Lighting edge blend");
+        // The same for the eye, and the light it leaves for later as it is.
+        blends.IndependentBlendEnable=TRUE;
+        blends.RenderTarget[1].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+        device->CreateBlendState(&blends,&memory_.blend);
+        blends.IndependentBlendEnable=FALSE;blends.RenderTarget[1]={};
         blend.SrcBlend=D3D11_BLEND_ONE;
         blend.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|D3D11_COLOR_WRITE_ENABLE_BLUE;
         check(device->CreateBlendState(&blends,&effectBlend_),"Translucent layer blend");
@@ -4902,6 +5019,8 @@ public:
         ctx->VSSetShader(vs_.Get(),nullptr,0);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
+        const bool memory=carryLight && planes && eyeIndex<2 && switches::lightMemory.on() && prepareMemory(w,h);
+        if(!memory && eyeIndex<2) memory_.side[eyeIndex].known=false;
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),eyeDepth};
         ID3D11ShaderResourceView* none[4]{};
         if(carryLight) {
@@ -5041,7 +5160,28 @@ public:
             ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
         }
         ctx->RSSetViewports(1,&viewport);
-        ctx->OMSetRenderTargets(1,&rt,nullptr);
+        // With the memory of this eye, and once per scene its next one.
+        ID3D11RenderTargetView* lit[2]{rt,nullptr};
+        bool leave=false;
+        if(memory) {
+            Memory::Constants kept;
+            leave=leaves(f,eyeIndex);
+            const bool known=recall(f,eyeIndex,kept);
+            if(!known) {kept={};leave=true;}
+            ctx->UpdateSubresource(memory_.constants.Get(),0,nullptr,&kept,0,0);
+            ctx->PSSetConstantBuffers(1,1,memory_.constants.GetAddressOf());
+            const auto& side=memory_.side[eyeIndex];
+            ID3D11ShaderResourceView* before[]{side.kept[side.now].light.Get(),side.kept[side.now].depth.Get()};
+            if(known) ctx->PSSetShaderResources(38,2,before);
+            if(leave) {
+                constexpr float nothing[4]{};
+                lit[1]=memory_.leftTarget.Get();
+                ctx->ClearRenderTargetView(lit[1],nothing);
+                ctx->OMSetBlendState(memory_.blend.Get(),nullptr,~0u);
+            }
+        }
+        const UINT litCount=leave?2:1;
+        ctx->OMSetRenderTargets(litCount,lit,nullptr);
         bool before=opaquePS_ && (data.flags&4096u)!=0;
 #ifdef GW2VR_COMPARE_LIGHTING
         usedOpaqueLighting=before=before && !useGeneralLighting;
@@ -5063,7 +5203,7 @@ public:
             // pixel; both vertex programs draw at depth 0, so the second pass
             // ("equal") reaches only what the first left.
             ctx->ClearDepthStencilView(rest,D3D11_CLEAR_DEPTH,0,0);
-            ctx->OMSetRenderTargets(1,&rt,rest);
+            ctx->OMSetRenderTargets(litCount,lit,rest);
             ctx->OMSetDepthStencilState(restMark_.Get(),0);
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
@@ -5076,6 +5216,28 @@ public:
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else shadeEye(ctx);
+        if(memory) {
+            ID3D11Buffer* noBuffer=nullptr;
+            ctx->PSSetShaderResources(38,2,none);
+            ctx->PSSetConstantBuffers(1,1,&noBuffer);
+            if(leave) {
+                auto& side=memory_.side[eyeIndex];
+                auto& next=side.kept[side.now^=1];
+                ID3D11RenderTargetView* to[]{next.lightTarget.Get(),next.depthTarget.Get()};
+                const D3D11_VIEWPORT half{0,0,float((w+1)/2),float((h+1)/2),0,1};
+                ctx->OMSetRenderTargets(2,to,nullptr);
+                ctx->OMSetBlendState(nullptr,nullptr,~0u);
+                ctx->RSSetViewports(1,&half);
+                ctx->PSSetShader(memory_.keep.Get(),nullptr,0);
+                ctx->PSSetShaderResources(40,1,memory_.left.GetAddressOf());
+                ctx->Draw(3,0);
+                ctx->PSSetShaderResources(40,1,none);
+                ctx->RSSetViewports(1,&viewport);
+                side.eye=eye;side.info=f;side.at=memory_.pairAt;side.known=true;
+                if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
+            }
+            ctx->OMSetRenderTargets(1,&rt,nullptr);
+        }
 #ifdef GW2VR_FRAME_AUDIT
         if(actors.beforeTransport) actors.beforeTransport();
         if(actors.directOnly) {
