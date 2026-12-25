@@ -779,6 +779,12 @@ struct Addon {
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
                 api->Log(LOGL_INFO,title,line);
             }
+            if(const auto& n=lab::outlineCounts;n[0].load() || n[6].load()) {
+                char line[320];
+                std::snprintf(line,sizeof line,"Outline under the pointer, since the start: scenes measured %u, line taken off in %u, eyes given their own %u. Last figure: %u marked pixels, %u explained by its draws, %u draws labelled per eye. Failures %u.",
+                    n[0].load(),n[1].load(),n[2].load(),n[3].load(),n[4].load(),n[5].load(),n[6].load());
+                api->Log(LOGL_INFO,title,line);
+            }
             if(const auto smoothed=lab::edgesSmoothed.load(),refused=lab::edgesRefused.load();smoothed || refused) {
                 std::snprintf(line,sizeof line,"Edges %u. Eye pictures smoothed since the start %llu, of them before enlarging %llu, refused %llu.",
                     windowStats.serial,smoothed,lab::edgesBeforeEnlarging.load(),refused);
