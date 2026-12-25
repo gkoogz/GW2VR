@@ -1356,14 +1356,25 @@ struct LeftOrbit {
     }
 };
 inline LeftOrbit leftOrbit;
+// Ctrl shows names in the game and is held for seconds while the player
+// looks about. A held modifier stopped the head camera 26 times in 50
+// minutes of play, 78 s in all, 12 of them in the middle of a head turn. A
+// drag the game has already taken (our press is down, its cursor hidden)
+// needs no new press, so it can go on under the key. Starting one stays
+// forbidden: that press would be a Ctrl click. A skill key with Ctrl still
+// takes the press away in order (actionEdge), a mouse button too. Alt is
+// left out: its keys arrive as system keys and would not.
+inline bool underCtrl(HWND w) noexcept {
+    return !switches::ctrlRest.on() && w && orbitWindow.load()==w && !releaseQueued && hidden();
+}
 inline bool idleMouse() noexcept {
     if(settleDue || actions.current(gameWindow,GetTickCount64()))return false;
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
     if(manualRecent() || aiming() || turning()) return false;
     for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
-                 VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})
+                 VK_ESCAPE,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
         if(GetAsyncKeyState(key)&0x8000) return false;
-    return true;
+    return !(GetAsyncKeyState(VK_CONTROL)&0x8000) || underCtrl(gameWindow);
 }
 inline void invalidateOrbit() noexcept {
     gazeUntil=0;

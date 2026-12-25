@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <vector>
 static HWND focus{};
-static bool hide{},physicalRight{},physicalLeft{},shiftDown{};
+static bool hide{},physicalRight{},physicalLeft{},shiftDown{},ctrlDown{};
 static unsigned inputs{};
 static LPARAM extra{};
 static HWND fakeFocus(){return focus;}
@@ -17,7 +17,7 @@ static BOOL WINAPI mockPosition(int,int) {++passedThrough;return FALSE;}
 static BOOL fakeInfo(PCURSORINFO c){c->flags=hide?0:CURSOR_SHOWING;c->ptScreenPos=cursorPos;return TRUE;}
 static SHORT fakeKey(int k){
     return ((k==VK_RBUTTON && physicalRight) || (k==VK_LBUTTON && physicalLeft) ||
-            (k==VK_SHIFT && shiftDown))?SHORT(-32768):SHORT(0);
+            (k==VK_SHIFT && shiftDown) || (k==VK_CONTROL && ctrlDown))?SHORT(-32768):SHORT(0);
 }
 static UINT WINAPI mockRead(HRAWINPUT,UINT,LPVOID,PUINT,UINT) {return sizeof(RAWINPUT);}
 static int fakeMetric(int){return 0;}

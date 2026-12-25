@@ -10,6 +10,11 @@ namespace switches {
 // for the game camera again. Off: it presses as soon as the key's own pause
 // is over, as before, and the key's release takes the press away again.
 inline LiveSwitch tapWait{"tap-wait"};
+// A held Ctrl rests the head camera, as before. Off: a camera drag that the
+// game has already taken goes on under the key, and only a new press waits
+// for it to come up. Not yet tried in the game, so the old way is the one
+// a player gets.
+inline LiveSwitch ctrlRest{"ctrl-rest"};
 }
 namespace axis {
 // A tapped skill key reaches the game twice, down and up, and each edge
