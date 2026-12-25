@@ -632,8 +632,10 @@ void pastThePlayer(SteadySky& s) {
 // behind the tower, which the game camera has never seen. That sky should go
 // on from the clouds around it, with no patch in the outline of the tower.
 void skyBehindATower(SteadySky& s) {
-    const SteadySky::Paint clouds=[](const float* d,float* c) {
-        const float a=std::atan2(d[0],d[2]),b=std::asin(d[1]);
+    // The clouds can drift sideways, in radians.
+    float drift=0;
+    const SteadySky::Paint clouds=[&drift](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2])-drift,b=std::asin(d[1]);
         const float n=std::sin(a*9)*std::sin(b*11)*25+std::sin(a*31+b*23)*14;
         c[0]=130+n;c[1]=155+n;c[2]=195+n*.6f;
     };
@@ -690,17 +692,26 @@ void skyBehindATower(SteadySky& s) {
     // eye still looks past it. Both routes of the live switch
     // forget-hidden-sky (SkyEdge.h): on, as before and the default, the
     // clouds behind the tower are dropped after 1.6 s; off, they stay.
-    struct Restore {~Restore() {vr::LiveSwitch::set("forget-hidden-sky",true);}} restore;
-    double later[2][3]{};
-    int laterStep[2][3]{},laterTop[2][3]{};
-    for(int keep=0;keep<2;++keep) {
+    // Back to what it was, also when a test throws: a run started with the
+    // switch off (GW2VR_SWITCH_OFF) keeps it off for the tests that follow.
+    struct Restore {
+        bool was=vr::switches::forgetHiddenSky.on(),soft=vr::switches::softenKeptSky.on();
+        ~Restore() {vr::LiveSwitch::set("forget-hidden-sky",was);vr::LiveSwitch::set("soften-kept-sky",soft);}
+    } restore;
+    // And the third route: kept, and softened where it meets the picture only
+    // as far as the two differ (live switch soften-kept-sky off).
+    double later[3][3]{};
+    int laterStep[3][3]{},laterTop[3][3]{};
+    for(int keep=0;keep<3;++keep) {
         expect(vr::LiveSwitch::set("forget-hidden-sky",!keep),"The switch of the hidden sky is missing");
+        expect(vr::LiveSwitch::set("soften-kept-sky",keep<2),"The switch of the kept sky's join is missing");
         s.restart();
         Image m;
         for(int i=0;i<25;++i) m=frame(false);
         const int at[3]{12,50,125};
-        const char* names[2][3]{{"tower-seen-half-second-ago","tower-seen-2s-ago","tower-seen-5s-ago"},
-                                {"tower-kept-half-second-ago","tower-kept-2s-ago","tower-kept-5s-ago"}};
+        const char* names[3][3]{{"tower-seen-half-second-ago","tower-seen-2s-ago","tower-seen-5s-ago"},
+                                {"tower-kept-half-second-ago","tower-kept-2s-ago","tower-kept-5s-ago"},
+                                {"tower-plain-half-second-ago","tower-plain-2s-ago","tower-plain-5s-ago"}};
         for(int i=1,k=0;i<=125;++i) {
             m=frame(true);
             if(k<3 && i==at[k]) {
@@ -710,9 +721,41 @@ void skyBehindATower(SteadySky& s) {
             }
         }
         const auto& c=later[keep];const auto& t=laterStep[keep];const auto& u=laterTop[keep];
-        std::printf("Sky behind a tower that came between after the camera had seen that sky%s: contrast of the clouds inside its outline %.1f after half a second, %.1f after 2 s, %.1f after 5 s (true sky %.1f); largest step between neighbouring pixels %d, %d and %d, and %d, %d and %d in the five degrees between its top and the upper edge of the game picture.\n",keep?", with forget-hidden-sky off":"",c[0],c[1],c[2],contrast[0],t[0],t[1],t[2],u[0],u[1],u[2]);
+        std::printf("Sky behind a tower that came between after the camera had seen that sky%s: contrast of the clouds inside its outline %.1f after half a second, %.1f after 2 s, %.1f after 5 s (true sky %.1f); largest step between neighbouring pixels %d, %d and %d, and %d, %d and %d in the five degrees between its top and the upper edge of the game picture.\n",keep==2?", with forget-hidden-sky and soften-kept-sky off":keep?", with forget-hidden-sky off":"",c[0],c[1],c[2],contrast[0],t[0],t[1],t[2],u[0],u[1],u[2]);
     }
-    vr::LiveSwitch::set("forget-hidden-sky",true);
+    // The same with clouds that drift once the tower has come, as they do in
+    // the game: the kept clouds stand still in the outline while the sky
+    // round them moves on. Five seconds after, at a slow and at a fast drift.
+    int driftStep[3][2]{},driftTop[3][2]{};
+    for(int keep=0;keep<3;++keep) for(int fast=0;fast<2;++fast) {
+        vr::LiveSwitch::set("forget-hidden-sky",!keep);
+        vr::LiveSwitch::set("soften-kept-sky",keep<2);
+        s.restart();
+        drift=0;
+        Image m;
+        for(int i=0;i<25;++i) m=frame(false);
+        for(int i=1;i<=125;++i) {
+            drift+=(fast?1.1f:.23f)*.04f*3.14159265f/180;
+            m=frame(true);
+        }
+        driftStep[keep][fast]=skySteps(m,118,205);driftTop[keep][fast]=skySteps(m,60,118);
+        const char* names[3][2]{{"tower-seen-drift-slow","tower-seen-drift-fast"},{"tower-kept-drift-slow","tower-kept-drift-fast"},
+                                {"tower-plain-drift-slow","tower-plain-drift-fast"}};
+        saveSky(m,names[keep][fast]);
+    }
+    drift=0;
+    std::printf("The same with clouds that drift after the tower came, 5 s after, at 0.23 and 1.1 degrees a second: largest step between neighbouring pixels %d and %d (%d and %d at the top); with forget-hidden-sky off %d and %d (%d and %d at the top); with soften-kept-sky off as well %d and %d (%d and %d at the top).\n",
+                driftStep[0][0],driftStep[0][1],driftTop[0][0],driftTop[0][1],driftStep[1][0],driftStep[1][1],driftTop[1][0],driftTop[1][1],
+                driftStep[2][0],driftStep[2][1],driftTop[2][0],driftTop[2][1]);
+    vr::LiveSwitch::set("forget-hidden-sky",restore.was);
+    vr::LiveSwitch::set("soften-kept-sky",restore.soft);
+    // Kept and softened only as far as it differs, clouds at rest: the sky
+    // behind the tower is the true sky (4), also above the tower (5). With
+    // clouds that drifted it must not be a cut-out (42 and 47 unsoftened).
+    for(int k=0;k<3;++k) expect(laterStep[2][k]<=6 && laterTop[2][k]<=6 && later[2][k]>=12,"Kept sky shows the outline of the thing that hides it though both are the same sky");
+    expect(driftStep[2][0]<=10 && driftStep[2][1]<=20,"Kept clouds are a cut-out in the outline of the hiding thing when the sky has drifted on");
+    // The other two routes above the tower, as measured: 8, 5, 5 and 20.
+    for(int k=0;k<3;++k) expect(laterTop[0][k]<=10 && laterTop[1][k]<=22,"A line above a thing that came between");
     // The default is not cured: a flat patch in the outline of the tower
     // from 1.6 s on (2.9 of 14.4), with a flat band along it first.
     expect(later[1][0]>=12 && later[1][1]>=12 && later[1][2]>=12,"Clouds the camera saw a moment ago are lost behind a thing that came between");

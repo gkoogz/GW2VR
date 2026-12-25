@@ -5051,7 +5051,15 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
 int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
     // GW2VR_SWITCH_OFF=name: a redraw of a recording with one live switch off.
-    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) expect(vr::LiveSwitch::set(off,false),"No live switch of that name");
+    // Several names with commas between them.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) {
+        std::string names=off;
+        for(size_t at=0;at<=names.size();) {
+            const size_t end=std::min(names.find(',',at),names.size());
+            expect(vr::LiveSwitch::set(names.substr(at,end-at).c_str(),false),"No live switch of that name");
+            at=end+1;
+        }
+    }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
