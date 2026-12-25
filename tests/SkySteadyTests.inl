@@ -643,42 +643,82 @@ void skyBehindATower(SteadySky& s) {
         const float a=std::abs(std::atan2(d[0],d[2])),b=std::asin(d[1]);
         return a<.3f && b<(a<.22f?.45f:.38f);
     };
-    int step[2]{};
-    double contrast[2]{};
-    size_t empty=0;
-    for(int with=0;with<2;++with) {
-        s.restart();
-        Image m;
-        for(int i=0;i<25;++i) {
-            s.look(0,0,&clouds);
-            const auto& v=f.frame.info;
-            if(with) for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
-                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
-                float d[3]{a,b,1};
-                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
-                for(float& k:d) k/=n;
-                if(tower(d)) {f.rgb[y*W+x]=0xff283c5au;f.depth[y*W+x]=.04f;}
-            }
-            f.upload();
-            ++f.frame.info.sequence;f.frame.info.capturedMs+=40;
-            // Five metres in front of the camera, past the tower, looking up a little.
-            auto e=pose();e.position[2]=-5;
-            e.orientation[0]=std::sin(.125f);e.orientation[3]=std::cos(.125f);
-            m=f.render(e,s.none,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+    // One capture and one eye picture: five metres in front of the camera,
+    // past the tower, looking up a little.
+    auto frame=[&](bool with) {
+        s.look(0,0,&clouds);
+        const auto& v=f.frame.info;
+        if(with) for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+            const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+            float d[3]{a,b,1};
+            const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+            for(float& k:d) k/=n;
+            if(tower(d)) {f.rgb[y*W+x]=0xff283c5au;f.depth[y*W+x]=.04f;}
         }
-        step[with]=skySteps(m,60,205);
-        // What is left of the clouds inside the outline of the tower.
+        f.upload();
+        ++f.frame.info.sequence;f.frame.info.capturedMs+=40;
+        auto e=pose();e.position[2]=-5;
+        e.orientation[0]=std::sin(.125f);e.orientation[3]=std::cos(.125f);
+        return f.render(e,s.none,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+    };
+    // What is left of the clouds inside the outline of the tower.
+    auto inside=[](const Image& m) {
         double sum=0,square=0;
         for(UINT y=125;y<200;++y) for(UINT x=215;x<285;++x) {
             const double g=SteadySky::green(m,x,y);
             sum+=g;square+=g*g;
         }
         constexpr double n=75*70;
-        contrast[with]=std::sqrt(std::max(0.,square/n-sum/n*sum/n));
+        return std::sqrt(std::max(0.,square/n-sum/n*sum/n));
+    };
+    int step[2]{};
+    double contrast[2]{};
+    size_t empty=0;
+    for(int with=0;with<2;++with) {
+        s.restart();
+        Image m;
+        for(int i=0;i<25;++i) m=frame(with!=0);
+        step[with]=skySteps(m,60,205);
+        contrast[with]=inside(m);
         // The empty eye is cyan: black in the game.
         if(with) for(UINT y=215;y<H;++y) for(UINT x=0;x<W;++x) empty+=(m.at(x,y)&255)<40 && SteadySky::green(m,x,y)>200;
         saveSky(m,with?"tower":"tower-none");
     }
+    // The game camera swings round the player with every turn of the head,
+    // so what stands near it covers another part of its sky a moment later.
+    // Here the whole sky was seen first, then the tower comes between. The
+    // eye still looks past it. Both routes of the live switch
+    // forget-hidden-sky (SkyEdge.h): on, as before and the default, the
+    // clouds behind the tower are dropped after 1.6 s; off, they stay.
+    struct Restore {~Restore() {vr::LiveSwitch::set("forget-hidden-sky",true);}} restore;
+    double later[2][3]{};
+    int laterStep[2][3]{},laterTop[2][3]{};
+    for(int keep=0;keep<2;++keep) {
+        expect(vr::LiveSwitch::set("forget-hidden-sky",!keep),"The switch of the hidden sky is missing");
+        s.restart();
+        Image m;
+        for(int i=0;i<25;++i) m=frame(false);
+        const int at[3]{12,50,125};
+        const char* names[2][3]{{"tower-seen-half-second-ago","tower-seen-2s-ago","tower-seen-5s-ago"},
+                                {"tower-kept-half-second-ago","tower-kept-2s-ago","tower-kept-5s-ago"}};
+        for(int i=1,k=0;i<=125;++i) {
+            m=frame(true);
+            if(k<3 && i==at[k]) {
+                later[keep][k]=inside(m);
+                laterStep[keep][k]=skySteps(m,118,205);laterTop[keep][k]=skySteps(m,60,118);
+                saveSky(m,names[keep][k]);++k;
+            }
+        }
+        const auto& c=later[keep];const auto& t=laterStep[keep];const auto& u=laterTop[keep];
+        std::printf("Sky behind a tower that came between after the camera had seen that sky%s: contrast of the clouds inside its outline %.1f after half a second, %.1f after 2 s, %.1f after 5 s (true sky %.1f); largest step between neighbouring pixels %d, %d and %d, and %d, %d and %d in the five degrees between its top and the upper edge of the game picture.\n",keep?", with forget-hidden-sky off":"",c[0],c[1],c[2],contrast[0],t[0],t[1],t[2],u[0],u[1],u[2]);
+    }
+    vr::LiveSwitch::set("forget-hidden-sky",true);
+    // The default is not cured: a flat patch in the outline of the tower
+    // from 1.6 s on (2.9 of 14.4), with a flat band along it first.
+    expect(later[1][0]>=12 && later[1][1]>=12 && later[1][2]>=12,"Clouds the camera saw a moment ago are lost behind a thing that came between");
+    // Not cured on either route: where the tower nearly reaches the upper
+    // edge of the game picture the join is a line (20), and 11 at its cornice.
+    expect(laterStep[1][0]<=12 && laterStep[1][1]<=12 && laterStep[1][2]<=12,"The outline of a thing that came between is a line in the sky behind it");
     std::printf("Sky behind a tower that only the game camera sees: contrast of the clouds inside its outline %.1f, of the same sky without the tower %.1f; largest step between neighbouring pixels %d and %d; %zu pixels of the ground behind it left empty.\n",contrast[1],contrast[0],step[1],step[0],empty);
     // Not cured: a soft patch in the outline of the tower lies inside the
     // clouds, as in the game on 24 December, and the ground behind the tower
