@@ -45,22 +45,29 @@ class PointerHand {
     // the game is busy and its raw counts are still queued. Remember where
     // it was when the hand last moved. The difference since then is fresh
     // travel the headset can already show. The queued counts still decide.
-    struct Anchor {POINT os{};uint64_t at{};};
+    struct Anchor {POINT os{};uint64_t at{};uint32_t turn{};};
     std::atomic<Anchor> anchor_{};
+    // Only with floating windows: the headset thread brings the Windows
+    // cursor back to the middle. The number is odd meanwhile. An anchor
+    // counts only for the turn it was taken in, so nothing counts twice.
+    std::atomic<uint32_t> turn_{};
+    std::atomic<bool> keep_{};
+    bool stays(const State& hand) const noexcept {return hand.relative && keep_;}
     std::atomic<float> ratio_{1.f};
     float handSum_{},osSum_{};
     static bool inside(const RECT& r,POINT p) noexcept {
         return p.x>r.left+2 && p.x<r.right-3 && p.y>r.top+2 && p.y<r.bottom-3;
     }
-    void pair(const State& hand,POINT os,LONG dx,LONG dy) noexcept {
+    void pair(const State& hand,POINT os,LONG dx,LONG dy,uint32_t turn) noexcept {
         const auto now=GetTickCount64();
         const auto old=anchor_.load();
-        if(old.at && now-old.at<200 && inside(hand.box,os) && inside(hand.box,old.os)) {
+        if((turn&1) || turn!=turn_) {anchor_=Anchor{};return;}
+        if(old.at && old.turn==turn && now-old.at<200 && inside(hand.box,os) && inside(hand.box,old.os)) {
             handSum_=.92f*handSum_+std::hypot(float(dx),float(dy));
             osSum_=.92f*osSum_+std::hypot(float(os.x-old.os.x),float(os.y-old.os.y));
             if(osSum_>24)ratio_=std::clamp(handSum_/osSum_,.3f,4.f);
         }
-        anchor_=Anchor{os,now};
+        anchor_=Anchor{os,now,turn};
     }
     static bool bounds(HWND w,RECT& box) noexcept {
         RECT client{};
@@ -92,9 +99,10 @@ public:
     // are not travel of the hand.
     void ignore() noexcept {
         CURSORINFO ci{sizeof(ci)};
-        if(state_.load().relative && GetCursorInfo(&ci))anchor_=Anchor{ci.ptScreenPos,GetTickCount64()};
+        const auto turn=turn_.load();
+        if(state_.load().relative && GetCursorInfo(&ci))anchor_=Anchor{ci.ptScreenPos,GetTickCount64(),turn};
     }
-    void warped(POINT p) noexcept {if(anchor_.load().at)anchor_=Anchor{p,GetTickCount64()};}
+    void warped(POINT p) noexcept {if(anchor_.load().at)anchor_=Anchor{p,GetTickCount64(),turn_};}
     // Any thread. Never changes the registered hand.
     bool live(uint64_t generation,bool moving,float& u,float& v) const noexcept {
         const auto hand=state_.load();
@@ -103,7 +111,7 @@ public:
         float x=hand.point.x-hand.box.left+.5f,y=hand.point.y-hand.box.top+.5f;
         const auto from=anchor_.load();
         CURSORINFO ci{sizeof(ci)};
-        if(moving && from.at && GetTickCount64()-from.at<400 && GetCursorInfo(&ci) &&
+        if(moving && from.at && from.turn==turn_ && GetTickCount64()-from.at<400 && GetCursorInfo(&ci) &&
            inside(hand.box,ci.ptScreenPos) && inside(hand.box,from.os)) {
             const auto os=ci.ptScreenPos;
             const float ratio=ratio_.load();
@@ -208,14 +216,14 @@ public:
         const auto hand=current(w);
         if(!hand.window || !hand.contains({x,y}) || (hand.point.x==x && hand.point.y==y))return false;
         CURSORINFO ci{sizeof(ci)};
-        if(!GetCursorInfo(&ci) || !hand.contains(ci.ptScreenPos))return false;
+        if(!GetCursorInfo(&ci) || (!hand.contains(ci.ptScreenPos) && !stays(hand)))return false;
         ++restores;
         return true;
     }
     bool sample(HWND w,POINT os,POINT& picked) noexcept {
         auto hand=current(w);
         if(!hand.window)return false;
-        if(!hand.contains(os)) {
+        if(!hand.contains(os) && !stays(hand)) {
             state_.compare_exchange_strong(hand,State{});
             return false;
         }
@@ -234,7 +242,7 @@ public:
             return;
         }
         const POINT p{left+short(LOWORD(msg.lParam)),top+short(HIWORD(msg.lParam))};
-        if(!hand.contains(p)) {state_.compare_exchange_strong(hand,State{});return;}
+        if(!hand.contains(p) && !stays(hand)) {state_.compare_exchange_strong(hand,State{});return;}
         msg.lParam=key;msg.pt=hand.point;
         ++corrections;
     }
@@ -242,7 +250,8 @@ public:
         auto hand=state_.load();
         if(!hand.window || hand.window!=w)return;
         CURSORINFO ci{sizeof(ci)};
-        if(!GetCursorInfo(&ci) || !hand.contains(ci.ptScreenPos)) {
+        const auto turn=turn_.load();
+        if(!GetCursorInfo(&ci) || (!hand.contains(ci.ptScreenPos) && !stays(hand))) {
             state_.compare_exchange_strong(hand,State{});
             return;
         }
@@ -265,10 +274,68 @@ public:
         };
         next.point={shift(hand.point.x,dx,hand.box.left,hand.box.right),
                     shift(hand.point.y,dy,hand.box.top,hand.box.bottom)};
+        spill={hand.point.x+dx-next.point.x,hand.point.y+dy-next.point.y};
         next.detached=true;
         if(!next.relative && next.point.x==ci.ptScreenPos.x && next.point.y==ci.ptScreenPos.y)next={};
-        if(hand.relative)pair(hand,ci.ptScreenPos,dx,dy);
+        if(hand.relative)pair(hand,ci.ptScreenPos,dx,dy,turn);
         if(state_.compare_exchange_strong(hand,next) && !hand.detached && !hand.relative)++recoveries;
     }
+    // The rest is only for floating windows.
+    POINT spill{}; // what the last move() lost at the edge. Message thread
+    bool at(HWND w,POINT& screen) const noexcept {
+        const auto hand=state_.load();
+        if(!w || hand.window!=w)return false;
+        screen=hand.point;
+        return true;
+    }
+    // A registered relative hand on another pixel, as if the player had
+    // moved it there. True if it really changed.
+    bool place(HWND w,POINT screen) noexcept {
+        auto old=state_.load();
+        if(!old.relative || old.window!=w || !old.contains(screen) ||
+           (old.point.x==screen.x && old.point.y==screen.y))return false;
+        auto next=old;
+        next.point=screen;
+        if(!state_.compare_exchange_strong(old,next))return false;
+        ++travel;
+        return true;
+    }
+    // Counts that move the pointer outside the rectangle, at the same pace.
+    // The point itself rests.
+    void stray(HWND w,LONG& dx,LONG& dy) noexcept {
+        const auto hand=state_.load();
+        const auto turn=turn_.load();
+        CURSORINFO ci{sizeof(ci)};
+        pace.scale(GetTickCount64(),dx,dy);
+        if(hand.relative && hand.window==w && GetCursorInfo(&ci))pair(hand,ci.ptScreenPos,dx,dy,turn);
+    }
+    // Headset thread: travel that Windows already has and the game has not
+    // read yet, as in live().
+    bool fresh(HWND w,float& dx,float& dy) const noexcept {
+        const auto hand=state_.load();
+        const auto from=anchor_.load();
+        CURSORINFO ci{sizeof(ci)};
+        dx=dy=0;
+        if(!w || hand.window!=w || !hand.relative || !from.at || from.turn!=turn_ || GetTickCount64()-from.at>=400 ||
+           !GetCursorInfo(&ci) || !inside(hand.box,ci.ptScreenPos) || !inside(hand.box,from.os))return false;
+        const float ratio=ratio_,x=ratio*(ci.ptScreenPos.x-from.os.x),y=ratio*(ci.ptScreenPos.y-from.os.y);
+        if(!(std::hypot(x,y)<.30f*(hand.box.right-hand.box.left)))return false;
+        dx=x;dy=y;
+        return true;
+    }
+    // Headset thread, around its own SetCursorPos: parking(true), move the
+    // cursor, parked(from,to), parking(false).
+    void parking(bool) noexcept {++turn_;}
+    void parked(POINT from,POINT to) noexcept {
+        auto anchor=anchor_.load();
+        const auto turn=turn_.load();
+        if(!anchor.at || anchor.turn!=turn-1)return;
+        anchor.os.x+=to.x-from.x;anchor.os.y+=to.y-from.y;
+        anchor.turn=turn+1;
+        anchor_=anchor;
+    }
+    // The Windows cursor may leave the client, the hand stays registered.
+    // Only while the game is in front, which every caller has checked.
+    void keep(bool on) noexcept {if(keep_!=on)keep_=on;}
 };
 } // namespace vr::axis

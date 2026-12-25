@@ -183,7 +183,7 @@ inline void passMark(unsigned phase,unsigned=0) {
 // Closes the smoothing of the edges of a finished eye, so that its time
 // is not counted with the interface that is drawn next.
 inline void smoothMark() {
-    static_assert(GpuParts::limit==24 && GpuParts::names[23][0]=='s' && GpuParts::names[23][7]=='e',
+    static_assert(GpuParts::limit>23 && GpuParts::names[23][0]=='s' && GpuParts::names[23][7]=='e',
                   "Stage 23 is the smoothing of edges");
     StereoGpuTime::mark(23);
 }

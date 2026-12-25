@@ -17,7 +17,7 @@ public:
     // Counts only. Never which keys.
     struct Report {
         enum class State : uint8_t {Off,Looking,Found,NoHands} state{};
-        unsigned used{},fits{},inliers{};
+        unsigned used{},fits{},inliers{},heard{},handless{};
         float moved{}; // centimetres, by the last new place
     };
     // Keys whose place differs between keyboards, or that are too wide to

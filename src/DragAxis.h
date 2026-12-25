@@ -94,7 +94,9 @@ struct DragPitch {
 
 #if defined(GW2VR_LAB) && !defined(GW2VR_OFFLINE_HEAD_TEST)
 #include "host/Abi.h"
+#include "host/HostLink.h"
 #include "BackgroundProbe.h"
+#include "panes/SurfaceHand.h"
 #include <intrin.h>
 #include <psapi.h>
 namespace vr::axis {
@@ -117,12 +119,27 @@ inline std::atomic<bool> level{true};
 inline std::atomic<HWND> pendingHold{},heldWindow{};
 inline std::atomic<ULONGLONG> holdThrough{};
 inline std::atomic<LPARAM> releasePoint{};
+// A release of our own that is on its way through the queue. The game is
+// owed it, also while the player holds left on a floating window. One for
+// each place that posts, as each has only one under way.
+struct OwnUp {
+    std::atomic<LPARAM> point{};
+    std::atomic<ULONGLONG> until{};
+    void post(HWND w,LPARAM p) noexcept {
+        point=p;until=GetTickCount64()+5000;
+        if(!PostMessageW(w,WM_LBUTTONUP,0,p))until=0;
+    }
+    bool take(const MSG& m) noexcept { // message thread, for every release, window or not
+        return until && m.message==WM_LBUTTONUP && !m.wParam && m.lParam==point && GetTickCount64()<=until.exchange(0);
+    }
+};
+inline OwnUp ownLook,ownOrbit;
 inline void releaseLook() noexcept {
     pendingHold=nullptr;
     if(HWND w=heldWindow.exchange(nullptr)) {
         if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId())
             SendMessageW(w,WM_LBUTTONUP,0,releasePoint.load());
-        else PostMessageW(w,WM_LBUTTONUP,0,releasePoint.load());
+        else ownLook.post(w,releasePoint.load());
     }
 }
 inline bool keepLook(HWND window) noexcept {
@@ -132,10 +149,18 @@ inline bool keepLook(HWND window) noexcept {
     return true;
 }
 
+// Floating windows. While none is open, engaged() is false and nothing here
+// that asks for it does anything. A left button on a window is not down for
+// the game, nor for the camera, so head steering goes on during a drag.
+inline pane::SurfaceHand surface;
+inline std::atomic<unsigned> gameLeft{}; // the game was given this press: 1 raw, 2 message
+inline bool ours(int key) noexcept {
+    return key==VK_LBUTTON && surface.engaged() && !gameLeft && surface.holdsLeft();
+}
 inline bool held(int button) noexcept {
     // The game can drain queued motion after the physical button has
     // already come up, especially at low VR frame rates.
-    return ((GetKeyState(button)|GetAsyncKeyState(button))&0x8000)!=0;
+    return ((GetKeyState(button)|GetAsyncKeyState(button))&0x8000)!=0 && !ours(button);
 }
 inline bool active(HWND window) noexcept {
     return window && GetTickCount64()<=validThrough.load(std::memory_order_relaxed) &&
@@ -732,7 +757,8 @@ inline BOOL WINAPI restorePosition(int x,int y) {
 inline bool livePointerNow(uint64_t generation,float& u,float& v) noexcept {
     const auto w=gameWindow.load();
     if(!worldPointer || !w || !active(w))return false;
-    const bool moving=!manualDrag && !splitHand.load() && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !held(VK_MBUTTON);
+    const bool moving=!manualDrag && !splitHand.load() && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !held(VK_MBUTTON) &&
+                      !surface.away();
     return hand.live(generation,moving,u,v);
 }
 inline constexpr WPARAM resumeMouse=~WPARAM(0);
@@ -1028,6 +1054,8 @@ struct RightGrip {
     // even from an unsteady hand. In the world the same movement may
     // already be a turn, so there the limits stay close to a real tap.
     std::atomic<bool> panel{};
+    bool aside{}; // it began on a floating window or outside the rectangle
+    std::atomic<bool> kept{}; // and may not steer, see KeptRight
     int slack() const noexcept {return panel?48:8;}
     ULONGLONG patience() const noexcept {return panel && !byText?600:220;}
     // A press that never moved asked for no turn. On the desktop it is a
@@ -1123,7 +1151,7 @@ struct RightGrip {
     // WM_RBUTTONDOWN. Do not stop a valid XR orbit while that press is
     // in flight. Only the real delivered button can authorize a turn.
     bool arriving(HWND w) const noexcept {
-        return !native && !owns(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000) &&
+        return !native && !kept && !owns(w) && (GetAsyncKeyState(VK_RBUTTON)&0x8000) &&
             receiving(w) && cameraCursor(w);
     }
     // Keep the distinction between a captured grip and a new permission
@@ -1195,7 +1223,7 @@ struct RightGrip {
         if(owns(w)) clear(w);
         original=msg;horizontal=travel=0;drag=false;movedAt=strokeAt=0;
         screenDown=msg.pt;turnsBefore=turns;byCursor=false;
-        panel=onInterface(w,msg);
+        panel=!aside && onInterface(w,msg);
         ++(panel?panels:worlds);
         const auto where=under(w,msg);
         byText=panel && where==Under::Beside;
@@ -1381,7 +1409,7 @@ inline bool idleMouse() noexcept {
     if(manualRecent() || aiming() || turning()) return false;
     for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
                  VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})
-        if(GetAsyncKeyState(key)&0x8000) return false;
+        if((GetAsyncKeyState(key)&0x8000) && !ours(key)) return false;
     return true;
 }
 inline void invalidateOrbit() noexcept {
@@ -1417,7 +1445,7 @@ inline void endOrbit(bool unhook=false) noexcept {
     }
     if(finishOrbit(w)) {
         if(GetWindowThreadProcessId(w,nullptr)==GetCurrentThreadId()) SendMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
-        else PostMessageW(w,WM_LBUTTONUP,0,orbitPoint.load());
+        else ownOrbit.post(w,orbitPoint.load());
     }
 }
 inline bool orbitReady(HWND w) noexcept {
@@ -1495,6 +1523,20 @@ inline bool deliverRightTap(HWND w,const MSG& down,bool panel,MSG& msg) noexcept
     else SendMessageW(w,down.message,down.wParam,down.lParam);
     return true;
 }
+// A right press that began outside the rectangle and may not steer. The game
+// gets it once the mouse really moves, as its own drag. A click there is
+// not meant for whatever lies under the resting hand.
+struct KeptRight {
+    MSG down{};
+    int travel{};
+    bool go{};
+    void set(const MSG& m) noexcept {down=m;travel=0;go=false;grip.kept=true;surface.keepRight(true);}
+    void clear(bool given=false) noexcept {
+        if(down.hwnd) {grip.kept=false;surface.keepRight(false);}
+        down={};travel=0;go=given;
+    }
+};
+inline thread_local KeptRight keptRight{};
 // Retain a potential tap until release or real travel. During an existing
 // XR orbit keep its cursor capture, including when the player grips right
 // in the middle of a head turn. A tap returns the original events once.
@@ -1513,7 +1555,11 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     }
     if(code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) {
         clickAnchor=ClickAnchor{};
-        if(!grip.begin(w,msg)) {
+        const bool again=keptRight.go;
+        keptRight.clear();
+        grip.aside=!again && surface.engaged() && surface.aside();
+        if(again || !grip.begin(w,msg)) {
+            if(grip.aside) {keptRight.set(msg);return eat();}
             if(worldPointer && active(w) && hand.relative())hand.message(w,msg);
             hand.releaseTap();grip.native=true;return false;
         }
@@ -1531,6 +1577,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         grip.native=false;grip.leading={};
     }
     if(!grip.owns(w)) return false;
+    if(code==WM_RBUTTONUP && grip.aside) {grip.clear(w);return eat();}
     if(code==WM_RBUTTONUP) {
         const auto now=GetTickCount64();
         // A hover on its way back is not a reason to lose a click.
@@ -2007,6 +2054,159 @@ inline bool queueBehindCast(HWND w,MSG& msg) noexcept {
     return PointerAction::key(msg.message);
 }
 
+// Floating windows, message thread. SurfaceHand decides, this gives it what
+// it asks about and moves the game's resting hand.
+inline thread_local pane::Scene surfaceScene{}; // the last one that could be read
+inline bool surfacesOpen() noexcept {
+    const bool on=surface.engaged();
+    hand.keep(on);
+    return on;
+}
+inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=nullptr) noexcept {
+    pane::SurfaceHand::Around a;
+    a.now=GetTickCount64();
+    a.front=GetForegroundWindow()==w;
+    a.pointer=worldPointer && active(w);
+    a.relative=hand.relative();
+    a.gameButton=physicalButtons || gameLeft;
+    a.grip=steering || grip.owns(w);
+    // Without a registered hand the Windows cursor is the hand.
+    RECT rc{};
+    POINT p{};
+    bool known=a.relative && hand.at(w,p);
+    if(!known && msg) {
+        p={short(LOWORD(msg->lParam)),short(HIWORD(msg->lParam))};
+        known=msg->message==WM_MOUSEWHEEL || msg->message==WM_MOUSEHWHEEL || ClientToScreen(w,&p);
+    }
+    CURSORINFO ci{sizeof(ci)};
+    if(!known && GetCursorInfo(&ci)) {p=ci.ptScreenPos;known=true;}
+    if(known && GetClientRect(w,&rc) && ScreenToClient(w,&p) && PtInRect(&rc,p)) {
+        a.u=(p.x+.5f)/rc.right;a.v=(p.y+.5f)/rc.bottom;
+    } else a.pointer=false;
+    return a;
+}
+inline void placeHand(HWND w,float u,float v,bool registerIt=false) noexcept {
+    RECT rc{};
+    if(!GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return;
+    POINT p{std::clamp<LONG>(LONG(u*rc.right),0,rc.right-1),std::clamp<LONG>(LONG(v*rc.bottom),0,rc.bottom-1)};
+    if(!ClientToScreen(w,&p))return;
+    // A gap in the picture may have ended the registration meanwhile.
+    if(registerIt && hand.hold(w,p))hand.track(w);
+    // What was aimed at from the old pixel is over.
+    if(hand.place(w,p)) {actions.clear();lastHover=POINT{-1,-1};}
+}
+// The pointer has left. The game keeps a still hand, away from its own
+// controls, so that no tooltip stays open.
+inline void restHand(HWND w,float u,float v) noexcept {
+    RECT rc{};
+    if(GetClientRect(w,&rc) && rc.right>0 && rc.bottom>0 &&
+       pointerRoute(pointerField.load(),u,v,rc.right,rc.bottom,GetTickCount64(),{})==PointerRoute::Panel) {
+        const auto clear=startOffset.load();
+        u=(rc.right/2+clear.x+.5f)/rc.right;v=(rc.bottom/2+clear.y+.5f)/rc.bottom;
+    }
+    placeHand(w,u,v);
+}
+inline void settleHand(HWND w,bool wasAway,const pane::SurfaceHand::Around& a) noexcept {
+    float u=a.u,v=a.v;
+    if(!wasAway && surface.away())restHand(w,u,v);
+    if(surface.home(surfaceScene,a,u,v))placeHand(w,u,v,true);
+    gw2vr::hostlink::mouseAway=surface.away();
+}
+// True: the packet was changed.
+inline bool surfacePacket(HWND w,RAWMOUSE& m,bool steering) noexcept {
+    pane::hub.scene.load(surfaceScene);
+    const auto a=around(w,steering);
+    const bool away=surface.away();
+    LONG x=m.lLastX,y=m.lLastY;
+    if((x || y) && !(m.usFlags&MOUSE_MOVE_ABSOLUTE) && !a.grip && !a.gameButton) {
+        if(keptRight.down.hwnd && x<=4096 && x>=-4096 && y<=4096 && y>=-4096)
+            keptRight.travel=std::min(4096,keptRight.travel+int(std::abs(x)+std::abs(y)));
+        if(away)hand.stray(w,x,y);
+    }
+    const bool changed=surface.packet(m,x,y,surfaceScene,a);
+    settleHand(w,away,a);
+    return changed;
+}
+// After the ordinary hand has moved.
+inline void surfaceMoved(HWND w,const pane::SurfaceHand::Around& before,bool steering) noexcept {
+    const auto a=around(w,steering);
+    float u{},v{};
+    if(surface.moved(hand.spill,before.u,before.v,a.u,a.v,surfaceScene,a,u,v)) {
+        restHand(w,u,v);
+        gw2vr::hostlink::mouseAway=surface.away();
+    } else settleHand(w,false,a);
+}
+// True: not for the game.
+inline bool surfaceMessage(HWND w,MSG& msg) noexcept {
+    const UINT code=msg.message;
+    if(code<WM_MOUSEFIRST || code>WM_MOUSELAST)return false;
+    if(code==WM_MOUSEMOVE && CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()))) {
+        surface.message(WM_NULL,msg.wParam,surfaceScene,{});
+        return false;
+    }
+    const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
+    pane::hub.scene.load(surfaceScene);
+    const auto a=around(w,false,&msg);
+    const bool away=surface.away(),right=(msg.wParam&MK_RBUTTON)!=0;
+    const bool taken=surface.message(code,msg.wParam,surfaceScene,a);
+    settleHand(w,away,a);
+    if(taken)return eat();
+    if(!keptRight.down.hwnd)return false;
+    if(code==WM_RBUTTONUP || (code==WM_MOUSEMOVE && !right)) {
+        keptRight.clear();
+        return code==WM_RBUTTONUP && eat();
+    }
+    if(code==WM_MOUSEMOVE && keptRight.travel>3) {
+        msg.message=keptRight.down.message;msg.lParam=keptRight.down.lParam;
+        msg.wParam|=MK_RBUTTON;
+        keptRight.clear(true);
+    }
+    return false;
+}
+// Headset thread, through hub.hand. The pointer at this very moment.
+inline bool handNow(pane::Hand& now) noexcept {
+    now={};
+    const auto w=gameWindow.load();
+    if(!w || GetForegroundWindow()!=w || !surface.away())return true;
+    if(!pane::hub.play.hand.load(now))return false;
+    float x{},y{};
+    if(worldPointer && !manualDrag && !splitHand.load() && !held(VK_LBUTTON) && !held(VK_RBUTTON) && hand.fresh(w,x,y)) {
+        now.x+=x;now.y+=y;
+    }
+    return true;
+}
+// Headset thread, through hub.park, once per frame. The hand moves by raw
+// counts, so the Windows cursor only has to stay where a click cannot hit
+// another program and where its own travel can be seen. With no window open
+// nobody touches it. A game that hangs gets its cursor back at once.
+inline bool parkCursor() noexcept {
+    static bool owed{}; // the hand has come back, its cursor has not
+    const auto w=gameWindow.load();
+    const bool away=surface.away();
+    if(away)owed=true;
+    if((!owed && !surface.engaged()) || !w || !previousPosition || !active(w) || !worldPointer || !hand.relative() ||
+       !pane::Lease::fresh(pane::hub.lease.game,GetTickCount64(),250) || held(VK_LBUTTON) || held(VK_RBUTTON))return false;
+    CURSORINFO ci{sizeof(ci)};
+    RECT rc{};
+    POINT origin{};
+    if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || !GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0 ||
+       !ClientToScreen(w,&origin))return false;
+    const LONG x=ci.ptScreenPos.x-origin.x,y=ci.ptScreenPos.y-origin.y;
+    POINT to{origin.x+rc.right/2,origin.y+rc.bottom/2};
+    if(away) {
+        if(std::abs(x-rc.right/2)<=rc.right/4 && std::abs(y-rc.bottom/2)<=rc.bottom/4)return false;
+    } else if(owed) {
+        owed=false;
+        if(!hand.at(w,to))return false;
+    } else if(!pane::hub.live || (x>=rc.right/8 && x<rc.right-rc.right/8 && y>=rc.bottom/8 && y<rc.bottom-rc.bottom/8))
+        return false;
+    hand.parking(true);
+    const bool done=previousPosition(to.x,to.y)!=FALSE;
+    if(done)hand.parked(ci.ptScreenPos,to);
+    hand.parking(false);
+    return done;
+}
+
 // Another window takes over. The release of a held button may never arrive
 // here, so nothing may stay grabbed. Window thread only, safe to run twice.
 inline void focusLost(HWND w) noexcept {
@@ -2019,6 +2219,7 @@ inline void focusLost(HWND w) noexcept {
     clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
     physicalButtons=pressKeys=0;manualDrag=false;
     turnUntil=retainUntil=0;
+    surface.lost();gameLeft=0;gw2vr::hostlink::mouseAway=false;
     endOrbit();
 }
 // Windows sends these two straight to the window procedure. The queue hook
@@ -2088,6 +2289,10 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         }
         bool directPress=false;
         if(window && msg.hwnd==window) {
+            const bool owed=!resumed && (ownLook.take(msg) || ownOrbit.take(msg));
+            if(!resumed && surfacesOpen() && !owed && surfaceMessage(window,msg))return forward();
+            if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
+            if(!resumed && msg.message==WM_LBUTTONUP)gameLeft&=~2u;
             if(!resumed && queueBehindCast(window,msg))return forward();
             // Observe before a split hold masks MK_RBUTTON. Leave wheel
             // delivery, direction and magnitude entirely under GW2 control.
@@ -2112,7 +2317,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // releases went. Our own camera packets say nothing about that.
             if(msg.message==WM_MOUSEMOVE && !cameraDrag(msg.wParam) &&
                !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()))) {
-                physicalButtons=pressKeys=0;manualDrag=grip.native=false;
+                physicalButtons=pressKeys=0;manualDrag=grip.native=false;gameLeft=0;
             }
             if(msg.message==WM_MOUSEMOVE && CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
                (orbitWindow.load()!=window || releaseQueued || !idleMouse())) {
@@ -2287,7 +2492,8 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
     std::memcpy(&type,data,sizeof(type));
     if(type!=RIM_TYPEMOUSE) return bytes;
     const auto error=GetLastError();
-    const bool right=held(VK_RBUTTON),left=held(VK_LBUTTON);
+    const bool right=held(VK_RBUTTON);
+    bool left=held(VK_LBUTTON);
     if(active(window) &&
        bytes>=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE)) {
         RAWMOUSE m{};
@@ -2296,12 +2502,24 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         std::memcpy(&header,data,sizeof(header));
         const bool foreground=header.dwSize<=bytes && header.dwSize>=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE) &&
            GET_RAWINPUT_CODE_WPARAM(header.wParam)==RIM_INPUT;
+        const bool fromHead=CameraPackets::tagged(m.ulExtraInformation) &&
+           !(m.usFlags&MOUSE_MOVE_ABSOLUTE) && !m.usButtonFlags;
+        const auto steers=[&] {return foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
+            ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
+             !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)));};
+        // A floating window takes its part before anybody else looks.
+        const bool surfaces=foreground && !fromHead && surfacesOpen();
+        if(surfaces) {
+            if(surfacePacket(window,m,steers()))
+                std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data),&m,sizeof(m));
+            left=held(VK_LBUTTON);
+        }
+        if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN))gameLeft|=1;
+        if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP))gameLeft&=~1u;
         // Some clients read the wheel here. The paired window packet can
         // refresh the timestamp but cannot double a measured zoom.
         if(foreground && (m.usButtonFlags&RI_MOUSE_WHEEL) && m.usButtonData)
             wheelAt=GetTickCount64();
-        const bool fromHead=CameraPackets::tagged(m.ulExtraInformation) &&
-           !(m.usFlags&MOUSE_MOVE_ABSOLUTE) && !m.usButtonFlags;
 #ifdef GW2VR_EYE_AUDIT
         if(fromHead) ++rawOwn;
         else {
@@ -2312,10 +2530,12 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         // Both consumers must agree on the packet's owner. In
         // particular, the hand must never adopt the desktop coordinate
         // of a packet the camera is about to consume.
-        const bool steering=foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
-            ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
-             !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)));
+        const bool steering=steers();
+        const bool inside=surfaces && !surface.away();
+        const auto before=inside ? around(window,steering):pane::SurfaceHand::Around{};
+        if(inside)hand.spill={};
         if(foreground && !fromHead)handPacket(window,m,steering);
+        if(inside)surfaceMoved(window,before,steering);
         if(foreground && !fromHead && ((m.usFlags&MOUSE_MOVE_ABSOLUTE) || m.lLastX || m.lLastY ||
            (m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_UP)) &&
            clickAnchor.load().released)
@@ -2424,6 +2644,7 @@ inline void enableFor(HWND window) noexcept {
         manualDrag=false;
         movedWhileHidden=false;
         lastDragMotion=0;
+        surface.lost();gameLeft=0;gw2vr::hostlink::mouseAway=false;
     }
     if(window && window!=gameWindow.load()) {
         if(!gazeMessage) gazeMessage=RegisterWindowMessageW(L"GW2VR.Geometry.CameraMotion.1");
@@ -2467,16 +2688,24 @@ inline void attach(AddonAPI_t* api) {
         else api->MinHook_Remove(read);
     }
     auto* pos=reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetCursorPos"));
-    if(pos && api->MinHook_Create(pos,reinterpret_cast<void*>(&restorePosition),
+    if(pos && !positionTarget && api->MinHook_Create(pos,reinterpret_cast<void*>(&restorePosition),
                                    reinterpret_cast<void**>(&previousPosition))==MH_OK) {
         if(api->MinHook_Enable(pos)==MH_OK) positionTarget=pos;
         else api->MinHook_Remove(pos);
     }
+    if(positionTarget) {pane::hub.hand.open(&handNow);pane::hub.park.open(&parkCursor);}
     if(readTarget)probe.bind(first,limit,previousRead);
     focusWatchdog=&watchProbe;
 }
 inline void detach(AddonAPI_t* api) {
     focusWatchdog=nullptr;
+    // The headset thread still runs. It moves the cursor through our hook.
+    const bool looked=pane::hub.hand.shut(500),still=pane::hub.park.shut(500) && looked;
+    if(!still) { // so what it stands in has to stay
+        HMODULE self{};
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           reinterpret_cast<LPCWSTR>(&parkCursor),&self);
+    }
     probe.close(api);
     enableFor(nullptr);grip.send=nullptr;
     if(messages) UnhookWindowsHookEx(messages);
@@ -2486,7 +2715,7 @@ inline void detach(AddonAPI_t* api) {
         api->MinHook_Remove(readTarget);
         readTarget=nullptr;
     }
-    if(positionTarget) {
+    if(positionTarget && still) {
         api->MinHook_Disable(positionTarget);
         api->MinHook_Remove(positionTarget);
         positionTarget=nullptr;

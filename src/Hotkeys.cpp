@@ -22,13 +22,14 @@ uint8_t modifiers() {
 }
 
 const char* Hotkeys::title(KeyAction a) {
-    constexpr const char* names[]{"Open this menu","Recenter","Start or stop VR","Flat game screen","Next mode","Show performance"};
+    constexpr const char* names[]{"Open this menu","Recenter","Start or stop VR","Flat game screen","Next mode","Show performance","Windows in VR"};
     return names[size_t(a)];
 }
 const char* Hotkeys::hint(KeyAction a) {
     constexpr const char* texts[]{"Opens and closes this window.","Puts the view and the HUD straight in front of you.",
         "Starts VR in the mode you used last.","Shows the whole game picture on a screen. Press again to go back.",
-        "Changes between Depth, True VR Orbit and True VR Fixed.","Shows or hides the small performance display."};
+        "Changes between Depth, True VR Orbit and True VR Fixed.","Shows or hides the small performance display.",
+        "Opens your windows. From another program it goes back to the game."};
     return texts[size_t(a)];
 }
 
@@ -61,8 +62,8 @@ const char* Hotkeys::refused(const KeyChord& k,bool arrows) {
     return nullptr;
 }
 
-void Hotkeys::bind(const std::array<KeyChord,count>& keys,bool arrows) noexcept {
-    for(size_t i=0;i<count;++i) bound_[i]=refused(keys[i],arrows) ? 0 : pack(keys[i]);
+void Hotkeys::bind(const std::array<KeyChord,count>& keys,bool arrows,bool windows) noexcept {
+    for(size_t i=0;i<count;++i) bound_[i]=refused(keys[i],arrows) || (!windows && i==size_t(KeyAction::Windows)) ? 0 : pack(keys[i]);
     arrows_=arrows;
 }
 
@@ -136,7 +137,7 @@ bool Hotkeys::message(UINT msg,WPARAM w,LPARAM l,uint8_t mods,bool altGr) noexce
     for(size_t i=0;i<count;++i) if(bound_[i]==want) {
         const auto action=KeyAction(i);
         // Two quick presses of a switch cancel out, like two slow ones.
-        if(action==KeyAction::Menu || action==KeyAction::FullScreen || action==KeyAction::Performance) pressed_^=bit(action);
+        if(action==KeyAction::Menu || action==KeyAction::FullScreen || action==KeyAction::Performance || action==KeyAction::Windows) pressed_^=bit(action);
         else pressed_|=bit(action);
         return hold(code);
     }

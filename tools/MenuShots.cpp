@@ -1,6 +1,7 @@
 // Draws every page of the menu, the icon, the quick menu and the small
 // performance display into PNG files. Software graphics only.
 #include "VrMenu.h"
+#include "panes/InputThread.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <d3d11.h>
@@ -252,6 +253,8 @@ int wmain(int argc,wchar_t** argv) try {
         page("Picture",L"2-picture-light",[&](Scene& x){playing(x);x.s.dynamicLevel=1;});
         page("Picture",L"2-picture-strong",[&](Scene& x){playing(x);x.s.dynamicLevel=3;});
         page("Interface",L"3-interface",playing);
+        page("Interface",L"3-interface-windows",[&](Scene& x){playing(x);x.s.panes=true;});
+        page("Interface",L"3-interface-windows-alttab",[&](Scene& x){playing(x);x.s.panes=x.s.paneAltTab=true;x.v.altTab=pane::AltTab::GameReads;});
         page("Mouse",L"4-mouse",playing);
         page("Keys",L"5-keys",[](Scene& x){x.s.keys[2]={0x31,0};x.s.keys[4]={KeyChord::mouse|4,KeyChord::shift};});
         page("Advanced",L"6-advanced",playing);

@@ -1,5 +1,6 @@
 #include "VrMenu.h"
 #include "HudPlacement.h"
+#include "panes/InputThread.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -339,6 +340,30 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
     out.changed|=check("Show the VR notice on the monitor",s.flatNotice,
         "A card in the middle of the monitor with a button to exit VR. The headset never shows it.");
+    section("Desktop windows");
+    out.changed|=check("Windows in VR",s.panes,
+        "Shows the open windows of your PC beside the game, in both True VR modes. You can place, resize and close them.");
+    if(s.panes) {
+        const auto& key=s.keys[size_t(KeyAction::Windows)];
+        if(v.state.panes.failed) note((std::string("Off until VR starts again. ")+(v.state.panes.reason?v.state.panes.reason:"")).c_str(),amber);
+        else if(!s.worldCursor) note("This needs the 3D pointer, see Mouse.",amber);
+        else if(!(v.busy && v.running>0)) note(key?("In True VR, press "+Hotkeys::name(key)+" to see them.").c_str():"Set a key for them under Keys.");
+        else {
+            if(ImGui::Button("Show my windows"))out.windows=true;
+            tip("Closes this menu and shows them in a row in front of you.");
+            ImGui::SameLine();
+            ImGui::TextColored(soft,"%s",key?Hotkeys::name(key).c_str():"");
+        }
+        out.changed|=check("Alt+Tab opens my windows in VR",s.paneAltTab,
+            "Ctrl+Alt+Tab still opens the one of Windows.");
+        if(s.paneAltTab && v.busy && v.running>0 && !v.state.panes.failed) {
+            if(v.altTab==pane::AltTab::GameReads)
+                note(("Guild Wars 2 reads the keyboard itself, so Alt+Tab stays with Windows."+
+                      (key?" Use "+Hotkeys::name(key)+".":std::string{})).c_str(),amber);
+            else if(v.altTab==pane::AltTab::Refused)
+                note("Windows does not allow it right now. Alt+Tab stays with Windows.",amber);
+        }
+    }
     section("Keyboard camera");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
@@ -419,6 +444,9 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
     note("Click a key, then press the new one. Middle and side mouse buttons work too.");
     ImGui::Spacing();
     const auto now=GetTickCount64();
+    // The key of a feature that is off neither shows nor stands in the way.
+    const int rows=int(Hotkeys::count)-(s.panes?0:1);
+    static_assert(size_t(KeyAction::Windows)+1==Hotkeys::count);
     const auto put=[&](int action,const KeyChord& key) {
         s.keys[size_t(action)]=key;
         out.changed=true;
@@ -434,7 +462,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
                 keyNote_=Hotkeys::refused(got,s.arrowTurn);
                 if(!keyNote_) {
                     int other=-1;
-                    for(int i=0;i<int(Hotkeys::count);++i) if(i!=action && s.keys[size_t(i)]==got) other=i;
+                    for(int i=0;i<rows;++i) if(i!=action && s.keys[size_t(i)]==got) other=i;
                     if(other<0) put(action,got);
                     else {clash_=action;clashKey_=got;}
                 }
@@ -442,7 +470,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
         } else if(now>=waitUntil_ || !hot.listening()) {hot.ignore();waiting_=-1;}
     }
     const Settings defaults;
-    for(int i=0;i<int(Hotkeys::count);++i) {
+    for(int i=0;i<rows;++i) {
         auto& key=s.keys[size_t(i)];
         ImGui::PushID(i);
         ImGui::AlignTextToFramePadding();
@@ -464,7 +492,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
         if(ImGui::Button("Default") && key!=defaults.keys[size_t(i)]) {
             const auto wanted=defaults.keys[size_t(i)];
             int other=-1;
-            for(int n=0;n<int(Hotkeys::count);++n) if(n!=i && wanted && s.keys[size_t(n)]==wanted) other=n;
+            for(int n=0;n<rows;++n) if(n!=i && wanted && s.keys[size_t(n)]==wanted) other=n;
             if(other<0) put(i,wanted);
             else {clash_=i;clashKey_=wanted;keyNote_=nullptr;}
         }
@@ -474,7 +502,7 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
     }
     if(clash_>=0) {
         int other=-1;
-        for(int i=0;i<int(Hotkeys::count);++i) if(i!=clash_ && s.keys[size_t(i)]==clashKey_) other=i;
+        for(int i=0;i<rows;++i) if(i!=clash_ && s.keys[size_t(i)]==clashKey_) other=i;
         if(other<0) clash_=-1;
         else {
             note((Hotkeys::name(clashKey_)+" already belongs to \""+Hotkeys::title(KeyAction(other))+"\".").c_str(),amber);
@@ -675,6 +703,20 @@ VrMenu::Bar VrMenu::sharedBar(IconRect& at) {
 bool VrMenu::over(float l,float t,float r,float b) {
     const auto* w=ImGui::FindWindowByName("GW2 VR");
     return w && w->Active && w->Pos.x<r && w->Pos.x+w->Size.x>l && w->Pos.y<b && w->Pos.y+w->Size.y>t;
+}
+
+void VrMenu::boxes(pane::Menus& out) noexcept {
+    out.count=0;
+    const auto* g=ImGui::GetCurrentContext();
+    const auto size=g?g->IO.DisplaySize:ImVec2{};
+    if(!(size.x>0 && size.y>0)) return;
+    for(int i=g->Windows.Size;i-- && out.count<pane::maxMenus;) { // the front one first
+        const auto* w=g->Windows[i];
+        if(!w->Active || w->Hidden || w->SkipItems || w->ParentWindow || (w->Flags&ImGuiWindowFlags_NoMouseInputs)) continue;
+        const pane::Box box{std::max(0.f,w->Pos.x/size.x),std::max(0.f,w->Pos.y/size.y),
+                            std::min(1.f,(w->Pos.x+w->Size.x)/size.x),std::min(1.f,(w->Pos.y+w->Size.y)/size.y)};
+        if(box.u1>box.u0 && box.v1>box.v0) out.boxes[out.count++]=box;
+    }
 }
 
 void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWish& out) {

@@ -202,21 +202,31 @@ public:
         if(shown && reached) {reachedBy_=int(index);shownFrom_=eye;shownDepth_=&depth;}
         return shown;
     }
-    // HUD, names and pointer, exactly as lab::Eyes::draw adds them.
-    void front(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned index,const WorldPair& pair,
+    // HUD, names and pointer, exactly as lab::Eyes::draw adds them. True:
+    // the HUD was drawn. With late the pointer is left out, and point() has
+    // to follow for this eye once everything in between is drawn.
+    bool front(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned index,const WorldPair& pair,
                const Eye& eye,const Eye& desk,const HudDraw& hud,const HudDraw::Pair& overlay,const Sample* pointer,
-               float eyeOffset,float worldScale,uint64_t now) {
+               float eyeOffset,float worldScale,uint64_t now,bool late=false) {
         const auto& source=pair.seat.source;
-        if(pair.seat.delayed)pointer=nullptr; // as in lab::Eyes::draw()
         const HudDraw::Scene scene{reachedBy_==int(index)?shownDepth_->view.Get():nullptr,shownFrom_,pair.seat.complete[index]};
         const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset,&scene);
+        if(!late)point(ctx,rt,w,h,index,pair,eye,desk,overlay,pointer,eyeOffset,worldScale,now,displayed,false);
+        return displayed;
+    }
+    // late: drawn above the opening for the keyboard as well.
+    void point(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned index,const WorldPair& pair,
+               const Eye& eye,const Eye& desk,const HudDraw::Pair& overlay,const Sample* pointer,
+               float eyeOffset,float worldScale,uint64_t now,bool displayed,bool late) {
+        const auto& source=pair.seat.source;
+        if(pair.seat.delayed)pointer=nullptr; // as in lab::Eyes::draw()
         const auto* control=pointer?overlay.control(pointer->info):nullptr;
         const bool surface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
             !pointer || pointer->info.grid.route!=PointerRoute::Panel;
         const bool pointed=surface && pair.seat.observer.valid && pair.seat.lit && pointer && pointer_ && pointer->info.mapped &&
             pointer->info.capturedMs<=now && now-pointer->info.capturedMs<=150 &&
             pointer_->pointer(ctx,rt,w,h,control?desk:eye,source,*pointer,eyeOffset,control,
-                              control && overlay.scale>0?overlay.scale:worldScale,overlay.emitter);
+                              control && overlay.scale>0?overlay.scale:worldScale,overlay.emitter,0,late);
         presentation_.observe(index,pointed && !control?&pointer->info:nullptr,now);
         auto counts=lab::pointerPresses.load();
         if(press_.eye(index,eye,source,pointed?&pointer->info:nullptr,now,counts,control))lab::pointerPresses.store(counts);

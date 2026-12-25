@@ -47,9 +47,13 @@ add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Projec
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
     src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
-    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h")
+    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h"
+    # Windows of the desktop inside VR.
+    src/panes/Place.cpp src/panes/Types.cpp src/panes/WindowList.cpp src/panes/WindowCapture.cpp src/panes/PaneText.cpp
+    src/panes/PanePainter.cpp src/panes/InputThread.cpp src/panes/DeskWorker.cpp src/panes/PaneRoom.cpp)
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
-target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32)
+target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32
+    dwmapi dwrite d2d1 windowscodecs ole32 shell32 advapi32)
 add_library(vr STATIC src/Session.cpp)
 target_link_libraries(vr PUBLIC video OpenXR::openxr_loader)
 # Menu, icon, keys and the watch for a headset. No renderer inside.
@@ -131,7 +135,7 @@ if(BUILD_TESTING)
     target_compile_definitions(HeadHoldTests PRIVATE GW2VR_LAB GW2VR_OFFLINE_HEAD_TEST)
     target_compile_options(HeadHoldTests PRIVATE /W4)
     add_test(NAME HeadHold COMMAND HeadHoldTests)
-    add_executable(StrafeTests tests/StrafeTests.cpp src/Observer.cpp)
+    add_executable(StrafeTests tests/StrafeTests.cpp src/Observer.cpp src/panes/Place.cpp src/panes/Types.cpp)
     target_include_directories(StrafeTests PRIVATE tests src ${IMGUI} third_party/nexus third_party/good_render)
     target_compile_definitions(StrafeTests PRIVATE GW2VR_LAB GW2VR_REHEARSAL)
     target_compile_options(StrafeTests PRIVATE /W4)
@@ -164,6 +168,40 @@ if(BUILD_TESTING)
     target_compile_options(MouseHandoffTests PRIVATE /W4)
     add_test(NAME MouseHandoff COMMAND MouseHandoffTests)
     set_tests_properties(MouseHandoff PROPERTIES TIMEOUT 15)
+
+    # Windows of the desktop inside VR. None of these programs sends input,
+    # takes the foreground or looks at the player's own windows.
+    set(pane_tests PanePlace PaneBoard PaneCapture PaneLook PaneKeys PaneUse PanePointer PaneSession)
+    foreach(t ${pane_tests})
+        add_executable(${t}Tests tests/${t}Tests.cpp)
+        target_include_directories(${t}Tests PRIVATE tests)
+        target_link_libraries(${t}Tests PRIVATE video)
+        target_compile_options(${t}Tests PRIVATE /W4)
+        add_test(NAME ${t} COMMAND ${t}Tests)
+        set_tests_properties(${t} PROPERTIES LABELS "offline-vr" TIMEOUT 60 SKIP_RETURN_CODE 77)
+    endforeach()
+    target_include_directories(PanePointerTests PRIVATE third_party/nexus)
+    target_compile_definitions(PanePointerTests PRIVATE GW2VR_LAB)
+    target_sources(PaneSessionTests PRIVATE tests/FakeXR.cpp src/Session.cpp)
+    target_include_directories(PaneSessionTests PRIVATE ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(PaneSessionTests PRIVATE GW2VR_LAB)
+    set_tests_properties(PaneSession PROPERTIES TIMEOUT 240)
+    set_tests_properties(PanePointer PaneSession PROPERTIES RUN_SERIAL TRUE)
+    # Every header has to stand on its own.
+    set(pane_headers)
+    foreach(h Place Types Board WindowList WindowCapture PaneText PanePainter Switcher PaneLook KeyGate InputThread
+              DeskWorker UseMode MouseGate SurfaceHand Ring Shelf PaneRoom)
+        set(file "${CMAKE_CURRENT_BINARY_DIR}/pane-headers/${h}.cpp")
+        file(CONFIGURE OUTPUT "${file}" CONTENT "#include \"panes/${h}.h\"\n")
+        list(APPEND pane_headers "${file}")
+    endforeach()
+    add_library(PaneHeaders OBJECT ${pane_headers})
+    target_include_directories(PaneHeaders PRIVATE src)
+    target_compile_options(PaneHeaders PRIVATE /W4)
+    # Tries hooks and focus changes for real. Started by hand, game closed.
+    add_executable(DeskTrial EXCLUDE_FROM_ALL tools/DeskTrial.cpp)
+    target_link_libraries(DeskTrial PRIVATE video)
+    target_compile_options(DeskTrial PRIVATE /W4)
 
     add_executable(BackgroundProbeTests tests/BackgroundProbeTests.cpp)
     target_link_libraries(BackgroundProbeTests PRIVATE video)
@@ -469,7 +507,7 @@ if(BUILD_TESTING)
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)
     target_include_directories(LightingCost PRIVATE tests)
     target_link_libraries(LightingCost PRIVATE video)
-    foreach(t GW2VRLab LabTests HistoryBoundsTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost)
+    foreach(t GW2VRLab LabTests HistoryBoundsTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost PaneSessionTests)
         add_dependencies(${t} FixedStereoShaders)
         target_include_directories(${t} PRIVATE "${fixed_dir}")
         target_compile_definitions(${t} PRIVATE GW2VR_FIXED_SHADERS)

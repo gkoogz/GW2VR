@@ -25,10 +25,11 @@ public:
 // Which part of a pair uses the GPU. The same timed pairs carry a stamp
 // between their stages. Both eyes add up. Reported as the mean per pair.
 struct GpuParts {
-    static constexpr unsigned limit=24;
+    static constexpr unsigned limit=25;
     static constexpr const char* names[limit]{"other","acquire","source view","light match","light tiles","planes 1","planes 2",
         "source end","mirror depth","solid","sky","recovery","light setup","light","background","mirror","glass",
-        "effects","late setup","late","resolve","interface","last","smooth edges"};
+        "effects","late setup","late","resolve","interface","last","smooth edges","windows"};
+    static constexpr unsigned windows=limit-1; // of the desktop, drawn on the headset thread
     std::array<float,limit> ms{};
     // The cheapest pair of the window for each stage that ran. Another
     // program can use the GPU between two stamps, so mean minus quiet
@@ -79,7 +80,7 @@ private:
     bool unavailable_{},pending_{},active_{};
     float measured_{},pixels_{};
     BlendedLoad blended_;
-    static constexpr unsigned marks=48;
+    static constexpr unsigned marks=64;
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>,marks> mark_;
     std::array<uint8_t,marks> part_{};
     unsigned used_{};

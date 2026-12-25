@@ -123,6 +123,22 @@ void hotkeys() {
     keys.bind(s.keys,true);
     require(!keys.message(WM_KEYDOWN,VK_LEFT,position(0x4b,true),0) && !keys.take(),"The mod's own turning key must reach the game");
 
+    // The key for windows is the game's until that feature is on.
+    keys.bind(s.keys,false);
+    require(!keys.message(WM_KEYDOWN,'W',position(0x11),ca) && !keys.message(WM_KEYUP,'W',position(0x11,false,false,true),ca) &&
+            !keys.message(WM_CHAR,'w',position(0x11),ca) && !keys.take(),"Ctrl+Alt+W must reach the game while windows are off");
+    keys.bind(s.keys,false,true);
+    require(keys.message(WM_KEYDOWN,'W',position(0x11),ca) && keys.take()==Hotkeys::bit(KeyAction::Windows) &&
+            keys.message(WM_KEYUP,'W',position(0x11,false,false,true),ca),"Ctrl+Alt+W opens the windows once they are on");
+    for(int i=0;i<2;++i) {
+        keys.message(WM_KEYDOWN,'W',position(0x11),ca);
+        keys.message(WM_KEYUP,'W',position(0x11,false,false,true),ca);
+    }
+    require(!keys.take(),"Opened and closed within one slow frame is closed");
+    require(!keys.message(WM_KEYDOWN,'W',position(0x11),0),"A character must still run");
+    require(!std::strcmp(Hotkeys::title(KeyAction::Windows),"Windows in VR") && *Hotkeys::hint(KeyAction::Windows),"Every action has a name and a hint");
+    keys.bind(s.keys,true);
+
     keys.listen();
     KeyChord got;
     require(!keys.message(WM_KEYDOWN,VK_CONTROL,position(0x1d),KeyChord::ctrl) && keys.listening() && !keys.answer(got),"A modifier alone is no answer");
@@ -378,29 +394,34 @@ struct Desk {
         if(open) menu.window(open,s,v,keys,wish);else menu.closed(keys);
         ImGui::Render();
     }
-    // Scans one window for a widget by its id path and clicks it.
-    MenuWish click(const char* window,std::vector<const char*> path,bool shift=false) {
+    // Scans one window for a widget by its id path and leaves the mouse on it.
+    bool seen(const char* window,const std::vector<const char*>& path) {
         auto* w=ImGui::FindWindowByName(window);
         require(w && w->Active,"The window is missing");
         ImGuiID id=w->ID;
         // "#i" and four bytes stand for a pushed number.
         for(auto* part:path) id=!std::strncmp(part,"#i",2) ? ImHashData(part+2,4,id) : ImHashStr(part,0,id);
         auto& io=ImGui::GetIO();
-        io.KeyShift=shift;
         for(float y=2;y<w->Size.y;y+=5) for(float x=4;x<w->Size.x;x+=12) {
             io.MousePos={w->Pos.x+x,w->Pos.y+y};
             frame();
-            if(ImGui::GetCurrentContext()->HoveredId!=id) continue;
-            io.MouseDown[0]=true;frame();
-            io.MouseDown[0]=false;frame();
-            const auto got=wish;
-            io.MousePos={-1,-1};
-            frame();
-            return got;
+            if(ImGui::GetCurrentContext()->HoveredId==id) return true;
         }
-        std::fprintf(stderr,"%s\n",path.back());
-        require(false,"The widget cannot be reached");
-        return {};
+        return false;
+    }
+    MenuWish click(const char* window,const std::vector<const char*>& path,bool shift=false) {
+        auto& io=ImGui::GetIO();
+        io.KeyShift=shift;
+        if(!seen(window,path)) {
+            std::fprintf(stderr,"%s\n",path.back());
+            require(false,"The widget cannot be reached");
+        }
+        io.MouseDown[0]=true;frame();
+        io.MouseDown[0]=false;frame();
+        const auto got=wish;
+        io.MousePos={-1,-1};
+        frame();
+        return got;
     }
     void tab(const char* name) {click("GW2 VR",{"##Tabs",name});frame();}
 };
@@ -425,6 +446,36 @@ void menu() {
     d.tab("Interface");
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
     require(!d.s.focusNotice,"Focus notice");
+    // Windows of the PC: off, and nothing more to see until they are on.
+    const std::vector<const char*> altTab{"##Tabs","Interface","Alt+Tab opens my windows in VR"},show{"##Tabs","Interface","Show my windows"};
+    require(d.s.panes && d.s.paneAltTab,"The windows and their key start on");
+    d.s.panes=d.s.paneAltTab=false;d.frame();
+    require(!d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"Switched off, the page is short");
+    require(d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"}).changed && d.s.panes && !d.s.paneAltTab,"Switching the windows on");
+    require(d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The button needs a running session");
+    d.v.busy=true;d.v.running=1;d.frame();
+    require(d.click("GW2 VR",show).windows,"The button must open the row");
+    d.v.state.panes.failed=true;d.v.state.panes.reason="Test.";d.frame();
+    require(!d.seen("GW2 VR",show),"No button after a failure");
+    d.v.state.panes={};d.s.worldCursor=false;d.frame();
+    require(!d.seen("GW2 VR",show),"No button without the 3D pointer");
+    d.s.worldCursor=true;d.v.busy=false;d.v.running={};
+    {
+        // What lies in front of the windows: only what takes the mouse.
+        pane::Menus boxes;
+        d.frame();
+        VrMenu::boxes(boxes);
+        const auto* w=ImGui::FindWindowByName("GW2 VR");
+        bool found=false;
+        for(unsigned i=0;i<boxes.count;++i) {
+            const auto& b=boxes.boxes[i];
+            require(b.u0>=0 && b.v0>=0 && b.u1<=1 && b.v1<=1 && b.u0<b.u1 && b.v0<b.v1,"A box off the screen");
+            found|=std::abs(b.u0*1920-w->Pos.x)<1 && std::abs(b.v1*1080-std::min(1080.f,w->Pos.y+w->Size.y))<1;
+        }
+        require(found,"The menu is not among the boxes");
+    }
+    d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"});
+    require(!d.s.panes,"Switching the windows off");
     d.tab("Mouse");
     d.click("GW2 VR",{"##Tabs","Mouse","Hold the camera while a right-click menu is open"});
     d.click("GW2 VR",{"##Tabs","Mouse","Settle the camera before a skill"});
@@ -456,6 +507,18 @@ void menu() {
     require(d.s.keys[start]==KeyChord{0x25,KeyChord::ctrl},"A key that is in use must not be taken silently");
     d.click("GW2 VR",{"##Tabs","Keys","Use it here"});
     require(d.s.keys[start]==KeyChord{0x2f,KeyChord::ctrl|KeyChord::alt} && !d.s.keys[0],"Taking it over must clear the other one");
+    // The key of the windows shows and counts only while they are on.
+    const int panes=int(KeyAction::Windows);
+    char last[8]="#i";
+    std::memcpy(last+2,&panes,4);
+    const auto name=Hotkeys::name(d.s.keys[panes])+"##key";
+    require(!d.seen("GW2 VR",{"##Tabs","Keys",last,name.c_str()}),"No row for a feature that is off");
+    d.click("GW2 VR",{"##Tabs","Keys",row,(Hotkeys::name(d.s.keys[start])+"##key").c_str()});
+    press(0x11,KeyChord::ctrl|KeyChord::alt);
+    require(d.s.keys[start]==d.s.keys[panes],"A key of a feature that is off must be free to take");
+    d.s.panes=true;d.frame();
+    require(d.seen("GW2 VR",{"##Tabs","Keys",last,name.c_str()}),"The row shows once windows are on");
+    require(d.click("GW2 VR",{"##Tabs","Keys",last,"Clear"}).changed && !d.s.keys[panes],"It works like the other rows");
     d.click("GW2 VR",{"##Tabs","Keys",row,(Hotkeys::name(d.s.keys[start])+"##key").c_str()});
     d.open=false;d.frame();
     require(!d.keys.listening(),"Closing the menu must end the question");

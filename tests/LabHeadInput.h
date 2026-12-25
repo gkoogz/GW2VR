@@ -44,7 +44,7 @@ struct HeadInputWindows {
     static double seconds() {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    static bool held() {return (GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;}
+    static bool held() {return (GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0 && !axis::ours(VK_LBUTTON);}
     static void permit(bool on) {axis::grip.allow(on && axis::grip.send && axis::messages && axis::target);}
     static bool grip(HWND w) {return axis::grip.confirmed(w);}
     static bool preparingGrip(HWND w) {
@@ -73,7 +73,7 @@ struct HeadInputWindows {
         if(axis::grip.claimed(axis::gameWindow) || axis::grip.arriving(axis::gameWindow)) return true;
         if(axis::manualRecent() || axis::aiming() || axis::turning()) return false;
         for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2})
-            if(GetAsyncKeyState(key)&0x8000) return false;
+            if((GetAsyncKeyState(key)&0x8000) && !axis::ours(key)) return false;
         return true;
     }
     static bool keep(HWND w) {return axis::keepLook(w);}

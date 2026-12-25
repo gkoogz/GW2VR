@@ -13,7 +13,7 @@ cbuffer PointerParams:register(b1) {
     float4 pointerPulse;
     float3 across; float handX;
     float3 down; float handY;
-    float3 emitter; float reservedEmitter;
+    float3 emitter; float redness;
 };
 struct PointerVertex {
     float4 position:SV_Position;
@@ -137,7 +137,13 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         float4((pixel/renderSize-.5)*float2(2,-2),0,1) : float4(2,2,0,1);
     return v;
 }
-float4 pointerPS(PointerVertex v):SV_Target {
+// Copper and ruby instead of gold, for a pointer beyond the game's edge.
+// Works on premultiplied colour. Dark outlines stay dark, highlights light.
+float3 reddened(float3 c) {
+    float g=.554*c.g*c.g/max(c.r,1.e-5);
+    return float3(c.r,g,.6*c.b+.3*g);
+}
+float4 pointerInk(PointerVertex v) {
     [branch] if(v.border>0)return pointerEdge(v.offset,pointerPulse);
     [branch] if(v.border==-1){
         float d=abs(v.offset.y);
@@ -182,5 +188,19 @@ float4 pointerPS(PointerVertex v):SV_Target {
         ink+=.25*intersectGold(sampleOrigin,look,light,shine,.28*v.uncertain);
     }
     return ink;
+}
+float4 pointerPS(PointerVertex v):SV_Target {
+    float4 c=pointerInk(v);
+    // Nothing above knows about it, so without redness every bit is as before.
+    [branch] if(redness>0) {
+        c.rgb=lerp(c.rgb,reddened(c.rgb),saturate(redness));
+        [branch] if(v.border==-2) {
+            // Two gaps tell it apart without any sense of colour.
+            float r=v.unit,open=smoothstep(.5,1,redness);
+            float gap=smoothstep(.36*r-.6,.36*r+.6,abs(v.offset.y));
+            if(length(v.offset)>.55*r)c*=lerp(1,gap,open);
+        }
+    }
+    return c;
 }
 )hlsl"

@@ -14,7 +14,7 @@ class HandTips {
     PFN_xrConvertWin32PerformanceCounterToTimeKHR convert_{};
     XrInstance instance_{};
     XrHandTrackerEXT hands_[2]{};
-    bool failed_{true};
+    bool failed_{true},sources_{};
     template<class F> bool get(const char* name,F& f) noexcept {
         PFN_xrVoidFunction p{};
         static_assert(sizeof f==sizeof p);
@@ -24,8 +24,8 @@ class HandTips {
     }
 public:
     // Only with XR_EXT_hand_tracking enabled on this instance.
-    void bind(XrInstance instance,XrSystemId system,bool clock) noexcept {
-        instance_=instance;
+    void bind(XrInstance instance,XrSystemId system,bool clock,bool sources) noexcept {
+        instance_=instance;sources_=sources;
         XrSystemHandTrackingPropertiesEXT hand{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
         XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
         props.next=&hand;
@@ -39,7 +39,15 @@ public:
             XrHandTrackerCreateInfoEXT info{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
             info.hand=i?XR_HAND_RIGHT_EXT:XR_HAND_LEFT_EXT;
             info.handJointSet=XR_HAND_JOINT_SET_DEFAULT_EXT;
-            if(create_(session,&info,hands_+i)!=XR_SUCCESS) {hands_[i]=XR_NULL_HANDLE;failed_=true;}
+            // Fingers seen by the cameras, never fingers guessed from a
+            // controller that lies on the desk.
+            XrHandTrackingDataSourceEXT seen=XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+            XrHandTrackingDataSourceInfoEXT from{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT};
+            from.requestedDataSourceCount=1;from.requestedDataSources=&seen;
+            if(sources_)info.next=&from;
+            auto made=create_(session,&info,hands_+i);
+            if(made!=XR_SUCCESS && sources_) {info.next=nullptr;sources_=false;made=create_(session,&info,hands_+i);}
+            if(made!=XR_SUCCESS) {hands_[i]=XR_NULL_HANDLE;failed_=true;}
         }
         if(failed_)close();
         return !failed_;
@@ -86,10 +94,11 @@ class KeyboardSearch {
     KeyFinder::Place shown_{};
     bool on_{},ready_{},placed_{};
     unsigned silent_{}; // presses in a row without a hand
+    unsigned heard_{},handless_{}; // presses since the search began
     XrTime last_{};
     void forget() noexcept {finder_.reset();placed_=false;silent_=0;}
 public:
-    void bind(XrInstance instance,XrSystemId system,bool clock) noexcept {hands_.bind(instance,system,clock);}
+    void bind(XrInstance instance,XrSystemId system,bool clock,bool sources=false) noexcept {hands_.bind(instance,system,clock,sources);}
     void close() noexcept {
         if(on_)keyPresses.listen(false);
         hands_.close();
@@ -100,6 +109,7 @@ public:
     KeyFinder::Report report() const noexcept {
         using State=KeyFinder::Report::State;
         auto r=finder_.report();
+        r.heard=heard_;r.handless=handless_;
         r.state=!on_?State::Off:finder_.found()?State::Found:!ready_ || silent_>=3?State::NoHands:State::Looking;
         return r;
     }
@@ -107,10 +117,11 @@ public:
     void step(bool wanted,XrSession session,XrSpace room,XrTime display,const XrVector3f& head,float yaw,
               DeskWindow::Place& place) noexcept {
         if(!wanted) {if(on_)close();return;}
-        if(!on_) {on_=true;keyPresses.listen(true);}
+        if(!on_) {on_=true;heard_=handless_=0;keyPresses.listen(true);}
         ready_=hands_.open(session);
         KeyPresses::Press press;
         for(unsigned i=0;i<2 && keyPresses.take(press);++i) {
+            ++heard_;
             LARGE_INTEGER now{},rate{};
             QueryPerformanceCounter(&now);QueryPerformanceFrequency(&rate);
             float x,z,tip[KeyFinder::tips][3]{};
@@ -121,6 +132,7 @@ public:
             unsigned left=0,n=hands_.read(room,then,tip,left);
             if(!n && then!=display)n=hands_.read(room,display,tip,left);
             silent_=n?0:silent_+1;
+            handless_+=!n;
             finder_.add(press.scan,tip,left,n-left);
         }
         finder_.step(double(display)*1.e-9,yaw);

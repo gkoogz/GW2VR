@@ -1,0 +1,726 @@
+// Windows of the desktop in the real Session, in all three ways a pair is
+// drawn: the map or a held scene, the world on the headset thread, and the
+// world on its own thread. The headset and the windows are synthetic. No real
+// window is looked at, no hook is set, no key is registered, and the mouse
+// is never touched.
+#include "Session.h"
+#include "ReferenceFrame.h"
+#include "TestDevice.h"
+#include "FakeXR.h"
+#include "LabEyes.h"
+#include "panes/PaneRoom.h"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <stdexcept>
+
+using namespace vr;
+using namespace vr::pane;
+namespace {
+void expect(bool ok,const char* why) {if(!ok)throw std::runtime_error(why);}
+void step(const char* what) {
+    static const auto began=GetTickCount64();
+    std::printf("%6.1f s  %s\n",double(GetTickCount64()-began)*.001,what);
+    std::fflush(stdout);
+}
+
+// ------------------------------------------------- a desktop made of numbers
+
+HWND handle(int n) {return reinterpret_cast<HWND>(INT_PTR(0x7f000000+16*n));}
+struct FakeDesktop:feed::Desktop{
+    struct Shown final:feed::Session{
+        FakeDesktop& desk;int n;uint32_t last{};double at{};
+        Shown(FakeDesktop& d,int i):desk(d),n(i) {}
+        bool newest(feed::Frame& f) noexcept override {
+            const uint32_t colour=desk.colour[n];
+            const double now=desk.now();
+            if(colour==last && now-at<15)return false;
+            last=colour;at=now;
+            f={desk.image(colour),320,200,int64_t(now*10000)};
+            return f.image!=nullptr;
+        }
+        void release() noexcept override {}
+        bool resize(unsigned,unsigned) noexcept override {return true;}
+    };
+    static constexpr int most=3;
+    std::atomic<uint32_t> colour[most]{0x20a0e0,0xc040c0,0x5060d0};
+    std::atomic<bool> gone{};              // the first one was closed
+    std::atomic<unsigned> slow{};          // ms that Windows takes for the list
+    std::map<uint32_t,ComPtr<ID3D11Texture2D>> images;
+    ComPtr<ID3D11Device> device;
+    bool begin(ID3D11Device* d) noexcept override {device=d;return true;}
+    void end() noexcept override {images.clear();device.Reset();}
+    std::vector<HWND> windows() override {
+        std::vector<HWND> all;
+        if(const unsigned ms=slow)Sleep(ms);
+        for(int i=gone?1:0;i<most;++i)all.push_back(handle(i));
+        return all;
+    }
+    bool entry(HWND h,Entry& e) override {
+        e.window=h;e.pid=e.tid=1;e.title=L"Window";e.aspect=1.6f;e.logicalWidth=1280;
+        return true;
+    }
+    feed::Bitmap icon(HWND) override {return {};}
+    feed::State state(HWND h,DWORD,DWORD) noexcept override {return {!(gone && h==handle(0)),false,false,320,200};}
+    std::unique_ptr<feed::Session> open(HWND h,bool&) noexcept override {
+        for(int i=0;i<most;++i)if(h==handle(i))return std::make_unique<Shown>(*this,i);
+        return {};
+    }
+    ID3D11Texture2D* image(uint32_t c) noexcept {
+        auto& t=images[c];
+        if(!t && device) {
+            const std::vector<uint32_t> p(320*200,0xff000000|c);
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=320;d.Height=200;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            const D3D11_SUBRESOURCE_DATA data{p.data(),320*4,0};
+            device->CreateTexture2D(&d,&data,&t);
+        }
+        return t.Get();
+    }
+};
+std::shared_ptr<FakeDesktop> desktop;
+std::atomic<unsigned> asked{};             // somebody wanted the desktop
+std::shared_ptr<feed::Desktop> synthetic() {++asked;return desktop;}
+
+// ------------------------------------------------------------- the pictures
+
+struct Shot{unsigned w{},h{},serial{};int token{};std::vector<uint8_t> eye[2];
+            const uint8_t* at(int e,int x,int y) const {return &eye[e][4*(size_t(y)*w+x)];}};
+std::mutex shotLock;
+Shot last;
+std::atomic<bool> both{};                  // the notice and the cards in one eye
+std::atomic<bool> watchBoth{};
+bool near3(const uint8_t* p,uint32_t c,int within=14) {
+    return std::abs(p[0]-int(c>>16&255))<=within && std::abs(p[1]-int(c>>8&255))<=within && std::abs(p[2]-int(c&255))<=within;
+}
+bool amber(const uint8_t* p) {return p[0]>p[2]+60;}
+void look(unsigned eye,const uint8_t* p,unsigned w,unsigned h,unsigned pitch) noexcept {
+    std::vector<uint8_t> copy(size_t(w)*h*4);
+    for(unsigned y=0;y<h;++y)std::memcpy(&copy[size_t(y)*w*4],p+size_t(y)*pitch,size_t(w)*4);
+    if(watchBoth) {
+        unsigned a=0,b=0;
+        for(size_t i=0;i<copy.size();i+=4) {
+            a+=amber(&copy[i]);
+            for(const auto& c:desktop->colour)b+=near3(&copy[i],c);
+        }
+        if(a>20 && b>20)both=true;
+    }
+    std::lock_guard guard(shotLock);
+    last.w=w;last.h=h;last.token=fake::currentToken();
+    last.eye[eye&1]=std::move(copy);
+    if(eye)++last.serial;
+}
+Shot shot() {std::lock_guard guard(shotLock);return last;}
+
+struct Spot{unsigned count{};float x{},y{},left{1e9f},right{-1},top{1e9f},low{-1};
+            float midX() const {return .5f*(left+right);}float midY() const {return .5f*(top+low);}};
+Spot find(const Shot& s,int eye,uint32_t colour) {
+    Spot f;
+    for(unsigned y=0;y<s.h;++y)for(unsigned x=0;x<s.w;++x)if(near3(s.at(eye,x,y),colour)) {
+        ++f.count;f.x+=x;f.y+=y;
+        f.left=std::min(f.left,float(x));f.right=std::max(f.right,float(x));
+        f.top=std::min(f.top,float(y));f.low=std::max(f.low,float(y));
+    }
+    if(f.count) {f.x/=f.count;f.y/=f.count;}
+    return f;
+}
+uint32_t darker(uint32_t c,float by) {
+    uint32_t out=0;
+    for(int i=0;i<24;i+=8)out|=uint32_t(std::lround(float(c>>i&255)*by))<<i;
+    return out;
+}
+// Both eyes side by side, for a person to look at after a failure.
+void save(const Shot& s,const char* path) {
+    if(FILE* f=nullptr;!fopen_s(&f,path,"wb") && f) {
+        std::fprintf(f,"P6\n%u %u\n255\n",2*s.w,s.h);
+        for(unsigned y=0;y<s.h;++y)for(int e=0;e<2;++e)for(unsigned x=0;x<s.w;++x)std::fwrite(s.at(e,x,y),1,3,f);
+        std::fclose(f);
+    }
+}
+// Where a point of the seat lies in the picture of one eye of FakeXR, with
+// the head at rest or only nodding.
+void project(const Shot& s,int eye,Point p,float nod,float& x,float& y) {
+    const float left=std::tan(eye?-.74f:-.89f),right=std::tan(eye?.89f:.74f),up=std::tan(.80f),down=std::tan(-.76f);
+    p.x-=eye?.032f:-.032f;
+    const float c=std::cos(nod),n=std::sin(nod),ry=p.y*c-p.z*n,rz=p.z*c+p.y*n;
+    x=(p.x/rz-left)/(right-left)*s.w-.5f;
+    y=(up-ry/rz)/(up-down)*s.h-.5f;
+}
+
+// ------------------------------------------------------------ the game side
+
+std::atomic<bool> freeHand{},holding{};
+std::atomic<float> handYaw{},handPitch{};
+std::atomic<Id> heldId{};
+std::atomic<unsigned> hands{},parks{};
+bool hand(Hand& h) noexcept {
+    ++hands;
+    h={};
+    if(!freeHand)return true;
+    h.zone=Zone::Free;h.serial=1;
+    h.startYaw=handYaw;h.startPitch=handPitch;
+    // The direction is given as travel, so that it can change at any time.
+    constexpr double per=Limits::perPixel*HudPlacement::rad;
+    h.startYaw=0;h.startPitch=0;
+    h.y=-double(handPitch)/per;
+    h.x=0;
+    if(holding) {h.held=heldId;h.part=Part::Bar;}
+    return true;
+}
+bool park() noexcept {++parks;return true;}
+
+std::vector<uint8_t> compile(const char* text,const char* profile) {
+    ComPtr<ID3DBlob> code,errors;
+    expect(SUCCEEDED(D3DCompile(text,std::strlen(text),nullptr,nullptr,nullptr,"main",profile,D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&errors)),
+           "The scene of the test did not compile");
+    const auto* p=static_cast<const uint8_t*>(code->GetBufferPointer());
+    return {p,p+code->GetBufferSize()};
+}
+// One dark blue wall two metres ahead.
+std::shared_ptr<CapturedBatch> wall(Lens lens,unsigned sequence) {
+    auto packet=std::make_shared<CapturedBatch>();
+    packet->sequence=sequence;
+    packet->camera={};
+    packet->camera.front[2]=1;packet->camera.up[1]=1;packet->camera.position[1]=1.65f;
+    packet->camera.fov=2*std::atan(lens.tanY);packet->camera.aspect=lens.tanX/lens.tanY;
+    packet->avatar={{0.f,0.f,.85f},true};
+    auto& s=packet->draws.emplace_back();
+    s.vs=std::make_shared<Program>();
+    s.vs->code=compile("cbuffer C:register(b0){row_major float4x4 m;}struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};"
+        "V main(float3 p:POSITION,float2 uv:TEXCOORD0){V v;v.p=mul(float4(p,1),m);v.uv=uv;return v;}","vs_5_0");
+    const auto src=ClipSource::perspective(lens,1,.1f,100.f);
+    const float matrix[16]{1/lens.tanX,0,0,0, 0,1/lens.tanY,0,0, 0,0,src.zScale,1, 0,0,src.zBias,0};
+    const auto bytes=[](const void* p,size_t n) {const auto* b=static_cast<const uint8_t*>(p);return std::vector<uint8_t>(b,b+n);};
+    s.cb=bytes(matrix,sizeof matrix);
+    s.layout={{"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0},{"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,12}};
+    const float v[][5]{{-1.4f,.8f,2,0,0},{1.4f,.8f,2,1,0},{-1.4f,-.8f,2,0,1},{1.4f,-.8f,2,1,1}};
+    s.stride=sizeof v[0];s.vb=bytes(v,sizeof v);s.indices={0,1,2,2,1,3};
+    packet->mesh.parts.push_back({0,src});
+    auto& m=*(s.material=std::make_shared<Material>());
+    m.program=std::make_shared<PixelProgram>();
+    m.program->code=compile("Texture2D<float4> t:register(t0);SamplerState s:register(s0);"
+        "float4 main(float4 p:SV_Position,float2 uv:TEXCOORD0):SV_Target{return t.Sample(s,uv);}","ps_5_0");
+    m.program->textures=m.program->samplers=1;
+    auto& image=*(m.textures[0]=std::make_shared<TransientImage>());
+    image.format=DXGI_FORMAT_R8G8B8A8_UNORM;image.w=16;image.h=1;image.pitch=64;
+    for(int x=0;x<16;++x)image.pixels.insert(image.pixels.end(),{20,uint8_t(x%2?60:30),70,255});
+    auto& a=m.samplers[0];
+    a.AddressU=a.AddressV=a.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;a.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    a.ComparisonFunc=D3D11_COMPARISON_NEVER;a.MaxAnisotropy=1;a.MaxLOD=D3D11_FLOAT32_MAX;
+    packet->time=GetTickCount64();
+    return packet;
+}
+
+enum class Way{Stage,Direct,Thread};
+constexpr const char* names[]{"map and waiting","world on the headset thread","world on its own thread"};
+struct Rig{
+    ID3D11Device* device;ID3D11DeviceContext* ctx;
+    LUID id{};
+    Way way;
+    ReferenceFrame frame;
+    ComPtr<ID3D11Texture2D> picture;
+    Settings s;
+    Session xr;
+    bool playing=true;                     // the game delivers frames
+    Rig(ID3D11Device* d,ID3D11DeviceContext* c,Way w,bool panes):device(d),ctx(c),way(w) {
+        id=adapterId(d);
+        fake::reset(id);
+        fake::observePixels(look);
+        fake::refreshEvery(12);
+        fake::setHead({});
+        desktop=std::make_shared<FakeDesktop>();
+        asked=0;hands=parks=0;freeHand=holding=false;both=false;
+        PaneRoom::testDesktop=&synthetic;
+        PaneRoom::testFailure=false;
+        hub.hand.open(&hand);hub.park.open(&park);
+        s.staticSource=s.immersive=true;
+        s.hud=s.cursor=s.gameHud=s.worldLabels=s.surround=false;s.worldCursor=true;
+        s.keyboardAuto=false;
+        s.panes=panes;
+        s.keys[size_t(KeyAction::Windows)]={}; // or it would be registered with Windows
+        s.headThread=way==Way::Thread;
+        if(way==Way::Stage) {
+            D3D11_TEXTURE2D_DESC t{};
+            t.Width=640;t.Height=360;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+            t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            const std::vector<uint32_t> blue(640*360,0xff402010u);
+            const D3D11_SUBRESOURCE_DATA data{blue.data(),640*4,0};
+            check(device->CreateTexture2D(&t,&data,&picture),"Game picture");
+            xr.selectGeometry(true);
+            xr.start(id,s);
+            until([&]{return xr.status().stagePairs>5;},"True VR never showed the game");
+            pause(500);
+            return;
+        }
+        frame.init(device,ctx);
+        lab::mapThrough=consumedBatch=importedBatch=0;lab::mapPauseTime=0;
+        lab::failed=0;lab::shown=0;
+        lab::panorama=lab::liveFront=lab::followPosition=lab::shadowScenery=false;
+        lab::show=lab::continuous=lab::rememberTurns=lab::followAvatar=true;
+        lab::staleAfterMs=600000;
+        lab::retired=lab::discard=false;
+        xr.start(id,s);
+        xr.selectGeometry(true);
+        until([&]{return xr.capturing();},"The session did not start");
+        until([&]{return frame.submit(ctx,xr.bridge);},"The world was not received");
+        for(unsigned i=1;i<=2;++i) {
+            publishBatch(wall(frame.sample().info.lens,i));
+            until([&]{return consumedBatch==i && lab::shown==i && xr.status().projected;},"The scene was not shown");
+        }
+        expect(xr.status().head.active==s.headThread,"The wrong renderer runs");
+        pause(700);                        // the opening room fades away
+    }
+    ~Rig() {
+        xr.requestStop();xr.join();
+        fake::observePixels(nullptr);
+        hub.hand.shut(500);hub.park.shut(500);
+        PaneRoom::testDesktop=nullptr;
+    }
+    void play() {
+        if(playing) {
+            hub.lease.game=GetTickCount64();
+            if(way==Way::Stage && xr.capturing()) {xr.bridge.publish(picture.Get(),-1,-1);ctx->Flush();}
+        }
+        Sleep(4);
+    }
+    template<class Ready> void until(Ready ready,const char* why,unsigned ms=20000) {
+        const auto end=GetTickCount64()+ms;
+        while(!ready()) {
+            const auto now=xr.status();
+            if(now.error)throw std::runtime_error(now.message);
+            expect(!lab::failed,"The scene of the test could not be prepared");
+            expect(fake::valid() && GetTickCount64()<end,why);
+            play();
+        }
+    }
+    void pause(unsigned ms) {
+        const auto end=GetTickCount64()+ms;
+        until([&]{return GetTickCount64()>=end;},"Clock",ms+20000);
+    }
+    Shot settled(int pairs=4) {
+        const auto from=shot().serial;
+        until([&]{return shot().serial>=from+pairs;},"The headset stopped");
+        return shot();
+    }
+    pane::Scene scene() {pane::Scene sc;hub.scene.load(sc);return sc;}
+    const Item* window(const pane::Scene& sc) {
+        for(unsigned i=0;i<sc.count;++i)if(sc.items[i].whole==Part::Content)return &sc.items[i];
+        return nullptr;
+    }
+    void cards() {
+        until([&]{return hub.awake.load();},"The windows never got ready");
+        hub.panelAsked=true;
+        until([&]{return hub.panel.load();},"The key opened nothing");
+        const auto end=GetTickCount64()+8000;
+        until([&]{
+            const auto s=shot();
+            if(GetTickCount64()>end) {
+                save(s,"cards.ppm");
+                const auto sc=scene();
+                const auto p=xr.status().panes;
+                std::printf("on %d, failed %d %s, awake %d, pinned %d, panel %d, %u items, %u asked, eye pixels %u %u\n",p.on,p.failed,
+                            p.reason?p.reason:"",hub.awake.load(),hub.pinned.load(),hub.panel.load(),sc.count,asked.load(),
+                            find(s,0,desktop->colour[0]).count,find(s,1,desktop->colour[0]).count);
+                expect(false,"The cards never reached both eyes");
+            }
+            return s.w && find(s,0,desktop->colour[0]).count>60 && find(s,1,desktop->colour[0]).count>60;
+        },"The cards never reached both eyes");
+        expect(hub.pinned && hub.live && hub.awake,"The board does not know the open row");
+    }
+    void send(Event e) {e.time=GetTickCount64();expect(hub.play.events.push(e),"Full");}
+    void openFirst() {
+        cards();
+        Event e;e.kind=Event::Kind::Choose;send(e);
+        until([&]{return !hub.panel && xr.status().panes.open==1;},"Choosing opened nothing");
+        pause(400);                        // the row fades away
+        until([&]{return find(shot(),0,desktop->colour[0]).count>400;},"The window never became a picture");
+        settled();
+    }
+};
+
+// -------------------------------------------------------------------- tests
+
+void quiet() {
+    expect(!deskThread && !hub.enabled && !hub.awake && !hub.live && !hub.panel && !hub.under && !hub.homeChord && !hub.game,
+           "Something of the windows is still there");
+    expect(InputThread::altTab()==AltTab::Off && !hub.keysPrimed && !hub.homeKey,"The keyboard is still in use");
+}
+// Nothing starts without the setting. With it and nothing open, every pixel
+// is the same.
+void off(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way,bool plainOnly=false) {
+    std::vector<uint8_t> plain[2];
+    for(const bool on:{false,true}) {
+        if(on && plainOnly)break;
+        Rig r(device,ctx,way,on);
+        if(on)r.until([&]{return r.xr.status().panes.on && hub.awake;},"The windows never got ready");
+        fake::setHead({.12f,-.1f});
+        r.pause(300);
+        const auto s=r.settled();
+        if(!on) {
+            expect(!asked && !hands && !parks,"Something looked for windows or the mouse without the setting");
+            quiet();
+            // Even the key and a stray wish do nothing.
+            hub.panelAsked=true;
+            r.pause(200);
+            expect(!asked && !r.xr.status().panes.on,"A key woke the feature");
+            hub.panelAsked=false;
+            for(int e=0;e<2;++e)plain[e]=s.eye[e];
+            uint64_t sum[2]{14695981039346656037ull,14695981039346656037ull};
+            for(int e=0;e<2;++e)for(const auto b:plain[e])sum[e]=(sum[e]^b)*1099511628211ull;
+            std::printf("          %s: %016llx %016llx\n",names[int(way)],sum[0],sum[1]);
+        } else {
+            expect(!asked && !hub.live,"The desktop was looked at before anything was opened");
+            expect(plain[0]==s.eye[0] && plain[1]==s.eye[1],"An empty room changed the picture");
+        }
+    }
+    quiet();
+}
+
+void checkPlace(const Shot& s,const Pane& pane,uint32_t colour,float nod,const char* why) {
+    for(int e=0;e<2;++e) {
+        const auto f=find(s,e,colour);
+        float l=0,r=0,t=0,b=0,x,y;
+        project(s,e,pane.point(0,.5f),nod,l,y);project(s,e,pane.point(1,.5f),nod,r,y);
+        project(s,e,pane.point(.5f,0),nod,x,t);project(s,e,pane.point(.5f,1),nod,x,b);
+        if(!(f.count>200 && std::abs(f.left-l)<5 && std::abs(f.right-r)<5 && std::abs(f.top-t)<6 && std::abs(f.low-b)<6)) {
+            std::printf("eye %d: seen %.1f..%.1f, %.1f..%.1f, expected %.1f..%.1f, %.1f..%.1f, %u pixels\n",
+                        e,f.left,f.right,f.top,f.low,l,r,t,b,f.count);
+            expect(false,why);
+        }
+    }
+}
+// Reddish and new since the picture before, around one direction.
+void checkRing(const Shot& with,const Shot& without,Point at,float nod,const char* why) {
+    for(int e=0;e<2;++e) {
+        float x,y;
+        project(with,e,at,nod,x,y);
+        float sx=0,sy=0,n=0;
+        const int reach=int(with.h*.055f);
+        for(int j=int(y)-reach;j<=int(y)+reach;++j)for(int i=int(x)-reach;i<=int(x)+reach;++i) {
+            if(i<0 || j<0 || i>=int(with.w) || j>=int(with.h))continue;
+            const auto *a=with.at(e,i,j),*b=without.at(e,i,j);
+            const int more=a[0]-b[0];
+            if(more>40 && a[0]>a[1]+50 && a[0]>a[2]+50) {sx+=i;sy+=j;++n;}
+        }
+        if(!(n>6 && std::abs(sx/n-x)<4 && std::abs(sy/n-y)<6)) {
+            std::printf("eye %d: %.0f red pixels around %.1f %.1f, expected %.1f %.1f\n",e,n,n?sx/n:0,n?sy/n:0,x,y);
+            expect(false,why);
+        }
+    }
+}
+unsigned opening(const Shot& s,int eye) {
+    unsigned n=0;
+    for(unsigned y=0;y<s.h;++y)for(unsigned x=0;x<s.w;++x)n+=s.at(eye,x,y)[3]<20;
+    return n;
+}
+
+// The row, a window, the red pointer and the keyboard opening.
+void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+    Rig r(device,ctx,way,true);
+    r.cards();
+    r.pause(500);
+    {
+        const auto sc=r.scene();
+        const auto s=r.settled();
+        const Item* first=nullptr;
+        for(unsigned i=0;i<sc.count;++i)if(sc.items[i].id==1 && sc.items[i].whole==Part::Tile)first=&sc.items[i];
+        expect(first && sc.panel && sc.pinned && sc.items[sc.count-1].whole==Part::Panel,"The row is not in the scene");
+        checkPlace(s,first->place,desktop->colour[0],0,"The first card is not where the pointer finds it");
+        const uint32_t second=darker(desktop->colour[1],look::dimmed);
+        if(!(find(s,0,second).count>60 && find(s,1,second).count>60)) {save(s,"second.ppm");expect(false,"The second card is missing");}
+    }
+    Event e;e.kind=Event::Kind::Close;
+    r.send(e);r.send(e);                   // the second one has nothing to close
+    r.until([&]{return !hub.panel && !hub.live;},"The row did not close");
+    r.pause(300);
+    const auto empty=r.settled();
+    expect(find(empty,0,desktop->colour[0]).count<5,"The row stayed");
+    r.openFirst();
+    auto sc=r.scene();
+    const auto* w=r.window(sc);
+    expect(w!=nullptr,"No window in the scene");
+    auto s=r.settled();
+    checkPlace(s,w->place,desktop->colour[0],0,"The window is not at its place in both eyes");
+    // Beside the game's rectangle the pointer is red.
+    handYaw=0;handPitch=.52f;freeHand=true;
+    r.pause(400);
+    const auto red=r.settled();
+    sc=r.scene();
+    float u,v;
+    const Sight up{{},0,handPitch};
+    expect(sc.ringSeen && std::abs(sc.ringPitch-handPitch)<.002f && !onSheet(sc,up,u,v),"The ring is somewhere else");
+    checkRing(red,s,along(up,HudPlacement::distance),0,"The red ring is not at one place in both eyes");
+    // On the window it lies on the window.
+    handPitch=w->place.pitch();
+    r.pause(400);
+    {
+        const auto on=r.settled();
+        for(int eye=0;eye<2;++eye) {
+            const auto f=find(on,eye,desktop->colour[0]),before=find(s,eye,desktop->colour[0]);
+            expect(f.count<before.count-10 && f.count>before.count/2,"No pointer on the window");
+        }
+        expect(hit(r.scene(),{{},0,handPitch}).part==Part::Content,"The pointer does not hit the window");
+    }
+    // Down over the opening for the keyboard: the ring, and then the window
+    // itself, stay whole.
+    constexpr float nod=-.45f;
+    r.s.keyboard=true;r.xr.configure(r.s);
+    freeHand=false;
+    fake::setHead({0,nod});
+    r.pause(400);
+    const auto hole=r.settled();
+    if(!opening(hole,0))std::puts("          the fake headset shows no opening");
+    expect(opening(hole,0)>200 && opening(hole,1)>200,"No opening for the keyboard");
+    handPitch=-std::atan2(.42f,.42f);freeHand=true;
+    r.pause(400);
+    {
+        const auto over=r.settled();
+        for(int eye=0;eye<2;++eye) {
+            unsigned solid=0;
+            for(unsigned y=0;y<over.h;++y)for(unsigned x=0;x<over.w;++x)
+                solid+=hole.at(eye,x,y)[3]<20 && over.at(eye,x,y)[3]>200;
+            expect(solid>6,"The pointer sinks into the opening");
+        }
+    }
+    // Take the bar and pull the window down.
+    sc=r.scene();w=r.window(sc);
+    const auto bar=w->place.point(.5f,1+Controls::down/w->place.height());
+    float yaw,pitch;
+    direction(bar,yaw,pitch);
+    handPitch=pitch;
+    r.pause(200);
+    e={};e.kind=Event::Kind::Press;e.hit=hit(r.scene(),{{},0,pitch});e.yaw=0;e.pitch=pitch;
+    expect(e.hit.part==Part::Bar,"The bar cannot be reached");
+    heldId=e.hit.id;holding=true;r.send(e);
+    r.pause(100);
+    handPitch=-54*HudPlacement::rad;
+    r.pause(600);
+    e.kind=Event::Kind::Release;e.pitch=handPitch;holding=false;r.send(e);
+    freeHand=false;
+    r.pause(500);
+    {
+        const auto over=r.settled();
+        sc=r.scene();w=r.window(sc);
+        expect(w->place.pitch()<-.6f,"The window did not follow the bar");
+        for(int eye=0;eye<2;++eye) {
+            unsigned solid=0,broken=0;
+            for(unsigned y=0;y<over.h;++y)for(unsigned x=0;x<over.w;++x) {
+                const bool window=near3(over.at(eye,x,y),desktop->colour[0]);
+                if(window && hole.at(eye,x,y)[3]<20)++solid;
+                if(window && over.at(eye,x,y)[3]<250)++broken;
+            }
+            if(!(solid>100 && !broken)) {
+                std::printf("eye %d: %u pixels of the window over the opening, %u broken\n",eye,solid,broken);
+                save(over,"opening.ppm");save(hole,"hole.ppm");
+                expect(false,"The opening cuts the window");
+            }
+        }
+    }
+    // The program ends.
+    desktop->gone=true;
+    r.until([&]{return !r.xr.status().panes.open;},"A closed program kept its window");
+    r.settled();
+    expect(r.xr.status().panes.opened==1 && !r.xr.status().panes.failed,"The counts are wrong");
+}
+
+// An add-on window lies in front of a window, in the picture and for a click.
+void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+    Rig r(device,ctx,way,true);
+    constexpr uint32_t colour=0xd0d020;
+    r.openFirst();
+    const auto sc=r.scene();
+    const auto* w=r.window(sc);
+    // Around the middle of the window, a quarter as large.
+    const auto p=w->place.point(.5f,.5f);
+    Sight to;
+    direction(p,to.yaw,to.pitch);
+    float u=0,v=0;
+    expect(onSheet(sc,to,u,v),"The window is beside the game's rectangle");
+    const Box box{u-.05f,v-.05f,u+.05f,v+.05f};
+    r.until([&]{
+        auto* rt=r.xr.menus.begin(device,640,360);
+        if(!rt)return false;
+        const float clear[]{0,0,0,0},c[]{0xd0/255.f,0xd0/255.f,0x20/255.f,1};
+        ctx->ClearRenderTargetView(rt,clear);
+        ComPtr<ID3D11DeviceContext1> one;
+        check(ctx->QueryInterface(IID_PPV_ARGS(&one)),"D3D 11.1");
+        const D3D11_RECT area{LONG(box.u0*640),LONG(box.v0*360),LONG(box.u1*640),LONG(box.v1*360)};
+        one->ClearView(rt,c,&area,1);
+        const float bounds[]{box.u0,box.v0,box.u1,box.v1};
+        r.xr.menus.end(ctx,bounds);
+        ctx->Flush();
+        return true;
+    },"The add-on image is busy");
+    const auto until=GetTickCount64()+1200;
+    r.until([&]{
+        Menus m;m.count=1;m.boxes[0]=box;m.time=GetTickCount64();
+        hub.menus.store(m);
+        return GetTickCount64()>=until;
+    },"Clock");
+    const auto s=r.settled(1);
+    const auto now=r.scene();
+    const auto h=hit(now,to);
+    expect(h.menu && !h,"A click goes through the add-on window");
+    Sight edge;
+    direction(w->place.point(.05f,.5f),edge.yaw,edge.pitch);
+    const auto beside=hit(now,edge);
+    expect(!beside.menu && beside.part==Part::Content,"The rest of the window is not reachable");
+    for(int e=0;e<2;++e) {
+        const auto f=find(s,e,colour);
+        float x,y;
+        project(s,e,p,0,x,y);
+        // Nearer than the window, so it moves a little to the side between the eyes.
+        expect(f.count>40 && std::abs(f.midX()-x)<8 && std::abs(f.midY()-y)<8,"The add-on window is not in front of the window");
+        expect(find(s,e,desktop->colour[0]).count>200,"The window is gone");
+    }
+}
+
+// Lost focus: the notice, never together with the cards.
+void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    const HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,nullptr,nullptr);
+    expect(window!=nullptr,"No test window");
+    {
+        Rig r(device,ctx,Way::Stage,true);
+        const auto seen=[&] {
+            const auto s=shot();
+            unsigned n=0;
+            for(size_t i=0;i<s.eye[1].size();i+=4)n+=amber(&s.eye[1][i]);
+            return n>20;
+        };
+        r.cards();
+        r.pause(300);
+        watchBoth=true;
+        r.xr.gameWindow(window);           // some other program has the foreground
+        r.until([&]{return !hub.panel;},"The row stayed without focus");
+        const auto end=GetTickCount64()+6000;
+        r.until([&]{
+            if(GetTickCount64()>end) {
+                save(shot(),"notice.ppm");
+                std::printf("lost %d, panel %d\n",r.xr.focus().lost,hub.panel.load());
+                expect(false,"No notice");
+            }
+            return seen();
+        },"No notice");
+        hub.panelAsked=true;
+        r.pause(600);
+        expect(!hub.panel && find(shot(),0,desktop->colour[0]).count<5 && seen(),"The row opened over the notice");
+        r.xr.gameWindow(nullptr);
+        r.until([&]{return !r.xr.focus().lost;},"Focus never came back");
+        hub.panelAsked=true;
+        r.until([&]{return hub.panel.load() || !seen();},"Nothing happened after the return");
+        r.pause(400);
+        watchBoth=false;
+        expect(!both,"The notice and the row were on display together");
+    }
+    DestroyWindow(window);
+}
+
+// The game hangs, and an error inside.
+void trouble(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+    Rig r(device,ctx,way,true);
+    r.openFirst();
+    r.playing=false;
+    r.pause(2300);
+    desktop->colour[0]=0x30c070;
+    r.until([&]{const auto s=shot();return find(s,0,0x30c070).count>400 && find(s,1,0x30c070).count>400;},
+            "The window stands still while the game does");
+    r.playing=true;
+    const auto before=r.xr.status();
+    expect(before.panes.on && !before.panes.failed,"The feature gave up");
+    PaneRoom::testFailure=true;
+    r.until([&]{return r.xr.status().panes.failed;},"The error was not reported");
+    PaneRoom::testFailure=false;
+    const auto parked=parks.load(),handed=hands.load();
+    r.pause(400);
+    const auto after=r.xr.status();
+    quiet();
+    expect(after.presented>before.presented+10 && !after.error && after.panes.reason && !after.panes.on,"The error reached VR");
+    expect(parks==parked && hands==handed && find(shot(),0,0x30c070).count<5,"The feature went on after its error");
+    hub.panelAsked=true;
+    r.pause(200);
+    expect(!hub.panel && !r.xr.status().panes.on,"It came back within the session");
+    hub.panelAsked=false;
+}
+
+// Alt+Tab let go at once, before the first list of the session has come. From
+// then on nobody holds the row, and the input thread closes such a row after
+// 300 ms. The choice still counts.
+void quick(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    Rig r(device,ctx,Way::Stage,true);
+    r.until([&]{return hub.awake.load();},"The windows never got ready");
+    desktop->slow=700;
+    Event e;e.kind=Event::Kind::Open;r.send(e);
+    e.kind=Event::Kind::Tap;r.send(e);
+    r.until([&]{return hub.panel.load();},"Alt+Tab opened nothing");
+    const auto from=GetTickCount64();
+    r.until([&]{return !hub.panel;},"The row never closed");
+    const auto took=GetTickCount64()-from;
+    r.pause(100);
+    std::printf("          the row was held for %llu ms, %u open\n",took,r.xr.status().panes.open);
+    expect(r.xr.status().panes.open==1,"A quick Alt+Tab before the first list was thrown away");
+}
+
+// The end of VR in every state, and the switch.
+void stops(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    for(int state=0;state<4;++state) {
+        Rig r(device,ctx,Way::Stage,true);
+        if(state==1)r.cards();
+        if(state>=2) {
+            r.openFirst();
+            handYaw=0;handPitch=.3f;freeHand=true;
+            r.pause(100);
+        }
+        expect(deskThread!=0,"The helper threads never ran");
+        if(state==3) {
+            r.s.panes=false;r.xr.configure(r.s);
+            r.until([&]{return !hub.enabled && !deskThread;},"The switch left something running");
+            const auto parked=parks.load();
+            r.pause(300);
+            quiet();
+            expect(parks==parked && !r.xr.status().panes.on && find(shot(),0,desktop->colour[0]).count<5,"The switch left something behind");
+            r.s.panes=true;r.xr.configure(r.s);
+            r.until([&]{return hub.awake.load();},"The switch does not work twice");
+            r.cards();
+        }
+        const auto from=GetTickCount64();
+        r.xr.requestStop();r.xr.join();
+        const auto took=GetTickCount64()-from;
+        const auto parked=parks.load(),handed=hands.load();
+        quiet();
+        expect(!r.xr.status().error && fake::valid() && fake::clean(),"The session did not end cleanly");
+        expect(took<1600,"The end took too long");
+        Sleep(60);
+        expect(parks==parked && hands==handed,"The mouse was still used after the end");
+        std::printf("          state %d ended in %llu ms\n",state,took);
+    }
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
+    // One part only: sums, places, menus, notice, trouble, quick or stops. "plain"
+    // prints the sums without the setting, to compare with another build.
+    const std::string only=argc>1?argv[1]:"";
+    const auto wanted=[&](const char* part) {return only.empty() || only==part;};
+    for(const auto way:{Way::Stage,Way::Direct,Way::Thread}) {
+        if(only=="plain")off(device.Get(),ctx.Get(),way,true);
+        if(wanted("sums")) {step("Without the setting, and with nothing open");off(device.Get(),ctx.Get(),way);}
+        if(wanted("places")) {step(names[int(way)]);places(device.Get(),ctx.Get(),way);}
+    }
+    for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
+    if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}
+    for(const auto way:{Way::Stage,Way::Thread})if(wanted("trouble")) {step("A game that hangs, and an error");trouble(device.Get(),ctx.Get(),way);}
+    if(wanted("quick")) {step("A quick Alt+Tab before the first list");quick(device.Get(),ctx.Get());}
+    if(wanted("stops")) {step("The end");stops(device.Get(),ctx.Get());}
+    step("PASS: same place in both eyes on every way, nothing without the setting, clean ends.");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"FAIL: %s\n",e.what());
+    std::fflush(stdout);std::fflush(stderr);
+    TerminateProcess(GetCurrentProcess(),1); // threads of the failed part may still run
+    return 1;
+}

@@ -5047,7 +5047,86 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
     }
 
 }
+// The pointer on a window or in empty space, any heading around the seat.
+void panePointer(bool hardware=false) {
+    Fixture f(hardware);
+    constexpr unsigned n=1000;
+    constexpr float rad=HudPlacement::rad;
+    constexpr auto fmt=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    const auto image=f.texture(n,n,fmt,D3D11_BIND_RENDER_TARGET),staging=f.texture(n,n,fmt,0);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(image.Get(),nullptr,&target),"Pane pointer target");
+    const float open[4]{};
+    const auto turned=[&](float yaw,float pitch,float side) {
+        const float y=-.5f*yaw*rad,p=.5f*pitch*rad;
+        Eye e;
+        e.orientation[0]=std::sin(p)*std::cos(y);e.orientation[1]=std::cos(p)*std::sin(y);
+        e.orientation[2]=-std::sin(p)*std::sin(y);e.orientation[3]=std::cos(p)*std::cos(y);
+        e.position[0]=side*std::cos(yaw*rad);e.position[2]=side*std::sin(yaw*rad);
+        e.left=-1.3f;e.right=1.2f;e.up=1.1f;e.down=-1.25f;
+        return e;
+    };
+    float worst=0;
+    for(float yaw:{0.f,90.f,180.f})for(float scale:{1.f,2.f})for(float side:{-.032f,.032f})for(float ruddy:{0.f,1.f}) {
+        const auto e=turned(yaw,-5,side);
+        auto game=e;
+        for(auto& p:game.position)p/=scale;                  // as Session hands it over
+        const pane::Sight sight{{},(yaw+6)*rad,-11*rad};
+        f.ctx->ClearRenderTargetView(target.Get(),open);
+        expect(f.lit.surfacePointer(f.ctx.Get(),target.Get(),n,n,game,side/scale,scale,sight,1.9f,.4f,ruddy),"Pane pointer refused");
+        const auto view=f.readback(image.Get(),staging.Get(),n,n);
+        // Seat to eye by the ordinary matrix.
+        float m[16];
+        expect(eyePointMatrix({{1,1},1,0,.08f},e,m),"Eye matrix");
+        const auto p=pane::along(sight,1.9f);
+        const auto at=[&](int i) {return p.x*m[i]+p.y*m[i+4]+p.z*m[i+12]+m[i+8];};
+        const float u=(.5f+.5f*at(0)/at(3))*n,v=(.5f-.5f*at(1)/at(3))*n;
+        double x=0,y=0,sum=0;
+        for(int j=int(v)-4;j<=int(v)+4;++j)for(int i=int(u)-4;i<=int(u)+4;++i) {
+            const auto c=view.at(i,j);
+            const double k=std::max(0,int((c>>16)&255)-130);   // only the dot in the middle is that light
+            x+=k*(i+.5);y+=k*(j+.5);sum+=k;
+        }
+        expect(sum>0,"The ring is not where the pane was hit");
+        worst=std::max(worst,float(std::hypot(x/sum-u,y/sum-v)));
+        const auto middle=view.at(int(u),int(v));
+        expect((middle>>24)>250 && (middle&255)>240,"The pointer leaves an opening behind it");
+        unsigned gold=0,ruby=0;
+        for(auto c:view.rgb)if((c&255)>150)(((c>>8)&255)*100>(c&255)*65?gold:ruby)++;
+        expect(ruddy>0?ruby>3*gold:gold>3*ruby,"The colour does not tell where the pointer is");
+    }
+    std::printf("Pane pointer: at most %.3f px beside its contact at 0, 90 and 180 degrees.\n",worst);
+    expect(worst<.5f,"The ring misses its contact");
+    // The ordinary pointer still leaves alpha alone.
+    Sample mouse=f.frame;
+    mouse.info.cursorX=mouse.info.cursorY=.5f;
+    const auto hud=HudPlacement::fit(16.f/9,100,HudPlacement::defaultDrop);
+    f.ctx->ClearRenderTargetView(target.Get(),open);
+    expect(f.lit.pointer(f.ctx.Get(),target.Get(),n,n,turned(0,-15,.032f),{},mouse,.032f,&hud),"Panel pointer refused");
+    unsigned ink=0;
+    for(auto c:f.readback(image.Get(),staging.Get(),n,n).rgb) {
+        expect(!(c>>24),"The ordinary pointer writes alpha now");
+        ink+=c!=0;
+    }
+    expect(ink>50,"The ordinary pointer is missing");
+    // The wedge goes on without a jump where the hand leaves the sheet.
+    for(float slide:{0.f,-.4f,1.f}) {
+        const auto sheet=HudPlacement::fit(21.f/9,110,55,60,slide);
+        const auto l=turned(17,-12,-.032f),r=turned(17,-12,.032f);
+        const auto whole=pane::Pane::hud(sheet);
+        for(float u:{0.f,.4f,1.f})for(float v:{0.f,1.f}) {
+            const auto p=whole.point(u,v);
+            pane::Sight s;
+            pane::direction(p,s.yaw,s.pitch);
+            const auto a=sheet.emitter(u,v,l,r);
+            const auto b=LitStereo::surfaceEmitter(sheet,pane::View::from(l,r,1,n),s,std::hypot(p.x,p.y,p.z));
+            expect(std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)<1e-4f,"The wedge jumps at the edge of the sheet");
+        }
+    }
+    std::puts("PASS: gold and red pointer on panes, closed openings and a steady wedge.");
+}
 } // namespace
+
 int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
     // GW2VR_SWITCH_OFF=name: a redraw of a recording with one live switch off.
@@ -5062,12 +5141,13 @@ int main(int argc,char** argv) try {
     }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
-    if(command=="--pointer") {pointerStereo(gpu);return 0;}
+    if(command=="--pointer") {pointerStereo(gpu);panePointer(gpu);return 0;}
     if(gpu && command=="--finish") {finishCost();return 0;}
     if(gpu && command=="--mirror") {mirrorCost();return 0;}
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
-        hudSweep(gpu,argc==3?argv[2]:"");return 0;
+        hudSweep(gpu,argc==3?argv[2]:"");
+        panePointer(gpu);return 0;
     }
     const bool withReaders=command=="--study-witness";
     const bool rays=command=="--study-sky";

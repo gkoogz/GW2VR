@@ -21,7 +21,8 @@ public:
     // two arrow keys to turn the character.
     static const char* refused(const KeyChord&,bool arrows);
 
-    void bind(const std::array<KeyChord,count>&,bool arrows) noexcept;
+    // Without windows that key stays with the game.
+    void bind(const std::array<KeyChord,count>&,bool arrows,bool windows=false) noexcept;
     void typing(bool on) noexcept {typing_=on;}
     // True when the game must not see the message.
     bool message(UINT,WPARAM,LPARAM) noexcept;

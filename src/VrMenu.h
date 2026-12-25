@@ -9,6 +9,7 @@
 
 struct ImVec4;
 namespace vr {
+namespace pane {enum class AltTab : uint8_t; struct Menus;}
 // Everything GW2VR draws with ImGui. It knows nothing about the renderer or
 // the add-on host: it reads one MenuView, edits Settings and returns wishes.
 enum class Mode : unsigned { Depth, Orbit, Fixed };
@@ -34,12 +35,14 @@ struct MenuView {
     const char* frameReport{};
     const char* probe{};     // the background camera test: its state or result
     bool probing{};
+    pane::AltTab altTab{};   // can our Alt+Tab work at the moment
     uint64_t copied{},skipped{};
 };
 struct MenuWish {
     int mode{-1};   // switch to this Mode and start VR
     int prefer{-1}; // only remember this Mode
     bool start{},stop{},recenter{},changed{},rebuild{},learn{},watch{},survey{},restore{},toggle{},probe{};
+    bool windows{}; // open the row of desktop windows and close this menu
 };
 
 class VrMenu {
@@ -58,6 +61,8 @@ public:
     enum class Bar { Unknown, Hidden, Shown };
     static Bar sharedBar(IconRect&);
     static bool over(float l,float t,float r,float b); // the main window touches this area
+    // Every window of all add-ons that takes the mouse, in 0..1 of the screen.
+    static void boxes(pane::Menus&) noexcept;
     void newWorld() noexcept {quickClosed_=false;}
     void cancelSizes() noexcept {resolution_.cancel();}
 private:

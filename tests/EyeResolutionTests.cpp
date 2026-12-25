@@ -537,6 +537,24 @@ void keyedSettings() {
     expect(!r.mode && r.autoStart && !r.quickMenu && r.iconX==-12.5f && r.aimLead==1 && r.nameSize==133.25f &&
            r.keys==s.keys && r.unknown==s.unknown,"keyed settings round trip");
     expect(Settings::read(old).mode==1,"the old profile was changed");
+    // Windows in VR: on unless the player says otherwise, stored by name.
+    expect(r.panes && r.paneAltTab,"windows must be on by default");
+    s.panes=s.paneAltTab=s.paneInput=false;expect(s.write(ini),"save without windows");
+    r=Settings::load(folder);
+    expect(!r.panes && !r.paneAltTab && !r.paneInput,"windows stay off once switched off");
+    s.panes=s.paneAltTab=s.paneInput=true;s.keys[size_t(KeyAction::Windows)]={0x12,KeyChord::ctrl};
+    expect(s.write(ini),"save the windows");
+    r=Settings::load(folder);
+    expect(r.panes && r.paneAltTab && r.paneInput && r.keys==s.keys && r.unknown==s.unknown,"windows round trip");
+    // A profile from before the feature gets the new key, unless it already
+    // uses the same one.
+    constexpr KeyChord fresh{0x11,KeyChord::ctrl|KeyChord::alt};
+    {std::ofstream(ini)<<"gw2vr 4\nkey.menu=ctrl+alt+sc2f\n";}
+    r=Settings::load(folder);
+    expect(!r.panes && r.keys==Settings{}.keys && r.keys[size_t(KeyAction::Windows)]==fresh,"the new key is missing in an old profile");
+    {std::ofstream(ini)<<"gw2vr 4\nkey.performance=ctrl+alt+sc11\n";}
+    r=Settings::load(folder);
+    expect(r.keys[size_t(KeyAction::Performance)]==fresh && !r.keys[size_t(KeyAction::Windows)],"the new key took one that was in use");
     // A damaged value resets only itself.
     {std::ofstream(ini)<<"gw2vr 9\r\nmode=7\r\nhudSize=wide\r\nautoStart=1\r\nkey.menu=ctrl+sc\r\nkey.recenter=mouse1\r\nnameSize = 120\r\n";}
     r=Settings::load(folder);

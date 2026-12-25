@@ -19,11 +19,12 @@ Foreground Foreground::read(HWND game) noexcept {
 
 struct FocusNoticePainter::Constants {
     float corner[4][4];
-    float look[4]; // opacity, spinner angle, first text row, text on
+    float look[4]; // opacity, spinner angle, first text row, rows in the texture or 0
 };
 namespace {
-// Two wordings of two lines each, stacked in one texture.
+// Wordings of two lines each, stacked in one texture.
 constexpr int textWidth=1024,textHeight=192,wordings=2;
+struct Words{std::wstring first,second;};
 constexpr char shader[]=R"hlsl(
 cbuffer C:register(b0){float4 corner[4];float4 look;}
 Texture2D<float> lettering:register(t0);
@@ -64,7 +65,7 @@ float4 pixel(V i):SV_Target {
         const float2 extent=float2(.28,.28*TEXT_H/TEXT_W);
         float2 uv=(p-float2(0,-.066))/extent;
         if(all(abs(uv)<1)) {
-            uv=float2(uv.x*.5+.5,(.5-uv.y*.5)/WORDINGS+look.z);
+            uv=float2(uv.x*.5+.5,(.5-uv.y*.5)/look.w+look.z);
             float t=lettering.Sample(smooth,uv);
             c=float4(ink*t,t)+c*(1-t);
         }
@@ -76,8 +77,8 @@ float4 pixel(V i):SV_Target {
 )hlsl";
 
 // Letters come from Windows once. Any failure leaves the sign without words.
-std::vector<uint8_t> letters() {
-    const int height=textHeight*wordings;
+std::vector<uint8_t> letters(const std::vector<Words>& words) {
+    const int height=textHeight*int(words.size());
     BITMAPINFO info{};
     info.bmiHeader.biSize=sizeof(info.bmiHeader);
     info.bmiHeader.biWidth=textWidth;info.bmiHeader.biHeight=-height;
@@ -92,17 +93,23 @@ std::vector<uint8_t> letters() {
         SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(255,255,255));
         bool drawn=true;
         const auto line=[&](const wchar_t* text,int top,int tall,int size,int weight) {
-            const HFONT font=CreateFontW(-size,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
-                CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
-            const auto old=font?SelectObject(dc,font):nullptr;
-            RECT area{0,top,textWidth,top+tall};
-            drawn&=DrawTextW(dc,text,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX)>0;
-            if(font) {SelectObject(dc,old);DeleteObject(font);}
+            // A long line gets smaller letters until it fits.
+            for(int tries=0;tries<6;++tries) {
+                const HFONT font=CreateFontW(-size,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_SWISS,L"Segoe UI");
+                const auto old=font?SelectObject(dc,font):nullptr;
+                RECT need{},area{0,top,textWidth,top+tall};
+                DrawTextW(dc,text,-1,&need,DT_SINGLELINE|DT_NOPREFIX|DT_CALCRECT);
+                const bool fits=need.right<=textWidth-16 || tries==5;
+                if(fits)drawn&=DrawTextW(dc,text,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX)>0;
+                if(font) {SelectObject(dc,old);DeleteObject(font);}
+                if(fits)break;
+                size=std::min(size-1,size*(textWidth-16)/int(need.right));
+            }
         };
-        const wchar_t* second[wordings]{L"Click the game to continue",L"The game is minimized"};
-        for(int i=0;i<wordings;++i) {
-            line(L"Guild Wars 2 has lost focus",i*textHeight+8,94,70,FW_SEMIBOLD);
-            line(second[i],i*textHeight+106,70,52,FW_NORMAL);
+        for(int i=0;i<int(words.size());++i) {
+            line(words[i].first.c_str(),i*textHeight+8,94,70,FW_SEMIBOLD);
+            line(words[i].second.c_str(),i*textHeight+106,70,52,FW_NORMAL);
         }
         GdiFlush();
         if(drawn) {
@@ -115,13 +122,13 @@ std::vector<uint8_t> letters() {
     DeleteDC(dc);
     return out;
 }
-ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device) {
+ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const std::vector<Words>& words) {
     std::vector<uint8_t> level[6];
-    level[0]=letters();
+    level[0]=letters(words);
     if(level[0].empty())return {};
     // Plain box mips. Small text must not shimmer as the head moves.
     D3D11_SUBRESOURCE_DATA data[6]{};
-    int w=textWidth,h=textHeight*wordings;
+    int w=textWidth,h=textHeight*int(words.size());
     data[0]={level[0].data(),UINT(w),0};
     for(int n=1;n<6;++n) {
         const int nw=w/2,nh=h/2;
@@ -135,7 +142,7 @@ ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device) {
         data[n]={level[n].data(),UINT(w),0};
     }
     D3D11_TEXTURE2D_DESC d{};
-    d.Width=textWidth;d.Height=textHeight*wordings;d.MipLevels=6;d.ArraySize=1;
+    d.Width=textWidth;d.Height=textHeight*UINT(words.size());d.MipLevels=6;d.ArraySize=1;
     d.Format=DXGI_FORMAT_R8_UNORM;d.SampleDesc.Count=1;
     d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> texture;
@@ -146,9 +153,9 @@ ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device) {
 }
 ComPtr<ID3DBlob> compile(const char* entry,const char* profile) {
     const D3D_SHADER_MACRO sizes[]{{"HALF_W",".46"},{"HALF_H",".29"},{"TEXT_W","1024."},{"TEXT_H","192."},
-                                   {"WORDINGS","2."},{nullptr,nullptr}};
+                                   {nullptr,nullptr}};
     static_assert(FocusNoticePainter::halfWidth==.46f && FocusNoticePainter::halfHeight==.29f &&
-                  textWidth==1024 && textHeight==192 && wordings==2);
+                  textWidth==1024 && textHeight==192);
     ComPtr<ID3DBlob> code,errors;
     if(FAILED(D3DCompile(shader,sizeof(shader)-1,"FocusNotice",sizes,nullptr,entry,profile,
                          D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors))) {
@@ -156,6 +163,23 @@ ComPtr<ID3DBlob> compile(const char* entry,const char* profile) {
         return {};
     }
     return code;
+}
+// With a key that leads home, and when Windows did something of its own.
+std::vector<Words> special(const std::wstring& key) {
+    const auto press=key.empty()?std::wstring(L"Click the game"):L"Press "+key;
+    const auto back=key.empty()?std::wstring(L"Click the game to continue"):press+L" to go back";
+    const auto desk=press+L", or use the desktop view of SteamVR";
+    return {{L"Guild Wars 2 has lost focus",back},{L"Another window is in front",back},
+            {L"Windows kept the focus",desk},{L"An administrator window is in front",desk}};
+}
+// Row of special(), or -1 for the two ordinary wordings.
+int specialRow(const FocusNotice::Picture& at,bool key) noexcept {
+    switch(at.why) {
+    case pane::Refusal::Another: return 1;
+    case pane::Refusal::KeptFocus: return 2;
+    case pane::Refusal::ElevatedFront: return 3;
+    default: return key && !at.minimised?0:-1;
+    }
 }
 } // namespace
 
@@ -178,15 +202,22 @@ bool FocusNoticePainter::corner(const Eye& eye,float scale,const FocusNotice::Pi
     out[2]=0;out[3]=ahead;
     return true;
 }
-bool FocusNoticePainter::init(ID3D11Device* device) noexcept {
+bool FocusNoticePainter::init(ID3D11Device* device,const wchar_t* homeKey) noexcept {
     if(!device)return false;
-    if(device_.Get()==device)return ready_;
+    const std::wstring_view key=homeKey?homeKey:L"";
+    if(device_.Get()==device) {
+        if(ready_ && key!=key_)try {key_=key;more_=upload(device,special(key_));} catch(...) {more_.Reset();}
+        return ready_;
+    }
     *this={};
     device_=device;
     try {
+        key_=key;
         const auto v=compile("vertex","vs_4_0"),p=compile("pixel","ps_4_0");
         if(!v || !p)return false;
-        text_=upload(device);
+        text_=upload(device,{{L"Guild Wars 2 has lost focus",L"Click the game to continue"},
+                             {L"Guild Wars 2 has lost focus",L"The game is minimized"}});
+        more_=upload(device,special(key_));
         D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         static_assert(sizeof(Constants)%16==0);
         D3D11_SAMPLER_DESC s{};
@@ -213,7 +244,10 @@ bool FocusNoticePainter::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,
     for(int i=0;i<4;++i)
         if(!corner(eye,scale,at,i&1?1.f:-1.f,i&2?-1.f:1.f,data.corner[i]))return false;
     data.look[0]=std::min(at.opacity,1.f);data.look[1]=at.phase;
-    data.look[2]=at.minimised?1.f/wordings:0.f;data.look[3]=text_?1.f:0.f;
+    const int row=more_?specialRow(at,!key_.empty()):-1;
+    auto* const words=row<0?text_.Get():more_.Get();
+    const float rows=row<0?float(wordings):4.f;
+    data.look[2]=(row<0?float(at.minimised):float(row))/rows;data.look[3]=words?rows:0.f;
     c->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
     const D3D11_VIEWPORT view{0,0,float(w),float(h),0,1};
     c->RSSetViewports(1,&view);c->RSSetState(raster_.Get());
@@ -226,7 +260,7 @@ bool FocusNoticePainter::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,
     }
     c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,constants_.GetAddressOf());
     c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
-    c->PSSetShaderResources(0,1,text_.GetAddressOf());c->PSSetSamplers(0,1,sampler_.GetAddressOf());
+    c->PSSetShaderResources(0,1,&words);c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     c->Draw(4,0);
     // Leave nothing bound that the next pass could trip over.
     ID3D11ShaderResourceView* empty=nullptr;
