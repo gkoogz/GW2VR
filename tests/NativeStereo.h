@@ -26,6 +26,7 @@
 #include "OrbitCapture.h"
 #include "PlainView.h"
 #include "FirstUse.h"
+#include "LevelCull.h"
 #include "good_render.h"
 #include <wrl/client.h>
 #include <algorithm>
@@ -77,6 +78,7 @@ public:
         unsigned eyeCopies{},eyeCopiesSaved{};
         unsigned historyCandidates{},historyMeasured{},outside{};
         uint64_t historyIndices{},outsideIndices{};
+        unsigned leftOut{}; // kept scenery left out by a dynamic resolution level
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
         uint64_t poseTime{};
         PlayerSubmission player;
@@ -2392,6 +2394,7 @@ public:
         // Otherwise the first observed version pays for the first copy.
         if(updateBackdrop && (initialBackground_ || (visibleInputs_&Material::background))) refreshBackground();
         const Changes full;
+        const float smallest=keptLimit(); // LevelCull.h, 0 unless a dynamic resolution level is chosen
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
         auto* activeDepth=opaqueDepth;
@@ -2459,6 +2462,12 @@ public:
                             if(planes.outside(box)) {
                                 ++submission_.outside;
                                 submission_.outsideIndices+=indices;
+                                continue;
+                            }
+                            // A dynamic resolution level leaves out kept scenery that is small in this eye.
+                            if(smallInEye(planes,box,smallest)) {
+                                ++submission_.leftOut;
+                                keptLeftOut.fetch_add(1,std::memory_order_relaxed);
                                 continue;
                             }
                         } else if(angle->slotted && expired) continue;

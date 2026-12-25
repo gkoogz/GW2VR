@@ -589,11 +589,11 @@ void levels() {
     expect(settled[0]==100 && settled[1]==100 && settled[2]<100 && settled[2]>=85 && settled[3]<settled[2] && settled[3]>=70,
            "The levels do not leave the game more of the card step by step");
     // The rig can take that saving away: then every level waits like Light.
-    levelSwitch::share.set("level-share",false);
+    switches::levelShare.set("level-share",false);
     expect(budgetShare(DynamicLevel::of(3))==DynamicLevel::plainShare,"The share switch does nothing");
-    levelSwitch::share.set("level-share",true);
+    switches::levelShare.set("level-share",true);
     expect(budgetShare(DynamicLevel::of(3))==.5f,"The share switch stuck");
-    // The shaded part of an eye: whole, far corners, corners, a circle.
+    // The shaded part of an eye: whole, whole, far corners, a circle.
     float kept[DynamicLevel::count]{};
     for(unsigned level=0;level<DynamicLevel::count;++level) {
         const auto& l=DynamicLevel::of(level);
@@ -604,7 +604,7 @@ void levels() {
         LevelRim rim;
         const auto* bands=rim.select(l,-1,1,-1,1,nullptr);
         kept[level]=bands?bands->fraction:1;
-        if(!level) {expect(!bands,"No dynamic resolution must shade the whole eye");continue;}
+        if(level<2) {expect(!bands && !(l.rim>0),"No dynamic resolution and Light must shade the whole eye");continue;}
         expect(bands && bands->active(),"A level shades the whole eye");
         // Rows are whole, so the cover is a little larger than the circle, never smaller.
         expect(kept[level]>=l.kept() && kept[level]<l.kept()+.04f,"The cover is not the circle of the level");
@@ -631,7 +631,7 @@ void levels() {
             expect(rim.spans()[i].l<=.25f && rim.spans()[i].r>=.75f,"A level cut into the middle of the eye");
     }
     std::printf("Levels shade %.1f / %.1f / %.1f / %.1f %% of a square eye.\n",100*kept[0],100*kept[1],100*kept[2],100*kept[3]);
-    expect(kept[0]==1 && kept[1]<.95f && kept[2]<kept[1]-.03f && kept[3]<kept[2]-.03f && kept[3]>.6f,
+    expect(kept[0]==1 && kept[1]==1 && kept[2]<.95f && kept[3]<kept[2]-.03f && kept[3]>.6f,
            "The shaded part does not shrink step by step");
     // An eye whose lens axis is off the middle: the circle follows the axis
     // and reaches the farthest edge, so only far corners go.
@@ -656,17 +656,17 @@ void levels() {
     };
     expect(same(rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)),"Level 0 changed the headset's cover");
     expect(!rim.select(DynamicLevel::of(0),-1,1,-1,1,nullptr),"A cover from nothing");
-    levelSwitch::rim.set("level-rim",false);
+    switches::levelRim.set("level-rim",false);
     expect(same(rim.select(DynamicLevel::of(3),-1,1,-1,1,&narrow)) && !rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr),
            "The rim switch does nothing");
-    levelSwitch::rim.set("level-rim",true);
+    switches::levelRim.set("level-rim",true);
     // The rig can have the rows back, for the circle and for the headset's cover.
-    levelSwitch::pack.set("cover-pack",false);
+    switches::coverPack.set("cover-pack",false);
     const auto* rows=rim.select(DynamicLevel::of(3),-1,1,-1,1,nullptr);
     unsigned wideRows=0;
     for(const auto& r:rows->rows) wideRows+=r.r-r.l>.5f;
     expect(wideRows>40 && rim.select(DynamicLevel::of(0),-1,1,-1,1,&narrow)==&narrow,"The pack switch does nothing");
-    levelSwitch::pack.set("cover-pack",true);
+    switches::coverPack.set("cover-pack",true);
     // A real lens shape from the runtime's mesh: every pixel of its rows is
     // still drawn, none twice, and at most a few rectangles are wide.
     struct Corner {float x,y;};
@@ -694,6 +694,34 @@ void levels() {
     std::printf("Headset cover: %u rectangles wider than half the eye, %u before. Area %.1f %%, %.1f %% before.\n",
                 wide,was,100*packed->fraction,100*lens.fraction);
     expect(!holes && !twice && wide*2<was && packed->fraction<lens.fraction+.03f,"The packed cover lost pixels or saves nothing");
+    // What the owner called culling: each level leaves out larger kept
+    // scenery than the one before, none without a level. An eye that sees
+    // the box's own coordinates: 1 % of the picture wide at distance 1.
+    struct Planes {float plane[4][4]{{1,0,0,1},{-1,0,0,1},{0,1,0,1},{0,-1,0,1}};bool ready{true};} sides;
+    struct Box {float low[4],high[4];};
+    const Box close{{-.01f,-.01f,1,1},{.01f,.01f,1,1}},distant{{-.01f,-.01f,1,2},{.01f,.01f,1,2}},
+              deep{{-.01f,-.01f,1,.5f},{.01f,.01f,1,2}},behind{{-.01f,-.01f,1,-1},{.01f,.01f,1,2}},
+              tall{{-.001f,-.5f,1,1},{.001f,.5f,1,1}},aside{{3.f,-.01f,1,1},{3.02f,.01f,1,1}};
+    unsigned leftOut[DynamicLevel::count]{};
+    for(unsigned level=0;level<DynamicLevel::count;++level) {
+        const float limit=DynamicLevel::of(level).leastKept;
+        if(level) expect(limit>DynamicLevel::of(level-1).leastKept && limit<.03f,"Levels must leave out more, and never large scenery");
+        for(const auto* box:{&close,&distant,&deep,&behind,&tall,&aside}) leftOut[level]+=smallInEye(sides,*box,limit);
+        expect(!smallInEye(sides,behind,limit) && !smallInEye(sides,tall,limit),"A box behind the eye or a tall one is not small");
+    }
+    // close is 1 % of the picture, distant half of that, deep up to 2 %; aside is as small as close.
+    expect(!DynamicLevel::of(0).leastKept && !leftOut[0] && leftOut[1]==0 && leftOut[2]==1 && leftOut[3]==3,
+           "Kept scenery left out at the wrong size");
+    expect(smallInEye(sides,distant,.008f) && !smallInEye(sides,distant,.0049f) && smallInEye(sides,close,.0101f) &&
+           !smallInEye(sides,close,.0099f) && !smallInEye(sides,deep,.016f) && smallInEye(sides,deep,.021f),"Size of a box in the eye");
+    sides.ready=false;
+    expect(!smallInEye(sides,close,1),"Size without an eye");
+    keptSmallest=.016f;
+    expect(keptLimit()==.016f,"The limit of the level");
+    switches::levelSmall.set("level-small",false);
+    expect(keptLimit()==0,"The switch for small kept scenery does nothing");
+    switches::levelSmall.set("level-small",true);
+    keptSmallest=0;
     // Edge smoothing ends at Strong only.
     expect(DynamicLevel::of(0).smoothEdges && DynamicLevel::of(1).smoothEdges && DynamicLevel::of(2).smoothEdges &&
            !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");

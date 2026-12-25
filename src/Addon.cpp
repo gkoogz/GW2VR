@@ -418,6 +418,7 @@ struct Addon {
         streamTransferEnabled=blockTransferEnabled=settings.shareGpu;
         lab::smoothCharacters=settings.smoothMotion;
         lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
+        keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
@@ -720,6 +721,10 @@ struct Addon {
                     windowStats.serial,l.history,l.bounded,l.outside,r.history,r.bounded,r.outside,
                     l.outsideIndices,l.historyIndices,r.outsideIndices,r.historyIndices);
                 api->Log(LOGL_INFO,title,line);
+                if(const auto leftOut=keptLeftOut.load()) {
+                    std::snprintf(line,sizeof line,"Dynamic level %u. Small kept scenery left out since the start, draws %llu.",windowStats.serial,leftOut);
+                    api->Log(LOGL_INFO,title,line);
+                }
             }
             if(e.inputs.vertexReads) {
                 const auto& v=e.inputs.position;
@@ -1793,6 +1798,7 @@ void load(AddonAPI_t* api) {
     captureOverlays=a.settings.effects;
     lab::smoothCharacters=a.settings.smoothMotion;
     lab::smoothEdges=a.settings.smoothEdges && a.settings.level().smoothEdges;
+    keptSmallest=a.settings.level().leastKept;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneSlots=a.settings.sceneSlots;

@@ -220,6 +220,25 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
                 pack?"ranged":"plain",views,ready,skips,history.size()*2*views,
                 static_cast<unsigned long long>(gpu.w)*gpu.h*views);
     expect(ready==14 && skips>views*3,"No significant culling");
+    // A dynamic resolution level leaves out kept scenery that is small in
+    // the eye (LevelCull.h). With a limit above every size: all that is
+    // measured and lies in front of the eye, and nothing else.
+    unsigned gone=0,without=0;
+    for(unsigned i=0;i<8;++i) for(unsigned pass=0;pass<2;++pass) {
+        keptSmallest=pass?0.f:4.f;
+        const Eye e=view(float(i*45),i&1);
+        gpu.image(base,e);gpu.image(test,e);
+        const auto& a=test.submission();
+        expect(a.merged+a.outside+a.leftOut==base.submission().merged,"Small kept scenery accounting");
+        (pass?without:gone)+=a.leftOut;
+    }
+    switches::levelSmall.set("level-small",false);
+    keptSmallest=4.f;
+    gpu.image(test,view(0,0));
+    expect(gone && !without && !test.submission().leftOut,"A level's size limit for kept scenery does nothing, or cannot be switched off");
+    switches::levelSmall.set("level-small",true);
+    keptSmallest=0;
+    std::printf("Kept scenery left out as small with a limit above every size: %u draws in 8 views.\n",gone);
 }
 // The driver builds a survey program the first time it is drawn, inside the
 // Flush of that pair. Scenery whose every mesh has a vertex program of its own
