@@ -1527,6 +1527,67 @@ void hiddenOutline(Fixture& f,float figureZ) {
     expect(std::max({inLeft,middle,inRight})<=0xb0 && std::min({inLeft,middle,inRight})>=0x44,"The hidden wall took a foreign colour");
     f.frame=saved;
 }
+// The same from an eye beside the game camera, as in a headset: a near
+// figure hides 28 columns of a wall from the game and none of them from
+// the eye, which stands 0.3 m to the right. The figure stands in a dark
+// band that ends 8 columns to its right. The whole hidden part must take
+// the light of the band beside the outline, not that of the bright wall
+// further out. Returns the worst distance from the band, in steps.
+double hiddenBeside(Fixture& f,bool toward) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=57;info.capturedMs=66000;info.generation=19;
+    f.frame.separated=true;
+    const float side=.3f,shift=250*side/9;
+    auto eye=pose(side);
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> neutral(W*H,0xff505050),material(W*H);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+        const auto i=y*W+x;
+        const bool figure=x>=230 && x<258,band=x>=224 && x<266;
+        const float z=figure?2.f:9.f;
+        f.depth[i]=z/info.zFar;reference[i]=.08f/z;
+        f.rgb[i]=figure?0xff40c0f0:band?0xff484848:0xffb0b0b0;
+        material[i]=(x&1)?0xff484848:0xff585858;
+        // The figure's edges at 2 m, seen from the eye.
+        const float left=250+125*(-.16f-side),right=250+125*(.064f-side);
+        eyeZ[i]=.08f/(x+.5f>=left && x+.5f<right?2.f:9.f);
+    }
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Wall beside target");
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No wall beside reference");
+    expect(vr::LiveSwitch::set("fixed-join",!toward),"The switch of the hidden join is missing");
+    const auto image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                              false,true,false,true,0,false,material.data());
+    vr::LiveSwitch::set("fixed-join",true);
+    auto mean=[&](float gameColumn) {
+        const UINT from=UINT(gameColumn-shift+.5f);
+        double sum=0;
+        for(UINT x=from;x<from+4;++x) sum+=image.at(x,150)&255;
+        return sum/4;
+    };
+    // Game columns 230..257 are hidden, 258..265 are the band beside them.
+    const double beside=mean(260),bright=mean(275);
+    double worst=0;
+    std::printf("Wall beside a near figure, search %s: hidden",toward?"towards the outline":"at fixed distances");
+    for(float c:{232.f,236.f,240.f,244.f,248.f,252.f}) {
+        const double v=mean(c);
+        worst=std::max(worst,std::abs(v-beside));
+        std::printf(" %.0f",v);
+    }
+    std::printf(" | band beside %.0f | wall beyond %.0f, worst %.0f steps off the band.\n",beside,bright,worst);
+    f.frame=saved;
+    return worst;
+}
 void remoteSupport(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -4816,6 +4877,8 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
 } // namespace
 int main(int argc,char** argv) try {
     std::string command=argc>1?argv[1]:"";
+    // GW2VR_SWITCH_OFF=name: a redraw of a recording with one live switch off.
+    if(const char* off=std::getenv("GW2VR_SWITCH_OFF")) expect(vr::LiveSwitch::set(off,false),"No live switch of that name");
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
@@ -4872,7 +4935,11 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
+        const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
+        expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
+        expect(fixed>2*toward+20,"The search towards the outline no longer decides the light behind a near figure");
+        return 0;}
     if(command=="--slopes") {
         mirrorCoverage(f);
         mirrorCoverage(f,1.25f,.42f);
