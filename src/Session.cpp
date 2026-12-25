@@ -961,7 +961,7 @@ struct Runtime {
                     pointer.depth=frame.depth;
                 } else pointer.info.mapped=false;
 #ifdef GW2VR_RIG
-                if(const auto cast=rigCast.load();pointer.info.mapped && cast.time && GetTickCount64()-cast.time<6000 &&
+                if(const auto cast=rigCast.load();!switches::freePointer.on() && pointer.info.mapped && cast.time && GetTickCount64()-cast.time<6000 &&
                    cast.generation==pointer.info.generation) {
                     CameraDelta d{};
                     const auto& lens=pointer.info.lens;

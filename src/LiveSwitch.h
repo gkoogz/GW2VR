@@ -98,5 +98,10 @@ inline LiveSwitch castToFeet{"cast-to-feet"};
 // The game reads where a ground skill goes about 300 ms after the key. Keep
 // the aimed ground under its cursor until then. 0: the cursor moves on.
 inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
+#ifdef GW2VR_RIG
+// 0: the VR pointer stays for 6 s where a skill was cast. It also pulls the
+// game cursor along, so never while landings are measured.
+inline LiveSwitch freePointer{"free-pointer"};
+#endif
 } // namespace switches
 } // namespace vr
