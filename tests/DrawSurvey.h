@@ -5,6 +5,7 @@
 #include "../src/host/Abi.h"
 #include "VertexSignature.h"
 #include "LightDump.h"
+#include "OutlineCensus.h"
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
 #include "HudQuads.h"
@@ -41,6 +42,10 @@ inline void* layoutAddress{};
 inline vr::CaptureRing batch;
 #ifdef GW2VR_RIG
 inline vr::LightDump lightDump;
+inline vr::OutlineCensus outlineCensus;
+using Dispatch=void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,UINT);
+inline Dispatch originalDispatch{};
+inline void* dispatchAddress{};
 #endif
 inline std::atomic<unsigned> captureErrors{};
 inline void* drawAddress{};
@@ -80,6 +85,9 @@ inline void advance(const good_render::Moment& m,bool live=false) {
     }
     if(m.context && arming.load()==m.context && GetCurrentThreadId()==renderThread && !inDraw) {
         Drawing scope;
+#ifdef GW2VR_RIG
+        try {outlineCensus.moment(m);} catch(...) {}
+#endif
         batch.advance(m,live);
     }
 }
@@ -259,6 +267,9 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         // Never between effects or interface draws. The bridge or the next
         // PostRender takes a scene that finishes there.
         if(!afterOpaque && batch.ready()) {Drawing scope;batch.pickup(c);}
+#ifdef GW2VR_RIG
+        {Drawing scope;try {outlineCensus.draw(c,n,first,base,copies,direct);} catch(...) {}}
+#endif
         if(direct && phase!=Phase::Color) return false;
         Drawing scope;
 #ifdef GW2VR_RIG
@@ -440,6 +451,15 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
     measure.finish();
     originalDraw(c,n,first,base);
 }
+#ifdef GW2VR_RIG
+inline void STDMETHODCALLTYPE dispatch(ID3D11DeviceContext* c,UINT x,UINT y,UINT z) {
+    if(c==arming.load() && GetCurrentThreadId()==renderThread && !inDraw) {
+        Drawing scope;
+        try {outlineCensus.dispatch(c,x,y,z);} catch(...) {}
+    }
+    originalDispatch(c,x,y,z);
+}
+#endif
 inline bool attach(AddonAPI_t* api,void* method,void* replacement,void** original) {
     if(api->MinHook_Create(method,replacement,original)!=MH_OK) return false;
     if(api->MinHook_Enable(method)==MH_OK) return true;
@@ -464,6 +484,11 @@ inline void load(AddonAPI_t* api) {
     auto slots=*reinterpret_cast<void***>(ctx.Get());
     if(attach(api,slots[13],reinterpret_cast<void*>(&plain),reinterpret_cast<void**>(&originalPlain))) plainAddress=slots[13];
     if(attach(api,slots[21],reinterpret_cast<void*>(&many),reinterpret_cast<void**>(&originalMany))) manyAddress=slots[21];
+#endif
+#ifdef GW2VR_RIG
+    // ID3D11DeviceContext::Dispatch
+    if(auto* method=(*reinterpret_cast<void***>(ctx.Get()))[41];
+       attach(api,method,reinterpret_cast<void*>(&dispatch),reinterpret_cast<void**>(&originalDispatch))) dispatchAddress=method;
 #endif
 #if defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK)
     // ID3D11DeviceContext::End and SetPredication. Optional. A failed
@@ -527,6 +552,9 @@ inline void poll() {
     afterOpaque=false;
     auto ctx=arming.load();
     if(ctx && GetCurrentThreadId()==renderThread) {
+#ifdef GW2VR_RIG
+        try {outlineCensus.frame(ctx,lightDump);} catch(...) {}
+#endif
         batch.post(ctx);
         batch.frame();
 #ifdef GW2VR_LAB
@@ -598,6 +626,9 @@ inline void unload(AddonAPI_t* api) {
         api->MinHook_Disable(m);
         api->MinHook_Remove(m);
     }
+#ifdef GW2VR_RIG
+    if(dispatchAddress) {api->MinHook_Disable(dispatchAddress);api->MinHook_Remove(dispatchAddress);dispatchAddress=nullptr;}
+#endif
     batch.releaseExports();
     release();
 }
