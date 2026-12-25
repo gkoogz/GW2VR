@@ -14,11 +14,12 @@ public:
     // The game's camera glides on after our drag has ended. Wait until it is
     // reported at rest, at most this long, then send whatever it does.
     static constexpr ULONGLONG rest=100;
-    static constexpr ULONGLONG limit=140;
+    static constexpr ULONGLONG limit=220;
     PresentedPick point{};  // the ground under the ring at the key press
     MSG hover{};
     ULONGLONG due{};        // nonzero while waiting for the frame
-    void clear() noexcept {first_=count_=0;point={};hover={};due=0;}
+    bool sent{};            // the game has the pixel and owes it a frame
+    void clear() noexcept {first_=count_=0;point={};hover={};due=0;sent=false;}
     bool holding(HWND w) const noexcept {return count_ && w && queue_[first_].hwnd==w;}
     HWND window() const noexcept {return count_?queue_[first_].hwnd:nullptr;}
     unsigned size() const noexcept {return count_;}

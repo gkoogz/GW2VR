@@ -1106,9 +1106,9 @@ struct Addon {
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
-                        if(a.lowered || a.hidden) {
-                            snprintf(msg,sizeof msg,"Skill keys over a body. Sent to the ground under it %u, left where they were %u. The last ground was %.1f m below (negative: none found within that depth).",
-                                a.lowered.load(),a.hidden.load(),a.lastDrop.load());
+                        if(a.lowered || a.hidden || a.picked) {
+                            snprintf(msg,sizeof msg,"Skill keys over a body. Sent to the ground under it %u, left where they were %u. Held one frame for the pixel %u. The last ground was %.1f m below (negative: none found within that depth).",
+                                a.lowered.load(),a.hidden.load(),a.picked.load(),a.lastDrop.load());
                             api->Log(LOGL_INFO,title,msg);
                         }
                         if(const auto& b=castDrift.before;b.count) {

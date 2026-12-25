@@ -288,6 +288,7 @@ inline RingHold ringHold;
 inline PopupGuard popup;
 inline thread_local CastSettle settle{};
 inline std::atomic<ULONGLONG> settleDue{}; // a key waits, for other threads
+inline std::atomic<bool> settleSent{};      // its pixel is with the game, for other threads
 inline std::atomic<bool> cameraRests{};     // reported since that key was pressed
 inline std::atomic<CastView> castView{};
 // The game may also ask Windows for the cursor while a right click is on
@@ -850,12 +851,16 @@ inline thread_local Handoff pendingMouse{};
 // original pair, only in the playing window. Real travel or another
 // button ends the interval on the first delta, before the camera move.
 inline constexpr WPARAM finishPick=resumeMouse-1;
-inline constexpr WPARAM finishCast=resumeMouse-3,resumeCast=resumeMouse-4;
+inline constexpr WPARAM finishCast=resumeMouse-3,resumeCast=resumeMouse-4,castPicked=resumeMouse-6;
 inline std::atomic<ULONGLONG> lastPickFrame{},pickDue{};
 inline void pickFrame(HWND window,ULONGLONG now) noexcept {
     const bool usable=window && worldPointer && active(window);
     lastPickFrame=usable?now:0;
-    if(const auto cast=settleDue.load();cast && window && (cameraRests || now-cast>=CastSettle::rest))PostMessageW(window,gazeMessage,finishCast,LPARAM(cast));
+    if(const auto cast=settleDue.load();cast && window) {
+        // Two steps, never both for one frame: the pixel, then the key.
+        if(settleSent)PostMessageW(window,gazeMessage,castPicked,LPARAM(cast));
+        else if(cameraRests || now-cast>=CastSettle::rest)PostMessageW(window,gazeMessage,finishCast,LPARAM(cast));
+    }
     const auto due=pickDue.load();
     if(!due) return;
     if(!window || GetForegroundWindow()!=window) {pickDue=0;return;}
@@ -1963,8 +1968,12 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     const bool refresh=returning || owned || previous.x!=pixel.x || previous.y!=pixel.y;
     const auto frame=lastPickFrame.load();
     const bool wait=(aimSettle || !switches::castAtOnce.on()) && owned && ground.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
+    // The game had this pixel in its last frame already if it hardly changed.
+    const bool pick=!wait && !owned && !returning && refresh && switches::castAfterPick.on() && ground.time &&
+        gazeMessage && !pendingMouse.first.hwnd && frame && now-frame<=250 &&
+        (std::abs(previous.x-pixel.x)>2 || std::abs(previous.y-pixel.y)>2);
     if(returning)pendingMouse.first=event;
-    else if(refresh && (!gazeMessage || !pendingMouse.reserve(w,wait?hover:event)))return actions.miss(actions.noQueue);
+    else if(!pick && refresh && (!gazeMessage || !pendingMouse.reserve(w,wait?hover:event)))return actions.miss(actions.noQueue);
     if(owned && !wait && !pendingMouse.reserve(w,hover)) {
         pendingMouse.clear();
         return actions.miss(actions.noQueue);
@@ -1973,7 +1982,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     // movement can immediately replace the hand. A press that reaches
     // the game directly needs no wait, even on a slow render frame.
     actions.target=PointerAction::Target{w,pixel,game,input.generation,input.epoch,hand.travel.load(),
-                                         now+PointerAction::lifetime+(wait?CastSettle::limit:0),input.orbit};
+                                         now+PointerAction::lifetime+(wait || pick?CastSettle::limit:0),input.orbit};
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
         const unsigned id=++actions.starts;
@@ -2003,19 +2012,30 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
                 settle.clear();
                 settle.push(event);settle.hover=hover;settle.due=now;
                 settle.point=shown;
-                cameraRests=false;settleDue=now;++actions.settled;
+                settleSent=false;cameraRests=false;settleDue=now;++actions.settled;
             }
             event.message=WM_LBUTTONUP;event.wParam=0;event.lParam=orbitPoint.load();
             return true;
         }
         pendingMouse.pop(wait?event:MSG{});
     }
+    if(pick) {
+        settle.clear();
+        settle.push(event);settle.hover=hover;settle.due=now;settle.point=shown;settle.sent=true;
+        settleSent=true;settleDue=now;++actions.picked;
+    }
     event=hover;
     return true;
 }
 // Hand back a held cast and everything behind it, one wake-up per record.
 inline void startCast(HWND w) noexcept {
-    settle.due=0;settleDue=0;
+    settle.due=0;settleDue=0;settle.sent=false;settleSent=false;
+    // The answers to the game's own questions end shortly after the key.
+    if(auto t=actions.target.load();t.window==w && !t.delivered) {
+        auto brief=t;
+        brief.until=std::min(t.until,GetTickCount64()+PointerAction::lifetime);
+        actions.target.compare_exchange_strong(t,brief);
+    }
     for(unsigned i=0;i<settle.size();++i)PostMessageW(w,gazeMessage,resumeCast,0);
 }
 // The frame is over in which the game saw our button come up. The player
@@ -2023,7 +2043,8 @@ inline void startCast(HWND w) noexcept {
 inline void finishHeldCast(HWND w,MSG& msg) noexcept {
     const auto token=ULONGLONG(msg.lParam);
     msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
-    if(!settle.due || token!=settle.due || !settle.holding(w))return;
+    if(!settle.due || token!=settle.due || !settle.holding(w) || settle.sent)return;
+    const bool pick=switches::castAfterPick.on();
     const auto now=GetTickCount64();
     RECT rc{};
     if(worldPointer && active(w) && GetClientRect(w,&rc)) {
@@ -2035,16 +2056,24 @@ inline void finishHeldCast(HWND w,MSG& msg) noexcept {
         auto game=pixel;
         if(ClientToScreen(w,&game)) {
             actions.target=PointerAction::Target{w,pixel,game,input.generation,input.epoch,hand.travel.load(),
-                                                 now+PointerAction::lifetime,input.orbit};
+                                                 now+PointerAction::lifetime+(pick?CastSettle::limit:0),input.orbit};
             actions.armed=true;
             msg=hover;
+            settle.sent=pick;
             // Measured like a cast sent at once: this pixel, this camera.
             const auto map=input.updated(pointerRig.load(),now);
             const auto at=PresentedPick::aimed(input,map.projection.contact((pixel.x+.5f)/rc.right,(pixel.y+.5f)/rc.bottom),now);
             if(at.time)castView=CastView{actions.starts.load(),at.source,{at.local[0],at.local[1],at.local[2]}};
         }
     }
+    if(settle.sent) {settleSent=true;return;}
     startCast(w);
+}
+// The game has drawn a frame with the pixel. Now the key.
+inline void finishPickedCast(HWND w,MSG& msg) noexcept {
+    const auto token=ULONGLONG(msg.lParam);
+    msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;
+    if(settle.due && token==settle.due && settle.sent && settle.holding(w))startCast(w);
 }
 // Everything pressed behind a held cast keeps its place. Returns true if
 // msg is now a key, or nothing, that goes straight to the game.
@@ -2293,6 +2322,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 // A mouse button goes on below as if it had just arrived.
             } else {
                 if(msg.wParam==finishCast)finishHeldCast(msg.hwnd,msg);
+                else if(msg.wParam==castPicked)finishPickedCast(msg.hwnd,msg);
                 else orbitMessage(msg,window);
                 return forward();
             }
