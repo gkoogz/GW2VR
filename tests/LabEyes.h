@@ -233,6 +233,7 @@ class Eyes {
     LitStereo lit_;
     EdgeSmooth edges_;
     TargetOutline outline_;
+    PoseStencil figures_; // the moving figures of one eye at half size, for the kept picture
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
@@ -1414,6 +1415,12 @@ public:
                                      audit::AvatarTrace::Direct,sequence_);
                 };
 #endif
+            lit_.figures(nullptr);
+            if(primary && lit_.wantsFigures(lighting_.info,index)) try {
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                ctx->GetDevice(&device);
+                if(figures_.prepare(device.Get(),(w+1)/2,(h+1)/2) && live_->drawLabels(ctx,{figures_},(w+1)/2,(h+1)/2,eye,true)) lit_.figures(figures_.depth());
+            } catch(...) {lit_.figures(nullptr);}
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
                                                 actorCoverage);

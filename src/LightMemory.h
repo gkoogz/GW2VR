@@ -66,6 +66,9 @@ inline LiveSwitch fewerFineReads{"fewer-fine-reads"};
 // scene take their light from it (keptPS in LitStereo.h). Off: every pair is lit
 // anew.
 inline LiveSwitch keepPicture{"keep-picture",false};
+// Only with keep-picture. On: a moving figure takes its light from the kept picture
+// as well, from almost the same place. Off: it is lit anew in every pair.
+inline LiveSwitch keptFigures{"kept-figures",false};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches

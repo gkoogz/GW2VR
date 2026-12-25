@@ -3524,13 +3524,22 @@ R"hlsl(
 // relief come along. Always from the first pair, never from the last one: nothing
 // adds up. What finds nothing is left for the long program.
 struct KeptPixel {float4 colour:SV_Target0;float depth:SV_Depth;};
+// The moving figures of this pair alone, drawn for this eye. Nothing where none is.
+Texture2D<float> figureDepth:register(t48);
+// Measuring tool only: paints why a pixel is lit anew instead of leaving it out.
+#define LIT_ANEW(why) {if((flags&134217728u)==0) discard;o.colour=float4(why/8.,0,1,1);o.depth=1;return o;}
 KeptPixel keptPS(float4 p:SV_Position) {
     KeptPixel o;
     int2 at=int2(p.xy);
     float d=nativeDepth.Load(int3(at,0));
     const float steep=(abs(ddx_fine(d))+abs(ddy_fine(d)))/max(d,1e-6);
     if(!(d>=0 && d<=1)) discard;
-    if((flags&1024u)!=0 && winners.Load(int3(at,0))!=0) discard; // filled in this pair
+    if((flags&1024u)!=0 && winners.Load(int3(at,0))!=0) LIT_ANEW(1) // filled in this pair
+    // A figure moves through light and shadow that stay where they are.
+    // Drawn at half the size: the nearest of the four around, with some room.
+    float4 near4=figureDepth.GatherRed(skyLinear,p.xy/targetSize);
+    float figure=max(max(near4.x,near4.y),max(near4.z,near4.w));
+    if(figure>0 && figure>=d*.98) LIT_ANEW(2)
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
     float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
@@ -3538,17 +3547,19 @@ KeptPixel keptPS(float4 p:SV_Position) {
     float4 place=d>0 ? float4(origin+ray*(.08/d),1) : float4(ray,0);
     place.z=-place.z;
     float3 v=float3(dot(keepX,place),dot(keepY,place),dot(keepZ,place));
-    if(!(v.z>(d>0?.08:1e-3))) discard;
+    if(!(v.z>(d>0?.08:1e-3))) LIT_ANEW(3)
     float2 uv=(v.xy/v.z-keepTangents.xz)/(keepTangents.yw-keepTangents.xz);
     uv.y=1-uv.y;
     float2 corner=floor(uv*keepSize-.5)+1;
-    if(any(corner<1) || any(corner>=keepSize)) discard;
+    if(any(corner<1) || any(corner>=keepSize)) LIT_ANEW(3) // came into view
     float4 there=keptDepth.GatherRed(skyLinear,corner/keepSize);
     float then=d>0?.08/v.z:0;
-    if(any(abs(there-then)>then*(.012+min(.10,3*steep)))) discard;
+    if(any(abs(there-then)>then*(.012+min(.10,3*steep)))) LIT_ANEW(4) // an outline, or hidden then
     float3 lit=keptLight.SampleLevel(skyLinear,uv,0).rgb,plain=leftLight.SampleLevel(skyLinear,uv,0).rgb;
     float3 change=(eyeMaterial.Load(int3(at,0)).rgb+.012)/(plain+.012);
-    if(any(change>3) || any(change<.33)) discard; // another material: not this place
+    // Another material: not this place. In the dark, and where the light does not
+    // come from the material, the offset keeps the change near one.
+    if(any(change>3) || any(change<.33)) LIT_ANEW(5)
     o.colour=float4(lit*change,1);
     o.depth=1;
     return o;
@@ -3809,6 +3820,17 @@ public:
         DXGI_FORMAT format{};
         unsigned long long kept{},reused{}; // eye pictures
     } first_;
+    ComPtr<ID3D11ShaderResourceView> figures_; // of the eye drawn next
+public:
+    // Whether this eye will take its light from a kept picture, so that its moving
+    // figures have to be drawn apart first (unless kept-figures lets them share).
+    bool wantsFigures(const FrameInfo& f,unsigned index) const noexcept {
+        if(index>1 || !switches::keepPicture.on() || switches::keptFigures.on()) return false;
+        const auto& s=first_.side[index];
+        return s.known && s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs;
+    }
+    void figures(ID3D11ShaderResourceView* depth) noexcept {figures_=depth;}
+private:
     bool prepareFirst(UINT w,UINT h,DXGI_FORMAT format) noexcept {
         auto& m=first_;
         if(!m.read || !switches::keepPicture.on()) {
@@ -5688,6 +5710,9 @@ public:
         if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
+#ifdef GW2VR_COMPARE_LIGHTING
+        if(std::getenv("GW2VR_KEEP_WHY")) data.flags|=134217728u;
+#endif
         if(decoded && !mask && switches::wholeSamples.on() && !reference_.steady && linear_) data.flags|=33554432u;
         if(switches::fewerFineReads.on()) data.flags|=67108864u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
@@ -5986,8 +6011,10 @@ public:
                 ID3D11ShaderResourceView* pictures[]{s.lit.Get(),s.depth.Get(),s.plain.Get()};
                 ctx->PSSetConstantBuffers(1,1,first_.constants.GetAddressOf());
                 ctx->PSSetShaderResources(38,3,pictures);
+                ctx->PSSetShaderResources(48,1,figures_.GetAddressOf());
                 ctx->PSSetShader(first_.read.Get(),nullptr,0);
                 shadeEye(ctx);
+                ctx->PSSetShaderResources(48,1,none);
                 ID3D11ShaderResourceView* estimates[3]{};
                 if(halves && estimate) {estimates[0]=halves_.side[eyeIndex].light.Get();estimates[1]=halves_.side[eyeIndex].depth.Get();}
                 ctx->PSSetShaderResources(38,3,estimates);
