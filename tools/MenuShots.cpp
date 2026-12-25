@@ -249,6 +249,8 @@ int wmain(int argc,wchar_t** argv) try {
             x.v.text="Headset unavailable. Connect it to the PC, wake it, then try again.";});
         page("Picture",L"2-picture",playing);
         page("Picture",L"2-picture-custom",[&](Scene& x){playing(x);x.s.adaptiveWorld=false;});
+        page("Picture",L"2-picture-light",[&](Scene& x){playing(x);x.s.dynamicLevel=1;});
+        page("Picture",L"2-picture-strong",[&](Scene& x){playing(x);x.s.dynamicLevel=3;});
         page("Interface",L"3-interface",playing);
         page("Mouse",L"4-mouse",playing);
         page("Keys",L"5-keys",[](Scene& x){x.s.keys[2]={0x31,0};x.s.keys[4]={KeyChord::mouse|4,KeyChord::shift};});

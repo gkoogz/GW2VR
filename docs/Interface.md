@@ -29,6 +29,21 @@ Press **Ctrl+Alt+B** for the full game screen if you need a large window, a dens
 
 The dimmer behind a confirmation can cover the whole screen. A coarse brightness comparison and evidence of a central window distinguish this from a fade. In that case the backdrop also receives UI input. A menu that uses a different draw order or very low contrast may still need the manual full-screen shortcut.
 
+## Dynamic resolution
+
+**Picture → Dynamic resolution** has four choices. Each gives up more of the picture for speed than the one before, and the grey text under the dropdown names what the chosen one gives up. The table in [DynamicLevels.h](../src/DynamicLevels.h) is the single source for the eye pass, that text and the tests.
+
+| Choice | World size | The world shrinks when both eyes take more than | Part of each eye that is drawn | Edge smoothing |
+| --- | --- | --- | --- | --- |
+| **No dynamic resolution** | always 100% | never | all of it | on |
+| **Light, down to 80%** | 100% to 80% | 74% of one refresh of the headset | all but the far corners | on |
+| **Medium, down to 60%** | 100% to 60% | 62%, so the game keeps more of the graphics card | all but the corners | on |
+| **Strong, as low as needed** | 100% to 40% | 50%, so the game keeps half of it | a circle around the lens centre | off |
+
+The percentage is of the eye resolution chosen above it. The HUD, names, add-on windows and the pointer keep the chosen size and are drawn in the corners as before; only the world is left black there. The circle is centred on the lens axis and measured against the edge of the eye picture that lies farthest from it: Light reaches 7% beyond that edge, Medium exactly to it, Strong stops 10% short of it. A cover of hidden corners reported by the headset still applies and is never widened.
+
+Measured on two recordings at 3,036 × 3,036 per eye (light pass of one pair of eyes, the largest single item of the eye pass, median of 18 pairs each, levels taken in turns): 6.9 and 7.3 ms with no dynamic resolution; at the smallest world of each level 5.2 ms for Light, 3.3 ms for Medium and 2.0 to 2.1 ms for Strong. At full world size the smaller drawn part alone saves 0.3, 0.6 and 1.4 ms. At 2,125 × 2,125 the same steps are 3.8 to 4.0 ms, then 2.8 to 2.9, 1.9 to 2.1 and 1.3 to 1.7 ms (cheapest pair of each in two runs; another program used the card, so the medians there are not in order).
+
 ## How the layers work
 
 1. On the game device, [HudExtract](../src/HudExtract.cpp) compares the completed world with two stages of the same frame from [Good Render](https://github.com/HasKha/gw2-good-render). The first includes the game HUD and floating text. The next includes game windows and tooltips. All three precede the Nexus overlay. When available, the intermediate stage keeps a tooltip in one piece even where it covers the skills.
