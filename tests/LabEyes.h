@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/LiveSwitch.h"
 #include "CapturedBatch.h"
 #include "BoomProbe.h"
 #include "SceneClock.h"
@@ -42,6 +43,11 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
+#ifdef GW2VR_RIG
+// Rig only: "flag keep-scenery 1" keeps it whatever the setting says. Starts off.
+inline LiveSwitch keepSceneryTest{"keep-scenery"};
+inline const bool keepSceneryStartsOff=LiveSwitch::set("keep-scenery",false);
+#endif
 // Soften the staircases on edges of the finished world, as the game does
 // on the monitor. The counts say whether that really happened.
 inline std::atomic<bool> smoothEdges{};
@@ -518,6 +524,9 @@ class Eyes {
                     const auto from=monotonicMs();
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
+#ifdef GW2VR_RIG
+                    result->keepStill=result->keepStill || keepSceneryTest.on();
+#endif
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
