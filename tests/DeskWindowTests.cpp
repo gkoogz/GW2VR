@@ -46,6 +46,22 @@ int main(int argc,char** argv) try {
         if(project(eye,0,.1f,-1,u,v)) {++outside;expect(!DeskWindow::open(c,u,v),"Opening above the horizon");}
     }
     expect(inside>60 && outside>60,"Too few checks");
+    // Level gaze: the keyboard lies at the rim of the lens and stays shut, so
+    // that the streamed picture keeps its greens. Looking down opens it, and
+    // it does not flicker on the way back up.
+    {
+        DeskWindow::Place desk;desk.forward=.4f;desk.down=.49f;desk.width=.49f;desk.depth=.22f;
+        DeskWindow w;
+        expect(!w.wanted(look(0,0,-.032f,0,0),1,desk),"Open at level gaze");
+        expect(w.wanted(look(.45f,0,-.032f,0,0),1,desk),"Shut while looking at the keyboard");
+        expect(w.shown(),"State not kept for the second eye");
+        unsigned changes=0;bool last=true;
+        for(float down=.45f;down>=0;down-=.005f) {const bool now=w.wanted(look(down,0,-.032f,0,0),1,desk);changes+=now!=last;last=now;}
+        expect(changes==1 && !last,"Flickers while the head comes up");
+        for(int i=0;i<20;++i)w.wanted(look(i&1?.13f:.15f,0,-.032f,0,0),1,desk);
+        const bool settled=w.shown();
+        expect(w.wanted(look(.14f,0,-.032f,0,0),1,desk)==settled,"A small nod opens and shuts it");
+    }
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     if(!test::create(test::software(argc,argv),nullptr,0,&device,nullptr))return 77;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
