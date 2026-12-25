@@ -1102,6 +1102,11 @@ struct Addon {
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
+                        if(a.lowered || a.hidden) {
+                            snprintf(msg,sizeof msg,"Skill keys over a body. Sent to the ground under it %u, left where they were %u. The last ground was %.1f m below (negative: none found within that depth).",
+                                a.lowered.load(),a.hidden.load(),a.lastDrop.load());
+                            api->Log(LOGL_INFO,title,msg);
+                        }
                         if(const auto& b=castDrift.before;b.count) {
                             const auto& t=castDrift.turn[0];const auto& u=castDrift.turn[1];
                             snprintf(msg,sizeof msg,"Cast camera while it turned. Casts %u. The camera turned a median of %.2f deg in the frame before the key (peak %.2f). The pixel's camera against the next: median %.2f m %.2f deg, peak %.2f m. One later: median %.2f m %.2f deg, peak %.2f m.",

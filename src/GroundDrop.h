@@ -16,9 +16,11 @@ namespace vr {
 // below it and stays where it is.
 struct GroundDrop {
     static constexpr float deepest=6.f,body=.12f,step=.03f;
+    static constexpr unsigned window=8;
     float metres{};              // from the picked point down to the ground, 0 leaves it
     float local[3]{};            // that point in its camera, metres
     float position[3]{},front[3]{},up[3]{};
+    float hidden{};              // a body, and no ground found that far below
     uint64_t generation{};
     explicit operator bool() const noexcept {return metres>0;}
 
@@ -46,18 +48,24 @@ struct GroundDrop {
             nearer=(1-k)*flat;height=up-h;
             return true;
         };
-        float last=0,nearer=0,height=0,before=0;
-        unsigned level=0;
-        for(float h=step;h<=deepest && look(h,nearer,height);h+=step) {
+        float last=0,nearer=0,height=0,past[window]{};
+        unsigned n=0,seen=0;
+        for(float h=step;h<=deepest && look(h,nearer,height);h+=step,++n) {
             // Ground keeps its height while the plumb line sinks behind it.
             // The side of another body in front comes down with the line.
-            level=nearer>body && std::abs(height-before)<.5f*step?level+1:0;
-            before=height;
-            if(nearer<=body)last=h;
+            // Compare over a hand's breadth: real ground is rough, and a
+            // pixel far away is as large as a step.
+            const float before=past[n%window];
+            past[n%window]=height;
+            if(nearer<=body) {last=h;seen=0;continue;}
             // The top of something in front is not what the body stands on.
-            else if(level>=4 && nearer>.25f && height<=.25f-last)return -height;
+            const bool level=nearer>.25f && height<=.3f-last && std::abs(height-before)<.65f*window*step;
+            seen=level?seen+1:0;
+            // What was picked is level itself: the top of a crate may be short.
+            if(seen>=(last>.15f?5u:2u))return -height;
         }
-        return 0;
+        // Nothing below but the body itself, or the edge of what was read.
+        return last>.3f?-last:0;
     }
     static GroundDrop find(const PointerPatch& patch,const good_render::Camera& relative,const float* feet,Lens lens,
                            float u,float v,float inverse,uint64_t generation) noexcept {
@@ -66,6 +74,7 @@ struct GroundDrop {
         const float z=1/inverse;
         d.local[0]=(2*u-1)*lens.tanX*z;d.local[1]=(1-2*v)*lens.tanY*z;d.local[2]=z;
         d.metres=below(patch,relative,lens,d.local);
+        if(d.metres<0)d.hidden=-d.metres;
         if(!(d.metres>.12f))d.metres=0;
         for(int i=0;i<3;++i) {d.position[i]=relative.position[i]+feet[i];d.front[i]=relative.front[i];d.up[i]=relative.up[i];}
         d.generation=generation;

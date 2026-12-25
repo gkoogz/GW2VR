@@ -19,7 +19,7 @@ static void checkPan() {
                         name,count,sum/count,worst,miss,reset);
         }
     } slow,fast,orbit,ahead[3];
-    std::vector<float> data(PointerRect::maxSide*PointerRect::maxSide);
+    std::vector<float> data(PointerRect::maxSide*PointerRect::maxRows);
     // label 1: the camera report runs one game tick ahead of the draws, as
     // in the game, and nothing told the pointer which camera drew the depth.
     for(int label=0;label!=2;++label)for(int mode=0;mode!=3;++mode)for(int trial=0;trial!=6;++trial) {
