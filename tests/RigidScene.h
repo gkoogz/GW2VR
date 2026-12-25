@@ -295,7 +295,7 @@ struct ViewRegistration {
     }
     static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
                       bool direct,bool calibrated,Registration& stats,good_render::Camera& camera,Point step={},
-                      const WalkAvatar::View* previous=nullptr,bool swept=true) noexcept {
+                      const WalkAvatar::View* previous=nullptr,bool swept=true,[[maybe_unused]] const float* way=nullptr) noexcept {
         const float reach=orbit.reach;
         const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
         const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
@@ -418,7 +418,8 @@ struct ViewRegistration {
                 put(reported.p);put(reported.z);put(reported.y);put(pose.p);put(pose.z);put(pose.y);put(step);
                 if(previous && previous->valid) {std::fprintf(log," 1");put(Point::read(previous->p));put(Point::read(previous->forward));put(Point::read(previous->up));put(Point::read(previous->travel));}
                 else std::fprintf(log," 0");
-                std::fprintf(log," %d",int(switches::longWay.on()));
+                // His own way since the last picture, also when no last report is kept.
+                std::fprintf(log," %d %d %.4f %.4f %.4f",int(switches::longWay.on()),int(switches::doubleReport.on()),way?way[0]:0.f,way?way[1]:0.f,way?way[2]:0.f);
                 std::fputc('\n',log);std::fflush(log);
             }
         }
@@ -548,7 +549,11 @@ public:
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous))
+            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous,true
+#ifdef GW2VR_RIG
+                ,avatar.way
+#endif
+                ))
                 chosen=proposal;
         }
 #ifdef GW2VR_RIG
