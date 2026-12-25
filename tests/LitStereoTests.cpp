@@ -3377,6 +3377,9 @@ void twoPassLight(Fixture& f) {
     std::vector<float> eyeZ(W*H);
     std::vector<uint32_t> ground(W*H);
     unsigned compared=0,differing=0;
+    // Both programs that light an eye: the one before water and glass, and
+    // the general one of a scene that holds neither.
+    for(auto layer:{LitStereo::Layer::OpaqueBeforeRefraction,LitStereo::Layer::Combined})
     for(float side:{-.06f,.032f,.2f}) for(unsigned shift:{0u,7u,31u}) {
         Eye eye=pose(side);
         eye.left=-1.01f+2*side;eye.right=1.01f+2*side;
@@ -3389,7 +3392,7 @@ void twoPassLight(Fixture& f) {
             ground[y*W+x]=((x/17+y/8)&1)?red:yellow;
         }
         auto draw=[&]{return f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
-                                      false,true,false,true,2,false,ground.data(),{},LitStereo::Layer::OpaqueBeforeRefraction);};
+                                      false,true,false,true,2,false,ground.data(),{},layer);};
         const auto before=f.lit.restDraws;
         const auto two=draw();
         expect(f.lit.restDraws==before+1,"The eye's light was not drawn in two passes");

@@ -153,15 +153,16 @@ private:
     }
     ComPtr<ID3D11PixelShader> ps_,opaquePS_,skyPS_,solidPS_;
     // The light of an eye in two passes (src/TwoPassLight.h).
-    ComPtr<ID3D11PixelShader> opaqueFirstPS_;
+    // One leading program for each of the two programs that light an eye.
+    ComPtr<ID3D11PixelShader> opaqueFirstPS_,firstPS_;
     ComPtr<ID3D11DepthStencilView> restDepth_;
     ComPtr<ID3D11DepthStencilState> restMark_,restOnly_;
     UINT restW_{},restH_{},restRefused_{};
     // The private depth picture of the size of this eye picture, or nothing:
     // then the eye is lit in one pass. A refusal is asked for again later
     // (another program fills the card's memory at times).
-    ID3D11DepthStencilView* restFor(ID3D11RenderTargetView* rt) {
-        if(!opaqueFirstPS_ || !rt || !switches::lightTwoPass.on()) return nullptr;
+    ID3D11DepthStencilView* restFor(ID3D11RenderTargetView* rt,ID3D11PixelShader* first) {
+        if(!first || !rt || !switches::lightTwoPass.on()) return nullptr;
         ComPtr<ID3D11Resource> resource;
         ComPtr<ID3D11Texture2D> picture;
         rt->GetResource(&resource);
@@ -3273,9 +3274,11 @@ public:
         ComPtr<ID3DBlob> code,err;
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
-        const bool first=std::strcmp(name,"opaqueFirstPS")==0;
+        const D3D_SHADER_MACRO generalLeading[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+        const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",first?leading:before?opaque:nullptr,nullptr,before?"ps":name,target,
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+                                   before || generalFirst?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -3907,6 +3910,11 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&opaqueFirstPS_),
                   "First light pass");
         } catch(...) {opaqueFirstPS_.Reset();} // Then the eye is lit in one pass.
+        try {
+            auto first=compile("firstPS","ps_5_0");
+            check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
+                  "First general light pass");
+        } catch(...) {firstPS_.Reset();}
         // Optional. Never prevent creation of the ordinary full-eye path.
         try {
             auto bands=compile("lensVS","vs_5_0");
@@ -4949,7 +4957,10 @@ public:
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
-        if(auto* rest=before?restFor(rt):nullptr) {
+        // A scene without a draw that reads the picture behind it (no water,
+        // no glass) is lit by the general program: two passes there as well.
+        auto* const leading=before?opaqueFirstPS_.Get():firstPS_.Get();
+        if(auto* rest=restFor(rt,leading)) {
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass
             // ("equal") reaches only what the first left.
@@ -4959,10 +4970,10 @@ public:
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
 #endif
-            ctx->PSSetShader(opaqueFirstPS_.Get(),nullptr,0);
+            ctx->PSSetShader(leading,nullptr,0);
             shadeEye(ctx);
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
-            ctx->PSSetShader(opaquePS_.Get(),nullptr,0);
+            ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
             shadeEye(ctx);
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);

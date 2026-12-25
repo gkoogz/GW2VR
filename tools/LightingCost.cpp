@@ -10,6 +10,8 @@
 // Environment: GW2VR_SWITCH_OFF=<live switch> runs with that switch off,
 // GW2VR_COST_HASH=1 prints a hash of the last lit eye on stderr,
 // GW2VR_COST_DUMP=<file> also writes its pixels.
+// GW2VR_COST_PIXELS=1 counts the pixel programs the card ran for one eye,
+// GW2VR_COST_COMBINED=1 lights with the general program (no water or glass).
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -216,6 +218,8 @@ struct Cost {
             measure(candidate);
             if(compare) measure(*general);
         }
+        // GW2VR_COST_COMBINED=1: the general program, as in a scene without water or glass.
+        if(std::getenv("GW2VR_COST_COMBINED")) combined=true;
         const auto layer=!combined && std::filesystem::exists(prefix+"refracted-depth.f32")
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         const unsigned choices=compare?2:1;
@@ -326,6 +330,26 @@ struct Cost {
                 std::ofstream f(out,std::ios::binary);
                 f.write(reinterpret_cast<const char*>(px.data()),std::streamsize(px.size()*4));
             }
+        }
+        // GW2VR_COST_PIXELS: how often the card ran a pixel program for one
+        // more lit eye (all its passes). The difference between two switch
+        // states is what the switch adds or takes away, whatever the card's
+        // speed at the moment.
+        if(std::getenv("GW2VR_COST_PIXELS")) {
+            D3D11_QUERY_DESC q{D3D11_QUERY_PIPELINE_STATISTICS,0};
+            ComPtr<ID3D11Query> counted;
+            check(device->CreateQuery(&q,&counted),"pipeline statistics");
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+            candidate.selectCover(0,cover);
+            ctx->Begin(counted.Get());
+            require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                depthTarget.Get(),true,0,layer),"counted shading");
+            ctx->End(counted.Get());
+            D3D11_QUERY_DATA_PIPELINE_STATISTICS n{};
+            while(ctx->GetData(counted.Get(),&n,sizeof n,0)!=S_OK) Sleep(1);
+            std::fprintf(stderr,"pixel programs run for one eye of pose %u: %llu (%.3f of its %u x %u pixels)\n",id,
+                         static_cast<unsigned long long>(n.PSInvocations),double(n.PSInvocations)/(double(w)*h),w,h);
         }
         if(!save.empty()) {
             auto* shown=scaled?eyeTarget.Get():rt.Get();
