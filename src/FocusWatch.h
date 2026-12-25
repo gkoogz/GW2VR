@@ -10,6 +10,7 @@ struct Foreground {
     bool window{};    // some window has the foreground
     bool ours{};      // it belongs to the game's process
     bool minimised{}; // the game window is an icon
+    bool pointed{};   // the mouse pointer is on a visible part of the game: a click there brings it back
     static Foreground read(HWND game) noexcept;
 };
 

@@ -6,7 +6,9 @@
 // behind ours stay as they are.
 //     flag spare-1 1   shadow maps
 //     flag spare-2 1   and the first pass of the solid world
-//     flag spare-3 1   and light, colour, water, effects
+//     flag spare-3 1   and light, colour, water, effects. The game then measures
+//                      how bright the world is, and carries that value into the
+//                      next picture. So it is given the last full world for it.
 //     flag spare-4 1   and the finishing passes (exposure, glow, colour, edges)
 //     flag spare-hud 1 the headset's interface is taken from full pictures only
 //     flag cap-45 1, flag cap-30 1   our own limit on the game's pictures
@@ -41,6 +43,7 @@ inline double steadyMs() noexcept {
 class SparePicture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     PictureClock clock_;
+    Ptr<ID3D11Device> device_;
 public:
     PictureClock& clock() noexcept {return clock_;}
     enum class Part {Keep,Shadow,Solid,Light,Finish};
@@ -94,6 +97,32 @@ private:
         double held{};unsigned holds{};
     } sum_;
     unsigned shadows_{};
+    Ptr<ID3D11Texture2D> lit_; // the last full world before its finishing passes
+    bool litKnown_{};
+    unsigned relit_{};
+    void light(ID3D11DeviceContext* c) noexcept {
+        if(level_!=3) {litKnown_=false;return;}
+        Ptr<ID3D11RenderTargetView> rt;c->OMGetRenderTargets(1,&rt,nullptr);
+        if(!rt) return;
+        Ptr<ID3D11Resource> r;rt->GetResource(&r);
+        Ptr<ID3D11Texture2D> t;
+        if(FAILED(r.As(&t))) return;
+        D3D11_TEXTURE2D_DESC d{},had{};t->GetDesc(&d);
+        if(d.Width!=width_ || d.Height!=height_ || d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1) return;
+        if(lit_) lit_->GetDesc(&had);
+        const bool fits=lit_ && had.Width==d.Width && had.Height==d.Height && had.Format==d.Format;
+        if(spare_) {
+            if(fits && litKnown_) {c->CopyResource(t.Get(),lit_.Get());++relit_;}
+            return;
+        }
+        if(!fits) {
+            Ptr<ID3D11Device> device;c->GetDevice(&device);
+            d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.CPUAccessFlags=d.MiscFlags=0;
+            lit_.Reset();litKnown_=false;
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&lit_))) return;
+        }
+        c->CopyResource(lit_.Get(),t.Get());litKnown_=true;
+    }
     // Only what is recognised for certain is spared. Our own menu and other
     // overlays draw before the first shadow map and after the finished world.
     Part part(ID3D11DeviceContext* c,UINT n,UINT copies) noexcept {
@@ -135,7 +164,17 @@ public:
         const double t=steadyMs();
         if(last_>0 && t-last_<200) period_+=.1*(std::clamp(t-last_,5.,60.)-period_);
         last_=t;
-        if(c) {clock_.close(c);clock_.collect(c);}
+        if(c) {
+            // Queries and the kept world belong to one device. A game that
+            // made itself a new one gets new ones.
+            Ptr<ID3D11Device> device;c->GetDevice(&device);
+            if(device_!=device) {
+                const auto read=clock_.read;
+                clock_={};clock_.read=read;
+                lit_.Reset();litKnown_=false;device_=device;
+            }
+            clock_.close(c);clock_.collect(c);
+        }
         // The end of the world was never reported in a spare picture although no
         // map or loading screen explains it: something we depend on needs the
         // spared draws. Full pictures for a while, and it is counted.
@@ -183,7 +222,7 @@ public:
     void moment(ID3D11DeviceContext* c,unsigned id) noexcept {
         if(id>3) return;
         ++(spare_?sum_.spareMoments:sum_.moments)[id];
-        if(id==2) {surface_=true;if(c) clock_.stamp(c,PictureClock::Surface);}
+        if(id==2) {surface_=true;if(c) {clock_.stamp(c,PictureClock::Surface);light(c);}}
         if(id==3) {done_=true;if(c) clock_.stamp(c,PictureClock::World);}
     }
     void held(double ms) noexcept {if(ms>0) {sum_.held+=ms;++sum_.holds;}}
@@ -193,15 +232,15 @@ public:
         int n=std::snprintf(line,sizeof line,"Spare pictures. Level %d, %u pictures:",level(),sum_.pictures);
         for(size_t i=0;i<sum_.why.size();++i) if(sum_.why[i]) n+=std::snprintf(line+n,sizeof line-size_t(n)," %s %u,",reasons[i],sum_.why[i]);
         n+=std::snprintf(line+n,sizeof line-size_t(n)," worlds lost %u. Draws spared: shadow %llu, solid %llu, light %llu, finish %llu. "
-            "Moments in full / spare pictures %u %u %u %u / %u %u %u %u. Shadow draws in a full picture %u to %u over %u. Held back %u times, mean %.1f ms.",
-            sum_.lost,sum_.skipped[1],sum_.skipped[2],sum_.skipped[3],sum_.skipped[4],
+            "Worlds put back %u. Moments in full / spare pictures %u %u %u %u / %u %u %u %u. Shadow draws in a full picture %u to %u over %u. Held back %u times, mean %.1f ms.",
+            sum_.lost,sum_.skipped[1],sum_.skipped[2],sum_.skipped[3],sum_.skipped[4],relit_,
             sum_.moments[0],sum_.moments[1],sum_.moments[2],sum_.moments[3],
             sum_.spareMoments[0],sum_.spareMoments[1],sum_.spareMoments[2],sum_.spareMoments[3],
             sum_.counted?sum_.fewest:0,sum_.most,sum_.counted,sum_.holds,sum_.holds?sum_.held/sum_.holds:0.);
         out=line;
         out+=clock_.report();
         if(!queries.empty()) out+=" "+queries;
-        sum_={};
+        sum_={};relit_=0;
         return out;
     }
 };
