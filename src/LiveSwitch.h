@@ -78,5 +78,10 @@ inline LiveSwitch blendedWriters{"blended-writers"};
 // the rest of his own way, also upward. Off: by the feet of this report, as
 // before, which lets him hop for that one pose while he jumps or falls.
 inline LiveSwitch feetWithDraws{"feet-with-draws"};
+// A skill key goes out in the tick it was pressed, aimed with a predicted
+// camera. Off: as with "Settle the camera before a skill" ticked, the key
+// waits for the frame in which our camera drag has ended and is aimed anew
+// at the same ground from the camera the game then really has.
+inline LiveSwitch castAtOnce{"cast-at-once"};
 } // namespace switches
 } // namespace vr

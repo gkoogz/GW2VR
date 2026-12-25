@@ -1907,7 +1907,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
         ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
     }
     const auto frame=lastPickFrame.load();
-    const bool wait=aimSettle && owned && ground.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
+    const bool wait=(aimSettle || !switches::castAtOnce.on()) && owned && ground.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
     if(returning)pendingMouse.first=event;
     else if(refresh && (!gazeMessage || !pendingMouse.reserve(w,wait?hover:event)))return actions.miss(actions.noQueue);
     if(owned && !wait && !pendingMouse.reserve(w,hover)) {
@@ -1980,6 +1980,10 @@ inline void finishHeldCast(HWND w,MSG& msg) noexcept {
                                                  now+PointerAction::lifetime,input.orbit};
             actions.armed=true;
             msg=hover;
+            // Measured like a cast sent at once: this pixel, this camera.
+            const auto map=input.updated(pointerRig.load(),now);
+            const auto at=PresentedPick::aimed(input,map.projection.contact((pixel.x+.5f)/rc.right,(pixel.y+.5f)/rc.bottom),now);
+            if(at.time)castView=CastView{actions.starts.load(),at.source,{at.local[0],at.local[1],at.local[2]}};
         }
     }
     startCast(w);
