@@ -819,9 +819,10 @@ struct Addon {
                     windowStats.serial,posts.intervals,posts.elapsed,posts.longest,posts.gaps100,posts.gaps200);
                 api->Log(LOGL_INFO,title,line);
             }
-            if(const auto card=cardLedger.take();card.pictures>1) {
-                card.describe(line,sizeof line,windowStats.serial);
-                api->Log(LOGL_INFO,title,line);
+            if(const auto card=cardLedger.take();card.pictures>1 || card.pairs+card.missedPairs) {
+                char text[960];
+                card.describe(text,sizeof text,windowStats.serial);
+                api->Log(LOGL_INFO,title,text);
             }
             const auto& e=windowStats.evidence;
             const auto& f=e.fit;

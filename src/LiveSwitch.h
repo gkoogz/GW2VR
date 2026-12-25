@@ -44,6 +44,9 @@ public:
 namespace switches {
 // Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
 inline LiveSwitch earlyFlush{"early-flush"};
+// The log line "Card": when each pair of eyes started and ended on the card.
+// Three queries per pair, never waited for. Off: none, and no line.
+inline LiveSwitch cardTime{"card-time"};
 // Commit fda7c03: display-encoded materials drawn through a second view of
 // the eye picture. Off: a scratch target and a copy of the whole eye per pass.
 inline LiveSwitch plainView{"plain-view"};

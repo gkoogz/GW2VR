@@ -166,7 +166,7 @@ public:
     // The stage that just ended. Free unless this very pair is timed.
     static void mark(unsigned part) noexcept {
         if(auto* t=current_) t->stamp(part);
-        if(auto* c=split_) c->Flush();
+        if(auto* c=split_) {c->Flush();CardStamps::handed();}
     }
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
