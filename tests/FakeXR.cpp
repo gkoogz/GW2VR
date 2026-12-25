@@ -370,13 +370,30 @@ void fake::holdImages(unsigned ms) {imageHold=ms;}
 void fake::refuseImageAfter(unsigned count) {imagesUntilRefusal=count;}
 unsigned fake::imagesTaken() {return imagesHandedOut;}
 void fake::repeatImage(bool on) {imageRepeats=on;}
+namespace {std::atomic<fake::Clock> clockKind{fake::Clock::Absent};}
+void fake::displayClock(Clock kind) {clockKind=kind;}
 extern "C" {
+static XrResult XRAPI_CALL convertCounter(XrInstance instance, const LARGE_INTEGER* counted, XrTime* out) {
+    REQUIRE(active(instance) && counted && counted->QuadPart > 0 && out);
+    switch(clockKind.load()) {
+    case fake::Clock::Error: return XR_ERROR_RUNTIME_FAILURE;
+    case fake::Clock::Zero: *out = 0; return XR_SUCCESS;
+    case fake::Clock::Over: *out = runtime.predicted + 5'000'000; return XR_SUCCESS;
+    default: *out = runtime.predicted - 7 * period; return XR_SUCCESS;
+    }
+}
 XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* layer, uint32_t capacity,
                                                          uint32_t* count, XrExtensionProperties* out) {
     REQUIRE(!layer && count);
-    *count = 1;
+    *count = clockKind == fake::Clock::Absent ? 1 : 2;
     if (capacity) {
         REQUIRE(out && out->type == XR_TYPE_EXTENSION_PROPERTIES);
+        if (*count == 2) {
+            if (capacity < 2) return XR_ERROR_SIZE_INSUFFICIENT;
+            REQUIRE(out[1].type == XR_TYPE_EXTENSION_PROPERTIES);
+            strcpy_s(out[1].extensionName, XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
+            out[1].extensionVersion = 1;
+        }
         strcpy_s(out->extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
         out->extensionVersion = XR_KHR_D3D11_enable_SPEC_VERSION;
     }
@@ -385,8 +402,10 @@ XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* layer, ui
 
 XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* info, XrInstance* out) {
     REQUIRE(!runtime.created && info && info->type == XR_TYPE_INSTANCE_CREATE_INFO && out);
-    REQUIRE(info->enabledExtensionCount == 1 && info->enabledExtensionNames &&
+    REQUIRE(info->enabledExtensionCount >= 1 && info->enabledExtensionNames &&
             std::strcmp(info->enabledExtensionNames[0], XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0);
+    REQUIRE(info->enabledExtensionCount == 1 || (info->enabledExtensionCount == 2 && clockKind != fake::Clock::Absent &&
+            std::strcmp(info->enabledExtensionNames[1], XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME) == 0));
     runtime.created = true;
     runtime.requirements = false;
     *out = &runtime.instance;
@@ -481,6 +500,12 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
 XrResult XRAPI_CALL xrGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* fn) {
     REQUIRE(active(instance) && name && fn);
     *fn = nullptr;
+    if (!std::strcmp(name, "xrConvertWin32PerformanceCounterToTimeKHR") && clockKind != fake::Clock::Absent &&
+        clockKind != fake::Clock::NoFunction) {
+        PFN_xrConvertWin32PerformanceCounterToTimeKHR convert = convertCounter;
+        std::memcpy(fn, &convert, sizeof(convert));
+        return XR_SUCCESS;
+    }
     if (std::strcmp(name, "xrGetD3D11GraphicsRequirementsKHR")) return XR_ERROR_FUNCTION_UNSUPPORTED;
     PFN_xrGetD3D11GraphicsRequirementsKHR typed = requirements;
     static_assert(sizeof(typed) == sizeof(*fn));

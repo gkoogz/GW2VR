@@ -1413,7 +1413,7 @@ void Session::run(LUID adapter) {
             // How far ahead the display time lies that the headset software gave.
             if(LARGE_INTEGER counted;r.toDisplayClock && QueryPerformanceCounter(&counted))
                 if(XrTime at=0;r.toDisplayClock(r.instance,&counted,&at)==XR_SUCCESS)
-                    cardLedger.display(double(time.predictedDisplayTime-at)*1.e-6,double(time.predictedDisplayPeriod)*1.e-6);
+                    cardLedger.display(int64_t(time.predictedDisplayTime),int64_t(at),int64_t(time.predictedDisplayPeriod));
             work.wait=float(woken-asked);
 #endif
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};

@@ -471,7 +471,9 @@ static void between() {
     expect(changed.order==CardShare::Mixed && !changed.gaps && std::strstr(line,"Order changed") && !std::strstr(line,"waited for us"),"A window with both orders gave numbers");
     // Seven refreshes ahead, at another rate than the owner's.
     for(unsigned i=0;i<100;++i) ledger.display(7*1000./72+(i%2?.4:-.4),1000./72);
-    ledger.display(1.e9,11);ledger.display(50,0);
+    ledger.display(1.e9,11);ledger.display(50,0);ledger.display(-3,11);ledger.display(0,11);
+    ledger.display(int64_t(0),int64_t(5),int64_t(11'000'000));ledger.display(int64_t(5),int64_t(0),int64_t(11'000'000));
+    ledger.display(int64_t(5),int64_t(9),int64_t(11'000'000));ledger.display(INT64_MAX,INT64_MIN,int64_t(11'000'000));
     const auto told=fill(ledger,1.e6,0);
     told.describe(line,sizeof line,11);std::puts(line);
     expect(told.told==100 && std::abs(told.ahead/told.period-7)<.05f && std::strstr(line,"refreshes of 13.89 ms"),"The display time is told wrongly");
