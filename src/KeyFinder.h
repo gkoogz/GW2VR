@@ -19,6 +19,11 @@ public:
         enum class State : uint8_t {Off,Looking,Found,NoHands} state{};
         unsigned used{},fits{},inliers{},heard{},handless{};
         float moved{}; // centimetres, by the last new place
+        // With the controllers. laid counts the places found, the newest one
+        // is seen from the seat: right, forward, down, turn, width.
+        bool asking{},pair{};
+        unsigned laid{};
+        float rest{},at[5]{};
     };
     // Keys whose place differs between keyboards, or that are too wide to
     // say where the finger is, return false.

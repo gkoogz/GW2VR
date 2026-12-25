@@ -308,6 +308,7 @@ struct Addon {
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
     KeyFinder::Report reportedKeys{};
+    unsigned laidKeyboards{};
     ULONGLONG reportedKeysAt{};
     unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
@@ -612,14 +613,27 @@ struct Addon {
             reportedMouse=true;
             api->Log(LOGL_INFO,title,line);
         }
-        if(const auto& k=display.keys;api->Log && (k.state!=reportedKeys.state || k.fits!=reportedKeys.fits ||
+        if(const auto& k=display.keys;k.laid>laidKeyboards) {
+            laidKeyboards=k.laid;
+            auto& p=settings.keyboardPlace;
+            p.right=k.at[0];p.forward=k.at[1];p.down=k.at[2];p.turn=k.at[3];p.width=k.at[4];
+            configure();
+            if(api->Log) {
+                char line[160];
+                snprintf(line,sizeof line,"Keyboard found with the controllers. %.2f m in front, %.2f m below the eyes, %.0f degrees turned, %.2f m wide.",
+                         p.forward,p.down,p.turn*57.29578f,p.width);
+                api->Log(LOGL_INFO,title,line);
+            }
+        } else if(!k.laid)laidKeyboards=0;                    // a new session counts from the start
+        if(const auto& k=display.keys;api->Log && (k.asking!=reportedKeys.asking || k.pair!=reportedKeys.pair || k.state!=reportedKeys.state || k.fits!=reportedKeys.fits ||
            (k.heard!=reportedKeys.heard && GetTickCount64()-reportedKeysAt>=10000))) {
             // Counts only, never a key.
             reportedKeys=k;reportedKeysAt=GetTickCount64();
             constexpr const char* states[]{"off","looking","found","no hands"};
-            char line[200];
-            snprintf(line,sizeof line,"Keyboard search %s. Presses heard %u, without a hand in sight %u, used %u, accepted fits %u, inliers %u, moved %.1f cm.",
-                     states[unsigned(k.state)],k.heard,k.handless,k.used,k.fits,k.inliers,k.moved);
+            char line[260];
+            snprintf(line,sizeof line,"Keyboard search %s. Presses heard %u, without a hand in sight %u, used %u, accepted fits %u, inliers %u, moved %.1f cm. With controllers: %s.",
+                     states[unsigned(k.state)],k.heard,k.handless,k.used,k.fits,k.inliers,k.moved,
+                     !k.asking?"not asked":k.pair?"both seen":"not both seen");
             api->Log(LOGL_INFO,title,line);
         }
         if(!display.extensions) reportedExtensions.reset();

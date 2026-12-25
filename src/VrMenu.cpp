@@ -374,8 +374,18 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         note("The headset does not offer its cameras to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
     else if(s.keyboard) {
         auto& k=s.keyboardPlace;
-        out.changed|=check("Find my keyboard automatically",s.keyboardAuto,
-            "Uses the headset's hand tracking while you type and follows the keyboard when it moves. Nothing you type is kept or logged.");
+        const auto& laid=v.state.keys;
+        if(v.busy) {
+            if(ImGui::Button("Find it with my controllers")) {++s.keyboardLay;out.changed=true;}
+            tip("Lay both controllers on the keyboard, one at each end, and leave them there for two seconds. The opening moves there and takes its width.");
+            if(laid.asking) {
+                if(!laid.pair)note("Lay both controllers on the keyboard, one at each end. The headset does not see both yet. Press a button on them to wake them.",amber);
+                else if(laid.rest>0)note("Hold still...");
+                else note("Both controllers seen. Lay them on the keyboard, one at each end.");
+            } else if(laid.laid)note("Found. Take the controllers away. The sliders still work.");
+        }
+        out.changed|=check("Follow my typing hands",s.keyboardAuto,
+            "Only for headsets that see bare hands. Steam Frame does not report them to games yet. Nothing you type is kept or logged.");
         if(!s.keyboardAuto) {
             out.changed|=slide("Distance",k.forward,.1f,1.f,"%.2f m in front",nullptr);
             out.changed|=slide("Below eyes",k.down,.15f,1.f,"%.2f m",nullptr);
@@ -389,7 +399,7 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
             using State=KeyFinder::Report::State;
             const auto state=v.state.keys.state;
             if(state==State::Found) note("Found.");
-            else if(state==State::NoHands) note("The headset does not send your hands right now.",amber);
+            else if(state==State::NoHands) note("The headset does not report bare hands. Use the button above.",amber);
             else note("Looking. Press a few keys.");
         }
         out.changed|=slide("Width",k.width,.25f,1.2f,"%.2f m",nullptr);

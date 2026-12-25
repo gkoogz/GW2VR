@@ -70,6 +70,7 @@ struct Settings {
     bool keyboard = false; // An opening to the headset's own cameras, where the runtime offers it.
     DeskWindow::Place keyboardPlace;
     bool keyboardAuto = false; // Find the place from typing hands. The place above holds until then.
+    unsigned keyboardLay = 0;  // Counts his wishes to find it with the controllers. Not saved.
     bool smoothMotion = true; // Fill the time between two poses of the game.
     bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
     bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
