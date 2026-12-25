@@ -1970,6 +1970,9 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
         const unsigned id=++actions.starts;
+#ifdef GW2VR_RIG
+        {auto seen=presentedPick.load();if(!seen.time)seen=ground;seen.time=now;rigCast=seen;}
+#endif
         keyTap.down(event.wParam,now);
         // A held key goes out with a newer pixel than this one.
         if(!wait)castView=CastView{id,ground.source,{ground.local[0],ground.local[1],ground.local[2]}};

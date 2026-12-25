@@ -1,5 +1,6 @@
 #pragma once
 #include "PointerRig.h"
+#include <atomic>
 
 namespace vr {
 // What the compositor received and what the producer is preparing are
@@ -74,6 +75,11 @@ struct PresentedPick {
     }
 };
 
+#ifdef GW2VR_RIG
+// Test rig: what the player saw under the pointer at the last cast key. The
+// eyes hold the pointer there for some seconds, to compare with the landing.
+inline std::atomic<PresentedPick> rigCast{};
+#endif
 // XR thread only. Publish one contact after releasing both swapchain
 // images and successfully ending the frame. Never combine partial pairs
 // or let a previously accepted contact survive a missing layer.

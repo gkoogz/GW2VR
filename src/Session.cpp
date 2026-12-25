@@ -960,6 +960,22 @@ struct Runtime {
                    (pointer.info.grid.route!=PointerRoute::Panel && locatePointer(pointer.info,rig,GetTickCount64()))) {
                     pointer.depth=frame.depth;
                 } else pointer.info.mapped=false;
+#ifdef GW2VR_RIG
+                if(const auto cast=rigCast.load();pointer.info.mapped && cast.time && GetTickCount64()-cast.time<6000 &&
+                   cast.generation==pointer.info.generation) {
+                    CameraDelta d{};
+                    const auto& lens=pointer.info.lens;
+                    if(relativeCamera(cast.source.camera(),pointer.info.camera,d)) {
+                        float at[3];
+                        for(int k=0;k<3;++k)at[k]=d.translation[k]+cast.local[0]*d.rotation[k]+cast.local[1]*d.rotation[k+3]+cast.local[2]*d.rotation[k+6];
+                        const float u=.5f+.5f*at[0]/(at[2]*lens.tanX),v=.5f-.5f*at[1]/(at[2]*lens.tanY);
+                        if(at[2]>.1f && u>=0 && u<1 && v>=0 && v<1) {
+                            pointer.info.cursorX=u;pointer.info.cursorY=v;
+                            pointer.info.cursorContact={u,v,at[2]};
+                        }
+                    }
+                }
+#endif
             }
         } else pointerRig.store({});
         // Live Depth has its own stable frame independent of desk rotation.
