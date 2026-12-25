@@ -324,7 +324,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             // A verified depth writer cannot also enter the read-only
             // surface pass. Audit runs keep observing the boundary.
             if constexpr(!descriptors) {
-                if(overlay==vr::OverlayBlend::None && batch.effects().single) staged=true;
+                if(overlay==vr::OverlayBlend::None && batch.effects().single && !batch.leftBlendedWriter(c)) staged=true;
             }
             return descriptors && signature(vs);
         },&strip,descriptors);

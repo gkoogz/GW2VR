@@ -1637,6 +1637,15 @@ public:
         if(way==OverlayBlend::None || desc.RenderTarget[0].DestBlend==D3D11_BLEND_ZERO) return false;
         return true;
     }
+    // Asked by the draw survey once the solid route has had its look at a
+    // draw that writes depth: true where that route added nothing and the
+    // draw is a blended sheet the see-through pass can draw again. The survey
+    // then lets the draw go on to captureSurface, where the rule above sits;
+    // before, every depth writer ended at the survey and the rule was never
+    // reached in the game (checker, 24 December).
+    bool leftBlendedWriter(ID3D11DeviceContext* c) {
+        return orderedSurfaces() && heldBefore_!=SIZE_MAX && heldBefore_==work_.size() && blendedWriter(c);
+    }
     const GroundMarks& marks() const noexcept {return marks_;}
     EffectCensus& census() noexcept {closeCensus();return census_;}
     const std::array<UINT,SurfaceRefusal::Reasons>& surfaceRefusals() const noexcept {return coverage_.refused;}
