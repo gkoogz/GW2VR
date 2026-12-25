@@ -3536,7 +3536,10 @@ public:
     bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
         auto& m=memory_;
         auto& s=m.side[index];
-        const double age=m.pairAt-s.at;
+        // The time between the two scenes. Pairs can follow each other faster
+        // or slower than the game's pictures.
+        const double apart=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
+        const double age=std::max(m.pairAt-s.at,apart);
         CameraDelta delta;
         if(!s.known || age<0 || age>1.5 || s.info.generation!=f.generation || s.info.width!=f.width ||
            s.info.height!=f.height || !relativeCamera(f.camera,s.info.camera,delta)) {s.known=false;return false;}
