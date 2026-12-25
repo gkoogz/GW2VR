@@ -4,7 +4,7 @@ Checked in the running game with a simulated headset, not yet on a real one.
 
 - **Alt+Tab windows** open in VR. In earlier builds the picture of a window could never start inside the game, because another add-on loader there has the same file name as a part of Windows. Hold Alt, press Tab, let go to choose.
 - **Click and type in them.** Click a window to use it, with its menus and dialogs. Click outside it or press Alt+Tab to return to the game.
-- **Ground skills** land where the pointer was when you pressed the key. GW2 reads the pointer about 0.3 seconds later, so the add-on now holds that point until then.
+- **Ground skills** land where the pointer was when you pressed the key. GW2 reads the pointer about 0.3 seconds later, so the add-on now holds that point until then. A click ends the hold at once and lands where you click.
 - **Combo fields** show their upright rim, for example the purple one of Chaos Storm.
 - **Interface → Keyboard camera → Find it with my controllers.** Lay both controllers on the keyboard, one at each end, for two seconds. The opening moves there and takes its width and angle.
 - **Follow my typing hands** is the new name of the automatic search. It works only on headsets that report bare hands to games. No sign of that was found on Steam Frame.
