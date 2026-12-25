@@ -242,7 +242,7 @@ struct Cost {
                 if(!(d>0)) {if(!pass) then[from]=px[from];continue;}
                 if(!pass) continue;
                 const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
-                const float far=.08f/d,scale=far/(far+back);
+                const float away=.08f/d,scale=away/(away+back);
                 const int i=int(std::floor((a*scale-eye.left)/(eye.right-eye.left)*side)),j=int(std::floor((eye.up-b*scale)/(eye.up-eye.down)*rows));
                 if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
                 const size_t to=size_t(j)*side+i;
