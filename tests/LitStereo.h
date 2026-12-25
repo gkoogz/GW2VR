@@ -10,6 +10,7 @@
 #include "LightTape.h"
 #endif
 #include "LightField.h"
+#include "ReferenceDump.h"
 #include "PoseCoverage.h"
 #include "EyeResolution.h"
 #include "LensBands.h"
@@ -4231,6 +4232,10 @@ public:
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         measure(ctx);
         if(lamps) bindTrueLight(ctx,false);
+#ifdef GW2VR_RIG
+        ReferenceDump::write(ctx,{{"material",materialSRV_.Get()},{"eyedepth",z},{"world",frame.world.Get()},
+                                  {"depth",frame.depth.Get()},{"light",sample.light}});
+#endif
         lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
         ctx->PSSetShaderResources(10,1,none);
