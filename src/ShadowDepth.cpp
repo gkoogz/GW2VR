@@ -118,7 +118,9 @@ ID3D11Texture2D* SunShadow::convert(ID3D11DeviceContext* c,ID3D11ShaderResourceV
     r.As(&t);
     D3D11_TEXTURE2D_DESC d{};
     t->GetDesc(&d);
-    d.Height+=farSide;
+    const UINT smaller=part(d.Width);
+    d.Width/=smaller;
+    d.Height=d.Height/smaller+farSide;
     if(!usableFar(distant))distant=nullptr;
     if(output_)output_->GetDevice(owner.ReleaseAndGetAddressOf());
     if(!output_ || owner!=device || width_!=d.Width || height_!=d.Height) {

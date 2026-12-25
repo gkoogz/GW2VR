@@ -144,6 +144,10 @@ private:
         float follow() const noexcept {return tinted?1.f-std::exp(-float(clock-tintAt)*.0005f):1.f;}
         float followLoose() const noexcept {return looseKnown[0]?1.f-std::exp(-float(clock-looseAt[0])*.0005f):1.f;}
         float tick() const noexcept {return float(clock/100%SkyGain::cycle);}
+        // Kept in finished colours, and the curve of the scene it was last
+        // filled from. Empty for a picture that is finished itself.
+        bool finished{};
+        ComPtr<ID3D11ShaderResourceView> curve;
     } dome_;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_,lensVS_;
@@ -272,6 +276,10 @@ private:
         bool counted{};
         std::vector<std::array<uint32_t,4>> masks;
         bool attempted{},last{};
+#ifdef GW2VR_RIG
+        Constants used{};
+        std::vector<Lamp> usedLamps;
+#endif
     } true_;
     struct Steady {
         ComPtr<ID3D11ComputeShader> make;
@@ -705,6 +713,43 @@ void linearEyeDepth(uint3 id:SV_DispatchThreadID) {
 float3 encodeRGB(float3 c) {
     return lerp(c*12.92,1.055*pow(max(c,0),1.0/2.4)-.055,step(.0031308,c));
 }
+// The sky is kept in the colours the player saw (live switch finished-sky).
+// The scene's curve fits its colours badly, and in every scene differently: by
+// night hardly any sky is among its samples, by day it is made flatter than
+// the game's by a changing factor to stay reversible. Taken off with one curve and laid on with the next, all remembered
+// sky changed with every scene. Now what the picture shows of the sky enters
+// its memory and its estimates finished, and what they give is prepared so
+// that this scene's own curve ends in exactly that colour. Without a curve
+// bound here nothing is changed.
+float3 fromEncoded(float3 c) {
+    return lerp(c/12.92,pow(max((c+.055)/1.055,0),2.4),step(.04045,c));
+}
+static float3 skyCurve[7];
+static bool skyCurved=false;
+void loadSkyCurve() {
+    skyCurved=curve.Load(int3(0,0,0)).a>0;
+    [unroll] for(int i=0;i<7;++i) skyCurve[i]=curve.Load(int3(i,0,0)).rgb;
+}
+float3 skyDelta(float3 c) {
+    float3 y=c-.4;
+    return skyCurve[6]+y.r*(skyCurve[0]+y.r*skyCurve[3])+y.g*(skyCurve[1]+y.g*skyCurve[4])+y.b*(skyCurve[2]+y.b*skyCurve[5]);
+}
+float3 skyShown(float3 c) {
+    [branch] if(skyCurved) {
+        float3 e=encodeRGB(saturate(c));
+        c=fromEncoded(saturate(e+skyDelta(e)));
+    }
+    return c;
+}
+float3 skyScene(float3 c) {
+    [branch] if(skyCurved) {
+        float3 e=encodeRGB(saturate(c)),x=e;
+        // The slope of the curve is at most .6: a sixtieth of the first error is left.
+        [loop] for(int i=0;i<8;++i) x=saturate(e-skyDelta(x));
+        c=fromEncoded(x);
+    }
+    return c;
+}
 // Represent a measured colour operation as light + incident * (1-opacity).
 // Choose the smallest attenuation that leaves every light channel positive.
 // The identity is exactly zero. This lets a replayed eye keep its own RGB
@@ -1029,10 +1074,12 @@ void paintSky(uint3 tid:SV_DispatchThreadID) {
     if(!all(isfinite(c))) return;
     if(measure) {
         InterlockedAdd(skyStats[1],1);
-        int2 other=p+int2(14,0);
+        int2 other=p+int2(14,0); // whether the sky has detail here: the same with or without the curve
         if(clearSky(other) && any(abs(c-world.Load(int3(other,0)).rgb)>.0157))
             InterlockedAdd(skyStats[2],1);
     }
+    loadSkyCurve();
+    [branch] if(skyCurved) c=saturate(c+skyDelta(saturate(c)));
     uint3 rgb=uint3(round(255*saturate(c)));
     uint label=(1+uint(axisX.w)%120)<<24;
     uint fresh=rgb.r|(rgb.g<<8)|(rgb.b<<16)|label;
@@ -1352,6 +1399,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         [branch] if(direct>0) {
             float2 uv=.5+float2(.5,-.5)*ray.xy/(-ray.z*lens);
             float4 current=sampleReceiver(uv,0,0,0,0);
+            current.rgb=skyShown(current.rgb);
             raw=lerp(raw,current,direct);
         }
         float3 fine=lerp(detail.rgb/max(detail.a,1e-6),raw.rgb,
@@ -1705,7 +1753,7 @@ float4 skyTint() {
         float z=readZ(uv);
         float3 c=world.Load(int3(int2(uv*sourceSize),0)).rgb;
         if(!(z>0 && z<.998) || !all(isfinite(c))) continue;
-        sum+=float4(linearColor(c),1)*pow(z/range,6);
+        sum+=float4(skyShown(linearColor(c)),1)*pow(z/range,6);
     }
     if(!(sum.w>0)) return last;
     // The samples land on other scenery with every turn. Follow slowly,
@@ -1726,7 +1774,7 @@ float4 broadSky() {
             if(!farSample(readZ(uv))) continue;
             float3 raw=world.Load(int3(int2(uv*sourceSize),0)).rgb;
             if(!all(isfinite(raw))) continue;
-            column+=linearColor(raw);
+            column+=skyShown(linearColor(raw));
             hits++;
         }
         if(hits<3) continue;
@@ -1905,7 +1953,7 @@ float4 skyField(float2 pixel) {
         float3 c=world.Load(int3(at,0)).rgb;
         if(!all(isfinite(c))) continue;
         float w=exp2(-2*falloff*(1-cosine));
-        float4 add=float4(linearColor(c),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
+        float4 add=float4(skyShown(linearColor(c)),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
         float solid=solidity.Load(int3(i%nx,i/nx,0))*open;
         sum+=add*solid;
         sparse+=add*(1-solid);
@@ -1926,6 +1974,7 @@ struct Strips {
 };
 Strips gatherSky(float4 p:SV_Position) {
     looseNow=moreNow=0;
+    loadSkyCurve();
     Strips s;
     s.now=gatherStrips(p);
     s.loose=looseNow;
@@ -1996,7 +2045,7 @@ float4 gatherStrips(float4 p) {
             float3 c=world.Load(int3(int2(uv*sourceSize),0)).rgb;
             if(!all(isfinite(c))) continue;
             float rim=exp2(-30*abs(delta));
-            float4 add=float4(linearColor(c),1)*(w+.02*rim);
+            float4 add=float4(skyShown(linearColor(c)),1)*(w+.02*rim);
             float solid=solidity.Load(int3(40+k%48,k/48,0))*open;
             known+=add*solid;
             sparse+=add*(1-solid);
@@ -2092,7 +2141,7 @@ float4 gatherStrips(float4 p) {
         if(!farSample(readZ(uv))) continue;
         float3 raw=world.Load(int3(int2(uv*sourceSize),0)).rgb;
         if(!all(isfinite(raw))) continue;
-        float3 rgb=linearColor(raw);
+        float3 rgb=skyShown(linearColor(raw));
         // Favor nearby evidence and limit the influence of bright effects
         // which did not write to the world depth buffer.
         float weight=1/((1+abs(i-5)*.24+j*.22)*(.25+max(rgb.r,max(rgb.g,rgb.b))));
@@ -2325,7 +2374,7 @@ LightingFit measureGain(float4 p:SV_Position) {
     float3 barePlain=0,shownLight=0,ownLight=0;
     float owned=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
-    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0);
+    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
     // Integrate the neutral 8 by 8 footprint. The old four-sample grid
     // skipped every other reference texel even at equal resolutions.
     [loop] for(int i=0;i<(neutral?64:16);++i) {
@@ -2999,13 +3048,16 @@ float4 distantLight(float3 hit,out float4 limits) {
         float4 tint=skyBands.Load(int3(0,3,0));
         if(tint.a>0 || horizon.a>.002) {
             float a=smoothstep(.78,1,range)*(1-air.a);
-            float3 rgb=lerp(tint.rgb,horizon.rgb,tint.a>0?horizon.a:1);
+            float3 rgb=skyScene(lerp(tint.rgb,horizon.rgb,tint.a>0?horizon.a:1));
             air.rgb=(air.rgb*air.a+rgb*a)/max(1.e-6,air.a+a);
             air.a+=a;
         }
     }
     return air;
 }
+// Set where the colour returned is sky as the player should see it.
+static bool skyPixel=false;
+static float4 halfNow=0; // LIGHT_HALF: the light of this place as a ratio to its plain material
 float4 lightEye(float4 p) {
     keptNow=0;
     float2 screen=p.xy/targetSize;
@@ -3045,13 +3097,14 @@ float4 lightEye(float4 p) {
             // what it shows beside the thing in the way comes first.
             bool faint=!reconstructed && (flags&20u)==20u && (altitude<=0 || (sky.a<1 && !revealed)) &&
                        ray.z<-.0001 && inside(.5+map*ray.xy/-ray.z);
-            if(sky.a>0 && !faint) return float4(displayColor(sky.rgb),sky.a);
+            if(sky.a>0 && !faint) {skyPixel=true;return float4(displayColor(sky.rgb),sky.a);}
             if(faint) thin=sky;
         }
     }
     if(!reconstructed) {
         if(d==0) {
             if((flags&4u)==0) discard;
+            skyPixel=true;
             // Direct observations from this direction precede any estimated
             // colour. The sky is infinitely distant, so IPD and camera orbit
             // translate foreground geometry without moving the clouds.
@@ -3068,6 +3121,7 @@ float4 lightEye(float4 p) {
                 if((flags&16u)==0) discard;
                 bool low=dot(float3(ray.xy,-ray.z),worldUp)<=0;
                 float4 revealed=revealedSky(.5+map*ray.xy/-ray.z,low);
+                revealed.rgb=skyShown(revealed.rgb);
                 // The eye has nothing on this ray, so it sees what lies far
                 // behind the thing that hides it from the game camera: the
                 // player's own figure or a ledge in front of a chasm. Never
@@ -3111,6 +3165,7 @@ float4 lightEye(float4 p) {
                 if(tint.w>0) {
                     float transition=smoothstep(0,.12,outside/max(length(surfacePos),.01));
                     float haze=.21*(1-exp2(-(metres-4)/38));
+                    skyPixel=true;
                     return float4(displayColor(tint.rgb),transition*haze);
                 }
             }
@@ -3170,6 +3225,7 @@ float4 lightEye(float4 p) {
                     float4 sky=skyEstimate(reflect(direction,up),map);
                     if(sky.a==0) sky=skyBands.Load(int3(0,3,0));
                     if(abs(sky.a)>0) {
+                        skyPixel=true;
                         float grazing=1-saturate(-dot(direction,up));
                         float reflectance=.02+.98*pow(grazing,5);
                         return float4(displayColor(sky.rgb*reflectance),1);
@@ -3221,6 +3277,9 @@ R"hlsl(
     }
     // A single ownership-aware footprint, shared by direct and rim
     // samples. No colour samples in the true disocclusion path.
+#ifdef LIGHT_HALF
+    if(!independent || (matched && coarse<=0 && margin>=.035)) {discard;return 0;}
+#endif
     float4 samples=0;
     [branch] if(matched || rim) {
         samples=sampleReceiver(uv,z,rim?float2(2.5,0):dx,rim?float2(0,2.5):dy,dz);
@@ -3230,9 +3289,14 @@ R"hlsl(
         // What the eye knows of this place from the scene before is enough
         // for a pair in between. The estimate costs a hundred look-ups.
         float4 then=0;
+#ifndef LIGHT_HALF
         [branch] if(independent && keepReuse>0 && (!matched || coarse>0 || margin<.035))
             then=recallLight(r.hit,dot(abs(r.slope),1));
-        [branch] if(then.a>0) {
+#endif
+        [branch] if(then.a>0 && keepSpare.z>0) {
+            // From this scene's estimate at half the resolution (half-estimates).
+            extension=lightBy(eyeMaterial.Load(int3(at,0)).rgb,then.rgb);
+        } else if(then.a>0) {
             extension=lightBy(plainAt(r,at),then.rgb);
             keptWhy=float3(saturate((then.a-.01)/.99),0,0);
             if(!matched) return float4(extension,1);
@@ -3240,7 +3304,7 @@ R"hlsl(
             float supported;
 #ifdef LIGHT_FIRST
             // Left for the second pass, where these pixels fill their batches.
-            if(inside(uv) && !matched) {discard;return 0;}
+            if((inside(uv) && !matched) || keepSpare.z>0) {discard;return 0;}
 #endif
             extension=relight(r,plainAt(r,at),matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
@@ -3265,6 +3329,11 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
+#ifdef LIGHT_HALF
+        if(matched && coarse<=0 && margin>=.035) {discard;return 0;}
+        halfNow=float4(lightRatio(eyeMaterial.Load(int3(at,0)).rgb,extension),1);
+        return 0;
+#endif
         if(!inside(uv)) return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
@@ -3400,7 +3469,8 @@ R"hlsl(
         else if(d==0 && z==0 && distanceToEdge<.035) {
             float4 observed=0;
             if((flags&320u)==320u && uv.y<.5) observed=paintedSky(ray);
-            rgb=skyTransition(rgb,ray,map,observed);
+            rgb=skyTransition(skyShown(rgb),ray,map,observed);
+            skyPixel=true;
         }
         if((flags&256u)!=0 && d>0 && !reconstructed) {
             // A backward look can put the game camera 25 m behind the
@@ -3417,13 +3487,30 @@ R"hlsl(
     }
     return float4(displayColor(rgb),alpha);
 }
+#ifdef LIGHT_HALF
+// Everything the game's picture does not show is estimated here once per scene
+// for every second pixel in each direction, and only the ratio of light to
+// plain material is kept. The eye's own pixels keep their own texture.
+struct LightHalf {float4 light:SV_Target0;float depth:SV_Target1;};
+LightHalf ps(float4 p:SV_Position) {
+    int2 at=int2(p.xy)*2;
+    LightHalf o;
+    lightEye(float4(at+.5,p.zw));
+    if(halfNow.a<=0) discard;
+    o.light=halfNow;
+    o.depth=nativeDepth.Load(int3(at,0));
+    return o;
+}
+#else
 // The first of two passes also marks what it finished in a private depth
 // picture. The second pass is the plain program behind a depth test.
 #ifdef LIGHT_FIRST
 struct LightFirst {float4 colour:SV_Target0;float4 kept:SV_Target1;float depth:SV_Depth;};
 LightFirst ps(float4 p:SV_Position) {
     LightFirst o;
+    loadSkyCurve();
     o.colour=lightEye(p);
+    [branch] if(skyPixel) o.colour.rgb=skyScene(o.colour.rgb);
     o.kept=keptNow;
     if(keepSpare.x>0) o.colour=float4(keptWhy,1);
     o.depth=1;
@@ -3433,11 +3520,14 @@ LightFirst ps(float4 p:SV_Position) {
 struct LightWhole {float4 colour:SV_Target0;float4 kept:SV_Target1;};
 LightWhole ps(float4 p:SV_Position) {
     LightWhole o;
+    loadSkyCurve();
     o.colour=lightEye(p);
+    [branch] if(skyPixel) o.colour.rgb=skyScene(o.colour.rgb);
     o.kept=keptNow;
     if(keepSpare.x>0) o.colour=float4(keptWhy,1);
     return o;
 }
+#endif
 #endif
 )hlsl"
 #include "PoseLighting.hlsli"
@@ -3453,10 +3543,13 @@ public:
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO generalLeading[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO halves[]={{"BEFORE_REFRACTION","1"},{"LIGHT_HALF","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO generalHalves[]={{"LIGHT_HALF","1"},{nullptr,nullptr}};
+        const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
-                                   before || generalFirst?"ps":name,target,
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+                                   before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -3634,10 +3727,54 @@ public:
         if(!make(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,m.left,m.leftTarget)) {for(auto& x:m.side) x={};m.left.Reset();return false;}
         return true;
     }
+    // The estimates of both eyes at half their resolution (live switch
+    // half-estimates): made once per scene, read by all its pairs.
+    struct Halves {
+        struct Side {
+            ComPtr<ID3D11ShaderResourceView> light,depth;
+            ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
+            bool known{};
+            Eye eye;
+            FrameInfo info{};
+        } side[2];
+        ComPtr<ID3D11PixelShader> opaque,general;
+        ComPtr<ID3D11Buffer> constants;
+        UINT width{},height{},refused{};
+    } halves_;
+    bool prepareHalves(UINT w,UINT h) noexcept {
+        auto& m=halves_;
+        if(!m.opaque || !m.general || !switches::halfEstimates.on()) return false;
+        if(m.width==w && m.height==h) {
+            if(m.side[1].depth) return true;
+            if(m.refused && --m.refused) return false;
+        }
+        for(auto& s:m.side) s={};
+        m.width=w;m.height=h;m.refused=400;
+        if(!m.constants) {
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(Memory::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            if(FAILED(device_->CreateBuffer(&b,nullptr,&m.constants))) return false;
+        }
+        const auto make=[&](DXGI_FORMAT format,ComPtr<ID3D11ShaderResourceView>& view,ComPtr<ID3D11RenderTargetView>& target) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=(w+1)/2;d.Height=(h+1)/2;d.Format=format;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> t;
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&t)) &&
+                SUCCEEDED(device_->CreateShaderResourceView(t.Get(),nullptr,&view)) &&
+                SUCCEEDED(device_->CreateRenderTargetView(t.Get(),nullptr,&target));
+        };
+        for(auto& s:m.side) if(!make(DXGI_FORMAT_R16G16B16A16_FLOAT,s.light,s.lightTarget) || !make(DXGI_FORMAT_R32_FLOAT,s.depth,s.depthTarget)) {
+            for(auto& x:m.side) x={};
+            return false;
+        }
+        return true;
+    }
     // What this eye may read of its last scene. False: nothing fits.
     bool recall(const FrameInfo& f,unsigned index,Memory::Constants& c) noexcept {
-        auto& m=memory_;
-        auto& s=m.side[index];
+        return recall(f,memory_.side[index],memory_.width,memory_.height,c);
+    }
+    template<class Side> bool recall(const FrameInfo& f,Side& s,UINT width,UINT height,Memory::Constants& c) noexcept {
         // The time between the two scenes. Pairs can follow each other faster
         // or slower than the game's pictures.
         const double age=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
@@ -3658,7 +3795,7 @@ public:
                          (delta.translation[2]+s.eye.position[2])*g[2];
         }
         c.tangents[0]=s.eye.left;c.tangents[1]=s.eye.right;c.tangents[2]=s.eye.down;c.tangents[3]=s.eye.up;
-        c.size[0]=float((m.width+1)/2);c.size[1]=float((m.height+1)/2);
+        c.size[0]=float((width+1)/2);c.size[1]=float((height+1)/2);
         c.glide=std::max(.001f,float(std::exp(-age/.35)));
         c.fade=float(std::exp(-age/12));
         return true;
@@ -3998,7 +4135,10 @@ public:
         ctx->CSSetShader(mirrorCS_.Get(),nullptr,0);
         if(data.flags&4u) ctx->CSSetShaderResources(32,1,guide_.border.GetAddressOf());
         ctx->CSSetShaderResources(0,1,&mirror);
-        if(data.flags&64u) ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
+        if(data.flags&64u) {
+            ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
+            ctx->CSSetShaderResources(18,1,dome_.curve.GetAddressOf());
+        }
         ctx->CSSetUnorderedAccessViews(3,1,mirrorOutput_.GetAddressOf(),nullptr);
         ctx->Dispatch((w+15)/16,(h+15)/16,1);
         if(visible) ctx->SetPredication(nullptr,FALSE);
@@ -4007,6 +4147,7 @@ public:
         ctx->CSSetUnorderedAccessViews(3,1,&none,nullptr);
         ctx->CSSetShaderResources(0,1,&empty);
         ctx->CSSetShaderResources(6,1,&empty);
+        ctx->CSSetShaderResources(18,1,&empty);
         if(data.flags&4u) ctx->CSSetShaderResources(32,1,&empty);
         if(finite) {
             ctx->CSSetShaderResources(1,1,&empty);
@@ -4151,6 +4292,7 @@ private:
             row(c.centre[i],s[32+i]);
             c.reach[i]=s[15][i];c.bias[i]=s[4][i];
         }
+        c.centre[0][3]=switches::nearLight.on()?140.f:1e6f;
         c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
         const float tall=float(t.shadowHeight),part=float(SunShadow::farSide);
         for(int k=0;k<3;++k) row(c.distant[k],s[1+k]);
@@ -4191,6 +4333,9 @@ private:
             ctx->UpdateSubresource(true_.lamps.Get(),0,&box,lamps.data(),0,0);
         }
         true_.shadow=shadows?sample.shadow:nullptr;
+#ifdef GW2VR_RIG
+        true_.used=c;true_.usedLamps=t.lamps;
+#endif
 #ifdef GW2VR_RIG
         if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
             std::fprintf(log,"%llu lamps %zu other %u shadow %d far %d cascades %g ray %.4f %.4f %.4f %.4f colour %.3f\n",
@@ -4383,8 +4528,16 @@ public:
         measure(ctx);
         if(lamps) bindTrueLight(ctx,false);
 #ifdef GW2VR_RIG
+        if(!switches::referenceDump.on() && lamps) {
+            // What our own sum of the light is made of, to repeat it on the desk.
+            ReferenceDump::bytes("true.bin",&true_.used,sizeof true_.used);
+            const float view[]{info.zFar,info.lens.tanX,info.lens.tanY};
+            ReferenceDump::bytes("view.bin",view,sizeof view);
+            ReferenceDump::bytes("lamps.bin",true_.usedLamps.data(),true_.usedLamps.size()*sizeof(Lamp));
+        }
         ReferenceDump::write(ctx,{{"material",materialSRV_.Get()},{"eyedepth",z},{"world",frame.world.Get()},
-                                  {"depth",frame.depth.Get()},{"light",sample.light}});
+                                  {"depth",frame.depth.Get()},{"light",sample.light},{"normals",sample.normals},
+                                  {"shadow",lamps?true_.shadow.Get():nullptr}});
 #endif
         lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
@@ -4453,6 +4606,11 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
                   "First general light pass");
         } catch(...) {firstPS_.Reset();}
+        try {
+            auto a=compile("opaqueHalfPS","ps_5_0"),b=compile("halfPS","ps_5_0");
+            check(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&halves_.opaque),"Half estimates");
+            check(device->CreatePixelShader(b->GetBufferPointer(),b->GetBufferSize(),nullptr,&halves_.general),"Half estimates");
+        } catch(...) {halves_.opaque.Reset();} // Then every pixel makes its own estimate.
         // Optional. Without it every scene is estimated afresh.
         try {
             auto keep=compile("keepLight","ps_5_0");
@@ -4906,7 +5064,10 @@ public:
             f.generation!=dome_.info.generation || f.sequence<=dome_.info.sequence ||
             f.capturedMs<dome_.info.capturedMs;
         const uint64_t gap=elsewhere?0:f.capturedMs-dome_.info.capturedMs;
-        const bool reset=elsewhere || gap>=SkyTiles::expiryTicks*100 ||
+        const bool finished=switches::finishedSky.on(),other=finished!=dome_.finished;
+        dome_.finished=finished;
+        dome_.curve=finished && frame.separated?frame.displayCurve:nullptr;
+        const bool reset=elsewhere || other || gap>=SkyTiles::expiryTicks*100 ||
             std::hypot(p[0]-old[0],p[1]-old[1],p[2]-old[2])>std::max(35.f,.06f*float(gap));
         if(reset) {
             ctx->ClearUnorderedAccessViewUint(dome_.output.Get(),zero);
@@ -4916,7 +5077,7 @@ public:
             dome_.clock=0;dome_.gain={};
             dome_.tinted=dome_.bands=dome_.looseKnown[0]=dome_.looseKnown[1]=false;
         }
-        if(elsewhere) {
+        if(elsewhere || other) {
             constexpr float none[8]{};
             ctx->UpdateSubresource(dome_.lastTint.Get(),0,nullptr,none,sizeof none,0);
         }
@@ -4959,6 +5120,7 @@ public:
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShaderResources(0,2,input);
         ctx->CSSetShaderResources(7,1,frame.effectDepth.GetAddressOf());
+        ctx->CSSetShaderResources(18,1,dome_.curve.GetAddressOf());
         ctx->CSSetConstantBuffers(5,1,dome_.gains.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,3,output,nullptr);
         if(blocks)ctx->Dispatch(2,2,blocks);
@@ -4969,6 +5131,7 @@ public:
         ctx->CSSetUnorderedAccessViews(0,3,noUav,nullptr);
         ctx->CSSetShaderResources(0,2,empty);
         ctx->CSSetShaderResources(7,1,empty);
+        ctx->CSSetShaderResources(18,1,empty);
         if((data.flags&2048u)!=0) {
             ctx->CSSetShader(dome_.reduce.Get(),nullptr,0);
             ctx->CSSetShaderResources(6,1,dome_.view.GetAddressOf());
@@ -5507,6 +5670,7 @@ public:
         if(dome_.active) {
             ctx->PSSetShaderResources(6,1,dome_.view.GetAddressOf());
             ctx->PSSetConstantBuffers(5,1,dome_.gains.GetAddressOf());
+            if(dome_.finished && frame.separated) ctx->PSSetShaderResources(18,1,frame.displayCurve.GetAddressOf());
         }
         if(angular) {
             ctx->PSSetShaderResources(19,1,dome_.radiance.GetAddressOf());
@@ -5630,6 +5794,47 @@ public:
         // no depth mark is written there, and the second pass would shade
         // nearly the whole eye a second time.
         auto* const leading=!carryLight?nullptr:before?opaqueFirstPS_.Get():firstPS_.Get();
+        const bool halves=!memory && carryLight && planes && eyeIndex<2 && prepareHalves(w,h);
+        if(halves) {
+            auto& side=halves_.side[eyeIndex];
+            Memory::Constants kept{};
+            // Anew for every scene, and when the head has turned by about two
+            // degrees since: what comes into view at the side has no estimate.
+            const auto* a=eye.orientation;const auto* b=side.eye.orientation;
+            const float alike=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
+            bool fresh=side.known && side.info.sequence==f.sequence && side.info.capturedMs==f.capturedMs &&
+                       alike>.99985f && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
+                                                   eye.position[2]-side.eye.position[2])<.03f &&
+                       side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
+            if(!fresh) {
+                ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
+                ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
+                constexpr float nothing[4]{};
+                ID3D11RenderTargetView* to[]{side.lightTarget.Get(),side.depthTarget.Get()};
+                ctx->ClearRenderTargetView(to[0],nothing);
+                const D3D11_VIEWPORT half{0,0,float((w+1)/2),float((h+1)/2),0,1};
+                ctx->OMSetRenderTargets(2,to,nullptr);
+                ctx->OMSetBlendState(nullptr,nullptr,~0u);
+                ctx->RSSetViewports(1,&half);
+                ctx->PSSetShader(before?halves_.opaque.Get():halves_.general.Get(),nullptr,0);
+                shadeEye(ctx);
+                ctx->RSSetViewports(1,&viewport);
+                ctx->OMSetRenderTargets(litCount,lit,nullptr);
+                if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
+                ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
+                side.eye=eye;side.info=f;side.known=true;
+            }
+            if(recall(f,side,halves_.width,halves_.height,kept)) {
+                kept.reuse=1;kept.spare[2]=1;
+                ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
+                ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
+                ID3D11ShaderResourceView* estimates[]{side.light.Get(),side.depth.Get()};
+                ctx->PSSetShaderResources(38,2,estimates);
+            } else {
+                ID3D11Buffer* noBuffer=nullptr;
+                ctx->PSSetConstantBuffers(1,1,&noBuffer);
+            }
+        }
         if(auto* rest=restFor(rt,leading)) {
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass
@@ -5648,6 +5853,11 @@ public:
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else shadeEye(ctx);
+        if(halves) {
+            ID3D11Buffer* noBuffer=nullptr;
+            ctx->PSSetShaderResources(38,2,none);
+            ctx->PSSetConstantBuffers(1,1,&noBuffer);
+        }
         if(memory) {
             ID3D11Buffer* noBuffer=nullptr;
             ctx->PSSetShaderResources(38,2,none);
@@ -5707,7 +5917,10 @@ public:
         if(lamps) bindTrueLight(ctx,false);
         if(carryLight) ctx->PSSetShaderResources(13,4,none);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,none);
-        if(dome_.active) ctx->PSSetShaderResources(6,1,none);
+        if(dome_.active) {
+            ctx->PSSetShaderResources(6,1,none);
+            ctx->PSSetShaderResources(18,1,none);
+        }
         if(carryLight) {
             ctx->PSSetShaderResources(10,3,none);
             ctx->PSSetShaderResources(21,4,none);
