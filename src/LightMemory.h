@@ -14,6 +14,10 @@ namespace vr::switches {
 // and lets go of it over seconds. An estimate glides instead of jumping.
 // Off: every scene is estimated afresh, as before.
 inline LiveSwitch lightMemory{"light-memory"};
+// The game's picture reaches the eyes through a filter that is equally sharp
+// at every position. Off: bilinear filtering, which sharpens and blurs fine
+// texture in turn as the head moves (SteadyPicture.hlsli).
+inline LiveSwitch steadyPicture{"steady-picture"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches

@@ -1430,6 +1430,59 @@ void unseenFacets(Fixture& f) {
     expect(channel(turned,0)-channel(turned,2)>50,"A turned facet of a lit body stayed unlit");
     f.frame=saved;
 }
+// Fine texture on a wall, seen with the eye's pixels on the game's texels and
+// half a texel beside them. It must keep its contrast in both places, or it
+// shimmers with every small movement of the head.
+void steadyTexture(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=90;info.capturedMs=90000;info.generation=23;
+    f.frame.separated=true;
+    const std::vector<float> reference(W*H,.08f/5);
+    const std::vector<uint32_t> neutral(W*H,0xff808080);
+    uint32_t seed=1;
+    for(UINT i=0;i<W*H;++i) {
+        seed=seed*1664525+1013904223;
+        f.depth[i]=5.f/info.zFar;
+        f.rgb[i]=0xff000000|(0x60+(seed>>26))*0x010101;
+    }
+    f.upload();
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Fine texture target");
+    auto look=[&](float shift) {
+        ++info.sequence;info.capturedMs+=40;
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No fine texture reference");
+        auto eye=pose();
+        eye.left=-info.lens.tanX+2*shift*info.lens.tanX/W;eye.right=eye.left+2*info.lens.tanX;
+        eye.down=-info.lens.tanY-2*shift*info.lens.tanY/H;eye.up=eye.down+2*info.lens.tanY;
+        const auto image=f.render(eye,reference,true,true,W,H,false,true,nullptr,false,nullptr,
+                                  false,true,false,true,0,false,neutral.data());
+        double sum=0,mean=0;
+        unsigned n=0;
+        for(UINT y=60;y<240;++y) for(UINT x=100;x<400;++x,++n) {
+            const double v=image.at(x,y)&255;
+            sum+=v*v;mean+=v;
+        }
+        return std::sqrt(sum/n-mean*mean/n/n);
+    };
+    const double on=look(0),between=look(.5f);
+    LiveSwitch::set("steady-picture",false);
+    const double before=look(0),beforeBetween=look(.5f);
+    LiveSwitch::set("steady-picture",true);
+    std::printf("Fine texture has contrast %.1f on the texels and %.1f between them, bilinear %.1f and %.1f.\n",
+                on,between,before,beforeBetween);
+    expect(between>.85*on && between<1.15*on,"Fine texture is sharp in one place and soft in the next");
+    expect(between>beforeBetween,"The steady filter blurs");
+    f.frame=saved;
+}
 // An earlier view knew a shadow on a wall, up to a post standing at a slant.
 // Now the wall is hidden. The remembered shadow must end in a soft line.
 void rememberedEdge(Fixture& f) {
@@ -5209,7 +5262,8 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
+    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
+        steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
         expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
         expect(fixed>2*toward+20,"The search towards the outline no longer decides the light behind a near figure");
@@ -5341,6 +5395,7 @@ int main(int argc,char** argv) try {
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
+    steadyTexture(f);
     hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);
