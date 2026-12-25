@@ -11,10 +11,15 @@ struct Box {float x0,x1,y0,y1,z0,z1;};
 struct World {
     std::vector<Box> boxes;
     float slope{}; // of the ground along z
+    float rough{}; // boards with gaps, metres up and down
     float hit(const float* o,const float* d) const {
         float best=1e9f;
         const float den=d[1]-slope*d[2];
-        if(den<0) {const float t=(slope*o[2]-o[1])/den;if(t>0)best=t;}
+        if(den<0) {
+            float t=(slope*o[2]-o[1])/den;
+            if(rough)t=(slope*o[2]-o[1]+rough*std::sin(23*(o[0]+t*d[0]))*std::cos(17*(o[2]+t*d[2])))/den;
+            if(t>0)best=t;
+        }
         for(const auto& b:boxes) {
             const float lo[]{b.x0,b.y0,b.z0},hi[]{b.x1,b.y1,b.z1};
             float a=0,e=1e9f;
@@ -124,6 +129,13 @@ int main() try {
         w.boxes.push_back({-.35f,.35f,at(9)-.3f,at(9)+1.8f,9,9.5f});
         const auto s=shoot(w,c,lens,0,at(9)+1.1f,9);
         expect(s.drop && std::abs(s.world[1]-at(9))<.35f,"A body on a slope");
+    }
+    // Boards with gaps, far away, from a low camera.
+    for(float away:{8.f,14.f,22.f}) {
+        World w;w.rough=.05f;w.boxes.push_back({-.3f,.3f,0,1.8f,away,away+.4f});
+        const auto s=shoot(w,camera(0,-.2f,0,1.5f+.3f*away,0),lens,0,1.6f,away);
+        std::printf("rough ground at %.0f m: %.2f\n",away,s.world[1]);
+        expect(s.drop && std::abs(s.world[1])<.2f,"Rough ground");
     }
     // Something in the air, with the ground or another body far behind it.
     {World w;w.boxes.push_back({-.3f,.3f,1.9f,2.3f,8,8.3f});

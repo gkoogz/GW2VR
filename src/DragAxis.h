@@ -1947,8 +1947,11 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
         ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
         shown=world.source==AimSource::Presented?presentedPick.load():ground;
         PointerMap::Pixel feet{};
-        if(shown.lower(input.drop) && shown.project(input,rc.right,rc.bottom,feet))hover.lParam=MAKELPARAM(feet.x,feet.y);
+        const bool lowered=shown.lower(input.drop) && shown.project(input,rc.right,rc.bottom,feet);
+        if(lowered)hover.lParam=MAKELPARAM(feet.x,feet.y);
         if(event.message!=WM_KEYDOWN)ground={};
+        else if(lowered) {++actions.lowered;actions.lastDrop=input.drop.metres;}
+        else if(input.drop || input.drop.hidden) {++actions.hidden;actions.lastDrop=input.drop?input.drop.metres:-input.drop.hidden;}
     }
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
