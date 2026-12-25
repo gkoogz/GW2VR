@@ -47,6 +47,7 @@ public:
         UINT refusal{},screenInputs{},programBytes{},programHash{},programTextures{},programConstants{};
         Image copy[slots];
         UINT copyConstants[4]{};
+        std::vector<float> values;  // the first constant buffer, of large effect meshes
     };
 private:
     std::vector<Row> rows_;
@@ -146,6 +147,23 @@ public:
             buffers[i]->GetDesc(&d);
             row.gameConstants[i]=d.ByteWidth;
         }
+        // Waits for the graphics card. For the rig only, like all of this.
+        if((n>=5000 || (n==36 && !row.depthOn)) && !row.depthWrite && buffers[0]) {
+            D3D11_BUFFER_DESC d{};
+            buffers[0]->GetDesc(&d);
+            d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            Ptr<ID3D11Device> device;Ptr<ID3D11Buffer> copy;
+            c->GetDevice(&device);
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(SUCCEEDED(device->CreateBuffer(&d,nullptr,&copy))) {
+                c->CopyResource(copy.Get(),buffers[0].Get());
+                if(SUCCEEDED(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m))) {
+                    const auto* f=static_cast<const float*>(m.pData);
+                    row.values.assign(f,f+d.ByteWidth/4);
+                    c->Unmap(copy.Get(),0);
+                }
+            }
+        }
         rows_.push_back(row);
         open_=true;work_=work;
     }
@@ -168,7 +186,7 @@ public:
             row.programBytes=UINT(code.size());row.programHash=hash;
             row.programTextures=p->textures;row.programConstants=p->constants;
             row.diffuseOnly=p->needsDiffuse;row.refusal=p->refusal;
-            if(row.depthWrite && row.blendOn && !code.empty() && listings_.size()<4) {
+            if(((row.depthWrite && row.blendOn) || row.n>=5000) && !code.empty() && listings_.size()<12) {
                 bool known=false;
                 for(const auto& l:listings_) known|=l.hash==hash;
                 if(!known) listings_.push_back({hash,std::vector<uint8_t>(code.begin(),code.end())});
@@ -227,6 +245,8 @@ public:
                 }
             }
             std::fputc('\n',file);
+            for(size_t i=0;i+3<r.values.size();i+=4)
+                std::fprintf(file,"    cb0[%zu] = %.4g, %.4g, %.4g, %.4g\n",i/4,r.values[i],r.values[i+1],r.values[i+2],r.values[i+3]);
         }
         std::fclose(file);
         // Beside the census: gw2vr-effect-census.txt.program-<hash>.txt, the
