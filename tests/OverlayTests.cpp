@@ -2,6 +2,7 @@
 #include "NativeStereo.h"
 #include "BoomProbe.h"
 #include <cstdio>
+#include <string>
 #include <cmath>
 
 namespace {
@@ -390,6 +391,8 @@ struct Fixture {
             const float ground[]{0,0,1,1};
             ctx->ClearRenderTargetView(target.Get(),ground);
             ctx->OMSetDepthStencilState(tested.Get(),0);
+            // The rig's census, switched to 0 for this pass: one line per draw.
+            expect(LiveSwitch::set("effect-census",false),"The effect census has no switch");
             batch.observeBlend(ctx.Get(),width,width);
             ctx->OMSetDepthStencilState(noTest.Get(),0);
             batch.observeMarks(ctx.Get(),width,width,36,false);
@@ -397,6 +400,32 @@ struct Fixture {
             ctx->OMSetDepthStencilState(tested.Get(),0);
             batch.observeMarks(ctx.Get(),width,width,36,false);
             expect(marks.draws==1 && marks.count==1 && marks.copies==2,"The run after a cut-off one was not published with two copies");
+            {
+                auto& census=batch.census();
+                const auto& rows=census.rows();
+                expect(census.active() && rows.size()==2,"The census did not note each draw of the see-through pass once");
+                expect(rows[0].mark && !rows[0].depthOn && rows[0].n==36 && rows[0].sceneTarget && !rows[0].staged &&
+                       !rows[1].mark && rows[1].depthOn && !rows[1].depthWrite && rows[1].depthFunc==D3D11_COMPARISON_LESS_EQUAL,
+                       "The census holds another state than the game bound for a mark and a sheet");
+                char folder[MAX_PATH]{};
+                GetTempPathA(MAX_PATH,folder);
+                const auto path=std::string(folder)+"gw2vr-census-test-"+std::to_string(GetCurrentProcessId())+".txt";
+                DeleteFileA(path.c_str());
+                expect(census.write(path) && !census.active(),"The census was not written");
+                std::string text;
+                FILE* file=nullptr;
+                if(!fopen_s(&file,path.c_str(),"rb") && file) {
+                    char part[4096];
+                    for(size_t got;(got=std::fread(part,1,sizeof part,file))>0;) text.append(part,got);
+                    std::fclose(file);
+                }
+                DeleteFileA(path.c_str());
+                expect(text.find(": 2 draws after the solid picture")!=std::string::npos &&
+                       text.find("0 n=36 direct=0")!=std::string::npos && text.find("| mark=1 taken=0")!=std::string::npos &&
+                       text.find(" z=1/0/4 ")!=std::string::npos && text.find("| mark=0 taken=0")!=std::string::npos,
+                       "The written census does not hold the mark and the sheet");
+                LiveSwitch::set("effect-census",true);
+            }
             Sample next;
             expect(marks.runs[0].read(dev.Get(),ctx.Get(),next),"The run after a cut-off one cannot be read");
             ComPtr<ID3D11Resource> first,second;
