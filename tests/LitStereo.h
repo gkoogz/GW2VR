@@ -2373,7 +2373,7 @@ LightingFit measureGain(float4 p:SV_Position) {
     float3 barePlain=0,shownLight=0,ownLight=0;
     float owned=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
-    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<LIGHT_ENDS;
+    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
     // Integrate the neutral 8 by 8 footprint. The old four-sample grid
     // skipped every other reference texel even at equal resolutions.
     [loop] for(int i=0;i<(neutral?64:16);++i) {
@@ -4283,6 +4283,7 @@ private:
             row(c.centre[i],s[32+i]);
             c.reach[i]=s[15][i];c.bias[i]=s[4][i];
         }
+        c.centre[0][3]=switches::nearLight.on()?140.f:1e6f;
         c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
         const float tall=float(t.shadowHeight),part=float(SunShadow::farSide);
         for(int k=0;k<3;++k) row(c.distant[k],s[1+k]);

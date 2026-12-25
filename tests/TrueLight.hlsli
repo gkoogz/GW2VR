@@ -13,7 +13,7 @@ cbuffer TrueLight:register(b6) {
     float4 trueSky[3];
     float4 trueSun,trueSunColour,trueSunRay; // w of the colour: carry what is not explained; of the ray: how dark a shadow is
     float4 trueCascade[12];
-    float4 trueCentre[4];
+    float4 trueCentre[4];                    // w of the first: where all this ends, metres
     float4 trueReach,trueBias,trueSpread;    // spread: xy, number of cascades, 1 when the maps are known
     float4 trueGrid[2];                      // corner in game units, size of a cell
     float4 trueFar[3];                       // the coarse map of everything farther away
@@ -121,8 +121,8 @@ float clearShare(float metres) {
 // it was clearly better up to 120 m. Between 90 and 140 m it hands over to the
 // light carried from the neighbours, on the shown and the hidden side alike, so
 // that there is no edge. Beyond that nothing of it is worked out.
-static const float LIGHT_ENDS=140;
-float lightReach(float metres) {return 1-smoothstep(90,LIGHT_ENDS,metres);}
+float lightEnds() {return trueCentre[0].w;} // 140 m, or never (live switch near-light)
+float lightReach(float metres) {return 1-smoothstep(.64*lightEnds(),lightEnds(),metres);}
 // A plain material under this light instead of the even one it was drawn in.
 float3 underLight(float3 raw,float3 light,float metres) {
     float3 c=encodeRGB(max(raw,0))*(1+clearShare(metres)*lightReach(metres)*(light/trueUp.w-1));

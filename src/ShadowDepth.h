@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d11_1.h>
 #include <wrl/client.h>
+#include "LightMemory.h"
 
 namespace vr {
 // Single producer. Freeze the first light-space depth image at its
@@ -29,7 +30,8 @@ class SunShadow {
     UINT width_{},height_{};
 public:
     static constexpr UINT farSide=1024; // the rows added below the atlas
-    static constexpr UINT part(UINT width) noexcept {return width>=4096?2:1;} // kept at half its size
+    // 2: kept at half its size (live switch half-shadow).
+    static UINT part(UINT width) noexcept {return width>=4096 && switches::halfShadow.on()?2:1;}
     static bool usable(ID3D11ShaderResourceView*) noexcept;
     static bool usableFar(ID3D11ShaderResourceView*) noexcept;
     // The second one may be missing.

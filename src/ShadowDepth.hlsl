@@ -25,7 +25,7 @@ void sunShadow(uint3 p:SV_DispatchThreadID) {
     sunMap.GetDimensions(w,h);
     samples.GetDimensions(aw,ah);
     if(any(p.xy>=uint2(w,h))) return;
-    uint part=aw>=4096?2:1; // SunShadow::part
+    uint part=w<aw?2:1; // SunShadow::convert decides
     ah/=part;
     if(p.y<ah) {sunMap[p.xy]=samples.Load(int3(p.xy*part+part-1,0));return;}
     farMap.GetDimensions(fw,fh);
