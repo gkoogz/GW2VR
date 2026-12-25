@@ -147,9 +147,9 @@ void testFollow() {
     expect(away(12,5)<.05f && std::abs(p.centre[1]-.7f-1.6f*std::sin(5*rad))<.001f,"Opposite signs or a raised head misplaced it");
     n.follow(l,r,1,FocusNotice::turnNs*7+FocusNotice::turnNs/4,now);
     expect(std::abs(p.phase-1.5707963f)<.001f,"The spinner does not follow the display time");
-    // Before every open window, and never larger for it.
+    // Behind every open window, and never smaller to the eye for it.
     n.reset();
-    const auto before=[&](float window,uint64_t ms) {
+    const auto behind=[&](float window,uint64_t ms) {
         for(const auto end=now+ms;now<end;) {
             now+=11;
             FocusNotice::Input in{true,true,true,false,now};
@@ -158,8 +158,9 @@ void testFollow() {
         }
         return -p.centre[2];
     };
-    expect(std::abs(before(1.43f,1300)-1.28f)<.001f && std::abs(p.right[0]-1.28f/1.6f)<.001f,"The notice hides behind a window");
-    expect(before(0,22)<1.4f && std::abs(before(0,2000)-1.6f)<.01f && before(1.9f,2000)==before(1.9f,11),"The notice jumped back");
+    expect(std::abs(behind(1.9f,1300)-2.05f)<.001f && std::abs(p.right[0]-2.05f/1.6f)<.001f,"The notice stands before a window");
+    expect(behind(0,22)>1.9f && std::abs(behind(0,2000)-1.6f)<.01f && behind(1.2f,2000)==behind(1.2f,11) &&
+           std::abs(behind(1.2f,11)-1.6f)<.01f,"The notice jumped, or came nearer than it hangs without windows");
 }
 void testStage() {
     using P=GamePanel;

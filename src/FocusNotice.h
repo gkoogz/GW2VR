@@ -18,6 +18,7 @@ public:
     static constexpr uint64_t delayMs=900;   // a quick look elsewhere stays quiet
     static constexpr float inMs=350,outMs=180;
     static constexpr float distance=1.6f;    // nearer than the game's interface
+    static constexpr float farthest=8;       // behind a window that was pushed far away
     static constexpr float leaveDegrees=12,arriveDegrees=2,easeSeconds=.25f,maxPitch=60;
     static constexpr uint64_t clickMs=500;   // the words follow the pointer only once it has settled
     static constexpr int64_t turnNs=1'600'000'000;
@@ -29,7 +30,7 @@ public:
         uint64_t now{};
         pane::Refusal why{};  // None keeps the ordinary wording
         bool quick{};         // no delay
-        float window{};       // metres to the nearest open window, which it must not hide behind. 0: none
+        float window{};       // metres to the farthest open window. It lies behind them all. 0: none
         bool click{};         // a click where the pointer is leads back too
         bool hung{};          // a window in the headset has the keyboard: a quiet line on the HUD, behind the windows
     };
@@ -58,7 +59,7 @@ public:
             if(in.click==picture_.click || !clickSince_ || in.now<clickSince_)clickSince_=in.now;
             if(!(picture_.opacity>0) || in.now-clickSince_>=clickMs)picture_.click=in.click;
         }
-        reach_=in.window>0?std::clamp(in.window-.15f,.5f,distance):distance;
+        reach_=in.window>0?std::clamp(in.window+.15f,distance,farthest):distance;
         const bool wanted=in.enabled && in.eligible && in.lost && !leaving && (in.quick || in.now-lostSince_>=delayMs);
         // One bounded fade. A long gap between headset frames is no jump.
         const float ms=last_ && in.now>last_ ? float(std::min<uint64_t>(in.now-last_,34)) : 0.f;
@@ -99,7 +100,7 @@ public:
         const float ahead[]{sy*cp,sp,-cy*cp};
         for(int i=0;i<3;++i)
             picture_.centre[i]=.5f*worldScale*(left.position[i]+right.position[i])+range_*ahead[i];
-        const float size=range_/distance; // nearer, but never larger
+        const float size=range_/distance; // farther, but never smaller to the eye
         picture_.right[0]=size*cy;picture_.right[1]=0;picture_.right[2]=size*sy;
         picture_.up[0]=-size*sy*sp;picture_.up[1]=size*cp;picture_.up[2]=size*cy*sp;
     }
