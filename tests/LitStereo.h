@@ -255,9 +255,9 @@ private:
         // As TrueLight.hlsli reads it.
         struct Constants {
             float right[4]{},up[4]{},forward[4]{},camera[4]{},sky[3][4]{};
-            float sun[4]{},colour[4]{},ray[4]{},cascade[12][4]{},centre[4][4]{},reach[4]{},bias[4]{},spread[4]{},grid[2][4]{};
+            float sun[4]{},colour[4]{},ray[4]{},cascade[12][4]{},centre[4][4]{},reach[4]{},bias[4]{},spread[4]{},grid[2][4]{},distant[3][4]{},atlas[4]{};
         };
-        static_assert(sizeof(Constants)==31*16);
+        static_assert(sizeof(Constants)==35*16);
         static constexpr unsigned cells=32*32*16;
         ComPtr<ID3D11Buffer> constants,lamps,cellBuffer;
         ComPtr<ID3D11ShaderResourceView> lampView,cellView,shadow;
@@ -4040,7 +4040,17 @@ private:
         const auto& f=frame.info;
         if(!switches::trueLight.on() || !sample.lamps || !sample.lamps->sunKnown || !sample.lamps->lampsKnown ||
            !sample.light || !sample.field.fits(f.lens.tanX,f.lens.tanY) || !(sample.center[3]>0 && sample.center[3]<=1) || !planes_.valid ||
-           format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) return false;
+           format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) {
+#ifdef GW2VR_RIG
+            if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+                std::fprintf(log,"%llu NONE: switch %d records %d sun %d lamps %d picture %d planes %d\n",
+                    static_cast<unsigned long long>(f.sequence),int(switches::trueLight.on()),int(sample.lamps!=nullptr),
+                    int(sample.lamps && sample.lamps->sunKnown),int(sample.lamps && sample.lamps->lampsKnown),int(sample.light!=nullptr),int(planes_.valid));
+                std::fclose(log);
+            }
+#endif
+            return false;
+        }
         const auto& t=*sample.lamps;
         const auto& s=t.sun;
         const float scale=s[0][0];
@@ -4062,6 +4072,10 @@ private:
             c.reach[i]=s[15][i];c.bias[i]=s[4][i];
         }
         c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
+        const float tall=float(t.shadowHeight),part=float(SunShadow::farSide);
+        for(int k=0;k<3;++k) row(c.distant[k],s[1+k]);
+        c.atlas[0]=shadows?(tall-part)/tall:1;c.atlas[1]=shadows && t.farShadow?1.f:0.f;
+        if(shadows) {c.atlas[2]=part/t.shadowWidth;c.atlas[3]=part/tall;}
         c.spread[2]=shadows?cascades:0;c.spread[3]=shadows?1.f:0.f;
         std::fill(true_.masks.begin(),true_.masks.end(),std::array<uint32_t,4>{});
         for(int g=0;g<2;++g) {
@@ -4097,6 +4111,13 @@ private:
             ctx->UpdateSubresource(true_.lamps.Get(),0,&box,lamps.data(),0,0);
         }
         true_.shadow=shadows?sample.shadow:nullptr;
+#ifdef GW2VR_RIG
+        if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+            std::fprintf(log,"%llu lamps %zu other %u shadow %d far %d cascades %g ray %.4f %.4f %.4f %.4f colour %.3f\n",
+                static_cast<unsigned long long>(f.sequence),t.lamps.size(),t.otherLamps,int(shadows),int(t.farShadow),cascades,s[55][0],s[55][1],s[55][2],s[55][3],s[54][0]);
+            std::fclose(log);
+        }
+#endif
         return true;
     }
     void bindTrueLight(ID3D11DeviceContext* ctx,bool on,ID3D11ShaderResourceView* seen=nullptr) const {

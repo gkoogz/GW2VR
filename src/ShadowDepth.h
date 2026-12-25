@@ -28,7 +28,10 @@ class SunShadow {
     Ptr<ID3D11ComputeShader> shader_;
     UINT width_{},height_{};
 public:
+    static constexpr UINT farSide=1024; // the rows added below the atlas
     static bool usable(ID3D11ShaderResourceView*) noexcept;
-    ID3D11Texture2D* convert(ID3D11DeviceContext*,ID3D11ShaderResourceView*) noexcept;
+    static bool usableFar(ID3D11ShaderResourceView*) noexcept;
+    // The second one may be missing.
+    ID3D11Texture2D* convert(ID3D11DeviceContext*,ID3D11ShaderResourceView*,ID3D11ShaderResourceView*) noexcept;
 };
 } // namespace vr
