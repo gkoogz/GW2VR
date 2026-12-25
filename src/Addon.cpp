@@ -1,4 +1,5 @@
 // Nexus v6 entry points and ImGui setup adapted from Garret's TexRip.
+#include "EstimateUse.h"
 #include "HudDraw.h"
 #include "Session.h"
 #include "Survey.h"
@@ -747,6 +748,18 @@ struct Addon {
                     apart.serial,apart.shown,apart.world,apart.size.eye[0].width,apart.size.eye[0].height,apart.ageMs,
                     apart.warpMs,apart.gpuMs,apart.missed,apart.ease);
                 api->Log(LOGL_INFO,title,line);
+            }
+            {
+                auto& use=estimateUse;
+                const auto take=[](std::atomic<uint32_t>& n) {return n.exchange(0,std::memory_order_relaxed);};
+                const unsigned fresh=take(use.fresh),again=take(use.again),read=take(use.read);
+                unsigned t[EstimateUse::turns];
+                for(unsigned i=0;i<EstimateUse::turns;++i) t[i]=take(use.turned[i]);
+                if(fresh) {
+                    std::snprintf(line,sizeof line,"Light estimates. Pairs that made them for a new scene %u, again within it %u, read them %u. Later pairs by degrees turned since the scene's first pair, under 1/2/3/5/8/more: %u/%u/%u/%u/%u/%u.",
+                        fresh,again,read,t[0],t[1],t[2],t[3],t[4],t[5]);
+                    api->Log(LOGL_INFO,title,line);
+                }
             }
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);

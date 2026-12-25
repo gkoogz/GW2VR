@@ -17,6 +17,7 @@
 #include "SkyTiles.h"
 #include "LiveSwitch.h"
 #include "LightMemory.h"
+#include "EstimateUse.h"
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "HiddenJoin.h"
@@ -3768,6 +3769,8 @@ public:
         ComPtr<ID3D11PixelShader> opaque,general;
         ComPtr<ID3D11Buffer> constants;
         UINT width{},height{},refused{};
+        uint64_t scene{};
+        Eye first; // the left eye in the first pair of the scene, for the count
         static constexpr UINT step=2; // 3 shows steps on the edges of shadows
         UINT across() const noexcept {return (width+step-1)/step;}
         UINT down() const noexcept {return (height+step-1)/step;}
@@ -5839,6 +5842,13 @@ public:
                        alike>.99985f && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
                                                    eye.position[2]-side.eye.position[2])<.03f &&
                        side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
+            if(!eyeIndex) {
+                const bool scene=halves_.scene!=f.sequence;
+                if(scene) {halves_.scene=f.sequence;halves_.first=eye;}
+                const auto* c=halves_.first.orientation;
+                const float turned=std::min(1.f,std::abs(a[0]*c[0]+a[1]*c[1]+a[2]*c[2]+a[3]*c[3]));
+                estimateUse.count(scene,!fresh,2*57.29578f*std::acos(turned));
+            }
             if(!fresh) {
                 kept.size[0]=float(halves_.step);
                 ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
