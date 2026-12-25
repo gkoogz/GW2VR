@@ -392,6 +392,43 @@ void skyLeftBehind(SteadySky& s) {
     std::printf("Sky left behind by a turning camera, every second picture 15 %% darker: largest step between neighbouring pixels %d while turning, %d half a second after.\n",most,rest);
     expect(most<=4 && rest<=4,"A game picture leaves its edge behind in the sky");
 }
+// The game camera stands still under bold clouds that cross the left edge of
+// its picture, and the player looks at that edge. The picture must not end in
+// a line there: not against sky nobody has seen, and not against sky that is
+// remembered from a look half a minute ago, when it was a quarter darker.
+// The clouds are bands by height, so a step between two pixels side by side
+// is the edge and nothing else.
+void cloudsAtPictureEdge(SteadySky& s) {
+    float gain=1;
+    const SteadySky::Paint bands=[&](const float* d,float* c) {
+        const float n=55*std::clamp(2.5f*std::sin(std::asin(d[1])*24),-1.f,1.f)*gain;
+        c[0]=(130+n)*gain;c[1]=(155+n)*gain;c[2]=(195+.6f*n)*gain;
+    };
+    auto sideways=[](const Image& m) {
+        int top=0;
+        for(UINT y=20;y<190;++y) for(UINT x=0;x+1<W;++x)
+            top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
+        return top;
+    };
+    int most[2]{};
+    for(int old=0;old<2;++old) {
+        s.restart();
+        if(old) {
+            gain=.75f;
+            for(int i=0;i<10;++i) {s.look(-1.1f,.3f,&bands);s.draw(0,.35f,100);}
+            gain=1;
+        }
+        Image m;
+        for(int i=0;i<(old?250:30);++i) {s.look(0,.3f,&bands);m=s.draw(-.78f,.2f,100);}
+        most[old]=sideways(m);
+        saveSky(m,old?"edge-remembered":"edge-unseen");
+    }
+    std::printf("Clouds crossing the left edge of the game picture: largest step between pixels side by side %d against unseen sky, %d against sky remembered darker.\n",most[0],most[1]);
+    // Not cured yet: the picture still ends in a line, as in the game on
+    // 24 December. These limits only keep it from getting worse; a sky
+    // without a seam shows 4 or less.
+    expect(most[0]<=12 && most[1]<=18,"The edge of the game picture cuts the clouds off harder than before");
+}
 // The camera sweeps over sky it has seen seconds ago, when that was a quarter
 // darker. Nothing of the older sky may stay behind in what it sweeps, also
 // not along the upper border, where a picture enters the memory only in part.
@@ -596,6 +633,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{rememberedPieces(s);});
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});
+    run([&]{cloudsAtPictureEdge(s);});
     run([&]{behindAfterTurn(s);});
     run([&]{pastThePlayer(s);});
     run([&]{nearThingsBeside(s,1);});
