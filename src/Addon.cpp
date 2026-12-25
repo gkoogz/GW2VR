@@ -962,11 +962,30 @@ struct Addon {
                 api->Log(LOGL_INFO,title,msg);
                 {
                     const auto& r=s.markRefused;
-                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u. Draws with a depth test that write no depth %u, of them with a depth bias %u, not made of quads %u.",
+                    snprintf(msg,sizeof msg,"Ground marks %u. Draws %u in %u runs, read %u. Blended draws without a depth test refused for target %u, view %u, vertex program %u, no scene depth in shader %u, depth input %u, camera %u, too many runs %u, copy %u.",
                         s.id,s.markDraws,s.markRuns,s.marksRead,r[vr::GroundMarks::Target],r[vr::GroundMarks::View],
                         r[vr::GroundMarks::Vertex],r[vr::GroundMarks::Program],r[vr::GroundMarks::DepthInput],
-                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy],
-                        s.markTested,s.markBiased,s.markUneven);
+                        r[vr::GroundMarks::Camera],r[vr::GroundMarks::Limit],r[vr::GroundMarks::Copy]);
+                    api->Log(LOGL_INFO,title,msg);
+                    // An effect the eyes lack left this chain somewhere: the figure
+                    // that rises with the effect and is not followed by "taken" names it.
+                    const auto& e=s.effectsPath;
+                    snprintf(msg,sizeof msg,"See-through draws %u. Tested %u. Left out for another target %u, comparison or stencil %u, blend %u, raster state or depth bias %u. State that can be drawn again %u, of them with a pixel program that can %u, taken %u, drawn in the eyes %u.",
+                        s.id,s.effectsTested,e[0],e[1],e[2],e[3],e[4],e[5],s.effectsStaged,s.effectsRendered);
+                    api->Log(LOGL_INFO,title,msg);
+                    // In the game's ordered mode the see-through draws do not pass the
+                    // gate counted above; this is the route they really take.
+                    snprintf(msg,sizeof msg,"See-through surfaces %u. Candidates %u, staged %u, ready %u, drawn in the eyes %u.",
+                        s.id,s.surfaceCandidates,s.surfaceStaged,s.surfaceReady,s.surfaceSubmitted);
+                    api->Log(LOGL_INFO,title,msg);
+                    // The two ways an effect of the flat picture can still miss the
+                    // eyes: turned away before it is a candidate, or drawn again by
+                    // the add-on in place of the game's own paint.
+                    const auto& away=s.surfaceRefused;
+                    snprintf(msg,sizeof msg,"See-through fates %u. Turned away before the count for shape %u, depth comparison %u, another target %u, no blend %u, part of the picture %u, generated or outlined %u. Of those ready: drawn again by the add-on %u, kept as the game painted them for blend %u, no material %u, no link %u.",
+                        s.id,away[SurfaceRefusal::Shape],away[SurfaceRefusal::Comparison],away[SurfaceRefusal::Target],
+                        away[SurfaceRefusal::Unblended],away[SurfaceRefusal::View],away[SurfaceRefusal::Generated],
+                        s.nativeReady,s.stateFallback,s.materialFallback,s.linkFallback);
                     api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
