@@ -1189,7 +1189,11 @@ void doubleReports() {
     std::string wrong;
     enum Course {Runs,StartsAndStops,Turns,courses};
     static constexpr const char* names[courses]{"runs","starts, stops","head turns"};
-    for(const bool fix:{false,true}) for(unsigned course=0;course<courses;++course) for(const float speed:{5.4f,10.f,20.f,30.f}) {
+    // 0 as before, 1 a way of several reports keeps the last one, 2 also the draws
+    // along his way where none is kept.
+    for(const int rule:{0,1,2}) for(unsigned course=0;course<courses;++course) for(const float speed:{5.4f,10.f,20.f,30.f}) {
+        const bool fix=rule>0;
+        LiveSwitch::set("draws-along-way",rule==2);
         unsigned off=0,twice=0,missed=0,poses=0,aligned=0;
         float worst=0,worstPose=0;
         for(unsigned start=1;start<=4;++start) {
@@ -1257,14 +1261,42 @@ void doubleReports() {
             }
         }
         std::printf("%-13s %4.1f m/s, 25 reports a second, %s: %3u pictures drawn beside their report, %2u with two reports at once. Kept the wrong camera %2u, off by up to %.3f m. Poses withheld %2u, else within %.4f m.\n",
-                    names[course],speed,fix?"several kept":"as before   ",off,twice,missed,worst,poses,worstPose);
+                    names[course],speed,rule==2?"draws taken ":fix?"several kept":"as before   ",off,twice,missed,worst,poses,worstPose);
         expect(off>150 && aligned>50,"The fast runner is empty");
         if(!fix) expect(speed<7 || (missed && worst>.1f),"The fast runner does not show the hopping world");
         // From a stand he can be too fast for what is known of him, once per start
         // (eight in each of four runs). Every single report is, on a mount.
-        else if(missed>(course==StartsAndStops ? 4*8u : speed<12 ? 0u : 4u) || worstPose>.002f || (!missed && worst>.002f))
+        else if(missed>(rule==2 && course!=Turns ? 0u : course==StartsAndStops ? 4*8u : speed<12 ? 0u : 4u) || worstPose>.002f || (!missed && worst>.002f))
             wrong="A world beside its report was shown with the reported camera";
     }
+    // What the third rule may not take for a late report: a shift aside from his
+    // way, further back than he came, ahead of the report, or while he stands.
+    LiveSwitch::set("draws-along-way",true);
+    for(const int lie:{0,1,2,3,4}) {
+        Scene data;
+        CameraFit fit;
+        for(auto& part:data.mesh.parts) part.source=clip;
+        WalkTravel history;
+        avatar=old;
+        for(int i=0;i<40;++i) {
+            const bool last=i==39;
+            avatar=old;
+            auto reported=orbit(.23f,-.21f);
+            // He starts with one long step in the last picture.
+            const Point step=last && lie!=4 ? Point{.9f,0,0} : Point{};
+            (Point::read(reported.position)+step).write(reported.position);
+            (Point::read(old.position)+step).write(avatar.position);
+            const auto measured=history.sample(avatar,1000+30.*i,true);
+            history.finish(avatar,1000+30.*i,&reported);
+            const Point away[]{{-.45f,0,0},{-.2f,0,.2f},{-1.1f,0,0},{.3f,0,0},{-.2f,0,0}};
+            auto truth=reported;
+            if(last) (Point::read(truth.position)+away[lie]).write(truth.position);
+            data.pose(truth,true);
+            const auto scene=fit.update(reported,measured,data.draws,data.mesh,i+1,uint64_t(100+30*i));
+            if(last && bool(scene.corrected)!=(lie==0)) wrong=lie ? "A shift that is no late report moved the world" : "A late report at the start was not seen";
+        }
+    }
+    LiveSwitch::set("draws-along-way",false);
     // A leap is still none: a blink or a gate within one picture.
     for(const float speed:{0.f,10.f}) for(const float leap:{3.f,50.f}) for(const bool aside:{false,true}) {
         WalkTravel history;
@@ -1274,7 +1306,7 @@ void doubleReports() {
         for(int i=0;i<30;++i) {ms+=30;avatar.position[0]=old.position[0]+speed*.001f*float(40*std::floor((ms-1000)/40));history.finish(avatar,ms,&c);}
         avatar.position[aside?2:0]+=leap;
         const auto after=history.sample(avatar,ms+30,true);
-        if(after.previous.valid || after.moving) wrong="A leap was taken for running";
+        if(after.previous.valid || after.moving || Point::read(after.stride).norm2()>0) wrong="A leap was taken for running";
         history.finish(avatar,ms+30,&c);
         // And the leap itself is no speed to judge the next one by.
         avatar.position[0]+=leap;

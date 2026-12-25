@@ -295,7 +295,7 @@ struct ViewRegistration {
     }
     static bool apply(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,
                       bool direct,bool calibrated,Registration& stats,good_render::Camera& camera,Point step={},
-                      const WalkAvatar::View* previous=nullptr,bool swept=true,[[maybe_unused]] const float* way=nullptr) noexcept {
+                      const WalkAvatar::View* previous=nullptr,bool swept=true,const float* stride=nullptr,[[maybe_unused]] const float* way=nullptr) noexcept {
         const float reach=orbit.reach;
         const auto pivot=reported.p+reported.z*reach-reported.x*orbit.side;
         const auto other=pose.p+pose.z*reach-pose.x*orbit.side;
@@ -437,9 +437,24 @@ struct ViewRegistration {
             const auto from=Point::read(previous->p),way=reported.p-from;
             part=way.norm2()>.004f*.004f?std::clamp((pose.p-from).dot(way)/way.norm2(),0.f,1.f):1.f;
         } else if(certain) part=1;
-        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || certain) &&
+        // Without the last report: a late one still shows, because the camera of
+        // so many draws then lies on the way he just went, behind the report and
+        // no further back than he came. A wrong scale also shifts the camera and
+        // does not turn it, but away from the corner of the map and in every
+        // world alike. Aside from his way or longer than it stays refused.
+        bool behindHim=false;
+        if(!plausibleArm && !prior && !between && !certain && switches::drawsAlongWay.on() && swept && wide && stride &&
+           stats.inliers>=24 && radians<=.0005f && !(previous && previous->valid)) {
+            const auto went=Point::read(stride),back=pose.p-reported.p;
+            const float length2=went.norm2();
+            if(length2>.05f*.05f) {
+                const float share=-back.dot(went)/length2,spare=.02f/std::sqrt(length2);
+                behindHim=share>0 && share<=1+spare && (back+went*share).norm2()<=(.01f+.03f*std::sqrt(length2))*(.01f+.03f*std::sqrt(length2));
+            }
+        }
+        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || certain || behindHim) &&
              std::abs(pose.x.y-reported.x.y)<.001f)) {
-            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between || certain) ? 2 :
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between || certain || behindHim) ? 2 :
                 !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
@@ -458,8 +473,8 @@ struct ViewRegistration {
         // this is his place in these draws and not a guess along a step.
         // Also where a turn of the camera would have explained them alone:
         // the head turns it a little in every frame.
-        stats.behind=between || (last && !walked) || (certain && previous && previous->valid);
-        (stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
+        stats.behind=between || (last && !walked) || (certain && previous && previous->valid) || behindHim;
+        (behindHim ? pose.p-reported.p : stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);
@@ -549,7 +564,7 @@ public:
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous,true
+            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous,true,avatar.stride
 #ifdef GW2VR_RIG
                 ,avatar.way
 #endif

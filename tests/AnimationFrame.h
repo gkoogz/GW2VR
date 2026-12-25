@@ -520,7 +520,7 @@ struct AnimationFeed {
             metric.adjust(pose,reported,orbit,reference.unitsPerMeter,stats.travel.moving!=0);
             measured=pose;
             const bool calibrated=metric.known(reference.unitsPerMeter);
-            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous,true
+            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous,true,f.player.stride
 #ifdef GW2VR_RIG
                 ,f.player.way
 #endif

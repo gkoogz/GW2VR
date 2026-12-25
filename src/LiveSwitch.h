@@ -115,5 +115,10 @@ inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
 inline LiveSwitch doubleReport{"double-report",false};
 // The same for his poses, which ask for themselves. Apart, to see what each does.
 inline LiveSwitch doubleReportPoses{"double-report-poses",false};
+// No last report is known, he has just started from a stand for one, but many
+// draws agree on a camera behind the reported one, along his way and no further
+// than he went. On: that is a late report and the camera of the draws is taken.
+// Off: the world is shown with the reported camera, marked as disputed.
+inline LiveSwitch drawsAlongWay{"draws-along-way",false};
 } // namespace switches
 } // namespace vr
