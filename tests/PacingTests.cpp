@@ -281,6 +281,39 @@ bool imageOrder() {
     for(int i=0;i<9000;++i)if(fixed.next(now+=25))return false;
     vr::LiveSwitch::set("late-image",true);
     if(!fixed.next(now+=25) || fixed.take().changes!=1)return false;
+    // Fixed, the old one stays wherever the resolution follows the load.
+    if(fixed.next(now+=25,true) || !fixed.next(now+=25))return false;
+    vr::LiveSwitch::set("late-image",false);
+    // Alternating: the size is held in the new blocks and only there. A block that
+    // makes the eyes clearly slower ends within seconds, its round stays old, and
+    // the next round tries again. A tenth slower, or one long stall, is no reason.
+    vr::LiveSwitch::set("late-alternate",true);
+    struct Trial {unsigned late{},ended{};double longest{};bool held{true};};
+    const auto trial=[](double old,double late,double stall) {
+        LateImage order;
+        Trial r;
+        double at=1000,since=0;
+        bool is=false;
+        while(at<1000+9*60000) {
+            const bool was=is;
+            is=order.next(at,true);
+            r.held&=order.holdsSize()==is;
+            if(is && !was)since=at;
+            if(is)r.longest=std::max(r.longest,at-since);
+            r.late+=is;
+            order.drawn(is);
+            at+=is?(stall>0 && int((at-since)/10000)>int((at-since-late)/10000)?stall:late):old;
+        }
+        r.ended=order.take().ended;
+        return r;
+    };
+    const auto same=trial(24,24,0),tenth=trial(24,26.5,0),jerk=trial(24,24,450),fifth=trial(24,31,0),half=trial(24,48,0);
+    std::printf("New blocks: as fast %.0f s, a tenth slower %.0f s, a stall every 10 s %.0f s, a fifth slower ended after %.1f s (%u times), half as fast after %.1f s (%u times).\n",
+                same.longest/1000,tenth.longest/1000,jerk.longest/1000,fifth.longest/1000,fifth.ended,half.longest/1000,half.ended);
+    if(same.ended || tenth.ended || jerk.ended || same.longest<119000 || tenth.longest<119000 || jerk.longest<119000 ||
+       fifth.ended!=2 || fifth.longest>8000 || half.ended!=2 || half.longest>5000)return false;
+    for(const auto& t:{same,tenth,jerk,fifth,half})if(!t.held || !t.late)return false;
+    vr::LiveSwitch::set("late-alternate",false);vr::LiveSwitch::set("late-image",true);
     // Once failed, always the old one, whatever the switches say.
     LateImage::fail();
     if(fixed.next(now+=25) || LateImage{}.next(now) || !fixed.take().failed)return false;

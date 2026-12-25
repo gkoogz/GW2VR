@@ -75,7 +75,18 @@ class WorldBudget {
         }
         ++revision_;
     }
+    bool held_{};
 public:
+    // While held, the size stays as it is and no timing counts. Afterwards only
+    // pairs drawn from then on have a vote.
+    void hold(bool on,uint64_t now) noexcept {
+        if(on==held_)return;
+        held_=on;
+        clearVotes();
+        lastPair_=lastSample_=0;unanswered_=0;
+        changed_=now;
+        ++revision_;
+    }
     uint64_t revision() const noexcept {return revision_;}
     unsigned percent() const noexcept {return percent_;}
     const EyeSizePair& world() const noexcept {return world_;}
@@ -115,7 +126,7 @@ public:
     // pixelMs is the share of gpuMs that depends on the world size, 0 when
     // unknown. Without it every decision rests on the whole time.
     void sample(uint64_t now,float displayMs,float gpuMs,uint64_t tag,float pixelMs=0) noexcept {
-        if(!enabled_ || minimum_==100 || now<changed_)return;
+        if(!enabled_ || held_ || minimum_==100 || now<changed_)return;
         // This is called on every projected pair, including the ones
         // without a query result. Separate an actual gap in presentation
         // from a timestamp which naturally spans several slow pairs.
