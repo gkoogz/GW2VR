@@ -14,6 +14,7 @@
 #include "ImmutableImages.h"
 #include "EyeInputs.h"
 #include "LiveSwitch.h"
+#include "SceneMark.h"
 #include <wrl/client.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -63,7 +64,7 @@ public:
         std::unordered_map<ID3D11PixelShader*,Entry> programs;
         std::vector<DiffusePair> pairs;
         size_t codeBytes{},diffuse{};
-        unsigned registered{},unsupported{};
+        unsigned registered{},unsupported{},unmarked{};
         std::atomic<unsigned> captures{1}; // numbers the captures of both lanes
     };
 private:
@@ -75,6 +76,7 @@ private:
     size_t& diffusePrograms_=directory_->diffuse;
     unsigned& registered_=directory_->registered;
     unsigned& unsupported_=directory_->unsupported;
+    unsigned& unmarked_=directory_->unmarked; // SceneMark.h
     unsigned capture_{1};
     bool own_{true}; // switches::ownMaterial, read once per capture
     std::vector<Plane> planes_;
@@ -638,6 +640,7 @@ public:
         const auto* code=static_cast<const uint8_t*>(bytes);
         auto& data=good?item->code:item->diffuseSource;
         data.assign(code,code+len);
+        if(good && (item->screenSamples&Material::background) && SceneMark::ignore(data))++unmarked_;
         codeBytes_+=len;
         std::shared_ptr<PixelProgram> surface;
         if(!good) {
@@ -646,6 +649,7 @@ public:
             if(describe(bytes,len,*exact,true,&why) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
                 why=exact->screenSamples&Material::softDepth ? SceneDepth : Accepted;
                 exact->code.assign(code,code+len);
+                if((exact->screenSamples&Material::background) && SceneMark::ignore(exact->code))++unmarked_;
                 codeBytes_+=len;
 #ifdef GW2VR_EYE_AUDIT
                 exact->serial=item->serial;
@@ -1340,7 +1344,7 @@ public:
     std::string finish() {
         std::lock_guard guard(guard_);
         std::ostringstream out;
-        out<<"Pixel programs observed "<<registered_<<" | excluded "<<unsupported_<<" | eligible "<<(programs_.size()-diffusePrograms_)
+        out<<"Pixel programs observed "<<registered_<<" | excluded "<<unsupported_<<" | scene mark ignored in "<<unmarked_<<" | eligible "<<(programs_.size()-diffusePrograms_)
             <<" | draws checked "<<visited_<<" | matched "<<matched_<<" | complete "<<sampled_<<" | ready "<<ready_
             <<" | copied image bytes "<<(bytes_-gpuBytes_-blocks_.bytes())<<" | map failures "<<(failed_+busy_)
            <<" | map recoveries "<<recovered_<<" | material "<<pool_.report();
