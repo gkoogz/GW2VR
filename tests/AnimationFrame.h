@@ -71,6 +71,10 @@ struct AnimationFrame {
     }
     scenery::TravelEvidence travel;
     float pivot[3]{};
+#ifdef GW2VR_RIG
+    good_render::Camera said{}; // as reported, before the draws corrected it
+    scenery::Registration fit;
+#endif
     bool registered{},conflict{},retried{},earlyFence{},compact{};
     WalkAvatar::View opaque{};
     // A live scene may still be drawing while its direct successor is
@@ -561,7 +565,13 @@ struct AnimationFeed {
         // The metric was copied when this scene began, perhaps before the
         // previous one had learned it.
         if(overlapped && front && !metric.known(reference.unitsPerMeter)) metric=front->metric;
+#ifdef GW2VR_RIG
+        frame->said=frame->camera;
+#endif
         const auto stats=registerView(*frame);
+#ifdef GW2VR_RIG
+        frame->fit=stats;
+#endif
         if(view && frame->capture!=Capture::Early && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
         frame->travel=stats.travel;
         scenery::Point::read(stats.pivot).write(frame->pivot);

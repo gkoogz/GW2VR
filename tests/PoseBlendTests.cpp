@@ -364,6 +364,83 @@ void runner() {
                "Another body in his place was glided into");
     }
 }
+// The game's reports are even, and each picture is drawn at the moment of its
+// own report, of the last one or halfway between, as measured in the game. The
+// body must keep its place on the seat, with and without the smooth motion.
+void grounded() {
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    AnimationFeed feed;feed.scene=1;feed.reference=clip;feed.sorted=true;
+    feed.member[1]=2;feed.selected[1]=1;
+    constexpr float frame=31.f;
+    enum Course {Straight,Circle,Stops,Strafes};
+    for(const bool fix:{false,true}) for(const bool smooth:{false,true}) for(const float speed:{7.f,10.f}) for(const auto course:{Straight,Circle,Stops,Strafes}) {
+        LiveSwitch::set("feet-from-body",fix);
+        const auto truth=[&](double ms) {
+            const float s=speed*float(ms)*.001f;
+            if(course==Circle) return Point{8*std::sin(s/8),0,8-8*std::cos(s/8)};
+            // From running ahead to running aside in one step, still facing ahead.
+            if(course==Strafes) return Point{std::min(s,speed*2.f),0,-std::max(0.f,s-speed*2.f)};
+            return Point{course==Stops ? std::min(s,speed*2.f) : s,0,0};
+        };
+        // He faces the way he runs. His spine leans 12 cm ahead of his feet.
+        const auto facing=[&](double ms) {return course==Circle ? -speed*float(ms)*.001f/8 : 0.f;};
+        const auto lean=[&](double ms) {const float a=facing(ms);return Point{.12f*std::cos(a),1,-.12f*std::sin(a)};};
+        const auto view=camera({0,2,-4},0,0);
+        PoseBlend blend;
+        std::shared_ptr<const AnimationFrame> f;
+        unsigned n=0,seed=7;
+        Point mean{};unsigned count=0;float worst=0,rest=0;
+        std::vector<Point> off;
+        for(double t=100;t<3400;t+=24.4) {
+            while((n+1)*frame<=t-30) {
+                ++n;seed=seed*1103515245u+12345u;
+                const float late=.5f*float((seed>>16)%3);
+                auto next=std::make_shared<AnimationFrame>();
+                next->camera=view;next->player.valid=true;next->clock=n*frame;next->time=uint64_t(n*frame);next->scene=1;next->ordinal=n;
+                truth(n*frame).write(next->player.position);
+                // His pelvis goes a centimetre to and fro at every step.
+                const auto bob=Point{.01f*std::sin(.018f*n*frame),0,0};
+                const double drawn=(n-late)*frame;
+                auto body=constants({at(truth(drawn)+bob+lean(drawn),facing(drawn)),std::sin(.009f*n*frame),1,false},view);
+                // A spine: the joints lie above each other, a hand's breadth apart.
+                for(int j=0;j<5;++j) {const float x=1;std::memcpy(body.data()+(28+16*j+3)*4,&x,4);}
+                expect(next->place(1,body.data(),UINT(body.size())),"Grounded fixture");
+                f=next;
+            }
+            if(!f) continue;
+            WalkAvatar seat;seat.valid=true;truth(t).write(seat.position);
+            blend.step(feed,f,view,same,t,&seat,nullptr,smooth);
+            auto data=f->data;
+            if(blend.blending()) blend.write(data.data(),nullptr,1);
+            const auto* moved=blend.camera(1);
+            const auto apart=shown(data.data()+f->rows[1].first,false,moved?*moved:same,view)-truth(t)-at(lean(t),facing(t)).world({1/inches,4/inches,2/inches});
+            if(course==Stops && t>2600) {rest=std::max(rest,std::hypot(apart.x,apart.z));continue;}
+            if(t<1300 || (course==Stops && t>1950)) continue;
+            // Along his way, or a circle would turn a steady place.
+            if(course==Strafes) {
+                if(t<1900) continue;
+                rest=std::max(rest,std::hypot(apart.x,apart.z));
+                if(t<2900) continue; // the slow part is learned anew
+            }
+            const auto way=truth(t+1)-truth(t-1);
+            off.push_back({apart.dot(way)*(1/std::sqrt(way.norm2())),0,0});mean=mean+off.back();++count;
+        }
+        for(const auto& p:off) worst=std::max(worst,std::abs(p.x-mean.x/count));
+        const char* name[]{"straight","circle","stops","strafes"};
+        std::printf("Feet %s, smooth %d, %2.0f m/s, %s: body off its place on the seat by at most %.3f m",fix?"from the body":"as reported",int(smooth),speed,name[course],worst);
+        if(course==Stops) std::printf(", standing %.3f m",rest);
+        if(course==Strafes) std::printf(", around the turn %.3f m",rest);
+        std::puts("");
+        expect(count>20,"The grounded fixture is empty");
+        if(!fix) expect(smooth || worst>.08f,"The fixture does not show the hop");
+        else {
+            expect(worst<.0205f,"The body hops on the seat");
+            if(course==Stops) expect(rest<.015f,"He does not stand where the report says");
+            if(course==Strafes) expect(rest<.030f*speed,"A change of direction throws him about"); // one report's way
+        }
+    }
+    LiveSwitch::set("feet-from-body",false);
+}
 void fates() {
     using J=PoseJournal;
     J journal;
@@ -513,6 +590,95 @@ void separate() {
         expect(off<.002,"The body is not on the seat");
     }
 }
+// Every pose is drawn at another moment than its feet were reported. The body
+// is in each packet, the sleeve in every second one, and the belt only in the
+// complete scene. Whatever moves the body on its feet has to move them all.
+void allOfHim() {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;ComPtr<ID3D11DeviceContext1> ctx1;
+    expect(vr::test::create(true,nullptr,0,&device,&ctx) && SUCCEEDED(ctx.As(&ctx1)),"Software device");
+    const auto view=camera({0,2,-6},0,0);
+    const auto x=[](double ms) {return float(.010*(ms-1000));};
+    constexpr double frame=31;
+    for(const bool fix:{false,true}) for(const bool smooth:{true,false}) {
+        LiveSwitch::set("feet-from-body",fix);
+        AnimationPair pair;
+        auto feed=std::make_shared<AnimationFeed>();
+        feed->scene=1;feed->reference=clip;feed->sorted=true;feed->origin=1000;
+        for(unsigned i=1;i<=3;++i) {feed->selected[i]=1;feed->member[i]=2;}
+        // Body and coat prove whose pose it is, or none is taken after 120 ms.
+        feed->cohort[1]=feed->cohort[3]=1;
+        PlayerGeometry::Piece coat;coat.slot=3;coat.stride=20;coat.vertexBytes=40;
+        feed->pieces.push_back(coat);feed->streamed[3]=1;
+        const auto make=[&](unsigned n,float late) {
+            const double ms=1000+frame*n;
+            auto f=std::make_shared<AnimationFrame>();
+            f->camera=view;f->player.valid=true;f->player.position[0]=x(ms);f->clock=ms;f->time=uint64_t(ms);f->offeredAt=f->time+30;
+            f->scene=1;f->ordinal=n+1;f->registered=true;f->capture=n?AnimationFrame::Capture::Update:AnimationFrame::Capture::Base;
+            const auto cb=constants({at({x(ms-late*frame),0,0}),float(std::sin(.009*ms)),1,false},view);
+            std::vector<float> v(10,0.f);
+            for(int i=0;i<2;++i) {v[5*i]=10*i+x(ms-late*frame)*inches;v[5*i+1]=3;}
+            expect(f->place(1,cb.data(),UINT(cb.size())) && f->place(3,cb.data(),UINT(cb.size()),v.data(),40) &&
+                   (n%2 || f->place(2,cb.data(),UINT(cb.size()))),"All of him");
+            return f;
+        };
+        // The scene itself was drawn with the last report.
+        constexpr float sceneLate=1;
+        feed->base=make(0,sceneLate);
+        feed->ready.store(true);
+        pair.scene(feed);
+        WalkAvatar feet{};feet.valid=true;
+        unsigned next=1,seed=11,pairs=0,older=0,belts=0;
+        // While he starts to run his place is still being learned.
+        float sleeve=0,belt=0,early=0;
+        for(uint64_t t=1040;t<1620;t+=14) { // the scene itself expires after 600 ms
+            for(;1000+frame*next+30<=double(t);++next) {
+                seed=seed*1103515245u+12345u;
+                feed->accept(make(next,.5f*float((seed>>16)%3)));
+            }
+            WalkAvatar seat{};seat.valid=true;seat.position[0]=x(double(t)-12);
+            pair.select(ctx1.Get(),view,feet,1000,t);
+            pair.glide(ctx1.Get(),view,double(t),&seat,smooth);
+            if(next<6) continue;
+            std::vector<uint8_t> bytes;
+            const auto where=[&](unsigned slot)->Point {
+                const auto found=pair.lookup(slot,rows*16);
+                expect(bool(found),"A part has no pose");
+                if(slot==2) older+=found.retained;
+                pair.bind(ctx1.Get(),*found.slice);
+                ComPtr<ID3D11Buffer> buffer,staging;UINT first=0,count=0;
+                ctx1->VSGetConstantBuffers1(0,1,&buffer,&first,&count);
+                D3D11_BUFFER_DESC d{};buffer->GetDesc(&d);
+                d.Usage=D3D11_USAGE_STAGING;d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                expect(SUCCEEDED(device->CreateBuffer(&d,nullptr,&staging)),"Read-back buffer");
+                ctx->CopyResource(staging.Get(),buffer.Get());
+                D3D11_MAPPED_SUBRESOURCE m{};
+                expect(SUCCEEDED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)),"Read back");
+                bytes.assign(static_cast<const uint8_t*>(m.pData),static_cast<const uint8_t*>(m.pData)+d.ByteWidth);
+                ctx->Unmap(staging.Get(),0);
+                return shown(bytes.data()+16*first,false,*found.camera,view);
+            };
+            ++pairs;
+            const auto body=where(1);
+            expect(pair.ordinal()==next,"He did not take his newest pose");
+            const bool starts=next<12;
+            auto& worst=starts?early:sleeve;
+            worst=std::max(worst,std::abs(where(2).x-body.x));
+            // The belt is drawn from the scene, moved by one way for all.
+            if(const auto* ride=pair.ride()) {
+                const auto own=constants({at({x(1000-sceneLate*frame),0,0}),0,1,false},view);
+                auto& most=starts?early:belt;
+                most=std::max(most,std::abs(shown(own.data(),false,*ride,view).x-body.x));++belts;
+            }
+        }
+        std::printf("Feet %s, smooth %d. From his body, at most: a sleeve on an older pose %.3f m (%u of %u pairs), a belt from the scene %.3f m (%u pairs). Either in the first third of a second %.3f m.\n",
+                    fix?"from the body":"as reported",int(smooth),sleeve,older,pairs,belt,belts,early);
+        expect(older>8 && older<pairs-8 && belts>20,"No part shows an older pose or the scene");
+        if(!fix) expect(sleeve>.1f && belt>.1f,"The fixture does not show how he comes apart");
+        else expect(sleeve<.03f && belt<.03f && early<.08f,"A part stands beside his body");
+    }
+    LiveSwitch::set("feet-from-body",false);
+}
 // The scene's own frame arrives ahead with his parts and again with the whole
 // scene, in other slots and perhaps a tick apart on the coarse clock. The
 // way between two poses must go on as if nothing had happened.
@@ -646,6 +812,8 @@ int main() try {
     pieces();
     group();
     runner();
+    grounded();
+    allOfHim();
     std::puts("PASS: even motion between poses, body and mount on the seat, integers, scene changes, coats and teleports.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}

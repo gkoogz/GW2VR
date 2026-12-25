@@ -86,6 +86,11 @@ inline LiveSwitch blendedWriters{"blended-writers"};
 // the rest of his own way, also upward. Off: by the feet of this report, as
 // before, which lets him hop for that one pose while he jumps or falls.
 inline LiveSwitch feetWithDraws{"feet-with-draws"};
+// His body in the draws and the feet of the report are up to a game frame
+// apart while he runs, by another share in every pose, and he hopped on the
+// seat by that way. On: the feet are taken from where his skeleton is, along
+// his own way only. Off: as reported. Starts off until the game has shown it.
+inline LiveSwitch feetFromBody{"feet-from-body",false};
 // The draws of a scene can be of a moment between the last two reports of the
 // game's camera. A wall behind the player, a quick turn or a game frame of more
 // than 85 ms makes that way long, and the measured camera was refused: the whole

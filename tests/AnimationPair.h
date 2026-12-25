@@ -59,7 +59,7 @@ class AnimationPair {
     // Everything of his that shows the complete scene itself.
     WalkAvatar origin_{};
     CameraDelta ride_{};
-    scenery::Point target_{};
+    scenery::Point target_{},sceneFeet_{}; // the feet under the scene's own picture of him
     scenery::Rigid view_{};
     bool rides_{},placed_{},refused_{};
     // The moment the last pair showed, to measure how evenly he moves.
@@ -142,7 +142,7 @@ public:
     float miss(unsigned slot,const PoseContinuity::Binding& found) const noexcept {
         using scenery::Point;
         if(!placed_) return 0;
-        Point feet=Point::read(origin_.position),moved=rides_?Point::read(ride_.translation):Point{};
+        Point feet=sceneFeet_,moved=rides_?Point::read(ride_.translation):Point{};
         if(found) {
             const auto& s=side(slot);
             const bool own=found.retained && slot<s.held.size() && s.held[slot].state==Held::Carried;
@@ -188,7 +188,9 @@ private:
         if(!(clock>0)) return;
         view_=scenery::Rigid::from(base);
         if(!origin_.valid) return;
-        const auto feet=scenery::Point::read(origin_.position);
+        auto feet=scenery::Point::read(origin_.position);
+        if(player_.blend && player_.blend->active()) feet=player_.blend->under(*feed_,base,feet);
+        sceneFeet_=feet;
         if(player_.enabled) {
             if(!player_.blending()) return;
             target_=player_.blend->target();refused_=player_.blend->refused();
@@ -223,8 +225,9 @@ private:
             const bool write=s.blend->step(*feed_,s.frame,base,s.delta,clock,seat,&origin_,smooth);
             if(s.kept && s.blend->active()) {
                 s.held.resize(PoseBlend::slots);
-                s.kept->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
+                s.kept->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& own,uint64_t time) {
                     if(!s.blend->follows(slot)) return;
+                    const auto actor=s.blend->under(own,time);
                     auto& h=s.held[slot];
                     h.camera=camera;h.raw=scenery::Point::read(camera.translation);h.feet=scenery::Point::read(actor.position);
                     h.state=PoseBlend::carry(h.camera,actor,base,s.blend->target()) ? Held::Carried : Held::Lost;

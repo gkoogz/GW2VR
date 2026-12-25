@@ -4,6 +4,10 @@
 #include "LiveSwitch.h"
 #include <bitset>
 #include <cmath>
+#ifdef GW2VR_RIG
+#include <cstdio>
+#include <share.h>
+#endif
 
 namespace vr {
 // The game shows a new pose perhaps twenty or thirty times a second. The
@@ -49,6 +53,9 @@ private:
         bool held{};           // a first pose is kept for it, see hold()
         uint8_t lately{};      // the last reason it did not glide, a Why
         double heldClock{};    // the moment of that pose
+        float lean{};          // see ground(): where his middle is on his way
+        float leant{};         // the same as the pose on display was measured with
+        bool leans{};
     };
     std::array<Part,slots> parts_{};
     std::vector<uint8_t> from_,vertices_,next_,nextVertices_;
@@ -57,6 +64,14 @@ private:
     AnimationFeed::Lane lane_;
     ClipSource clip_{};
     Point fromPlayer_{},player_{},here_{};
+    Point pace_{};               // his own speed, metres in a ms, over the last few reports
+    Point learnedWay_{};unsigned learned_{}; // see ground(): the direction his places were learned in, and from how many poses
+    Point reported_{},ground_{}; // the feet of the last report, and the way from there to player_
+    // The same for the last poses on display. A piece of his that a later
+    // packet leaves out still stands on the feet of its own.
+    struct Told {Point feet,ground;uint64_t time{};bool set{};};
+    std::array<Told,24> told_{};
+    unsigned tellings_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
     float gap_{40},spread_{8};
     bool wide_{true}; // switches::longGlide, read once per pair
@@ -224,6 +239,7 @@ private:
     }
 public:
     void reset() noexcept {
+        reported_=ground_=pace_=learnedWay_={};learned_=0;told_.fill({});
         goal_.reset();scene_=0;span_=0;shown_=1;moves_=goalMoves_=refused_=false;
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
         report_={};
@@ -246,6 +262,29 @@ public:
     // Feet of the sample a slot shows.
     Point feet(unsigned slot) const noexcept {
         return slot<slots && parts_[slot].blend ? parts_[slot].from+(player_-parts_[slot].from)*shown_ : player_;
+    }
+    // The feet under a piece that shows an older pose of his: those of its
+    // report, moved as the body was when that pose was on display.
+    WalkAvatar under(WalkAvatar actor,uint64_t time) const noexcept {
+        const auto feet=Point::read(actor.position);
+        for(unsigned i=0;i<told_.size();++i) {
+            const auto& t=told_[(tellings_+told_.size()-1-i)%told_.size()];
+            if(!t.set || t.time!=time || (t.feet-feet).norm2()>1.e-8f) continue;
+            (feet+t.ground).write(actor.position);
+            break;
+        }
+        return actor;
+    }
+    // The feet under what the complete scene shows of him. It was drawn in
+    // one game frame with the scene's first pose, so his middle is there too.
+    Point under(const AnimationFeed& feed,const good_render::Camera& camera,Point feet) const noexcept {
+        const auto& f=feed.base;
+        const float pace=std::sqrt(pace_.norm2());
+        if(!switches::feetFromBody.on() || scene_!=feed.scene || !f || f->scene!=feed.scene || !feed.sorted ||
+           lane_==AnimationFeed::Lane::Others || !(pace>.001f)) return feet;
+        Middles m;
+        middles(feed,*f,camera,feet,pace_*(1.f/pace),m,true); // as the pose on display was, or the two part
+        return feet+pace_*(late(m,pace)/pace);
     }
     // Farther than a scene, its next pose and a seat can be apart.
     static constexpr float reach=8;
@@ -396,13 +435,15 @@ private:
                 p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
                         row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
                 if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
-                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position));
+                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position)+ground_);
             } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
-        player_=Point::read(f.player.position);
+        reported_=Point::read(f.player.position);
+        player_=reported_+ground_; // the same instant, so the same feet
+        remember(f);
         return true;
     }
     // One of two equal weapons is told from the other by the whole scene only,
@@ -449,7 +490,7 @@ private:
         float m[16];
         if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
         std::memcpy(m,mine+16*p.row,sizeof m);
-        const Point way=Point::read(f.player.position)-p.from;
+        const Point way=Point::read(f.player.position)+ground_-p.from;
         const auto b=PoseLandmarks::read(theirs,row.bytes),a=b.along(mine,row.bytes);
         return standing(m,p.transpose,clip_,old) &&
             apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
@@ -487,13 +528,17 @@ private:
         const auto& f=*frame;
         const auto before=goal_;
         const float t=progress(clock);
-        const auto feet=Point::read(f.player.position);
+        const auto told=Point::read(f.player.position);
         const double content=f.clock>0 ? f.clock : double(f.time);
         const double lead=before ? content-goalClock_ : 0;
         CameraDelta turnTo{};
-        const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (feet-player_).norm2()<36.f &&
+        const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (told-reported_).norm2()<36.f &&
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
+        ground_=ground(feed,f,joined,told-reported_,float(lead));
+        reported_=told;
+        remember(f);
+        const auto feet=told+ground_;
         const Point moved=joined ? feet-player_ : Point{};
         const float covered=std::sqrt(moved.norm2());
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
@@ -637,6 +682,92 @@ private:
         const float reserve=std::clamp(gap_+1.6f*spread_,12.f,wide_?std::max(100.f,gap_):100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
+    }
+    // The feet of a report and the body in the draws of the same picture are
+    // not of the same moment. The game moves him between two reports, and which
+    // moment a picture shows changes from one to the next. At ten metres a
+    // second his body stood 0.2 m further on or back on his feet with every
+    // pose, and since the feet are what is put on the seat, he hopped in front
+    // of the wearer by that much. Setting them back by the share of the way
+    // the camera shows did not make it smaller.
+    // The body itself knows better. Its middle keeps its place over the feet
+    // while he runs, but for the slow part, which is learned here. What it is
+    // off that place along his way is the way between the two moments.
+    // Only along his way, never aside or up, no more than a report can be
+    // late, and nothing at all once he stands.
+    static constexpr float lateMost=48,leanTime=1800; // ms
+    struct Middles {
+        std::array<float,16> at,off; // along his way, and against what is usual
+        std::array<uint16_t,16> slot;
+        unsigned found{},known{};
+    };
+    void remember(const AnimationFrame& f) noexcept {
+        told_[tellings_++%told_.size()]={reported_,ground_,f.time,true};
+    }
+    void middles(const AnimationFeed& feed,const AnimationFrame& f,const good_render::Camera& camera,Point feet,Point ahead,Middles& m,bool shown=false) const noexcept {
+        for(unsigned i=1;i<slots && m.found<m.at.size();++i) {
+            if(follows(feed,i)<=0) continue;
+            auto p=parts_[i];
+            const auto& row=source(f,feed.scene,i);
+            scenery::Placement view;
+            if(!row.bytes || !row.valid(f.data.size(),row.bytes) || !matrix(f.data.data()+row.first,row.bytes,feed.reference,p,view)) continue;
+            const PartAnchor anchor(view,feed.reference,scenery::Rigid::from(camera),feet);
+            Point at;
+            const auto key=anchor.find(f.data.data()+row.first,row.bytes,p.row+4,at);
+            if(!key || anchor.middle(f.data.data()+row.first,row.bytes,key,at)<3 || TravelTrace::radius(at)>1.5f) continue;
+            m.at[m.found]=at.dot(ahead);m.slot[m.found++]=uint16_t(i);
+            if(p.leans) m.off[m.known++]=m.at[m.found-1]-(shown?p.leant:p.lean);
+        }
+    }
+    static float late(Middles& m,float pace) noexcept {
+        if(!m.known) return 0;
+        std::nth_element(m.off.begin(),m.off.begin()+m.known/2,m.off.begin()+m.known);
+        const float most=std::min(.6f,pace*lateMost);
+        return std::clamp(m.off[m.known/2],-most,most);
+    }
+    Point ground(const AnimationFeed& feed,const AnimationFrame& f,bool joined,Point moved,float lead) noexcept {
+        if(!feed.sorted || lane_==AnimationFeed::Lane::Others) return {};
+        if(!joined) {for(auto& p:parts_) p.leans=false;pace_={};learned_=0;return {};}
+        const auto feet=Point::read(f.player.position);
+        // Two pictures can carry the same report while he runs on.
+        const Point step=Point{moved.x,0,moved.z}*(1.f/lead);
+        pace_=pace_.norm2()>0 ? pace_+(step-pace_)*(1.f-std::exp(-lead/80.f)) : step;
+        const float pace=std::sqrt(pace_.norm2()),way=std::hypot(moved.x,moved.z);
+        if(!(pace>.001f)) return {};
+        const Point ahead=pace_*(1.f/pace);
+        Middles m;
+        middles(feed,f,f.camera,feet,ahead,m);
+        const float late=this->late(m,pace);
+        // An average at first, then slowly: whatever is learned from a pose
+        // stays in the next ones as an error. Another direction, with the body
+        // still facing the old one, is another place over the feet.
+        if(!learned_ || ahead.dot(learnedWay_)<.8f) {learned_=0;learnedWay_=ahead;}
+        else learnedWay_=learnedWay_+(ahead-learnedWay_)*.15f;
+        const float share=std::max(1.f/float(4+std::min(learned_++,1000u)),1.f-std::exp(-lead/leanTime));
+        for(unsigned k=0;k<m.found;++k) {
+            auto& p=parts_[m.slot[k]];
+            // A piece that comes later joins what the others agree on.
+            if(p.leans) {p.leant=p.lean;p.lean+=share*(m.at[k]-p.lean);}
+            else {p.lean=p.leant=m.at[k]-late;p.leans=true;}
+        }
+#ifdef GW2VR_RIG
+        // Rig only: his middle on the reported feet in every pose, along his
+        // way, with the camera of the draws and both reports.
+        {
+            static FILE* log=nullptr;static unsigned lines=0;
+            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/feet.txt","w",_SH_DENYNO);
+            if(log && ++lines<40000) {
+                const auto& v=f.player.previous;
+                std::fprintf(log,"%.3f %u %u %u %.3f %.4f %.4f %u %u %.4f",f.clock>0?f.clock:double(f.time),f.game,f.scene,unsigned(f.capture),lead,way,late,m.found,m.known,
+                             m.found?m.at[0]:0.f);
+                for(const Point& a:{feet,ahead,Point::read(f.camera.position),Point::read(f.said.position),Point::read(f.player.step),Point::read(v.p),Point::read(v.travel),Point::read(f.pivot)})
+                    std::fprintf(log," %.4f %.4f %.4f",a.x,a.y,a.z);
+                std::fprintf(log," %u %u %u %u %d %d\n",f.fit.corrected,f.fit.behind,f.fit.refusal,f.fit.travel.translated,int(v.valid),int(switches::feetFromBody.on()));
+                std::fflush(log);
+            }
+        }
+#endif
+        return switches::feetFromBody.on() ? ahead*late : Point{};
     }
     // A tick between the reported player and his draws shakes the body on
     // its feet while he runs. Compare both readings, change nothing.
