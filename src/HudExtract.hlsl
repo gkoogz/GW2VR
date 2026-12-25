@@ -376,7 +376,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         // original name-pass mask authorizes a stereo sample.
         [branch] if(p.y<256 && p.x<(flags>>8)){
             float4 letterColor=lettering.Load(int3(p,0));
-            ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);
+            if(letterColor.a>0)ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);
         }
         float4 between=0;
         [branch] if((flags&8)!=0){
@@ -402,7 +402,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
                     changed=first.a>0;
                 }
             }
-            ink[p+uint2(0,size.y+extra)]=first;
+            if(any(first!=0))ink[p+uint2(0,size.y+extra)]=first;
             if(changed){
                 nameMask|=bit;
                 // Controls must stay on their own plane, even where a
@@ -420,7 +420,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
                 float alpha=opacity(p,origin,a,fixedColor,true,2./255.);
                 pane=float4(clamp(a-fixedColor*(1-alpha),0,alpha),alpha);
             }
-            ink[p+uint2(0,extra)]=pane;
+            if(any(pane!=0))ink[p+uint2(0,extra)]=pane;
             a=fixedColor;
         }
         if(compass){
@@ -456,7 +456,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         if(change>.027)distinct++;
         if(change>.027 || color.a>.1)baseCount++;
         if(change>.027 || color.a>.1 || window)count++;
-        ink[p]=color;
+        if(any(color!=0))ink[p]=color;
     }
     // The CPU looks for a modal dimmer in these votes.
     [branch] if(!layered && covered>=15 && distinct>=6 && all(start+3<size))
