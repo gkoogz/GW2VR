@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/LiveSwitch.h"
 #include "CapturedBatch.h"
 #include "BoomProbe.h"
 #include "SceneClock.h"
@@ -7,6 +8,7 @@
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
 #include "EdgeSmooth.h"
+#include "TargetOutline.h"
 #include "SceneAngles.h"
 #include "Heading.h"
 #include "SceneGate.h"
@@ -30,7 +32,7 @@
 #include <cmath>
 #include <limits>
 
-namespace vr {struct NameCoverTest;} // in MaterialTests
+namespace vr {struct NameCoverTest;struct TargetOutlineTest;} // in MaterialTests
 
 namespace vr::lab {
 // This runs only in the opt-in lab. The private OpenXR D3D device permits
@@ -42,10 +44,20 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
+#ifdef GW2VR_RIG
+// Rig only: "flag keep-scenery 1" keeps it whatever the setting says. Starts off.
+inline LiveSwitch keepSceneryTest{"keep-scenery"};
+inline const bool keepSceneryStartsOff=LiveSwitch::set("keep-scenery",false);
+#endif
 // Soften the staircases on edges of the finished world, as the game does
 // on the monitor. The counts say whether that really happened.
 inline std::atomic<bool> smoothEdges{};
 inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
+// The outline around the figure under the pointer (TargetOutline.h), for the
+// log: scenes measured, scenes whose line was taken off, eyes that got one,
+// marked pixels of the last measurement, those that labelled draws explain,
+// draws labelled in an eye, failures.
+inline std::array<std::atomic<unsigned>,7> outlineCounts{};
 // Of the smoothed pictures, those that were smoothed at the smaller size
 // of the world, before they were enlarged for the headset.
 inline std::atomic<unsigned long long> edgesBeforeEnlarging{};
@@ -201,6 +213,7 @@ public:
 
 class Eyes {
     friend struct vr::NameCoverTest;
+    friend struct vr::TargetOutlineTest;
     RetiredBatch retiredBatch_,withheldBatch_;
     std::atomic<float> buildMs_{}; // the last builder's own time; declared before pending_ to outlive the builder
 #ifdef GW2VR_EYE_AUDIT
@@ -215,6 +228,7 @@ class Eyes {
     study::Recorder record_;
     LitStereo lit_;
     EdgeSmooth edges_;
+    TargetOutline outline_;
     ledger::WorldParity parity_;
     SurfaceReplay surfaceReplay_;
     SceneAngles scenes_;
@@ -515,6 +529,9 @@ class Eyes {
                     const auto from=monotonicMs();
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
+#ifdef GW2VR_RIG
+                    result->keepStill=result->keepStill || keepSceneryTest.on();
+#endif
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
@@ -806,8 +823,10 @@ public:
                             before=nextLight_.opaqueColor;
                             after=nextLight_.surfaceColor;
                         }
+                        outline_.scene(device,ctx,*result,nextLight_,lighting_.displayCurve.Get());
                         incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
                                                               projection.offset,native,readers,SurfaceDepth::end);
+                        if(!incomingStats_.fxLoaded) outline_.keepPicture();
                         result->enableSurfaces(native && incomingStats_.fxLoaded,incomingStats_.fxLoaded);
                         if(before && after && ledger::observer) {
                             auto* log=ledger::observer;
@@ -1298,6 +1317,10 @@ public:
         }
 #endif
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+        Microsoft::WRL::ComPtr<ID3D11Device> ownDevice;
+        ctx->GetDevice(&ownDevice);
+        const bool outlined=solid && hasLighting && lighting_.separated &&
+            outline_.label(ownDevice.Get(),ctx,*live_,lighting_.info,w,h,eye);
         if(!replay_) playerPresentation_.submit(index,live_->submission().player,liveTime_,pairTime_,lastImport_.evidence.actor);
         {
             const auto& eyeWork=live_->submission();
@@ -1593,6 +1616,14 @@ public:
         if(smooth) {
             ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
             smoothMark();
+        }
+        // The game draws its line over the finished world as well. It is
+        // soft already and needs no smoothing.
+        if(outlined && finish) outline_.draw(ownDevice.Get(),ctx,rt,w,h,eye,live_->depthView());
+        if(index) {
+            const auto& n=outline_.count();
+            const unsigned now[]{n.looked,n.cleaned,n.eyes,outline_.marks,outline_.explained,n.draws,n.failed};
+            for(unsigned i=0;i<outlineCounts.size();++i) outlineCounts[i].store(now[i],std::memory_order_relaxed);
         }
         stats_.effectsRendered=live_->submission().supplemental;
 #ifdef GW2VR_EYE_AUDIT

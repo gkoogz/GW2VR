@@ -317,6 +317,153 @@ void skyThroughLeaves(SteadySky& s,unsigned captures) {
     std::printf("Sky through leaves, 0.2 %% open: largest change of the unseen sky from capture to capture %.2f beside, %.2f above.\n",most[0],most[1]);
     expect(most[0]<=2 && most[1]<=2,"The unseen sky flickers when real sky shows only between leaves");
 }
+// Inside a gateway. The game camera, behind the player, sees one small piece of
+// sky through the opening. The eye, further ahead, sees much more of it. While
+// the camera swings round the player the opening slides over the sky and every
+// capture samples it at other points. The sky itself never changes, so what
+// the eye sees of it must not either.
+void saveSky(const Image& m,const char* name);
+void skyThroughAGate(SteadySky& s,unsigned captures) {
+    const float sizes[]{.05f,.09f,.16f};
+    double most[2][3]{},drift[3]{};
+    auto& f=s.f;
+    struct Restore {~Restore() {vr::LiveSwitch::set("slow-small-sky",true);}} restore;
+    for(int run=0;run<6;++run) {
+        const int size=run%3,slow=run/3; // first as it was before
+        expect(vr::LiveSwitch::set("slow-small-sky",slow!=0),"The switch of small pieces of sky is missing");
+        s.restart();
+        double phase=0,low=1e9,high=0;
+        Image last;
+        for(unsigned i=0;i<captures;++i) {
+            phase+=.1;
+            const float yaw=.35f*float(std::sin(phase)),wide=sizes[size];
+            const SteadySky::Paint sky=[](const float* d,float* c) {
+                const float up=std::clamp(std::asin(std::clamp(d[1],0.f,1.f))/.7f,0.f,1.f);
+                // Brighter towards the sun on one side, with small clouds.
+                const float az=std::atan2(d[0],d[2]);
+                const float glow=1+.18f*std::sin(3*az)+.05f*std::sin(az*23)*std::sin(up*17+az*7);
+                c[0]=(205-80*up)*glow;c[1]=(195-35*up)*glow;c[2]=(170+10*up)*glow;
+            };
+            s.look(yaw,.1f,&sky);
+            const auto& v=f.frame.info;
+            const float S=std::sin(yaw),k=std::cos(yaw),u=std::sin(.1f),t=std::cos(.1f);
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+                const float d[3]{S*t+a*k-b*S*u,u+b*t,k*t-a*S-b*k*u};
+                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+                const float side=std::atan2(d[0],d[2])-.5f*yaw,up=std::asin(d[1]/n);
+                // Narrower towards the top, its lower border a roof that rises to one side.
+                const bool open=up>.12f+.3f*std::abs(side) && up<.12f+1.4f*wide && std::abs(side)<wide*(1.6f-up);
+                if(!open) {f.rgb[y*W+x]=0xff30364au;f.depth[y*W+x]=.03f;}
+            }
+            f.upload();
+            // The same directions in every picture: up into the opening of the eye.
+            const auto m=s.draw(-yaw,.35f,60);
+            // Only where the eye looks past the wall in both pictures.
+            struct {double mean{},change{};} now;
+            double seen=0,both=0;
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const int g=SteadySky::green(m,x,y);
+                if(g<120) continue;
+                now.mean+=g;++seen;
+                if(!i) continue;
+                const int before=SteadySky::green(last,x,y);
+                if(before<120) continue;
+                now.change+=std::abs(g-before);++both;
+            }
+            now.mean/=std::max(seen,1.);now.change/=std::max(both,1.);
+            if(i>=20) {expect(seen>W*H/10,"The eye sees no sky past the gate");most[slow][size]=std::max(most[slow][size],now.change);low=std::min(low,now.mean);high=std::max(high,now.mean);}
+            if(slow && std::getenv("GW2VR_SKY_SERIES")) {std::printf("%d %u %.3f %.2f %.2f\n",size,i,yaw,now.mean,now.change);char name[32];std::snprintf(name,sizeof name,"gate-%d-%02u",size,i);if(size==1 && i>=40 && i<72) saveSky(m,name);}
+            last=m;
+        }
+        drift[size]=high-low;
+    }
+    std::printf("Sky through a gate, openings of 5.7, 10 and 18 degrees: largest change of the sky in the eye from capture to capture %.2f, %.2f, %.2f at once, %.2f, %.2f, %.2f slowly; range %.1f, %.1f, %.1f.\n",
+        most[0][0],most[0][1],most[0][2],most[1][0],most[1][1],most[1][2],drift[0],drift[1],drift[2]);
+    for(int k=0;k<3;++k) expect(most[1][k]<=1,"The whole sky flickers when the game camera sees only a small piece of it");
+    // One step of 255 is the finest an eye can be shown. The smallest opening
+    // gains nothing, it was as calm before. In the game the sky jumped by up to
+    // 16 steps: that fault has another cause and is not shown here.
+    expect(most[1][1]<=.7*most[0][1] && most[1][2]<=.7*most[0][2],"The slow entry of small sky calms nothing, or this test shows no fault");
+}
+// The game lays a colour curve over its finished picture. Remembered sky is kept
+// without it and gets the curve that was fitted to the present scene. Inside a
+// gateway hardly anything but a small piece of sky is bright: what glows on the
+// walls in this scene or that bends the upper end of the fit, and all the
+// remembered sky with it. Neither the sky nor the game's curve changes here.
+void skyUnderACurve(SteadySky& s,unsigned captures) {
+    auto& f=s.f;auto& v=f.frame.info;
+    const auto saved=f.frame;
+    struct Restore {bool was=vr::switches::steadyCurve.on();~Restore() {vr::LiveSwitch::set("steady-curve",was);}} restore;
+    const auto hash=[](int x,int y) {uint32_t n=uint32_t(x)*374761393u+uint32_t(y)*668265263u;n=(n^(n>>13))*1274126177u;return n^(n>>16);};
+    double most[2]{},range[2]{};
+    for(int steady=0;steady<2;++steady) {
+        expect(vr::LiveSwitch::set("steady-curve",steady!=0),"The switch of the colour curve is missing");
+        s.restart();
+        double phase=0,low=1e9,high=0;
+        Image last;
+        for(unsigned i=0;i<captures;++i) {
+            phase+=.1;
+            const float yaw=.35f*float(std::sin(phase));
+            const SteadySky::Paint sky=[](const float* d,float* c) {
+                const float up=std::clamp(std::asin(std::clamp(d[1],0.f,1.f))/.7f,0.f,1.f);
+                c[0]=205-40*up;c[1]=195-20*up;c[2]=165+10*up;
+            };
+            s.look(yaw,.1f,&sky);
+            const float S=std::sin(yaw),k=std::cos(yaw),u=std::sin(.1f),t=std::cos(.1f);
+            std::vector<uint32_t> plain(W*H);
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+                const float d[3]{S*t+a*k-b*S*u,u+b*t,k*t-a*S-b*k*u};
+                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+                const float az=std::atan2(d[0],d[2]),side=az-.5f*yaw,up=std::asin(d[1]/n);
+                const bool open=up>.12f+.3f*std::abs(side) && up<.25f && std::abs(side)<.09f*(1.6f-up);
+                float glow=0;
+                if(!open) {
+                    // Painted stones in several colours, up to a good middle grey.
+                    const auto h=hash(int(std::floor(az/.04f)),int(std::floor(up/.04f)));
+                    f.rgb[y*W+x]=0xff000000u|(20+h%110)|((20+(h>>8)%90)<<8)|((20+(h>>16)%100)<<16);
+                    f.depth[y*W+x]=.03f;
+                    // Two lamps whose haze comes and goes from scene to scene.
+                    glow=.05f*float(hash(int(i),7)%1000)/1000*std::exp(-60*((az-.5f)*(az-.5f)+(up+.1f)*(up+.1f)))+
+                         .05f*float(hash(int(i),9)%1000)/1000*std::exp(-60*((az+.4f)*(az+.4f)+up*up));
+                }
+                plain[y*W+x]=f.rgb[y*W+x];
+                uint32_t p=0xff000000u;
+                for(int e=0;e<3;++e) {
+                    const float c=(plain[y*W+x]>>(8*e)&255)/255.f;
+                    p|=uint32_t(std::clamp(std::lround(255*(c+.08f*c+.1f*c*(c-.5f)+glow)),0l,255l))<<(8*e);
+                }
+                f.rgb[y*W+x]=p;
+            }
+            const auto info=v; // look() has set the camera
+            f.frame=saved;f.frame.info=info;
+            ++v.sequence;v.capturedMs+=60;
+            f.upload();
+            f.frame.separated=false;
+            f.frame.opaqueColor=f.frame.surfaceColor=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,plain.data());
+            expect(f.lit.separate(f.ctx.Get(),f.frame),"Could not separate a scene under a curve");
+            // High above the wall, where only the sky is.
+            const auto m=s.repeat(-yaw,.75f);
+            double mean=0,change=0;
+            for(UINT y=0;y<H/3;++y) for(UINT x=W/4;x<3*W/4;++x) {
+                mean+=SteadySky::green(m,x,y);
+                if(i) change+=std::abs(SteadySky::green(m,x,y)-SteadySky::green(last,x,y));
+            }
+            constexpr double n=double(H/3)*(3*W/4-W/4);
+            mean/=n;change/=n;
+            if(std::getenv("GW2VR_SKY_SERIES")) std::printf("curve %d %u %.2f %.2f\n",steady,i,mean,change);
+            if(i>=20) {most[steady]=std::max(most[steady],change);low=std::min(low,mean);high=std::max(high,mean);}
+            last=m;
+        }
+        range[steady]=high-low;
+    }
+    f.frame=saved;
+    ++f.frame.info.generation;
+    std::printf("Remembered sky under the game's colour curve: largest change from capture to capture %.2f with a curve for every scene, %.2f with a curve that follows; range %.1f and %.1f.\n",most[0],most[1],range[0],range[1]);
+    expect(most[1]<=.8,"The remembered sky flickers with the colour curve of each scene");
+    expect(most[1]<=.4*most[0],"The curve that follows calms nothing, or this test shows no fault");
+}
 // Two pieces of sky seen one after the other, the second a quarter darker,
 // as when the exposure or the clouds change. Seconds later the player looks
 // at where they meet and at their upper border: no line may show there.
@@ -780,6 +927,8 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyBesideDriftingClouds(s,full?900:220);});
     run([&]{guessedSky(s,full?300:40);});
     run([&]{skyThroughLeaves(s,full?160:90);});
+    run([&]{skyThroughAGate(s,full?160:90);});
+    run([&]{skyUnderACurve(s,full?160:80);});
     run([&]{rememberedPieces(s);});
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});

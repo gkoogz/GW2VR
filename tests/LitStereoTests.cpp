@@ -822,6 +822,17 @@ void directionalReference(Fixture& f) {
         changed=src;changed[i]={};
         expect(!rejected.decode(changed,W,H),"Unsupported directional light layout");
     }
+    // A dark sun is no broken record, as long as other light is there. It
+    // gives lamps their place, but never a correction for the sun's gloss.
+    changed=src;changed[54]={};changed[50][3]=changed[51][3]=changed[52][3]=.3f;
+    expect(rejected.decode(changed,W,H) && rejected.sunless() && rejected.fits(1,.6f),"A record without a sun was refused");
+    {
+        ShineInput dark;
+        dark.light=dark.normals=f.frame.depth.Get();dark.field=rejected;dark.center={1,0,0,.15f};
+        expect(!dark.valid(1,.6f),"Gloss of a sun that does not shine");
+        dark.field=field;
+        expect(dark.valid(1,.6f),"Gloss of the sun refused");
+    }
     const auto saved=f.frame;
     const auto rgb=f.rgb;
     const auto depths=f.depth;
@@ -895,6 +906,44 @@ void directionalReference(Fixture& f) {
     expect(s.world==paired && read(paired.Get())==result,"Duplicate correction on second eye");
     f.frame=saved;f.rgb=rgb;f.depth=depths;
 }
+// Where a place has more lamps than the shader takes, the choice between them
+// must not show. Walk through a hall of 300: the light on the way changes
+// only as fast as the lamps themselves would make it.
+void lampLimit() {
+    std::vector<vr::Lamp> all;
+    for(int i=0;i<300;++i) all.push_back({{float(i%20)*150.f,float(i/20)*150.f,120},700,{1,1,1},1/500.f});
+    const auto shine=[](const std::vector<vr::Lamp>& lamps,const float* p) {
+        double sum=0;
+        for(const auto& l:lamps) {
+            const float x=l.position[0]-p[0],y=l.position[1]-p[1],z=l.position[2]-p[2],r=std::sqrt(x*x+y*y+z*z);
+            sum+=l.color[0]*std::clamp((l.reach-r)*l.fall,0.f,1.f)*(z/r);
+        }
+        return sum;
+    };
+    double most=0,hard=0,last[3]{},whole=0;
+    for(int i=0;i<=1000;++i) {
+        const float camera[]{200+2.f*i,300+1.3f*i,60},place[]{camera[0]+600,camera[1]+300,0};
+        auto kept=all;
+        vr::nearestLamps(kept,camera,128);
+        expect(kept.size()<=128,"More lamps than the shader takes");
+        // For comparison: the nearest ones without the fade.
+        auto cut=all;
+        std::sort(cut.begin(),cut.end(),[&](const auto& a,const auto& b) {
+            const auto d=[&](const vr::Lamp& l) {return std::hypot(l.position[0]-camera[0],l.position[1]-camera[1],l.position[2]-camera[2]);};
+            return d(a)<d(b);
+        });
+        cut.resize(128);
+        const double now[]{shine(kept,place),shine(cut,place),shine(all,place)};
+        if(i) {most=std::max(most,std::abs(now[0]-last[0]));hard=std::max(hard,std::abs(now[1]-last[1]));whole=std::max(whole,std::abs(now[2]-last[2]));}
+        std::copy(now,now+3,last);
+    }
+    std::vector<vr::Lamp> few(all.begin(),all.begin()+128);
+    const float camera[]{0,0,0};
+    vr::nearestLamps(few,camera,128);
+    expect(few.size()==128 && few[5].color[0]==1,"Lamps within the limit were changed");
+    std::printf("Walk of 60 m among 300 lamps, largest step of the light in 6 cm: %.4f with the fade, %.4f without, %.4f with all lamps.\n",most,hard,whole);
+    expect(most<.5*hard && most<4*whole+.02,"The choice of lamps shows while walking");
+}
 // A lamp beside a wall, and a figure in front of the wall that only the game's
 // camera is looking at. The eye sees the wall behind the figure. What the lamp
 // does there must come from the lamp, not from the wall beside the figure.
@@ -937,11 +986,14 @@ void lampBehind(Fixture& f) {
     ComPtr<ID3D11ShaderResourceView> shadow;
     check(f.device->CreateTexture2D(&d,&data,&image),"Shadow map");
     check(f.device->CreateShaderResourceView(image.Get(),nullptr,&shadow),"Shadow map");
+    float sunlight=1.2f;
+    bool cone=false; // the lamp shines aside, only a part of the wall lies in its cone
     auto light=[&](float x,float y,bool shadows,int channel) {
         const float wx=x*10,wy=y*10; // metres on the wall
-        float sum=.5f+1.2f*(shadows && wx<0?0.f:1.f);
+        float sum=.5f+sunlight*(shadows && wx<0?0.f:1.f);
         const float dist=std::sqrt(wx*wx+wy*wy+1);
-        sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist;
+        sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist*
+            (cone?std::clamp((.6f*wx+.8f)/dist*4-2.8f,0.f,1.f):1.f);
         return std::clamp(sum*.25f,0.f,1.f);
     };
     constexpr float neutral=38.f/255;
@@ -994,6 +1046,33 @@ void lampBehind(Fixture& f) {
     const std::shared_ptr<const NormalTicket> shadowed=std::make_shared<NormalTicket>(shaded);
     const double guess=test(ticket,nullptr,false),known=test(ticket,nullptr,true);
     const double guessShade=test(shadowed,shadow.Get(),false),knownShade=test(shadowed,shadow.Get(),true);
+    cone=true;
+    auto aimed=*ticket;
+    aimed.lamps[0].axis[0]=.6f*4;aimed.lamps[0].axis[2]=.8f*4;aimed.lamps[0].open=-2.8f;
+    auto missing=*ticket;
+    missing.lamps.clear();
+    const double coneKnown=test(std::make_shared<NormalTicket>(aimed),nullptr,true),coneLeft=test(std::make_shared<NormalTicket>(missing),nullptr,true);
+    cone=false;
+    // The same picture, and nothing is known of the lamp: a kind of light we
+    // cannot read. Its light must come from the places beside the figure, as
+    // it did before anything was worked out.
+    const auto without=std::make_shared<NormalTicket>(missing);
+    vr::LiveSwitch::set("light-rest",false);
+    const double dark=test(without,nullptr,true);
+    vr::LiveSwitch::set("light-rest",true);
+    const double carried=test(without,nullptr,true),still=test(ticket,nullptr,true),shadeStill=test(shadowed,shadow.Get(),true);
+    std::printf("Unknown lamp: %.1f without the rest, %.1f with it, guessed %.1f; known lamp %.1f, shadow %.1f. ",dark,carried,guess,still,shadeStill);
+    // A cave: the game's record of the sun is there, but the sun is dark.
+    src[54]={0,0,0,1};src[53]=src[55]={};
+    LightField below;
+    expect(below.decode(src,W,H) && below.sunless(),"Without a sun the lamps are not read either");
+    auto cave=std::make_shared<NormalTicket>(*ticket);
+    cave->sun=src;cave->field=below;
+    sunlight=0;field=below;
+    const double caveGuess=test(cave,nullptr,false),caveKnown=test(cave,nullptr,true);
+    sunlight=1.2f;field=ticket->field;
+    std::printf("Without a sun: guessed %.1f, worked out %.1f. ",caveGuess,caveKnown);
+    std::printf("Lamp with a cone: left out %.1f, worked out %.1f. ",coneLeft,coneKnown);
     follows=.4f;
     const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
     std::printf("In haze guessed %.1f, worked out %.1f. ",misty,mistyKnown);
@@ -1002,6 +1081,10 @@ void lampBehind(Fixture& f) {
     vr::LiveSwitch::set("true-light",before);
     f.frame=saved;f.rgb=rgb;f.depth=depths;
     expect(known<4 && known<.4*guess,"The lamp does not light the wall behind the figure");
+    expect(caveKnown<4 && caveKnown<.4*caveGuess,"Without a sun the lamp does not light the wall behind the figure");
+    expect(carried<1.15*guess && carried<.85*dark,"Light of an unknown kind is missing behind the figure");
+    expect(still<1.5*known+1 && shadeStill<1.5*knownShade+1,"Carrying the rest spoils light that is known");
+    expect(coneKnown<4 && coneKnown<.5*coneLeft,"The cone of a lamp does not reach the wall behind the figure");
     expect(mistyKnown<4 && mistyKnown<.5*misty,"The haze in front of the wall was lit as if it were wall");
     expect(knownShade<6 && knownShade<.5*guessShade,"The sun's shadow does not reach behind the figure");
 }
@@ -5372,7 +5455,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--true-light") {lampBehind(f);return 0;}
+    if(command=="--true-light") {lampLimit();lampBehind(f);return 0;}
     if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
         steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
@@ -5407,6 +5490,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--sky-steady") {steadySky(f,gpu);return 0;}
+    if(command=="--sky-gate") {SteadySky s(f);skyUnderACurve(s,80);skyThroughAGate(s,90);return 0;}
     if(command=="--sky-coverage") {
         widerSky(f);
         cloudBoundary(f);
@@ -5502,7 +5586,7 @@ int main(int argc,char** argv) try {
     measuredLighting(f);
     directionalReference(f);
     stationaryReference(f);
-    lampBehind(f);
+    lampLimit();lampBehind(f);
     grazingReceiver(f);
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);

@@ -1,9 +1,11 @@
 #pragma once
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <utility>
+#include <vector>
 #include "PoseStreams.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include <functional>
@@ -93,5 +95,22 @@ public:
     ID3D11DepthStencilState* write() const noexcept {return write_.Get();}
     ID3D11ShaderResourceView* depth() const noexcept {return z_.Get();}
     ID3D11ShaderResourceView* labels() const noexcept {return labels_.Get();}
+};
+// A pass that draws nothing but the labelled draws of a scene, into labels
+// and depth of its own. `only` narrows it to the models seen before; a model
+// can stand in the scene several times, the label tells them apart.
+struct DrawLabels {
+    struct Model {
+        UINT count{};
+        const void* program{};
+        bool operator==(const Model& o) const noexcept {return count==o.count && program==o.program;}
+    };
+    using Models=std::array<Model,256>;
+    const PoseStencil& to;
+    const std::vector<Model>* only{};
+    bool includes(uint8_t tag,UINT count,const void* program) const noexcept {
+        if(!tag) return false;
+        return !only || std::find(only->begin(),only->end(),Model{count,program})!=only->end();
+    }
 };
 } // namespace vr

@@ -1,6 +1,7 @@
 #pragma once
 #include "SharedLight.h"
 #include "../src/ShadowDepth.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -22,6 +23,7 @@ struct LightField {
     bool fits(float x,float y) const noexcept {
         return x>0 && y>0 && std::abs(right[3]-x)<.003f*x && std::abs(up[3]-y)<.003f*y;
     }
+    bool sunless() const noexcept {return !(dot(color,color)>.0001f);}
     bool decode(const Source& s,UINT w,UINT h) noexcept {
         // Validate the projection, screen scale and directional basis,
         // independent of the shader, equipment, material and map IDs.
@@ -45,9 +47,23 @@ struct LightField {
         if(std::abs(dot(forward,forward)-1)>.015f || std::abs(dot(right,up))>.001f ||
            std::abs(dot(right,forward))>.008f || std::abs(dot(up,forward))>.008f) return false;
         light=s[55];color=s[54];
+        // Under ground there may be no sun. The lamps and the light from
+        // everywhere still count, and no direction has to be right.
+        if(sunless()) {
+            float everywhere=0;
+            for(unsigned i=0;i<3;++i) {
+                if(color[i]<0) return false;
+                for(float v:ambient[i]) everywhere+=std::abs(v);
+            }
+            // Neither sun nor any other light: not this kind of record.
+            if(!(everywhere>.001f)) return false;
+            light={0,0,-1,0};color={};
+            right[3]=x;up[3]=y;forward[3]=s[0][0];light[3]=s[0][3];
+            return true;
+        }
         if(std::abs(dot(light,light)-1)>.003f || std::abs(light[3])>1 ||
            std::abs(dot(s[53],light)-1)>.003f || std::abs(s[53][3])>.001f ||
-           !(dot(color,color)>.0001f && dot(color,color)<256)) return false;
+           !(dot(color,color)<256)) return false;
         for(unsigned i=0;i<3;++i) if(color[i]<0 || std::abs(s[53][i]-light[i])>.002f) return false;
         right[3]=x;up[3]=y;forward[3]=s[0][0];light[3]=s[0][3];
         return true;
@@ -58,22 +74,49 @@ static_assert(sizeof(LightField)==8*16);
 // The game adds up the light of a frame lamp by lamp, each drawn over what it
 // can reach. The record of a plain lamp: where it is and how far it reaches,
 // in the game's units, its colour, and how fast it falls off towards its
-// reach. A negative colour takes light away.
+// reach. A negative colour takes light away. A lamp with a cone shines along
+// an axis: its light counts saturate(dot(direction,axis)+open).
 struct Lamp {
     float position[3]{},reach{};
     float color[3]{},fall{};
+    float axis[3]{},open{1};
 };
-static_assert(sizeof(Lamp)==32);
+static_assert(sizeof(Lamp)==48);
+// Only so many lamps go to the shader. More of them, and the ones whose light
+// ends farthest from the camera stay out. No lamp may appear or vanish at that
+// limit in one step: over the last three metres before it they fade.
+inline void nearestLamps(std::vector<Lamp>& lamps,const float* camera,size_t most) {
+    if(lamps.size()<=most) return;
+    std::vector<std::pair<float,size_t>> order(lamps.size());
+    for(size_t i=0;i<lamps.size();++i) {
+        const auto& l=lamps[i];
+        const float d[]{l.position[0]-camera[0],l.position[1]-camera[1],l.position[2]-camera[2]};
+        order[i]={std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2])-l.reach,i};
+    }
+    std::nth_element(order.begin(),order.begin()+most,order.end());
+    const float limit=order[most].first;
+    std::vector<Lamp> kept;
+    kept.reserve(most);
+    for(size_t i=0;i<most;++i) {
+        Lamp l=lamps[order[i].second];
+        const float share=std::clamp((limit-order[i].first)/120.f,0.f,1.f);
+        for(float& c:l.color) c*=share;
+        if(share>0) kept.push_back(l);
+    }
+    lamps=std::move(kept);
+}
 struct NormalTicket {
     std::shared_ptr<LightTicket> image;
     LightField field;
     // Everything needed to work out the same light at places the game's
     // camera does not see. Empty rows: not known for this frame.
-    static constexpr unsigned maxLamps=128;
+    static constexpr unsigned maxLamps=128;    // the shader takes this many
+    static constexpr unsigned recordedLamps=512; // of so many the nearest are chosen
     LightField::Source sun{};
     bool sunKnown{},lampsKnown{};
     std::vector<Lamp> lamps;
-    unsigned otherLamps{}; // with a projected picture or a shadow of their own
+    unsigned otherLamps{}; // with a shadow of their own, or a block of baked light
+    unsigned drawnLamps{}; // before the choice
     std::shared_ptr<LightTicket> shadow; // the sun's shadow maps, R16
     UINT shadowWidth{},shadowHeight{};
     bool farShadow{}; // with the coarse map of everything farther away
@@ -89,10 +132,11 @@ class NormalCapture {
     std::shared_ptr<NormalTicket> pending_;
     UINT width_{},height_{};
     ComPtr<ID3D11Buffer> lampStage_;
-    std::array<float,NormalTicket::maxLamps> sign_{};
+    std::array<float,NormalTicket::recordedLamps> sign_{};
+    std::array<bool,NormalTicket::recordedLamps> cone_{};
     unsigned lamps_{},others_{};
     bool overflow_{};
-    static constexpr UINT lampBytes=352;
+    static constexpr UINT lampBytes=352,coneBytes=432;
     ComPtr<ID3D11ShaderResourceView> sunView_,farView_;
     SunShadow sunShadow_;
     LightPublisher sunPublisher_;
@@ -149,7 +193,7 @@ public:
         if(lampStage_) lampStage_->GetDevice(owner.ReleaseAndGetAddressOf());
         if(!lampStage_ || owner!=device) {
             D3D11_BUFFER_DESC l{};
-            l.ByteWidth=lampBytes*NormalTicket::maxLamps;
+            l.ByteWidth=coneBytes*NormalTicket::recordedLamps;
             l.Usage=D3D11_USAGE_STAGING;l.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
             device->CreateBuffer(&l,nullptr,lampStage_.ReleaseAndGetAddressOf());
         }
@@ -178,12 +222,14 @@ public:
         D3D11_BUFFER_DESC d{};
         if(cb) cb->GetDesc(&d);
         const bool adds=b.BlendOp==D3D11_BLEND_OP_ADD,takes=b.BlendOp==D3D11_BLEND_OP_REV_SUBTRACT;
-        if(d.ByteWidth!=lampBytes || b.SrcBlend!=D3D11_BLEND_ONE || b.DestBlend!=D3D11_BLEND_ONE || !(adds || takes)) {
+        const bool cone=d.ByteWidth==coneBytes;
+        if((d.ByteWidth!=lampBytes && !cone) || b.SrcBlend!=D3D11_BLEND_ONE || b.DestBlend!=D3D11_BLEND_ONE || !(adds || takes)) {
             ++others_;
             return;
         }
-        if(lamps_>=NormalTicket::maxLamps) {overflow_=true;return;}
-        c->CopySubresourceRegion(lampStage_.Get(),0,lamps_*lampBytes,0,0,cb.Get(),0,nullptr);
+        if(lamps_>=NormalTicket::recordedLamps) {overflow_=true;return;}
+        c->CopySubresourceRegion(lampStage_.Get(),0,lamps_*coneBytes,0,0,cb.Get(),0,nullptr);
+        cone_[lamps_]=cone;
         sign_[lamps_++]=adds?1.f:-1.f;
     }
     // At the completed world. The atlas still holds this frame's shadows.
@@ -236,16 +282,29 @@ private:
             ticket.lamps.reserve(lamps_);
             bool sound=true;
             for(unsigned i=0;i<lamps_;++i) {
-                LightField::Row r[2];
-                std::memcpy(r,static_cast<const uint8_t*>(m.pData)+i*lampBytes+20*sizeof(LightField::Row),sizeof(r));
+                LightField::Row r[4]{};
+                std::memcpy(r,static_cast<const uint8_t*>(m.pData)+i*coneBytes+20*sizeof(LightField::Row),
+                            (cone_[i]?4:2)*sizeof(LightField::Row));
                 Lamp l;
-                for(int k=0;k<3;++k) {l.position[k]=r[0][k];l.color[k]=sign_[i]*r[1][k];}
-                l.reach=r[0][3];l.fall=r[1][3];
-                for(float v:{l.position[0],l.position[1],l.position[2],l.color[0],l.color[1],l.color[2]})
+                for(int k=0;k<3;++k) l.position[k]=r[0][k];
+                if(cone_[i]) {
+                    // Direction, colour, then the slopes and offsets of the
+                    // cone and of the distance. Its small picture is even.
+                    for(int k=0;k<3;++k) {l.axis[k]=r[1][k]*r[3][0];l.color[k]=sign_[i]*r[2][k];}
+                    l.open=r[3][1];l.fall=-r[3][2];
+                    l.reach=l.fall>0?r[3][3]/l.fall:0;
+                } else {
+                    for(int k=0;k<3;++k) l.color[k]=sign_[i]*r[1][k];
+                    l.reach=r[0][3];l.fall=r[1][3];
+                }
+                for(float v:{l.position[0],l.position[1],l.position[2],l.color[0],l.color[1],l.color[2],
+                             l.axis[0],l.axis[1],l.axis[2],l.open})
                     sound=sound && std::isfinite(v) && std::abs(v)<1e6f;
                 sound=sound && l.reach>0 && l.reach<1e5f && l.fall>0 && l.fall<1e3f;
                 ticket.lamps.push_back(l);
             }
+            ticket.drawnLamps=lamps_;
+            if(sound) nearestLamps(ticket.lamps,ticket.sun[13].data(),NormalTicket::maxLamps);
             ticket.lampsKnown=sound;
         } catch(...) {}
         if(!ticket.lampsKnown) ticket.lamps.clear();

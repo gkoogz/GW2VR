@@ -45,4 +45,8 @@ inline constexpr unsigned keepHiddenSky=4194304u;
 // more per sky pixel where ages meet when off, none when on.
 inline LiveSwitch softenKeptSky{"soften-kept-sky"};
 inline constexpr unsigned plainKeptSky=8388608u;
+// Where the game's picture holds little sky (commit 4549d33). On: what it shows
+// of it enters the colour of unseen sky slowly, over seconds. Off: at once.
+inline LiveSwitch slowSmallSky{"slow-small-sky"};
+inline constexpr unsigned quickSmallSky=16777216u;
 } // namespace vr::switches

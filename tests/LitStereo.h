@@ -63,7 +63,7 @@ struct ShineInput {
         return r;
     }
     bool valid(float x,float y) const noexcept {
-        return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
+        return light && normals && !field.sunless() && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
                LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
     }
     static ShineInput from(const LightField& data,ID3D11ShaderResourceView* light,
@@ -580,8 +580,11 @@ void fitDisplay(uint lane:SV_GroupIndex) {
     float chroma=count*(m[0]+2*m[8]+m[16]-2*(m[1]+m[9]))-dot(tint,tint);
     // A flat colour or a scene with almost no clear samples cannot
     // identify a transform. Identity keeps measured opaque colours exact.
+    // With the curve of the last scene bound (steady-curve, LightMemory.h) the
+    // result follows it: axisX.x is this scene's share, below one.
+    const bool follow=(flags&8u)!=0;
     if(count<256 || variation<.0001*count*count || chroma<.00001*count*count) {
-        [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=0;
+        [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=follow?curve.Load(int3(i,0,0)):0;
         return;
     }
     // Solve for a regularized *difference* from identity. The diagonal
@@ -604,7 +607,12 @@ void fitDisplay(uint lane:SV_GroupIndex) {
     [unroll] for(int i=0;i<3;++i)
         bound+=max(abs(b[i]-.8*b[i+3]),abs(b[i]+1.2*b[i+3]));
     float scale=.6/max(.6,max(bound.x,max(bound.y,bound.z)));
-    [unroll] for(int i=0;i<7;++i) fitResult[uint2(i,0)]=float4(b[i]*scale,scale);
+    // A mixture of two curves keeps the bound on the derivative.
+    [unroll] for(int i=0;i<7;++i) {
+        float4 fresh=float4(b[i]*scale,scale);
+        float4 last=follow?curve.Load(int3(i,0,0)):0;
+        fitResult[uint2(i,0)]=last.a>0?lerp(last,fresh,axisX.x):fresh;
+    }
 }
 )hlsl"
 R"hlsl(
@@ -1817,11 +1825,24 @@ float solidAt(float2 uv,float2 step) {
 // for every pixel of their strips. Ask once per capture, side by side.
 float skySolidity(float4 p:SV_Position):SV_Target {
     int2 at=int2(p.xy);
+    if(at.y>=24) {
+        // One more value: how much of the picture is sky at all. Through a
+        // gate or a window only a few fixed points hit it, others in every
+        // capture, and the whole unseen sky took its colour from them.
+        if(at.x>0) return 0;
+        if(flags&16777216u) return 1;
+        uint hits=0;
+        [loop] for(uint i=0;i<48*27;++i) hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
+        return smoothstep(.04,.25,hits/float(48*27));
+    }
     float2 n=at.x<40?float2(40,24):float2(48,24);
     return solidAt((float2(at.x<40?at.x:at.x-40,at.y)+.5)/n,1/n);
 }
 Texture2D<float> solidity:register(t36);
 // The same for remembered sky, from the area that is known around it.
+// In a picture with little sky the memory changes as well: what the walls hide
+// is dropped soon and comes back with the next turn.
+float openPicture() { return solidity.Load(int3(0,24,0)); }
 float solidKnown(float area) { return smoothstep(.2,.6,area); }
 // Angular field of exterior sky colour. Gather once per scene on a
 // small Lambert azimuthal equal-area disk, shared by both eyes. Only
@@ -1843,13 +1864,14 @@ float4 skyField(float2 pixel) {
     // where the estimate from this scene ends.
     float4 beyond=0,sparse=0;
     float evidence=0,sparseEvidence=0;
+    const float open=openPicture();
     [loop] for(uint j=0;j<4*128+256;++j) {
         uint side=min(j/128,4);
         float2 a=(float2(j%16,(j-side*128)/16)+.5)*.125-float2(1,side<4?0:1);
         float3 dir=side<4 ? float3(side<2?1-2.*side:a.x,a.y,side<2?a.x:5-2.*side) : float3(a.x,1,a.y);
         float4 known=radiance.SampleLevel(skyLinear,dir,4);
         float inverse=rsqrt(dot(dir,dir)); // cubed, the solid angle of the cell
-        float solid=solidKnown(known.a);
+        float solid=solidKnown(known.a)*open;
         evidence+=known.a*solid;
         sparseEvidence+=known.a*(1-solid);
         known*=exp2(-14*acos(clamp(dot(d,dir)*inverse,-1,1)))*inverse*inverse*inverse;
@@ -1883,7 +1905,7 @@ float4 skyField(float2 pixel) {
         if(!all(isfinite(c))) continue;
         float w=exp2(-2*falloff*(1-cosine));
         float4 add=float4(linearColor(c),1)*(w+16*w*w*w*w)*inverse*inverse*inverse;
-        float solid=solidity.Load(int3(i%nx,i/nx,0));
+        float solid=solidity.Load(int3(i%nx,i/nx,0))*open;
         sum+=add*solid;
         sparse+=add*(1-solid);
     }
@@ -1962,6 +1984,7 @@ float4 gatherStrips(float4 p) {
         // the evidence, and that of the memory for the field of the sky.
         float4 known=0,sparse=0;
         float3 firm=0,loose=0;
+        const float open=openPicture();
         float edges=0;
         [loop] for(uint k=0;k<48*24;k++) {
             float2 uv=(float2(k%48,k/48)+.5)/float2(48,24);
@@ -1973,7 +1996,7 @@ float4 gatherStrips(float4 p) {
             if(!all(isfinite(c))) continue;
             float rim=exp2(-30*abs(delta));
             float4 add=float4(linearColor(c),1)*(w+.02*rim);
-            float solid=solidity.Load(int3(40+k%48,k/48,0));
+            float solid=solidity.Load(int3(40+k%48,k/48,0))*open;
             known+=add*solid;
             sparse+=add*(1-solid);
             firm+=float3(w,1,0)*solid;
@@ -1988,7 +2011,7 @@ float4 gatherStrips(float4 p) {
             [loop] for(uint more=0;more<(side<4?1u:2u);++more) {
                 if(more) dir.z+=1;
                 float4 seen=radiance.SampleLevel(skyLinear,dir,4);
-                float solid=solidKnown(seen.a);
+                float solid=solidKnown(seen.a)*open;
                 float delta=normalize(dir).y-elevation;
                 float rim=exp2(-30*abs(delta));
                 float4 add=.06*seen*(exp2(-120*delta*delta)+.02*rim);
@@ -2298,6 +2321,10 @@ LightingFit measureGain(float4 p:SV_Position) {
     float3 meanRaw=0,meanScene=0;
     float rawEnergy=0,crossEnergy=0,sceneEnergy=0;
     float count=0;
+    float3 barePlain=0,shownLight=0,ownLight=0;
+    float owned=0;
+    const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
+    const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0);
     // Integrate the neutral 8 by 8 footprint. The old four-sample grid
     // skipped every other reference texel even at equal resolutions.
     [loop] for(int i=0;i<(neutral?64:16);++i) {
@@ -2318,7 +2345,14 @@ LightingFit measureGain(float4 p:SV_Position) {
         if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
         float3 lit=linearColor(src);
         // The game's own light here, bumps, soft shadows and all.
-        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb,gameDistance(at,depth));
+        [branch] if(lightKnown()) {
+            float3 shown=trueSeen.Load(int3(at,0)).rgb;
+            [branch] if(checked) {
+                barePlain+=raw;shownLight+=shown;
+                [branch] if(i==18 || i==21 || i==42 || i==45) {ownLight+=trueLight(r,ownNormal);owned+=1;}
+            }
+            raw=underLight(raw,shown,gameDistance(at,depth));
+        }
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
         meanRaw+=raw; meanScene+=lit;
         rawEnergy+=dot(raw,raw);
@@ -2328,6 +2362,18 @@ LightingFit measureGain(float4 p:SV_Position) {
     }
     if(count<3) return fit;
     exposure/=count;
+    // Not everything the game shines with is known here: blocks of baked
+    // light, lamps with a shadow of their own, whatever another map brings.
+    // Where our sum does not explain the light the game shows, the difference
+    // is carried to hidden places nearby, as all light was before. Below 7 %
+    // it is texture and rounding, from 27 % on it counts in full.
+    [branch] if(owned>0) {
+        float metres=ref*zFar;
+        float3 plain=barePlain/count;
+        float3 rest=log2((underLight(plain,shownLight/count,metres)+.006)/(underLight(plain,ownLight/owned,metres)+.006));
+        float size=max(abs(rest.r),max(abs(rest.g),abs(rest.b)));
+        exposure+=clamp(rest,-2.7,3.5)*smoothstep(.1,.35,size);
+    }
     fit.gain=float4(exposure,ref*zFar);
     fit.surface.w=dot(meanRaw,float3(.2126,.7152,.0722))/count;
     fit.ambient.rgb=meanScene/count;
@@ -3895,6 +3941,7 @@ public:
             // The mirrored sky follows the same rule as the eyes' sky.
             if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
             if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+            if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
             if(dome_.filtered) {
                 data.axisX[3]=dome_.tick();
                 data.flags|=2048u;
@@ -4082,11 +4129,14 @@ private:
         row(c.camera,s[13]);c.camera[3]=float(t.lamps.size());
         for(int i=0;i<3;++i) {row(c.sky[i],s[50+i]);for(auto& v:c.sky[i]) v*=scale;}
         row(c.sun,s[53]);row(c.colour,s[54]);for(auto& v:c.colour) v*=scale;
+        c.colour[3]=switches::lightRest.on()?1.f:0.f;
         row(c.ray,s[55]);
         // Only maps this shader can address. Without them the sun has no shadows
         // where the game's camera does not look, as the carried ratio then says.
         const float cascades=s[14][1];
-        const bool shadows=sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
+        const bool sunless=sample.field.sunless();
+        if(sunless) {std::fill(std::begin(c.sun),std::end(c.sun),0.f);std::fill(std::begin(c.colour),std::begin(c.colour)+3,0.f);}
+        const bool shadows=!sunless && sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
         for(int i=0;i<4 && shadows && i<int(cascades);++i) {
             for(int k=0;k<3;++k) row(c.cascade[3*i+k],s[16+4*i+k]);
             row(c.centre[i],s[32+i]);
@@ -4399,7 +4449,7 @@ public:
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky bands");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&bandsRT_),"Sky target");
         check(device->CreateShaderResourceView(texture.Get(),nullptr,&bands_),"Sky samples");
-        bands.Width=40+48;bands.Height=24;
+        bands.Width=40+48;bands.Height=25; // the last row: openPicture
         bands.Format=DXGI_FORMAT_R16_UNORM;
         check(device->CreateTexture2D(&bands,nullptr,&texture),"Sky solidity");
         check(device->CreateRenderTargetView(texture.Get(),nullptr,&solidRT_),"Sky solidity target");
@@ -4515,6 +4565,21 @@ public:
         view=std::move(sr);output=std::move(ua);
         return true;
     }
+    // The colour curve of the last scene, and how much of the next fit counts.
+    // A scene from elsewhere or after a pause stands on its own.
+    struct LastCurve {
+        ComPtr<ID3D11ShaderResourceView> view;
+        uint64_t capturedMs{};
+        decltype(FrameInfo::sequence) sequence{};
+        decltype(FrameInfo::generation) generation{};
+        decltype(FrameInfo::map) map{};
+    } lastCurve_;
+    float curveShare(const FrameInfo& f) const noexcept {
+        const auto& l=lastCurve_;
+        if(!switches::steadyCurve.on() || !l.view || !f.capturedMs || f.generation!=l.generation || f.map!=l.map ||
+           f.sequence<=l.sequence || f.capturedMs<=l.capturedMs || f.capturedMs-l.capturedMs>1500) return 1;
+        return 1.f-std::exp(-float(f.capturedMs-l.capturedMs)/1000.f);
+    }
     bool separate(ID3D11DeviceContext* ctx,Sample& frame,
                   ID3D11ShaderResourceView* surface=nullptr,float slope=0,float offset=0,
                   ID3D11ShaderResourceView* native=nullptr,ID3D11ShaderResourceView* readers=nullptr,
@@ -4584,6 +4649,10 @@ public:
         const unsigned markCount=switches::groundMarks.on()?std::min(frame.marks,3u):0u;
         for(unsigned i=0;i<markCount;++i) {marks[i]=frame.markBefore[i].Get();marks[3+i]=frame.markAfter[i].Get();}
         data.flags|=markCount<<4;
+        // The fit has its own flags. The other passes read theirs below.
+        const uint32_t separateFlags=data.flags;
+        const float share=curveShare(f);
+        data.flags=share<1?8u:0u;data.axisX[0]=share;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ID3D11ShaderResourceView* inputs[]={frame.world.Get(),frame.depth.Get(),frame.opaqueColor.Get(),frame.surfaceColor.Get()};
         ID3D11UnorderedAccessView* out[]={outputs[0].Get(),outputs[1].Get(),outputs[2].Get(),outputs[3].Get()};
@@ -4593,9 +4662,13 @@ public:
         ID3D11UnorderedAccessView* none[4]{};
         ID3D11ShaderResourceView* empty[2]{};
         ctx->CSSetShader(fitCS_.Get(),nullptr,0);
+        if(share<1) ctx->CSSetShaderResources(18,1,lastCurve_.view.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(5,1,out+3,nullptr);
         ctx->Dispatch(1,1,1);
         ctx->CSSetUnorderedAccessViews(5,1,none,nullptr);
+        lastCurve_={result[3],f.capturedMs,f.sequence,f.generation,f.map};
+        data.flags=separateFlags;data.axisX[0]=0;
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         ctx->CSSetShaderResources(18,1,result[3].GetAddressOf());
         ctx->CSSetShader(responseCS_.Get(),nullptr,0);
         ctx->CSSetUnorderedAccessViews(6,1,responseSum_.GetAddressOf(),nullptr);
@@ -4619,6 +4692,11 @@ public:
         ctx->CSSetShaderResources(27,1,empty);
         ID3D11ShaderResourceView* noMarks[6]{};
         ctx->CSSetShaderResources(34,6,noMarks);
+#ifdef GW2VR_RIG
+        if(SkyDump::wanted()) SkyDump::write(ctx,f.sequence,f.capturedMs,f.camera.position,{{"finished",frame.world.Get()},{"depth",frame.depth.Get()},
+            {"pre",frame.opaqueColor.Get()},{"post",frame.surfaceColor.Get()},{"cover",surface},{"native",native},{"readers",readers},
+            {"clean",result[0].Get()},{"layer",result[1].Get()},{"curve",result[3].Get()}});
+#endif
         frame.markBefore={};frame.markAfter={};frame.marks=0;
         ctx->CSSetConstantBuffers(0,1,&blank);
         ctx->CSSetShader(nullptr,nullptr,0);
@@ -4755,6 +4833,7 @@ public:
         data.flags|=64u;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         if(frame.separated && dome_.radiance) data.flags|=2048u;
         dome_.active=true;
         if(dome_.pending) {
@@ -5276,6 +5355,7 @@ public:
         if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
         if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
+        if(!switches::slowSmallSky.on()) data.flags|=switches::quickSmallSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
@@ -5395,7 +5475,7 @@ public:
             if(!borrowed && (!share || reference_.bandFlags!=bandFlags)) {
                 // Which samples of the picture lie in sky of one piece: asked
                 // here once, not eight depths for each sample of each pixel.
-                const D3D11_VIEWPORT lattice{0,0,40+48,24,0,1};
+                const D3D11_VIEWPORT lattice{0,0,40+48,25,0,1};
                 ctx->RSSetViewports(1,&lattice);
                 ctx->OMSetRenderTargets(1,solidRT_.GetAddressOf(),nullptr);
                 ctx->PSSetShader(solidPS_.Get(),nullptr,0);
