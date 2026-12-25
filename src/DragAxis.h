@@ -1367,14 +1367,21 @@ inline LeftOrbit leftOrbit;
 inline bool underCtrl(HWND w) noexcept {
     return !switches::ctrlRest.on() && w && orbitWindow.load()==w && !releaseQueued && hidden();
 }
+// Every button and key that ends a camera drag, but for Ctrl itself.
+inline bool nothingButCtrl() noexcept {
+    for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,VK_ESCAPE,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+        if(GetAsyncKeyState(key)&0x8000) return false;
+    return true;
+}
 inline bool idleMouse() noexcept {
     if(settleDue || actions.current(gameWindow,GetTickCount64()))return false;
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
+    if(underCtrl(gameWindow)) return !manualRecent() && !aiming() && !turning() && nothingButCtrl();
     if(manualRecent() || aiming() || turning()) return false;
     for(int key:{VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2,
-                 VK_ESCAPE,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN})
+                 VK_ESCAPE,VK_MENU,VK_CONTROL,VK_SHIFT,VK_LWIN,VK_RWIN})
         if(GetAsyncKeyState(key)&0x8000) return false;
-    return !(GetAsyncKeyState(VK_CONTROL)&0x8000) || underCtrl(gameWindow);
+    return true;
 }
 inline void invalidateOrbit() noexcept {
     gazeUntil=0;
