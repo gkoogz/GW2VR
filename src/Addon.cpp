@@ -743,6 +743,13 @@ struct Addon {
                 w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
                 w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
+            {
+                const auto& b=w.beat;
+                std::snprintf(line,sizeof line,"Rhythm %u. From pair to pair in ms, mean / slow tenth, by place after a new world: first %.1f/%.1f (%u), second %.1f/%.1f (%u), third %.1f/%.1f (%u), later %.1f/%.1f (%u). The last one before a new world %.1f/%.1f (%u).",
+                    w.serial,b[0].mean,b[0].slow,b[0].count,b[1].mean,b[1].slow,b[1].count,b[2].mean,b[2].slow,b[2].count,
+                    b[3].mean,b[3].slow,b[3].count,b[4].mean,b[4].slow,b[4].count);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(w.calls.draws) {
                 DriverCalls::text(line,sizeof line,w.serial,w.calls,w.intervals);
                 api->Log(LOGL_INFO,title,line);
