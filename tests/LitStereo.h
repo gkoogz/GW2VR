@@ -945,6 +945,12 @@ void paintSky(uint3 tid:SV_DispatchThreadID) {
     float2 margin=(local.z*lens-abs(local.xy))*rsqrt(1+lens*lens)*rsqrt(dot(local,local));
     float share=max(.08,smoothstep(0,.34,margin.x)*smoothstep(0,.14,margin.y));
     uint blended=fresh;
+    // Only pictures of the same turn are mixed. What the camera left more
+    // than a second ago is another sky by now: mixed in, a second sweep
+    // would keep a streak of it along its upper and lower border, under a
+    // fresh label. It is replaced at once, and the eye joins the picture
+    // to older sky by their ages.
+    [branch] if(kept && share<1) share=lerp(share,1,smoothstep(8,20,float(skyAge(kept>>24))));
     [branch] if(kept && share<1) {
         uint3 mixed=uint3(round(255*lerp(skyColor(kept),saturate(c),share)));
         blended=mixed.r|(mixed.g<<8)|(mixed.b<<16)|label;

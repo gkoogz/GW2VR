@@ -608,16 +608,17 @@ void lastingSky(Fixture& f) {
     std::printf("Unwatched sky at day %06x, after nightfall elsewhere %06x, night %06x.\n",
                 noon&0xffffffu,late&0xffffffu,night&0xffffffu);
     expect(off(noon,day)<=2 && off(late,night)<=30,"A bright patch of day was left in the night sky");
-    // Real sky wins over everything remembered: at once in the game picture,
-    // and within three seconds beside it, where the picture enters the memory
-    // softly towards its edges so that it cannot leave an edge behind.
+    // Real sky wins at once over everything remembered, in the game picture
+    // and beside it: only pictures of the same turn are mixed softly. The
+    // half known rim of the memory is averaged over seconds and may hold it
+    // back by a few steps.
     face(-60);show(day,1);step(100);
     {const auto inside=render(turned(-20,.6f)).at(250,100),first=render(turned(-60,.6f)).at(250,100);
     for(unsigned i=0;i<30;++i) {step(100);render(turned(-60,.6f));}
     const auto fresh=render(turned(-60,.6f)).at(250,100);
     std::printf("New sky over the old: %06x in the picture, beside it %06x at once and %06x after three seconds.\n",
                 inside&0xffffffu,first&0xffffffu,fresh&0xffffffu);
-    expect(off(inside,day)<=2 && off(fresh,day)<=8,"New sky did not replace the old");}
+    expect(off(inside,day)<=2 && off(first,day)<=8 && off(fresh,day)<=8,"New sky did not replace the old");}
     // Above the game picture the colour of its upper edge goes on.
     ++v.map;face(0);v.lens={1,.6f};
     std::fill(f.depth.begin(),f.depth.end(),1.f);
@@ -2000,11 +2001,9 @@ void cloudBoundary(Fixture& f) {
     f.upload();
     auto turn=render();
     int worst=0;
-    // In the middle of the game picture. Within eight degrees of its upper
-    // edge a picture enters the memory only in part, so that it leaves no
-    // edge behind, and sky that changed completely in two seconds still
-    // shows there behind the trunk for some captures.
-    for(UINT y=132;y<182;y++) for(UINT x=213;x<290;x++) {
+    // From the upper edge of the game picture, where a picture is mixed
+    // softly with others of the same turn only, down to its middle.
+    for(UINT y=94;y<182;y++) for(UINT x=213;x<290;x++) {
         int a=turn.at(x,y)&255,b=turn.at(x+1,y)&255;
         worst=std::max(worst,std::abs(a-b));
     }

@@ -349,6 +349,22 @@ void rememberedPieces(SteadySky& s) {
 // differs a little from the one before, as exposure, clouds and the camera's
 // direction do in the game. The player looks at the sky the camera has just
 // left: no picture may leave its edge behind there.
+// Largest step between neighbouring pixels in rows y0 to y1.
+int skySteps(const Image& m,UINT y0,UINT y1) {
+    int top=0;
+    for(UINT y=y0;y<y1;++y) for(UINT x=0;x+1<W;++x) {
+        top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
+        if(y>y0) top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x,y-1)));
+    }
+    return top;
+}
+void saveSky(const Image& m,const char* name) {
+    const char* folder=std::getenv("GW2VR_SKY_PICTURES");
+    if(!folder) return;
+    std::ofstream out(std::string(folder)+"/"+name+".ppm",std::ios::binary);
+    out<<"P6\n"<<m.w<<" "<<m.h<<"\n255\n";
+    for(const uint32_t p:m.rgb) for(int i=0;i<3;++i) out.put(char(p>>(8*i)&255));
+}
 void skyLeftBehind(SteadySky& s) {
     float gain=1;
     const SteadySky::Paint smooth=[&](const float* d,float* c) {
@@ -358,38 +374,58 @@ void skyLeftBehind(SteadySky& s) {
     s.restart();
     int most=0,rest=0;
     Image m;
-    auto steps=[&] {
-        int top=0;
-        // Between the upper border of what the camera saw and the haze of
-        // the horizon.
-        constexpr UINT y0=140,y1=220;
-        for(UINT y=y0;y<y1;++y) for(UINT x=0;x+1<W;++x) {
-            top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x+1,y)));
-            if(y>y0) top=std::max(top,std::abs(SteadySky::green(m,x,y)-SteadySky::green(m,x,y-1)));
-        }
-        return top;
-    };
-    auto save=[&](const char* name) {
-        const char* folder=std::getenv("GW2VR_SKY_PICTURES");
-        if(!folder) return;
-        std::ofstream out(std::string(folder)+"/"+name+".ppm",std::ios::binary);
-        out<<"P6\n"<<m.w<<" "<<m.h<<"\n255\n";
-        for(const uint32_t p:m.rgb) for(int i=0;i<3;++i) out.put(char(p>>(8*i)&255));
-    };
+    // Between the upper border of what the camera saw and the haze of the
+    // horizon.
+    constexpr UINT y0=140,y1=220;
     // 60 degrees a second. The eye looks 69 degrees behind the heading.
     float yaw=0;
     for(int i=0;i<27;++i) {
         yaw=i*.1164f;gain=i%2?1.f:.85f;
         s.look(yaw,0,&smooth);
         m=s.draw(-1.2f,.35f,110);
-        if(i>=16) most=std::max(most,steps());
-        if(i==24) save("turning");
+        if(i>=16) most=std::max(most,skySteps(m,y0,y1));
+        if(i==24) saveSky(m,"turning");
     }
     // The turn has ended. Half a second later the eye still looks there.
     for(int i=0;i<5;++i) {s.look(yaw,0,&smooth);m=s.draw(-1.2f,.35f,110);}
-    rest=steps();save("after-turn");
+    rest=skySteps(m,y0,y1);saveSky(m,"after-turn");
     std::printf("Sky left behind by a turning camera, every second picture 15 %% darker: largest step between neighbouring pixels %d while turning, %d half a second after.\n",most,rest);
     expect(most<=4 && rest<=4,"A game picture leaves its edge behind in the sky");
+}
+// The camera sweeps over sky it has seen seconds ago, when that was a quarter
+// darker. Nothing of the older sky may stay behind in what it sweeps, also
+// not along the upper border, where a picture enters the memory only in part.
+void skySweptTwice(SteadySky& s) {
+    float gain=.75f;
+    const SteadySky::Paint smooth=[&](const float* d,float* c) {
+        const float g=(.6f+.3f*d[0])*gain;
+        c[0]=150*g;c[1]=180*g;c[2]=230*g;
+    };
+    s.restart();
+    float yaw=0;
+    for(int i=0;i<27;++i) {yaw=i*.1164f;s.look(yaw,0,&smooth);s.draw(-1.2f,.35f,110);}
+    // Five seconds with no sky in the game picture.
+    s.look(0,-1.2f,nullptr);
+    for(int i=0;i<10;++i) s.draw(0,.35f,500);
+    gain=1;
+    int most=0;
+    Image m;
+    // From above the upper border of the sweep down to the haze of the horizon.
+    constexpr UINT y0=20,y1=220;
+    for(int i=0;i<27;++i) {
+        yaw=i*.1164f;
+        s.look(yaw,0,&smooth);
+        m=s.draw(-1.2f,.35f,110);
+        if(i>=16) most=std::max(most,skySteps(m,y0,y1));
+        if(i==24) saveSky(m,"second-turning");
+    }
+    for(int i=0;i<5;++i) {s.look(yaw,0,&smooth);m=s.draw(-1.2f,.35f,110);}
+    const int rest=skySteps(m,y0,y1);saveSky(m,"second-after");
+    // Further up, with the upper border of the sweep in the middle of the eye.
+    m=s.draw(-1.2f,.6f,110);
+    const int up=skySteps(m,60,240);saveSky(m,"second-up");
+    std::printf("Second sweep over sky remembered a quarter darker: largest step between neighbouring pixels %d while turning, %d half a second after, %d looking further up.\n",most,rest,up);
+    expect(most<=4 && rest<=4 && up<=4,"A second sweep leaves a streak of the older sky behind");
 }
 // Right after a half turn nothing is known of the land behind the player.
 // Whatever the eye then sees below the horizon must not be left empty.
@@ -423,6 +459,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyThroughLeaves(s,full?160:90);});
     run([&]{rememberedPieces(s);});
     run([&]{skyLeftBehind(s);});
+    run([&]{skySweptTwice(s);});
     run([&]{behindAfterTurn(s);});
     run([&]{unseparatedCapture(s);});
     if(full) run([&]{fadingSky(s);});
