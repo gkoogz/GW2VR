@@ -59,6 +59,9 @@ inline LiveSwitch nearLight{"near-light"};
 // filters them in one read. Off: eight reads for every pixel. The same picture but
 // for rounding, and for pixels up to 1.14 texels wide, which are filtered as one.
 inline LiveSwitch wholeSamples{"whole-samples"};
+// On: the texture inside one of the game's texels is averaged from eight reads.
+// Off: from twelve.
+inline LiveSwitch fewerFineReads{"fewer-fine-reads"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches
