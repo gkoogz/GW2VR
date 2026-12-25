@@ -861,7 +861,6 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
 #ifdef GW2VR_RIG
     rigtrace::flush();
 #endif
-||||||| a9506a5
     ++framesDrawn;
     const bool usable=window && worldPointer && active(window);
     lastPickFrame=usable?now:0;
