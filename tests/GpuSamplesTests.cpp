@@ -163,8 +163,8 @@ static void shares() {
     for(unsigned i=0;i<150;++i) {
         const double t=start+period*i;
         CardLedger::Span g;
-        g.from=t;g.to=t+20;g.issued=t-500;g.captured=i%3==0;
-        if(g.captured) g.to+=2;
+        g.from=t;g.to=t+20;g.issued=t-500;g.kind=i%3==0?CardShare::World:CardShare::Full;
+        if(!g.kind) g.to+=2;
         if(i%8==0) {g.marks=15;g.mark={t+6,t+15,t+18,g.to};}
         ledger.add(false,g);
         CardLedger::Span e;
@@ -175,8 +175,8 @@ static void shares() {
     }
     const auto r=ledger.take();
     char line[640];r.describe(line,sizeof line,1);std::puts(line);
-    expect(r.shared && r.pictures==150 && r.captures==50,"Pictures were lost");
-    expect(close(r.plain,12) && close(r.captured,14) && close(r.picture,12+2/3.f) && close(r.longest,14),"The eyes count as the game's time");
+    expect(r.shared && r.pictures==150 && r.count[0]==50 && r.count[1]==100 && !r.count[2],"Pictures were lost");
+    expect(close(r.each[1],12) && close(r.each[0],14) && close(r.picture,12+2/3.f) && close(r.longest,14),"The eyes count as the game's time");
     expect(std::abs(r.eyes-360)<3 && std::abs(r.game-380)<3 && std::abs(r.neither-260)<4,"A second is divided wrongly");
     // The eyes take 1 ms of the first part and 7 of the second.
     expect(close(r.part[0],5) && close(r.part[1],2) && close(r.part[2],3),"The parts do not leave out the eyes");

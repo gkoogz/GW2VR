@@ -30,16 +30,20 @@ struct CardShare {
     unsigned pictures{},pairs{};      // of the game, of our eyes
     float game{},eyes{},neither{};    // ms in each second
     float picture{},longest{};        // ms per picture of the game, without our eyes
-    float plain{},captured{};         // the same for pictures that do not and that do become a world
-    unsigned captures{},split{};      // how many did, and how many carried their parts
+    // The same by what became of the picture: a world for the eyes, nothing
+    // although drawn in full, or drawn without what nobody would see.
+    enum Kind:unsigned {World,Full,Spare,kinds};
+    float each[kinds]{};
+    unsigned count[kinds]{},split{};  // and how many carried their parts
     std::array<float,parts> part{};   // ms per picture, without our eyes
     unsigned missed{};                // not measured, the last results were still out
     bool shared{};                    // both devices use one clock, otherwise there is no share to tell
     int describe(char* out,size_t size,unsigned serial) const noexcept {
-        int n=std::snprintf(out,size,"Card %u. Of each second the game %.0f ms, eyes %.0f, neither %.0f, over %.1f s%s. Game pictures %u at %.2f ms, longest %.2f, without a world %.2f, with one %.2f (%u). Eye pairs %u. Not measured %u.",
-            serial,game,eyes,neither,seconds,shared?"":" (clocks differ, not comparable)",pictures,picture,longest,plain,captured,captures,pairs,missed);
+        int n=std::snprintf(out,size,"Card %u. Of each second the game %.0f ms, eyes %.0f, neither %.0f, over %.1f s%s. Game pictures %u at %.2f ms, longest %.2f. Taken as a world %u at %.2f, full %u at %.2f, spared %u at %.2f. Eye pairs %u. Not measured %u.",
+            serial,game,eyes,neither,seconds,shared?"":" (clocks differ, not comparable)",pictures,picture,longest,
+            count[World],each[World],count[Full],each[Full],count[Spare],each[Spare],pairs,missed);
         if(split) for(unsigned i=0;i<parts && n>0 && n<int(size)-48;++i)
-            n+=std::snprintf(out+n,size-n,"%s %s %.2f",i?",":" Parts over some of them, ms:",names[i],part[i]);
+            n+=std::snprintf(out+n,size-n,"%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
         return n;
     }
 };
@@ -48,8 +52,7 @@ public:
     struct Span {
         double from{},to{};   // ms on the clock of the card
         double issued{};      // ms on the clock of the processor, when `from` was asked for
-        bool captured{};
-        unsigned marks{};
+        unsigned kind{CardShare::Full},marks{};
         std::array<double,CardShare::parts> mark{}; // the end of each part, 0 if it did not occur
     };
 private:
@@ -108,14 +111,15 @@ public:
         join(eyes);
         std::sort(game.begin(),game.end(),[](const Span& a,const Span& b){return a.from<b.from;});
         if(!out.shared) eyes.clear();
-        double sum=0,plain=0,captured=0,inside=0,last=game.front().from;
+        double sum=0,kind[CardShare::kinds]{},inside=0,last=game.front().from;
         // Only while both were heard of, or the edge would look like idle time.
         const double lo=eyes.empty()?game.front().from:std::max(game.front().from,eyes.front().from);
         const double hi=eyes.empty()?game.back().to:std::min(game.back().to,eyes.back().to);
         for(const auto& g:game) {
             const double own=g.to-g.from-covered(eyes,g.from,g.to);
             sum+=own;out.longest=std::max(out.longest,float(own));
-            (g.captured?captured:plain)+=own;out.captures+=g.captured;
+            const auto k=std::min<unsigned>(g.kind,CardShare::Spare);
+            kind[k]+=own;++out.count[k];
             // Pictures follow each other on the card. Never count a time twice.
             const double a=std::max({g.from,lo,last}),b=std::min(g.to,hi);
             if(b>a) {inside+=b-a-covered(eyes,a,b);last=b;}
@@ -130,8 +134,7 @@ public:
         }
         const auto n=float(game.size());
         out.picture=float(sum)/n;
-        if(out.captures) out.captured=float(captured/out.captures);
-        if(out.captures<out.pictures) out.plain=float(plain/(out.pictures-out.captures));
+        for(unsigned k=0;k<CardShare::kinds;++k) if(out.count[k]) out.each[k]=float(kind[k]/out.count[k]);
         if(out.split) for(auto& p:out.part) p/=float(out.split);
         if(hi>lo) {
             const double k=1000/(hi-lo);
