@@ -188,7 +188,12 @@ struct MotionEvidence {
     unsigned swayed{};
     PlayerSpread spread;
     ShownEvidence shown;
+    // His own parts that did not glide into a new pose, by PoseBlend::Why,
+    // those left to themselves, and the poses in which one stopped the rest.
+    unsigned why[8]{},alone{},stopped{};
     void add(const MotionEvidence& m) noexcept {
+        for(unsigned i=0;i<8;++i) why[i]+=m.why[i];
+        alone+=m.alone;stopped+=m.stopped;
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
         carry=std::max(carry,m.carry);span+=m.span;
         refused+=m.refused;ms+=m.ms;
