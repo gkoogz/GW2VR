@@ -76,5 +76,11 @@ inline LiveSwitch longGlide{"long-glide"};
 // because the game showed no gain from it (Chaos Storm, 24 December 23:25:
 // the sheet was taken and drawn again, the eyes looked the same).
 inline LiveSwitch leaveBlendedWriters{"leave-blended-writers"};
+// A draw that writes depth is never a ground mark, as it always was. Off
+// ("flag leave-writing-marks 0", rig only): a blended one that reads the
+// scene depth is carried like a mark, by the colour the game itself painted
+// with it, and neither the solid nor the see-through route takes it. A
+// second way to bring the bold rim of a combo field to the eyes; unproven.
+inline LiveSwitch leaveWritingMarks{"leave-writing-marks"};
 } // namespace switches
 } // namespace vr
