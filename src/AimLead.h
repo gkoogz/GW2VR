@@ -168,8 +168,16 @@ class CastDrift {
     unsigned seen_{},next_{};
     double since_{},stepAt_{};
     float front_[3]{},step_{},way_[3]{},castWay_[3]{},stepMs_{},rate_{},ahead_{},castAhead_{};
-    float age_{},castAge_{},frame_{},castFrame_{},first_{};
-    bool known_{},turned_{},fresh_{};
+    float age_{},castAge_{},frame_{},castFrame_{},from_{};
+    double fromAt_{},target_{};
+    bool known_{},turned_{},owed_{};
+    // What the cast teaches: the lead that would have met the camera at the
+    // moment aimed for, between the report `from_` and the one `to` at `ms`.
+    void learn(float to,double ms) noexcept {
+        owed_=false;
+        const double part=ms>fromAt_?std::clamp((target_-fromAt_)/(ms-fromAt_),0.,1.):0;
+        learned.add((castAhead_-castAge_+from_+float(part)*(to-from_))/castFrame_);
+    }
     static float between(const float* a,const float* b) noexcept {
         float d=0;
         for(int i=0;i<3;++i)d+=(a[i]-b[i])*(a[i]-b[i]);
@@ -203,11 +211,17 @@ public:
     // that would have been right, whatever the lead in use.
     Lag need[2],made;
     // The lead that would have been right, cast by cast, in parts of a game
-    // frame on top of the age of the camera report: half-way between meeting
-    // the first camera reported after the key and the second, because no log
-    // says with which of them the game resolves the cast. The middle one of
-    // the last nine, so one wild cast moves nothing, and two entries of the
-    // starting value until five casts are in.
+    // frame on top of the age of the camera report: the one that meets the
+    // camera half a game frame after the first frame that follows the key,
+    // because no log says whether the game resolves the cast in that frame
+    // or the next. Where the camera then was is read between the two reports
+    // on either side of that moment, each taken at the time it was first
+    // heard: in a crowd a report comes only every second or third frame, and
+    // "the first two reports after the key" were then one camera twice, or
+    // two cameras several frames apart. A camera that is not heard of again
+    // for 200 ms stood. The middle one of the last nine, so one wild cast
+    // moves nothing, and two entries of the starting value until five casts
+    // are in.
     struct Learned {
         static constexpr size_t kept=9;
         static constexpr float start=.5f,most=2;
@@ -235,7 +249,7 @@ public:
         const float swing=known_?between(front_,camera.front):0;
         const float step=swing>0?swing:step_;
         if(cast.id!=seen_) {
-            seen_=cast.id;cast_=cast;next_=0;since_=ms;if(!(cast_.local[2]>0))next_=2;
+            seen_=cast.id;cast_=cast;next_=0;since_=ms;owed_=false;if(!(cast_.local[2]>0))next_=2;
             // Up to the report before this one: this one may already be the
             // frame that took the key.
             turned_=next_<2 && step_>=turning;
@@ -246,10 +260,10 @@ public:
                 castAge_=age_;castFrame_=frame_;
                 std::copy_n(way_,3,castWay_);
             }
-            // A report that only repeats the camera from before the key says
-            // nothing about where the game's camera went.
-            fresh_=swing>0;
         }
+        // A report that only repeats a camera stands for the moment that
+        // camera was first heard of.
+        const double heard=swing>0 || !known_?ms:stepAt_;
         ahead_=float(leadMs);age_=float(ageMs);frame_=float(frameMs);
         if(swing>0 || !known_) {
             if(known_) {for(int i=0;i<3;++i)way_[i]=camera.front[i]-front_[i];stepMs_=float(ms-stepAt_);}
@@ -257,8 +271,11 @@ public:
             std::copy_n(camera.front,3,front_);known_=true;
         }
         step_=step;
-        if(!seen_ || next_>=2)return;
-        if(ms-since_>200) {next_=2;return;}
+        if(!seen_ || (next_>=2 && !owed_))return;
+        if(ms-since_>200) {
+            if(owed_)learn(from_,ms);
+            next_=2;return;
+        }
         const auto world=[&](const float* position,const float* front,const float* up,float* out) {
             const float right[]{up[1]*front[2]-up[2]*front[1],up[2]*front[0]-up[0]*front[2],up[0]*front[1]-up[1]*front[0]};
             for(int i=0;i<3;++i)
@@ -272,16 +289,25 @@ public:
         for(int i=0;i<3;++i)turned+=(camera.front[i]-s.front[i])*(camera.front[i]-s.front[i]);
         const float metres=std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]);
         const float degrees=2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned)));
+        float short_=0;
+        if(turned_ && rate_>0) {
+            float along=0;
+            for(int i=0;i<3;++i)along+=(camera.front[i]-s.front[i])*castWay_[i];
+            short_=(along<0?-degrees:degrees)/rate_;
+            if(!next_) {
+                owed_=castFrame_>0;
+                from_=short_;fromAt_=heard;target_=ms+.5*castFrame_;
+            } else if(owed_ && swing>0) {
+                if(ms>target_)learn(short_,ms);
+                else {from_=short_;fromAt_=ms;}
+            }
+        }
+        if(next_>=2)return;
         if(turned_) {
             turn[next_].add(metres,degrees);
             if(rate_>0) {
-                float along=0;
-                for(int i=0;i<3;++i)along+=(camera.front[i]-s.front[i])*castWay_[i];
-                const float short_=(along<0?-degrees:degrees)/rate_;
                 need[next_].add(short_,0);
-                if(!next_) {made.add(castAhead_,0);first_=short_;}
-                else if(fresh_ && castFrame_>0)
-                    learned.add((castAhead_-castAge_+.5f*(first_+short_))/castFrame_);
+                if(!next_)made.add(castAhead_,0);
             }
         }
         lag[next_++].add(metres,degrees);
