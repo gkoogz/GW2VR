@@ -9,7 +9,7 @@ For the agent who takes over. This file gives the whole picture. The notes of th
 | Installed on the owner's PC | **0.9.51.5** (branch `keep/0.9.51.5`, commit 9e6d9a0) |
 | Next version | **0.9.51.6**, this branch. Code state 0a6f3e5, built with fresh shaders, NOT installed |
 | Tests of 0.9.51.6 | see section 2 |
-| Missing before it is installed | the rest of the tests, and a 9-minute rehearsal in the game: [1-late-image-rehearsal.md](docs/handover/1-late-image-rehearsal.md) |
+| Missing before it is installed | three failed tests explained, the rest of the tests, and a 9-minute rehearsal in the game: [1-late-image-rehearsal.md](docs/handover/1-late-image-rehearsal.md) |
 
 What the owner wants, in their own words: "my character certainly doesn't feel like he is updating at that rate. That's the key target for improvements", "system-wide speedups rather than mild blending and illusions", and "many users will be in Meta Quest headsets. And other brands as well. So the best optimizations will be universal." They asked for speed without lower resolution or game settings.
 
@@ -17,7 +17,21 @@ Their last session (Steam Frame over SteamVR, 90 Hz): 41 new headset pictures a 
 
 ## 2. Tests of 0.9.51.6
 
-INTERIM, 18:49: the full run was still going. 100 of 101 finished tests passed. Failed: `HeadThreadWorldSoftware`, one of the WorldTransition programs that fail from processor load; it still has to pass alone. The final result follows in a later commit.
+State 0a6f3e5, 25 December, 192 tests. The run was stopped at the owner's wish to wrap up, so it is NOT complete.
+
+- **Passed: 145**, among them Registration (the world hop), PoseBlend, FocusNotice and FocusNoticeSession, WalkAnchor.
+- **Failed: 3** (HeadThreadSoftware, HeadThreadWorldSoftware, LabSoftware).
+- **Not run on this state: 44** (BridgeSoftware, CanopyHardware, CompletionSignalHardware, EyeWarpSoftware, GapFillSoftware, HeadSampleSoftware, HeadThreadHudSoftware, HeldImageHardware, HudHardware, HudRaySoftware, IndexedHardware, LensMaskSoftware, OccludedSkySoftware, OverlapPendingScene, OverlapPlayerHardware, OverlapStrafeDelayed, OverlapVisiblePlayer, OverlapWorldTransitions, OverlayHardware, PlayerArmedSoftware, PlayerCaptureHardware, PlayerHeavyOutfitSoftware, PlayerHudSoftware, PlayerLiveHardware, PlayerLiveRawHardware, PlayerPendingHudSoftware, PlayerPipelineHardware, PlayerPipelineSoftware, PlayerSparseOutfitSoftware, PlayerStereoHardware, PlayerVisibleSoftware, PointerStereoHardware, PositionMapHardware, ProjectionSoftware, ReflectionSlopesHardware, ReflectionVisibilitySoftware, SharedLightSoftware, ShorelineSoftware, SkySteadyHardware, SkyTilesSoftware, StereoMotionHardware, WorldLedgerHardware, WorldTransitionSoftware, WorldTransitions).
+
+**Do not install 0.9.51.6 before the failures are explained.** The first three below failed twice, the second time alone on the PC:
+
+| Test | Message | What is known |
+|---|---|---|
+| `LabSoftware` | "No world for the order of pictures", both times | It is the new part for `late-image` (tests/LabTests.cpp, about line 1054), on the slow software device: no world within 20 s. The same program on the real card (`Lab`) passed on 03a3e22. Settle this first, because `late-image` runs in the owner's session |
+| `HeadThreadSoftware` | first "The report misses scenes of overtaken pairs", then "A scene was not shown after Depth Mode" | Concerns "Smooth head motion", experimental and off by default. Two different messages; GUESS: time limits on the software device |
+| `HeadThreadWorldSoftware` | failed twice, 50 s each | Same setting; one of the WorldTransition programs |
+
+NOT checked: whether 0.9.51.5 fails the same three. That comparison is the quickest next step: build `handover/0.9.51.5` and run these three alone. Logs on the owner's PC: `out/merged-test1-stopped.log`, `out/merged-solo-*.log`, `out/merged-quick.log`.
 
 Not covered by any test or flight:
 - The automatic change of the picture order together with dynamic resolution, in the real game.
@@ -42,7 +56,7 @@ Not covered by any test or flight:
 
 ## 4. Next steps, in this order
 
-1. **Finish the tests** (section 2). Run the WorldTransition and Hardware tests alone on a calm PC; they fail from processor load, in old versions too.
+1. **Explain the failed tests, then finish the rest** (section 2). First: do they fail in 0.9.51.5 too? Run the WorldTransition and Hardware tests alone on a calm PC; they fail from processor load, in old versions too.
 2. **Fly the rehearsal** with a rig build of this state. Main question: is anything visible when the order changes?
 3. **Install** only if both are clean. Keep 0.9.51.5 as the way back. Tell the owner beforehand that the "GPU" number jumps by a few ms every one to two minutes, and that 15 minutes with the world in view are needed.
 4. **Read that session's log** with `tools/measure/headset/order.py`. The table of outcomes and what to do for each is in [fixer1.md](docs/handover/fixer1.md).
