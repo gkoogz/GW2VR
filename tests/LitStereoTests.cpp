@@ -1817,7 +1817,11 @@ void mixedOutline(Fixture& f) {
         }
         return r;
     };
-    const bool before=vr::switches::cleanEdges.on();
+    const bool before=vr::switches::cleanEdges.on(),filter=vr::switches::steadyPicture.on();
+    // With the plain filter and with the steady one.
+    for(const bool smooth:{false,true}) {
+    LiveSwitch::set("steady-picture",smooth);
+    std::printf(smooth?"Steady filter. ":"Plain filter. ");
     double old=1e9,now=0;
     for(bool close:{false,true}) for(float shift:{0.f,.5f}) {
         const double a=look(0,close,shift,false).worst,b=look(0,close,shift,true).worst;
@@ -1836,11 +1840,12 @@ void mixedOutline(Fixture& f) {
                 "Change over half a pixel %.1f %.1f %.1f, before %.1f %.1f %.1f.\n",
                 off[1][1],off[1][2],off[1][3],off[0][1],off[0][2],off[0][3],
                 moves[1][1],moves[1][2],moves[1][3],moves[0][1],moves[0][2],moves[0][3]);
-    LiveSwitch::set("clean-edges",before);
-    f.frame=saved;
+    LiveSwitch::set("clean-edges",before);LiveSwitch::set("steady-picture",filter);
     expect(old>30,"The test does not show the dashes without the change");
     expect(now<=12,"A figure's outline lies on the wall behind him as bright dashes");
     for(int gap=1;gap<4;++gap) expect(off[1][gap]<=off[0][gap]+1 && moves[1][gap]<=moves[0][gap]+1,"The wall between leaves got worse");
+    }
+    f.frame=saved;
 }
 // The same from an eye beside the game camera, as in a headset: a near
 // figure hides 28 columns of a wall from the game and none of them from

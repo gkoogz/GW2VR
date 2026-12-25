@@ -26,7 +26,7 @@ inline LiveSwitch steadyPicture{"steady-picture"};
 // The game smooths its outlines. The first pixel of the ground beside a figure
 // already has some of his colour, but the depth of the ground, and lay on the
 // ground as a dashed outline of him wherever the eye sees past him.
-// On: the clean pixels next to it stand in for it. Works with steady-picture.
+// On: the clean pixels next to it stand in for it (MixedPixels.hlsli).
 // Off: it counts as ground, as before.
 inline LiveSwitch cleanEdges{"clean-edges"};
 // Remembered sky is kept without the colour curve the game lays over a finished
