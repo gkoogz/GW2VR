@@ -1672,7 +1672,17 @@ void unseenFacets(Fixture& f) {
 // Fine texture on a wall, seen with the eye's pixels on the game's texels and
 // half a texel beside them. It must keep its contrast in both places, or it
 // shimmers with every small movement of the head.
+// A switch for the length of one test, whatever the add-on ships with.
+struct SwitchFor {
+    const char* name;bool was{};
+    SwitchFor(const char* n,bool on):name(n) {
+        LiveSwitch::each([&](const char* other,bool now){if(!std::strcmp(other,n))was=now;});
+        expect(LiveSwitch::set(n,on),"No live switch of that name");
+    }
+    ~SwitchFor() {LiveSwitch::set(name,was);}
+};
 void steadyTexture(Fixture& f) {
+    const SwitchFor filter("steady-picture",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
@@ -1725,6 +1735,7 @@ void steadyTexture(Fixture& f) {
 // An earlier view knew a shadow on a wall, up to a post standing at a slant.
 // Now the wall is hidden. The remembered shadow must end in a soft line.
 void rememberedEdge(Fixture& f) {
+    const SwitchFor memory("light-memory",true);
     const auto saved=f.frame;
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
