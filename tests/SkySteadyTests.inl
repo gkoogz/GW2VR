@@ -627,6 +627,64 @@ void pastThePlayer(SteadySky& s) {
     expect(open.holes==0 && open.step<=4,"A black hole in the outline of the player over a chasm");
     expect(room.lit==0,"Far background was made up below the horizon without a chasm");
 }
+// A tower stands in the game picture. The eye has nothing on those rays (it
+// stands elsewhere, or the tower is not drawn for it), so it sees the sky
+// behind the tower, which the game camera has never seen. That sky should go
+// on from the clouds around it, with no patch in the outline of the tower.
+void skyBehindATower(SteadySky& s) {
+    const SteadySky::Paint clouds=[](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2]),b=std::asin(d[1]);
+        const float n=std::sin(a*9)*std::sin(b*11)*25+std::sin(a*31+b*23)*14;
+        c[0]=130+n;c[1]=155+n;c[2]=195+n*.6f;
+    };
+    auto& f=s.f;
+    // 17 degrees to either side, 26 degrees high, with a cornice.
+    auto tower=[](const float* d) {
+        const float a=std::abs(std::atan2(d[0],d[2])),b=std::asin(d[1]);
+        return a<.3f && b<(a<.22f?.45f:.38f);
+    };
+    int step[2]{};
+    double contrast[2]{};
+    size_t empty=0;
+    for(int with=0;with<2;++with) {
+        s.restart();
+        Image m;
+        for(int i=0;i<25;++i) {
+            s.look(0,0,&clouds);
+            const auto& v=f.frame.info;
+            if(with) for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                const float a=((x+.5f)/W*2-1)*v.lens.tanX,b=(1-(y+.5f)/H*2)*v.lens.tanY;
+                float d[3]{a,b,1};
+                const float n=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+                for(float& k:d) k/=n;
+                if(tower(d)) {f.rgb[y*W+x]=0xff283c5au;f.depth[y*W+x]=.04f;}
+            }
+            f.upload();
+            ++f.frame.info.sequence;f.frame.info.capturedMs+=40;
+            // Five metres in front of the camera, past the tower, looking up a little.
+            auto e=pose();e.position[2]=-5;
+            e.orientation[0]=std::sin(.125f);e.orientation[3]=std::cos(.125f);
+            m=f.render(e,s.none,true,true,W,H,false,true,nullptr,false,nullptr,false,true);
+        }
+        step[with]=skySteps(m,60,205);
+        // What is left of the clouds inside the outline of the tower.
+        double sum=0,square=0;
+        for(UINT y=125;y<200;++y) for(UINT x=215;x<285;++x) {
+            const double g=SteadySky::green(m,x,y);
+            sum+=g;square+=g*g;
+        }
+        constexpr double n=75*70;
+        contrast[with]=std::sqrt(std::max(0.,square/n-sum/n*sum/n));
+        // The empty eye is cyan: black in the game.
+        if(with) for(UINT y=215;y<H;++y) for(UINT x=0;x<W;++x) empty+=(m.at(x,y)&255)<40 && SteadySky::green(m,x,y)>200;
+        saveSky(m,with?"tower":"tower-none");
+    }
+    std::printf("Sky behind a tower that only the game camera sees: contrast of the clouds inside its outline %.1f, of the same sky without the tower %.1f; largest step between neighbouring pixels %d and %d; %zu pixels of the ground behind it left empty.\n",contrast[1],contrast[0],step[1],step[0],empty);
+    // Not cured: a soft patch in the outline of the tower lies inside the
+    // clouds, as in the game on 24 December, and the ground behind the tower
+    // is empty. The limit only keeps a line from forming along the outline.
+    expect(step[1]<=8,"The outline of a tower in the game picture is a line in the sky behind it");
+}
 void steadySky(Fixture& f,bool full) {
     const auto saved=f.frame;
     SteadySky s(f);
@@ -643,6 +701,7 @@ void steadySky(Fixture& f,bool full) {
     run([&]{skyLeftBehind(s);});
     run([&]{skySweptTwice(s);});
     run([&]{cloudsAtPictureEdge(s);});
+    run([&]{skyBehindATower(s);});
     run([&]{behindAfterTurn(s);});
     run([&]{pastThePlayer(s);});
     run([&]{nearThingsBeside(s,1);});
