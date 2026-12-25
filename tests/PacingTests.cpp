@@ -8,6 +8,7 @@
 #include "EarlyFlush.h"
 #include "CornerLight.h"
 #include "FirstUse.h"
+#include <cstdio>
 #include <string>
 #include <iostream>
 namespace {
@@ -180,6 +181,81 @@ bool boundedWait() {
     }
     return true;
 }
+// The owner's session of 24 December, 11:53, as a model: 90 Hz, every pair
+// takes two refreshes, xrBeginFrame returns after 4.8 ms, preparing and
+// recording take 4.05 ms, so the runtime holds each pair for about 13 ms. A
+// scene arrives every 60 ms, its import costs the headset thread 3.1 ms and
+// its builder then needs 'build' ms; the eyes can use it from the first pair
+// prepared after that. 'mixed': the runtime takes every fourth pair after
+// one refresh. 'quickFrom': from that pair on it takes every pair after one.
+struct HeldPairs {
+    unsigned early{},after{},late{};
+    double wait{}; // mean ms from a scene's arrival to the pair that uses it
+};
+HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30) {
+    vr::ImportWindow q;
+    HeldPairs r;
+    const double period=1000./90,begin=4.8,draw=4.05,cost=3.1;
+    double free=1000,now=1000.3,scene=1010,ready=0,arrived=0,sum=0;
+    unsigned used=0;
+    float upload=0;
+    bool building=false;
+    for(int i=0;i<4000;++i) {
+        now+=begin;
+        if(building && ready<=now) {sum+=now-arrived;++used;building=false;}
+        now+=draw;
+        const double rendered=now;
+        const bool open=q.open(4,now,float(period),float(draw),upload);
+        upload=0;
+        float launch=0,held=0;
+        if(open && !building) {
+            const double end=q.until(now);
+            if(scene>now && scene<=end)now=scene;
+            held=float(now-rendered);
+            if(scene<=now) {
+                arrived=scene;scene+=60;
+                now+=cost;launch=upload=float(cost);
+                ready=now+build;building=true;++r.early;
+            }
+        }
+        const double called=now,next=free+((mixed && i%4==3) || i>=quickFrom?period:2*period);
+        if(called>next) {++r.late;free=called;}
+        else free=next;
+        now=free+.3;
+        q.finish(now,float(now-called),launch,held);
+        if(!building && scene<=now) {
+            arrived=scene;scene+=60;
+            now+=cost;upload=float(cost);
+            ready=now+build;building=true;++r.after;
+        }
+    }
+    r.wait=used?sum/used:0;
+    return r;
+}
+bool steadyBlock() {
+    if(!vr::LiveSwitch::set("steady-import",false))return false;
+    const auto before=heldPairs(false,8),beforeMixed=heldPairs(true,8),beforeQuick=heldPairs(false,4);
+    const auto beforeQuicker=heldPairs(false,8,2000);
+    if(!vr::LiveSwitch::set("steady-import",true))return false;
+    const auto nowQuicker=heldPairs(false,8,2000);
+    const auto now=heldPairs(false,8),nowMixed=heldPairs(true,8),nowQuick=heldPairs(false,4);
+    std::printf("steady block, builder 8 ms: early imports %u of %u -> %u of %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                before.early,before.early+before.after,now.early,now.early+now.after,before.wait,now.wait,before.late,now.late);
+    std::printf("steady block, builder 4 ms: early imports %u -> %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                beforeQuick.early,nowQuick.early,beforeQuick.wait,nowQuick.wait,beforeQuick.late,nowQuick.late);
+    std::printf("mixed runtime: early imports %u -> %u, late pairs %u -> %u, arrival to use %.1f -> %.1f ms\n",
+                beforeMixed.early,nowMixed.early,beforeMixed.late,nowMixed.late,beforeMixed.wait,nowMixed.wait);
+    // Before: a block of 1.17 refreshes never opened the window.
+    if(before.early || before.late)return false;
+    // Now most scenes start their builder inside the block, no pair is late
+    // for it, and a scene is in the eyes at least 8 ms sooner on average.
+    if(now.late || now.early*2<=now.early+now.after || !(now.wait<before.wait-8))return false;
+    if(nowQuick.late || nowQuick.wait>beforeQuick.wait+.5)return false;
+    // The runtime gets quicker for good: one pair late at most, then shut.
+    if(nowQuicker.late>beforeQuicker.late+1)return false;
+    // A runtime that takes some pairs at once keeps the window shut.
+    return !nowMixed.early && nowMixed.late==beforeMixed.late;
+}
 // Speed changes a rig can switch while the game runs. All start on.
 bool liveSwitches() {
     std::string names;
@@ -279,6 +355,7 @@ int main() {
     if(!worldPace())return 37;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
+    if(!steadyBlock())return 48;
     if(!stepTimes())return 36;
     if(!liveSwitches())return 46;
     if(!firstUseStart())return 47;
