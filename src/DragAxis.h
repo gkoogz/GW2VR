@@ -1811,6 +1811,7 @@ inline BOOL WINAPI gameCursor(LPPOINT point) {
 // add-on. If the last free hover is stale, let GW2 read the correction
 // first through its normal pre-dispatch queue, without a frame timer.
 inline bool actionEdge(HWND w,MSG& event) noexcept {
+    if(event.message==WM_KEYUP)keyTap.up(event.wParam,GetTickCount64());
     if(!actions.gameplay || !worldPointer || !PointerAction::eligible(event) ||
        (event.message==WM_KEYDOWN && (event.lParam&(LPARAM(1)<<30))) ||
        !active(w) || manualDrag || turning() || physicalButtons || pickDue ||
@@ -1877,6 +1878,7 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
         const unsigned id=++actions.starts;
+        keyTap.down(event.wParam,now);
         // A held key goes out with a newer pixel than this one.
         if(!wait)castView=CastView{id,ground.source,{ground.local[0],ground.local[1],ground.local[2]}};
     }

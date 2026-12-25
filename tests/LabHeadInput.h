@@ -62,6 +62,7 @@ struct HeadInputWindows {
     static bool canFinish(HWND w) {return axis::grip.canFinish(w);}
     static void finish(int direction) {axis::grip.finish(axis::gameWindow.load(),direction);}
     static unsigned pointerSequence() {return axis::actions.refreshes.load();}
+    static bool keyTap() {return axis::keyTap.holds(now());}
     static bool targeting(HWND w) {return axis::settleDue || axis::actions.current(w,now());}
     // A ring that waits for a click is treated as an open menu: no new camera
     // press, and no look at the picture for a place to press either.
@@ -711,6 +712,9 @@ public:
                 if(manualTurn) {++resumed;manualTurn=false;}
                 status="Game menu open.";return;
             }
+            // The release of a tapped skill key would take the press away
+            // again a moment later. Have the place to press ready instead.
+            if(!gripping && Platform::keyTap()) {needPatch=true;status="Aiming.";return;}
             if(!allowed) {
                 needPatch=now>=nextPatch;
                 status="Waiting for clear world pixels.";return;

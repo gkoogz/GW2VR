@@ -1003,6 +1003,11 @@ struct Addon {
                             ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
+                    if(const auto& k=axis::keyTap;k.keys) {
+                        snprintf(msg,sizeof msg,"Key taps. Skill keys %u. The head camera waited for the key to come up %u times, it came up within %u ms %u times, keys held as a rule and not waited for %u.",
+                            k.keys.load(),k.waited.load(),unsigned(axis::KeyTap::limit),k.released.load(),k.known.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     if(castDrift.lag[0].count) {
                         const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
                         snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
