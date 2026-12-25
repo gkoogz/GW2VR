@@ -112,7 +112,9 @@ inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
 // last report was forgotten, the camera the draws agree on was refused, and the
 // whole world stood 17 to 23 cm further along his way. On: a way that his speed
 // and the time since the last report explain keeps that report, for the world.
-inline LiveSwitch doubleReport{"double-report",false};
+// Flown in build 020, 25 December, 10 m/s: 21 of 49 and 11 of 47 new worlds off
+// by up to 20 cm without it, 0 of 47 and 0 of 46 with it (largest 1.7 cm).
+inline LiveSwitch doubleReport{"double-report"};
 // The same for his poses, which ask for themselves. Apart, to see what each does.
 inline LiveSwitch doubleReportPoses{"double-report-poses",false};
 } // namespace switches
