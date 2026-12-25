@@ -106,10 +106,12 @@ public:
         std::nth_element(sorted.begin(),sorted.begin()+n/2,sorted.begin()+n);
         return sorted[n/2];
     }
-    // One repeated report can be a late one, and its age counts as well.
-    // A second one means that the camera has stopped.
+    // One repeated report can be a late one or a camera that has just
+    // stopped: its age alone, half the error in either case. A whole frame
+    // on top of it put the pixel two steps past a camera that stood. A
+    // second one means that the camera has stopped.
     double lead(unsigned frames) const noexcept {
-        return frames && repeats_<2 ? frames*frameMs()+(sampleMs_-lastMs_) : 0;
+        return !frames || repeats_>1 ? 0 : repeats_ ? sampleMs_-lastMs_ : frames*frameMs();
     }
     Camera at(double leadMs) const noexcept {
         auto out=last_;
@@ -138,8 +140,8 @@ class CastDrift {
     static constexpr size_t kept=64;
     CastView cast_{};
     unsigned seen_{},next_{};
-    double since_{};
-    float front_[3]{},step_{};
+    double since_{},stepAt_{};
+    float front_[3]{},step_{},way_[3]{},castWay_[3]{},stepMs_{},rate_{},ahead_{},castAhead_{};
     bool known_{},turned_{};
     static float between(const float* a,const float* b) noexcept {
         float d=0;
@@ -167,11 +169,17 @@ public:
             return v[n/2];
         }
     } lag[2],before,turn[2];
+    // For the casts made while it turned, in milliseconds of the turn before
+    // the key: how much further ahead the pixel's camera would have had to
+    // be to meet the next camera and the one after (below zero: it was too
+    // far ahead), and how far ahead it was made. need + made is the lead
+    // that would have been right, whatever the lead in use.
+    Lag need[2],made;
     // Figures from here on only, for a before and after in one session. A
     // cast already counted stays counted.
     void restart() noexcept {const auto seen=seen_;*this={};seen_=seen;next_=2;}
     // Once per game frame, with the camera as reported.
-    void sample(const CastView& cast,const good_render::Camera& camera,double ms) noexcept {
+    void sample(const CastView& cast,const good_render::Camera& camera,double ms,double leadMs=0) noexcept {
         // The last step that moved: a report can repeat a camera.
         const float swing=known_?between(front_,camera.front):0;
         const float step=swing>0?swing:step_;
@@ -180,9 +188,19 @@ public:
             // Up to the report before this one: this one may already be the
             // frame that took the key.
             turned_=next_<2 && step_>=turning;
-            if(turned_)before.add(0,step_);
+            if(turned_) {
+                before.add(0,step_);
+                // The field under the key was made a frame ago, with that lead.
+                rate_=stepMs_>0 && stepMs_<=120?step_/stepMs_:0;castAhead_=ahead_;
+                std::copy_n(way_,3,castWay_);
+            }
         }
-        if(swing>0 || !known_) {std::copy_n(camera.front,3,front_);known_=true;}
+        ahead_=float(leadMs);
+        if(swing>0 || !known_) {
+            if(known_) {for(int i=0;i<3;++i)way_[i]=camera.front[i]-front_[i];stepMs_=float(ms-stepAt_);}
+            stepAt_=ms;
+            std::copy_n(camera.front,3,front_);known_=true;
+        }
         step_=step;
         if(!seen_ || next_>=2)return;
         if(ms-since_>200) {next_=2;return;}
@@ -199,7 +217,15 @@ public:
         for(int i=0;i<3;++i)turned+=(camera.front[i]-s.front[i])*(camera.front[i]-s.front[i]);
         const float metres=std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]);
         const float degrees=2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned)));
-        if(turned_)turn[next_].add(metres,degrees);
+        if(turned_) {
+            turn[next_].add(metres,degrees);
+            if(rate_>0) {
+                float along=0;
+                for(int i=0;i<3;++i)along+=(camera.front[i]-s.front[i])*castWay_[i];
+                need[next_].add((along<0?-degrees:degrees)/rate_,0);
+                if(!next_)made.add(castAhead_,0);
+            }
+        }
         lag[next_++].add(metres,degrees);
     }
 };

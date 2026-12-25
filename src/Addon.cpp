@@ -259,9 +259,9 @@ struct Addon {
         auto panels=settings.gameHud && wantsHud() ? hud.current(now,rig.generation).layout:nullptr;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
-        castDrift.sample(axis::castView.load(),world.camera,ms);
         aimAhead.sample(ms,world.camera,rig.generation);
         const double lead=aimAhead.lead(AimLead::frames(settings.aimLead,switches::aimAhead.on()));
+        castDrift.sample(axis::castView.load(),world.camera,ms,lead);
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
@@ -1045,6 +1045,12 @@ struct Addon {
                                 b.count,b.median(b.degrees),b.peakDegrees,t.median(t.metres),t.median(t.degrees),t.peakMetres,
                                 u.median(u.metres),u.median(u.degrees),u.peakMetres);
                             api->Log(LOGL_INFO,title,msg);
+                            if(const auto& q=castDrift.need[0];q.count) {
+                                const auto& r=castDrift.need[1];const auto& m=castDrift.made;
+                                snprintf(msg,sizeof msg,"Cast lead. Casts %u. In ms of the turn before the key: to meet the next camera the pixel's camera would have had to be a median of %.0f further ahead, to meet the one after %.0f. It was made %.0f ahead. A game frame is %.1f.",
+                                    q.count,q.median(q.metres),r.median(r.metres),m.median(m.metres),aimAhead.frameMs());
+                                api->Log(LOGL_INFO,title,msg);
+                            }
                         }
                     }
                     if(a.unavailable) {

@@ -136,6 +136,30 @@ void repeats() {
     }
     REQUIRE(on<off*.35);
 }
+// A camera that stops dead from a steady turn: how far from it is the
+// pixel's camera in the frames after. One step in the first, none after.
+void stopped() {
+    constexpr double frame=28;
+    const auto off=[](const Camera& a,const Camera& b) {
+        float d=0;
+        for(int i=0;i<3;++i)d+=(a.front[i]-b.front[i])*(a.front[i]-b.front[i]);
+        return 2*std::asin(.5f*std::sqrt(d))/rad/std::cos(.42f);
+    };
+    for(unsigned frames:{1u,2u}) {
+        AimLead lead;
+        const double step=60*frame*.001;
+        for(int i=0;i<=20;++i)lead.sample(i*frame,view(i*step*rad,-.42,2100,-1400),3);
+        const auto rest=view(20*step*rad,-.42,2100,-1400);
+        REQUIRE(std::abs(off(lead.at(lead.lead(frames)),rest)-frames*step)<.02);
+        lead.sample(21*frame,rest,3);
+        const double first=off(lead.at(lead.lead(frames)),rest);
+        lead.sample(22*frame,rest,3);
+        const double second=off(lead.at(lead.lead(frames)),rest);
+        std::printf("Stop from 60 deg/s with %u frame%s ahead: %.2f deg past the camera in the first frame it stands, %.2f in the next.\n",
+                    frames,frames>1?"s":"",first,second);
+        REQUIRE(std::abs(first-step)<.03 && second<.03);
+    }
+}
 void limits() {
     const auto moving=[](AimLead& lead) {
         for(int i=0;i<12;++i)lead.sample(i*25.,along({80,6,0},i*.025),3);
@@ -229,9 +253,27 @@ void drift() {
     repeat.sample({1,PointerCamera::capture(from),{0,0,20}},view(41*rad,-.4,2100,-1400),96);
     repeat.sample({2,PointerCamera::capture(from),{0,0,20}},view(42*rad,-.4,2100,-1400),108);
     REQUIRE(repeat.lag[0].count==1 && repeat.before.count==1 && repeat.before.peakDegrees<1);
+    // In time: the four turning casts above met the next camera 25 ms of
+    // turn on and the one after 50 ms on (the fifth 75 and 150), with no
+    // lead in use.
+    const auto& q=log.need[0];const auto& r=log.need[1];
+    REQUIRE(q.count==4 && r.count==4 && log.made.count==4 && !log.made.median(log.made.metres));
+    REQUIRE(std::abs(q.median(q.metres)-25)<.2f && std::abs(r.median(r.metres)-50)<.4f);
+    // A pixel made 50 ms ahead for a camera that turned on for one frame of
+    // 25 ms and then stood: 25 ms too far, twice. After a rest no figure.
+    CastDrift past;
+    for(int i=0;i<6;++i)past.sample({},view(i*rad,-.4,2100,-1400),i*25.,50);
+    const CastView led{1,PointerCamera::capture(view(7*rad,-.4,2100,-1400)),{0,0,20}};
+    past.sample(led,view(6*rad,-.4,2100,-1400),150,50);past.sample(led,view(6*rad,-.4,2100,-1400),175,0);
+    REQUIRE(past.need[0].count==1 && std::abs(past.need[0].median(past.need[0].metres)+25)<.2f &&
+            std::abs(past.need[1].median(past.need[1].metres)+25)<.2f && past.made.median(past.made.metres)==50);
+    CastDrift slow;
+    for(int i=0;i<3;++i)slow.sample({},view(i*rad,-.4,2100,-1400),i*200.);
+    slow.sample({1,PointerCamera::capture(from),{0,0,20}},view(3*rad,-.4,2100,-1400),600);
+    REQUIRE(slow.before.count==1 && !slow.need[0].count);
 }
 } // namespace
 int main() {
-    unchanged();accuracy();released();repeats();limits();drift();
+    unchanged();accuracy();released();repeats();stopped();limits();drift();
     std::puts("PASS: 0 changes nothing, 1 follows a game that is one frame late, stops, cuts, noise, limits and the cast log.");
 }
