@@ -4,6 +4,7 @@
 #include "StereoGpuTime.h"
 #include <array>
 #include <cmath>
+#include <cstring>
 
 using namespace vr;
 using Microsoft::WRL::ComPtr;
@@ -153,11 +154,89 @@ static void quietParts(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(!meter.takeParts().pairs,"Stage window did not restart");
 }
 
+// Known times. The game draws 30 pictures a second of 20 ms each, and our eyes
+// go in between: 8 ms inside every picture and 4 ms after it.
+static void shares() {
+    const auto close=[](float a,float b){return std::abs(a-b)<.01f*std::max(1.f,std::abs(b));};
+    CardLedger ledger;
+    constexpr double period=1000./30,start=7.e8; // a card that runs since eight days
+    for(unsigned i=0;i<150;++i) {
+        const double t=start+period*i;
+        CardLedger::Span g;
+        g.from=t;g.to=t+20;g.issued=t-500;g.kind=i%3==0?CardShare::World:CardShare::Full;
+        if(!g.kind) g.to+=2;
+        if(i%8==0) {g.marks=15;g.mark={t+6,t+15,t+18,g.to};}
+        ledger.add(false,g);
+        CardLedger::Span e;
+        e.from=t+5;e.to=t+13;e.issued=t-495;ledger.add(true,e);
+        e.from=t+25;e.to=t+29;e.issued=t-480;ledger.add(true,e);
+        // The windows are drawn on a second thread, partly at the same time.
+        e.from=t+26;e.to=t+28;ledger.add(true,e);
+    }
+    const auto r=ledger.take();
+    char line[640];r.describe(line,sizeof line,1);std::puts(line);
+    expect(r.shared && r.pictures==150 && r.count[0]==50 && r.count[1]==100 && !r.count[2],"Pictures were lost");
+    expect(close(r.each[1],12) && close(r.each[0],14) && close(r.picture,12+2/3.f) && close(r.longest,14),"The eyes count as the game's time");
+    expect(std::abs(r.eyes-360)<3 && std::abs(r.game-380)<3 && std::abs(r.neither-260)<4,"A second is divided wrongly");
+    // The eyes take 1 ms of the first part and 7 of the second.
+    expect(close(r.part[0],5) && close(r.part[1],2) && close(r.part[2],3),"The parts do not leave out the eyes");
+    expect(ledger.take().pictures==0,"The window did not restart");
+    // Devices with clocks of their own can't be laid over each other.
+    for(unsigned i=0;i<20;++i) {
+        CardLedger::Span g;g.from=start+30*i;g.to=g.from+20;g.issued=30*i;ledger.add(false,g);
+        g.from=30*i+5;g.to=g.from+8;g.issued=30*i;ledger.add(true,g);
+    }
+    const auto apart=ledger.take();
+    expect(!apart.shared && close(apart.picture,20) && !apart.eyes,"Two clocks were mixed");
+    // Neighbouring ticks stay apart after months of running.
+    expect(CardLedger::ms(90000000000001ull,10000000)>CardLedger::ms(90000000000000ull,10000000),"Ticks were rounded away");
+}
+// The game's device and ours, by turns, each waiting for the other to be done.
+static void twoDevices(bool warp) {
+    struct One {ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<ID3D11Texture2D> a,b;ComPtr<ID3D11Query> done;} one[2];
+    for(auto& o:one) {
+        expect(test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&o.dev,&o.ctx),"Second device");
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=512;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=d.ArraySize=d.MipLevels=1;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        const D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+        expect(SUCCEEDED(o.dev->CreateTexture2D(&d,nullptr,&o.a)) && SUCCEEDED(o.dev->CreateTexture2D(&d,nullptr,&o.b)) &&
+               SUCCEEDED(o.dev->CreateQuery(&q,&o.done)),"Second device targets");
+    }
+    cardLedger.clear();
+    CardStamps stamps[2]{CardStamps(false),CardStamps(true)};
+    const double began=CardStamps::now();
+    constexpr unsigned n=24;
+    for(unsigned i=0;i<n;++i) for(unsigned k=0;k<2;++k) {
+        auto& o=one[k];
+        stamps[k].begin(o.ctx.Get());
+        for(unsigned j=0;j<12;++j) o.ctx->CopyResource(o.b.Get(),o.a.Get());
+        stamps[k].end();
+        o.ctx->End(o.done.Get());o.ctx->Flush();
+        BOOL ready=FALSE;
+        for(unsigned w=0;w<2000 && !ready;++w) if(o.ctx->GetData(o.done.Get(),&ready,sizeof ready,0)!=S_OK) {ready=FALSE;Sleep(1);}
+        expect(ready!=FALSE,"Two devices timeout");
+    }
+    const double real=CardStamps::now()-began;
+    for(unsigned k=0;k<2;++k) {stamps[k].begin(one[k].ctx.Get());stamps[k].end();}
+    const auto r=cardLedger.take();
+    char line[640];r.describe(line,sizeof line,2);std::puts(line);
+    std::printf("Two devices by turns: %u and %u of %u measured, %s clock, %.1f ms on it in %.1f ms.\n",r.pictures,r.pairs,n,r.shared?"one":"no common",1000*r.seconds,real);
+    expect(r.pictures+r.pairs+r.missed>=2*n-2 && r.pictures>=n/2 && r.pairs>=n/2,"Stretches were lost");
+    expect(r.shared,"The two devices have no common clock");
+    // Each waited for the other, so nothing can overlap, and all of it fits.
+    expect(1000*r.seconds<real+5 && r.game+r.eyes<=1001,"The common clock runs wrong");
+}
+
 int main(int argc,char** argv) try {
-    const bool warp=test::software(argc,argv);
+    // On the real card, but without the paced ten seconds of work.
+    const bool clocks=argc==2 && !std::strcmp(argv[1],"--clocks");
+    const bool warp=!clocks && test::software(argc,argv);
+    shares();
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     if(!test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&dev,&ctx))return 77;
+    twoDevices(warp);
+    if(clocks) return 0;
     probe(dev.Get(),ctx.Get(),warp);
     if(warp)quietParts(dev.Get(),ctx.Get());
     return 0;
