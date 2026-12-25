@@ -69,5 +69,10 @@ inline LiveSwitch nativeEffects{"native-effects"};
 // moving when the game shows only four to ten poses a second. Off: every way
 // is played in at most 100 ms and he stands until the next pose, as before.
 inline LiveSwitch longGlide{"long-glide"};
+// A pose whose draws are of the last camera report, or of a tick between it
+// and this one, is seated by where he stood then: his feet are set back by
+// the rest of his own way, also upward. Off: by the feet of this report, as
+// before, which lets him hop for that one pose while he jumps or falls.
+inline LiveSwitch feetWithDraws{"feet-with-draws"};
 } // namespace switches
 } // namespace vr

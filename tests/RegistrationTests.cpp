@@ -288,9 +288,14 @@ void running() {
 // in every frame, as it does in the headset.
 void jumping() {
     const auto old=avatar;
-    unsigned between=0,missed=0,aligned=0,beside=0,flagged=0;
+    unsigned between=0,missed=0,aligned=0,beside=0,flagged=0,last=0;
     float worst=0,largest=0;
-    for(bool turning:{false,true}) for(float rate:{30.f,40.f,60.f}) {
+    // How far the feet a pose is seated by are from where its draws show him:
+    // as reported, as registered, and as registered with the switch off.
+    float reportedFeet=0,seatedFeet=0,oldFeet=0,turnedFeet=0;
+    unsigned turned=0;
+    for(bool fix:{false,true}) for(bool turning:{false,true}) for(float rate:{30.f,40.f,60.f}) {
+        LiveSwitch::set("feet-with-draws",fix);
         Scene data;
         auto feed=std::make_shared<AnimationFeed>();
         auto approx=clip;
@@ -311,9 +316,12 @@ void jumping() {
         };
         for(int i=0;i<300;++i) {
             // Every third picture was drawn part of the way, and every
-            // seventh of those 3 cm beside it.
-            const bool part=i>20 && i%3==1,off=part && !turning && i%7==0;
-            auto truth=view(part?float(i)-.6f:float(i));
+            // seventh of those 3 cm beside it. Some of the others were drawn
+            // with the whole last report.
+            const bool part=i>20 && i%3==1,off=part && !turning && i%7==0,whole=i>20 && i%3==2 && i%4==0;
+            const float drawn=part?float(i)-.6f:whole?float(i)-1.f:float(i);
+            auto truth=view(drawn);
+            const float body=avatar.position[1];
             if(off) (Point::read(truth.position)+Point{.03f,0,0}).write(truth.position);
             const auto reported=view(float(i));
             const auto measured=history.finish(avatar,1.+1000.*dt*i,&reported);
@@ -327,27 +335,48 @@ void jumping() {
             }
             const auto stats=feed->registerView(f);
             expect(!measured.moving && !Point::read(measured.step).norm2(),"The jump fixture measured a step");
+            if(!fix) {
+                // As before: the pose is taken, his feet are those of the report.
+                if(f.registered && (part || whole) && !off) oldFeet=std::max(oldFeet,std::abs(f.player.position[1]-body));
+                continue;
+            }
             if(off) {
                 expect(!f.registered && !stats.corrected,"A view beside the camera's way was taken for the camera");
                 ++beside;continue;
             }
-            if(!part) {
+            if(!part && !whole) {
                 expect(f.registered && !stats.corrected,"Changed an aligned frame during a jump");
+                expect(f.player.position[1]==measured.position[1],"Moved the feet of an aligned frame");
                 ++aligned;continue;
             }
             if(apart<.012f) continue; // within what a standing camera may be off
-            ++between;largest=std::max(largest,apart);
-            if(!f.registered || f.conflict || !stats.corrected) {++missed;continue;}
+            if(whole) {
+                expect(f.registered && stats.corrected,"A pose drawn with the last camera report of a jump was withheld");
+                ++last;
+            } else {
+                ++between;largest=std::max(largest,apart);
+                if(!f.registered || f.conflict || !stats.corrected) {++missed;continue;}
+            }
+            reportedFeet=std::max(reportedFeet,std::abs(measured.position[1]-body));
+            const float feet=std::sqrt((Point::read(f.player.position)-Point{measured.position[0],body,measured.position[2]}).norm2());
+            // A camera that turns explains a small way by itself, as it always did.
+            if(stats.behind) seatedFeet=std::max(seatedFeet,feet);
+            else {expect(turning,"A camera that stands explained a way by its turn");++turned;turnedFeet=std::max(turnedFeet,feet);}
+            if(whole) continue;
             flagged+=stats.travel.segment && stats.travel.previous;
             if(!turning) expect(stats.travel.segment && stats.travel.previous,"No telemetry for a camera between two reports");
             worst=std::max(worst,std::sqrt((Point::read(f.camera.position)-Point::read(truth.position)).norm2()));
         }
     }
     avatar=old;
+    LiveSwitch::set("feet-with-draws",true);
     std::printf("Jumping: %u pictures drawn between two camera reports, up to %.3f m from the report. Refused %u. Camera off by at most %.6f m, %u explained by the two reports. Aligned %u, beside the way and refused %u.\n",
                 between,largest,missed,worst,flagged,aligned,beside);
-    expect(between>120 && beside>20 && aligned>800,"The jump fixture is empty");
+    std::printf("Jumping: the feet such a pose is seated by, from where its draws show him: %.4f m (as reported %.3f m, with the switch off %.3f m). %u more drawn with the whole last report. Explained by the camera's turn alone %u, feet %.4f m.\n",
+                seatedFeet,reportedFeet,oldFeet,last,turned,turnedFeet);
+    expect(between>120 && beside>20 && aligned>800 && last>30,"The jump fixture is empty");
     expect(!missed && worst<.002f,"A pose drawn between two camera reports of a jump was withheld");
+    expect(reportedFeet>.08f && oldFeet>.08f && seatedFeet<.004f && turnedFeet<.004f,"A pose drawn before the camera report is seated by the feet of the report");
 }
 // Keep the desk heading independent of a circling headset during a right
 // hold. A delayed camera report isn't always exactly one player step off.

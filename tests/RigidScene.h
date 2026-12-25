@@ -336,11 +336,13 @@ struct ViewRegistration {
         // the straight-step model. The independently reported last view
         // must agree in position *and* rotation with this packet's own
         // world matrices. A previous camera never replaces current data.
-        const bool prior=!plausibleArm && wide && previous && previous->valid &&
-             !pose.agrees(reported,.00004f,.004f) &&
-             nearPoint(pose.p,Point::read(previous->p),.002f) &&
+        const bool earlier=wide && previous && previous->valid && !pose.agrees(reported,.00004f,.004f);
+        const bool last=earlier && nearPoint(pose.p,Point::read(previous->p),.002f) &&
              nearPoint(pose.z,Point::read(previous->forward),.00004f) &&
              nearPoint(pose.y,Point::read(previous->up),.00004f);
+        const bool prior=!plausibleArm && last;
+        // His step already explained these draws: the walk, left as it was.
+        const bool walked=plausibleArm && translated;
         // The camera also moves without a step of his: he jumps on the spot,
         // it settles after he stopped, or the wheel moves it. A step is a way
         // along the ground only. A render tick between two camera reports
@@ -353,7 +355,7 @@ struct ViewRegistration {
         // all.
         float part=0;
         bool between=false;
-        if(swept && !plausibleArm && !prior && wide && previous && previous->valid && !pose.agrees(reported,.00004f,.004f)) {
+        if(swept && earlier && !last && !walked) {
             const auto from=Point::read(previous->p),way=reported.p-from;
             const auto front=Point::read(previous->forward),up=Point::read(previous->up);
             const auto turnFront=reported.z-front,turnUp=reported.y-up;
@@ -380,7 +382,14 @@ struct ViewRegistration {
         stats.travel.previous=prior || between;
         stats.corrected=1;
         stats.refusal=0;
-        (between ? step*(part-1.f) : prior ? step*-1.f : translated ? other-pivot-shift : Point{}).write(stats.pivot);
+        // The draws of a tick between two reports, or of the last one, show
+        // him where he was then: back by the rest of his own way, a jump or
+        // a fall included. The camera was told apart by its own report, so
+        // this is his place in these draws and not a guess along a step.
+        // Also where a turn of the camera would have explained them alone:
+        // the head turns it a little in every frame.
+        stats.behind=between || (last && !walked);
+        (stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);

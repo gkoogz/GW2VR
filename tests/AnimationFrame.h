@@ -3,6 +3,7 @@
 #include "DrawCamera.h"
 #include "PlayerGeometry.h"
 #include "PoseJournal.h"
+#include "LiveSwitch.h"
 #include <atomic>
 #include <memory>
 
@@ -520,6 +521,13 @@ struct AnimationFeed {
             measured=pose;
             const bool calibrated=metric.known(reference.unitsPerMeter);
             Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
+            // The pose is seated by his feet. They are of the same tick as the
+            // camera report, the draws are of an earlier one: without this he
+            // hops by the rest of his way for that one pose, 0.1 m in a jump.
+            if(stats.corrected && stats.behind && switches::feetWithDraws.on()) {
+                (scenery::Point::read(f.player.position)+scenery::Point::read(stats.pivot)).write(f.player.position);
+                scenery::Point{}.write(stats.pivot); // nothing is left between these feet and the draws
+            }
             // End-of-world camera reports can have moved during effects.
             // Accept an earlier report only when this very packet's
             // measured projection corroborates its position AND both axes.

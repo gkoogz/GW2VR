@@ -44,8 +44,11 @@ struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
     float displacement{},degrees{};
     // How far the camera's pivot in the draws is from the reported player.
-    // The two reports can be a tick apart while he runs. Only measured.
+    // The two reports can be a tick apart while he runs. Only measured,
+    // unless `behind`: the draws are of the last camera report or of a tick
+    // between it and this one, and the pivot is his own way back to there.
     float pivot[3]{};
+    unsigned behind{};
     TravelEvidence travel;
     // The draws agree on a view that the reported camera cannot explain, and
     // how many of those scenes were not shown.
