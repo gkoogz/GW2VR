@@ -961,6 +961,11 @@ struct Addon {
                     snprintf(msg,sizeof msg,"See-through draws %u. Tested %u. Left out for another target %u, comparison or stencil %u, blend %u, raster state or depth bias %u. State that can be drawn again %u, of them with a pixel program that can %u, taken %u, drawn in the eyes %u.",
                         s.id,s.effectsTested,e[0],e[1],e[2],e[3],e[4],e[5],s.effectsStaged,s.effectsRendered);
                     api->Log(LOGL_INFO,title,msg);
+                    // In the game's ordered mode the see-through draws do not pass the
+                    // gate counted above; this is the route they really take.
+                    snprintf(msg,sizeof msg,"See-through surfaces %u. Candidates %u, staged %u, ready %u, drawn in the eyes %u.",
+                        s.id,s.surfaceCandidates,s.surfaceStaged,s.surfaceReady,s.surfaceSubmitted);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 snprintf(msg,sizeof msg,"Sky %u. Cube %u, source rays %u, confirmed sky %u, local contrast %u, previous sky directions %u.",
                     s.id,unsigned(s.dome),s.sky.sampled,s.sky.clear,s.sky.varied,s.sky.remembered);
