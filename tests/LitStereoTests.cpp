@@ -2874,6 +2874,95 @@ void finishCost() {
                 "%.3f / %.3f, from the own picture (response) %.3f / %.3f.\n",n,unsigned(a.size()),a[a.size()/2],a[0],b[b.size()/2],b[0]);
 }
 
+// Real card: what the reflection on water costs one eye at the owner's eye
+// size and at half of it. In a session it is the stage "mirror" of "GPU
+// parts": reflection() and linearDepth(), three compute passes over the
+// whole eye picture (1.28 to 1.45 ms per pair of 3036 px eyes in the owner's
+// logs of 24 December whenever water is in view). The guide is made up: a
+// mirrored shore below the horizon of a game picture of 1920 x 1200.
+void mirrorCost() {
+    Fixture f(true);
+    constexpr unsigned passes=10,rounds=6;
+    auto info=f.frame.info;
+    info.width=1920;info.height=1200;info.lens={.9f,.5625f};info.zFar=1000;
+    info.sequence=7;info.capturedMs=1000;
+    info.camera={};
+    info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=1.8f;
+    std::vector<uint32_t> picture(size_t(info.width)*info.height);
+    for(size_t i=0;i<picture.size();++i) {
+        const unsigned x=unsigned(i%info.width),y=unsigned(i/info.width);
+        picture[i]=0xff000000u|((x*7+y*3)&255u)|(((x/5+y)&255u)<<8)|(((x^y)&255u)<<16);
+    }
+    const auto source=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,picture.data(),info.width,info.height);
+    Eye eye;
+    eye.left=-1.70f;eye.right=1.19f;eye.down=-1.74f;eye.up=1.16f;
+    eye.position[0]=.03f;
+    LitStereo halved;
+    halved.init(f.device.Get());
+    struct Size {LitStereo* lit;UINT n;ComPtr<ID3D11ShaderResourceView> guide,depth;std::vector<double> ms;};
+    Size sizes[2]{{&f.lit,3036},{&halved,1518}};
+    for(auto& size:sizes) {
+        const UINT n=size.n;
+        std::vector<float> z(size_t(n)*n),eyeDepth(size_t(n)*n,.01f);
+        for(UINT y=0;y<n;++y) for(UINT x=0;x<n;++x) {
+            // Tangent of the game picture's row, up positive. The mirrored
+            // scene lies below the horizon: water to 400 m with nearer things.
+            const float t=(1-2*(y+.5f)/n)*info.lens.tanY;
+            if(t>=-.004f) continue;
+            float reach=std::min(400.f,1.8f/-t*2);
+            if((x*20/n)%4==1) reach=std::max(2.f,reach*.5f);
+            z[size_t(y)*n+x]=reach;
+        }
+        size.guide=f.input(DXGI_FORMAT_R32_FLOAT,z.data(),n,n);
+        size.depth=f.input(DXGI_FORMAT_R32_FLOAT,eyeDepth.data(),n,n);
+        expect(size.lit->restoreGuide(info,source.Get(),size.guide.Get(),n,n),"No guide for the reflection");
+    }
+    ComPtr<ID3D11Query> clock,from,to;
+    D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
+    check(f.device->CreateQuery(&q,&clock),"GPU clock");
+    q.Query=D3D11_QUERY_TIMESTAMP;
+    check(f.device->CreateQuery(&q,&from),"GPU stamp");
+    check(f.device->CreateQuery(&q,&to),"GPU stamp");
+    auto timed=[&](Size& size,unsigned parts) {
+        f.ctx->Begin(clock.Get());
+        f.ctx->End(from.Get());
+        for(unsigned i=0;i<passes;++i) {
+            if(parts&1) expect(size.lit->reflection(f.ctx.Get(),size.n,size.n,eye,info,source.Get()) &&
+                               size.lit->reflectedOwners(),"No reflection from the measured guide");
+            if(parts&2) expect(size.lit->linearDepth(f.ctx.Get(),size.depth.Get(),size.n,size.n,info.zFar,eye),"No linear depth");
+        }
+        f.ctx->End(to.Get());
+        f.ctx->End(clock.Get());
+        f.ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};
+        UINT64 a{},b{};
+        bool ready=false;
+        for(unsigned i=0;i<8000 && !ready;++i) {
+            ready=f.ctx->GetData(clock.Get(),&d,sizeof d,0)==S_OK && f.ctx->GetData(from.Get(),&a,sizeof a,0)==S_OK &&
+                  f.ctx->GetData(to.Get(),&b,sizeof b,0)==S_OK;
+            if(!ready) Sleep(1);
+        }
+        expect(ready && d.Frequency,"GPU time of the reflection");
+        return d.Disjoint ? -1. : 1000.*double(b-a)/double(d.Frequency)/passes;
+    };
+    for(auto& size:sizes) timed(size,3);
+    std::vector<double> alone[2];
+    for(unsigned i=0;i<rounds;++i) for(unsigned k=0;k<2;++k) {
+        const double both=timed(sizes[k],3),first=timed(sizes[k],1);
+        if(both>0) sizes[k].ms.push_back(both);
+        if(first>0) alone[k].push_back(first);
+    }
+    for(unsigned k=0;k<2;++k) {
+        expect(sizes[k].ms.size()>=3 && alone[k].size()>=3,"The GPU clock was interrupted too often");
+        std::sort(sizes[k].ms.begin(),sizes[k].ms.end());std::sort(alone[k].begin(),alone[k].end());
+    }
+    std::printf("Reflection on water for one eye, GPU ms, median / cheapest of %u rounds. At %u px %.3f / %.3f (of that the reflection "
+                "without the linear depth %.3f / %.3f), at %u px %.3f / %.3f (%.3f / %.3f).\n",unsigned(sizes[0].ms.size()),
+                sizes[0].n,sizes[0].ms[sizes[0].ms.size()/2],sizes[0].ms[0],alone[0][alone[0].size()/2],alone[0][0],
+                sizes[1].n,sizes[1].ms[sizes[1].ms.size()/2],sizes[1].ms[0],alone[1][alone[1].size()/2],alone[1][0]);
+}
+
 void pointerStereo(bool hardware=false) {
     Fixture f(hardware);
     f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
@@ -4905,6 +4994,7 @@ int main(int argc,char** argv) try {
     if(gpu) command.erase(2,4);
     if(command=="--pointer") {pointerStereo(gpu);return 0;}
     if(gpu && command=="--finish") {finishCost();return 0;}
+    if(gpu && command=="--mirror") {mirrorCost();return 0;}
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
         hudSweep(gpu,argc==3?argv[2]:"");return 0;

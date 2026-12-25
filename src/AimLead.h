@@ -78,6 +78,13 @@ public:
     static unsigned frames(unsigned choice,bool automatic) noexcept {
         return choice==3 ? 0 : choice ? std::min(choice,2u) : automatic ? 1u : 0u;
     }
+    // The same in parts of a game frame. One whole frame was too much in the
+    // game: the pixel was made 40 ms ahead and 18 would have been right, with
+    // frames of 36 ms. Automatic takes what the casts themselves have taught
+    // (CastDrift::Learned), half a frame until then.
+    static double share(unsigned choice,bool automatic,double learned) noexcept {
+        return choice==3 ? 0 : choice ? std::min(choice,2u) : automatic ? learned : 0;
+    }
     // Once per game frame.
     void sample(double ms,const Camera& now,uint64_t generation) noexcept {
         if(!frames_ || generation!=generation_ || !(ms>sampleMs_) || ms-sampleMs_>250) {
@@ -95,7 +102,9 @@ public:
         distance_=std::hypot(shift_[0],shift_[1],shift_[2]);
         // A long gap, a cut and a camera at rest have no useful speed. The
         // camera rides up to 14 m behind the player, so a turn moves it far.
-        moving_=interval_<=90 && turn_.angle<=12*rad && distance_<=3 &&
+        // In a crowd a new camera is reported only ten times a second: at 90
+        // ms this limit switched the lead off there altogether.
+        moving_=interval_<=slowest && turn_.angle<=12*rad && distance_<=3 &&
             (turn_.angle>=.02f*rad || distance_>=.005f);
         last_=now;lastMs_=ms;repeats_=0;
     }
@@ -106,18 +115,37 @@ public:
         std::nth_element(sorted.begin(),sorted.begin()+n/2,sorted.begin()+n);
         return sorted[n/2];
     }
-    // One repeated report can be a late one, and its age counts as well.
-    // A second one means that the camera has stopped.
-    double lead(unsigned frames) const noexcept {
-        return frames && repeats_<2 ? frames*frameMs()+(sampleMs_-lastMs_) : 0;
+    // Two reports further apart than this teach no speed.
+    static constexpr double slowest=180;
+    // How long the camera has been reported unchanged.
+    double age() const noexcept {return repeats_?sampleMs_-lastMs_:0;}
+    // The reported camera is as old as it has been repeated, and the game
+    // is `frames` of its own frames further on when it resolves the cast.
+    // Reports that come less often than game frames (a crowd) repeat as a
+    // rule: inside three quarters of their usual distance the camera is
+    // still under way and gets both. A report that is due or a little late
+    // can be a late one or a camera that has just stopped: its age alone,
+    // half the error in either case (a whole frame on top put the pixel two
+    // steps past a camera that stood). Later than that it has stopped.
+    double lead(double frames) const noexcept {
+        if(!(frames>0))return 0;
+        if(!repeats_)return frames*frameMs();
+        const double old=age();
+        return old<.75*interval_ ? old+frames*frameMs() : old<1.25*interval_ ? old : 0;
     }
+    // One limit for turn and travel. On its orbit the camera keeps the
+    // player in view only if both stay in step.
+    float steps(double leadMs) const noexcept {
+        if(!(leadMs>0) || !moving_)return 0;
+        return std::min({float(leadMs/interval_),turn_.angle>0?6*rad/turn_.angle:10.f,
+                         distance_>0?1.5f/distance_:10.f});
+    }
+    // What at() really makes of a lead, in ms, for the log and the learning.
+    double applied(double leadMs) const noexcept {return steps(leadMs)*interval_;}
     Camera at(double leadMs) const noexcept {
         auto out=last_;
-        if(!(leadMs>0) || !moving_ || repeats_>1)return out;
-        // One limit for both. On its orbit the camera keeps the player in
-        // view only if turn and travel stay in step.
-        const float k=std::min({float(leadMs/interval_),turn_.angle>0?6*rad/turn_.angle:10.f,
-                                distance_>0?1.5f/distance_:10.f});
+        const float k=steps(leadMs);
+        if(!(k>0))return out;
         const float angle=turn_.angle*k;
         rotate(turn_,angle,out.front);rotate(turn_,angle,out.up);
         for(int i=0;i<3;++i)out.position[i]+=shift_[i]*k;
@@ -138,9 +166,10 @@ class CastDrift {
     static constexpr size_t kept=64;
     CastView cast_{};
     unsigned seen_{},next_{};
-    double since_{};
-    float front_[3]{},step_{};
-    bool known_{},turned_{};
+    double since_{},stepAt_{};
+    float front_[3]{},step_{},way_[3]{},castWay_[3]{},stepMs_{},rate_{},ahead_{},castAhead_{};
+    float age_{},castAge_{},frame_{},castFrame_{},first_{};
+    bool known_{},turned_{},fresh_{};
     static float between(const float* a,const float* b) noexcept {
         float d=0;
         for(int i=0;i<3;++i)d+=(a[i]-b[i])*(a[i]-b[i]);
@@ -167,11 +196,41 @@ public:
             return v[n/2];
         }
     } lag[2],before,turn[2];
+    // For the casts made while it turned, in milliseconds of the turn before
+    // the key: how much further ahead the pixel's camera would have had to
+    // be to meet the next camera and the one after (below zero: it was too
+    // far ahead), and how far ahead it was made. need + made is the lead
+    // that would have been right, whatever the lead in use.
+    Lag need[2],made;
+    // The lead that would have been right, cast by cast, in parts of a game
+    // frame on top of the age of the camera report: half-way between meeting
+    // the first camera reported after the key and the second, because no log
+    // says with which of them the game resolves the cast. The middle one of
+    // the last nine, so one wild cast moves nothing, and two entries of the
+    // starting value until five casts are in.
+    struct Learned {
+        static constexpr size_t kept=9;
+        static constexpr float start=.5f,most=2;
+        std::array<float,kept> share{};
+        unsigned count{};
+        void add(float s) noexcept {share[count%kept]=std::clamp(s,0.f,most);++count;}
+        float value() const noexcept {
+            std::array<float,kept+2> v{};
+            size_t n=std::min<size_t>(kept,count);
+            std::copy_n(share.begin(),n,v.begin());
+            if(count<5) {v[n++]=start;v[n++]=start;}
+            std::sort(v.begin(),v.begin()+n);
+            return n%2 ? v[n/2] : .5f*(v[n/2-1]+v[n/2]);
+        }
+    } learned;
     // Figures from here on only, for a before and after in one session. A
-    // cast already counted stays counted.
-    void restart() noexcept {const auto seen=seen_;*this={};seen_=seen;next_=2;}
-    // Once per game frame, with the camera as reported.
-    void sample(const CastView& cast,const good_render::Camera& camera,double ms) noexcept {
+    // cast already counted stays counted, and what was learned stays.
+    void restart() noexcept {const auto seen=seen_;const auto keep=learned;*this={};seen_=seen;learned=keep;next_=2;}
+    // Once per game frame, with the camera as reported: the lead really
+    // applied to this frame's pixel, how much of it was the report's age,
+    // and the game's frame time.
+    void sample(const CastView& cast,const good_render::Camera& camera,double ms,double leadMs=0,
+                double ageMs=0,double frameMs=0) noexcept {
         // The last step that moved: a report can repeat a camera.
         const float swing=known_?between(front_,camera.front):0;
         const float step=swing>0?swing:step_;
@@ -180,9 +239,23 @@ public:
             // Up to the report before this one: this one may already be the
             // frame that took the key.
             turned_=next_<2 && step_>=turning;
-            if(turned_)before.add(0,step_);
+            if(turned_) {
+                before.add(0,step_);
+                // The field under the key was made a frame ago, with that lead.
+                rate_=stepMs_>0 && stepMs_<=float(AimLead::slowest)?step_/stepMs_:0;castAhead_=ahead_;
+                castAge_=age_;castFrame_=frame_;
+                std::copy_n(way_,3,castWay_);
+            }
+            // A report that only repeats the camera from before the key says
+            // nothing about where the game's camera went.
+            fresh_=swing>0;
         }
-        if(swing>0 || !known_) {std::copy_n(camera.front,3,front_);known_=true;}
+        ahead_=float(leadMs);age_=float(ageMs);frame_=float(frameMs);
+        if(swing>0 || !known_) {
+            if(known_) {for(int i=0;i<3;++i)way_[i]=camera.front[i]-front_[i];stepMs_=float(ms-stepAt_);}
+            stepAt_=ms;
+            std::copy_n(camera.front,3,front_);known_=true;
+        }
         step_=step;
         if(!seen_ || next_>=2)return;
         if(ms-since_>200) {next_=2;return;}
@@ -199,7 +272,18 @@ public:
         for(int i=0;i<3;++i)turned+=(camera.front[i]-s.front[i])*(camera.front[i]-s.front[i]);
         const float metres=std::hypot(now[0]-then[0],now[1]-then[1],now[2]-then[2]);
         const float degrees=2*57.2957795f*std::asin(std::min(1.f,.5f*std::sqrt(turned)));
-        if(turned_)turn[next_].add(metres,degrees);
+        if(turned_) {
+            turn[next_].add(metres,degrees);
+            if(rate_>0) {
+                float along=0;
+                for(int i=0;i<3;++i)along+=(camera.front[i]-s.front[i])*castWay_[i];
+                const float short_=(along<0?-degrees:degrees)/rate_;
+                need[next_].add(short_,0);
+                if(!next_) {made.add(castAhead_,0);first_=short_;}
+                else if(fresh_ && castFrame_>0)
+                    learned.add((castAhead_-castAge_+.5f*(first_+short_))/castFrame_);
+            }
+        }
         lag[next_++].add(metres,degrees);
     }
 };

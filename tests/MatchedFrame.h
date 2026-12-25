@@ -21,8 +21,24 @@ struct MatchedFrame {
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11Texture2D> src;
         ComPtr<IDXGIKeyedMutex> mutex;
+        // Only for a reader that lets go of its private picture before the
+        // next read (ground marks: the separation drops them). The picture
+        // of the last read is written again once nobody else holds it,
+        // instead of a new one of the whole size for every scene.
+        bool reuse{};
+        unsigned made{};
+        ComPtr<ID3D11Texture2D> spare;
+        ComPtr<ID3D11ShaderResourceView> spareView;
     };
-    struct Imports { Import color,depth; };
+    struct Imports {
+        Import color,depth;
+        void reuse(bool on) {
+            for(auto* i:{&color,&depth}) {
+                i->reuse=on;
+                if(!on) {i->spare.Reset();i->spareView.Reset();}
+            }
+        }
+    };
     bool read(ID3D11Device* dev,ID3D11DeviceContext* ctx,Sample& result,Imports* cache=nullptr) const {
         if(!dev || !ctx || !color || !depth || !info.lens.valid() || !info.width || !info.height) return false;
         ComPtr<ID3D11Device> owner;
@@ -47,7 +63,10 @@ struct MatchedFrame {
                 key.mutex=entry->mutex;
             } else {
                 if(FAILED(dev->OpenSharedResource(h,IID_PPV_ARGS(&src))) || FAILED(src.As(&key.mutex))) return false;
-                if(tag && entry) *entry={tag,h,dev,src,key.mutex};
+                if(tag && entry) {
+                    entry->tag=tag;entry->handle=h;entry->device=dev;
+                    entry->src=src;entry->mutex=key.mutex;
+                }
             }
             D3D11_TEXTURE2D_DESC d{};
             src->GetDesc(&d);
@@ -56,9 +75,28 @@ struct MatchedFrame {
                    d.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)) return false;
             d.MiscFlags=0;
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            if(FAILED(dev->CreateTexture2D(&d,nullptr,&dst)) ||
-               FAILED(dev->CreateShaderResourceView(dst.Get(),nullptr,&view)) ||
-               key.mutex->AcquireSync(1,0)!=S_OK) return false;
+            if(entry && entry->reuse && entry->spare && entry->spareView) {
+                D3D11_TEXTURE2D_DESC old{};
+                entry->spare->GetDesc(&old);
+                ComPtr<ID3D11Device> maker;
+                entry->spare->GetDevice(&maker);
+                entry->spareView->AddRef();
+                // One reference is this cache's own: then no scene shows it.
+                if(entry->spareView->Release()==1 && maker.Get()==dev && old.Width==d.Width &&
+                   old.Height==d.Height && old.Format==d.Format) {
+                    dst=entry->spare;
+                    view=entry->spareView;
+                }
+            }
+            if(!dst) {
+                if(FAILED(dev->CreateTexture2D(&d,nullptr,&dst)) ||
+                   FAILED(dev->CreateShaderResourceView(dst.Get(),nullptr,&view))) return false;
+                if(entry) {
+                    ++entry->made;
+                    if(entry->reuse) {entry->spare=dst;entry->spareView=view;}
+                }
+            }
+            if(key.mutex->AcquireSync(1,0)!=S_OK) {view.Reset();return false;}
             key.held=true;
             return true;
         };
