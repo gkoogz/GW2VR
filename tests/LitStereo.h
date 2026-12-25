@@ -168,6 +168,7 @@ private:
         bool attempted{};
     } shine_;
     ComPtr<ID3D11Texture2D> materialCopy_;
+    bool cheapCorners_{}; // the far corners of this pair get the cheap light (CornerLight.h)
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
     ComPtr<ID3D11RenderTargetView> gainRT_,ambientRT_,receiverRT_;
     ComPtr<ID3D11RenderTargetView> materialRT_;
@@ -2640,8 +2641,14 @@ float4 distantLight(float3 hit,out float4 limits) {
 }
 float4 ps(float4 p:SV_Position):SV_Target {
     float2 screen=p.xy/targetSize;
-    if((flags&524288u)!=0) {float2 fromMiddle=2*screen-1;farCorner=dot(fromMiddle,fromMiddle)>1;}
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
+    // Around the lens axis, not the middle of the picture: a headset's eye
+    // reaches further outward than inward. The circle touches the farthest
+    // side, as the circle of the dynamic resolution levels does.
+    if((flags&524288u)!=0) {
+        float reach=max(max(abs(tangents.x),abs(tangents.y)),max(abs(tangents.z),abs(tangents.w)));
+        farCorner=dot(local.xy,local.xy)>reach*reach;
+    }
     float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
     float2 map=float2(.5,-.5)/lens;
     float d=nativeDepth.Load(int3(int2(p.xy),0));
@@ -4495,7 +4502,9 @@ public:
         const bool carryLight=holesOnly && frame.separated && !fp && mode==1 &&
                               prepareGain(w,h,target.Format);
         if(carryLight) data.flags|=512u;
-        if(carryLight && !switches::cornerLight.on()) data.flags|=switches::cheapCornerLight;
+        // One choice for both eyes of a pair: the left eye asks.
+        if(eyeIndex!=1) cheapCorners_=!switches::cornerLight.on();
+        if(carryLight && cheapCorners_) data.flags|=switches::cheapCornerLight;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
