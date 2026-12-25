@@ -57,6 +57,12 @@ struct Registration {
     // 1 not near it, 2 tilted, 3 no measured step, 4 off the step, 5 arm.
     static constexpr unsigned refusals=6;
     unsigned refusal{};
+#ifdef GW2VR_RIG
+    // What the draws themselves say against the camera that was used:
+    // measured at all, degrees and metres apart, turn from the report,
+    // arm, scale of the draws and the scale it is compared with.
+    float check[8]{};
+#endif
 };
 // One outcome per attempted vertex texture binding. A successful copy
 // for a depth-fit probe is not yet a submitted mesh.

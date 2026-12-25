@@ -482,6 +482,14 @@ public:
             if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous))
                 chosen=proposal;
         }
+#ifdef GW2VR_RIG
+        const auto away=(absolute.p-chosen.p);
+        const float measured[8]{direct?1.f:matched?2.f:0.f,
+            direct?std::sqrt((absolute.z-chosen.z).norm2())*57.29578f:0.f,direct?std::sqrt(away.norm2()):0.f,
+            direct?std::sqrt((absolute.z-reported.z).norm2())*57.29578f:0.f,orbit.reach,sourceUnits,metric_.units,
+            matched?std::sqrt((relative.z-chosen.z).norm2())*57.29578f:-1.f};
+        std::copy_n(measured,8,stats.check);
+#endif
         // Scale errors grow with the distance to world zero. Compare positions
         // only with a calibrated scale, and require more than landmarks from
         // the preceding scene in favour of either view.
