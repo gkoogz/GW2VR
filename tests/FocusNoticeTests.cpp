@@ -1,12 +1,14 @@
 // Lost focus in the headset: detection, timing, placement, both eye images
 // and a complete run of the headset thread. Software devices only. No game,
 // headset, input or foreground change.
+#include "ConeShade.h"
 #include "FocusNotice.h"
 #include "FakeXR.h"
 #include "Scene.h"
 #include "Session.h"
 #include "TestDevice.h"
 #include "VrStage.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -320,6 +322,190 @@ void testEyes() {
     std::puts("PASS: one distance and one spinner angle in both eyes, soft edges, untouched alpha elsewhere.");
 }
 
+// A window in the headset has the keyboard: a quiet line in the middle of
+// the HUD, without the sign, which never jumps to the other's place.
+void testQuiet() {
+    FocusNotice n;
+    FocusNotice::Input in{true,true,true,false,1000};
+    in.hung=true;
+    const auto run=[&](uint64_t ms) {
+        float least=1;
+        for(const auto end=in.now+ms;in.now<end;) {
+            in.now+=11;
+            const bool before=n.picture().hung;
+            const float was=n.picture().opacity;
+            n.step(in);
+            expect(before==n.picture().hung || !was,"The notice changed its place while it was visible");
+            least=std::min(least,n.picture().opacity);
+        }
+        return least;
+    };
+    run(1500);
+    expect(n.picture().hung && n.picture().opacity==1,"No quiet line for a window in the headset");
+    Gpu gpu;
+    FocusNoticePainter painter;
+    expect(painter.init(gpu.device.Get(),L"Ctrl+Alt+W") && painter.lettering(),"The letters are missing");
+    constexpr unsigned w=1500,h=1380;
+    Target target(gpu,w,h);
+    for(float drop:{HudPlacement::minDrop,HudPlacement::defaultDrop})for(float away:{0.f,.8f}) {
+        const auto hud=HudPlacement::fit(16.f/9,100,drop,HudPlacement::defaultCurve,away);
+        n.hang(hud);
+        // Where the sheet's own maths puts that spot in this eye.
+        const auto l=look(0,-20,0,-.032f);
+        float m[16];
+        expect(hud.matrix(l,1,m),"No sheet");
+        const auto p=hud.point(.5f,.5f*HudPlacement::skillCenter);
+        const auto part=[&](int i) {return p.x*m[i]+p.y*m[i+4]+p.z*m[i+12]+m[i+8];}; // as HudPlacement::pointer
+        const float cw=part(3),x=part(0)/cw,y=part(1)/cw;
+        target.clear(0,0,0);
+        expect(painter.draw(gpu.ctx.Get(),target.view.Get(),w,h,l,1,n.picture()),"The quiet line was not drawn");
+        const auto seen=target.read();
+        double sx=0,sy=0,sum=0;
+        int peak=0;
+        for(unsigned j=0;j<h;++j)for(unsigned i=0;i<w;++i) {
+            const auto* c=seen.at(i,j);
+            peak=std::max(peak,int(c[0]));
+            const double a=std::max(0,int(c[1])-60);
+            sx+=a*(i+.5);sy+=a*(j+.5);sum+=a;
+        }
+        const double ex=(x+1)*.5*w,ey=(1-y)*.5*h;
+        std::printf("Quiet line, HUD at %.0f degrees, %.1f m away: %.0f, %.0f, expected %.0f, %.0f, brightest %d.\n",
+                    drop,away,sx/sum,sy/sum,ex,ey,peak);
+        expect(sum>1000 && std::abs(sx/sum-ex)<6 && std::abs(sy/sum-ey)<.02*h,"The quiet line is not in the middle of the HUD");
+        expect(sign(seen).weight<.02*sum,"The quiet line has a sign");
+        expect(peak<225,"The quiet line is too bright");
+    }
+    // Something that needs him: out here, then in before his eyes.
+    in.hung=false;in.why=pane::Refusal::KeptFocus;in.quick=true;
+    expect(run(900)==0 && !n.picture().hung && n.picture().opacity==1,"The sign did not follow the quiet line");
+    in.lost=false;run(400);
+    expect(!n.visible(),"The notice stayed after the return");
+    std::puts("PASS: a quiet line in the middle of the HUD, and never two places at once.");
+}
+
+// Outside the game's view, which stands still without the keyboard, the
+// world gets dark. Not one pixel inside it changes.
+void testCone() {
+    ConeFade fade;
+    uint64_t now=5000;
+    const auto run=[&](bool away,uint64_t ms) {
+        float last=fade.amount(),step=0;
+        for(const auto end=now+ms;now<end;) {now+=11;const float a=fade.step(away,now);step=std::max(step,std::abs(a-last));last=a;}
+        return step;
+    };
+    run(false,200);run(true,390);
+    expect(!fade.amount(),"A quick look elsewhere darkened the world");
+    expect(run(true,2000)<.02f && fade.amount()==1,"The shade does not come gently");
+    expect(run(false,200)<.05f && fade.amount()<1 && fade.amount()>0,"The shade leaves at once");
+    run(false,400);
+    expect(!fade.amount(),"The shade stayed after the return");
+
+    Gpu gpu;
+    ConeShade shade;
+    const Lens game{1.24f,.70f};
+    constexpr unsigned w=600,h=560;
+    const auto depth=[&](float metres) {
+        const std::vector<float> d(size_t(300)*280,metres>0?.08f/metres:0.f);
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width=300;t.Height=280;t.Format=DXGI_FORMAT_R32_FLOAT;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA from{d.data(),300*4,0};
+        ComPtr<ID3D11Texture2D> image;
+        ComPtr<ID3D11ShaderResourceView> view;
+        expect(SUCCEEDED(gpu.device->CreateTexture2D(&t,&from,&image)) &&
+               SUCCEEDED(gpu.device->CreateShaderResourceView(image.Get(),nullptr,&view)),"Test depth");
+        return view;
+    };
+    unsigned inside=0,dark=0;
+    float worst=0;
+    // The eye sits 5.6 m in front of the game's camera, as in True VR.
+    for(float yaw:{0.f,50.f,95.f,180.f})for(float pitch:{0.f,-35.f})for(float metres:{0.f,3.f,30.f}) {
+        auto eye=look(yaw,pitch);
+        eye.position[2]-=5.6f;
+        Target target(gpu,w,h);
+        target.clear(.5f,.25f,.75f,.5f);
+        const auto before=target.read();
+        expect(shade.draw(gpu.device.Get(),gpu.ctx.Get(),target.view.Get(),w,h,eye,game,1,metres>0?depth(metres).Get():nullptr),"The shade was not drawn");
+        const auto after=target.read();
+        ConeShade::Constants c{};
+        expect(ConeShade::prepare(eye,game,1,c),"No constants");
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+            const float share=ConeShade::outside(c,(x+.5f)/w,(y+.5f)/h,metres);
+            const auto *a=before.at(x,y),*b=after.at(x,y);
+            expect(a[3]==b[3],"The shade changed the alpha of the eye");
+            if(!share) {++inside;expect(!std::memcmp(a,b,4),"A pixel inside the game's view changed");}
+            dark+=share==1;
+            for(int i=0;i<3;++i)worst=std::max(worst,std::abs(b[i]-a[i]*(1-ConeShade::darkest*share)));
+        }
+    }
+    std::printf("Shade: %u pixels inside the game's view, untouched; %u fully outside; largest difference to the wanted share %.1f of 255.\n",inside,dark,worst);
+    expect(inside>200000 && dark>200000,"The test sees only one side");
+    expect(worst<9,"The shade has another strength than wanted");
+    // A near thing beside the eye can be inside the game's view although
+    // the direction to it is not. The game draws it.
+    ConeShade::Constants c{};
+    auto aside=look(80,0);aside.position[2]-=5.6f;
+    ConeShade::prepare(aside,game,1,c);
+    expect(ConeShade::outside(c,.5f,.5f,3)==0 && ConeShade::outside(c,.5f,.5f,60)>.9f,"The distance is not taken into account");
+    Target target(gpu,w,h);
+    expect(!shade.draw(gpu.device.Get(),gpu.ctx.Get(),target.view.Get(),w,h,look(0,0),game,0,nullptr),"A shade of nothing was drawn");
+    std::puts("PASS: dark outside the game's view, soft at its edge, untouched inside, gently in and out.");
+}
+
+// GPU time of the full-screen passes of one eye at full size.
+template<class Draw> void cost(ID3D11Device* device,ID3D11DeviceContext* ctx,const char* what,Draw draw) {
+    const auto query=[&](D3D11_QUERY kind) {
+        const D3D11_QUERY_DESC d{kind,0};
+        ComPtr<ID3D11Query> q;
+        expect(SUCCEEDED(device->CreateQuery(&d,&q)),"Clock");
+        return q;
+    };
+    std::vector<double> ms;
+    for(int k=0;k<24;++k) {
+        const auto rate=query(D3D11_QUERY_TIMESTAMP_DISJOINT),a=query(D3D11_QUERY_TIMESTAMP),b=query(D3D11_QUERY_TIMESTAMP);
+        ctx->Begin(rate.Get());ctx->End(a.Get());
+        draw();
+        ctx->End(b.Get());ctx->End(rate.Get());ctx->Flush();
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT hz{};
+        UINT64 from=0,to=0;
+        while(ctx->GetData(rate.Get(),&hz,sizeof hz,0)==S_FALSE)Sleep(0);
+        while(ctx->GetData(a.Get(),&from,sizeof from,0)==S_FALSE)Sleep(0);
+        while(ctx->GetData(b.Get(),&to,sizeof to,0)==S_FALSE)Sleep(0);
+        if(k>=8 && !hz.Disjoint)ms.push_back(1000.*double(to-from)/double(hz.Frequency));
+    }
+    std::sort(ms.begin(),ms.end());
+    expect(!ms.empty(),"No time was measured");
+    std::printf("%s: %.3f ms for one eye of 3036 x 3036, median of %zu.\n",what,ms[ms.size()/2],ms.size());
+}
+int costs() {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if(!vr::test::create(false,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx) || !vr::test::hardware(device.Get()))return 77;
+    constexpr unsigned side=3036;
+    D3D11_TEXTURE2D_DESC t{};
+    t.Width=t.Height=side;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
+    ComPtr<ID3D11Texture2D> eye,z;
+    ComPtr<ID3D11RenderTargetView> target,far_;
+    ComPtr<ID3D11ShaderResourceView> depth;
+    t.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;t.BindFlags=D3D11_BIND_RENDER_TARGET;
+    bool ok=SUCCEEDED(device->CreateTexture2D(&t,nullptr,&eye)) && SUCCEEDED(device->CreateRenderTargetView(eye.Get(),nullptr,&target));
+    t.Format=DXGI_FORMAT_R16_FLOAT;t.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+    ok=ok && SUCCEEDED(device->CreateTexture2D(&t,nullptr,&z)) && SUCCEEDED(device->CreateRenderTargetView(z.Get(),nullptr,&far_)) &&
+        SUCCEEDED(device->CreateShaderResourceView(z.Get(),nullptr,&depth));
+    expect(ok,"Full size eye");
+    const float grey[]{.2f,.35f,.2f,1},metres[]{.08f/20,0,0,0};
+    ctx->ClearRenderTargetView(target.Get(),grey);ctx->ClearRenderTargetView(far_.Get(),metres);
+    ConeShade shade;
+    for(float yaw:{0.f,60.f,150.f}) {
+        auto e=look(yaw,0);e.position[2]-=5.6f;
+        const auto name="Shade, head turned "+std::to_string(int(yaw))+" degrees";
+        cost(device.Get(),ctx.Get(),name.c_str(),[&]{
+            expect(shade.draw(device.Get(),ctx.Get(),target.Get(),side,side,e,{1.24f,.70f},1,depth.Get()),"The shade was not drawn");
+        });
+    }
+    return 0;
+}
+
 // For a person to look at. Both eyes over a test world, a bright sky and black.
 void picture(const char* path,unsigned size,bool minimised,const wchar_t* key=nullptr,pane::Refusal why={}) {
     Gpu gpu;
@@ -419,6 +605,7 @@ void session() {
 } // namespace
 
 int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--cost"))return costs();
     if(argc>=3 && !std::strcmp(argv[1],"--picture")) {
         const std::string kind=argc>4?argv[4]:""; // empty, minimized, key, another, kept, admin
         using R=pane::Refusal;
@@ -430,7 +617,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--session")) {session();return 0;}
     testWatch();testTiming();testFollow();testStage();
     std::puts("PASS: detection, timing, dead zone, wrap-around, level horizon and patience.");
-    testEyes();
+    testEyes();testQuiet();testCone();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());

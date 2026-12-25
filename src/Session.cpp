@@ -8,6 +8,7 @@
 #include "VrStage.h"
 #include "DeskWindow.h"
 #include "host/SystemD3D.h"
+#include "ConeShade.h"
 #include "FocusNotice.h"
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
@@ -205,15 +206,43 @@ struct Runtime {
     std::wstring homeName;
     bool homeShown{};
     const wchar_t* homeKey() const noexcept {return homeShown && !homeName.empty()?homeName.c_str():nullptr;}
+    bool noticeDone{}; // in this eye already, behind the windows
     // The last thing drawn into an eye, once per eye of every True VR pair.
     void drawNotice(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
-        if(notice.visible() && noticePainter.init(device.Get(),homeKey()))
+        if(!std::exchange(noticeDone,false) && notice.visible() && noticePainter.init(device.Get(),homeKey()))
             noticePainter.draw(ctx.Get(),rt,w,h,seat,s.worldScale,notice.picture());
+    }
+    void placeNotice(const Eye& left,const Eye& right,const Settings& s,XrTime when,uint64_t now) {
+#ifdef GW2VR_PANES
+        if(notice.picture().hung) {
+            notice.hang(HudPlacement::fit(gameAspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward));
+            return;
+        }
+#endif
+        notice.follow(left,right,s.worldScale,when,now);
+    }
+    // Without the keyboard the game leaves its camera where it is, and leaves
+    // out what lies beside its view. That part of the world gets dark.
+    ConeFade coneFade;
+    ConeShade coneShade;
+    void shadeCone(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& placed,const good_render::Camera& game,
+                   ID3D11ShaderResourceView* depth) noexcept {
+        if(const float amount=coneFade.amount();amount>0)
+            coneShade.draw(device.Get(),ctx.Get(),rt,w,h,placed,Lens::perspective(game.fov,game.aspect),amount,depth);
     }
 #ifdef GW2VR_SIM
     ProbeEyes probe;
 #elif defined(GW2VR_LAB)
     lab::Eyes materialEyes;
+    // The same shade for a world drawn on this thread. Before each pair.
+    void armCone() {
+        if(!(coneFade.amount()>0)) {materialEyes.beforeHud=nullptr;return;}
+        if(!materialEyes.beforeHud)
+            materialEyes.beforeHud=[this](ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& placed,
+                                          const good_render::Camera& game,ID3D11ShaderResourceView* depth) {
+                shadeCone(rt,w,h,placed,game,depth);
+            };
+    }
     HudDraw hud;
     WorldBudget budget;
     XrVisibility visibility;
@@ -288,7 +317,7 @@ struct Runtime {
         p.pointer=live && s.worldCursor && !stage.covered();
         p.menus=live && s.menus && !stage.covered();
         if(p.pointer && live->mapped && live->grid) {p.gold=true;p.u=live->grid.x;p.v=live->grid.y;}
-        p.notice=notice.visible();
+        p.notice=notice.visible() && !notice.picture().hung; // the quiet line is no reason to refuse the cards
         p.ease=world?headPace.ease():0;p.adapter=adapter;
         p.device=device.Get();p.ctx=ctx.Get();
         paneRoom.update(p);
@@ -305,6 +334,7 @@ struct Runtime {
         const bool covered=stage.covered();
         if(covered)foreground(rt,w,h,seat,s,stage,menus);
         openDesk(rt,w,h,seat,s);
+        if(notice.picture().hung) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
         const pane::PaneRoom::Target target{&paneTools->painter,ctx.Get(),rt,w,h,&seat,s.worldScale};
         paneRoom.windows(target);
@@ -688,7 +718,7 @@ struct Runtime {
         sampleHead(ticket,when,anchor,flags.viewStateFlags);
         frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         const Eye desk[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
-        notice.follow(desk[0],desk[1],settings.worldScale,when,now);
+        placeNotice(desk[0],desk[1],settings,when,now);
         Eye before[2],placed[2];
         WalkObserver observer;
         seats(poses,before);
@@ -734,7 +764,7 @@ struct Runtime {
             const unsigned w=target.width,h=target.height;
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
-                warpEye(rt,w,h,i,placed[i]);
+                if(warpEye(rt,w,h,i,placed[i]))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
                 const float side=i?halfIpd:-halfIpd;
                 const bool late=paneRoom.drawn();
                 const bool shown=headView.front(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],hud,overlay,aimed,
@@ -775,7 +805,7 @@ struct Runtime {
         constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
         const Eye seats[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
-        notice.follow(seats[0],seats[1],settings.worldScale,when,GetTickCount64());
+        placeNotice(seats[0],seats[1],settings,when,GetTickCount64());
 #ifdef GW2VR_HEAD_THREAD
         Eye warped[2];
         const bool kept=world && stage.room<1 && worldState.canHold && current();
@@ -794,6 +824,7 @@ struct Runtime {
         bool scene=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
         scene=stage.room<1 && materialEyes.hold(seats[0],seats[1]);
+        armCone();
         const bool adaptive=scene && settings.adaptiveWorld && materialEyes.canResolveWorld();
         const bool scaled=adaptive && budget.percent()<100 && budget.world().eye[0].valid() &&
             sceneBuffer.prepare(device.Get(),format,budget.world());
@@ -813,8 +844,9 @@ struct Runtime {
             const unsigned w=target.width,h=target.height;
             target.draw([&](ID3D11RenderTargetView* rt) {
 #ifdef GW2VR_HEAD_THREAD
-                if(kept) warpEye(rt,w,h,i,warped[i]);
-                else
+                if(kept) {
+                    if(warpEye(rt,w,h,i,warped[i]))shadeCone(rt,w,h,warped[i],pair->seat.source,headView.depth(i));
+                } else
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
                 if(scene) {
@@ -929,7 +961,7 @@ struct Runtime {
         if(inspecting) {
             const auto left=anchor.relative(poses[0],settings);
             const auto right=anchor.relative(poses[1],settings);
-            notice.follow(left,right,settings.worldScale,when,GetTickCount64());
+            placeNotice(left,right,settings,when,GetTickCount64());
             if(materialEyes.orbiting()) materialEyes.locateOrbit(left,right);
             auto rig=materialEyes.locateHand(left,right,frame.info.generation);
             // Use the same transform on the game, input and stereo paths.
@@ -987,6 +1019,7 @@ struct Runtime {
 #ifdef GW2VR_LAB
         // Select a *pair* before acquiring the first eye. Don't change
         // swapchains or the projected FOV to relieve fragment pressure.
+        armCone();
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
         budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld(),
@@ -1440,6 +1473,7 @@ void Session::run(LUID adapter) {
                     r.paneRoom.words(words);
 #endif
                     r.notice.step(words);
+                    r.coneFade.step(focus.lost && entered,now);
                     if(stage.takesImage()) {
                         if(r.paneSequence!=frame.info.sequence && r.pane.store(r.device.Get(),r.ctx.Get(),frame.color.Get())) {
                             r.paneSequence=frame.info.sequence;
@@ -1451,6 +1485,7 @@ void Session::run(LUID adapter) {
                 } else {
                     stage.reset();
                     r.notice.reset();
+                    r.coneFade.reset();
                     r.pane.reset();
                     r.paneSequence=0;
                     entered=false;
