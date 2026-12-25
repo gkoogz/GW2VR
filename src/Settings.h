@@ -99,7 +99,7 @@ struct Settings {
         {0x30,KeyChord::ctrl|KeyChord::alt},{},{},{0x11,KeyChord::ctrl|KeyChord::alt}}};
     bool panes = true;          // Windows of the desktop as floating windows in True VR.
     bool paneAltTab = true;     // Alt+Tab opens them. Needs a keyboard hook.
-    bool paneInput = false;     // Click and type in them. Not built yet, nothing reads it.
+    bool paneInput = true;      // Click and type in them.
     std::vector<std::pair<std::string,std::string>> unknown; // Kept for newer builds.
 
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }

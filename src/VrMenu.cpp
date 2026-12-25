@@ -356,6 +356,9 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         }
         out.changed|=check("Alt+Tab opens my windows in VR",s.paneAltTab,
             "Ctrl+Alt+Tab still opens the one of Windows.");
+        out.changed|=check("Click and type in my windows",s.paneInput,
+            "Click inside a window to use it. Then your keyboard and mouse belong to it, and the game does not hear them. "
+            "Click outside the windows or press Alt+Tab to go back to the game.");
         if(s.paneAltTab && v.busy && v.running>0 && !v.state.panes.failed) {
             if(v.altTab==pane::AltTab::GameReads)
                 note(("Guild Wars 2 reads the keyboard itself, so Alt+Tab stays with Windows."+
