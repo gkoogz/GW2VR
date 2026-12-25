@@ -1,3 +1,4 @@
+#include <cstring>
 #include "SceneryCatalog.h"
 #include "AnimationFrame.h"
 #include "HudTrack.h"
@@ -485,8 +486,14 @@ void travelChecks() {
         slow.finish(start,1,&c);
         start.position[0]=float(.005*delay);
         const auto sample=slow.sample(start,1+delay);
-        expect(sample.moving && !moved(sample) && !sample.previous.valid,
-               "A slow post lost motion or supplied a stale camera witness");
+        // The last report stays known, as one end of the way the draws' own
+        // camera must lie on, never as a step. Not with the switch off.
+        expect(sample.moving && !moved(sample) && sample.previous.valid && !std::memcmp(sample.previous.p,c.position,sizeof sample.previous.p),
+               "A slow post lost motion or forgot the last camera report");
+        LiveSwitch::set("long-way",false);
+        const auto before=slow.sample(start,1+delay);
+        LiveSwitch::set("long-way",true);
+        expect(before.moving && !moved(before) && !before.previous.valid,"The switch of the long way changes more than it says");
         auto measured=report;
         auto radial=report;
         radial.p={100,0,0};
@@ -502,7 +509,7 @@ void travelChecks() {
         start.position[0]=0;
         expect(!slow.sample(start,1+delay).moving,"Stationary low-rate frame counted as travel");
         start.position[0]=10;
-        expect(!slow.sample(start,1+delay).moving,"A teleport counted as slow motion");
+        expect(!slow.sample(start,1+delay).moving && !slow.sample(start,1+delay).previous.valid,"A teleport counted as slow motion");
         expect(!slow.sample(sample,502).moving,"Paused motion outlived the measurement interval");
         slow.reset();
         expect(!slow.sample(sample,1+delay).moving,"Old movement crossed a map change");
@@ -552,6 +559,10 @@ void conflictedSamples() {
     auto actor=avatar;
     actor.position[0]+=.08f;
     auto measured=history.sample(actor,116);
+    // Through a slow frame too (long-way), but never longer than half a second.
+    expect(history.sample(actor,186).previous.valid && !history.sample(actor,601).previous.valid,"The last camera is remembered for the wrong time");
+    // The rest here is the narrow route, which stays as it was.
+    struct Narrow {Narrow() {LiveSwitch::set("long-way",false);}~Narrow() {LiveSwitch::set("long-way",true);}} narrow;
     expect(measured.previous.valid && !history.sample(actor,100).previous.valid &&
            !history.sample(actor,186).previous.valid,"Previous camera exceeded its clock window");
     actor.position[0]+=12;
@@ -1055,9 +1066,76 @@ void roughScale() {
     expect(!fixed[0] && apart[0]>.3f,"The rough scale is no longer the case that failed");
     expect(fixed[1]==31 && apart[1]<.002f,"A rough scale turned the camera correction off");
 }
+// A wall pushes the game's camera towards the player while the head turns: it
+// runs metres between two reports, on an arc with a changing arm, and the scene
+// is drawn part of the way. The measured camera used to be refused, and the
+// scene stood beside its place for one picture. The same after a slow frame,
+// when the last report used to be forgotten. A camera beside that way or with
+// another view stays refused.
+void longWay() {
+    const auto old=avatar;
+    unsigned taken[2]{},cases[2]{},wrong=0,wrongTaken=0;
+    float worst=0,apart=0;
+    for(int on=0;on<2;++on) for(double ms:{25.,140.}) for(float turn:{.02f,.09f,.2f}) for(float push:{.4f,2.f,4.f}) {
+        expect(LiveSwitch::set("long-way",on!=0),"The switch of the long way is missing");
+        Scene data;
+        auto feed=std::make_shared<AnimationFeed>();
+        auto approx=clip;approx.unitsPerMeter*=.99969f;
+        feed->reference=approx;
+        avatar=old;
+        WalkTravel history;
+        double clock=1000;
+        float yaw=.23f,arm=0;
+        const auto at=[&](float yaw,float shorter) {
+            auto c=orbit(yaw,-.21f);
+            // Towards the player along the view, as a wall does it.
+            (Point::read(c.position)+Point::read(c.front)*shorter).write(c.position);
+            return c;
+        };
+        for(int i=0;i<90;++i) {
+            const auto before=at(yaw,arm);(void)before;
+            const float yaw0=yaw,arm0=arm;
+            const bool jump=i>30 && i%6==0;
+            if(jump) {yaw+=(i%12?-1:1)*turn;arm=arm>0?0.f:push;}
+            // Position and view do not run in step: the arm leads.
+            const bool lie=jump && i%18==0;
+            auto truth=jump?at(yaw0+(yaw-yaw0)*.62f,arm0+(arm-arm0)*.7f):at(yaw,arm);
+            const auto reported=at(yaw,arm);
+            if(lie) {
+                const auto away=(Point::read(truth.position)-Point::read(reported.position));
+                (Point::read(truth.position)+Point{0,1,0}*(.6f*std::sqrt(away.norm2())+.3f)).write(truth.position);
+            }
+            const auto measured=history.finish(avatar,clock+=jump?ms:25.,&reported);
+            data.pose(truth,true);
+            AnimationFrame f;
+            f.camera=reported;f.player=measured;
+            for(unsigned j=0;j<data.draws.size();++j) {
+                feed->witness[j+1]={uintptr_t(j%2+1),j+1};
+                expect(f.place(j+1,data.draws[j].cb.data(),unsigned(data.draws[j].cb.size())),"Invalid pose on a long way");
+            }
+            const auto stats=feed->registerView(f);
+            if(!jump) {if(i>30) expect(f.registered && !stats.corrected,"Changed an aligned frame between long ways");continue;}
+            if(lie) {++wrong;wrongTaken+=stats.corrected;continue;}
+            ++cases[on];
+            apart=std::max(apart,std::sqrt((Point::read(truth.position)-Point::read(reported.position)).norm2()));
+            if(std::getenv("GW2VR_LONG_WAY") && on && cases[1]%5==0) std::printf("ms %.0f turn %.2f push %.1f: corrected %u refusal %u inliers %u conflict %d previous %d\n",ms,turn,push,unsigned(stats.corrected),unsigned(stats.refusal),stats.inliers,int(f.conflict),int(measured.previous.valid));
+            if(!stats.corrected || f.conflict) continue;
+            ++taken[on];
+            worst=std::max(worst,std::sqrt((Point::read(f.camera.position)-Point::read(truth.position)).norm2()));
+        }
+    }
+    avatar=old;
+    LiveSwitch::set("long-way",true);
+    std::printf("A long way between two camera reports, up to %.2f m: %u of %u drawn cameras taken without the switch, %u of %u with it, off by at most %.4f m. Wrong cameras taken: %u of %u.\n",
+                apart,taken[0],cases[0],taken[1],cases[1],worst,wrongTaken,wrong);
+    expect(cases[1]>60 && wrong>30,"The fixture of the long way is empty");
+    expect(taken[1]==cases[1] && worst<.01f,"A camera on a long way between two reports was refused");
+    expect(taken[0]*2<cases[0],"The fixture shows no fault without the switch");
+    expect(!wrongTaken,"A camera beside the way was taken");
+}
 int main() try {
     roughScale();
-    testSavedMotion();precision();running();jumping();travelChecks();circles();conflictedSamples();layerRegistration();
+    testSavedMotion();precision();running();jumping();longWay();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {

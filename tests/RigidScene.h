@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdio>
 #include <share.h>
+#include "../src/LiveSwitch.h"
 #include "Snapshot.h"
 #include "SceneEvidence.h"
 #include "SurfaceMesh.h"
@@ -367,6 +368,24 @@ struct ViewRegistration {
                 const float tolerance=.003f+std::min(.007f,.04f*std::sqrt(length2));
                 between=part>0 && part<1 && (pose.p-from-way*part).norm2()<=tolerance*tolerance &&
                     nearPoint(pose.z,front+turnFront*part,.0002f) && nearPoint(pose.y,up+turnUp*part,.0002f);
+            }
+            // Also a long way: a wall pushed the camera, the head turned
+            // quickly, the frame was slow. The camera then runs on an arc and
+            // its arm changes, so position and view each have a share of the
+            // way of their own, and both must lie on it. In 79 refused cameras
+            // of one session every one lay between the reports, 75 within
+            // these bounds; a camera as wrong as the report passes in 9%.
+            if(!between && switches::longWay.on() && length2>.004f*.004f && length2<=64.f && turnFront.norm2()<=.35f*.35f) {
+                const float metres=std::sqrt(length2),turn2=turnFront.norm2(),turned=std::sqrt(turn2);
+                const float place=(pose.p-from).dot(way)/length2;
+                const float view=turned>.0003f?(pose.z-front).dot(turnFront)/turn2:0.f;
+                const float spare=.002f/std::max(metres,.002f),spareView=.0003f/std::max(turned,.0003f);
+                const float beside=.008f+.13f*metres+.19f*reach*turn2,off=.0002f+.19f*turn2;
+                between=place>-spare && place<1+spare && view>-spareView && view<1+spareView &&
+                    (pose.p-from-way*place).norm2()<=beside*beside &&
+                    nearPoint(pose.z,front+turnFront*view,off) &&
+                    nearPoint(pose.y,up+turnUp*std::clamp(view,0.f,1.f),off+.0002f+.3f*turn2);
+                if(between) part=std::clamp(place,0.f,1.f);
             }
         }
 #ifdef GW2VR_RIG
