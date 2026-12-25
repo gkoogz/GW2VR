@@ -14,6 +14,7 @@
 #include "OverlayCapture.h"
 #include "EffectLayer.h"
 #include "SurfaceAudit.h"
+#include "EffectCensus.h"
 #include "VertexInput.h"
 #include "PlacementInput.h"
 #include "InputSurvey.h"
@@ -190,6 +191,12 @@ class DrawBatch {
     bool haveOpaque_{};
     // The scene target is held only between the first and last mark of a run.
     GroundMarks marks_;
+    // Rig tool, see EffectCensus.h. One flag is read per draw while it sleeps.
+    EffectCensus census_;
+    void closeCensus() {
+        const auto* last=work_.empty()?nullptr:&work_.back();
+        census_.close(work_.size(),last?&last->draw:nullptr,last?last->material.data.get():nullptr);
+    }
     std::array<FramePublisher,GroundMarks::limit> markSurfaces_;
     Ptr<ID3D11Texture2D> markTarget_;
     bool beginMarks(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h) {
@@ -1578,9 +1585,11 @@ public:
             }
             ctx->CopyResource(opaqueColor_.Get(),tex.Get());
             haveOpaque_=true;clearMarks();
+            census_.begin(sequence_);
             background_.begin(reinterpret_cast<uintptr_t>(rt));
         } else {
             endMarks(ctx);
+            if(census_.active()) {closeCensus();census_.write();}
             FrameInfo f{};
             f.lens=camera_->lens;f.zFar=camera_->zFar;f.width=width;f.height=height;
             f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
@@ -1604,9 +1613,12 @@ public:
     // share one pair of copies.
     void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
         if(!orderedSurfaces()) return;
-        if(!groundMark(c,w,h,n,direct)) endMarks(c);
+        const bool mark=groundMark(c,w,h,n,direct);
+        if(!mark) endMarks(c);
+        if(census_.active()) {closeCensus();census_.draw(c,n,direct,mark,overlays_.color,work_.size());}
     }
     const GroundMarks& marks() const noexcept {return marks_;}
+    EffectCensus& census() noexcept {closeCensus();return census_;}
     const std::array<UINT,SurfaceRefusal::Reasons>& surfaceRefusals() const noexcept {return coverage_.refused;}
     // Freeze the incident color before qualifying material replay. An
     // unsupported submission can still change the same target.
@@ -1704,6 +1716,9 @@ public:
 #ifdef GW2VR_EYE_AUDIT
         auto before=coverage_;
 #endif
+        // The draw that froze the solid picture came past the marks' check
+        // before the pass had begun.
+        if(census_.fresh()) census_.draw(c,n,direct,false,overlays_.color,work_.size());
         if(n) observeSurface(c,w,h,n,first,base,copies,start,direct);
 #ifdef GW2VR_EYE_AUDIT
         if(sequence_%18==1) {
