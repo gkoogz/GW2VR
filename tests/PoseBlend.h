@@ -2,6 +2,7 @@
 #include "PartAnchor.h"
 #include "PoseContinuity.h"
 #include "LiveSwitch.h"
+#include <bitset>
 #include <cmath>
 
 namespace vr {
@@ -31,6 +32,7 @@ public:
         // Of the parts of this pose: by the reason they do not glide, how
         // many are left to themselves, and whether one stopped all the others.
         unsigned why[whys]{},alone{},stopped{};
+        unsigned halt[whys]{}; // the reason of the part that stopped them
     };
 private:
     struct Part {
@@ -45,6 +47,7 @@ private:
         uint8_t failed{};      // packets in a row it could not be paired
         bool alone{};
         bool held{};           // a first pose is kept for it, see hold()
+        uint8_t lately{};      // the last reason it did not glide, a Why
         double heldClock{};    // the moment of that pose
     };
     std::array<Part,slots> parts_{};
@@ -89,6 +92,22 @@ private:
         // A part without a readable projection is never blended or carried.
         p.row=-1;
         return false;
+    }
+    // Where a part stands on display. That matrix can lie between two poses,
+    // and then its axes are not quite square any more. extract() would refuse
+    // it, so ask that only of real poses.
+    static bool standing(const float* m,bool transpose,const ClipSource& s,scenery::Rigid& out) noexcept {
+        Point v[3];
+        const auto read=[&](unsigned r,unsigned c){return m[transpose?4*c+r:4*r+c];};
+        for(unsigned i=0;i<3;++i) {
+            v[i]={read(i,0)*s.lens.tanX,read(i,1)*s.lens.tanY,read(i,3)};
+            const float n=v[i].norm2();
+            if(!(n>1.e-12f && n<1.e12f)) return false;
+            v[i]=v[i]*(1.f/std::sqrt(n));
+        }
+        const float k=1.f/s.unitsPerMeter;
+        out={v[0],v[1],v[2],{read(3,0)*s.lens.tanX*k,read(3,1)*s.lens.tanY*k,read(3,3)*k}};
+        return out.p.norm2()<1.e8f;
     }
     // Express a projection made for one game camera in another. The rows
     // are points and directions in clip space. The homogeneous part is
@@ -217,7 +236,13 @@ public:
     Point target() const noexcept {return target_;}
     bool refused() const noexcept {return refused_;}
     // The moment the shown body belongs to, on the clock of the draws.
-    double content() const noexcept {return fromClock_+(goalClock_-fromClock_)*shown_;}
+    // Where none of his parts glides he shows the new pose itself, whatever
+    // the clock says.
+    double content() const noexcept {
+        bool his=false,glides=false;
+        for(const auto& p:parts_) if(p.follow>0) {his=true;glides|=p.blend;}
+        return his && !glides ? goalClock_ : fromClock_+(goalClock_-fromClock_)*shown_;
+    }
     // Feet of the sample a slot shows.
     Point feet(unsigned slot) const noexcept {
         return slot<slots && parts_[slot].blend ? parts_[slot].from+(player_-parts_[slot].from)*shown_ : player_;
@@ -419,15 +444,16 @@ private:
     bool join(Part& p,const AnimationFrame& f,const Slice& row) const noexcept {
         if(row.bytes!=p.bytes || row.vertexBytes || !row.valid(f.data.size(),row.bytes) || size_t(p.first)+p.bytes>from_.size()) return false;
         const auto *mine=from_.data()+p.first,*theirs=f.data.data()+row.first;
-        scenery::Placement view,old;
+        scenery::Placement view;
+        scenery::Rigid old;
         float m[16];
         if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
         std::memcpy(m,mine+16*p.row,sizeof m);
         const Point way=Point::read(f.player.position)-p.from;
-        const auto a=PoseLandmarks::read(mine,row.bytes),b=PoseLandmarks::read(theirs,row.bytes);
-        return scenery::Placement::extract(m,p.transpose,clip_,old) &&
-            apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
-            old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f &&
+        const auto b=PoseLandmarks::read(theirs,row.bytes),a=b.along(mine,row.bytes);
+        return standing(m,p.transpose,clip_,old) &&
+            apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
+            old.x.dot(view.model.x)>.3f && old.y.dot(view.model.y)>.3f &&
             a.count==b.count && (a.count<3 || a.distance2(b)<68.f*68.f || sameJoints(a,b,constantsWay(view,f.camera,way)));
     }
     // A part of his that the packet before did not hold, a weapon just drawn,
@@ -486,10 +512,11 @@ private:
                             size_t(p.first)+p.bytes<=from_.size() && !shownRow(*before,feed,i).bytes;
             p.held=false;
             const auto* now=f.data.data()+row.first;
-            scenery::Placement view,old;
+            scenery::Placement view,real;
+            scenery::Rigid old;
             if(!matrix(now,row.bytes,clip_,p,view)) {
                 p.blend=false;if(!feed.sorted) p.follow=feed.cohort[i]?1:0;
-                if(joined && smooth) ++report_.why[Place];
+                if(joined && smooth) {++report_.why[Place];p.lately=Place;}
                 continue;
             }
             // Show what is on display now, seen by the new game camera.
@@ -510,11 +537,21 @@ private:
                 turnRow(out,p,turnTo);
                 float m[16];
                 std::memcpy(m,out+16*p.row,sizeof m);
-                const auto mine=PoseLandmarks::read(out,row.bytes),theirs=PoseLandmarks::read(now,row.bytes);
-                const bool read=scenery::Placement::extract(m,p.transpose,clip_,old);
-                const bool close=read && apart(old.model.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3);
-                const bool upright=close && old.model.x.dot(view.model.x)>.3f && old.model.y.dot(view.model.y)>.3f;
-                blend=upright && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
+                // Whether both are poses of the same thing is asked of the two
+                // real ones. How far it is, of what is on display. That lies
+                // between two poses most of the time, where a joint that
+                // turned is no exact rotation: from some five degrees on it
+                // was not known again, and a runner stopped at every other
+                // pose. What was kept has no real pose behind it any more.
+                const auto theirs=PoseLandmarks::read(now,row.bytes),last=kept ? theirs : PoseLandmarks::read(goal,row.bytes);
+                const bool same=last.count==theirs.count && (theirs.count<3 || last.first==theirs.first);
+                const auto mine=same ? theirs.along(out,row.bytes) : PoseLandmarks{};
+                float g[16];
+                std::memcpy(g,goal+16*p.row,sizeof g);
+                const bool read=standing(m,p.transpose,clip_,old) && (kept || scenery::Placement::extract(g,p.transpose,clip_,real));
+                const bool close=read && apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3);
+                const bool upright=close && old.x.dot(view.model.x)>.3f && old.y.dot(view.model.y)>.3f;
+                blend=upright && same && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
                         (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
                 Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
                 const auto vat=nextVertices_.size();
@@ -538,8 +575,8 @@ private:
                     p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
                     if(kept) level(p,out,now,shownClock,content,feet);
-                } else {next_.resize(first);++report_.snapped;++report_.why[why];}
-            } else ++report_.why[was.bytes ? Size : Fresh];
+                } else {next_.resize(first);++report_.snapped;++report_.why[why];p.lately=uint8_t(why);}
+            } else {p.lately=uint8_t(was.bytes ? Size : Fresh);++report_.why[p.lately];}
             p.blend=blend;
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));
@@ -556,10 +593,16 @@ private:
         if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=follows(feed,i);
         if(feed.sorted && joined && lane_!=AnimationFeed::Lane::Others) sway(feed,f,covered);
         bool whole=true;
-        for(unsigned i=1;i<slots;++i) whole&=!(member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend);
+        std::bitset<slots> refused;
+        for(unsigned i=1;i<slots;++i) {
+            refused[i]=member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend;
+            whole&=!refused[i];
+        }
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;
         if(joined && smooth) {
             report_.stopped=!whole;
+            // The first one that did not glide names the reason for all.
+            if(!whole) for(unsigned i=1;i<slots;++i) if(member(i) && parts_[i].failed && !parts_[i].alone && refused[i]) {++report_.halt[parts_[i].lately];break;}
             for(unsigned i=1;i<slots;++i) report_.alone+=member(i) && parts_[i].alone;
         }
         group(feed,f);
