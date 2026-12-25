@@ -6,6 +6,7 @@
 #include "WorldPace.h"
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
+#include "CornerLight.h"
 #include "FirstUse.h"
 #include <string>
 #include <iostream>
@@ -185,6 +186,8 @@ bool liveSwitches() {
     bool allOn=true;
     vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';allOn=allOn && on;});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
+    // The cheap light of the far corners is a switch of its own header and starts as before: full.
+    if(names.find("corner-light ")==std::string::npos || !vr::switches::cornerLight.on()) return false;
     if(vr::LiveSwitch::set("no such switch",false) || vr::LiveSwitch::set(nullptr,false)) return false;
     if(!vr::switches::earlyFlush.on() || !vr::LiveSwitch::set("early-flush",false) || vr::switches::earlyFlush.on()) return false;
     // Switched off, the left eye is not handed over early: the context is not touched.

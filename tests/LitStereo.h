@@ -13,6 +13,7 @@
 #include "EyeResolution.h"
 #include "LensBands.h"
 #include "SkyTiles.h"
+#include "CornerLight.h"
 #include <memory>
 #include <new>
 #include <algorithm>
@@ -2299,6 +2300,11 @@ R"hlsl(
 // Interpolate illumination on the receiver's tangent plane. Fixed
 // source-space grids let both eyes share the same interpolation knots.
 // Broader grids contribute only when closer measurements are missing.
+// farCorner: this pixel lies outside the circle that touches the sides of
+// the eye square and the test rig asked for the cheap sum there (524288):
+// the same levels, but four knots instead of sixteen from the third on, as
+// inside the lens. Starting at a broader level instead drops shadows there.
+static bool farCorner=false;
 float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
     float3 exposure=0;
     float4 ambient=0;
@@ -2364,7 +2370,7 @@ float3 relight(Receiver r,float3 raw,bool measured,out float supported) {
             // the surrounding surface. At coarser scales use only the four
             // enclosing knots. Preserve the broad reflected kernel beyond
             // the lens, where there is no local evidence to start with.
-            bool small=level>=2 && outside==0;
+            bool small=level>=2 && (outside==0 || farCorner);
             int2 originCell=int2(floor(center/stride))-(small?0:1);
             // At a lens boundary, up to three quarters of a coarse filter
             // can land outside the captured image. A foreground object can
@@ -2691,6 +2697,7 @@ float4 distantLight(float3 hit,out float4 limits) {
 }
 float4 ps(float4 p:SV_Position):SV_Target {
     float2 screen=p.xy/targetSize;
+    if((flags&524288u)!=0) {float2 fromMiddle=2*screen-1;farCorner=dot(fromMiddle,fromMiddle)>1;}
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
     float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
     float2 map=float2(.5,-.5)/lens;
@@ -4545,6 +4552,7 @@ public:
         const bool carryLight=holesOnly && frame.separated && !fp && mode==1 &&
                               prepareGain(w,h,target.Format);
         if(carryLight) data.flags|=512u;
+        if(carryLight && !switches::cornerLight.on()) data.flags|=switches::cheapCornerLight;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);

@@ -28,7 +28,7 @@ Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. T
 
 **Interface** holds HUD size, height and name size. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. **Ctrl+Alt+B** shows the full game screen when you need a large window. **Keys** changes every shortcut. Side mouse buttons work too.
 
-**Picture** sets the eye image size, from 50% to 200% or as a width in pixels. **Dynamic resolution** below it has four choices: none, light, medium and strong. It draws the world smaller only while the graphics card falls behind. Menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
+**Picture** sets the eye image size, from 50% to 200% or as a width in pixels. **Dynamic resolution** below it has four choices: none, light, medium and strong. Each gives up more for speed than the one before: a smaller world while the graphics card falls behind, then also a larger share of the card left to the game, black corners in each eye and, at strong, no edge smoothing. The grey text under the dropdown says what the chosen one gives up, and [the table](docs/Interface.md#dynamic-resolution) has the details. Menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 
 Both mouse drags now respond sooner to a short stroke. After a left drag, you can pick up the turn with the right button. With independent strafing enabled, the camera waits until you hold right with the mouse still before easing back behind your character. See [steering checks](docs/Review49.md#steering-in-094921).
 

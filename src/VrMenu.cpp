@@ -290,14 +290,19 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     section("Resolution",true);
     out.changed|=resolution_.draw(s,v.state.eyeLimits,v.state.submitted,v.busy && v.state.projected,v.state.resizeFailed);
     ImGui::Spacing();
-    constexpr const char* levels[]{"No dynamic resolution","Light, down to 80%","Medium, down to 60%","Strong, as low as needed"};
+    const char* levels[DynamicLevel::count];
+    for(unsigned i=0;i<DynamicLevel::count;++i) levels[i]=DynamicLevel::of(i).name;
     unsigned level=dynamic(s);
-    if(pick("Dynamic resolution",level,levels,4,
-        "Draws the world smaller only while the graphics card falls behind, then goes back up. The percentage is of the resolution chosen above. Menus, names and the pointer always stay sharp.")) {
+    if(pick("Dynamic resolution",level,levels,int(DynamicLevel::count),
+        "Each step gives up more of the picture for speed. The world is drawn smaller only while the graphics card falls behind, then goes back up. The percentage is of the resolution chosen above. Menus, names and the pointer always stay sharp.")) {
         dynamic(s,level);
         out.changed=true;
     }
-    if(!level) note("The world always keeps the full resolution chosen above.");
+    // What the chosen level gives up. Two lines are reserved so that
+    // another choice does not move the page.
+    const float noteY=ImGui::GetCursorPosY();
+    note(DynamicLevel::of(level).note);
+    ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),noteY+2*ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.y));
     if(v.busy && v.state.projected && v.state.worldSize.eye[0].valid()) {
         const auto& world=v.state.worldSize.eye[0];
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);

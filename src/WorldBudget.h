@@ -26,7 +26,7 @@ class WorldBudget {
     bool informed_{};
     unsigned count_{};
     unsigned unanswered_{};
-    float period_=0;
+    float period_=0,share_=.74f;
     bool enabled_{};
     void clearRecent() noexcept { count_=0; quiet_=0; }
     void clearVotes() noexcept { high_=0; clearRecent(); }
@@ -81,14 +81,18 @@ public:
     const EyeSizePair& world() const noexcept {return world_;}
     float period() const noexcept {return period_;}
     void configure(const EyeSizePair& output,const EyeLimits& limits,bool active,uint64_t generation,
-                   uint64_t now,unsigned least=1) noexcept {
+                   uint64_t now,unsigned least=1,float share=.74f) noexcept {
         // least: never below this percentage of the chosen size.
+        // share: of one refresh. The world shrinks when a pair of eyes takes
+        // more, so a smaller share leaves the game more of the graphics card.
         least=std::clamp(least,1u,100u);
+        share=share>=.3f && share<=.9f ? share : .74f;
         active=active && generation && limits.known() && output.eye[0].valid() && output.eye[1].valid();
-        if(output_.sameSize(output) && generation_==generation && enabled_==active && least_==least)return;
+        if(output_.sameSize(output) && generation_==generation && enabled_==active && least_==least && share_==share)return;
         const bool resume=active && enabled_ && output_.sameSize(output);
         output_=output;
         least_=least;
+        share_=share;
         enabled_=active;
         generation_=generation;
         minimum_=active ? least : 100u;
@@ -145,7 +149,7 @@ public:
             informed_=false;
             clearVotes();
         }
-        const float budget=.74f*period_;
+        const float budget=share_*period_;
         const auto reduce=[&](float cost){
             const float factor=std::clamp(std::sqrt(budget/cost),.55f,.94f);
             select(unsigned(std::floor(percent_*factor/5.f))*5,now);
