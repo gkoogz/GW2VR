@@ -194,15 +194,23 @@ struct HeldPairs {
     unsigned early{},after{},late{};
     double wait{}; // mean ms from a scene's arrival to the pair that uses it
 };
-HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30) {
+// jitter: xrBeginFrame takes 4.8 ms give or take this much. slowEvery, slow:
+// every so many pairs it takes that much longer. With either, a late pair is
+// taken at the runtime's next refresh, not at once.
+HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30,double jitter=0,int slowEvery=0,double slow=0) {
     vr::ImportWindow q;
     HeldPairs r;
-    const double period=1000./90,begin=4.8,draw=4.05,cost=3.1;
+    const double period=1000./90,draw=4.05,cost=3.1;
+    const bool nextRefresh=jitter>0 || slowEvery>0;
+    uint32_t seed=12345;
     double free=1000,now=1000.3,scene=1010,ready=0,arrived=0,sum=0;
     unsigned used=0;
     float upload=0;
     bool building=false;
     for(int i=0;i<4000;++i) {
+        seed=seed*1664525u+1013904223u;
+        double begin=4.8+jitter*(double(seed>>8)/double(1u<<23)-1.);
+        if(slowEvery>0 && i%slowEvery==slowEvery-1)begin+=slow;
         now+=begin;
         if(building && ready<=now) {sum+=now-arrived;++used;building=false;}
         now+=draw;
@@ -221,7 +229,7 @@ HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30) {
             }
         }
         const double called=now,next=free+((mixed && i%4==3) || i>=quickFrom?period:2*period);
-        if(called>next) {++r.late;free=called;}
+        if(called>next) {++r.late;free=nextRefresh?next+std::ceil((called-next)/period)*period:called;}
         else free=next;
         now=free+.3;
         q.finish(now,float(now-called),launch,held);
@@ -238,8 +246,25 @@ bool steadyBlock() {
     if(!vr::LiveSwitch::set("steady-import",false))return false;
     const auto before=heldPairs(false,8),beforeMixed=heldPairs(true,8),beforeQuick=heldPairs(false,4);
     const auto beforeQuicker=heldPairs(false,8,2000);
+    const auto beforeUneven=heldPairs(false,8,1<<30,3),beforeSlow=heldPairs(false,8,1<<30,1,15,13);
     if(!vr::LiveSwitch::set("steady-import",true))return false;
     const auto nowQuicker=heldPairs(false,8,2000);
+    const auto nowUneven=heldPairs(false,8,1<<30,3),nowSlow=heldPairs(false,8,1<<30,1,15,13);
+    std::printf("begin 4.8 +-3 ms: early imports %u of %u -> %u of %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
+                beforeUneven.early,beforeUneven.early+beforeUneven.after,nowUneven.early,nowUneven.early+nowUneven.after,
+                beforeUneven.wait,nowUneven.wait,beforeUneven.late,nowUneven.late);
+    std::printf("every 15th pair 13 ms slow, late pairs taken a refresh later: early imports %u -> %u, late pairs %u -> %u of 4000\n",
+                beforeSlow.early,nowSlow.early,beforeSlow.late,nowSlow.late);
+    // The owner's runtime holds a pair for 9 to 15 ms, not for the same time
+    // every pair. An import that ran after the block must not start the
+    // count again: most scenes still start early and none makes a pair late.
+    if(nowUneven.late>beforeUneven.late || nowUneven.early*2<=nowUneven.early+nowUneven.after ||
+       !(nowUneven.wait<beforeUneven.wait-8))return false;
+    // A runtime with a slow pair now and then, which takes a late pair one
+    // refresh later: no import starts in a pair that is already behind, so
+    // none is lost to it, and imports moved into the block no longer make
+    // the pair after them late.
+    if(nowSlow.late>beforeSlow.late || !nowSlow.early)return false;
     const auto now=heldPairs(false,8),nowMixed=heldPairs(true,8),nowQuick=heldPairs(false,4);
     std::printf("steady block, builder 8 ms: early imports %u of %u -> %u of %u, arrival to use %.1f -> %.1f ms, late pairs %u -> %u\n",
                 before.early,before.early+before.after,now.early,now.early+now.after,before.wait,now.wait,before.late,now.late);
