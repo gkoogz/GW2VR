@@ -1,6 +1,7 @@
 // Actual cross-device transfer of two synthetic images on one hardware GPU.
 // No game runtime, window, headset or external resources.
 #include "MatchedFrame.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -174,9 +175,101 @@ void exercise(Hardware& producer,Hardware& reader) {
            "Device removed during transfer");
     std::puts("PASS: paired color and depth, full-row checks, handle reuse, format/size changes, old view and rejection.");
 }
+// A scene's own colour and depth stay in use over several scenes. Their
+// private pictures are written again once no scene shows them (src/
+// ScenePictures.h): the same bytes for every scene, a held scene is never
+// touched, every scene has a view of its own, and the pictures made stop at
+// what is held plus one. Then the price on the reading thread at the size of
+// a monitor, made anew and written again by turns.
+void kept(Hardware& producer,Hardware& reader,bool timing) {
+    constexpr auto bgra=DXGI_FORMAT_B8G8R8A8_UNORM;
+    constexpr auto depth=DXGI_FORMAT_R32_FLOAT;
+    const Pair pairs[3]{Pair(producer,259,137,11,bgra,depth,bgra),Pair(producer,259,137,12,bgra,depth,bgra),
+                        Pair(producer,259,137,13,bgra,depth,bgra)};
+    FramePublisher publisher;
+    MatchedFrame::Imports cache;
+    cache.keep(4);
+    struct Held {Sample scene;int of;};
+    std::vector<Held> held;
+    const ID3D11ShaderResourceView* last[2]{};
+    auto scene=[&](int i,size_t keepScenes) {
+        Sample current;
+        receive(reader,pairs[i%3].publish(publisher,producer),current,&cache);
+        pairs[i%3].verify(reader,current);
+        expect(current.world.Get()!=last[0] && current.depth.Get()!=last[1],"A scene came with the view of the scene before");
+        for(auto& h:held) {
+            expect(h.scene.world!=current.world && h.scene.depth!=current.depth,"A new scene took the view of a scene still shown");
+            ComPtr<ID3D11Resource> mine,theirs;
+            h.scene.world->GetResource(&mine);current.world->GetResource(&theirs);
+            expect(mine!=theirs,"A new scene was written into the picture of a scene still shown");
+            pairs[h.of%3].verify(reader,h.scene);
+        }
+        last[0]=current.world.Get();last[1]=current.depth.Get();
+        held.push_back({std::move(current),i});
+        while(held.size()>keepScenes) held.erase(held.begin());
+    };
+    int i=0;
+    for(;i<12;++i) scene(i,3);
+    // Three shown and the one being read: four of each, however many scenes.
+    expect(cache.color.made==4 && cache.depth.made==4,"Scene pictures were made anew although free ones existed");
+    // More scenes in use than places: new pictures, nothing shared, no fault.
+    for(;i<20;++i) scene(i,6);
+    const auto most=cache.color.made;
+    expect(most>4 && most<=4+8 && cache.depth.made==most,"Scenes beyond the kept places did not get pictures of their own");
+    for(;i<32;++i) scene(i,2);
+    expect(cache.color.made<=most+1 && cache.depth.made==cache.color.made,"Pictures were not written again after the scenes in use became few");
+    // Without places every scene has new pictures, as before.
+    cache.keep(0);
+    expect(!cache.color.keeps() && !cache.depth.keeps(),"Switched off, pictures were still kept");
+    const auto before=cache.color.made;
+    for(;i<35;++i) scene(i,2);
+    expect(cache.color.made==before+3,"Switched off, a picture was still written again");
+    held.clear();
+    std::printf("Scene pictures on the eye side: %u made for the first 12 scenes with three in use (was 12).\n",4u);
+    if(!timing) return;
+    constexpr UINT w=2560,h=1440;
+    std::vector<uint32_t> rgb(size_t(w)*h,0xff204060u);
+    std::vector<float> z(size_t(w)*h,.5f);
+    auto colour=producer.make(w,h,bgra,rgb.data()),deep=producer.make(w,h,depth,z.data());
+    FrameInfo info{};
+    info.width=w;info.height=h;info.lens={1.f,float(h)/w};info.zFar=1000;info.camera.front[2]=info.camera.up[1]=1;
+    FramePublisher big;
+    MatchedFrame::Imports lane[2];
+    lane[1].keep(4);
+    std::vector<double> cost[2];
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    for(int round=0;round<4;++round) for(int kind=0;kind<2;++kind) {
+        constexpr int reads=30;
+        double sum=0;
+        std::vector<Sample> shown; // two scenes in use, as on the eye side
+        for(int n=0;n<reads;++n) {
+            MatchedFrame frame;
+            info.sequence=unsigned(1000+n);
+            expect(big.capture(producer.ctx.Get(),colour.Get(),deep.Get(),info,frame),"large pair");
+            producer.ctx->Flush();
+            Sample current;
+            LARGE_INTEGER a,b;
+            QueryPerformanceCounter(&a);
+            // Taking the new scene and letting the oldest go, as the eye
+            // side does: a picture made anew is also one thrown away.
+            expect(frame.read(reader.gpu.Get(),reader.ctx.Get(),current,&lane[kind]),"large pair read");
+            shown.push_back(std::move(current));
+            if(shown.size()>2) shown.erase(shown.begin());
+            reader.ctx->Flush();
+            QueryPerformanceCounter(&b);
+            sum+=1e6*double(b.QuadPart-a.QuadPart)/double(f.QuadPart);
+        }
+        cost[kind].push_back(sum/reads);
+    }
+    for(auto& c:cost) std::sort(c.begin(),c.end());
+    std::printf("Reading a scene's 2560 x 1440 colour and depth, microseconds of the reading thread per scene over 4 turns of 30 each: "
+                "made anew least %.0f median %.0f, written again least %.0f median %.0f (%u pictures made for 120 scenes).\n",
+                cost[0][0],.5*(cost[0][1]+cost[0][2]),cost[1][0],.5*(cost[1][1]+cost[1][2]),lane[1].color.made);
+}
 } // namespace
 
-int main() try {
+int main(int argc,char** argv) try {
     using namespace vr;
     Hardware producer,reader;
     if(!producer.create()) {
@@ -191,6 +284,7 @@ int main() try {
            sameAdapter(adapterId(producer.gpu.Get()),adapterId(reader.gpu.Get())),
            "Failed to create a second device on the producer adapter");
     exercise(producer,reader);
+    kept(producer,reader,argc>1 && std::strcmp(argv[1],"--cost")==0);
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"Paired frame test failed. %s\n",e.what());

@@ -447,7 +447,7 @@ struct Fixture {
             expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[0] &&
                    centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[1],"A scene's mark pictures were overwritten while it still showed them");
             cache.reuse(false);
-            expect(!cache.color.spare && !cache.depth.spare,"A run that ended kept its pictures");
+            expect(!cache.color.keeps() && !cache.depth.keeps(),"A run that ended kept its pictures");
             std::printf("Mark pictures on the eye side: %u made for 6 scenes (was 6), one of them because a scene still held the last.\n",cache.color.made);
             if(single) {
                 // The price of making them anew, at the monitor's size, old and

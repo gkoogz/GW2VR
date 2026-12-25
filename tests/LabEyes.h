@@ -18,6 +18,7 @@
 #include "PointerPresentation.h"
 #include "HudDraw.h"
 #include "WorldSurface.h"
+#include "ScenePictures.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
 #ifdef GW2VR_EYE_AUDIT
@@ -413,6 +414,9 @@ class Eyes {
                 }
             }
 #endif
+            // The scene's own colour and depth: written into pictures that
+            // no scene shows any more (src/ScenePictures.h).
+            imports_[lane].keep(switches::scenePictures.on()?4u:0u);
             if(batch->matched.read(device,ctx,nextLight_,&imports_[lane])) {
                 Sample effect;
                 // The pictures before and after the see-through pass are let go

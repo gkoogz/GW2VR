@@ -21,23 +21,33 @@ struct MatchedFrame {
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11Texture2D> src;
         ComPtr<IDXGIKeyedMutex> mutex;
-        // Only for a reader that lets go of its private picture before the
-        // next read (ground marks: the separation drops them). The picture
-        // of the last read is written again once nobody else holds it,
-        // instead of a new one of the whole size for every scene.
-        bool reuse{};
+        // Private pictures of earlier reads. One of them is written again
+        // once nobody but this list holds it or its view, instead of a new
+        // picture of the whole size for every scene (making one costs the
+        // reading thread milliseconds; writing one again costs it nothing).
+        // One place is enough for a reader that lets go before the next read
+        // (ground marks: the separation drops them); a scene's own colour and
+        // depth stay in use over several scenes and get a few places.
+        struct Spare {
+            ComPtr<ID3D11Texture2D> picture;
+            ComPtr<ID3D11ShaderResourceView> view;
+        };
+        std::array<Spare,4> spares;
+        unsigned places{},turn{};
         unsigned made{};
-        ComPtr<ID3D11Texture2D> spare;
-        ComPtr<ID3D11ShaderResourceView> spareView;
+        void keep(unsigned count) {
+            places=count<spares.size()?count:unsigned(spares.size());
+            for(unsigned i=places;i<spares.size();++i) spares[i]={};
+        }
+        bool keeps() const {
+            for(auto& s:spares) if(s.picture) return true;
+            return false;
+        }
     };
     struct Imports {
         Import color,depth;
-        void reuse(bool on) {
-            for(auto* i:{&color,&depth}) {
-                i->reuse=on;
-                if(!on) {i->spare.Reset();i->spareView.Reset();}
-            }
-        }
+        void keep(unsigned count) {color.keep(count);depth.keep(count);}
+        void reuse(bool on) {keep(on?1u:0u);}
     };
     bool read(ID3D11Device* dev,ID3D11DeviceContext* ctx,Sample& result,Imports* cache=nullptr) const {
         if(!dev || !ctx || !color || !depth || !info.lens.valid() || !info.width || !info.height) return false;
@@ -75,25 +85,43 @@ struct MatchedFrame {
                    d.Format!=DXGI_FORMAT_B8G8R8A8_UNORM && d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)) return false;
             d.MiscFlags=0;
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-            if(entry && entry->reuse && entry->spare && entry->spareView) {
+            for(unsigned i=0;entry && i<entry->places && !dst;++i) {
+                auto& spare=entry->spares[i];
+                if(!spare.picture || !spare.view) continue;
                 D3D11_TEXTURE2D_DESC old{};
-                entry->spare->GetDesc(&old);
+                spare.picture->GetDesc(&old);
                 ComPtr<ID3D11Device> maker;
-                entry->spare->GetDevice(&maker);
-                entry->spareView->AddRef();
-                // One reference is this cache's own: then no scene shows it.
-                if(entry->spareView->Release()==1 && maker.Get()==dev && old.Width==d.Width &&
-                   old.Height==d.Height && old.Format==d.Format) {
-                    dst=entry->spare;
-                    view=entry->spareView;
+                spare.picture->GetDevice(&maker);
+                if(maker.Get()!=dev || old.Width!=d.Width || old.Height!=d.Height || old.Format!=d.Format) {
+                    spare={};
+                    continue;
                 }
+                // One reference each is this list's own: then no scene shows it.
+                spare.view->AddRef();
+                spare.picture->AddRef();
+                const bool viewFree=spare.view->Release()==1,pictureFree=spare.picture->Release()==1;
+                if(!viewFree || !pictureFree) continue;
+                // A view of its own for every scene, made before the last one
+                // goes: whoever tells scenes apart by their view still can.
+                ComPtr<ID3D11ShaderResourceView> fresh;
+                if(FAILED(dev->CreateShaderResourceView(spare.picture.Get(),nullptr,&fresh))) continue;
+                spare.view=fresh;
+                dst=spare.picture;
+                view=std::move(fresh);
             }
             if(!dst) {
                 if(FAILED(dev->CreateTexture2D(&d,nullptr,&dst)) ||
                    FAILED(dev->CreateShaderResourceView(dst.Get(),nullptr,&view))) return false;
                 if(entry) {
                     ++entry->made;
-                    if(entry->reuse) {entry->spare=dst;entry->spareView=view;}
+                    if(entry->places) {
+                        // An empty place, or else the places by turns: the
+                        // picture that leaves the list is freed by its holders.
+                        unsigned at=entry->turn%entry->places;
+                        for(unsigned i=0;i<entry->places;++i) if(!entry->spares[i].picture) {at=i;break;}
+                        if(entry->spares[at].picture) entry->turn=at+1;
+                        entry->spares[at]={dst,view};
+                    }
                 }
             }
             if(key.mutex->AcquireSync(1,0)!=S_OK) {view.Reset();return false;}
