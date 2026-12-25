@@ -624,6 +624,10 @@ struct Addon {
                 w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
                 w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
+            if(w.calls.draws) {
+                DriverCalls::text(line,sizeof line,w.serial,w.calls,w.intervals);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(apart.active && apart.serial) {
                 std::snprintf(line,sizeof line,"Head thread %u. Headset %.1f pairs/s, world %.1f pairs/s at %ux%u, age %.1f ms. GPU ms headset %.2f, world %.2f. Missed refreshes %u, extra room %u.",
                     apart.serial,apart.shown,apart.world,apart.size.eye[0].width,apart.size.eye[0].height,apart.ageMs,

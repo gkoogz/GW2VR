@@ -218,6 +218,7 @@ struct Runtime {
     double locateAt{};
     float flushMs{};
     FirstUse firstUse;
+    DriverCalls driverCalls;
 #ifndef GW2VR_EYE_AUDIT
     StereoGpuTime gpuTime;
 #endif
@@ -1476,6 +1477,7 @@ void Session::run(LUID adapter) {
                 work.submit=float(submitted-submitting);
                 work.flush=r.flushMs;
                 work.newPrograms=r.firstUse.take();
+                work.calls=r.driverCalls.take();
                 work.acquire=r.projected[0].acquiredMs+r.projected[1].acquiredMs;
             }
 #ifndef GW2VR_EYE_AUDIT
