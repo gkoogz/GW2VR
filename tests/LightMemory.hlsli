@@ -56,7 +56,7 @@ float3 lightBy(float3 raw,float3 ratio) {return saturate((max(raw,0)+.006)*exp2(
 float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
     float3 now=lightRatio(raw,lit);
     float4 then=recallLight(r.hit,dot(abs(r.slope),1));
-    keptWhy=float3(saturate((then.a-.01)/.99),late?0:shown,late?shown:0);
+    keptWhy=float3(saturate((then.a-.01)/.99),late?0:shown,late?shown:recalledInside);
     if(then.a<=0) {
         keptNow=float4(now,.01+.99*shown);
         return lit;
@@ -92,17 +92,17 @@ KeptLight keepLight(float4 p:SV_Position) {
     if(n<=0) return o;
     o.light/=n;o.depth.x/=n;
     // The share of known light around here on the same surface: half at the
-    // border, which counts as nothing, and all of it sixteen pixels inside.
+    // border, which counts as nothing, and all of it twenty-eight pixels inside.
     float known=0,seen=0;
-    [branch] if(o.light.a>.02) [loop] for(int m=0;m<24;++m) {
-        float turn=(m%8)*.785398+(m/8)*.2618;
-        int2 at=corner+int2(round((6+5*(m/8))*float2(cos(turn),sin(turn))));
+    [branch] if(o.light.a>.02) [loop] for(int m=0;m<32;++m) {
+        float turn=(m%8)*.785398+(m/8)*.19635;
+        int2 at=corner+int2(round((7+7*(m/8))*float2(cos(turn),sin(turn))));
         if(any(at<0) || any(at>=int2(targetSize))) continue;
         float a=leftLight.Load(int3(at,0)).a,z=nativeDepth.Load(int3(at,0));
         if(!(a>0 && abs(z-o.depth.x)<.08*o.depth.x)) continue;
         known+=saturate((a-.01)/.99);seen+=1;
     }
-    o.depth.y=seen>0 ? saturate(2*known/seen-1) : 1;
+    o.depth.y=seen>0 ? saturate(2*known/seen-1) : 0;
     return o;
 }
 )hlsl"

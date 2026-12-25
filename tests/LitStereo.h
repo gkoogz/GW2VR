@@ -3485,7 +3485,6 @@ public:
             bool known{};
             Eye eye;
             FrameInfo info{};
-            double at{};
         } side[2];
         ComPtr<ID3D11PixelShader> keep;
         ComPtr<ID3D11BlendState> blend;
@@ -3493,15 +3492,9 @@ public:
         ComPtr<ID3D11ShaderResourceView> left;
         ComPtr<ID3D11RenderTargetView> leftTarget;
         UINT width{},height{},refused{};
-        double pairAt{};
         // The scene of this pair, how many pairs it has had, and the scene before.
         unsigned scene{},before{},pairs{};
     } memory_;
-    static double seconds() noexcept {
-        LARGE_INTEGER f,t;
-        QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t);
-        return double(t.QuadPart)/double(f.QuadPart);
-    }
     bool prepareMemory(UINT w,UINT h) noexcept {
         auto& m=memory_;
         if(!m.keep || !m.blend) return false;
@@ -3538,8 +3531,7 @@ public:
         auto& s=m.side[index];
         // The time between the two scenes. Pairs can follow each other faster
         // or slower than the game's pictures.
-        const double apart=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
-        const double age=std::max(m.pairAt-s.at,apart);
+        const double age=f.capturedMs>s.info.capturedMs?double(f.capturedMs-s.info.capturedMs)*.001:0;
         CameraDelta delta;
         if(!s.known || age<0 || age>1.5 || s.info.generation!=f.generation || s.info.width!=f.width ||
            s.info.height!=f.height || !relativeCamera(f.camera,s.info.camera,delta)) {s.known=false;return false;}
@@ -3569,13 +3561,12 @@ public:
     bool leaves(const FrameInfo& f,unsigned index) noexcept {
         auto& m=memory_;
         if(!index) {
-            m.pairAt=seconds();
             if(m.scene!=f.sequence) {m.before=m.scene;m.scene=f.sequence;m.pairs=0;}
             else ++m.pairs;
         }
         const auto& s=m.side[index];
         if(!s.known) return true;
-        if(s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs) return false;
+        if(s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs && s.info.generation==f.generation) return false;
         return !index || m.pairs || s.info.sequence!=m.before;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
@@ -5261,7 +5252,7 @@ public:
                 ctx->Draw(3,0);
                 ctx->PSSetShaderResources(40,1,none);
                 ctx->RSSetViewports(1,&viewport);
-                side.eye=eye;side.info=f;side.at=memory_.pairAt;side.known=true;
+                side.eye=eye;side.info=f;side.known=true;
                 if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
             }
             ctx->OMSetRenderTargets(1,&rt,nullptr);
