@@ -357,7 +357,7 @@ struct Runtime {
         adapter=gameAdapter;
 #endif
         // Only what the runtime offers. All but the first are optional.
-        const char* ext[6]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
+        const char* ext[7]{XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
         uint32_t extensions=1;
         XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
         strcpy_s(ci.applicationInfo.applicationName, "GW2VR");
@@ -369,12 +369,15 @@ struct Runtime {
         if(masks)ext[extensions++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
 #endif
         const uint32_t plain=extensions;
-        bool hands=false,clock=false,sources=false;
+        constexpr const char* frameControllers="XR_VALVE_frame_controller_interaction";
+        bool hands=false,clock=false,sources=false,frames=false;
         if(const auto names=extensionNames(xrEnumerateInstanceExtensionProperties)) {
             const auto offered=[&](const char* name) {return (' '+*names+' ').find(' '+std::string(name)+' ')!=std::string::npos;};
             hands=offered(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
             clock=hands && offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
             sources=hands && offered(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
+            frames=offered(frameControllers);
+            if(frames)ext[extensions++]=frameControllers;
             if(hands)ext[extensions++]=XR_EXT_HAND_TRACKING_EXTENSION_NAME;
             if(sources)ext[extensions++]=XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME;
             if(clock)ext[extensions++]=XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME;
@@ -382,7 +385,7 @@ struct Runtime {
         ci.enabledExtensionCount=extensions;
         auto created=xrCreateInstance(&ci,&instance);
         if(XR_FAILED(created) && extensions>plain) {
-            hands=clock=sources=false;
+            hands=clock=sources=frames=false;
             ci.enabledExtensionCount=plain;
             created=xrCreateInstance(&ci,&instance);
         }
@@ -411,6 +414,7 @@ struct Runtime {
         xr(xrGetSystem(instance, &si, &sys), "Find headset");
         xr(xrGetSystemProperties(instance, sys, &props), "Query headset");
         if(hands)keyboard.bind(instance,sys,clock,sources);
+        keyboard.controllers(instance,frames);
         uint32_t viewCount = 0;
         xr(xrEnumerateViewConfigurationViews(instance, sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
             2, &viewCount, sizes), "Get headset eye dimensions");
@@ -1405,7 +1409,7 @@ void Session::run(LUID adapter) {
                     message("Waiting for headset tracking...");
                 }
                 if(anchor.valid)
-                    r.keyboard.step(s.keyboard && s.keyboardAuto && s.immersive && r.passthrough,r.session,r.local,
+                    r.keyboard.step(s.keyboard && s.immersive && r.passthrough,s.keyboardAuto,s.keyboardLay,r.session,r.local,
                                     end.displayTime,anchor.origin,anchor.yaw,s.keyboardPlace);
 #ifdef GW2VR_EYE_AUDIT
                 lab::stage(1);

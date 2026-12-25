@@ -2,6 +2,7 @@
 // made up: noisy, resting on neighbour keys, sometimes missing.
 #include "KeyFinder.h"
 #include "DeskWindow.h"
+#include "RestingPair.h"
 #include "Settings.h"
 #include <chrono>
 #include <cstdio>
@@ -10,6 +11,43 @@
 #include <vector>
 using namespace vr;
 static void expect(bool ok,const char* what) {if(!ok) throw std::runtime_error(what);}
+// The two controllers on the keyboard.
+static void controllers() {
+    std::mt19937 random(7);
+    std::normal_distribution<float> tremble(0,.0008f);
+    const float head[]{.2f,1.2f,.1f},straight=.7f;
+    // A keyboard 45 cm wide, turned 10 degrees from the player's front.
+    const float turn=straight+.1745f;
+    const KeyFinder::Place at{.0f,.74f,-.35f,turn};
+    float ends[2][3];
+    for(int k=0;k<2;++k) {
+        float x,z;
+        KeyFinder::turned(turn,k?.225f:-.225f,0,x,z);
+        ends[k][0]=at.x+x;ends[k][1]=at.y+RestingPair::above;ends[k][2]=at.z+z;
+    }
+    for(const bool swapped:{false,true}) {
+        RestingPair pair;
+        RestingPair::Found found;
+        const auto run=[&](double from,double to,bool seen,float lift,float wander) {
+            for(double t=from;t<to;t+=1/90.) {
+                float p[2][3];
+                for(int k=0;k<2;++k)for(int i=0;i<3;++i)p[k][i]=ends[k!=swapped][i]+tremble(random)+(i==1?lift:0)+wander*float(t-from);
+                if(pair.step(t,seen,p[0],p[1],head,straight,found))return true;
+            }
+            return false;
+        };
+        expect(!run(0,5,true,0,0),"Nothing happens unasked");
+        pair.ask(5);
+        expect(!run(5,8,true,0,.05f),"Moving controllers are no keyboard");
+        expect(!run(8,11,false,0,0) && !run(11,14,true,.6f,0),"Neither are unseen ones, nor two in the air");
+        expect(!run(14,15,true,0,0) && run(15,16,true,0,0),"Two at rest are, after a moment");
+        expect(std::abs(found.at.x-at.x)<.002f && std::abs(found.at.y-at.y)<.002f && std::abs(found.at.z-at.z)<.002f,"The place");
+        expect(std::abs(found.at.turn-turn)<.01f && std::abs(found.width-.51f)<.005f,"Turn and width, whichever hand lies left");
+        expect(!pair.asking() && !run(16,20,true,0,0),"Then it rests");
+        pair.ask(20);
+        expect(!run(20+RestingPair::patience+1,20+RestingPair::patience+4,true,0,0) && !pair.asking(),"It does not wait for ever");
+    }
+}
 struct Desk {
     std::mt19937 random;
     KeyFinder::Place at;
@@ -72,6 +110,7 @@ struct Desk {
     }
 };
 int main() try {
+    controllers();
     const std::vector<unsigned> walk{0x11,0x1e,0x1f,0x20};
     std::vector<unsigned> all;
     for(unsigned k=0x02;k<0x0c;++k)all.push_back(k);
