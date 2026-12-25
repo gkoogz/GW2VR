@@ -263,7 +263,7 @@ private:
     // directional bands and a 64-square sky field). Doubling the height
     // makes the new normalized Y exactly half the old float. Only the
     // rows used by the aperture search are drawn in the lower half.
-    static constexpr UINT bandWidth=64,bandHeight=2*(24+bandWidth),bandRows=24+bandWidth+40;
+    static constexpr UINT bandWidth=64,bandHeight=2*(24+bandWidth),bandRows=24+bandWidth+40+2;
     ComPtr<ID3D11Buffer> constants_;
     LightingHistory history_;
     LightArchive archive_;
@@ -316,6 +316,9 @@ static const int BAND_WIDTH=64;
 static const int APERTURE_ROW=24+BAND_WIDTH;
 static const int APERTURE_ROWS=40;
 static const int BAND_HEIGHT=2*APERTURE_ROW;
+// One texel in the last row drawn (bandRows): the share of the picture's width that
+// shows sky at the horizon.
+static const int HORIZON_ROW=APERTURE_ROW+APERTURE_ROWS+1;
 cbuffer VisibleBounds:register(b3) { float4 lensRect[64]; }
 float4 lensVS(uint id:SV_VertexID):SV_Position {
     float4 r=lensRect[id/6];
@@ -1129,11 +1132,14 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
                         skyBands.Load(int3(min(int(e)+1,BAND_WIDTH-1),20,0)),frac(e));
     float4 result=float4(average.a>0?average.rgb:tint.rgb,abs(tint.a)*smoothstep(0,.03,d.y));
     // Past the edge of the game picture the land lies below the horizon,
-    // and right after a quick turn nothing of it is known. Where sky is
-    // known at the horizon its colour reaches all the way down: haze, never
-    // a black hole. A room with one window keeps its dark.
-    if(!inside(.5+float2(.5,-.5)*ray.xy/(max(-ray.z,.0001)*lens)) || ray.z>-.0001)
-        result.a=max(result.a,abs(tint.a)*max(smoothstep(-.21,-.16,d.y),saturate(average.a)));
+    // and right after a quick turn nothing of it is known. Under open sky
+    // the colour of the horizon reaches all the way down: haze, never a
+    // black hole. Open means sky along most of the horizon in the game
+    // picture: a room keeps its dark, however wide its door.
+    if(!inside(.5+float2(.5,-.5)*ray.xy/(max(-ray.z,.0001)*lens)) || ray.z>-.0001) {
+        float open=smoothstep(.35,.65,skyBands.Load(int3(0,HORIZON_ROW,0)).x)*saturate(average.a);
+        result.a=max(result.a,abs(tint.a)*max(smoothstep(-.21,-.16,d.y),open));
+    }
     if(revealed || currentSky) result.a=max(abs(tint.a),average.a);
     // At an exposed horizon outside the aperture, a measured band
     // of sky at this elevation is a better background than the
@@ -1721,6 +1727,8 @@ float4 skyField(float2 pixel) {
     if(!(sum.w>0)) return beyond;
     return lerp(beyond,float4(sum.rgb/sum.w,1),sum.w/(sum.w+.056));
 }
+)hlsl"
+R"hlsl(
 float4 gatherStrips(float4 p);
 struct Strips {
     float4 now:SV_Target0;
@@ -1737,6 +1745,23 @@ Strips gatherSky(float4 p:SV_Position) {
 }
 float4 gatherStrips(float4 p) {
     int edge=int(p.y);
+    if(edge==HORIZON_ROW) {
+        // Open land has sky along the whole horizon, a room with a door or
+        // a window only in a few columns, however bright it is there.
+        if(p.x>=1 || (flags&2048u)==0) return 0;
+        float wide=0;
+        [loop] for(uint column=0;column<48;++column) {
+            float best=0;
+            [loop] for(uint row=0;row<24;++row) {
+                float2 uv=(float2(column,row)+.5)/float2(48,24);
+                if(!farSample(readZ(uv))) continue;
+                float rise=dot(normalize(float3((uv-.5)*float2(2,-2)*lens,1)),worldUp);
+                best=max(best,exp2(-120*rise*rise)*solidity.Load(int3(40+column,row,0)));
+            }
+            wide+=best;
+        }
+        return wide/48;
+    }
     if(edge>=APERTURE_ROW) {
         // One shared depth-only visibility field per light sample. Never
         // add inferred radiance, eye colour or a previous frame here.

@@ -441,9 +441,34 @@ void behindAfterTurn(SteadySky& s) {
     for(int k=0;k<2;++k) {
         const auto m=s.draw(turns[k],-.6f,16);
         for(const uint32_t p:m.rgb) empty[k]+=int(p&255)<125 && std::abs(int(p&255)-70)>2;
+        saveSky(m,k?"open-beside":"open-behind");
     }
     std::printf("Right after a turn away from the game picture: %zu and %zu of %u pixels left empty or half filled.\n",empty[0],empty[1],W*H);
     expect(empty[0]==0 && empty[1]==0,"Part of the view is empty after a quick turn");
+    // A dark room. Its opening reaches down to the horizon and is 3 %, 30 %
+    // or 45 % of the picture wide: the floor behind the player stays dark.
+    auto& f=s.f;
+    size_t lit[3]{};
+    const float widths[]{.03f,.3f,.45f};
+    for(int k=0;k<3;++k) {
+        s.restart();
+        s.look(0,.3f,&sky);
+        const UINT half=UINT(W*widths[k]/2+.5f);
+        for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x)
+            if(x<W/2-half || x>=W/2+half) {f.rgb[y*W+x]=0xff141414u;f.depth[y*W+x]=.05f;}
+        f.upload();
+        for(unsigned i=0;i<10;++i) s.draw(0,0,100);
+        for(const float turn:turns) {
+            const auto m=s.draw(turn,-.6f,16);
+            // The lowest third looks more than twelve degrees below the
+            // horizon in both views; down to there the made-up sky has
+            // always reached.
+            for(UINT y=H*2/3;y<H;++y) for(UINT x=0;x<W;++x) lit[k]+=int(m.at(x,y)&255)>40;
+            if(k==1) saveSky(m,turn>3?"room-behind":"room-beside");
+        }
+    }
+    std::printf("In a dark room with an opening 3 %%, 30 %% and 45 %% wide: %zu, %zu and %zu pixels of the floor behind lit by the sky.\n",lit[0],lit[1],lit[2]);
+    expect(lit[0]==0 && lit[1]==0 && lit[2]==0,"The sky behind a door lights the floor of a dark room after a quick turn");
 }
 void steadySky(Fixture& f,bool full) {
     const auto saved=f.frame;
