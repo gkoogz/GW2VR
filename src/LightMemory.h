@@ -13,7 +13,7 @@ namespace vr::switches {
 // showed it. A place that was measured keeps that light when it is hidden,
 // and lets go of it over seconds. An estimate glides instead of jumping.
 // Off: every scene is estimated afresh, as before.
-inline LiveSwitch lightMemory{"light-memory"};
+inline LiveSwitch lightMemory{"light-memory",false};
 // The lamps, the sun with its shadow maps and the sky are read from the game,
 // and the light of a place its camera does not see is worked out from them.
 // Off: that light is guessed from the nearest places the camera does see
@@ -27,7 +27,7 @@ inline LiveSwitch lightRest{"light-rest"};
 // The game's picture reaches the eyes through a filter that is equally sharp
 // at every position. Off: bilinear filtering, which sharpens and blurs fine
 // texture in turn as the head moves (SteadyPicture.hlsli).
-inline LiveSwitch steadyPicture{"steady-picture"};
+inline LiveSwitch steadyPicture{"steady-picture",false};
 // Remembered sky is kept without the colour curve the game lays over a finished
 // picture, and gets the curve of the present scene when it is drawn. That curve
 // is fitted to each scene. Under a gate only a small piece of sky is bright, the

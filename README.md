@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.51.4** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
+**0.9.51.5** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
 
 **Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 

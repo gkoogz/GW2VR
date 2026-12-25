@@ -15,12 +15,13 @@ namespace vr {
 // A switch may only choose between two routes that both stay tested, and
 // the choice must be read where one pass or one pair begins.
 class LiveSwitch {
-    std::atomic<bool> on_{true};
+    std::atomic<bool> on_;
     const char* name_;
     LiveSwitch* next_{};
     static inline std::atomic<LiveSwitch*> first_{};
 public:
-    explicit LiveSwitch(const char* name) noexcept : name_(name) {
+    // starts: what the released add-on uses, which never calls set().
+    explicit LiveSwitch(const char* name,bool starts=true) noexcept : on_{starts}, name_(name) {
         next_=first_.load();
         while(!first_.compare_exchange_weak(next_,this)) {}
     }

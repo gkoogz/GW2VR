@@ -1,3 +1,12 @@
+# 0.9.51.5 (preview for a play test)
+
+Not fully tested yet. Checked in the running game with a simulated headset.
+
+- **The world no longer jumps** for a moment when something pushes the game's camera or a frame is slow.
+- **The outline of what you point at** follows the figure in each eye.
+- **Light in places the game's own camera cannot see** is worked out from the game's lamps, sun and shadows instead of guessed.
+- **No hard diagonal line in the night sky.** The sky seen through a gate flickers less.
+
 # 0.9.51.4
 
 Checked in the running game with a simulated headset, not yet on a real one.
