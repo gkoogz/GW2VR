@@ -85,6 +85,8 @@ struct Evidence {
     float cover;             // fraction of the block this layer changed
     float fallback;          // opacity where the backdrop is featureless
     float veil;              // a neutral dimmer explains the whole block
+    float layer;             // a faint, even layer fills the block around stronger paint
+    float faint;             // the least opacity that explains that layer
 };
 groupshared Evidence hudEvidence[sharedTiles*sharedTiles];
 groupshared Evidence windowEvidence[sharedTiles*sharedTiles];
@@ -108,13 +110,23 @@ struct Fit {
     float3 back,front,sums;
     float tallest;
     uint covered,distinct;
+    // The faintly changed texels of the block: how many, by how much, how evenly.
+    float3 drift,faintBack;
+    float driftSquares,faintTop;
+    uint faint;
 };
+static const float faintChange=.16;
 void add(inout Fit f,float3 a,float3 b,float threshold){
     f.back+=b;f.front+=a;
     f.sums+=float3(dot(b,b),dot(a,a),dot(a,b));
     float change=peak(abs(a-b));
     if(change>threshold){f.covered++;f.tallest=max(f.tallest,coverageFloor(a,b));}
     if(change>.027)f.distinct++;
+    if(change>threshold && change<faintChange){
+        float3 d=a-b;
+        f.faint++;f.drift+=d;f.driftSquares+=dot(d,d);f.faintBack+=b;
+        f.faintTop=max(f.faintTop,coverageFloor(a,b));
+    }
 }
 Evidence conclude(Fit f){
     Evidence e;
@@ -127,6 +139,18 @@ Evidence conclude(Fit f){
     e.fallback=max(f.tallest,smoothstep(.0004,.0016,e.ink));
     e.veil=dimmer(f.sums)?1-smoothstep(.001,.003,e.backdrop):0;
     e.fallback=lerp(e.fallback,1-saturate(f.sums.z/max(f.sums.x,1.e-6)),e.veil);
+    // The backing of the tracked quest under its lettering: a faint tint
+    // that changes every texel by nearly the same amount, with letters or
+    // other stronger paint in the same block. The letters made the whole
+    // block solid, and the tint carried a patch of the flat picture's sky
+    // around them. Solid art that only resembles the scenery differs from it
+    // unevenly, texel by texel.
+    float count=max(1,float(f.faint));
+    float uneven=max(0,f.driftSquares-dot(f.drift,f.drift)/count)/count;
+    // Dark art over dark ground looks the same in one frame: leave that solid.
+    e.layer=smoothstep(5,9,float(f.faint))*(1-smoothstep(.0008,.003,uneven))*step(15.5,float(f.covered))*
+        smoothstep(.20,.35,peak(f.faintBack)/count);
+    e.faint=f.faintTop;
     return e;
 }
 // Artwork does not change its opacity when the scenery behind it moves.
@@ -211,7 +235,7 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
     [branch] if(lower)pane=conclude(win);
     windowEvidence[slot]=pane;
 }
-struct Weighted {float3 fit;float count,cover,dense,fallback,veil;};
+struct Weighted {float3 fit;float count,cover,dense,fallback,veil,layer,faint;};
 void gather(inout Weighted w,Evidence e,float wide,float close){
     // Blocks beyond the edge of the artwork know nothing about it. Weigh
     // them out, or the rim of every icon and window would turn soft.
@@ -223,6 +247,8 @@ void gather(inout Weighted w,Evidence e,float wide,float close){
     close*=e.cover;
     w.fallback+=close*e.fallback;
     w.veil+=close*e.veil;
+    w.layer+=close*e.layer;
+    w.faint+=close*e.layer*e.faint;
 }
 // Combine a cone of blocks around this pixel. The three-by-three spread
 // steadies the regression, the bilinear step removes every block edge.
@@ -255,6 +281,10 @@ float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold
     // Leave sparse lettering at its measured coverage, or its antialiased
     // edges would turn into hard steps.
     float plain=max(w.fallback,(1-w.veil)*smoothstep(.16,.46,change))*smoothstep(.45,.95,w.dense);
+    // A texel of a faint, even layer is no more solid than that layer needs
+    // to be, whatever stronger paint shares its block. Only without proof.
+    float tint=w.faint/max(w.layer,1.e-4);
+    plain=lerp(plain,min(plain,tint),saturate(w.layer/near)*(1-smoothstep(.75*faintChange,faintChange,change)));
     // A soft shadow around lettering dims the scenery evenly and has no
     // colour of its own. Inside a block that also holds a letter it was
     // taken as solid paint, and carried a patch of the flat picture's sky

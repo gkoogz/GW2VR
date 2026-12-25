@@ -6,6 +6,8 @@
 #include "GeometryStart.h"
 #include "DrawCensus.h"
 #include "CalibrationCache.h"
+#include <cstdlib>
+#include <string>
 #include <DirectXMath.h>
 #include <cmath>
 #include <chrono>
@@ -1865,10 +1867,47 @@ struct IntervalTest {
                 stage->observeBlend(ctx,width,height);
                 stage->captureSurface(ctx,width,height,6,3,1,0,0);
             };
+            // The rig's census (switched to 0) notes the draw that opens the
+            // see-through pass as the game bound it and as the add-on took it.
+            expect(LiveSwitch::set("effect-census",false),"The effect census has no switch");
             draw(nullptr);
             expect(!stage->haveOpaque_ && stage->work_.empty(),"Opaque prepass opened the effects interval");
+            expect(!stage->census().active(),"The census began before the see-through pass");
             draw(bs.Get());
             expect(stage->haveOpaque_ && stage->work_.size()==1,"Original effect did not open the interval");
+            {
+                auto& census=stage->census();
+                expect(census.active() && census.rows().size()==1,"The census missed the draw that opens the see-through pass");
+                const auto& row=census.rows().front();
+                expect(row.n==6 && row.blendOn && row.src==D3D11_BLEND_ONE && row.dst==D3D11_BLEND_ONE && row.sceneTarget &&
+                       row.game[0].w==1 && row.game[0].h==1 && row.game[0].format==DXGI_FORMAT_R8G8B8A8_UNORM && !row.game[1].w,
+                       "The census holds another state than the game bound");
+                expect(row.staged && row.surfaceOnly && row.overlay==unsigned(OverlayBlend::Add) && !row.mark,
+                       "The census does not say that the add-on took the draw as a see-through one");
+                expect(row.material && row.copy[0].w==1 && row.copy[0].h==1 && row.programBytes,
+                       "The census does not hold the add-on's copy of the draw's material");
+                // The written line, as tools/effect_census.py reads it.
+                char folder[MAX_PATH]{};
+                GetTempPathA(MAX_PATH,folder);
+                const auto path=std::string(folder)+"gw2vr-census-test-"+std::to_string(GetCurrentProcessId())+".txt";
+                DeleteFileA(path.c_str());
+                expect(census.write(path),"The census was not written");
+                std::string text;
+                FILE* file=nullptr;
+                if(!fopen_s(&file,path.c_str(),"rb") && file) {
+                    char part[4096];
+                    for(size_t got;(got=std::fread(part,1,sizeof part,file))>0;) text.append(part,got);
+                    std::fclose(file);
+                }
+                if(!std::getenv("GW2VR_KEEP_CENSUS")) DeleteFileA(path.c_str());
+                else std::printf("Effect census kept at %s\n",path.c_str());
+                expect(text.find(" blend=1 2>2 op1 ")!=std::string::npos && text.find(" tex=1x1f28m1,-,")!=std::string::npos &&
+                       text.find("| mark=0 taken=1 see-through=1 ")!=std::string::npos && text.find(" way=4 ")!=std::string::npos &&
+                       text.find(" material=1 program=")!=std::string::npos && text.find(" tex=1x1f28L0,-,")!=std::string::npos,
+                       "The written census does not say how the add-on took the draw");
+                std::printf("Effect census: one draw of the see-through pass written with the game's state and the add-on's copy, %zu bytes.\n",text.size());
+            }
+            LiveSwitch::set("effect-census",true);
             draw(nullptr);
             expect(stage->work_.size()==2,"Default colour replacement missing");
             auto disabled=b;
