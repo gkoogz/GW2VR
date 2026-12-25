@@ -31,4 +31,16 @@ inline constexpr unsigned softSkyEdge=2097152u;
 // the default until it has been compared in the game. No look-up more.
 inline LiveSwitch forgetHiddenSky{"forget-hidden-sky"};
 inline constexpr unsigned keepHiddenSky=4194304u;
+// Only with forget-hidden-sky off. Where kept sky meets the game picture, the
+// two are of different age. On, as built first: they are mixed with the mean
+// of six degrees along that line, which softens a real difference but lays a
+// faint band along the outline of the hiding thing even when both are the
+// same sky. Off: no mixing inside the game picture. Largest step between
+// neighbouring pixels at the outline of a tower, on / off: clouds at rest
+// 11 / 4 (20 / 4 above the tower; the true sky has 4); a sky that changed
+// altogether 2.3 s ago: 35 / 90; drifting clouds: see skyBehindATower. The
+// right rule mixes as far as the two disagree; until that is built, the
+// game decides which is the lesser fault.
+inline LiveSwitch softenKeptSky{"soften-kept-sky"};
+inline constexpr unsigned plainKeptSky=8388608u;
 } // namespace vr::switches

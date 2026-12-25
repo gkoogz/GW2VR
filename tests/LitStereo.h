@@ -1327,7 +1327,9 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
         [branch] if((flags&4194304u)!=0) {
             float lead=max(0,m.x+6.03);
             float older=lead*lead/max(lead*lead+spread,1e-4);
-            mixed*=lerp(1,smoothstep(0,1,4*older*(1-older)),enclosed);
+            // Or not at all (live switch soften-kept-sky off): where kept
+            // and fresh sky are the same sky, any mixing is itself the band.
+            mixed*=(flags&8388608u)!=0?1-enclosed:lerp(1,smoothstep(0,1,4*older*(1-older)),enclosed);
         }
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
@@ -3682,6 +3684,9 @@ public:
                 data.worldUp[i]=basis.rotation[3*i+1];
             }
             data.flags|=64u;
+            // The mirrored sky follows the same rule as the eyes' sky.
+            if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
+            if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
             if(dome_.filtered) {
                 data.axisX[3]=dome_.tick();
                 data.flags|=2048u;
@@ -4298,6 +4303,7 @@ public:
         data.axisX[3]=dome_.tick();
         data.flags|=64u;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
+        if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
         if(frame.separated && dome_.radiance) data.flags|=2048u;
         dome_.active=true;
         if(dome_.pending) {
@@ -4780,6 +4786,7 @@ public:
         if(carryLight && !switches::fixedJoin.on()) data.flags|=switches::towardOutline;
         if(!switches::sharpSkyEdge.on()) data.flags|=switches::softSkyEdge;
         if(!switches::forgetHiddenSky.on()) data.flags|=switches::keepHiddenSky;
+        if(!switches::softenKeptSky.on()) data.flags|=switches::plainKeptSky;
         const bool decoded=carryLight && reference_.decoded && measured(frame);
         if(decoded) data.flags|=16384u;
         const bool planes=carryLight && measured(frame) && planes_.valid && lightAxes(data,f.camera);
