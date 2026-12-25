@@ -1,4 +1,5 @@
 #include "PaneRoom.h"
+#include <cstdio>
 #include <cmath>
 #include <stdexcept>
 
@@ -460,7 +461,13 @@ void PaneRoom::update(const Pair& p) noexcept {
         if(testFailure)throw std::runtime_error("test");
         const auto view=View::from(*p.left,*p.right,p.settings->worldScale,p.eyeWidth);
         if(!view.valid() || !(p.hud.halfWidth>0))return;
-        if(capturing_ && !capture(p.adapter)) {fail("Windows does not deliver pictures of its windows.");return;}
+        if(capturing_ && !capture(p.adapter)) {
+            const char* step=captureTrouble.step;
+            std::snprintf(trouble_,sizeof trouble_,"Windows does not deliver pictures of its windows. It stopped at %s, code %08lx.",
+                          step?step:"an unknown step",static_cast<unsigned long>(captureTrouble.code.load()));
+            fail(trouble_);
+            return;
+        }
         const float dt=display_ && p.display>display_?std::min(float(double(p.display-display_)*1e-9),.1f):0.f;
         display_=p.display;
         view_=view;

@@ -134,6 +134,7 @@ private:
     float curve_{},hudNear_{HudPlacement::distance},sheetAt_{HudPlacement::distance};
     bool started_{},capturing_{},awake_{},lost_{},shown_{},failed_{},pinned_{};
     const char* reason_{};
+    char trouble_[200]{};
     unsigned opened_{},peak_{};
 };
 } // namespace vr::pane
