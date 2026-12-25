@@ -23,6 +23,12 @@ inline LiveSwitch trueLight{"true-light"};
 // at every position. Off: bilinear filtering, which sharpens and blurs fine
 // texture in turn as the head moves (SteadyPicture.hlsli).
 inline LiveSwitch steadyPicture{"steady-picture"};
+// The game smooths its outlines. The first pixel of the ground beside a figure
+// already has some of his colour, but the depth of the ground, and lay on the
+// ground as a dashed outline of him wherever the eye sees past him.
+// On: the clean pixels next to it stand in for it. Works with steady-picture.
+// Off: it counts as ground, as before.
+inline LiveSwitch cleanEdges{"clean-edges"};
 // Remembered sky is kept without the colour curve the game lays over a finished
 // picture, and gets the curve of the present scene when it is drawn. That curve
 // is fitted to each scene. Under a gate only a small piece of sky is bright, the

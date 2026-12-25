@@ -2682,14 +2682,14 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
     width=clamp(width,1.,3.);
     float4 steady=0;
     [branch] if(z>0 && wide<1) {
-        steady=steadyReceiver(uv,z,dz,width);
+        steady=steadyReceiver(uv,z,dz,width,.06);
         if(steady.a>0 && wide<=0) return steady;
     }
     float2 from=uv*sourceSize-.5;
     int2 anchor=int2(floor(from));
     float2 fraction=frac(from);
     float3 sum=0;
-    float total=0;
+    float total=0,tainted=0;
     // Central four taps first. Common non-minified pixels use only these.
     [loop] for(int quad=0;quad<4;++quad) {
         if((quad&1) && width.x<=1) continue;
@@ -2707,6 +2707,8 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
             // eye sees. Inverse axial depth is affine on a planar receiver.
             float rayZ=z/(1+dot(dz,float2(address)-from));
             if(!agrees(opaque,rayZ) || coveredByEffect(address,opaque)) continue;
+            // Counts only where nothing clean is in reach, as between leaves.
+            if(mixedTexel(address)) {tainted+=weight;weight*=.005;}
             // Sample the same incident texel through the hardware sRGB
             // view when available. The packed sky and history remain encoded.
             [branch] if((flags&16384u)!=0) {
@@ -2717,6 +2719,11 @@ float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
                 if(all(isfinite(value))) {sum+=linearColor(value)*weight;total+=weight;}
             }
         }
+    }
+    // From near by the box is one texel. The steady filter reaches further.
+    [branch] if(total<.01*tainted) {
+        float4 clean=steady.a>0?steady:steadyReceiver(uv,z,dz,width,.002);
+        if(clean.a>0) return clean;
     }
     float4 boxed=float4(sum/max(total,1.e-7),total);
     return steady.a>0?lerp(steady,boxed,total>0?wide:0):boxed;
@@ -4331,8 +4338,11 @@ public:
             retainNeutral();
         }
         if(planes_.valid) {
-            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+            auto picture=data;
+            picture.flags=switches::cleanEdges.on()?1u:0u; // read by steadyPicture only
+            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&picture,0,0);
             reference_.steady=steadyPicture(ctx,frame);
+            ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         }
         reference_.trueLight=lamps;
         // Keep the alias tied to the exact source reference. Never use a
