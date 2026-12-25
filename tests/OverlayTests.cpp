@@ -404,6 +404,90 @@ struct Fixture {
             expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
                    centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"The run after a cut-off one holds the wrong colours");
         }
+        {
+            // The eye side's private copies of a mark's two pictures are made
+            // once and written again for each later scene, unless a scene
+            // still shows them: then that scene keeps its own.
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=d.Height=width;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+            d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> picture[2];
+            ComPtr<ID3D11RenderTargetView> paint[2];
+            for(int i=0;i<2;++i) {
+                check(dev->CreateTexture2D(&d,nullptr,&picture[i]),"mark picture");
+                check(dev->CreateRenderTargetView(picture[i].Get(),nullptr,&paint[i]),"mark picture view");
+            }
+            const float colour[3][4]{{1,0,0,1},{0,1,0,1},{0,0,1,1}};
+            const UINT value[3]{0xffff0000,0xff00ff00,0xff0000ff};
+            FrameInfo info{};info.width=info.height=width;info.lens={1,1};info.zFar=100;
+            FramePublisher publisher;
+            MatchedFrame::Imports cache;
+            cache.reuse(true);
+            Sample held;
+            for(int scene=0;scene<6;++scene) {
+                ctx->ClearRenderTargetView(paint[0].Get(),colour[scene%3]);
+                ctx->ClearRenderTargetView(paint[1].Get(),colour[(scene+1)%3]);
+                MatchedFrame frame;
+                Sample mark;
+                expect(publisher.capture(ctx.Get(),picture[0].Get(),picture[1].Get(),info,frame,true) &&
+                       frame.read(dev.Get(),ctx.Get(),mark,&cache),"A pair of mark pictures was not handed over");
+                ComPtr<ID3D11Resource> first,second;
+                mark.opaqueColor->GetResource(&first);mark.surfaceColor->GetResource(&second);
+                expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[scene%3] &&
+                       centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[(scene+1)%3],
+                       "A mark picture written again holds another scene's colours");
+                // Scenes 0 to 3 share one pair. Scene 3 is kept by a reader, so
+                // scene 4 gets its own, and scene 5 writes into that again.
+                const unsigned made=scene<4?1u:2u;
+                expect(cache.color.made==made && cache.depth.made==made,"Mark pictures were made anew although the last were free, or shared although held");
+                if(scene==3) held=mark;
+            }
+            ComPtr<ID3D11Resource> first,second;
+            held.opaqueColor->GetResource(&first);held.surfaceColor->GetResource(&second);
+            expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[0] &&
+                   centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==value[1],"A scene's mark pictures were overwritten while it still showed them");
+            cache.reuse(false);
+            expect(!cache.color.spare && !cache.depth.spare,"A run that ended kept its pictures");
+            std::printf("Mark pictures on the eye side: %u made for 6 scenes (was 6), one of them because a scene still held the last.\n",cache.color.made);
+            if(single) {
+                // The price of making them anew, at the monitor's size, old and
+                // new by turns in the same minute. Processor time of the calls
+                // with the driver's queue flushed, not the card's time.
+                d.Width=2560;d.Height=1440;
+                ComPtr<ID3D11Texture2D> large[2];
+                check(dev->CreateTexture2D(&d,nullptr,&large[0]),"large mark picture");
+                check(dev->CreateTexture2D(&d,nullptr,&large[1]),"large mark picture");
+                info.width=d.Width;info.height=d.Height;
+                FramePublisher big;
+                MatchedFrame::Imports lane[2];
+                lane[1].reuse(true);
+                std::vector<double> cost[2];
+                LARGE_INTEGER f;
+                QueryPerformanceFrequency(&f);
+                for(int round=0;round<4;++round) for(int kind=0;kind<2;++kind) {
+                    double sum=0;
+                    constexpr int reads=30;
+                    for(int i=0;i<reads;++i) {
+                        MatchedFrame frame;
+                        expect(big.capture(ctx.Get(),large[0].Get(),large[1].Get(),info,frame,true),"large pair");
+                        ctx->Flush();
+                        LARGE_INTEGER a,b;
+                        QueryPerformanceCounter(&a);
+                        {
+                            Sample mark;
+                            expect(frame.read(dev.Get(),ctx.Get(),mark,&lane[kind]),"large pair read");
+                        }
+                        ctx->Flush();
+                        QueryPerformanceCounter(&b);
+                        sum+=1e6*double(b.QuadPart-a.QuadPart)/double(f.QuadPart);
+                    }
+                    cost[kind].push_back(sum/reads);
+                }
+                for(auto& c:cost) std::sort(c.begin(),c.end());
+                std::printf("Reading a pair of 2560 x 1440 mark pictures, microseconds per scene over 4 turns each: made anew least %.0f median %.0f, written again least %.0f median %.0f.\n",
+                            cost[0][0],.5*(cost[0][1]+cost[0][2]),cost[1][0],.5*(cost[1][1]+cost[1][2]));
+            }
+        }
         ID3D11ShaderResourceView* none=nullptr;
         ctx->PSSetShaderResources(12,1,&none);
         std::puts("PASS: ground marks isolated between particles, screen passes refused, a cut-off run dropped.");
