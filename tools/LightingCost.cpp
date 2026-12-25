@@ -16,6 +16,8 @@
 // leave something for the others, is drawn before the clock starts.
 // GW2VR_COST_TURN=degrees: in that first pair the head looked this much further to
 // the left. Its picture is the recorded one, turned; what lies outside is empty.
+// GW2VR_COST_PARTS=1: the time of each pass of the first eye, on stderr.
+// GW2VR_COST_LIMIT=degrees: after this turn the half-size estimates are made again.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -53,7 +55,7 @@ struct Cost {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
-    ComPtr<ID3D11Query> interval,stamp[4];
+    ComPtr<ID3D11Query> interval,stamp[4],part[8];
     LitStereo candidate;
     std::unique_ptr<LitStereo> general;
     LevelRim rim;
@@ -64,6 +66,7 @@ struct Cost {
             hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
             &device,nullptr,&ctx),"Lighting device");
         candidate.init(device.Get());
+        if(const char* limit=std::getenv("GW2VR_COST_LIMIT")) candidate.estimateLimit(float(std::atof(limit)));
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
         check(device->CreateQuery(&d,&done),"completion query");
         if(hardware) {
@@ -71,6 +74,7 @@ struct Cost {
             check(device->CreateQuery(&d,&interval),"timing interval");
             d.Query=D3D11_QUERY_TIMESTAMP;
             for(auto& q:stamp) check(device->CreateQuery(&d,&q),"GPU timestamp");
+            for(auto& q:part) check(device->CreateQuery(&d,&q),"GPU timestamp");
         }
     }
     void finish() {
@@ -308,8 +312,12 @@ struct Cost {
                 ctx->End(stamp[1].Get());
             }
             light.selectCover(0,cover);
+            unsigned marked=0;
+            const bool parts=interval && std::getenv("GW2VR_COST_PARTS");
+            if(parts) light.litMark=[&](unsigned n) {if(n<8) {ctx->End(part[n].Get());marked|=1u<<n;}};
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                 depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
+            light.litMark=nullptr;
             if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
             if(interval) {
                 ctx->End(stamp[2].Get());
@@ -357,6 +365,17 @@ struct Cost {
                 require(ctx->GetData(stamp[k].Get(),&t[k],sizeof(t[k]),0)==S_OK,"missing GPU timestamp");
             require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[3],"nonmonotonic GPU clock");
             const double scale=1000./double(freq.Frequency);
+            if(parts) {
+                UINT64 last=t[1];
+                std::fprintf(stderr,"parts");
+                for(unsigned k=0;k<8;++k) {
+                    UINT64 now=last;
+                    if(marked>>k&1) require(ctx->GetData(part[k].Get(),&now,sizeof now,0)==S_OK,"missing part timestamp");
+                    std::fprintf(stderr," %.4f",double(now-last)*scale);
+                    last=now;
+                }
+                std::fprintf(stderr," %.4f\n",double(t[2]-last)*scale);
+            }
             std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
                         double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
         }

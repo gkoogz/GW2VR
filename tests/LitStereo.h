@@ -17,6 +17,8 @@
 #include "SkyTiles.h"
 #include "LiveSwitch.h"
 #include "LightMemory.h"
+#include "EstimateUse.h"
+#include <functional>
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "HiddenJoin.h"
@@ -156,6 +158,15 @@ private:
         LensBands mask;
     } cover_[2];
     unsigned activeCover_=2;
+#ifdef GW2VR_COMPARE_LIGHTING
+public:
+    std::function<void(unsigned)> litMark; // measuring tool: called between the passes of an eye
+    void estimateLimit(float degrees) {halves_.limit=std::cos(degrees*.5f*.0174533f);}
+private:
+#define LIT_MARK(n) if(litMark) litMark(n);
+#else
+#define LIT_MARK(n)
+#endif
     void shadeEye(ID3D11DeviceContext* ctx) const noexcept {
         if(activeCover_>1){ctx->Draw(3,0);return;}
         auto* data=cover_[activeCover_].gpu.Get();
@@ -3306,6 +3317,10 @@ R"hlsl(
     // samples. No colour samples in the true disocclusion path.
 #ifdef LIGHT_HALF
     if(!independent || (matched && coarse<=0 && margin>=.035)) {discard;return 0;}
+    [branch] if(keepGlide>0) { // strip-estimates: known from an earlier pair of this scene
+        float4 known=recallLight(r.hit,dot(abs(r.slope),1));
+        [branch] if(known.a>0) {halfNow=float4(known.rgb,1);return 0;}
+    }
 #endif
     float4 samples=0;
     [branch] if(matched || rim) {
@@ -3572,7 +3587,7 @@ KeptPixel keptPS(float4 p:SV_Position) {
 // plain material is kept. The eye's own pixels keep their own texture.
 struct LightHalf {float4 light:SV_Target0;float depth:SV_Target1;};
 LightHalf ps(float4 p:SV_Position) {
-    int2 at=min(int2(p.xy)*int(keepSize.x)+(int(keepSize.x)-1)/2,int2(targetSize)-1);
+    int2 at=min(int2(p.xy)*int(keepSpare.x)+(int(keepSpare.x)-1)/2,int2(targetSize)-1);
     LightHalf o;
     lightEye(float4(at+.5,p.zw));
     if(halfNow.a<=0) discard;
@@ -3869,6 +3884,9 @@ private:
         struct Side {
             ComPtr<ID3D11ShaderResourceView> light,depth;
             ComPtr<ID3D11RenderTargetView> lightTarget,depthTarget;
+            // strip-estimates: the ones before, read while the next are drawn.
+            ComPtr<ID3D11ShaderResourceView> lightBefore,depthBefore;
+            ComPtr<ID3D11RenderTargetView> lightBeforeTarget,depthBeforeTarget;
             bool known{};
             Eye eye;
             FrameInfo info{};
@@ -3876,6 +3894,9 @@ private:
         ComPtr<ID3D11PixelShader> opaque,general;
         ComPtr<ID3D11Buffer> constants;
         UINT width{},height{},refused{};
+        uint64_t scene{};
+        Eye first; // the left eye in the first pair of the scene
+        float limit=.99985f; // cosine of half the turn after which they are made again
         static constexpr UINT step=2; // 3 shows steps on the edges of shadows
         UINT across() const noexcept {return (width+step-1)/step;}
         UINT down() const noexcept {return (height+step-1)/step;}
@@ -3907,6 +3928,12 @@ private:
             for(auto& x:m.side) x={};
             return false;
         }
+        // Without these the whole estimate is made again, as before.
+        if(switches::stripEstimates.on()) for(auto& s:m.side)
+            if(!make(DXGI_FORMAT_R16G16B16A16_FLOAT,s.lightBefore,s.lightBeforeTarget) || !make(DXGI_FORMAT_R32_FLOAT,s.depthBefore,s.depthBeforeTarget)) {
+                for(auto& x:m.side) {x.lightBefore.Reset();x.depthBefore.Reset();x.lightBeforeTarget.Reset();x.depthBeforeTarget.Reset();}
+                break;
+            }
         return true;
     }
     // What this eye may read of its last scene. False: nothing fits.
@@ -5699,6 +5726,7 @@ public:
         if(borrowed) data.flags|=262144u;
         const bool angular=(data.flags&264192u)!=0;
         lab::passMark(6,eyeIndex);
+        LIT_MARK(0)
         const bool carryLight=holesOnly && frame.separated && !fp && mode==1 &&
                               prepareGain(w,h,target.Format);
         if(carryLight) data.flags|=512u;
@@ -5762,6 +5790,7 @@ public:
         if(carryLight) {
             ctx->CopySubresourceRegion(materialCopy_.Get(),0,0,0,0,targetResource.Get(),0,nullptr);
             ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
+            LIT_MARK(1)
             if(!measured(frame)) {
                 reference_={};
                 const D3D11_VIEWPORT tileViewport{0,0,float((w+tileSize-1)/tileSize),float((h+tileSize-1)/tileSize),0,1};
@@ -5798,6 +5827,7 @@ public:
             if(mask) ctx->CSSetShaderResources(7,1,none);
             ctx->CSSetConstantBuffers(0,1,&noCB);
             ctx->CSSetShader(nullptr,nullptr,0);
+            LIT_MARK(2)
             ctx->RSSetViewports(1,&viewport);
             ctx->OMSetRenderTargets(1,&rt,recover);
             ctx->OMSetDepthStencilState(surfaceDepth_.Get(),0);
@@ -5814,6 +5844,7 @@ public:
             recover=nullptr; // Use the older grid only as a fallback.
         }
         lab::eyeMark(6+7*eyeIndex);
+        LIT_MARK(3)
         ctx->PSSetShaderResources(0,3,input);
         if(dome_.active) {
             ctx->PSSetShaderResources(6,1,dome_.view.GetAddressOf());
@@ -5928,6 +5959,7 @@ public:
 #endif
         ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
         lab::passMark(7,eyeIndex);
+        LIT_MARK(4)
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
@@ -5951,11 +5983,27 @@ public:
             const auto* a=eye.orientation;const auto* b=side.eye.orientation;
             const float alike=std::abs(a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]);
             bool fresh=side.known && side.info.sequence==f.sequence && side.info.capturedMs==f.capturedMs &&
-                       alike>.99985f && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
+                       alike>halves_.limit && std::hypot(eye.position[0]-side.eye.position[0],eye.position[1]-side.eye.position[1],
                                                    eye.position[2]-side.eye.position[2])<.03f &&
                        side.eye.left==eye.left && side.eye.right==eye.right && side.eye.up==eye.up && side.eye.down==eye.down;
+            if(!eyeIndex) {
+                const bool scene=halves_.scene!=f.sequence;
+                if(scene) {halves_.scene=f.sequence;halves_.first=eye;}
+                const auto* c=halves_.first.orientation;
+                const float turned=std::min(1.f,std::abs(a[0]*c[0]+a[1]*c[1]+a[2]*c[2]+a[3]*c[3]));
+                estimateUse.count(scene,!fresh,2*57.29578f*std::acos(turned));
+            }
             if(!fresh) {
-                kept.size[0]=float(halves_.step);
+                // Within one scene the light of a place stays: carry it over and
+                // estimate only what came into view.
+                const bool strip=switches::stripEstimates.on() && side.lightBefore && side.known && side.info.sequence==f.sequence &&
+                                 side.info.capturedMs==f.capturedMs && alike>.9945f &&
+                                 recall(f,side,halves_.across(),halves_.down(),kept);
+                if(strip) {
+                    std::swap(side.light,side.lightBefore);std::swap(side.lightTarget,side.lightBeforeTarget);
+                    std::swap(side.depth,side.depthBefore);std::swap(side.depthTarget,side.depthBeforeTarget);
+                } else kept={};
+                kept.spare[0]=float(halves_.step);
                 ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
                 ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
                 constexpr float nothing[4]{};
@@ -5964,6 +6012,10 @@ public:
                 const D3D11_VIEWPORT half{0,0,float(halves_.across()),float(halves_.down()),0,1};
                 ctx->OMSetRenderTargets(2,to,nullptr);
                 ctx->OMSetBlendState(nullptr,nullptr,~0u);
+                if(strip) {
+                    ID3D11ShaderResourceView* known[]{side.lightBefore.Get(),side.depthBefore.Get()};
+                    ctx->PSSetShaderResources(38,2,known);
+                }
                 ctx->RSSetViewports(1,&half);
                 ctx->PSSetShader(before?halves_.opaque.Get():halves_.general.Get(),nullptr,0);
                 shadeEye(ctx);
@@ -5971,6 +6023,8 @@ public:
                 ctx->OMSetRenderTargets(litCount,lit,nullptr);
                 if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
                 ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
+                if(strip) ctx->PSSetShaderResources(38,2,none);
+                kept={}; // spare[0] means something else to the eye itself
                 side.eye=eye;side.info=f;side.known=true;
             }
             if(recall(f,side,halves_.across(),halves_.down(),kept)) {
@@ -5984,6 +6038,7 @@ public:
                 ctx->PSSetConstantBuffers(1,1,&noBuffer);
             }
         }
+        LIT_MARK(5)
         // A later pair of the scene whose first pair this eye has kept.
         const bool keeps=!memory && carryLight && planes && eyeIndex<2 && prepareFirst(w,h,target.Format);
         Memory::Constants firstAxes{};
@@ -6026,12 +6081,14 @@ public:
                 ctx->PSSetShader(leading,nullptr,0);
                 shadeEye(ctx);
             }
+            LIT_MARK(6)
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
             ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
             shadeEye(ctx);
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else {later=false;shadeEye(ctx);}
+        LIT_MARK(7)
         if(keeps && !later) {
             auto& s=first_.side[eyeIndex];
             ComPtr<ID3D11Resource> depth;
