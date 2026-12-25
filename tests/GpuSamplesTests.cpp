@@ -364,6 +364,24 @@ static void between() {
     const auto wrong=fill(ledger,1.e6+20,0);
     wrong.describe(line,sizeof line,4);
     expect(!wrong.clocks && std::strstr(line,"clocks do not fit"),"Clocks that contradict themselves gave numbers");
+    // Another window has the focus: every tenth pair waits 100 ms. Then the map
+    // is open for eight seconds, and nothing is stamped meanwhile.
+    double t=0;
+    for(unsigned i=0;i<60;++i) {
+        CardLedger::Span e;
+        const double wait=i%10==5?100:5;
+        if(i==30) t+=8000;
+        e.issued=t-3;e.handed=t+3;e.from=1.e6+t+3+wait;e.to=e.from+16;e.seen=e.to-1.e6+4;e.shift=1.e6;e.number=i;e.device=&device;
+        t=e.to-1.e6;ledger.add(true,e);
+    }
+    const auto away=ledger.take();
+    away.describe(line,sizeof line,6);std::puts(line);
+    expect(away.pauses==1 && away.gaps==58 && std::abs(away.held-5)<.01f && std::abs(away.longestHeld-100)<.01f && std::abs(away.idle-3)<.01f && away.longestIdle<3.1f,
+           "A stall or a pause hides the usual time between two pairs");
+    // Windows can't tell both clocks: say so instead of nothing.
+    const auto blind=fill(ledger,0,0);
+    blind.describe(line,sizeof line,7);
+    expect(!blind.gaps && std::strstr(line,"no common clock"),"A missing clock is passed over in silence");
     for(unsigned i=0;i<30;++i) ledger.miss(true);
     const auto torn=fill(ledger,1.e6,0);
     torn.describe(line,sizeof line,5);
@@ -402,8 +420,9 @@ static void twoDevices(bool warp) {
     for(unsigned k=0;k<2;++k) {stamps[k].begin(one[k].ctx.Get());stamps[k].end();}
     const auto r=cardLedger.take();
     char line[960];r.describe(line,sizeof line,2);std::puts(line);
-    // Nothing was in the way of these pairs: the card begins at once.
-    if(!warp) expect(r.gaps && r.clocks && r.held<1,"The card's clock and the processor's do not fit");
+    // How soon the card begins depends on who else uses it right now (0.6 ms
+    // alone, 3.8 beside a game). Whether both clocks agree does not.
+    if(!warp) expect(r.gaps && r.clocks,"The card's clock and the processor's do not fit");
     std::printf("Two devices by turns: %u and %u of %u measured, %s clock, %.1f ms on it in %.1f ms.\n",r.pictures,r.pairs,n,r.shared?"one":"no common",1000*r.seconds,real);
     expect(r.pictures+r.pairs+r.missed>=2*n-2 && r.pictures>=n/2 && r.pairs>=n/2,"Stretches were lost");
     expect(r.shared,"The two devices have no common clock");

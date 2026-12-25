@@ -43,8 +43,11 @@ struct CardShare {
     unsigned missed{},missedPairs{};  // of the game, of our eyes: all queries were still out
     // Between the end of a pair and the start of the next one, ms per pair: the
     // next was not handed over yet, or it was and the card did not begin it.
-    float idle{},held{};
-    unsigned gaps{};
+    // The middle one of the window, since one stall outweighs a hundred others in
+    // a mean, and the longest. A pause of more than a quarter of a second is no
+    // gap between two pairs: a map, a loading screen, pictures without a stamp.
+    float idle{},held{},longestIdle{},longestHeld{};
+    unsigned gaps{},pauses{};
     bool clocks{};                    // the card's and the processor's could be told apart for that
     bool shared{};                    // both devices use one clock, otherwise there is no share to tell
     bool complete() const noexcept {return pairs && 20*missedPairs<=pairs+missedPairs;}
@@ -61,9 +64,11 @@ struct CardShare {
             if(split) for(unsigned i=0;i<parts;++i) add("%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
             if(split) add(".");
         } else add(" Of each second the eyes %.0f ms, over %.1f s.",eyes,seconds);
-        if(complete() && gaps) {
-            if(clocks) add(" Between two pairs the card waited for us %.2f ms, was busy elsewhere or held back %.2f ms.",idle,held);
-            else add(" Between two pairs: the clocks do not fit.");
+        if(complete()) {
+            if(!gaps) add(" Between two pairs: nothing to tell, no common clock or no two in a row.");
+            else if(!clocks) add(" Between two pairs: the clocks do not fit.");
+            else add(" Between two pairs, middle and longest of %u, the card waited for us %.2f / %.1f ms, was busy elsewhere or held back %.2f / %.1f ms. Pauses left out %u.",
+                gaps,idle,longestIdle,held,longestHeld,pauses);
         }
         add(" Not measured %u game pictures, %u of %u eye pairs.",missed,missedPairs,pairs+missedPairs);
         return n;
@@ -108,22 +113,28 @@ private:
         s.resize(n);
     }
     // What was between the end of one pair and the start of the next.
-    static void gaps(const std::vector<Span>& s,CardShare& out) noexcept {
-        double idle=0,held=0;
+    static void gaps(const std::vector<Span>& s,CardShare& out) {
+        std::vector<float> idle,held;
         unsigned odd=0;
         for(size_t i=1;i<s.size();++i) {
             const auto &a=s[i-1],&b=s[i];
             if(a.device!=b.device || b.number!=a.number+1 || !b.shift) continue;
+            if(b.issued-a.issued>250) {++out.pauses;continue;}
             // The card can't begin before it was asked to, nor end after that was
             // seen. More than a slip of a third of a millisecond: wrong clocks.
             odd+=b.from<b.issued+b.shift-.3 || b.to>b.seen+b.shift+.3;
             const double given=b.handed+b.shift;
-            idle+=std::max(0.,std::min(given,b.from)-a.to);
-            held+=std::max(0.,b.from-std::max(a.to,given));
+            idle.push_back(float(std::max(0.,std::min(given,b.from)-a.to)));
+            held.push_back(float(std::max(0.,b.from-std::max(a.to,given))));
             ++out.gaps;
         }
         if(!out.gaps) return;
-        out.idle=float(idle/out.gaps);out.held=float(held/out.gaps);
+        const auto middle=[](std::vector<float>& v,float& most) {
+            most=*std::max_element(v.begin(),v.end());
+            std::nth_element(v.begin(),v.begin()+ptrdiff_t(v.size()/2),v.end());
+            return v[v.size()/2];
+        };
+        out.idle=middle(idle,out.longestIdle);out.held=middle(held,out.longestHeld);
         out.clocks=50*odd<=out.gaps;
     }
     static double offset(const std::vector<Span>& s) noexcept {

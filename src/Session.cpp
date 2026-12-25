@@ -54,11 +54,11 @@ using namespace std::chrono_literals;
 
 void xr(XrResult result, const char* operation) {
     if (result == XR_ERROR_RUNTIME_UNAVAILABLE)
-        throw SessionFailure(SessionEnd::NoRuntime, "No active OpenXR runtime. Start SteamVR and set it as the OpenXR runtime.");
+        throw SessionFailure(SessionEnd::NoRuntime, "No active OpenXR runtime. Start your headset's PC software (SteamVR, Meta Horizon Link or Virtual Desktop) and set it as the OpenXR runtime.");
     if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE)
         throw SessionFailure(SessionEnd::NoHeadset, "Headset unavailable. Connect it to the PC, wake it, then try again.");
     if (result == XR_ERROR_EXTENSION_NOT_PRESENT)
-        throw std::runtime_error("The current OpenXR runtime lacks D3D11 support. Try SteamVR.");
+        throw std::runtime_error("The current OpenXR runtime lacks D3D11 support. Try another one, for example SteamVR.");
     if (result == XR_ERROR_SESSION_LOST || result == XR_ERROR_INSTANCE_LOST || result == XR_SESSION_LOSS_PENDING)
         throw SessionFailure(SessionEnd::Lost, std::string(operation) + " (OpenXR " + std::to_string(result) + ")");
     if (XR_FAILED(result))
