@@ -264,9 +264,37 @@ struct Fixture {
         pair.opaqueColor->GetResource(&a);pair.surfaceColor->GetResource(&b);
         expect(centre(a.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
                centre(b.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"A run of marks holds the wrong colours");
+        {
+            // A run that is cut off: the game goes back to solid scenery while
+            // a mark is open. The half-written pair must not reach the eyes,
+            // and the next run publishes as usual with two copies.
+            ctx->OMSetDepthStencilState(noTest.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            expect(marks.copies==3 && marks.count==1,"A second run did not open");
+            for(int i=0;i<64;++i) batch.observeOpaque(target.Get());
+            expect(!marks.count && !marks.copies && !marks.draws,"A run cut off by solid scenery was kept");
+            Sample lost;
+            expect(!marks.runs[0].read(dev.Get(),ctx.Get(),lost),"A cut-off run left a pair for the eyes");
+            const float ground[]{0,0,1,1};
+            ctx->ClearRenderTargetView(target.Get(),ground);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            batch.observeBlend(ctx.Get(),width,width);
+            ctx->OMSetDepthStencilState(noTest.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            ctx->ClearRenderTargetView(target.Get(),purple);
+            ctx->OMSetDepthStencilState(tested.Get(),0);
+            batch.observeMarks(ctx.Get(),width,width,36,false);
+            expect(marks.draws==1 && marks.count==1 && marks.copies==2,"The run after a cut-off one was not published with two copies");
+            Sample next;
+            expect(marks.runs[0].read(dev.Get(),ctx.Get(),next),"The run after a cut-off one cannot be read");
+            ComPtr<ID3D11Resource> first,second;
+            next.opaqueColor->GetResource(&first);next.surfaceColor->GetResource(&second);
+            expect(centre(first.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xff0000ff &&
+                   centre(second.Get(),DXGI_FORMAT_B8G8R8A8_UNORM)==0xffff00ff,"The run after a cut-off one holds the wrong colours");
+        }
         ID3D11ShaderResourceView* none=nullptr;
         ctx->PSSetShaderResources(12,1,&none);
-        std::puts("PASS: ground marks isolated between particles, screen passes refused.");
+        std::puts("PASS: ground marks isolated between particles, screen passes refused, a cut-off run dropped.");
     }
     void privateLayer() {
         auto v=compile(R"(float4 main(uint id:SV_VertexID):SV_Position {
