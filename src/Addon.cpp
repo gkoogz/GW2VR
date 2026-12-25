@@ -1014,7 +1014,7 @@ struct Addon {
                     api->Log(LOGL_INFO,title,msg);
                     const auto& a=axis::actions;
                     if(a.starts || a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, a gap walled in by interface %u, unknown %u.",
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, neither of these there %u (a gap walled in by interface, or the picture changed since), unknown %u.",
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
                             a.polls.load(),a.corrected.load(),a.presented.load(),

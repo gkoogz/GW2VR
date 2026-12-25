@@ -371,8 +371,10 @@ inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int w
 }
 // Why that was Panel, for the log only, asked once per key that went there:
 // 1 a click on the interface there a moment ago, 2 a dialog is open, 3 the
-// interface is drawn at that pixel, 4 a faint cover on or around it, 5 a
-// gap walled in by interface on all four sides. 0: no longer known.
+// interface is drawn at that pixel, 4 a faint cover on or around it, 5
+// neither: a gap walled in by interface on all four sides, or the picture
+// has changed since the route was decided (the walls are not looked at
+// again here). 0: no longer known.
 inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGLONG now) noexcept {
     RECT r{};
     if(!GetClientRect(w,&r) || r.right<=0 || r.bottom<=0)return 0;
