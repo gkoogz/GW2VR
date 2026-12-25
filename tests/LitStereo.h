@@ -263,6 +263,12 @@ private:
         ComPtr<ID3D11Buffer> constants,lamps,cellBuffer;
         ComPtr<ID3D11ShaderResourceView> lampView,cellView,shadow;
         ComPtr<ID3D11SamplerState> compare;
+        // How much of a colour the haze leaves to the light, by distance.
+        ComPtr<ID3D11ComputeShader> count,resolve;
+        ComPtr<ID3D11UnorderedAccessView> clear[3];
+        ComPtr<ID3D11ShaderResourceView> clearView;
+        ULONGLONG generation{};
+        bool counted{};
         std::vector<std::array<uint32_t,4>> masks;
         bool attempted{},last{};
     } true_;
@@ -2312,7 +2318,7 @@ LightingFit measureGain(float4 p:SV_Position) {
         if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
         float3 lit=linearColor(src);
         // The game's own light here, bumps, soft shadows and all.
-        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb);
+        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb,gameDistance(at,depth));
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
         meanRaw+=raw; meanScene+=lit;
         rawEnergy+=dot(raw,raw);
@@ -4032,6 +4038,20 @@ private:
             s.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
             s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
             s.ComparisonFunc=D3D11_COMPARISON_LESS_EQUAL;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;
+            const std::vector<float> zero(48);
+            const D3D11_SUBRESOURCE_DATA start{zero.data(),0,0};
+            const std::pair<UINT,UINT> shapes[]{{4,48},{8,24},{4,24}};
+            for(int i=0;i<3;++i) {
+                ComPtr<ID3D11Buffer> buffer;
+                b.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
+                b.StructureByteStride=shapes[i].first;b.ByteWidth=shapes[i].first*shapes[i].second;
+                check(device_->CreateBuffer(&b,&start,&buffer),"Haze sums");
+                check(device_->CreateUnorderedAccessView(buffer.Get(),nullptr,&t.clear[i]),"Haze sums");
+                if(i==2) check(device_->CreateShaderResourceView(buffer.Get(),nullptr,&t.clearView),"Clear share");
+            }
+            auto count=compile("clearCount","cs_5_0"),resolve=compile("clearResolve","cs_5_0");
+            check(device_->CreateComputeShader(count->GetBufferPointer(),count->GetBufferSize(),nullptr,&t.count),"Haze sums");
+            check(device_->CreateComputeShader(resolve->GetBufferPointer(),resolve->GetBufferSize(),nullptr,&t.resolve),"Clear share");
             check(device_->CreateSamplerState(&s,&t.compare),"Shadow comparison");
         } catch(...) {t=TrueLight{};t.attempted=true;}
         return t.compare!=nullptr;
@@ -4128,7 +4148,42 @@ private:
         ID3D11SamplerState* compare=on?true_.compare.Get():nullptr;
         ctx->PSSetConstantBuffers(6,1,&buffer);
         ctx->PSSetShaderResources(42,4,views);
+        ID3D11ShaderResourceView* clear=on?true_.clearView.Get():nullptr;
+        ctx->PSSetShaderResources(46,1,&clear);
         ctx->PSSetSamplers(11,1,&compare);
+    }
+    // Once per scene, before anything is lit by the lamps.
+    void measureHaze(ID3D11DeviceContext* ctx,const Sample& frame,ID3D11ShaderResourceView* z,ID3D11ShaderResourceView* light,const Constants& own) {
+        auto& t=true_;
+        const auto& f=frame.info;
+        auto data=own;
+        data.mode=t.counted && t.generation==f.generation;
+        t.counted=true;t.generation=f.generation;
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
+        ID3D11Buffer* buffers[]{constants_.Get(),t.constants.Get()};
+        ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
+        ID3D11UnorderedAccessView* output[]{t.clear[0].Get(),t.clear[1].Get(),t.clear[2].Get()};
+        ctx->CSSetConstantBuffers(0,1,&buffers[0]);
+        ctx->CSSetConstantBuffers(6,1,&buffers[1]);
+        ctx->CSSetShaderResources(0,3,input);
+        ctx->CSSetShaderResources(10,1,materialSRV_.GetAddressOf());
+        ctx->CSSetShaderResources(45,1,&light);
+        ctx->CSSetUnorderedAccessViews(0,3,output,nullptr);
+        ctx->CSSetShader(t.count.Get(),nullptr,0);
+        ctx->Dispatch((f.width+63)/64,(f.height+63)/64,1);
+        ctx->CSSetShader(t.resolve.Get(),nullptr,0);
+        ctx->Dispatch(1,1,1);
+        ID3D11ShaderResourceView* none[3]{};
+        ID3D11UnorderedAccessView* closed[3]{};
+        ID3D11Buffer* noBuffer=nullptr;
+        ctx->CSSetUnorderedAccessViews(0,3,closed,nullptr);
+        ctx->CSSetShaderResources(0,3,none);
+        ctx->CSSetShaderResources(10,1,none);
+        ctx->CSSetShaderResources(45,1,none);
+        ctx->CSSetConstantBuffers(0,1,&noBuffer);
+        ctx->CSSetConstantBuffers(6,1,&noBuffer);
+        ctx->CSSetShader(nullptr,nullptr,0);
+        ctx->UpdateSubresource(constants_.Get(),0,nullptr,&own,0,0);
     }
     // One picture for both eyes and every pair of a scene.
     ID3D11ShaderResourceView* steadyPicture(ID3D11DeviceContext* ctx,const Sample& frame) {
@@ -4225,7 +4280,10 @@ public:
             for(auto& side:memory_.side) side.known=false;
             true_.last=lamps;
         }
-        if(lamps) bindTrueLight(ctx,true,sample.light);
+        if(lamps) {
+            measureHaze(ctx,frame,z,sample.light,data);
+            bindTrueLight(ctx,true,sample.light);
+        }
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(0,3,input);
