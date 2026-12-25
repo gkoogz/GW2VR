@@ -384,8 +384,10 @@ void crowd() {
 // to the scene before, the frames of a scene still being read ahead and later
 // whole, and the scene itself. Packets then stay on display while a scene comes
 // up. Everything of him shares one swing, so any distance is a split.
-struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{},blended{};};
-Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,int sword=0) {
+struct Handover {double gap[4]{},bent{},seat{},stowed{};unsigned pairs{},ahead{},own{},crossed{},between{},blended{};scenery::ShownEvidence shown;};
+// slow: the game takes that many times longer for a frame, as when the eyes
+// leave it little of the card.
+Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,float turn,bool limbs,int sword=0,double slow=1) {
     // 1: he draws it and puts it away. 2: one of two equal ones, which only
     // the whole scene can tell apart, so its rows never go ahead.
     const bool unsheathes=sword==1,equal=sword==2;
@@ -441,9 +443,10 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
     unsigned frame=0,ordinal=1;
     double next=0;
     const double gaps[]{.0333,.0333,.0407,.0333,.0333,.0333,.0363};
-    for(double t=0;t<6;t+=1/72.) {
+    const double end=slow>1 ? 1.5+36*slow*.0345 : 6; // as many game frames to judge as there are poses to see
+    for(double t=0;t<end;t+=1/72.) {
         while(next<=t) {
-            const double p=next,arrives=p+.035;next+=gaps[frame%7];
+            const double p=next,arrives=p+.035;next+=slow*gaps[frame%7];
             if(frame++%3==0) {
                 const unsigned id=unsigned(scenes.size())+1;
                 auto* prev=scenes.empty()?nullptr:&scenes.back();
@@ -547,6 +550,7 @@ Handover handover(ID3D11Device* device,ID3D11DeviceContext1* ctx,double latency,
         if(t<1.5) continue;
         ++out.pairs;out.ahead+=pair.travel().earlyPose;out.own+=pair.travel().boundaryPose;out.between+=pair.motion().blended>0;
         out.blended+=pair.motion().blended;
+        out.shown.add(pair.shown());
         out.crossed+=changed && before==unsigned(up) && pair.captured()==showed && pair.motion().blended>0;
         std::vector<uint8_t> live,stream;
         const auto read=[&](ID3D11Buffer* from,std::vector<uint8_t>& bytes) {
@@ -688,7 +692,10 @@ Unread twoUnread(ID3D11DeviceContext1* ctx,double second,double third,bool kept)
     return out;
 }
 }
-int main() try {
+int main(int argc,char** argv) try {
+    // "old": every way between two poses is played in at most 100 ms, as before the longer glide.
+    const bool longGlide=!(argc>1 && !std::strcmp(argv[1],"old"));
+    LiveSwitch::set("long-glide",longGlide);
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> plain;ComPtr<ID3D11DeviceContext1> ctx;
     expect(vr::test::create(true,nullptr,0,&device,&plain) && SUCCEEDED(plain.As(&ctx)),"WARP");
     const auto all=company();
@@ -819,6 +826,46 @@ int main() try {
         expect(std::max({r.gap[1],r.gap[2],r.gap[3]})<.006 && r.gap[0]<limit,"One of two equal swords took him apart");
         expect(r.blended*100>=88u*7*r.pairs,"An equal sword catching up took the way between two poses from all of him");
     }
+    // A game the eyes leave little of the card: 10, 6, 4 and 3 frames a second.
+    // He glides from pose to pose for as long as the game takes for the next,
+    // up to 260 ms. Before, every way was played in at most 100 ms and he
+    // stood for the rest.
+    for(double slow:{1.,3.,5.,7.5,9.}) {
+        Handover r[2];
+        for(int wide=0;wide<2;++wide) {
+            LiveSwitch::set("long-glide",wide!=0);
+            r[wide]=handover(device1,context,slow>1?.25:.08,0,true,0,slow);
+        }
+        const auto age=[](const scenery::ShownEvidence& m){return m.age/std::max(1u,m.pairs);};
+        const auto &was=r[0].shown,&m=r[1].shown;
+        std::printf("game at %4.1f frames a second: pictures without motion %u of %u (before %u), shown at an age of %.0f ms (before %.0f), newest pose %.0f ms,"
+                    " speed deviation %.2f (before %.2f), parts between poses %u of %u (before %u)."
+                    " From the body: sword %.4f, sleeve %.4f, cape %.4f, skirt %.4f m, cloth bent %.4f m\n",
+                    1/(.0345*slow),m.repeated,m.steps,was.repeated,age(m),age(was),m.newest/std::max(1u,m.pairs),m.deviation(),was.deviation(),
+                    r[1].blended,7*r[1].pairs,r[0].blended,r[1].gap[0],r[1].gap[1],r[1].gap[2],r[1].gap[3],r[1].bent);
+        for(const auto& x:r) expect(std::max({x.gap[0],x.gap[1],x.gap[2],x.gap[3],x.bent})<.006,"A slow game took him apart");
+        // At the game's usual rate nothing changes.
+        if(slow==1) expect(m.repeated==was.repeated && std::abs(age(m)-age(was))<1 && r[0].blended==r[1].blended,"The longer glide changed him at the usual rate");
+        if(slow==5) {
+            expect(was.repeated*10>was.steps*3,"The fixture can't see him stand between two poses");
+            expect(m.repeated*10<m.steps,"He stood between two poses of a slow game");
+            expect(m.deviation()<.5f*was.deviation(),"He did not move more evenly");
+        }
+        // Poses more than 260 ms apart are not joined, with or without.
+        expect(m.repeated<=was.repeated,"The longer glide made him stand more often");
+        if(slow!=5) continue;
+        // While he turns every part goes straight from one pose to the next,
+        // a little inside the arc. The longer glide must not add to that.
+        double off[2]{};
+        for(int wide=0;wide<2;++wide) for(float turn:{.9f,2.f}) {
+            LiveSwitch::set("long-glide",wide!=0);
+            const auto x=handover(device1,context,.25,turn,true,0,slow);
+            off[wide]=std::max({off[wide],x.gap[0],x.gap[1],x.gap[2],x.gap[3]});
+        }
+        std::printf("    the same while he turns at 0.9 and 2 rad/s: a part at most %.4f m from its distance to the body (before %.4f)\n",off[1],off[0]);
+        expect(off[1]<off[0]+.002,"The longer glide took him apart in a turn");
+    }
+    LiveSwitch::set("long-glide",longGlide);
     for(const auto& [second,third]:{std::pair{1.26,1.28},std::pair{1.36,1.40}}) {
         const auto before=twoUnread(context,second,third,false),now=twoUnread(context,second,third,true);
         std::printf("two unread scenes come up %.0f and %.0f ms after his pose: he went back %.0f ms, %.0f ms if the pose is kept for the middle scene only\n",
