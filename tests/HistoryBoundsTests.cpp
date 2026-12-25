@@ -608,6 +608,19 @@ void smallAngles() {
            smallInEye(planes,scenery::ClipBox{{-.001f,-.001f,1,400},{.001f,.001f,1,401}},.004f,-1,1,-1,1),
            "Size of a box behind the eye, or without a limit");
     expect(inFront*2>looks,"The cubes were hardly ever in front of the eye");
+    // What the question costs the thread that records the eyes, per kept draw.
+    const scenery::ClipBox large{{-40,-20,1,300},{30,25,1,420}},little{{-.5f,-.5f,1,400},{.5f,.5f,1,401}};
+    unsigned answers=0;
+    const auto clock=[] {return std::chrono::steady_clock::now();};
+    const auto t0=clock();
+    for(unsigned i=0;i<200000;++i) answers+=smallInEye(planes,large,.016f+i*1.e-12f,-1.2f,1,-1.1f,1);
+    const auto t1=clock();
+    for(unsigned i=0;i<200000;++i) answers+=smallInEye(planes,little,.016f+i*1.e-12f,-1.2f,1,-1.1f,1);
+    const auto t2=clock();
+    expect(answers==200000,"A large box was small, or a small one was not");
+    std::printf("Asking whether a kept draw is small: %.0f ns for a large box, %.0f ns for a small one.\n",
+                std::chrono::duration<double,std::nano>(t1-t0).count()/200000,
+                std::chrono::duration<double,std::nano>(t2-t1).count()/200000);
     std::printf("Size of kept scenery as an angle: %u of %u looks in front, the same answer in all of them; "
                 "the size on the flat picture changes its answer in %u of them.\n",inFront,looks,flatChanges);
 }

@@ -31,16 +31,16 @@ inline float keptLimit() noexcept {
 // the tangents of the eye's field of view, which turn a place in the
 // picture into a direction. The corners of the box bound it exactly while
 // all of them lie in front of the eye; otherwise the answer is -1 and the
-// box is never small. The search ends at the first pair wider than `enough`.
+// box is never small. The search ends at the first pair wider than `enough`,
+// before the other corners are looked at.
 template<class Planes,class Box>
 float widthInEye(const Planes& p,const Box& box,float left,float right,float down,float up,
                  float enough=4.f) noexcept {
     if(!p.ready || !(right>left && up>down)) return -1;
-    float way[16][3];
-    unsigned count=0,flat=0;
+    unsigned flat=0;
     for(unsigned i=0;i<4;++i) flat|=unsigned(box.low[i]==box.high[i])<<i;
-    for(unsigned corner=0;corner<16;++corner) {
-        if(corner&flat) continue; // the same place as the corner without that bit
+    // The direction from the eye to one corner; false behind or beside the eye.
+    const auto direction=[&](unsigned corner,float* way) noexcept {
         float x=0,y=0,w=0;
         for(unsigned i=0;i<4;++i) {
             const float v=(corner>>i&1) ? box.high[i] : box.low[i];
@@ -48,20 +48,33 @@ float widthInEye(const Planes& p,const Box& box,float left,float right,float dow
             y+=.5f*(p.plane[2][i]-p.plane[3][i])*v;
             w+=.5f*(p.plane[0][i]+p.plane[1][i])*v;
         }
-        if(!(w>1.e-6f)) return -1;
+        if(!(w>1.e-6f)) return false;
         x=.5f*(right+left+x/w*(right-left));
         y=.5f*(up+down+y/w*(up-down));
-        if(!(x>-1.e6f && x<1.e6f && y>-1.e6f && y<1.e6f)) return -1;
+        if(!(x>-1.e6f && x<1.e6f && y>-1.e6f && y<1.e6f)) return false;
         const float length=1/std::sqrt(x*x+y*y+1);
-        way[count][0]=x*length;way[count][1]=y*length;way[count][2]=length;
+        way[0]=x*length;way[1]=y*length;way[2]=length;
+        return true;
+    };
+    const auto chord=[](const float* a,const float* b) noexcept {
+        const float dx=a[0]-b[0],dy=a[1]-b[1],dz=a[2]-b[2];
+        return dx*dx+dy*dy+dz*dz;
+    };
+    float way[16][3];
+    // Two opposite corners first: nearly every box is known to be large
+    // after them, and this runs for every kept draw of every eye.
+    if(!direction(0,way[0]) || !direction(15&~flat,way[1])) return -1;
+    float widest=chord(way[0],way[1]);
+    if(widest>enough) return widest;
+    unsigned count=2;
+    for(unsigned corner=1;corner<(15&~flat);++corner) {
+        if(corner&flat) continue; // the same place as the corner without that bit
+        if(!direction(corner,way[count])) return -1;
         ++count;
     }
-    float widest=0;
-    // Opposite corners first: a large box is known after one pair.
-    for(unsigned a=0;a<count;++a) for(unsigned b=count;b-->a+1;) {
-        const float dx=way[a][0]-way[b][0],dy=way[a][1]-way[b][1],dz=way[a][2]-way[b][2];
-        const float chord=dx*dx+dy*dy+dz*dz;
-        if(chord>widest && (widest=chord)>enough) return widest;
+    for(unsigned a=0;a<count;++a) for(unsigned b=a+1;b<count;++b) {
+        const float c=chord(way[a],way[b]);
+        if(c>widest && (widest=c)>enough) return widest;
     }
     return widest;
 }
