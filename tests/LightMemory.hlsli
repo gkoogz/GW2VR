@@ -9,7 +9,7 @@ cbuffer LightMemory:register(b1) {
     float4 keepTangents;
     float2 keepSize;          // texels
     float keepGlide;          // share of the light then in an estimate now. 0: no memory
-    float keepFade;           // what is left of the certainty since then
+    float keepFade;           // the same for light the game showed, and what is left of that certainty
 };
 Texture2D<float4> keptLight:register(t38);
 Texture2D<float> keptDepth:register(t39);
@@ -50,10 +50,13 @@ float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown) {
         keptNow=float4(now,.01+.99*shown);
         return lit;
     }
-    float sure=saturate((then.a-.01)/.99)*keepFade;
+    float sure=saturate((then.a-.01)/.99);
     // Light once measured outlasts an estimate. Light measured now replaces
     // an estimate within a moment, and earlier measured light at once.
-    float keep=lerp(max(keepGlide,sure),keepGlide*(1-sure),shown);
+    // Both shares are of the time since the last scene, for they add up
+    // from scene to scene.
+    float keep=lerp(lerp(keepGlide,keepFade,sure),keepGlide*(1-sure),shown);
+    sure*=keepFade;
     now=lerp(now,then.rgb,keep);
     keptNow=float4(now,.01+.99*max(shown,sure));
     return saturate((raw+.006)*exp2(now)-.006);

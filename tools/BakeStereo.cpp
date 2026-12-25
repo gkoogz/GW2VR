@@ -5,7 +5,9 @@
 #include "PanoramaStereo.h"
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <initializer_list>
+#include <vector>
 
 int main(int argc,char** argv) try {
     if(argc!=2) return 2;
@@ -18,9 +20,15 @@ int main(int argc,char** argv) try {
     };
     auto pass=[&](const char* group,auto compile,std::initializer_list<Stage> stages) {
         out<<"inline Microsoft::WRL::ComPtr<ID3DBlob> "<<group<<"(const char* name,const char* profile) {\n";
+        // The compiler takes minutes for the lighting programs. They do not
+        // depend on each other, and the file keeps its order.
+        std::vector<std::future<Microsoft::WRL::ComPtr<ID3DBlob>>> blobs;
+        for(const auto& stage:stages) for(const auto entry:stage.entries)
+            blobs.push_back(std::async(std::launch::async,compile,entry,stage.profile));
+        size_t next=0;
         for(const auto& stage:stages) for(const auto entry:stage.entries) {
             const auto profile=stage.profile;
-            auto blob=compile(entry,profile);
+            auto blob=blobs[next++].get();
             out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
                   "static constexpr unsigned char bytes[]={\n";
             auto bytes=static_cast<const unsigned char*>(blob->GetBufferPointer());
