@@ -1,7 +1,9 @@
 #pragma once
 #include "SharedLight.h"
+#include "../src/ShadowDepth.h"
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace vr {
 // Per-packet evidence for separating the view-dependent part of the
@@ -53,9 +55,27 @@ struct LightField {
 };
 static_assert(sizeof(LightField)==8*16);
 
+// The game adds up the light of a frame lamp by lamp, each drawn over what it
+// can reach. The record of a plain lamp: where it is and how far it reaches,
+// in the game's units, its colour, and how fast it falls off towards its
+// reach. A negative colour takes light away.
+struct Lamp {
+    float position[3]{},reach{};
+    float color[3]{},fall{};
+};
+static_assert(sizeof(Lamp)==32);
 struct NormalTicket {
     std::shared_ptr<LightTicket> image;
     LightField field;
+    // Everything needed to work out the same light at places the game's
+    // camera does not see. Empty rows: not known for this frame.
+    static constexpr unsigned maxLamps=128;
+    LightField::Source sun{};
+    bool sunKnown{},lampsKnown{};
+    std::vector<Lamp> lamps;
+    unsigned otherLamps{}; // with a projected picture or a shadow of their own
+    std::shared_ptr<LightTicket> shadow; // the sun's shadow maps, R16
+    UINT shadowWidth{},shadowHeight{};
 };
 
 // A screen triangle immediately after linear depth writes the light
@@ -67,6 +87,14 @@ class NormalCapture {
     LightPublisher publisher_;
     std::shared_ptr<NormalTicket> pending_;
     UINT width_{},height_{};
+    ComPtr<ID3D11Buffer> lampStage_;
+    std::array<float,NormalTicket::maxLamps> sign_{};
+    unsigned lamps_{},others_{};
+    bool overflow_{};
+    static constexpr UINT lampBytes=352;
+    ComPtr<ID3D11ShaderResourceView> sunView_;
+    SunShadow sunShadow_;
+    LightPublisher sunPublisher_;
     template<class V> static ComPtr<ID3D11Texture2D> texture(V* view) {
         ComPtr<ID3D11Resource> r;
         ComPtr<ID3D11Texture2D> t;
@@ -75,7 +103,7 @@ class NormalCapture {
         return t;
     }
 public:
-    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();}
+    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();sunView_.Reset();lamps_=others_=0;overflow_=false;}
     void observe(ID3D11DeviceContext* c,UINT w,UINT h) {
         if(!c || destination_ || pending_ || !w || !h) return;
         ComPtr<ID3D11Buffer> cb;
@@ -112,6 +140,60 @@ public:
         c->CopyResource(staging_.Get(),cb.Get());
         width_=w;height_=h;
         destination_=std::move(dst);input_=std::move(source);
+        lamps_=others_=0;overflow_=false;
+        c->PSGetShaderResources(11,1,sunView_.ReleaseAndGetAddressOf());
+        if(!SunShadow::usable(sunView_.Get())) sunView_.Reset();
+        if(lampStage_) lampStage_->GetDevice(owner.ReleaseAndGetAddressOf());
+        if(!lampStage_ || owner!=device) {
+            D3D11_BUFFER_DESC l{};
+            l.ByteWidth=lampBytes*NormalTicket::maxLamps;
+            l.Usage=D3D11_USAGE_STAGING;l.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            device->CreateBuffer(&l,nullptr,lampStage_.ReleaseAndGetAddressOf());
+        }
+    }
+    // Every further draw into the light until a material reads it. Only its
+    // constants are copied, by the GPU, in the order of the game's own work.
+    void lamp(ID3D11DeviceContext* c) {
+        if(!destination_ || !lampStage_) return;
+        ComPtr<ID3D11RenderTargetView> rt;
+        c->OMGetRenderTargets(1,&rt,nullptr);
+        ComPtr<ID3D11Resource> to;
+        if(rt) rt->GetResource(&to);
+        ComPtr<ID3D11Resource> mine;
+        destination_.As(&mine);
+        if(to!=mine) return;
+        ComPtr<ID3D11BlendState> state;
+        FLOAT factor[4];UINT mask{};
+        c->OMGetBlendState(&state,factor,&mask);
+        D3D11_BLEND_DESC blend{};
+        if(state) state->GetDesc(&blend);
+        const auto& b=blend.RenderTarget[0];
+        // The sun itself is written plainly.
+        if(!b.BlendEnable) return;
+        ComPtr<ID3D11Buffer> cb;
+        c->PSGetConstantBuffers(0,1,&cb);
+        D3D11_BUFFER_DESC d{};
+        if(cb) cb->GetDesc(&d);
+        const bool adds=b.BlendOp==D3D11_BLEND_OP_ADD,takes=b.BlendOp==D3D11_BLEND_OP_REV_SUBTRACT;
+        if(d.ByteWidth!=lampBytes || b.SrcBlend!=D3D11_BLEND_ONE || b.DestBlend!=D3D11_BLEND_ONE || !(adds || takes)) {
+            ++others_;
+            return;
+        }
+        if(lamps_>=NormalTicket::maxLamps) {overflow_=true;return;}
+        c->CopySubresourceRegion(lampStage_.Get(),0,lamps_*lampBytes,0,0,cb.Get(),0,nullptr);
+        sign_[lamps_++]=adds?1.f:-1.f;
+    }
+    // At the completed world. The atlas still holds this frame's shadows.
+    void finish(ID3D11DeviceContext* c,bool complete) noexcept {
+        auto view=std::move(sunView_);
+        if(!complete || !pending_ || !view || !sunPublisher_.available()) return;
+        try {
+            auto* map=sunShadow_.convert(c,view.Get());
+            if(!map) return;
+            D3D11_TEXTURE2D_DESC d{};map->GetDesc(&d);
+            pending_->shadow=sunPublisher_.publish(c,map,DXGI_FORMAT_R16_UNORM);
+            pending_->shadowWidth=d.Width;pending_->shadowHeight=d.Height;
+        } catch(...) {pending_->shadow.reset();}
     }
     std::shared_ptr<NormalTicket> match(ID3D11DeviceContext* c,ID3D11Texture2D* t) {
         if(!input_ || !t || t!=destination_.Get()) return {};
@@ -131,9 +213,39 @@ public:
             LightField::Source src{};
             if(m.pData) std::memcpy(&src,m.pData,sizeof(src));
             c->Unmap(staging_.Get(),0);
-            if(ticket->field.decode(src,width_,height_)) return;
+            if(ticket->field.decode(src,width_,height_)) {
+                ticket->sun=src;ticket->sunKnown=true;
+                ticket->otherLamps=others_;
+                readLamps(c,*ticket);
+                return;
+            }
         }
         ticket->image.reset();
+    }
+private:
+    void readLamps(ID3D11DeviceContext* c,NormalTicket& ticket) noexcept {
+        if(overflow_ || !lampStage_) return;
+        if(!lamps_) {ticket.lampsKnown=true;return;}
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(FAILED(c->Map(lampStage_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return;
+        try {
+            ticket.lamps.reserve(lamps_);
+            bool sound=true;
+            for(unsigned i=0;i<lamps_;++i) {
+                LightField::Row r[2];
+                std::memcpy(r,static_cast<const uint8_t*>(m.pData)+i*lampBytes+20*sizeof(LightField::Row),sizeof(r));
+                Lamp l;
+                for(int k=0;k<3;++k) {l.position[k]=r[0][k];l.color[k]=sign_[i]*r[1][k];}
+                l.reach=r[0][3];l.fall=r[1][3];
+                for(float v:{l.position[0],l.position[1],l.position[2],l.color[0],l.color[1],l.color[2]})
+                    sound=sound && std::isfinite(v) && std::abs(v)<1e6f;
+                sound=sound && l.reach>0 && l.reach<1e5f && l.fall>0 && l.fall<1e3f;
+                ticket.lamps.push_back(l);
+            }
+            ticket.lampsKnown=sound;
+        } catch(...) {}
+        if(!ticket.lampsKnown) ticket.lamps.clear();
+        c->Unmap(lampStage_.Get(),0);
     }
 };
 }

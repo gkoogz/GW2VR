@@ -1103,10 +1103,12 @@ public:
         pending.data=std::move(data);
     }
     void observeLight(ID3D11DeviceContext* c,UINT w,UINT h) {normals_.observe(c,w,h);}
+    void observeLamp(ID3D11DeviceContext* c) {normals_.lamp(c);}
     void shareComparison(bool enable) noexcept { shareComparison_=enable; }
     // Called at the world boundary, before issuing the scene event.
     // Do not run compute on a partially captured or cancelled frame.
     void finishComparison(ID3D11DeviceContext* c,bool complete) noexcept {
+        normals_.finish(c,complete);
         if(!comparisonFallback_ || !comparisonImage_)return;
         auto fallback=std::move(comparisonFallback_);
         auto& image=*comparisonImage_;
