@@ -1,4 +1,5 @@
 #pragma once
+#include "CardTime.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -74,6 +75,7 @@ public:
     };
 private:
     Counts counts_{};
+    CardStamps spans_{true}; // every pair, for the share of the card
     Microsoft::WRL::ComPtr<ID3D11Query> clock_,start_,end_;
     uint64_t generation_{},tag_{},measuredTag_{};
     StereoSampleInterval interval_;
@@ -146,6 +148,7 @@ private:
 public:
     const Counts& counts() const noexcept {return counts_;}
     void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0,uint64_t adaptiveMs=0) noexcept {
+        if(ctx && generation) spans_.begin(ctx);
         if(!ctx || !generation || active_ || unavailable_) return;
         if(pending_) collect(ctx,generation);
         if(!interval_.begin(adaptiveMs,pending_ || unavailable_))return;
@@ -163,7 +166,7 @@ public:
     // The stage that just ended. Free unless this very pair is timed.
     static void mark(unsigned part) noexcept {
         if(auto* t=current_) t->stamp(part);
-        if(auto* c=split_) c->Flush();
+        if(auto* c=split_) {c->Flush();CardStamps::handed();}
     }
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
@@ -187,6 +190,7 @@ public:
     void finish(ID3D11DeviceContext* ctx) noexcept {
         if(current_==this) current_=nullptr;
         recording_=nullptr;
+        spans_.end();
         if(!active_) return;
         ctx->End(end_.Get());
         ctx->End(clock_.Get());

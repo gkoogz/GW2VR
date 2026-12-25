@@ -35,6 +35,20 @@ struct PoseLandmarks {
         }
         return best;
     }
+    // The places of the same joints in a pose that lies between two others.
+    // Joints that turned are no exact rotation there, so read() would not
+    // know them again. Their places are what they look like on display.
+    PoseLandmarks along(const uint8_t* data,size_t bytes) const noexcept {
+        PoseLandmarks same=*this;
+        for(unsigned j=0;j<count;++j) {
+            const size_t row=16*(size_t(first)+4*j);
+            if(!data || row+48>bytes) return {};
+            float m[12];
+            std::memcpy(m,data+row,sizeof m);
+            same.point[j]={m[3],m[7],m[11]};
+        }
+        return same;
+    }
     float distance2(const PoseLandmarks& other) const noexcept {
         const auto n=std::min(count,other.count);
         if(!first || first!=other.first || n<3) return FLT_MAX;

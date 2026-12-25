@@ -44,6 +44,9 @@ public:
 namespace switches {
 // Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
 inline LiveSwitch earlyFlush{"early-flush"};
+// The log line "Card": when each pair of eyes started and ended on the card.
+// Three queries per pair, never waited for. Off: none, and no line.
+inline LiveSwitch cardTime{"card-time"};
 // Commit fda7c03: display-encoded materials drawn through a second view of
 // the eye picture. Off: a scratch target and a copy of the whole eye per pass.
 inline LiveSwitch plainView{"plain-view"};
@@ -86,6 +89,12 @@ inline LiveSwitch blendedWriters{"blended-writers"};
 // the rest of his own way, also upward. Off: by the feet of this report, as
 // before, which lets him hop for that one pose while he jumps or falls.
 inline LiveSwitch feetWithDraws{"feet-with-draws"};
+// The game reports his position only about 25 times a second, his body moves in
+// every picture, and he hopped on the seat by up to 40 cm while he ran. On: his
+// feet are taken from their usual place before the camera the pose was drawn
+// with, along his own way only. Off: as reported. Starts off until the game has
+// shown it. (Build 016 took them from the skeleton under this name.)
+inline LiveSwitch feetFromBody{"feet-from-body",false};
 // The draws of a scene can be of a moment between the last two reports of the
 // game's camera. A wall behind the player, a quick turn or a game frame of more
 // than 85 ms makes that way long, and the measured camera was refused: the whole
