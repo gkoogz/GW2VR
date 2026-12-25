@@ -102,6 +102,12 @@ public:
     // Only the producer calls these. No references to GW2 targets survive a call.
     void onWorld(const good_render::Moment&,const DrawCamera::Ticket& registration={});
     void discardWorld() { pending_ = 0; pendingView_.reset(); }
+    // Test rig, a picture whose world was not drawn (tests/SparePicture.h): put
+    // the last full one under the interface. The depth keeps the camera it was
+    // drawn with, poses and the interface get the new one.
+    bool coverWorld(const good_render::Moment&);
+    const good_render::Camera& liveCamera() const noexcept {return pendingCamera_;}
+    const Lens& liveLens() const noexcept {return pendingLens_;}
     ID3D11Texture2D* pendingWorld() const noexcept {return pending_>0 ? world_.Get() : nullptr;}
     // Borrowed only on the producer, until the next publish/discard.
     struct PendingRay {
@@ -114,6 +120,7 @@ public:
         DrawCamera::Ticket registration{};
     };
     PendingRay pickSource() const noexcept {
+        if(covered_) return {depthCamera_,depthLens_,pending_>0?depth_.Get():nullptr,pending_,pending_>0?depthView_:nullptr};
         return {pendingCamera_,pendingLens_,pending_>0?depth_.Get():nullptr,pending_,pending_>0?pendingView_:nullptr};
     }
     bool publish(ID3D11Texture2D*,float cursorX,float cursorY,DeskDrag drag=DeskDrag::Disabled,
@@ -143,6 +150,10 @@ private:
     DrawCamera::Ticket pendingView_;
     Lens pendingLens_;
     good_render::Camera pendingCamera_{};
+    good_render::Camera depthCamera_{};
+    Lens depthLens_;
+    DrawCamera::Ticket depthView_;
+    bool covered_{};
     std::atomic<uint64_t> generation_{1};
     uint64_t previousMs_ = 0;
     bool hadWorld_ = false;
