@@ -54,7 +54,7 @@ inline LiveSwitch halfEstimates{"half-estimates"};
 // eye moves on, and only a place they do not hold is worked out by the pixel.
 // Off: they are made again after two degrees or three centimetres, which a running
 // character passes in nearly every pair.
-inline LiveSwitch lastingEstimates{"lasting-estimates",false};
+inline LiveSwitch lastingEstimates{"lasting-estimates"};
 // On: large shadow maps of the sun reach the eyes at half their width and height,
 // a third of the memory and of the copying (ShadowDepth.hlsl). Off: whole.
 inline LiveSwitch halfShadow{"half-shadow"};
