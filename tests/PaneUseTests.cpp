@@ -122,6 +122,13 @@ int main() {
         expect(!d.by(1,0) && d.gate.hand().onContent,"a new use begins on the window");
         d.real.popupCount=1;d.real.popups[0]={1100,550,1400,900};d.cursor={1190,590};
         expect(!d.by(100,100) && close(d.gate.hand().u,1.09f,.002f),"a menu that hangs over the edge belongs to it");
+        // Out of the window at the right, and into the menu from there.
+        d.scene.items[0].popupCount=1;d.scene.items[0].popups[0]={.9f,.9f,1.2f,1.6f};
+        d.cursor={1190,300};
+        while(!d.by(20,0)) {}
+        expect(d.gate.hand().zone==Zone::Free,"beside the menu the hand is outside");
+        for(int i=0;i<400 && !d.gate.hand().onContent;++i)d.by(1,3);
+        expect(d.gate.hand().onContent && d.cursor.x>=1200 && d.cursor.y>=550,"and it enters the menu beyond the edge");
         std::puts("  hangs, new uses and menus");
     }
     std::puts("PASS: use of a window.");

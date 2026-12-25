@@ -4,6 +4,7 @@
 #include "../PairExchange.h"
 #include "../host/SystemD3D.h"
 #include <d3d11_4.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <roapi.h>
 #include <windows.graphics.capture.h>
@@ -407,7 +408,7 @@ class Worker{
             return false;
         }
         bool refused=false;
-        w.session=desk_.open(w.want.window,refused);
+        w.session=w.want.id>=menuIds?desk_.piece(w.want.window,refused):desk_.open(w.want.window,refused);
         if(!w.session) {
             ++w.tries;
             w.retry=now+1000;
@@ -472,7 +473,8 @@ class Worker{
         D3D11_TEXTURE2D_DESC d{};
         f.image->GetDesc(&d);
         // Growing windows are cut off until the queue has grown too.
-        const unsigned width=std::min(f.width,d.Width),height=std::min(f.height,d.Height);
+        if(f.x>=d.Width || f.y>=d.Height)return false;
+        const unsigned width=std::min(f.width,d.Width-f.x),height=std::min(f.height,d.Height-f.y);
         if(width<32 || height<32)return false;
         const unsigned n=std::min(6u,level(w,width,height));
         auto& s=w.stream->pairs[index];
@@ -481,11 +483,11 @@ class Worker{
             if(FAILED(device_->CreateQuery(&q,&w.done[index])))return false;
         }
         if(!image(s,width>>n,height>>n))return false;
-        D3D11_BOX box{0,0,0,width,height,1};
+        D3D11_BOX box{f.x,f.y,0,f.x+width,f.y+height,1};
         if(!n)ctx_->CopySubresourceRegion(s.image.Get(),0,0,0,0,f.image,0,&box);
         else {
             if(!shrink(f.image,box,n))return false;
-            box.right=width>>n;box.bottom=height>>n;
+            box={0,0,0,width>>n,height>>n,1};
             ctx_->CopySubresourceRegion(s.image.Get(),0,0,0,0,scratch_.Get(),n,&box);
         }
         ctx_->End(w.done[index].Get());
@@ -685,10 +687,15 @@ public:
     }
     HRESULT start(IGraphicsCaptureItemInterop* items,C::IDirect3D11CaptureFramePoolStatics2* pools,
                   DX::Direct3D11::IDirect3DDevice* device,HWND window) noexcept {
-        device_=device;
+        ComPtr<C::IGraphicsCaptureItem> item;
+        const HRESULT hr=items->CreateForWindow(window,IID_PPV_ARGS(&item));
+        return FAILED(hr)?hr:start(item.Get(),pools,device);
+    }
+    HRESULT start(C::IGraphicsCaptureItem* item,C::IDirect3D11CaptureFramePoolStatics2* pools,
+                  DX::Direct3D11::IDirect3DDevice* device) noexcept {
+        device_=device;item_=item;
         ABI::Windows::Graphics::SizeInt32 size{};
-        HRESULT hr=items->CreateForWindow(window,IID_PPV_ARGS(&item_));
-        if(SUCCEEDED(hr))hr=item_->get_Size(&size);
+        HRESULT hr=item_->get_Size(&size);
         if(SUCCEEDED(hr))hr=pools->CreateFreeThreaded(device,pixelFormat,buffers,size,&pool_);
         if(SUCCEEDED(hr))hr=pool_->CreateCaptureSession(item_.Get(),&session_);
         if(FAILED(hr))return hr;
@@ -726,6 +733,40 @@ public:
         release();
         return SUCCEEDED(pool_->Recreate(device_.Get(),pixelFormat,buffers,{INT32(width),INT32(height)}));
     }
+};
+
+// Menus, drop-down lists and dialogs. Windows 10 takes no picture of them, so
+// they are cut out of the monitor's. Only for windows that lie in front.
+class Piece final:public Session{
+    Capture whole_;
+    HWND window_{};
+    RECT monitor_{};
+public:
+    HRESULT start(IGraphicsCaptureItemInterop* items,C::IDirect3D11CaptureFramePoolStatics2* pools,
+                  DX::Direct3D11::IDirect3DDevice* device,HWND window) noexcept {
+        window_=window;
+        const HMONITOR monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
+        MONITORINFO m{sizeof m};
+        if(!GetMonitorInfoW(monitor,&m))return E_FAIL;
+        monitor_=m.rcMonitor;
+        ComPtr<C::IGraphicsCaptureItem> item;
+        const HRESULT hr=items->CreateForMonitor(monitor,IID_PPV_ARGS(&item));
+        return FAILED(hr)?hr:whole_.start(item.Get(),pools,device);
+    }
+    bool newest(Frame& out) noexcept override {
+        if(!whole_.newest(out))return false;
+        RECT all{},r{};
+        if(FAILED(DwmGetWindowAttribute(window_,DWMWA_EXTENDED_FRAME_BOUNDS,&all,sizeof all)) && !GetWindowRect(window_,&all)) {
+            release();
+            return false;
+        }
+        if(!IntersectRect(&r,&all,&monitor_)) {release();return false;}
+        out.x=unsigned(r.left-monitor_.left);out.y=unsigned(r.top-monitor_.top);
+        out.width=unsigned(r.right-r.left);out.height=unsigned(r.bottom-r.top);
+        return true;
+    }
+    void release() noexcept override {whole_.release();}
+    bool resize(unsigned,unsigned) noexcept override {return true;}
 };
 
 class WindowsDesktop final:public Desktop{
@@ -787,6 +828,14 @@ public:
             const HRESULT hr=session->start(items_.Get(),pools_.Get(),device_.Get(),window);
             if(SUCCEEDED(hr))return session;
             refused=hr==E_INVALIDARG || !IsWindow(window);
+        } catch(...) {}
+        return {};
+    }
+    std::unique_ptr<Session> piece(HWND window,bool& refused) noexcept override {
+        try {
+            auto session=std::make_unique<Piece>();
+            if(SUCCEEDED(session->start(items_.Get(),pools_.Get(),device_.Get(),window)))return session;
+            refused=true;                  // a menu without a picture is no reason to stop everything
         } catch(...) {}
         return {};
     }

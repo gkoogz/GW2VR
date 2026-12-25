@@ -129,12 +129,13 @@ private:
         hand_.x+=in.to.x-in.now.x;hand_.y+=in.to.y-in.now.y;
         if(hand_.held)return {true};
         const auto h=hit(c.scene,pointerAt(c.scene,hand_));
-        if(h.part!=Part::Content || h.id!=c.focus.user)return {true};
+        if((h.part!=Part::Content && h.part!=Part::Popup) || h.id!=c.focus.user)return {true};
         on_=true;
         hand_.onContent=true;hand_.zone=Zone::Game;hand_.u=h.u;hand_.v=h.v;
         const auto& r=c.real.bounds;
-        return {true,true,{std::clamp(r.left+LONG(h.u*float(r.right-r.left)),r.left,std::max(r.left,r.right-1)),
-                           std::clamp(r.top+LONG(h.v*float(r.bottom-r.top)),r.top,std::max(r.top,r.bottom-1))}};
+        POINT p{r.left+LONG(std::floor(h.u*float(r.right-r.left))),r.top+LONG(std::floor(h.v*float(r.bottom-r.top)))};
+        if(h.part==Part::Content)p={std::clamp(p.x,r.left,std::max(r.left,r.right-1)),std::clamp(p.y,r.top,std::max(r.top,r.bottom-1))};
+        return {true,true,p};
     }
     static const Item* find(const Scene& scene,Id id) noexcept {
         for(unsigned i=0;i<scene.count && i<maxItems;++i)

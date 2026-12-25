@@ -336,6 +336,15 @@ void PaneRoom::publish(const Pair& p) noexcept {
     if(using_())for(const auto& w:all)if(w.id==focus_.user) {
         const auto picture=reader_.window(w.id);
         scene_.user={w.id,w.place.inView(view_)>.01f,0,0,0,picture.width,picture.height};
+        const auto& b=real_.bounds;
+        const float wide=float(b.right-b.left),high=float(b.bottom-b.top);
+        for(unsigned i=0;i<scene_.count && wide>0 && high>0;++i)
+            if(auto& item=scene_.items[i];item.whole==Part::Content && item.id==w.id)
+                for(unsigned n=0;n<real_.popupCount;++n) {
+                    const auto& r=real_.popups[n];
+                    item.popups[item.popupCount++]={float(r.left-b.left)/wide,float(r.top-b.top)/high,
+                                                    float(r.right-b.left)/wide,float(r.bottom-b.top)/high};
+                }
     }
     if(Menus m;p.menus && hub.menus.load(m) && Lease::fresh(m.time,p.now,500)) {
         scene_.menuCount=uint8_t(std::min<unsigned>(m.count,maxMenus));
@@ -394,6 +403,15 @@ void PaneRoom::wishes() noexcept {
         const bool used=using_() && w.id==focus_.user;
         all[n++]={w.id,w.entry.window,w.entry.pid,w.entry.tid,uint8_t(pointed || used?60:seen?30:2),uint8_t(used?0:pointed?1:seen?2:3),false};
     }
+    for(unsigned i=0;i<real_.popupCount && n<WindowCapture::most;++i) {
+        const auto& m=real_.menus[i];
+        all[n++]={m.id,m.window,m.pid,m.tid,30,0,false};
+    }
+    for(unsigned i=0;i<maxPopups;++i) {
+        const Id id=menus_[i];
+        if(id && std::none_of(real_.menus,real_.menus+real_.popupCount,[&](const Real::Menu& m) {return m.id==id;}))reader_.forget(id);
+    }
+    for(unsigned i=0;i<maxPopups;++i)menus_[i]=i<real_.popupCount?real_.menus[i].id:0;
     const auto card=[&](const Entry* e,bool chosen) {
         if(e && n<WindowCapture::most)all[n]={0,e->window,e->pid,e->tid,uint8_t(chosen?10:0),uint8_t(4+n),true},++n;
     };
@@ -432,6 +450,7 @@ void PaneRoom::dress(const Pair& p,float dt) {
         d.title=title(w.entry);
         d.iconic=w.iconic;d.pulse=w.pulse;
         d.used=using_() && w.id==focus_.user;
+        if(d.used)for(unsigned i=0;i<d.item->popupCount && i<maxPopups;++i)d.popups[i]=reader_.window(real_.menus[i].id);
         d.dragging=!n && shelf_.dragging();                  // a press brings its window to the front
         if(under_.id==w.id && under_.part!=Part::Tile && under_.part!=Part::Panel)d.hover=under_.part;
         const auto why=w.note!=Refusal::None?w.note:d.picture.why;
@@ -492,10 +511,16 @@ void PaneRoom::update(const Pair& p) noexcept {
         if(!std::exchange(awake_,true))updated_=p.now;
         hub.awake=true;
         idle_=0;
-        hand_={};
         if(!hub.focus.load(focus_))focus_={};
-        if(using_())hub.desk.hand.load(hand_);
-        else hub.hand(hand_);
+        real_={};
+        if(using_()) {
+            // Until the mouse moves, the pointer stays where the click was.
+            if(Hand h;hub.desk.hand.load(h) && h.time>=focus_.since)hand_=h;
+            if(!hub.real.load(real_) || real_.id!=focus_.user || !Lease::fresh(real_.time,p.now,500))real_={};
+        } else {
+            hand_={};
+            hub.hand(hand_);
+        }
         // The used window was closed here. The keyboard goes back.
         const auto& open=shelf_.all();
         if(focus_.mode==Mode::Using && std::none_of(open.begin(),open.end(),[&](const Shelf::Open& w) {return w.id==focus_.user;})) {

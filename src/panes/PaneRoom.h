@@ -119,6 +119,8 @@ private:
     Scene scene_{};
     Hand hand_{};
     Focus focus_{};                        // a window has the keyboard
+    Real real_{};                          // that window on the desktop, with its menus
+    Id menus_[maxPopups]{};                // whose pictures we have
     bool using_() const noexcept {return focus_.mode==Mode::Entering || focus_.mode==Mode::Using || focus_.mode==Mode::Returning;}
     Hit under_{};                          // the pointer is on this
     Pointer pointer_{};
