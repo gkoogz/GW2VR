@@ -1482,6 +1482,17 @@ void rememberedEdge(Fixture& f) {
                 image.at(430,150)&255,image.at(60,150)&255,mean+75,wave,step);
     expect((image.at(430,150)&255)<0x3c && (image.at(60,150)&255)>0x90,"The remembered shadow or the light beside it was lost");
     expect(wave<4 && step<8,"A remembered shadow ends in a staircase");
+    if(switches::lightMemory.on()) {
+        LiveSwitch::set("light-memory",false);
+        view(false);
+        const auto plain=view(true);
+        LiveSwitch::set("light-memory",true);
+        int apart=0;
+        for(UINT y=60;y<240;++y) for(UINT x=60;x<440;++x)
+            apart=std::max(apart,std::abs(int(image.at(x,y)&255)-int(plain.at(x,y)&255)));
+        std::printf("The eye's own memory changes it by up to %d.\n",apart);
+        expect(apart>=3,"The eye did not use what it saw before");
+    }
     f.frame=saved;
 }
 // A figure stands in a narrow dark band on a bright wall and hides its
@@ -1493,7 +1504,7 @@ void hiddenOutline(Fixture& f,float figureZ) {
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
     info.camera.position[1]=20;
-    info.sequence=50;info.capturedMs=62000;info.generation=18;
+    info.sequence=50;info.capturedMs=62000;info.generation=figureZ<5?18:180;
     f.frame.separated=true;
     auto eye=pose();eye.position[2]=-6;
     // Eye column 250+3x sees source column 250+x.
@@ -1544,7 +1555,7 @@ double hiddenBeside(Fixture& f,bool toward) {
     auto& info=f.frame.info;
     info.camera={};info.camera.front[2]=info.camera.up[1]=1;
     info.camera.position[1]=20;
-    info.sequence=57;info.capturedMs=66000;info.generation=19;
+    info.sequence=57;info.capturedMs=66000;info.generation=toward?190:19;
     f.frame.separated=true;
     const float side=.3f,shift=250*side/9;
     auto eye=pose(side);
