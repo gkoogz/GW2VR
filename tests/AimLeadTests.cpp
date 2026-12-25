@@ -7,6 +7,7 @@
 #include <cstring>
 #include <algorithm>
 #include <vector>
+#include <utility>
 
 namespace {
 using namespace vr;
@@ -160,6 +161,99 @@ void stopped() {
         REQUIRE(std::abs(first-step)<.03 && second<.03);
     }
 }
+// Automatic learns its lead from the casts, run as the add-on runs it: one
+// report per game frame, the pixel under a key made with the frame before.
+// After the key the camera goes on by `first` of its last step until the
+// first report and by `second` until the one after (our drag is let go, so
+// it brakes). Right, half-way between the two, is (first+second)/2 frames.
+void learned() {
+    constexpr double frame=28,step=60*rad*frame*.001;
+    struct Game {const char* name;double first,second;};
+    REQUIRE(CastDrift{}.learned.value()==.5f);
+    for(const Game& g:{Game{"goes on turning",1,2},Game{"brakes with the measured smoothing 0.46",.54,.83},
+                       Game{"brakes as in the game at 21:13",.5,.64},Game{"all but stops",.1,.1}}) {
+        AimLead lead;
+        CastDrift log;
+        double ms=0,yaw=0,made=0;
+        unsigned id=0;
+        CastView cast{};
+        Camera field{};
+        const auto report=[&](double to) {
+            yaw=to;ms+=frame;
+            const auto c=view(yaw,-.42,2100,-1400);
+            lead.sample(ms,c,3);
+            const double l=lead.lead(AimLead::share(0,true,log.learned.value()));
+            made=lead.applied(l);
+            log.sample(cast,c,ms,made,lead.age(),lead.frameMs());
+            field=lead.at(l);
+        };
+        const auto oneCast=[&](double first,double second) {
+            for(int i=0;i<14;++i)report(yaw+step);
+            const double key=yaw;
+            cast={++id,PointerCamera::capture(field),{0,0,20}};
+            report(key+first*step);report(key+second*step);
+            for(int i=0;i<12;++i)report(yaw);
+        };
+        const double right=.5*(g.first+g.second);
+        std::printf("Learned lead, camera %s (right: %.2f of a frame):",g.name,right);
+        // One wild cast first: the camera jumps back five steps at the key.
+        oneCast(-5,-5);
+        REQUIRE(log.learned.count==1 && log.learned.value()==.5f);
+        for(int n=0;n<7;++n) {oneCast(g.first,g.second);std::printf(" %.2f",log.learned.value());}
+        REQUIRE(std::abs(log.learned.value()-right)<.03);
+        const float settled=log.learned.value();
+        oneCast(-5,-5);oneCast(g.first,g.second);
+        std::printf(". After another wild cast %.2f.\n",log.learned.value());
+        REQUIRE(std::abs(log.learned.value()-settled)<.01f);
+        // What the log calls made is what the pixel really got.
+        for(int i=0;i<14;++i)report(yaw+step);
+        REQUIRE(std::abs(made-right*frame)<1.2);
+        // The rig's switch starts the figures over, not the learning.
+        const float kept=log.learned.value();
+        log.restart();
+        REQUIRE(!log.need[0].count && log.learned.value()==kept);
+    }
+    // A report that only repeats the camera from before the key teaches
+    // nothing, and no more than two frames are ever learned.
+    CastDrift log;
+    for(int i=0;i<6;++i)log.sample({},view(i*rad,-.42,2100,-1400),i*25.,0,0,25);
+    const CastView cast{1,PointerCamera::capture(view(5*rad,-.42,2100,-1400)),{0,0,20}};
+    log.sample(cast,view(5*rad,-.42,2100,-1400),150,0,0,25);log.sample(cast,view(9*rad,-.42,2100,-1400),175,0,0,25);
+    REQUIRE(log.need[0].count==1 && !log.learned.count);
+    CastDrift::Learned cap;
+    for(int i=0;i<9;++i)cap.add(7);
+    REQUIRE(cap.value()==2);
+}
+// A crowd: the add-on hears of a new game camera only every second or third
+// game frame. The reported camera is then one or two frames old before the
+// game's own half frame comes on top. Miss on the ground against the camera
+// half a game frame on, head turning steadily.
+void slowReports() {
+    for(const auto& [frame,every]:{std::pair{50.,2},std::pair{36.,3},std::pair{36.,2},std::pair{28.,1}}) {
+        constexpr double rate=30;
+        AimLead lead;
+        double off=0,on=0,past[6]{};
+        unsigned n=0;
+        const auto yawAt=[&](double ms) {return std::min(ms,200*frame)*rate*rad*.001;};
+        for(int i=0;i<206;++i) {
+            const double ms=i*frame;
+            const auto now=view(yawAt((i/every)*every*frame),-.42,2100,-1400);
+            lead.sample(ms,now,3);
+            const auto used=lead.at(lead.lead(.5));
+            const auto game=view(yawAt(ms+.5*frame),-.42,2100,-1400);
+            if(i>=12 && i<200) {off+=miss(now,game);on+=miss(used,game);++n;}
+            // The camera stops dead at report 200: how far past it is the pixel.
+            if(i>=200)past[i-200]=miss(used,view(yawAt(200*frame),-.42,2100,-1400));
+        }
+        std::printf("A new camera every %d game frames of %.0f ms, head turn %.0f deg/s: reported camera %.3f m beside the game's, with the lead %.3f m. After a dead stop: %.2f %.2f %.2f %.2f %.2f %.2f m.\n",
+                    every,frame,rate,off/n,on/n,past[0],past[1],past[2],past[3],past[4],past[5]);
+        REQUIRE(on<.12*off);
+        // Never more than one report's step past a camera that stopped, and
+        // done with it a quarter report after the next one was due.
+        const double reportStep=miss(view(0,-.42,2100,-1400),view(every*frame*rate*rad*.001,-.42,2100,-1400));
+        for(int i=0;i<6;++i)REQUIRE(past[i]<1.05*reportStep+.5*reportStep/every && (i<2.25*every || past[i]<1e-4));
+    }
+}
 void limits() {
     const auto moving=[](AimLead& lead) {
         for(int i=0;i<12;++i)lead.sample(i*25.,along({80,6,0},i*.025),3);
@@ -274,6 +368,6 @@ void drift() {
 }
 } // namespace
 int main() {
-    unchanged();accuracy();released();repeats();stopped();limits();drift();
-    std::puts("PASS: 0 changes nothing, 1 follows a game that is one frame late, stops, cuts, noise, limits and the cast log.");
+    unchanged();accuracy();released();repeats();stopped();limits();drift();learned();slowReports();
+    std::puts("PASS: 0 changes nothing, 1 follows a game that is one frame late, stops, cuts, noise, limits, the cast log, the learned lead and slow camera reports.");
 }

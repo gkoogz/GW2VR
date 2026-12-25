@@ -260,8 +260,8 @@ struct Addon {
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         if(const bool ahead=switches::aimAhead.on();ahead!=castAhead) {castAhead=ahead;castDrift.restart();}
         aimAhead.sample(ms,world.camera,rig.generation);
-        const double lead=aimAhead.lead(AimLead::frames(settings.aimLead,switches::aimAhead.on()));
-        castDrift.sample(axis::castView.load(),world.camera,ms,lead);
+        const double lead=aimAhead.lead(AimLead::share(settings.aimLead,switches::aimAhead.on(),castDrift.learned.value()));
+        castDrift.sample(axis::castView.load(),world.camera,ms,aimAhead.applied(lead),aimAhead.age(),aimAhead.frameMs());
         auto input=PointerInput::bind(map,lead>0?aimAhead.at(lead):world.camera,rig);
         input.travel=travel;
         axis::submitPointer(input,std::move(panels));
@@ -1014,10 +1014,11 @@ struct Addon {
                     api->Log(LOGL_INFO,title,msg);
                     const auto& a=axis::actions;
                     if(a.starts || a.unavailable) {
-                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u.",
+                        snprintf(msg,sizeof msg,"Pointer actions. Starts %u, camera releases %u, hover updates %u, panel %u, unavailable %u, hand guards %u, delivered edges %u, hover mismatch %u, query hook %u, game polls %u, adjusted %u, submitted ring %u. Panel counts key edges, down and up. Key presses sent to the interface at the cursor's own pixel, by reason: a click there just before %u, a dialog open %u, interface drawn at the pixel %u, a faint cover there %u, a gap walled in by interface %u, unknown %u.",
                             a.starts.load(),a.releases.load(),a.refreshes.load(),a.panels.load(),a.unavailable.load(),
                             a.handGuards.load(),a.arrived.load(),a.mismatch.load(),unsigned(axis::readTarget!=nullptr),
-                            a.polls.load(),a.corrected.load(),a.presented.load());
+                            a.polls.load(),a.corrected.load(),a.presented.load(),
+                            a.panelWhy[1].load(),a.panelWhy[2].load(),a.panelWhy[3].load(),a.panelWhy[4].load(),a.panelWhy[5].load(),a.panelWhy[0].load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     const auto& menu=axis::popup;
@@ -1032,10 +1033,15 @@ struct Addon {
                             ring.armed.load(),ring.placed.load(),ring.repeated.load(),ring.refused.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
+                    if(const auto& k=axis::keyTap;k.keys) {
+                        snprintf(msg,sizeof msg,"Key taps. Skill keys %u. The head camera waited for the key to come up %u times, it came up within %u ms %u times, keys held as a rule and not waited for %u.",
+                            k.keys.load(),k.waited.load(),unsigned(axis::KeyTap::limit),k.released.load(),k.known.load());
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     if(castDrift.lag[0].count) {
                         const auto& n=castDrift.lag[0];const auto& f=castDrift.lag[1];
-                        snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %u frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
-                            n.count,AimLead::frames(settings.aimLead,switches::aimAhead.on()),aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
+                        snprintf(msg,sizeof msg,"Cast camera. Casts %u, prediction %.2f frames of %.1f ms, held one frame %u, hurried %u. Aimed point against the next camera: median %.2f m %.2f deg, peak %.2f m %.2f deg. One later: median %.2f m %.2f deg, peak %.2f m %.2f deg.",
+                            n.count,AimLead::share(settings.aimLead,switches::aimAhead.on(),castDrift.learned.value()),aimAhead.frameMs(),a.settled.load(),a.hurried.load(),
                             n.median(n.metres),n.median(n.degrees),n.peakMetres,n.peakDegrees,
                             f.median(f.metres),f.median(f.degrees),f.peakMetres,f.peakDegrees);
                         api->Log(LOGL_INFO,title,msg);
@@ -1047,8 +1053,9 @@ struct Addon {
                             api->Log(LOGL_INFO,title,msg);
                             if(const auto& q=castDrift.need[0];q.count) {
                                 const auto& r=castDrift.need[1];const auto& m=castDrift.made;
-                                snprintf(msg,sizeof msg,"Cast lead. Casts %u. In ms of the turn before the key: to meet the next camera the pixel's camera would have had to be a median of %.0f further ahead, to meet the one after %.0f. It was made %.0f ahead. A game frame is %.1f.",
-                                    q.count,q.median(q.metres),r.median(r.metres),m.median(m.metres),aimAhead.frameMs());
+                                snprintf(msg,sizeof msg,"Cast lead. Casts %u. In ms of the turn before the key: to meet the next camera the pixel's camera would have had to be a median of %.0f further ahead, to meet the one after %.0f. It was made %.0f ahead (as applied, the age of the camera report included). A game frame is %.1f. Learned from %u casts: %.2f of a game frame on top of that age.",
+                                    q.count,q.median(q.metres),r.median(r.metres),m.median(m.metres),aimAhead.frameMs(),
+                                    castDrift.learned.count,castDrift.learned.value());
                                 api->Log(LOGL_INFO,title,msg);
                             }
                         }
