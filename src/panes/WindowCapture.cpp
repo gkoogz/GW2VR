@@ -1,5 +1,6 @@
 #include "WindowCapture.h"
 #include "Board.h"
+#include "SystemCapture.h"
 #include "../PairExchange.h"
 #include "../host/SystemD3D.h"
 #include <d3d11_4.h>
@@ -733,7 +734,9 @@ class WindowsDesktop final:public Desktop{
     ComPtr<C::IDirect3D11CaptureFramePoolStatics2> pools_;
 public:
     bool begin(ID3D11Device* device) noexcept override {
+        static const HMODULE library=bindSystemCapture(); // before anything asks for a capture object
         static const Runtime runtime;
+        (void)library;
         ComPtr<C::IGraphicsCaptureSessionStatics> support;
         ComPtr<IDXGIDevice> dx;
         ComPtr<IInspectable> wrapped;
