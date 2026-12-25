@@ -2343,6 +2343,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // Preparing a correction does not mean it reached this point.
             if(window && msg.hwnd==window && worldPointer) {
                 keepCastPoint(window,msg);
+                if(msg.message==WM_MOUSEMOVE)RIG_TRACE("out",short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam)),castPoint.until!=0,castPoint.gone);
                 if(PointerAction::key(msg.message))deliveredAction(window,msg);
                 if(msg.message==WM_MOUSEMOVE && !(msg.wParam&
                    (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))) {

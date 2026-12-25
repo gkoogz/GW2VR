@@ -1,3 +1,4 @@
+#include "../RigTrace.h"
 #include "Window.h"
 #include "Log.h"
 #include <imgui.h>
@@ -215,6 +216,10 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     const bool unicode=place?place->unicode:IsWindowUnicode(w)!=FALSE;
     if(m==WM_NCDESTROY && place) place->window=nullptr; // Windows may use the number again
     if(w!=window.load()) return pass(to,unicode,w,m,wp,lp);
+#ifdef GW2VR_RIG
+    if(m==WM_MOUSEMOVE)RIG_TRACE("window",short(LOWORD(lp)),short(HIWORD(lp)),int(wp));
+    else if(m==WM_KEYDOWN || m==WM_KEYUP)RIG_TRACE("windowKEY",m==WM_KEYDOWN);
+#endif
     if(m==WM_CLOSE && onClose) onClose();
     if(m==WM_KILLFOCUS || (m==WM_ACTIVATEAPP && !wp)) focusLost();
     std::vector<WNDPROC_CALLBACK> calls;
