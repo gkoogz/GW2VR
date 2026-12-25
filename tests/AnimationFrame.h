@@ -520,7 +520,11 @@ struct AnimationFeed {
             metric.adjust(pose,reported,orbit,reference.unitsPerMeter,stats.travel.moving!=0);
             measured=pose;
             const bool calibrated=metric.known(reference.unitsPerMeter);
-            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous);
+            Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous,true
+#ifdef GW2VR_RIG
+                ,f.player.way
+#endif
+                );
             // The pose is seated by his feet. They are of the same tick as the
             // camera report, the draws are of an earlier one: without this he
             // hops by the rest of his way for that one pose, 0.1 m in a jump.
