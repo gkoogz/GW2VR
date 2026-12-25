@@ -33,16 +33,18 @@ The dimmer behind a confirmation can cover the whole screen. A coarse brightness
 
 **Picture → Dynamic resolution** has four choices. Each gives up more of the picture for speed than the one before, and the grey text under the dropdown names what the chosen one gives up. The table in [DynamicLevels.h](../src/DynamicLevels.h) is the single source for the eye pass, that text and the tests.
 
-| Choice | World size | The world shrinks when both eyes take more than | Part of each eye that is drawn | Edge smoothing |
-| --- | --- | --- | --- | --- |
-| **No dynamic resolution** | always 100% | never | all of it | on |
-| **Light, down to 80%** | 100% to 80% | 74% of one refresh of the headset | all but the far corners | on |
-| **Medium, down to 60%** | 100% to 60% | 62%, so the game keeps more of the graphics card | all but the corners | on |
-| **Strong, as low as needed** | 100% to 40% | 50%, so the game keeps half of it | a circle around the lens centre | off |
+| Choice | World size | The world shrinks when both eyes take more than | Part of each eye that is drawn | Kept scenery at the edge of view left out when it looks smaller than | Edge smoothing |
+| --- | --- | --- | --- | --- | --- |
+| **No dynamic resolution** | always 100% | never | all of it | nothing | on |
+| **Light, down to 80%** | 100% to 80% | 74% of one refresh of the headset | all of it | 0.4% of the field of view | on |
+| **Medium, down to 60%** | 100% to 60% | 62%, so the game keeps more of the graphics card | all of it | 0.8% | on |
+| **Strong, as low as needed** | 100% to 40% | 50%, so the game keeps half of it | a circle around the lens centre | 1.6% | off |
 
-The percentage is of the eye resolution chosen above it. The HUD, names, add-on windows and the pointer keep the chosen size and are drawn in the corners as before; only the world is left black there. The circle is centred on the lens axis and measured against the edge of the eye picture that lies farthest from it: Light reaches 7% beyond that edge, Medium exactly to it, Strong stops 10% short of it. A cover of hidden corners reported by the headset still applies and is never widened.
+The percentage is of the eye resolution chosen above it. Light and Medium draw the whole eye; only Strong leaves a part of it black, and its grey text says so. Strong's circle is centred on the lens axis and stops 10% short of the edge of the eye picture that lies farthest from it. The HUD, names, add-on windows and the pointer keep the chosen size and are drawn in the corners as before; only the world is left black there. A cover of hidden corners reported by the headset still applies and is never widened.
 
-Measured on two recordings at 3,036 × 3,036 per eye (light pass of one pair of eyes, the largest single item of the eye pass, median of 18 pairs each, levels taken in turns): 6.9 and 7.3 ms with no dynamic resolution; at the smallest world of each level 5.2 ms for Light, 3.3 ms for Medium and 2.0 to 2.1 ms for Strong. At full world size the smaller drawn part alone saves 0.3, 0.6 and 1.4 ms. At 2,125 × 2,125 the same steps are 3.8 to 4.0 ms, then 2.8 to 2.9, 1.9 to 2.1 and 1.3 to 1.7 ms (cheapest pair of each in two runs; another program used the card, so the medians there are not in order).
+What the eyes show beside the game's own picture is scenery the add-on has kept from earlier looks and draws again itself. A level leaves such a piece out while it looks smaller from the eye than the given part of the eye's field of view, measured as the widest angle across its box (what covers about 12, 24 and 49 pixels in the middle of a picture of 3,036 per eye), so small far objects appear at the edge of view a little later. Because the size is an angle from the eye and not a size on the flat eye picture, it does not change when the head turns: a piece cannot blink with the sway of a still head or appear and vanish on a turn. A pole or a box that reaches behind the eye is never small. The game's own picture, the character and everything the game draws now are never left out, and nothing in the game is changed. While a level is chosen the log counts them: `Small kept scenery N. Left out in this window X draws, since the start Y.` The test rig can take each saving away while the game runs: `flag level-small 0`, `flag level-rim 0`, `flag level-share 0`.
+
+Measured on two recordings at 3,036 × 3,036 per eye (light pass of one pair of eyes, the largest single item of the eye pass, median of 18 pairs each, levels taken in turns): 6.8 and 7.2 ms with no dynamic resolution; at the smallest world of each level 5.2 and 5.4 ms for Light, 3.4 and 3.6 ms for Medium and 2.2 ms for Strong. At full world size Light and Medium cost what no dynamic resolution costs; Strong's circle alone saves 1.2 to 1.4 ms. At 2,125 × 2,125, measured earlier, the cheapest pairs were 3.9 ms, then 2.9 to 3.3, 1.9 to 2.1 and 1.2 to 1.5 ms (another program used the card during that run, so the medians there are not in order, and Light and Medium still had a corner cut they no longer have). What leaving out small kept scenery saves has not been measured: no recording holds single objects, so it is a reading for the game with `flag level-small`.
 
 ## How the layers work
 

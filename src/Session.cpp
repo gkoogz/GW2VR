@@ -704,7 +704,8 @@ struct Runtime {
                 if(scene) {
                     auto eye=seats[i];
                     if(settings.lockHeading) materialEyes.align(eye);
-                    materialEyes.lensCover(i,shaded(i,settings,poses[i].fov,visibility.forEye(session,i,poses[i].fov)));
+                    const auto* visible=visibility.forEye(session,i,poses[i].fov);
+                    materialEyes.lensCover(i,world ? visible : shaded(i,settings,poses[i].fov,visible));
                     materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
@@ -908,7 +909,7 @@ struct Runtime {
                     // The angular mask comes from this eye's actual
                     // projection. Never trim evidence or reference surfaces.
                     const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
-                    cover[i]=materialEyes.lensCover(i,shaded(i,settings,poses[i].fov,visible));
+                    cover[i]=materialEyes.lensCover(i,geometrySelected ? shaded(i,settings,poses[i].fov,visible) : nullptr);
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
