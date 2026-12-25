@@ -759,8 +759,14 @@ struct Addon {
             if(!lensReported && display.lensMask[0].result!=LensReport::Waiting && display.lensMask[1].result!=LensReport::Waiting) {
                 lensReported=true;
                 const auto& m=display.lensMask;
-                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%.",
-                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share);
+                // -1: that form was not asked for (the visible mesh was there, or no extension).
+                const auto n=[&](unsigned eye,unsigned kind) {
+                    return m[eye].given[kind]==LensReport::notAsked?-1:int(m[eye].given[kind]);
+                };
+                std::snprintf(line,sizeof line,"Lens mask. Left %s, %.1f%% of the picture. Right %s, %.1f%%. Made from the %s / %s. Points the headset software gave as visible mesh, outline, hidden mesh: L %d, %d, %d R %d, %d, %d.",
+                    LensReport::text(m[0].result),100.f*m[0].share,LensReport::text(m[1].result),100.f*m[1].share,
+                    LensReport::from(m[0].kind),LensReport::from(m[1].kind),
+                    n(0,0),n(0,1),n(0,2),n(1,0),n(1,1),n(1,2));
                 api->Log(LOGL_INFO,title,line);
             }
             if(display.projected && display.worldSize.eye[0].valid()) {

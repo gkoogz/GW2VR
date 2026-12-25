@@ -41,6 +41,83 @@ XrResult XRAPI_PTR lensQuery(XrSession,XrViewConfigurationType type,uint32_t ind
     if(index)mask->indices[17]=8; // bad index in the right mesh only
     return XR_SUCCESS;
 }
+// Headset software that gives no visible mesh: 1 the outline with its list,
+// 2 the outline as points in order, 3 only the hidden mesh, 4 nothing.
+unsigned lensForm{},formReads[3]{};
+XrResult XRAPI_PTR lensOther(XrSession,XrViewConfigurationType,uint32_t index,
+                            XrVisibilityMaskTypeKHR kind,XrVisibilityMaskKHR* mask) {
+    if(index>=2 || !mask || mask->type!=XR_TYPE_VISIBILITY_MASK_KHR)return XR_ERROR_VALIDATION_FAILURE;
+    ++formReads[kind==XR_VISIBILITY_MASK_TYPE_VISIBLE_TRIANGLE_MESH_KHR?0:kind==XR_VISIBILITY_MASK_TYPE_LINE_LOOP_KHR?1:2];
+    mask->vertexCountOutput=mask->indexCountOutput=0;
+    const XrVector2f octagon[]{{-.93f,-.32f},{-.30f,-.93f},{.3f,-.93f},{.93f,-.32f},
+                                {.93f,.32f},{.30f,.93f},{-.30f,.93f},{-.93f,.32f}};
+    if(kind==XR_VISIBILITY_MASK_TYPE_LINE_LOOP_KHR && (lensForm==1 || lensForm==2)) {
+        mask->vertexCountOutput=8;mask->indexCountOutput=lensForm==1?8:0;
+        if(!mask->vertexCapacityInput)return XR_SUCCESS;
+        std::copy_n(octagon,8,mask->vertices);
+        for(unsigned i=0;i<mask->indexCountOutput;i++)mask->indices[i]=i;
+    }
+    if(kind==XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR && lensForm==3) {
+        // The four corners beyond the lines through the octagon's slanted sides.
+        mask->vertexCountOutput=12;mask->indexCountOutput=12;
+        if(!mask->vertexCapacityInput)return XR_SUCCESS;
+        unsigned n=0;
+        for(float sx:{-1.f,1.f})for(float sy:{-1.f,1.f}) {
+            mask->vertices[n]={1.5f*sx,-.231905f*sy};mask->vertices[n+1]={-.288689f*sx,1.5f*sy};mask->vertices[n+2]={1.5f*sx,1.5f*sy};
+            for(unsigned k=0;k<3;k++)mask->indices[n+k]=n+k;
+            n+=3;
+        }
+    }
+    return XR_SUCCESS;
+}
+void lensForms() {
+    XrFovf fov{-.7854f,.7854f,.7854f,-.7854f};
+    XrVisibility whole;
+    const auto session=reinterpret_cast<XrSession>(&whole);
+    whole.bind(lensQuery);
+    const auto* seen=whole.forEye(session,0,fov);
+    expect(seen && whole.report(0).kind==LensReport::Visible && whole.report(0).given[0]==8 &&
+           whole.report(0).given[1]==LensReport::notAsked,"A visible mesh was not taken as before");
+    const LensBands visible=*seen;
+    for(unsigned form:{1u,2u,3u,4u}) {
+        lensForm=form;
+        XrVisibility mask;
+        mask.bind(lensOther);
+        const auto* made=mask.forEye(session,0,fov);
+        const auto report=mask.report(0);
+        if(form==4) {
+            expect(!made && report.result==LensReport::Empty && !report.given[0] && !report.given[1] && !report.given[2],
+                   "No mask at all was not reported as empty");
+            continue;
+        }
+        expect(made && made->active() && report.result==LensReport::Used,"Another form of the lens mask was not used");
+        expect(report.kind==(form==3?LensReport::Hidden:LensReport::Outline) && !report.given[0] &&
+               report.given[1]==(form==3?0:8) && report.given[2]==(form==3?12:LensReport::notAsked),"Forms given not reported");
+        float widest=0;
+        for(unsigned i=0;i<LensBands::count;i++) {
+            const auto& a=visible.rows[i];const auto& b=made->rows[i];
+            // Never less than the visible mesh shows.
+            expect(b.l<=a.l+1e-4f && b.r>=a.r-1e-4f,"A form of the mask hides what the visible mesh shows");
+            widest=std::max({widest,a.l-b.l,b.r-a.r});
+        }
+        // The outline is the same shape. The hidden corners leave the two
+        // upright sides open (7 % of the width with the guard).
+        expect(widest<(form==3?.08f:1e-4f),"A form of the mask cuts far less than the visible mesh");
+        expect(made->rows[0].l>.2f && made->rows[63].r<.8f && made->fraction<.93f,"Corners not cut");
+        std::printf("Lens mask from the %s: %.1f%% of the picture (visible mesh %.1f%%).\n",
+                    LensReport::from(report.kind),100.f*made->fraction,100.f*visible.fraction);
+    }
+    // Switched off, only the visible mesh is asked for.
+    lensForm=1;
+    const unsigned before=formReads[1]+formReads[2];
+    expect(LiveSwitch::set("lens-forms",false),"Switch lens-forms missing");
+    XrVisibility off;
+    off.bind(lensOther);
+    expect(!off.forEye(session,0,fov) && off.report(0).result==LensReport::Empty && formReads[1]+formReads[2]==before,
+           "Switched off, another form was still asked for");
+    LiveSwitch::set("lens-forms",true);
+    lensForm=0;
+}
 void lensMask() {
     XrVisibility mask;
     XrFovf fov{-.7854f,.7854f,.7854f,-.7854f};
@@ -756,7 +833,7 @@ void levels() {
 int main() try {
     persistence();
     keyedSettings();
-    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();levels();
+    pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();lensForms();levels();
     ImGui::CreateContext();
     auto& io=ImGui::GetIO();
     io.IniFilename=io.LogFilename=nullptr;
