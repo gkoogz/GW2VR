@@ -534,7 +534,7 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     expect(r.xr.status().panes.opened==1 && !r.xr.status().panes.failed,"The counts are wrong");
 }
 
-// An add-on window lies in front of a window, in the picture and for a click.
+// An add-on window lies behind a window, in the picture and for a click.
 void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     Rig r(device,ctx,way,true);
     constexpr uint32_t colour=0xd0d020;
@@ -547,7 +547,12 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     direction(p,to.yaw,to.pitch);
     float u=0,v=0;
     expect(onSheet(sc,to,u,v),"The window is beside the game's rectangle");
-    const Box box{u-.05f,v-.05f,u+.05f,v+.05f};
+    // As wide as before behind the window, and far enough to the side to show.
+    float side=0,ignored=0;
+    Sight rim;
+    direction(w->place.point(1.f,.5f),rim.yaw,rim.pitch);
+    expect(onSheet(sc,rim,side,ignored),"The window's edge is beside the game's rectangle");
+    const Box box{u-.05f,v-.05f,side+.08f,v+.05f};
     r.until([&]{
         auto* rt=r.xr.menus.begin(device,640,360);
         if(!rt)return false;
@@ -571,7 +576,12 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     const auto s=r.settled(1);
     const auto now=r.scene();
     const auto h=hit(now,to);
-    expect(h.menu && !h,"A click goes through the add-on window");
+    expect(!h.menu && h.part==Part::Content,"A click goes through the window to an add-on window behind it");
+    // Beside the window the add-on window has its click.
+    const auto open=now.sheet.point(side+.05f,v);
+    Sight free;
+    direction(open,free.yaw,free.pitch);
+    expect(hit(now,free).menu && !hit(now,free),"An add-on window beside the window gets no click");
     Sight edge;
     direction(w->place.point(.05f,.5f),edge.yaw,edge.pitch);
     const auto beside=hit(now,edge);
@@ -580,8 +590,9 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
         const auto f=find(s,e,colour);
         float x,y;
         project(s,e,p,0,x,y);
-        // Nearer than the window, so it moves a little to the side between the eyes.
-        expect(f.count>40 && std::abs(f.midX()-x)<8 && std::abs(f.midY()-y)<8,"The add-on window is not in front of the window");
+        expect(near3(s.at(e,unsigned(x+.5f),unsigned(y+.5f)),desktop->colour[0]),"The add-on window covers the window");
+        project(s,e,w->place.point(1.f,.5f),0,x,y);
+        expect(f.count>40 && f.left>x-3,"The add-on window beside the window is missing, or in front of it");
         expect(find(s,e,desktop->colour[0]).count>200,"The window is gone");
     }
 }

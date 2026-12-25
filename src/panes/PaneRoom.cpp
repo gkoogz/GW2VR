@@ -162,7 +162,6 @@ void PaneRoom::stop() noexcept {
     hint_=plain_={};plainView_.Reset();
     pointer_={};under_={};hand_={};homeWhy_={};
     pressed_=0;wheel_=0;display_=0;
-    sheetAt_=HudPlacement::distance;
     started_=capturing_=awake_=shown_=false;
 }
 void PaneRoom::fail(const char* why) noexcept {
@@ -386,16 +385,10 @@ void PaneRoom::publish(const Pair& p) noexcept {
         under_=hit(scene_,pointer_.sight);
         float u,v,range;
         if(under_)pointer_.range=under_.range;
-        else if(sheet_.meets(pointer_.sight,u,v,range))pointer_.range=under_.menu?range*sheetAt_/HudPlacement::distance:range;
+        else if(sheet_.meets(pointer_.sight,u,v,range))pointer_.range=range;
         else pointer_.range=sheet_.distance;
     }
     shown_=scene_.count || pointer_.on;
-    // The add-on sheet stays in front of every window.
-    float to=HudPlacement::distance;
-    for(const auto& w:all)to=std::min(to,HudPlacement::distance*(w.place.distance-.05f)/hudNear_);
-    to=std::max(to,.4f);
-    sheetAt_+=(1-std::exp(-.012f*float(std::min<uint64_t>(p.now-updated_,100))))*(to-sheetAt_);
-    if(std::abs(sheetAt_-to)<.001f)sheetAt_=to;
 }
 void PaneRoom::wishes() noexcept {
     if(!capturing_)return;

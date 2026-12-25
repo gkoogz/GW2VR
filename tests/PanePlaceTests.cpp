@@ -384,11 +384,15 @@ void hits() {
     require(!hit(s,{{},2,0}),"Beside everything there is nothing");
     // Its lower controls lie in front of the window behind it as well.
     require(hit(s,du(front.place,0,Controls::down)).part==Part::Bar && hit(s,du(front.place,0,Controls::down)).id==9,"Controls belong to their window's place in the stack");
-    // An add-on window hides floating windows, the panel hides both.
+    // A floating window hides add-on windows, the panel hides both.
     float u,v;
     require(onSheet(s,shared,u,v),"This sight meets the game's rectangle");
     s.menus[0]={u-.05f,v-.05f,u+.05f,v+.05f};s.menuCount=1;
-    require(!hit(s,shared) && hit(s,shared).menu,"An add-on window is in front of the windows");
+    require(hit(s,shared).id==9 && !hit(s,shared).menu,"A window is in front of the add-on windows");
+    const auto was=s.count;
+    s.count=0;
+    require(!hit(s,shared) && hit(s,shared).menu,"Beside the windows an add-on window gets its click");
+    s.count=was;
     s.items[2]=s.items[1];s.items[1]=s.items[0];
     s.items[0]={};s.items[0].id=3;s.items[0].whole=Part::Tile;s.items[0].place=Pane::window(shared.yaw,shared.pitch,1.5f,12,1.6f,0);
     s.count=3;

@@ -327,18 +327,17 @@ struct Runtime {
         if(paneRoom.drawn())StereoGpuTime::mark(GpuParts::windows);
     }
     // Everything after the world and the HUD while there are windows, for one
-    // eye. They stay whole above the opening for the keyboard. The add-on
-    // sheet, the row of cards and every pointer come in front of them.
+    // eye. They stay whole above the opening for the keyboard, and in front of
+    // the add-on sheet with the VR menus, the icon and the performance display.
+    // Only the row of cards and the pointers come in front of them.
     template<class Point> void drawRoom(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s,
                                         VrStage::View stage,bool menus,float eyeOffset,Point point) {
-        const bool covered=stage.covered();
-        if(covered)foreground(rt,w,h,seat,s,stage,menus);
+        foreground(rt,w,h,seat,s,stage,menus);
         openDesk(rt,w,h,seat,s);
         if(notice.picture().hung) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
         const pane::PaneRoom::Target target{&paneTools->painter,ctx.Get(),rt,w,h,&seat,s.worldScale};
         paneRoom.windows(target);
-        if(!covered)foreground(rt,w,h,seat,s,stage,menus);
         paneRoom.panel(target);
         point();
         if(const auto& at=paneRoom.pointer();at.on && (at.dim ||
@@ -602,10 +601,6 @@ struct Runtime {
         };
         if(menus && stage.pane<1 && windows.sheet(sheet)) {
             place();
-#ifdef GW2VR_PANES
-            // In front of every window, with the same size to the eye.
-            if(!stage.covered())sheet.scale*=paneRoom.sheetScale();
-#endif
             sheet.opacity=1-stage.pane;
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
         }

@@ -39,6 +39,8 @@ Hit hit(const Scene& scene,const Sight& sight) noexcept {
     const unsigned count=std::min<unsigned>(scene.count,maxItems);
     for(unsigned i=0;i<count;++i)if(scene.items[i].whole!=Part::Content)
         if(const auto h=touched(scene.items[i],sight))return h;
+    for(unsigned i=0;i<count;++i)if(scene.items[i].whole==Part::Content)
+        if(const auto h=touched(scene.items[i],sight))return h;
     float u,v;
     if(scene.menuCount && onSheet(scene,sight,u,v))
         for(unsigned i=0;i<scene.menuCount && i<maxMenus;++i)if(scene.menus[i].holds(u,v)) {
@@ -46,8 +48,6 @@ Hit hit(const Scene& scene,const Sight& sight) noexcept {
             h.menu=true;h.u=u;h.v=v;
             return h;
         }
-    for(unsigned i=0;i<count;++i)if(scene.items[i].whole==Part::Content)
-        if(const auto h=touched(scene.items[i],sight))return h;
     return {};
 }
 Sight goldSight(const Scene& scene,float u,float v) noexcept {
