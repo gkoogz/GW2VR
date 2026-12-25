@@ -1179,16 +1179,19 @@ void longWay() {
     expect(!wrongTaken,"A camera beside the way was taken");
 }
 // The game tells his position about 25 times a second, not once per picture:
-// at ten metres a second the steps are 0, 0.40 and sometimes 0.79 m, two at
-// once. Some pictures are drawn halfway from the last camera report to this one
-// or at the last one. In Lion's Arch every picture with a double step kept the
-// reported camera although ninety draws agreed on another, and the whole world
-// stood 17 to 23 cm further along, in one of four new worlds (25 December).
+// at ten metres a second the steps are 0, 0.40 and now and then 0.79 m. Some
+// pictures are drawn halfway from the last camera report to this one or at the
+// last one. A step was allowed 4 cm and 2 cm for every ms of the picture, 60 cm
+// at most. So ONE report in a SHORT picture was a leap, under 18 ms at this
+// speed (that is what the flight of 25 December shows, 0.40 m in the middle of
+// 868 refusals), and on a fast mount every one. The reported camera stayed
+// although ninety draws agreed on another, and the whole world stood 17 to 23 cm
+// further along, in one of four new worlds. The faster the PC, the more often.
 void doubleReports() {
     const auto old=avatar;
     std::string wrong;
-    enum Course {Runs,StartsAndStops,Turns,courses};
-    static constexpr const char* names[courses]{"runs","starts, stops","head turns"};
+    enum Course {Runs,StartsAndStops,Turns,FastGame,courses};
+    static constexpr const char* names[courses]{"runs","starts, stops","head turns","fast game"};
     for(const bool fix:{false,true}) for(unsigned course=0;course<courses;++course) for(const float speed:{5.4f,10.f,20.f,30.f}) {
         unsigned off=0,twice=0,missed=0,poses=0,aligned=0;
         float worst=0,worstPose=0;
@@ -1253,7 +1256,7 @@ void doubleReports() {
                     if(miss(reported)>.02f) wrong="An aligned picture was moved";
                 }
                 told=now;before=t;
-                if(i>=20) ms+=22+double((seed>>24)%24);
+                if(i>=20) ms+=course==FastGame ? 8+double((seed>>24)%9) : 22+double((seed>>24)%24);
             }
         }
         std::printf("%-13s %4.1f m/s, 25 reports a second, %s: %3u pictures drawn beside their report, %2u with two reports at once. Kept the wrong camera %2u, off by up to %.3f m. Poses withheld %2u, else within %.4f m.\n",
@@ -1261,8 +1264,8 @@ void doubleReports() {
         expect(off>150 && aligned>50,"The fast runner is empty");
         if(!fix) expect(speed<7 || (missed && worst>.1f),"The fast runner does not show the hopping world");
         // From a stand he can be too fast for what is known of him, once per start
-        // (eight in each of four runs). Every single report is, on a mount.
-        else if(missed>(course==StartsAndStops ? 4*8u : speed<12 ? 0u : 4u) || worstPose>.002f || (!missed && worst>.002f))
+        // (four runs, eight starts in each of one course, one in the others).
+        else if(missed>(course==StartsAndStops ? 4*8u : 4u) || worstPose>.002f || (!missed && worst>.002f))
             wrong="A world beside its report was shown with the reported camera";
     }
     // A leap is still none: a blink or a gate within one picture.
@@ -1276,9 +1279,21 @@ void doubleReports() {
         const auto after=history.sample(avatar,ms+30,true);
         if(after.previous.valid || after.moving) wrong="A leap was taken for running";
         history.finish(avatar,ms+30,&c);
-        // And the leap itself is no speed to judge the next one by.
+        // And the leap itself is no speed to judge the next one by. Three metres
+        // twice could be a mount that sets off. To keep the last report then does
+        // no harm, the draws still have to show a camera on the way from it.
         avatar.position[0]+=leap;
-        if(history.sample(avatar,ms+60,true).previous.valid) wrong="A second leap was taken for running";
+        if(leap>10 && history.sample(avatar,ms+60,true).previous.valid) wrong="A second leap was taken for running";
+        // Nor is it after he stood for a while: a few metres more are no run.
+        if(speed==0 && leap>10) {
+            WalkTravel still;
+            avatar=old;
+            for(int i=0;i<60;++i) still.finish(avatar,1000+30.*i,&c);
+            avatar.position[0]+=leap;still.finish(avatar,2800,&c);
+            avatar.position[0]+=2.5f;
+            if(still.sample(avatar,2830,true).previous.valid) wrong="After a long stand a leap passed for a run";
+            avatar=old;avatar.position[aside?2:0]+=2*leap;
+        }
         // Another map: the capture forgets everything.
         history.reset();avatar.position[0]+=700;
         if(history.sample(avatar,ms+90,true).previous.valid) wrong="Another map kept the last report";

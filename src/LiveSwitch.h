@@ -107,10 +107,12 @@ inline LiveSwitch castToFeet{"cast-to-feet"};
 // The game reads where a ground skill goes about 300 ms after the key. Keep
 // the aimed ground under its cursor until then. 0: the cursor moves on.
 inline LiveSwitch castKeepsPoint{"cast-keeps-point"};
-// The game tells his position about 25 times a second. Two such reports can come
-// in one picture, 0.79 m at ten metres a second. That was taken for a leap: the
-// last report was forgotten, the camera the draws agree on was refused, and the
-// whole world stood 17 to 23 cm further along his way. On: a way that his speed
+// The game tells his position about 25 times a second, in steps of 0.40 m at ten
+// metres a second. If one such report came in a picture of less than 18 ms it was
+// taken for a leap (allowed were 4 cm and 2 cm for every ms, 60 cm at most), so
+// the faster the game draws, the more often. The last report was forgotten, the
+// camera the draws agree on was refused, and the whole world stood 17 to 23 cm
+// further along his way. On: a way that his speed
 // and the time since the last report explain keeps that report, for the world.
 inline LiveSwitch doubleReport{"double-report",false};
 // The same for his poses, which ask for themselves. Apart, to see what each does.

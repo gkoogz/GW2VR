@@ -60,6 +60,13 @@ public:
         float averageAge{},maxAge{},maxSceneGap{};
         // Wall time of each step of a frame, over the same intervals.
         struct Step { float mean{},peak{}; } wait{},begin{},prepare{},eyes{},flush{},acquire{},submit{};
+        // The time from pair to pair by its place after a new world: the first
+        // pair that shows it, the second, the third, all later ones, and once
+        // more the last one before the next world. An interval ends when the
+        // runtime has taken the pair. Where it lets us go only when the card is
+        // done with the pair before, a dear pair shows in the place after it.
+        enum Place:unsigned {First,Second,Third,Later,Before,places};
+        struct Beat {float mean{},slow{};unsigned count{};} beat[places]{}; // slow: nine in ten are shorter
         unsigned heldPairs{};
         float maxHeld{};
         FirstUse::Window firstUse{};
@@ -71,6 +78,13 @@ public:
 private:
     static constexpr unsigned buckets=201;
     std::array<unsigned,buckets> spread_{};
+    std::array<std::array<uint16_t,buckets>,Report::places> beats_{}; // half a millisecond each
+    unsigned place_{Report::places}; // of the last pair, unknown until a world comes up
+    float lastInterval_{};
+    void beat(unsigned place,float ms) noexcept {
+        auto& b=sample_.beat[place];
+        b.mean+=ms;++b.count;++beats_[place][std::min(buckets-1,unsigned(2*ms))];
+    }
     Report sample_{};
     double start_{},last_{},prediction_{},lastFresh_{};
     uint64_t pose_{};
@@ -98,6 +112,7 @@ public:
             sample_.period=sample_.maxPeriod=period;
             spread_={};
             reuses_=reuses;
+            beats_={};place_=Report::places;
         } else {
             const float interval=float(ms-last_);
             const bool fresh=scene!=scene_;
@@ -111,6 +126,12 @@ public:
             const bool slow=interval>2*period;
             ++spread_[std::min(buckets-1,unsigned(std::ceil(interval)))];
             ++sample_.intervals;
+            if(fresh) {
+                if(place_<Report::places && lastInterval_>0) beat(Report::Before,lastInterval_);
+                place_=Report::First;
+            } else if(place_<Report::Later) ++place_;
+            if(place_<Report::places) beat(place_,interval);
+            lastInterval_=interval;
             sample_.fresh+=fresh;
             sample_.slow+=slow;
             sample_.slowFresh+=slow && fresh;
@@ -216,6 +237,11 @@ public:
             n+=spread_[i];
             if(n*20>=19*sample_.intervals) {sample_.p95=float(i);break;}
         }
+        for(unsigned p=0;p<Report::places;++p) if(auto& b=sample_.beat[p];b.count) {
+            unsigned below=0,i=0;
+            while(i<buckets-1 && 10*(below+=beats_[p][i])<9*b.count) ++i;
+            b.mean/=float(b.count);b.slow=.5f*float(i+1);
+        }
         sample_.reuses=reuses>=reuses_?reuses-reuses_:0;
         sample_.averageAge/=sample_.intervals;
         for(auto* s:{&sample_.wait,&sample_.begin,&sample_.prepare,&sample_.eyes,&sample_.flush,&sample_.acquire,&sample_.submit})
@@ -239,7 +265,7 @@ public:
         sample_.serial=++serial_;
         out=sample_;
         start_=ms;reuses_=reuses;
-        spread_={};sample_={};sample_.period=sample_.maxPeriod=period;
+        spread_={};beats_={};sample_={};sample_.period=sample_.maxPeriod=period;
         return true;
     }
 };

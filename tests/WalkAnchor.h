@@ -68,19 +68,22 @@ class WalkTravel {
     float pace_{},latest_{};                      // metres in a ms: over the last quarter of a second, and of the last report
     static constexpr float leap=.06f;             // no run and no mount: 60 metres a second
     static float apart(const float* a,const float* b) noexcept {return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);}
+    // How long he can have been on a new way: since the last report that showed
+    // another place, but while he stood only since the last picture.
+    double since(double ms) const noexcept {return std::min(ms-changed_,ms-time_+interval_);}
     bool explained(float distance,double ms) const noexcept {
         if(!count_) return false;
-        const float since=float(ms-changed_+interval_);
+        const float since=float(this->since(ms)+interval_);
         return distance<=.04f+1.5f*std::max(pace_,latest_)*since && distance<=leap*since;
     }
     void learn(const float* p,double ms) noexcept {
         const auto last=[&](unsigned back)->const Told& {return told_[(count_-1-back)%told_.size()];};
         if(count_) {
             const float way=apart(p,last(0).p);
-            const double since=ms-changed_;
+            const double since=ms-changed_,took=this->since(ms);
             if(way>.001f) {
-                const float speed=way/float(std::max(since,interval_));
-                if(speed>leap || since>2000) {count_=0;pace_=latest_=0;}
+                const float speed=way/float(std::max(took,interval_));
+                if(speed>leap) {count_=0;pace_=latest_=0;}
                 else {
                     latest_=speed;
                     if(since<200) interval_+=.1*(std::clamp(since,10.,120.)-interval_);
