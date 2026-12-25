@@ -641,6 +641,47 @@ void notice(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     DestroyWindow(window);
 }
 
+// Another program of the desktop has the focus while a window hangs before him:
+// the notice lies behind that window, and is seen where he looks past it.
+void behind(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
+    const HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,0,0,64,64,nullptr,nullptr,nullptr,nullptr);
+    expect(window!=nullptr,"No test window");
+    {
+        wide=true;
+        Rig r(device,ctx,way,true);
+        wide=false;
+        r.s.paneAltTab=r.s.paneInput=false;
+        r.xr.configure(r.s);
+        r.openFirst();
+        const auto place=r.window(r.scene())->place;
+        fake::setHead({});r.pause(500);
+        const auto before=r.settled();
+        r.xr.gameWindow(window);
+        r.pause(3000);
+        const auto after=shot();
+        fake::setHead({1.15f});r.pause(3000);
+        const auto aside=shot();
+        save(after,"behind-ahead.ppm");save(aside,"behind-aside.ppm");
+        for(int e=0;e<2;++e) {
+            const auto was=find(before,e,desktop->colour[0]).count,now=find(after,e,desktop->colour[0]).count;
+            float left,right,top,low,x;
+            project(after,e,place.point(0,.5f),0,left,x);project(after,e,place.point(1,.5f),0,right,x);
+            project(after,e,place.point(.5f,0),0,x,top);project(after,e,place.point(.5f,1),0,x,low);
+            unsigned over=0,past=0;
+            for(int y=0;y<int(after.h);++y)for(int px=0;px<int(after.w);++px)
+                over+=px>left+2 && px<right-2 && y>top+2 && y<low-2 && amber(after.at(e,px,y)) && !amber(before.at(e,px,y));
+            for(size_t i=0;i<aside.eye[e].size();i+=4)past+=amber(&aside.eye[e][i]);
+            std::printf("          %s, eye %d: window %u then %u pixels, sign on the window %u, sign beside it when he looks past it %u\n",
+                        names[int(way)],e,unsigned(was),unsigned(now),over,past);
+            expect(now+20>was && !over,"The notice lies over an open window");
+            expect(past>amberLeast,"The notice is not seen beside the window");
+        }
+        expect(r.xr.focus().lost,"The focus was not lost, the test is void");
+        r.xr.gameWindow(nullptr);
+    }
+    DestroyWindow(window);
+}
+
 // A window in the headset has the keyboard. The game's camera stands still:
 // what lies outside its view gets dark, what lies inside stays as it is, and
 // a quiet line on the HUD, behind the window, says how to go back.
@@ -819,7 +860,7 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
-    // One part only: sums, places, menus, typing, notice, trouble, quick or stops. "plain"
+    // One part only: sums, places, menus, typing, behind, notice, trouble, quick or stops. "plain"
     // prints the sums without the setting, to compare with another build.
     const std::string only=argc>1?argv[1]:"";
     const auto wanted=[&](const char* part) {return only.empty() || only==part;};
@@ -830,6 +871,7 @@ int main(int argc,char** argv) try {
     }
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
+    for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("behind")) {step("Another program before an open window");behind(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}
     for(const auto way:{Way::Stage,Way::Thread})if(wanted("trouble")) {step("A game that hangs, and an error");trouble(device.Get(),ctx.Get(),way);}
     if(wanted("quick")) {step("A quick Alt+Tab before the first list");quick(device.Get(),ctx.Get());}

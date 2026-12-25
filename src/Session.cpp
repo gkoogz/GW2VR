@@ -363,12 +363,13 @@ struct Runtime {
     // Everything after the world and the HUD while there are windows, for one
     // eye. They stay whole above the opening for the keyboard, and in front of
     // the add-on sheet with the VR menus, the icon and the performance display.
-    // Only the row of cards and the pointers come in front of them.
+    // Only the row of cards and the pointers come in front of them. A notice
+    // about the focus lies behind them too, whichever program has it.
     template<class Point> void drawRoom(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s,
                                         VrStage::View stage,bool menus,float eyeOffset,Point point) {
         foreground(rt,w,h,seat,s,stage,menus);
         openDesk(rt,w,h,seat,s);
-        if(notice.picture().hung) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
+        if(notice.visible()) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
         const pane::PaneRoom::Target target{&paneTools->painter,ctx.Get(),rt,w,h,&seat,s.worldScale};
         paneRoom.windows(target);
