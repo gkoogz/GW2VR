@@ -5395,6 +5395,7 @@ int main(int argc,char** argv) try {
     gamePixelDetail(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
+    steadyTexture(f);
     hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);

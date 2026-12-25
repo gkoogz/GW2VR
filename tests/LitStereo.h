@@ -2619,9 +2619,12 @@ R"hlsl(
 // A one-texel box reduces exactly to bilinear filtering. The 3-texel cap
 // bounds traffic even for very oblique surfaces. Fetch no history here.
 float4 sampleReceiver(float2 uv,float z,float2 dx,float2 dy,float2 dz) {
-    float2 width=clamp(sqrt(dx*dx+dy*dy),1.,3.);
+    float2 width=sqrt(dx*dx+dy*dy);
     // The steady filter is as wide as a box of 1.7 texels. Hand over there.
-    float wide=smoothstep(1.6,2.2,max(width.x,width.y));
+    // From very near, many eye pixels share a texel. All positions show at
+    // once, nothing shimmers, and the sharpened edges would show instead.
+    float wide=max(smoothstep(1.6,2.2,max(width.x,width.y)),1-smoothstep(.3,.6,min(width.x,width.y)));
+    width=clamp(width,1.,3.);
     float4 steady=0;
     [branch] if(z>0 && wide<1) {
         steady=steadyReceiver(uv,z,dz,width);
