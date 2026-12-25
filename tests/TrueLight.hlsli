@@ -16,6 +16,8 @@ cbuffer TrueLight:register(b6) {
     float4 trueCentre[4];
     float4 trueReach,trueBias,trueSpread;    // spread: xy, number of cascades, 1 when the maps are known
     float4 trueGrid[2];                      // corner in game units, size of a cell
+    float4 trueFar[3];                       // the coarse map of everything farther away
+    float4 trueAtlas;                        // share of the height the near maps take, 1 with the coarse one, size of its part
 };
 struct TrueLamp {float3 position;float reach;float3 colour;float fall;};
 StructuredBuffer<TrueLamp> trueLamps:register(t42);
@@ -23,6 +25,18 @@ StructuredBuffer<uint4> trueCells:register(t43); // which lamps reach a cell, tw
 Texture2D<float> trueShadow:register(t44);
 Texture2D<float4> trueSeen:register(t45);        // the game's own light picture
 SamplerComparisonState trueCompare:register(s11);
+float farReaches(float4 at) {
+    if(trueAtlas.y<=0) return 1;
+    float2 uv=float2(dot(at,trueFar[0]),dot(at,trueFar[1]));
+    if(any(uv<0) || any(uv>1)) return 1;
+    float z=saturate(dot(at,trueFar[2]));
+    uv=clamp(uv,.5/1024,1-.5/1024)*trueAtlas.zw+float2(0,trueAtlas.x);
+    float mean=trueShadow.SampleLevel(skyLinear,uv,0);
+    if(z<mean) return 1;
+    float spread=trueShadow.SampleLevel(skyLinear,uv+float2(trueAtlas.z,0),0);
+    float var=min(spread*spread+5e-6,1),away=mean-z;
+    return saturate((var/(var+away*away)-.4)*1.666667);
+}
 float sunReaches(float3 p) {
     float4 at=float4(p,1);
     float3 ray=normalize(trueSunRay.xyz);
@@ -33,7 +47,7 @@ float sunReaches(float3 p) {
         away=length(off-ray*dot(ray,off));
         if(away<=trueReach[k]) break;
     }
-    if(k>=count) return 1;
+    if(k>=count) return farReaches(at);
     // The next map takes over softly towards the edge of this one.
     float inner=.5*trueReach[k],blend=saturate((away-inner)/inner);
     blend=dot(trueCamera.xyz-trueCentre[k].xyz,p-trueCentre[k].xyz)<0 ? blend*blend*(3-2*blend) : 0;
@@ -42,13 +56,13 @@ float sunReaches(float3 p) {
         float share=j?blend:1-blend;
         if(share<=0) continue;
         int m=k+j;
-        if(m>=count) {result+=share;continue;}
+        if(m>=count) {result+=share*farReaches(at);continue;}
         float2 uv=float2(dot(at,trueCascade[3*m]),dot(at,trueCascade[3*m+1]));
         float z=saturate(dot(at,trueCascade[3*m+2]))-trueBias[m];
         float lit=0;
         [unroll] for(int i=0;i<9;++i) {
             float2 o=float2(i%3,i/3)-1;
-            lit+=trueShadow.SampleCmpLevelZero(trueCompare,uv+o*trueSpread.xy,z)*(o.x?1:2)*(o.y?1:2)/16.;
+            lit+=trueShadow.SampleCmpLevelZero(trueCompare,(uv+o*trueSpread.xy)*float2(1,trueAtlas.x),z)*(o.x?1:2)*(o.y?1:2)/16.;
         }
         result+=share*lit;
     }

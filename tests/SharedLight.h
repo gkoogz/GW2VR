@@ -143,7 +143,7 @@ public:
     }
     // Only the private output of SunShadow.
     static bool sunMap(const D3D11_TEXTURE2D_DESC& d) {
-        return d.Format==DXGI_FORMAT_R16_UNORM && d.Width>=64 && d.Width<=8192 && d.Height>=64 && d.Height<=4096 &&
+        return d.Format==DXGI_FORMAT_R16_UNORM && d.Width>=64 && d.Width<=8192 && d.Height>=64 && d.Height<=8192 &&
                d.MipLevels==1 && d.ArraySize==1 && d.SampleDesc.Count==1 && !d.SampleDesc.Quality &&
                d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
                d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;

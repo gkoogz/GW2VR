@@ -926,10 +926,11 @@ void lampBehind(Fixture& f) {
     shaded.sun[17]={0,.5f/(12*unit),0,.5f};
     shaded.sun[18]={0,0,0,.5f};
     shaded.sun[32]={0,0,10*unit,0};
-    std::vector<uint16_t> map(64*64,65535);
+    shaded.shadowWidth=64;shaded.shadowHeight=64+1024;
+    std::vector<uint16_t> map(64*(64+1024),65535);
     for(int y=0;y<64;++y) for(int x=0;x<32;++x) map[y*64+x]=0;
     D3D11_TEXTURE2D_DESC d{};
-    d.Width=d.Height=64;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Width=64;d.Height=64+1024;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R16_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA data{map.data(),64*2,0};
     ComPtr<ID3D11Texture2D> image;

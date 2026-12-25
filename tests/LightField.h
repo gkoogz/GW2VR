@@ -76,6 +76,7 @@ struct NormalTicket {
     unsigned otherLamps{}; // with a projected picture or a shadow of their own
     std::shared_ptr<LightTicket> shadow; // the sun's shadow maps, R16
     UINT shadowWidth{},shadowHeight{};
+    bool farShadow{}; // with the coarse map of everything farther away
 };
 
 // A screen triangle immediately after linear depth writes the light
@@ -92,7 +93,7 @@ class NormalCapture {
     unsigned lamps_{},others_{};
     bool overflow_{};
     static constexpr UINT lampBytes=352;
-    ComPtr<ID3D11ShaderResourceView> sunView_;
+    ComPtr<ID3D11ShaderResourceView> sunView_,farView_;
     SunShadow sunShadow_;
     LightPublisher sunPublisher_;
     template<class V> static ComPtr<ID3D11Texture2D> texture(V* view) {
@@ -103,7 +104,7 @@ class NormalCapture {
         return t;
     }
 public:
-    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();sunView_.Reset();lamps_=others_=0;overflow_=false;}
+    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();sunView_.Reset();farView_.Reset();lamps_=others_=0;overflow_=false;}
     void observe(ID3D11DeviceContext* c,UINT w,UINT h) {
         if(!c || destination_ || pending_ || !w || !h) return;
         ComPtr<ID3D11Buffer> cb;
@@ -143,6 +144,8 @@ public:
         lamps_=others_=0;overflow_=false;
         c->PSGetShaderResources(11,1,sunView_.ReleaseAndGetAddressOf());
         if(!SunShadow::usable(sunView_.Get())) sunView_.Reset();
+        c->PSGetShaderResources(15,1,farView_.ReleaseAndGetAddressOf());
+        if(!SunShadow::usableFar(farView_.Get())) farView_.Reset();
         if(lampStage_) lampStage_->GetDevice(owner.ReleaseAndGetAddressOf());
         if(!lampStage_ || owner!=device) {
             D3D11_BUFFER_DESC l{};
@@ -185,13 +188,14 @@ public:
     }
     // At the completed world. The atlas still holds this frame's shadows.
     void finish(ID3D11DeviceContext* c,bool complete) noexcept {
-        auto view=std::move(sunView_);
+        auto view=std::move(sunView_),distant=std::move(farView_);
         if(!complete || !pending_ || !view || !sunPublisher_.available()) return;
         try {
-            auto* map=sunShadow_.convert(c,view.Get());
+            auto* map=sunShadow_.convert(c,view.Get(),distant.Get());
             if(!map) return;
             D3D11_TEXTURE2D_DESC d{};map->GetDesc(&d);
             pending_->shadow=sunPublisher_.publish(c,map,DXGI_FORMAT_R16_UNORM);
+            pending_->farShadow=distant!=nullptr && d.Width>=2*SunShadow::farSide;
             pending_->shadowWidth=d.Width;pending_->shadowHeight=d.Height;
         } catch(...) {pending_->shadow.reset();}
     }
