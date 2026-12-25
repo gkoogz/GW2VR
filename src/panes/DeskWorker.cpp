@@ -49,7 +49,11 @@ struct Desk final:Loop{
     Request user{};                                          // its window, while mode is not Off
     Focus focus{};
     uint64_t strange{};                                      // since when something else is in front
-    HWND stone{};
+    HWND stone{},raised{};
+    void lower() noexcept {
+        if(const HWND w=std::exchange(raised,nullptr);w && IsWindow(w))
+            SetWindowPos(w,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+    }
 
     void set(Mode mode,Id id,Refusal why=Refusal::None) noexcept {
         if(mode==Mode::Using) {
@@ -63,6 +67,7 @@ struct Desk final:Loop{
     }
     void leave() noexcept {                                  // the focus stays where it is
         InputThread::disarm();
+        lower();
         if(focus.mode!=Mode::Off)set(Mode::Off,0);
         user={};strange=0;
     }
@@ -153,6 +158,7 @@ struct Desk final:Loop{
         if(higher(r.window))return Refusal::Elevated;
         if(IsHungAppWindow(r.window))return Refusal::Hung;
         if(IsIconic(r.window))if(const auto why=restore(r);why!=Refusal::None)return why;
+        if(raised!=r.window)lower();
         user=r;strange=0;
         set(Mode::Entering,r.id);
         if(!InputThread::arm())return Refusal::NoInput;
@@ -178,7 +184,15 @@ struct Desk final:Loop{
         }
         // Never click on a place that was not checked a moment ago.
         POINT p{};
-        if(!wait(200,[&] {p=spot();return belongs(WindowFromPoint(p),r);}))return Refusal::Covered;
+        const auto free=[&] {p=spot();return belongs(WindowFromPoint(p),r);};
+        if(!wait(120,free)) {
+            // Something that is always on top lies there. For the time of
+            // the use this window is on top of it.
+            if(topmost(r.window))return Refusal::Covered;
+            raised=r.window;
+            SetWindowPos(raised,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+            if(!wait(300,free))return Refusal::Covered;
+        }
         SetCursorPos(p.x,p.y);
         publish();
         set(Mode::Using,r.id);
@@ -224,6 +238,7 @@ struct Desk final:Loop{
                 u=std::clamp(u,.02f,.98f);v=std::clamp(v,.02f,.98f);
             } else u=v=.5f;
             set(Mode::Returning,user.id);
+            lower();                                         // before the game comes, or it would end above it
             InputThread::settle();
             if(GetAsyncKeyState(VK_MENU)&0x8000) {
                 // Alt alone would open the menu of that program. This key means nothing.
