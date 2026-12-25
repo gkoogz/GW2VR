@@ -321,7 +321,6 @@ int main(){
         return s;
     };
     const POINT spot{737,416};
-    LiveSwitch::set("cast-after-pick",false);
     const auto cast=[&](bool wait) {
         reset();aimSettle=wait;
         cursorPos=place(spot);
@@ -359,45 +358,10 @@ int main(){
         pickFrame(w,settleDue+CastSettle::rest);
         REQUIRE(spell(drain())==".EeQq" && !settleDue);
     }
-    // The game places a skill where its cursor pointed a frame earlier. The
-    // pixel goes ahead, the key follows after one drawn frame.
-    LiveSwitch::set("cast-after-pick",true);
-    {   // with a camera drag to end and the camera to come to rest first
-        cast(true);
-        REQUIRE(spell(drain())=="^.");
-        cameraRests=true;
-        pickFrame(w,GetTickCount64());
-        REQUIRE(spell(drain())=="." && settleDue && settleSent);
-        POINT q{};
-        REQUIRE(gameCursor(&q) && same(q,place(lastHover.load())));
-        REQUIRE(drain().empty());
-        pickFrame(w,GetTickCount64());
-        REQUIRE(spell(drain())=="EeQq" && !settleDue && !settleSent && !settle.size());
-        pickFrame(w,GetTickCount64());
-        REQUIRE(drain().empty());
-    }
-    {   // with a free pointer that moved since the last frame
-        reset();aimSettle=false;
-        cursorPos=place(spot);
-        const auto goal=aim(spot,false);
-        lastHover=POINT{goal.x+40,goal.y};
-        pickFrame(w,GetTickCount64());
-        key('E');key('E',true);key('Q');key('Q',true);
-        const auto early=drain();
-        REQUIRE(spell(early)=="." && early[0].lParam==coords(goal) && settleDue && settleSent);
-        pickFrame(w,GetTickCount64());
-        REQUIRE(spell(drain())=="EeQq" && !settleDue);
-        // The same pixel again needs no wait.
-        reset();cursorPos=place(spot);
-        const auto still=aim(spot,false);
-        lastHover=still;
-        pickFrame(w,GetTickCount64());
-        key('E');key('E',true);
-        const auto now=spell(drain());
-        REQUIRE(now.find('E')!=std::string::npos && now.find('e')!=std::string::npos && !settleDue);
-    }
-    for(const bool keep:{false,true}) { // seen in the game: a body under the pointer, and a stray move right behind our pixel
-        LiveSwitch::set("cast-after-pick",keep);
+    // The game reads the ground about 300 ms after the key. The pointer rests
+    // on a body, and a stray move comes right behind our pixel.
+    for(const bool keep:{false,true}) {
+        LiveSwitch::set("cast-keeps-point",keep);
         reset();cursorPos=place(spot);
         const auto body=aim(spot,false);
         auto input=pointerField.load();
@@ -410,7 +374,6 @@ int main(){
         std::copy_n(input.source.front,3,input.drop.front);std::copy_n(input.source.up,3,input.drop.up);
         pointerField=input;
         lastHover=body;
-        pickFrame(w,GetTickCount64());
         const auto stray=[&] {REQUIRE(PostMessageW(w,WM_MOUSEMOVE,0,coords(spot)));};
         const auto last=[&](const std::vector<MSG>& all) {
             LPARAM at=0;
@@ -420,36 +383,34 @@ int main(){
         key('E');stray();
         auto all=drain();
         const POINT feet{short(LOWORD(all[0].lParam)),short(HIWORD(all[0].lParam))};
-        REQUIRE(all[0].message==WM_MOUSEMOVE && feet.y>body.y+10);
+        REQUIRE(all[0].message==WM_MOUSEMOVE && feet.y>body.y+10 && spell(all).find('E')!=std::string::npos);
         if(!keep) { // the old way: the game ends up on the body again
             REQUIRE(last(all).y==body.y);
             key('E',true);drain();
             continue;
         }
-        REQUIRE(spell(all)==".." && last(all).y==feet.y);
-        pickFrame(w,GetTickCount64());
-        REQUIRE(spell(drain())=="E" && !settleDue);
+        REQUIRE(last(all).y==feet.y);
+        key('E',true);drain();
+        // Still there when the skill starts, and on the same ground after a turn.
+        castPoint.since-=330;castPoint.until-=330;
         stray();
         REQUIRE(last(drain()).y==feet.y);
-        // The game has drawn with the key: the hand is free again.
-        for(unsigned i=0;i<CastPoint::frames;++i)pickFrame(w,GetTickCount64());
+        turnCamera(spot,.03f);
         stray();
-        REQUIRE(last(drain()).y==body.y);
-        key('E',true);drain();
+        const auto turned=last(drain());
+        PointerMap::Pixel follow{};
+        REQUIRE(castPoint.point.project(pointerField.load(),1280,743,follow) && turned.x==follow.x && turned.y==follow.y &&
+                std::abs(turned.x-feet.x)>8);
+        // The player's click is a new aim, and so is the end of the time.
+        castPoint.until=GetTickCount64()-1;
+        stray();
+        REQUIRE(!same(last(drain()),turned) && !castPoint.until);
+        castPoint.until=GetTickCount64()+500;
+        physicalLeft=true;REQUIRE(PostMessageW(w,WM_LBUTTONDOWN,MK_LBUTTON,coords(spot)));drain();
+        Sleep(70);pickFrame(w,GetTickCount64());drain();
+        REQUIRE(!castPoint.until);
+        physicalLeft=false;REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();
     }
-    {   // a frame that never comes does not swallow the key
-        reset();cursorPos=place(spot);
-        const auto goal=aim(spot,false);
-        lastHover=POINT{goal.x+40,goal.y};
-        pickFrame(w,GetTickCount64());
-        key('E');
-        REQUIRE(spell(drain())=="." && settleDue);
-        settle.due-=CastSettle::limit+1;settleDue=settle.due;
-        key('R');
-        const auto late=spell(drain());
-        REQUIRE(late=="ER" && !settleDue && !settle.size());
-    }
-    LiveSwitch::set("cast-after-pick",false);
     for(int reason=0;reason<5;++reason) {
         cast(true);
         auto all=drain();
@@ -483,7 +444,6 @@ int main(){
         physicalLeft=false;
         if(!reason) {REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,coords(spot)));drain();}
     }
-    LiveSwitch::set("cast-after-pick",true);
     aimSettle=false;
     std::puts("PASS: a held cast follows the ground, keeps every key in order and ends on a click, a full queue, a late frame and a map.");
     std::puts("PASS: unchanged keys, moving hand, control pixels, game-only reads and inactive contexts.");

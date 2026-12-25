@@ -15,16 +15,11 @@ public:
     // The game's camera glides on after our drag has ended. Wait until it is
     // reported at rest, at most this long, then send whatever it does.
     static constexpr ULONGLONG rest=100;
-#ifdef GW2VR_RIG
-    static constexpr ULONGLONG limit=900;
-#else
-    static constexpr ULONGLONG limit=220;
-#endif
+    static constexpr ULONGLONG limit=140;
     PresentedPick point{};  // the ground under the ring at the key press
     MSG hover{};
     ULONGLONG due{};        // nonzero while waiting for the frame
-    bool sent{};            // the game has the pixel and owes it a frame
-    void clear() noexcept {first_=count_=0;point={};hover={};due=0;sent=false;}
+    void clear() noexcept {first_=count_=0;point={};hover={};due=0;}
     bool holding(HWND w) const noexcept {return count_ && w && queue_[first_].hwnd==w;}
     HWND window() const noexcept {return count_?queue_[first_].hwnd:nullptr;}
     unsigned size() const noexcept {return count_;}
@@ -40,35 +35,23 @@ public:
     }
 };
 
-// Windows and the hand keep sending moves around a key press, and the last
-// one before the game's own tick decides where the skill lands. A move that
-// followed 0.1 ms after our pixel put the pick back on the body. From the key
-// press until the game has drawn with the key, every free move carries the
-// ground that was aimed at. Window thread only, frames are counted elsewhere.
+// The game does not place a ground skill at the key press. Measured with Chaos
+// Storm: the cursor it lands under is the one of 300 to 330 ms later. By then
+// the head and the hand have moved on. So from the key press on every free
+// move carries the ground that was aimed at, projected into the camera of the
+// moment. A click, the next key or a panel under the hand ends it. A key that
+// waits behind the running skill is read later still, hence the long limit.
+// Window thread only.
 struct CastPoint {
-    static constexpr unsigned frames=2;
+    static constexpr ULONGLONG hold=1000,sure=450;
     PresentedPick point{};
     LPARAM pixel{};
-    ULONGLONG until{};
-    unsigned frame{};
-    bool gone{};      // the game has the key
+    ULONGLONG since{},until{};
     void aim(const PresentedPick& p,LPARAM at,ULONGLONG now) noexcept {
-        point=p;pixel=at;until=now+CastSettle::limit+80;frame=0;gone=false;
-    }
-    void key(unsigned drawn,ULONGLONG now) noexcept {
-        if(until && !gone) {gone=true;frame=drawn;until=now+80;}
-#ifdef GW2VR_RIG
-        until=now+2500;
-#endif
+        point=p;pixel=at;since=now;until=now+hold;
     }
     void clear() noexcept {until=0;}
-    bool live(unsigned drawn,ULONGLONG now) const noexcept {
-        return until && now<=until && (!gone || drawn-frame<
-#ifdef GW2VR_RIG
-            rigtrace::holdFrames.load());
-#else
-            frames);
-#endif
-    }
+    void panel(ULONGLONG now) noexcept {if(until && now-since>=sure)until=0;}
+    bool live(ULONGLONG now) const noexcept {return until && now<=until;}
 };
 } // namespace vr::axis
