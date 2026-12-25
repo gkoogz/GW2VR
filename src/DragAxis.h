@@ -288,6 +288,8 @@ struct RingHold {
 inline RingHold ringHold;
 inline PopupGuard popup;
 inline thread_local CastSettle settle{};
+inline thread_local CastPoint castPoint{};
+inline std::atomic<unsigned> framesDrawn{};
 inline std::atomic<ULONGLONG> settleDue{}; // a key waits, for other threads
 inline std::atomic<bool> settleSent{};      // its pixel is with the game, for other threads
 inline std::atomic<bool> cameraRests{};     // reported since that key was pressed
@@ -859,6 +861,8 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
 #ifdef GW2VR_RIG
     rigtrace::flush();
 #endif
+||||||| a9506a5
+    ++framesDrawn;
     const bool usable=window && worldPointer && active(window);
     lastPickFrame=usable?now:0;
     if(const auto cast=settleDue.load();cast && window) {
@@ -1999,6 +2003,8 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
                                          now+PointerAction::lifetime+(wait || pick?CastSettle::limit:0),input.orbit};
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
+        if(ground.time && switches::castAfterPick.on())castPoint.aim(shown,hover.lParam,now);
+        else castPoint.clear();
         const unsigned id=++actions.starts;
 #ifdef GW2VR_RIG
         {auto seen=presentedPick.load();if(!seen.time)seen=ground;seen.time=now;rigCast=seen;}
@@ -2269,7 +2275,7 @@ inline void focusLost(HWND w) noexcept {
     popup.clear();
     grip.native=false;grip.allow(false);grip.clear(w);
     if(settle.due)startCast(w);
-    clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
+    castPoint.clear();clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
     physicalButtons=pressKeys=0;manualDrag=false;
     turnUntil=retainUntil=0;
     surface.lost();gameLeft=0;gw2vr::hostlink::mouseAway=false;
@@ -2290,6 +2296,21 @@ inline void deliveredAction(HWND w,MSG& m) noexcept {
     ++actions.arrived;
     const auto hover=lastHover.load();
     if(hover.x!=t.pixel.x || hover.y!=t.pixel.y || orbitWindow.load()==w)++actions.mismatch;
+}
+
+// The last word on a free move around a skill key, see CastPoint.
+inline void keepCastPoint(HWND w,MSG& m) noexcept {
+    if(!castPoint.until)return;
+    const auto now=GetTickCount64();
+    const auto drawn=framesDrawn.load();
+    if(!castPoint.live(drawn,now) || press(m.message) || !active(w)) {castPoint.clear();return;}
+    if(m.message==WM_KEYDOWN && PointerAction::eligible(m) && !(m.lParam&(LPARAM(1)<<30))) {castPoint.key(drawn,now);return;}
+    if(m.message!=WM_MOUSEMOVE || m.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))return;
+    RECT rc{};
+    PointerMap::Pixel p{};
+    if(now<=fieldThrough && GetClientRect(w,&rc) && castPoint.point.project(pointerField.load(),rc.right,rc.bottom,p))
+        castPoint.pixel=MAKELPARAM(p.x,p.y);
+    if(m.lParam!=castPoint.pixel) {m.lParam=castPoint.pixel;++actions.kept;}
 }
 
 // WH_GETMESSAGE on just the GW2 window's own thread. The client can
@@ -2316,6 +2337,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // move during a slow frame and a hover released from the queue.
             // Preparing a correction does not mean it reached this point.
             if(window && msg.hwnd==window && worldPointer) {
+                keepCastPoint(window,msg);
                 if(PointerAction::key(msg.message))deliveredAction(window,msg);
                 if(msg.message==WM_MOUSEMOVE && !(msg.wParam&
                    (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))) {
