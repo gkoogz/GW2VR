@@ -12,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -29,11 +30,11 @@ struct NameCoverTest {
     }
     struct Image {
         ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11RenderTargetView> target;ComPtr<ID3D11ShaderResourceView> view;
-        Image(ID3D11Device* d,EyeExtent size,DXGI_FORMAT format,const void* data=nullptr) {
+        Image(ID3D11Device* d,EyeExtent size,DXGI_FORMAT format,const void* data=nullptr,UINT pixel=4) {
             D3D11_TEXTURE2D_DESC t{};
             t.Width=size.width;t.Height=size.height;t.Format=format;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
             t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
-            const D3D11_SUBRESOURCE_DATA init{data,4*size.width,0};
+            const D3D11_SUBRESOURCE_DATA init{data,pixel*size.width,0};
             expect(SUCCEEDED(d->CreateTexture2D(&t,data?&init:nullptr,&texture)) &&
                    SUCCEEDED(d->CreateRenderTargetView(texture.Get(),nullptr,&target)) &&
                    SUCCEEDED(d->CreateShaderResourceView(texture.Get(),nullptr,&view)),"Name cover image");
@@ -2665,6 +2666,7 @@ void run() {
     diffuseFallback(draws.front());
 }
 } // namespace
+#include "TargetOutlineTests.inl"
 
 int main(int argc,char** argv) try {
     const UINT requested=argc==2 && !std::strcmp(argv[1],"--frame-200")?6072:
@@ -2682,7 +2684,19 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(argc==2 && !std::strcmp(argv[1],"--polished")) {polishedPart(fixture());betweenPoses(fixture());ridingParts(fixture());return 0;}
-    if(argc!=1) throw std::runtime_error("Expected no arguments, --frame-100, --frame-200 or --player-hardware");
+    if(argc==2 && !std::strcmp(argv[1],"--outline-cost")) {
+        Microsoft::WRL::ComPtr<ID3D11Device> gpu;
+        if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        Device eyes(gpu.Get());
+        vr::TargetOutlineTest::cost(eyes.gpu.Get(),eyes.ctx.Get(),fixture());
+        return 0;
+    }
+    if((argc==2 || argc==3) && !std::strcmp(argv[1],"--outline")) { // [folder for the pictures]
+        Device eyes;
+        vr::TargetOutlineTest::run(eyes.gpu.Get(),eyes.ctx.Get(),fixture(),argc==3?argv[2]:"");
+        return 0;
+    }
+    if(argc!=1) throw std::runtime_error("Expected no arguments, --outline, --frame-100, --frame-200 or --player-hardware");
     run();
     std::puts("PASS: material staging, detail budgets, UV linkage, sampler, tint, depth, disparity, retained light, diffuse fallback and alpha cutout.");
     return 0;
