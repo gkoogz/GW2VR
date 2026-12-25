@@ -1,0 +1,79 @@
+R"hlsl(
+// The light an eye drew before, by place in the world. Never a colour: the
+// ratio (stops per channel) of finished light to this eye's plain material,
+// at half its resolution, and the depth it belongs to. Alpha 0 is nothing
+// known, else .01 + .99 * how surely the game itself showed that light.
+// It can only light a surface this eye has now, at the same place.
+cbuffer LightMemory:register(b1) {
+    float4 keepX,keepY,keepZ; // capture space to the axes of the eye then, z forward
+    float4 keepTangents;
+    float2 keepSize;          // texels
+    float keepGlide;          // share of the light then in an estimate now. 0: no memory
+    float keepFade;           // what is left of the certainty since then
+};
+Texture2D<float4> keptLight:register(t38);
+Texture2D<float> keptDepth:register(t39);
+static float4 keptNow=0; // what this pixel leaves for the next scene
+float3 lightRatio(float3 raw,float3 lit) {
+    return clamp(log2((max(lit,0)+.006)/(max(raw,0)+.006)),-8,8);
+}
+float4 recallLight(float3 hit,float slack) {
+    if(keepGlide<=0) return 0;
+    float4 p=float4(hit.xy,-hit.z,1);
+    float3 v=float3(dot(keepX,p),dot(keepY,p),dot(keepZ,p));
+    if(!(v.z>.08)) return 0;
+    float2 uv=(v.xy/v.z-keepTangents.xz)/(keepTangents.yw-keepTangents.xz);
+    uv.y=1-uv.y;
+    if(!inside(uv)) return 0;
+    float2 from=uv*keepSize-.5;
+    int2 base=int2(floor(from));
+    float2 f=from-base;
+    float allowed=.012+min(.10,4*slack);
+    float4 sum=0;
+    float total=0;
+    [unroll] for(int i=0;i<4;++i) {
+        int2 delta=int2(i&1,i>>1);
+        int2 at=clamp(base+delta,0,int2(keepSize)-1);
+        float2 w=lerp(1-f,f,float2(delta));
+        float4 t=keptLight.Load(int3(at,0));
+        float share=(t.a>0 && abs(keptDepth.Load(int3(at,0))*v.z/.08-1)<allowed) ? w.x*w.y : 0;
+        sum+=t*share;
+        total+=share;
+    }
+    return total>.12 ? sum/total : 0;
+}
+// `shown`: how surely the game's picture gave `lit` just now.
+float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown) {
+    float3 now=lightRatio(raw,lit);
+    float4 then=recallLight(r.hit,dot(abs(r.slope),1));
+    if(then.a<=0) {
+        keptNow=float4(now,.01+.99*shown);
+        return lit;
+    }
+    float sure=saturate((then.a-.01)/.99)*keepFade;
+    // Light once measured outlasts an estimate. Light measured now replaces
+    // an estimate within a moment, and earlier measured light at once.
+    float keep=lerp(max(keepGlide,sure),keepGlide*(1-sure),shown);
+    now=lerp(now,then.rgb,keep);
+    keptNow=float4(now,.01+.99*max(shown,sure));
+    return saturate((raw+.006)*exp2(now)-.006);
+}
+// Halve what a pair left, on one surface.
+Texture2D<float4> leftLight:register(t40);
+struct KeptLight {float4 light:SV_Target0;float depth:SV_Target1;};
+KeptLight keepLight(float4 p:SV_Position) {
+    int2 corner=int2(p.xy)*2;
+    float4 t[4];float d[4];
+    float best=0;
+    [unroll] for(int i=0;i<4;++i) {
+        int2 at=min(corner+int2(i&1,i>>1),int2(targetSize)-1);
+        t[i]=leftLight.Load(int3(at,0));d[i]=nativeDepth.Load(int3(at,0));
+        if(t[i].a>0) best=max(best,d[i]);
+    }
+    KeptLight o=(KeptLight)0;
+    float n=0;
+    [unroll] for(int k=0;k<4;++k) if(best>0 && t[k].a>0 && d[k]>best*.98) {o.light+=t[k];o.depth+=d[k];n+=1;}
+    if(n>0) {o.light/=n;o.depth/=n;}
+    return o;
+}
+)hlsl"
