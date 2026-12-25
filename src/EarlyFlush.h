@@ -1,6 +1,6 @@
 #pragma once
 #include <d3d11.h>
-#include "LiveSwitch.h"
+#include "CardTime.h"
 #include <chrono>
 
 namespace vr {
@@ -18,6 +18,7 @@ struct EarlyFlush {
         if(!switches::earlyFlush.on() || !ctx) return 0;
         const auto start=Clock::now();
         ctx->Flush();
+        CardStamps::handed();
         return std::chrono::duration<float,std::milli>(Clock::now()-start).count();
     }
 };

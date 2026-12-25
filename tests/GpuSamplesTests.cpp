@@ -174,7 +174,7 @@ static void shares() {
         e.from=t+26;e.to=t+28;ledger.add(true,e);
     }
     const auto r=ledger.take();
-    char line[640];r.describe(line,sizeof line,1);std::puts(line);
+    char line[960];r.describe(line,sizeof line,1);std::puts(line);
     expect(r.shared && r.pictures==150 && r.count[0]==50 && r.count[1]==100 && !r.count[2],"Pictures were lost");
     expect(close(r.each[1],12) && close(r.each[0],14) && close(r.picture,12+2/3.f) && close(r.longest,14),"The eyes count as the game's time");
     expect(std::abs(r.eyes-360)<3 && std::abs(r.game-380)<3 && std::abs(r.neither-260)<4,"A second is divided wrongly");
@@ -191,6 +191,37 @@ static void shares() {
     // Neighbouring ticks stay apart after months of running.
     expect(CardLedger::ms(90000000000001ull,10000000)>CardLedger::ms(90000000000000ull,10000000),"Ticks were rounded away");
 }
+// Between two pairs: 3 ms until the next was handed over, 5 more until the card
+// began it. The card's clock is 1000 s ahead of the processor's.
+static void between() {
+    const int device=0;
+    const auto fill=[&](CardLedger& ledger,double shift,unsigned missed) {
+        for(unsigned i=0;i<60;++i) {
+            if(i%20==7 && missed) {ledger.miss(true);continue;}
+            CardLedger::Span e;
+            const double t=24.*i;
+            e.issued=t-3;e.handed=t+3;e.from=1.e6+t+8;e.to=1.e6+t+24;e.seen=t+30;e.shift=shift;e.number=i;e.device=&device;
+            ledger.add(true,e);
+        }
+        return ledger.take();
+    };
+    CardLedger ledger;
+    char line[960];
+    const auto r=fill(ledger,1.e6,0);
+    r.describe(line,sizeof line,3);std::puts(line);
+    expect(r.gaps==59 && r.clocks && std::abs(r.idle-3)<.01f && std::abs(r.held-5)<.01f,"The time between two pairs is divided wrongly");
+    // A pair that never came back is no gap of two pairs.
+    const auto holes=fill(ledger,1.e6,1);
+    expect(holes.gaps==59-6 && std::abs(holes.idle-3)<.01f && std::abs(holes.held-5)<.01f,"A missing pair was taken for a wait");
+    // The card would have begun before it was asked to.
+    const auto wrong=fill(ledger,1.e6+20,0);
+    wrong.describe(line,sizeof line,4);
+    expect(!wrong.clocks && std::strstr(line,"clocks do not fit"),"Clocks that contradict themselves gave numbers");
+    for(unsigned i=0;i<30;++i) ledger.miss(true);
+    const auto torn=fill(ledger,1.e6,0);
+    torn.describe(line,sizeof line,5);
+    expect(!torn.complete() && std::strstr(line,"No shares") && !std::strstr(line,"waited for us"),"Too many missing pairs still gave numbers");
+}
 // The game's device and ours, by turns, each waiting for the other to be done.
 static void twoDevices(bool warp) {
     struct One {ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;ComPtr<ID3D11Texture2D> a,b;ComPtr<ID3D11Query> done;} one[2];
@@ -202,6 +233,10 @@ static void twoDevices(bool warp) {
         expect(SUCCEEDED(o.dev->CreateTexture2D(&d,nullptr,&o.a)) && SUCCEEDED(o.dev->CreateTexture2D(&d,nullptr,&o.b)) &&
                SUCCEEDED(o.dev->CreateQuery(&q,&o.done)),"Second device targets");
     }
+    // Switched off nothing is asked of the card.
+    LiveSwitch::set("card-time",false);
+    {CardStamps off(true);off.begin(one[1].ctx.Get());expect(!off.open(),"Card time does not switch off");}
+    LiveSwitch::set("card-time",true);
     cardLedger.clear();
     CardStamps stamps[2]{CardStamps(false),CardStamps(true)};
     const double began=CardStamps::now();
@@ -219,7 +254,9 @@ static void twoDevices(bool warp) {
     const double real=CardStamps::now()-began;
     for(unsigned k=0;k<2;++k) {stamps[k].begin(one[k].ctx.Get());stamps[k].end();}
     const auto r=cardLedger.take();
-    char line[640];r.describe(line,sizeof line,2);std::puts(line);
+    char line[960];r.describe(line,sizeof line,2);std::puts(line);
+    // Nothing was in the way of these pairs: the card begins at once.
+    if(!warp) expect(r.gaps && r.clocks && r.held<1,"The card's clock and the processor's do not fit");
     std::printf("Two devices by turns: %u and %u of %u measured, %s clock, %.1f ms on it in %.1f ms.\n",r.pictures,r.pairs,n,r.shared?"one":"no common",1000*r.seconds,real);
     expect(r.pictures+r.pairs+r.missed>=2*n-2 && r.pictures>=n/2 && r.pairs>=n/2,"Stretches were lost");
     expect(r.shared,"The two devices have no common clock");
@@ -232,6 +269,7 @@ int main(int argc,char** argv) try {
     const bool clocks=argc==2 && !std::strcmp(argv[1],"--clocks");
     const bool warp=!clocks && test::software(argc,argv);
     shares();
+    between();
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     if(!test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&dev,&ctx))return 77;

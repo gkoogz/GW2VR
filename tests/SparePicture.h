@@ -151,7 +151,9 @@ public:
         // Does the game draw all of its shadow maps in every picture? Count
         // them in every eighth full one.
         count_=!spare_ && level>0 && ++full_%8==0;
-        if(c) clock_.open(c,spare_?1+level:why==Why::Capture?0:1);
+        // Off or paused, a picture that becomes a world is still one, or "full"
+        // would be the mean of both with sparing off and of one kind with it on.
+        if(c) clock_.open(c,spare_?1+level:now.armed?0:1);
         return spare_;
     }
     bool picture() const noexcept {return spare_;}

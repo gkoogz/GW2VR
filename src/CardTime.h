@@ -1,5 +1,7 @@
 #pragma once
+#include "LiveSwitch.h"
 #include <d3d11.h>
+#include <dxgi.h>
 #include <windows.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -19,8 +21,10 @@ namespace vr {
 // our device has the higher priority.
 //
 // What this can't see: a gap inside a picture of the game in which the card
-// waits for its commands. That counts as the game's. Its number is therefore a
-// most, and "neither" a least.
+// waits for its commands counts as the game's, and work of the game inside such
+// a gap of our eyes counts as ours. So neither share is a bound. And a pair
+// whose times never came back would count as the game's: with more than one in
+// twenty missing there is no share to tell.
 struct CardShare {
     // Ends of the parts of a picture of the game, in this order: up to the
     // linear depth, up to the end of the surface pass, of the world, of all.
@@ -36,14 +40,32 @@ struct CardShare {
     float each[kinds]{};
     unsigned count[kinds]{},split{};  // and how many carried their parts
     std::array<float,parts> part{};   // ms per picture, without our eyes
-    unsigned missed{};                // not measured, the last results were still out
+    unsigned missed{},missedPairs{};  // of the game, of our eyes: all queries were still out
+    // Between the end of a pair and the start of the next one, ms per pair: the
+    // next was not handed over yet, or it was and the card did not begin it.
+    float idle{},held{};
+    unsigned gaps{};
+    bool clocks{};                    // the card's and the processor's could be told apart for that
     bool shared{};                    // both devices use one clock, otherwise there is no share to tell
+    bool complete() const noexcept {return pairs && 20*missedPairs<=pairs+missedPairs;}
     int describe(char* out,size_t size,unsigned serial) const noexcept {
-        int n=std::snprintf(out,size,"Card %u. Of each second the game %.0f ms, eyes %.0f, neither %.0f, over %.1f s%s. Game pictures %u at %.2f ms, longest %.2f. Taken as a world %u at %.2f, full %u at %.2f, spared %u at %.2f. Eye pairs %u. Not measured %u.",
-            serial,game,eyes,neither,seconds,shared?"":" (clocks differ, not comparable)",pictures,picture,longest,
-            count[World],each[World],count[Full],each[Full],count[Spare],each[Spare],pairs,missed);
-        if(split) for(unsigned i=0;i<parts && n>0 && n<int(size)-48;++i)
-            n+=std::snprintf(out+n,size-n,"%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
+        int n=std::snprintf(out,size,"Card %u.",serial);
+        const auto add=[&](const char* form,auto... v) {if(n>0 && n<int(size)-1) n+=std::snprintf(out+n,size-n,form,v...);};
+        // Never a number that somebody could take for one.
+        if(!complete()) add(pairs?" No shares: too many eye pairs not measured.":" No shares: no eye pair measured.");
+        else if(pictures>1 && !shared) add(" No shares: the clocks differ.");
+        else if(pictures>1) {
+            add(" Of each second the game %.0f ms, eyes %.0f, neither %.0f, over %.1f s.",game,eyes,neither,seconds);
+            add(" Game pictures %u at %.2f ms, longest %.2f. Taken as a world %u at %.2f, full %u at %.2f, spared %u at %.2f.",
+                pictures,picture,longest,count[World],each[World],count[Full],each[Full],count[Spare],each[Spare]);
+            if(split) for(unsigned i=0;i<parts;++i) add("%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
+            if(split) add(".");
+        } else add(" Of each second the eyes %.0f ms, over %.1f s.",eyes,seconds);
+        if(complete() && gaps) {
+            if(clocks) add(" Between two pairs the card waited for us %.2f ms, was busy elsewhere or held back %.2f ms.",idle,held);
+            else add(" Between two pairs: the clocks do not fit.");
+        }
+        add(" Not measured %u game pictures, %u of %u eye pairs.",missed,missedPairs,pairs+missedPairs);
         return n;
     }
 };
@@ -51,7 +73,11 @@ class CardLedger {
 public:
     struct Span {
         double from{},to{};   // ms on the clock of the card
-        double issued{};      // ms on the clock of the processor, when `from` was asked for
+        // On the clock of the processor: `from` was asked for, the first of it was
+        // handed to the card, the result was seen. And the way to the card's clock.
+        double issued{},handed{},seen{},shift{};
+        unsigned number{};    // one after the other on one device
+        const void* device{};
         unsigned kind{CardShare::Full},marks{};
         std::array<double,CardShare::parts> mark{}; // the end of each part, 0 if it did not occur
     };
@@ -59,7 +85,12 @@ private:
     static constexpr size_t most=2048;
     std::mutex lock_;
     std::vector<Span> game_,eyes_;
-    unsigned missed_{};
+    unsigned missed_[2]{};
+    // The shortest way from asking to the card so far, for each device. It is
+    // short only while the card is not behind, so keep it over the windows.
+    // The same card gives every device one clock. If it doesn't, the two are
+    // off by far more than any wait for the card.
+    double least_[2]{1e300,1e300};
     static double covered(const std::vector<Span>& busy,double from,double to) noexcept {
         double sum=0;
         auto it=std::upper_bound(busy.begin(),busy.end(),from,[](double t,const Span& s){return t<s.to;});
@@ -76,6 +107,25 @@ private:
         }
         s.resize(n);
     }
+    // What was between the end of one pair and the start of the next.
+    static void gaps(const std::vector<Span>& s,CardShare& out) noexcept {
+        double idle=0,held=0;
+        unsigned odd=0;
+        for(size_t i=1;i<s.size();++i) {
+            const auto &a=s[i-1],&b=s[i];
+            if(a.device!=b.device || b.number!=a.number+1 || !b.shift) continue;
+            // The card can't begin before it was asked to, nor end after that was
+            // seen. More than a slip of a third of a millisecond: wrong clocks.
+            odd+=b.from<b.issued+b.shift-.3 || b.to>b.seen+b.shift+.3;
+            const double given=b.handed+b.shift;
+            idle+=std::max(0.,std::min(given,b.from)-a.to);
+            held+=std::max(0.,b.from-std::max(a.to,given));
+            ++out.gaps;
+        }
+        if(!out.gaps) return;
+        out.idle=float(idle/out.gaps);out.held=float(held/out.gaps);
+        out.clocks=50*odd<=out.gaps;
+    }
     static double offset(const std::vector<Span>& s) noexcept {
         double least=1e300;
         for(const auto& x:s) least=std::min(least,x.from-x.issued);
@@ -91,23 +141,34 @@ public:
         if(!(s.to>s.from)) return;
         const std::lock_guard hold(lock_);
         auto& to=eyes?eyes_:game_;
-        try {if(to.size()<most) to.push_back(s);else ++missed_;} catch(...) {++missed_;}
+        try {if(to.size()<most) to.push_back(s);else ++missed_[eyes];} catch(...) {++missed_[eyes];}
     }
-    void miss() noexcept {const std::lock_guard hold(lock_);++missed_;}
-    void clear() noexcept {const std::lock_guard hold(lock_);game_.clear();eyes_.clear();missed_=0;}
+    void miss(bool eyes=false) noexcept {const std::lock_guard hold(lock_);++missed_[eyes];}
+    void clear() noexcept {
+        const std::lock_guard hold(lock_);
+        game_.clear();eyes_.clear();missed_[0]=missed_[1]=0;least_[0]=least_[1]=1e300;
+    }
     CardShare take() {
         std::vector<Span> game,eyes;
         CardShare out;
         {
             const std::lock_guard hold(lock_);
             game.swap(game_);eyes.swap(eyes_);
-            out.missed=missed_;missed_=0;
+            out.missed=missed_[0];out.missedPairs=missed_[1];missed_[0]=missed_[1]=0;
+            least_[0]=std::min(least_[0],offset(game));least_[1]=std::min(least_[1],offset(eyes));
+            out.shared=!eyes.empty() && std::abs(least_[0]-least_[1])<250;
         }
         out.pictures=unsigned(game.size());out.pairs=unsigned(eyes.size());
-        if(game.size()<2) return out;
-        // The same card gives every device one clock. If it doesn't, its times
-        // are off by far more than the wait for the card.
-        out.shared=!eyes.empty() && std::abs(offset(game)-offset(eyes))<250;
+        gaps(eyes,out);
+        if(game.size()<2) {
+            // Outside the test rig nobody stamps the game's pictures.
+            join(eyes);
+            if(eyes.size()>1) {
+                const double lo=eyes.front().from,hi=eyes.back().to;
+                out.seconds=float((hi-lo)/1000);out.eyes=float(covered(eyes,lo,hi)*1000/(hi-lo));
+            }
+            return out;
+        }
         join(eyes);
         std::sort(game.begin(),game.end(),[](const Span& a,const Span& b){return a.from<b.from;});
         if(!out.shared) eyes.clear();
@@ -147,6 +208,54 @@ public:
 };
 inline CardLedger cardLedger;
 
+// The clock of the card and the one of the processor at the same instant. They
+// drift apart by some tenths of a millisecond in a minute, so ask again.
+class CardClock {
+    using Open=LONG(WINAPI*)(void*);
+    struct OpenLuid {LUID luid;UINT adapter;};
+#pragma pack(push,4) // as Windows lays it out, without the gap before the first long number
+    struct Calibration {UINT adapter,node,physical;UINT64 frequency,card,processor;};
+#pragma pack(pop)
+    Open ask_{},close_{};
+    UINT adapter_{};
+    double shift_{};
+    unsigned calls_{};
+public:
+    CardClock()=default;
+    CardClock(const CardClock&)=delete;
+    CardClock& operator=(const CardClock&)=delete;
+    ~CardClock() {detach();}
+    void detach() noexcept {
+        if(adapter_ && close_) close_(&adapter_);
+        adapter_=0;shift_=0;calls_=0;
+    }
+    void attach(ID3D11Device* device) noexcept {
+        detach();
+        const auto gdi=GetModuleHandleW(L"gdi32.dll");
+        if(!gdi || !device) return;
+        const auto open=reinterpret_cast<Open>(reinterpret_cast<void*>(GetProcAddress(gdi,"D3DKMTOpenAdapterFromLuid")));
+        ask_=reinterpret_cast<Open>(reinterpret_cast<void*>(GetProcAddress(gdi,"D3DKMTQueryClockCalibration")));
+        close_=reinterpret_cast<Open>(reinterpret_cast<void*>(GetProcAddress(gdi,"D3DKMTCloseAdapter")));
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC d{};
+        if(!open || !ask_ || !close_ || FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) ||
+           FAILED(adapter->GetDesc(&d))) return;
+        OpenLuid o{d.AdapterLuid,0};
+        if(open(&o)>=0) adapter_=o.adapter;
+    }
+    // Card minus processor in ms, 0 if nobody can tell.
+    double shift() noexcept {
+        if(adapter_ && calls_++%32==0) {
+            Calibration k{adapter_,0,0,0,0,0};
+            LARGE_INTEGER f;QueryPerformanceFrequency(&f);
+            shift_=ask_(&k)>=0 && k.frequency && k.processor ?
+                CardLedger::ms(k.card,k.frequency)-CardLedger::ms(k.processor,uint64_t(f.QuadPart)) : 0;
+        }
+        return shift_;
+    }
+};
+
 // Start and end of one stretch of work on one device, again and again. Results
 // are looked at when the next one begins. It never waits and never flushes: if
 // all sets are still out, that stretch is not measured.
@@ -154,15 +263,19 @@ class CardStamps {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Set {
         Ptr<ID3D11Query> clock,from,to;
-        double issued{};
+        double issued{},handed{},shift{};
+        unsigned number{};
         bool out{};
     };
-    std::array<Set,12> sets_;
+    std::array<Set,32> sets_; // a third of a second at 90 pairs, the card can be that far behind
     ID3D11Device* device_{}; // to compare only, the queries hold it
     Set* open_{};
     ID3D11DeviceContext* ctx_{};
+    CardClock clock_;
+    unsigned number_{};
     const bool eyes_;
     bool broken_{};
+    inline static thread_local CardStamps* current_{};
 public:
     static double now() noexcept {
         LARGE_INTEGER t,f;QueryPerformanceCounter(&t);QueryPerformanceFrequency(&f);
@@ -183,32 +296,42 @@ private:
             if(hr==S_OK) hr=c->GetData(s.to.Get(),&b,sizeof b,flags);
             if(hr==S_FALSE) continue;
             s.out=false;
-            if(hr!=S_OK || f.Disjoint || !f.Frequency || b<=a) {cardLedger.miss();continue;}
+            if(hr!=S_OK || f.Disjoint || !f.Frequency || b<=a) {cardLedger.miss(eyes_);continue;}
             CardLedger::Span span;
             span.from=CardLedger::ms(a,f.Frequency);span.to=CardLedger::ms(b,f.Frequency);span.issued=s.issued;
+            span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
             cardLedger.add(eyes_,span);
         }
     }
 public:
     explicit CardStamps(bool eyes) noexcept:eyes_(eyes) {}
-    void reset() noexcept {sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}
+    ~CardStamps() {if(current_==this) current_=nullptr;}
+    void reset() noexcept {if(current_==this) current_=nullptr;sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}
     bool open() const noexcept {return open_!=nullptr;}
     void begin(ID3D11DeviceContext* c) noexcept {
-        if(!c || open_) return;
+        if(!c || open_ || !switches::cardTime.on()) return;
         Ptr<ID3D11Device> d;c->GetDevice(&d);
-        if(d.Get()!=device_) {reset();device_=d.Get();}
+        if(d.Get()!=device_) {reset();device_=d.Get();clock_.attach(device_);}
+        ++number_;
         if(broken_) return;
         collect(c);
         const auto s=std::find_if(sets_.begin(),sets_.end(),[](const Set& x){return !x.out;});
-        if(s==sets_.end()) {cardLedger.miss();return;}
+        if(s==sets_.end()) {cardLedger.miss(eyes_);return;}
         if(!make(d.Get(),D3D11_QUERY_TIMESTAMP_DISJOINT,s->clock) || !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->from) ||
            !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->to)) {broken_=true;return;}
+        s->shift=clock_.shift();s->number=number_;s->handed=0;
         s->issued=now();
         c->Begin(s->clock.Get());c->End(s->from.Get());
-        open_=&*s;ctx_=c;
+        open_=&*s;ctx_=c;current_=this;
+    }
+    // The commands so far went to the card just now. Only the first time counts.
+    static void handed() noexcept {
+        if(auto* t=current_;t && t->open_ && !t->open_->handed) t->open_->handed=now();
     }
     void end() noexcept {
         if(!open_) return;
+        if(!open_->handed) open_->handed=now(); // the caller flushes next
+        if(current_==this) current_=nullptr;
         ctx_->End(open_->to.Get());ctx_->End(open_->clock.Get());
         open_->out=true;open_=nullptr;ctx_=nullptr;
     }
