@@ -1927,6 +1927,11 @@ void post() {
     try { addon->showCard(); } catch(...) {}
 #ifdef GW2VR_RIG
     addon->nextPicture();
+#elif defined(GW2VR_LAB)
+    if(auto* ctx=drawsurvey::arming.load();!ctx || GetCurrentThreadId()==drawsurvey::renderThread) {
+        const auto& c=addon->labControl;
+        drawsurvey::gamePicture.next(ctx && addon->xr.capturing() && c.walking() && c.currentPair() && !c.parked && !c.overlayThisPost);
+    }
 #endif
     if(ledger::observer) {
         auto& c=addon->labControl;

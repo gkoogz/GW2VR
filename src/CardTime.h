@@ -40,6 +40,7 @@ struct CardShare {
     float each[kinds]{};
     unsigned count[kinds]{},split{};  // and how many carried their parts
     std::array<float,parts> part{};   // ms per picture, without our eyes
+    bool plain{};                     // the game as one total, see GamePicture.h
     unsigned missed{},missedPairs{};  // of the game, of our eyes: all queries were still out
     // Between the end of a pair and the start of the next one, ms per pair: the
     // next was not handed over yet, or it was and the card did not begin it.
@@ -69,7 +70,8 @@ struct CardShare {
         else if(pictures>1 && !shared) add(" No shares: the clocks differ.");
         else if(pictures>1) {
             add(" Of each second the game %.0f ms, eyes %.0f, neither %.0f, over %.1f s.",game,eyes,neither,seconds);
-            add(" Game pictures %u at %.2f ms, longest %.2f. Taken as a world %u at %.2f, full %u at %.2f, spared %u at %.2f.",
+            if(plain) add(" Game pictures %u at %.2f ms, longest %.2f, from the first shadow to the end of the interface, our copies for new worlds included.",pictures,picture,longest);
+            else add(" Game pictures %u at %.2f ms, longest %.2f. Taken as a world %u at %.2f, full %u at %.2f, spared %u at %.2f.",
                 pictures,picture,longest,count[World],each[World],count[Full],each[Full],count[Spare],each[Spare]);
             if(split) for(unsigned i=0;i<parts;++i) add("%s %s %.2f",i?",":" Parts, ms:",names[i],part[i]);
             if(split) add(".");
@@ -96,6 +98,7 @@ public:
         // handed to the card, the result was seen. And the way to the card's clock.
         double issued{},handed{},seen{},shift{};
         unsigned number{};    // one after the other on one device
+        bool plain{};         // a picture of the game without its kind and parts
         bool late{};          // the order of this pair, see CardShare::image
         double image{-1};     // ms at the headset's image, below 0 if not stamped
         const void* device{};
@@ -227,6 +230,7 @@ public:
         const double hi=eyes.empty()?game.back().to:std::min(game.back().to,eyes.back().to);
         for(const auto& g:game) {
             const double own=g.to-g.from-covered(eyes,g.from,g.to);
+            out.plain|=g.plain;
             sum+=own;out.longest=std::max(out.longest,float(own));
             const auto k=std::min<unsigned>(g.kind,CardShare::Spare);
             kind[k]+=own;++out.count[k];
@@ -358,7 +362,7 @@ private:
             CardLedger::Span span;
             span.from=CardLedger::ms(a,f.Frequency);span.to=CardLedger::ms(b,f.Frequency);span.issued=s.issued;
             span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
-            span.late=s.late;
+            span.late=s.late;span.plain=!eyes_;
             if(s.images && !(s.images&1)) {
                 span.image=0;
                 for(unsigned i=0;i+1<s.images;i+=2) if(m[i+1]>m[i]) span.image+=1000.*double(m[i+1]-m[i])/double(f.Frequency);

@@ -285,6 +285,7 @@ struct Runtime {
 #ifndef GW2VR_EYE_AUDIT
     LateImage lateImage;
 #endif
+    PFN_xrConvertWin32PerformanceCounterToTimeKHR toDisplayClock{}; // only if offered
     WorldSurface sceneBuffer;
     EyeSizePair worldSize{};
     double locateAt{};
@@ -437,7 +438,7 @@ struct Runtime {
         if(const auto names=extensionNames(xrEnumerateInstanceExtensionProperties)) {
             const auto offered=[&](const char* name) {return (' '+*names+' ').find(' '+std::string(name)+' ')!=std::string::npos;};
             hands=offered(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
-            clock=hands && offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
+            clock=offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
             sources=hands && offered(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
             frames=offered(frameControllers);
             if(frames)ext[extensions++]=frameControllers;
@@ -460,6 +461,15 @@ struct Runtime {
             created=xrCreateInstance(&ci,&instance);
         }
         xr(created,"Start OpenXR");
+#ifdef GW2VR_LAB
+        CardStamps::lateOrder=&LateImage::late;
+        if(clock) {
+            PFN_xrVoidFunction function{};
+            static_assert(sizeof toDisplayClock==sizeof function);
+            if(xrGetInstanceProcAddr(instance,"xrConvertWin32PerformanceCounterToTimeKHR",&function)==XR_SUCCESS)
+                std::memcpy(&toDisplayClock,&function,sizeof function);
+        }
+#endif
 #ifdef GW2VR_LAB
         if(masks) {
             PFN_xrVoidFunction function{};
@@ -1400,6 +1410,10 @@ void Session::run(LUID adapter) {
 #endif
 #ifdef GW2VR_LAB
             const auto woken=CameraTrack::now();
+            // How far ahead the display time lies that the headset software gave.
+            if(LARGE_INTEGER counted;r.toDisplayClock && QueryPerformanceCounter(&counted))
+                if(XrTime at=0;r.toDisplayClock(r.instance,&counted,&at)==XR_SUCCESS)
+                    cardLedger.display(double(time.predictedDisplayTime-at)*1.e-6,double(time.predictedDisplayPeriod)*1.e-6);
             work.wait=float(woken-asked);
 #endif
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};

@@ -7,6 +7,7 @@
 #include "SolidCount.h"
 #undef GW2VR_RIG
 #endif
+#include "GamePicture.h"
 #include "LateImage.h"
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -211,6 +212,74 @@ static void solids(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     ctx->ClearState();
 }
 
+// Pictures of the game as one total: from the first shadow map on, whatever an
+// overlay drew before, and nothing at all where there is none.
+static void gamePictures(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
+    cardLedger.clear();
+    const auto scene=[](ID3D11Device* d,ID3D11DeviceContext* c,GamePicture& game,bool shadows,bool wanted) {
+        D3D11_TEXTURE2D_DESC t{256,256,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
+        ComPtr<ID3D11Texture2D> a,b,z;ComPtr<ID3D11RenderTargetView> rt;ComPtr<ID3D11DepthStencilView> depth;
+        expect(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&a)) && SUCCEEDED(d->CreateTexture2D(&t,nullptr,&b)) &&
+               SUCCEEDED(d->CreateRenderTargetView(a.Get(),nullptr,&rt)),"Game picture");
+        t.Format=DXGI_FORMAT_D32_FLOAT;t.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        expect(SUCCEEDED(d->CreateTexture2D(&t,nullptr,&z)) && SUCCEEDED(d->CreateDepthStencilView(z.Get(),nullptr,&depth)),"Shadow map");
+        for(int i=0;i<12;++i) {
+            game.next(wanted);
+            c->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);            // an overlay
+            for(int k=0;k<3;++k) game.draw(c);
+            if(shadows) c->OMSetRenderTargets(0,nullptr,depth.Get());
+            for(int k=0;k<200;++k) game.draw(c);
+            ComPtr<ID3D11RenderTargetView> had;ComPtr<ID3D11DepthStencilView> hadZ;
+            c->OMGetRenderTargets(1,&had,&hadZ);
+            expect(shadows?!had && hadZ==depth:had==rt && !hadZ,"Looking changed what is bound");
+            for(int k=0;k<30;++k) c->CopyResource(b.Get(),a.Get());
+            c->Flush();Sleep(6);
+        }
+        game.next(false);
+        c->OMSetRenderTargets(0,nullptr,nullptr);c->Flush();Sleep(20);
+    };
+    const auto text=[] {
+        const auto s=cardLedger.take();
+        char line[960];s.describe(line,sizeof line,9);std::printf("%s\n",line);
+        return s;
+    };
+    GamePicture game;
+    scene(device,ctx,game,true,true);
+    scene(device,ctx,game,true,true); // the second round reads what the first left behind
+    const auto seen=text();
+    {   // On the game's thread, for as many draws as one of its pictures has.
+        LARGE_INTEGER f,from,to;QueryPerformanceFrequency(&f);QueryPerformanceCounter(&from);
+        constexpr int pictures=200;
+        for(int i=0;i<pictures;++i) {
+            game.next(true);
+            for(int k=0;k<2756;++k) {if(k<2) ctx->OMSetRenderTargets(0,nullptr,nullptr);game.draw(ctx);}
+        }
+        QueryPerformanceCounter(&to);
+        std::printf("Looking for the start in a picture of 2756 draws, without finding it: %.1f microseconds.\n",
+                    1e6*double(to.QuadPart-from.QuadPart)/double(f.QuadPart)/pictures);
+        cardLedger.clear();
+    }
+    expect(seen.pictures>=12 && seen.plain && !seen.missed && seen.picture>0,"The game's pictures were not timed");
+    scene(device,ctx,game,false,true);
+    const auto none=text();
+    expect(none.missed>=11,"Pictures without a shadow map do not say so");
+    LiveSwitch::set("card-time",false);
+    scene(device,ctx,game,true,true);
+    LiveSwitch::set("card-time",true);
+    expect(!cardLedger.take().missed,"Switched off, it still looked");
+    scene(device,ctx,game,true,false);
+    expect(cardLedger.take().pictures==0,"A picture outside play was timed");
+    // A map or a loading screen ends in the middle, and the game makes a new device.
+    game.next(true);
+    ComPtr<ID3D11Device> other;ComPtr<ID3D11DeviceContext> otherCtx;
+    expect(test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&other,&otherCtx),"The game's new device");
+    scene(other.Get(),otherCtx.Get(),game,true,true);
+    scene(other.Get(),otherCtx.Get(),game,true,true);
+    expect(cardLedger.take().pictures>=12 && SUCCEEDED(other->GetDeviceRemovedReason()) && SUCCEEDED(device->GetDeviceRemovedReason()),
+           "A new device of the game was not timed");
+    cardLedger.clear();
+}
+
 // The headset software gives a picture back late, and the card holds every
 // command behind that point (a fence of another device). Old order: the whole
 // world waits, and its own time stamps wait with it and show nothing. New order:
@@ -298,7 +367,9 @@ static void heldImage(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
     expect(old.image<.2*hold,"The old order's time stamps show a wait");
     // The software device works through both devices' commands with the same
     // threads, so there the world gains nothing.
-    if(!warp) expect(old.whole-now.whole>.5*free_.world,"The world still waits for the headset picture");
+    // Another program on the card (the game) changes how long a world takes, so
+    // compare with the shorter one of these very rounds.
+    if(!warp) expect(old.whole-now.whole>.5*std::min(old.world,now.world),"The world still waits for the headset picture");
 }
 
 // Known times. The game draws 30 pictures a second of 20 ms each, and our eyes
@@ -484,6 +555,7 @@ int main(int argc,char** argv) try {
     probe(dev.Get(),ctx.Get(),warp);
     if(warp)quietParts(dev.Get(),ctx.Get());
     solids(dev.Get(),ctx.Get());
+    gamePictures(dev.Get(),ctx.Get(),warp);
     heldImage(dev.Get(),ctx.Get(),warp);
     return 0;
 } catch(const std::exception& error) {

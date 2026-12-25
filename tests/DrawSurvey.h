@@ -6,6 +6,7 @@
 #include "VertexSignature.h"
 #include "LightDump.h"
 #include "OutlineCensus.h"
+#include "../src/GamePicture.h"
 #ifdef GW2VR_RIG
 #include "SparePicture.h"
 #include "QueryObserver.h"
@@ -391,6 +392,9 @@ inline bool surfaceCopy(ID3D11DeviceContext* c,uint64_t count,Submit submit,
 #endif
     return false;
 }
+#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
+inline vr::GamePicture gamePicture; // the rig has its own clock with all parts
+#endif
 // How many indices of a draw go on to the card. All of them, except for the
 // spared parts of a spare picture in the test rig (SparePicture.h).
 inline UINT passed([[maybe_unused]] ID3D11DeviceContext* c,UINT n,[[maybe_unused]] UINT copies=0) noexcept {
@@ -400,6 +404,8 @@ inline UINT passed([[maybe_unused]] ID3D11DeviceContext* c,UINT n,[[maybe_unused
         if(phase!=Phase::Off) spare.full(); // a captured picture is never spare
         if(spare.skips(c,n,copies,!copies && n==4 && linearDepth(c))) return 0;
     }
+#elif defined(GW2VR_LAB)
+    if(n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread) gamePicture.draw(c);
 #endif
     return n;
 }
@@ -621,6 +627,9 @@ inline std::string report() {
 }
 inline void release() {
     std::lock_guard guard(shadersLock);
+#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
+    gamePicture.reset();
+#endif
     for(size_t i=0; i<used; ++i) accepted[i].Reset();
     used=0;
     probe=vr::DrawCensus{};

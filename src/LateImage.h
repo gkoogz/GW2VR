@@ -1,4 +1,5 @@
 #pragma once
+#include "CardTime.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
 #include <algorithm>
@@ -104,8 +105,12 @@ public:
     // the new order gains nothing: the driver keeps commands until told.
     template<class Take> static auto handOver(ID3D11DeviceContext* world,Take&& take) {
         world->OMSetRenderTargets(0,nullptr,nullptr);
+        CardStamps::beforeImage(); // still the world's, so it goes with the flush
         world->Flush();
-        return take();
+        CardStamps::handed();
+        auto got=take();
+        CardStamps::afterImage();
+        return got;
     }
 };
 } // namespace vr
