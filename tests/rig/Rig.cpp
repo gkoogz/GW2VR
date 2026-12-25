@@ -531,6 +531,7 @@ void writeTake() {
             for(double v:m.head) std::fprintf(text," %.5f",v);
             for(float v:m.drawn.eye) std::fprintf(text," %.9g",v);
             for(float v:m.drawn.camera) std::fprintf(text," %.9g",v);
+            for(float v:m.drawn.fit) std::fprintf(text," %.9g",v);
             std::fputc('\n',text);
         }
     } else ++failed;
