@@ -55,6 +55,13 @@ inline LiveSwitch halfShadow{"half-shadow"};
 // On: beyond 140 m hidden places get the light of their neighbours, as before
 // true-light (TrueLight.hlsli). Off: the sum of lamps and sun at any distance.
 inline LiveSwitch nearLight{"near-light"};
+// On: where the game's four texels around a pixel all lie on its surface, the card
+// filters them in one read. Off: eight reads for every pixel. The same picture but
+// for rounding, and for pixels up to 1.14 texels wide, which are filtered as one.
+inline LiveSwitch wholeSamples{"whole-samples"};
+// On: the texture inside one of the game's texels is averaged from eight reads.
+// Off: from twelve.
+inline LiveSwitch fewerFineReads{"fewer-fine-reads"};
 // Rig only. Off: paints where the light of each place comes from.
 inline LiveSwitch plainLight{"plain-light"};
 } // namespace vr::switches
