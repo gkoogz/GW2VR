@@ -369,6 +369,31 @@ inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int w
     if(!hud || !hud->current(now,input.generation))return PointerRoute::FromOverlay;
     return hud->over(u,v)==HudPlane::None ? PointerRoute::World:PointerRoute::Panel;
 }
+// Why that was Panel, for the log only, asked once per key that went there:
+// 1 a click on the interface there a moment ago, 2 a dialog is open, 3 the
+// interface is drawn at that pixel, 4 a faint cover on or around it, 5 a
+// gap walled in by interface on all four sides. 0: no longer known.
+inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGLONG now) noexcept {
+    RECT r{};
+    if(!GetClientRect(w,&r) || r.right<=0 || r.bottom<=0)return 0;
+    const float u=(client.x+.5f)/r.right,v=(client.y+.5f)/r.bottom;
+    const auto click=clickAnchor.load();
+    if(click.panel && click.live(input,now) && std::abs(u*r.right-click.client.x-.5f)<=ClickAnchor::radius &&
+       std::abs(v*r.bottom-click.client.y-.5f)<=ClickAnchor::radius)return 1;
+    const auto hud=std::atomic_load(&pointerHud);
+    if(!hud || !(u>=0 && u<1 && v>=0 && v<1))return 0;
+    if(hud->modal)return 2;
+    const unsigned cw=(hud->width+3)/4,ch=(hud->height+3)/4;
+    if(!cw || !ch || hud->coverage.size()!=size_t(cw)*ch)return 0;
+    const unsigned px=std::min(unsigned(u*hud->width),hud->width-1)/4,py=std::min(unsigned(v*hud->height),hud->height-1)/4;
+    const unsigned middle=hud->coverage[size_t(py)*cw+px];
+    if(middle&0x40)return 3;
+    if(middle&0x80)return 5;
+    unsigned total=0,n=0;
+    for(unsigned j=py?py-1:0;j<std::min(py+2,ch);++j)
+        for(unsigned i=px?px-1:0;i<std::min(px+2,cw);++i) {total+=hud->coverage[size_t(j)*cw+i]&31;++n;}
+    return (middle&31)>=6 || total>=6*n ? 4:5;
+}
 // GW2 picks from the last free pointer move. Button events are used
 // separately for travel/capture. Rewriting either button (even when both
 // are rewritten identically) can turn a valid click into a rejected drag.
@@ -1881,7 +1906,10 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
         // A held key goes out with a newer pixel than this one.
         if(!wait)castView=CastView{id,ground.source,{ground.local[0],ground.local[1],ground.local[2]}};
     }
-    if(!world.generation)++actions.panels;
+    if(!world.generation) {
+        ++actions.panels;
+        if(event.message==WM_KEYDOWN)++actions.panelWhy[panelReason(w,client,input,now)];
+    }
     if(world.source==AimSource::Presented)++actions.presented;
     if(queuedMotion && !owned)invalidateOrbit();
     if(!refresh)return false;

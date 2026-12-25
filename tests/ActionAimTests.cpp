@@ -147,8 +147,12 @@ int main(){
         REQUIRE(same(p,pick)==panel);
         camera();
         REQUIRE(restorePosition(place(other).x,place(other).y));
+        const unsigned edges=actions.panels,faint=actions.panelWhy[4];
         key('E');key('W');key('E',true);key('W',true);
         auto messagesOut=drain();
+        // The log's "panel" counts edges, and says once per key why the
+        // interface took it: here an even, faint cover and no ink.
+        REQUIRE(actions.panelWhy[4]-faint==unsigned(panel) && (actions.panels-edges>0)==panel);
         REQUIRE(messagesOut.size()==6 && messagesOut[0].message==WM_LBUTTONUP &&
                 messagesOut[1].message==WM_MOUSEMOVE && messagesOut[1].lParam==coords(pick));
         for(int n=0;n<4;++n) {
