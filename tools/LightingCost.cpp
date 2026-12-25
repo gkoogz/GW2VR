@@ -55,7 +55,7 @@ struct Cost {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
-    ComPtr<ID3D11Query> interval,stamp[4],part[8];
+    ComPtr<ID3D11Query> interval,stamp[5],part[8];
     LitStereo candidate;
     std::unique_ptr<LitStereo> general;
     LevelRim rim;
@@ -323,6 +323,7 @@ struct Cost {
                 ctx->End(stamp[2].Get());
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
                 ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                ctx->End(stamp[4].Get()); // the copies are the tool's, not the eye's
                 light.selectCover(1,cover);
                 require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
                     depthTarget.Get(),true,1,layer),"second eye");
@@ -360,10 +361,10 @@ struct Cost {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
             require(ctx->GetData(interval.Get(),&freq,sizeof(freq),0)==S_OK && !freq.Disjoint && freq.Frequency,
                     "unreliable GPU clock");
-            UINT64 t[4]{};
-            for(unsigned k=0;k<4;++k)
+            UINT64 t[5]{};
+            for(unsigned k=0;k<5;++k)
                 require(ctx->GetData(stamp[k].Get(),&t[k],sizeof(t[k]),0)==S_OK,"missing GPU timestamp");
-            require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[3],"nonmonotonic GPU clock");
+            require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[4] && t[4]<=t[3],"nonmonotonic GPU clock");
             const double scale=1000./double(freq.Frequency);
             if(parts) {
                 UINT64 last=t[1];
@@ -377,7 +378,7 @@ struct Cost {
                 std::fprintf(stderr," %.4f\n",double(t[2]-last)*scale);
             }
             std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
-                        double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
+                        double(t[2]-t[1])*scale,double(t[3]-t[4])*scale);
         }
         // GW2VR_COST_HASH: one line on stderr that names the lit picture of
         // the last eye, so that two builds or two switch states can be
