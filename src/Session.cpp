@@ -10,7 +10,6 @@
 #include "host/SystemD3D.h"
 #include "ConeShade.h"
 #include "FocusNotice.h"
-#include "GreenGuard.h"
 #ifdef GW2VR_SIM
 #include "ProbeEyes.h"
 #elif defined(GW2VR_LAB)
@@ -208,17 +207,10 @@ struct Runtime {
     bool homeShown{};
     const wchar_t* homeKey() const noexcept {return homeShown && !homeName.empty()?homeName.c_str():nullptr;}
     bool noticeDone{}; // in this eye already, behind the windows
+    // The last thing drawn into an eye, once per eye of every True VR pair.
     void drawNotice(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
         if(!std::exchange(noticeDone,false) && notice.visible() && noticePainter.init(device.Get(),homeKey()))
             noticePainter.draw(ctx.Get(),rt,w,h,seat,s.worldScale,notice.picture());
-    }
-    // The last things drawn into an eye, once per eye of every True VR pair.
-    GreenGuard greens;
-    void finishEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
-        drawNotice(rt,w,h,seat,s);
-        // Only while this very pair asks for the headset's cameras.
-        if(deskAsked && deskWindow.shown())greens.draw(device.Get(),ctx.Get(),rt,w,h,.01f*s.keyboardGreens);
-        else if(!s.keyboard)greens.rest();
     }
     void placeNotice(const Eye& left,const Eye& right,const Settings& s,XrTime when,uint64_t now) {
 #ifdef GW2VR_PANES
@@ -779,7 +771,7 @@ struct Runtime {
                     foreground(rt,w,h,desk[i],settings,stage,settings.menus);
                     openDesk(rt,w,h,desk[i],settings);
                 }
-                finishEye(rt,w,h,desk[i],settings);
+                drawNotice(rt,w,h,desk[i],settings);
             });
             submitEye(views[i],poses[i],target);
         }
@@ -873,7 +865,7 @@ struct Runtime {
                     foreground(rt,w,h,seats[i],settings,stage,false);
                     openDesk(rt,w,h,seats[i],settings);
                 }
-                finishEye(rt,w,h,seats[i],settings);
+                drawNotice(rt,w,h,seats[i],settings);
             });
             submitEye(views[i],poses[i],target);
         }
@@ -1083,7 +1075,7 @@ struct Runtime {
                             materialEyes.point(ctx.Get(),rt,w,h,materialEyes.placed(i),i,aimed,side,&overlay,&recordedEye,
                                                settings.worldScale,shown,true);
                         });
-                        finishEye(rt,w,h,recordedEye,settings);
+                        drawNotice(rt,w,h,recordedEye,settings);
                         return;
                     }
 #endif
@@ -1092,7 +1084,7 @@ struct Runtime {
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     foreground(rt,w,h,recordedEye,settings,stage,settings.menus);
                     openDesk(rt,w,h,recordedEye,settings);
-                    finishEye(rt,w,h,recordedEye,settings);
+                    drawNotice(rt,w,h,recordedEye,settings);
                     return;
                 }
 #endif

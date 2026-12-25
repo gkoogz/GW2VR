@@ -408,10 +408,6 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
             k.depth=deep;
             out.changed=true;
         }
-        out.changed|=slide("Keep greens",s.keyboardGreens,0.f,100.f,"%.0f%%",
-            "Steam Link shows the headset's cameras in place of a key colour, green unless you changed it, so greens turn grey while the window is open. "
-            "This moves them towards yellow or cyan for as long as it is open. "
-            "The better cure is in SteamVR: Per-Application Video Settings, Guild Wars 2, Chroma Key. With another key colour set this to 0.");
         if(!s.keyboardAuto && ImGui::SmallButton("Reset keyboard window")) {k={};out.changed=true;}
     }
     section("VR icon");
