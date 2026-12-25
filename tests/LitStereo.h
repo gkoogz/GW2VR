@@ -53,6 +53,14 @@ struct ShineInput {
     ID3D11ShaderResourceView *light{},*normals{};
     LightField field{};
     LightField::Row center{};
+    // What it takes to work out the light of places the game does not show.
+    std::shared_ptr<const NormalTicket> lamps;
+    ID3D11ShaderResourceView* shadow{};
+    ShineInput with(std::shared_ptr<const NormalTicket> records,ID3D11ShaderResourceView* map) const {
+        auto r=*this;
+        r.lamps=std::move(records);r.shadow=map;
+        return r;
+    }
     bool valid(float x,float y) const noexcept {
         return light && normals && field.fits(x,y) && center[3]>0 && center[3]<=1 &&
                LightField::dot(center,center)>.01f && LightField::dot(center,center)<10000;
@@ -236,12 +244,27 @@ private:
         bool separated=true;
         ComPtr<ID3D11ShaderResourceView> neutral;
         ComPtr<ID3D11ShaderResourceView> steady; // the picture sharpened for the steady filter
+        bool trueLight{}; // measured against the light of the game's own lamps
         bool belongsTo(const Sample& scene) const noexcept {
             return separated==scene.separated && world && world==scene.world && depth && depth==scene.depth &&
                    sameCapture(info,scene.info);
         }
         bool matches(const Sample& scene) const noexcept {return scene.separated && belongsTo(scene);}
     } reference_;
+    struct TrueLight {
+        // As TrueLight.hlsli reads it.
+        struct Constants {
+            float right[4]{},up[4]{},forward[4]{},camera[4]{},sky[3][4]{};
+            float sun[4]{},colour[4]{},ray[4]{},cascade[12][4]{},centre[4][4]{},reach[4]{},bias[4]{},spread[4]{},grid[2][4]{};
+        };
+        static_assert(sizeof(Constants)==31*16);
+        static constexpr unsigned cells=32*32*16;
+        ComPtr<ID3D11Buffer> constants,lamps,cellBuffer;
+        ComPtr<ID3D11ShaderResourceView> lampView,cellView,shadow;
+        ComPtr<ID3D11SamplerState> compare;
+        std::vector<std::array<uint32_t,4>> masks;
+        bool attempted{},last{};
+    } true_;
     struct Steady {
         ComPtr<ID3D11ComputeShader> make;
         ComPtr<ID3D11ShaderResourceView> view;
@@ -2216,6 +2239,7 @@ float3 fieldRay(float2 cell) {
     return float3(((cell+.5)/fieldSize()-.5)*float2(2,-2)*lens,-1);
 }
 )hlsl"
+#include "TrueLight.hlsli"
 #include "PlaneLight.hlsli"
 R"hlsl(
 struct LightingFit {
@@ -2286,6 +2310,8 @@ LightingFit measureGain(float4 p:SV_Position) {
         float3 raw=eyeMaterial.Load(int3(dst,0)).rgb;
         if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
         float3 lit=linearColor(src);
+        // The game's own light here, bumps, soft shadows and all.
+        [branch] if(lightKnown()) raw=underLight(raw,trueSeen.Load(int3(at,0)).rgb);
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
         meanRaw+=raw; meanScene+=lit;
         rawEnergy+=dot(raw,raw);
@@ -3145,7 +3171,7 @@ R"hlsl(
         [branch] if(independent && keepReuse>0 && (!matched || coarse>0 || margin<.035))
             then=recallLight(r.hit,dot(abs(r.slope),1));
         [branch] if(then.a>0) {
-            extension=lightBy(eyeMaterial.Load(int3(at,0)).rgb,then.rgb);
+            extension=lightBy(plainAt(r,at),then.rgb);
             keptWhy=float3(saturate((then.a-.01)/.99),0,0);
             if(!matched) return float4(extension,1);
         } else if(!matched || coarse>0 || margin<.035) {
@@ -3154,7 +3180,7 @@ R"hlsl(
             // Left for the second pass, where these pixels fill their batches.
             if(inside(uv) && !matched) {discard;return 0;}
 #endif
-            extension=relight(r,eyeMaterial.Load(int3(at,0)).rgb,matched,supported);
+            extension=relight(r,plainAt(r,at),matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
                 float4 limits;
                 float4 air=distantLight(r.hit,limits);
@@ -3177,7 +3203,7 @@ R"hlsl(
             [branch] if(independent && inside(uv) && !matched && sourceZ*zFar<centerZ)
                 extension=saturate(joinMeasured(at,d,r,uv,z,dz,eyeMaterial.Load(int3(at,0)).rgb,extension));
         }
-        if(!inside(uv)) return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0,false):extension,1);
+        if(!inside(uv)) return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
     }
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
@@ -3190,7 +3216,7 @@ R"hlsl(
         if(known.w>0) {
             [branch] if(r.detail>0) known.rgb=saturate(known.rgb*fineTexture(at,d,r));
             known.rgb=lerp(known.rgb,extension,coarse);
-            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,known.rgb,1-coarse,true):known.rgb,1);
+            return float4(independent?rememberLight(r,at,known.rgb,1-coarse,true):known.rgb,1);
         }
     }
     if(!matched) {
@@ -3272,7 +3298,7 @@ R"hlsl(
         // Without a neutral measurement retain the conservative bound
         // on the old eye-only estimate. Never transfer mismatched colour.
         if(independent || (carry && sourceZ>0 && sourceZ*zFar<z*1.07))
-            return float4(independent?rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,extension,0,false):extension,1);
+            return float4(independent?rememberLight(r,at,extension,0,false):extension,1);
         return unmatched(int2(p.xy),local,d);
     }
     // Check depth and transparent ownership for every source texel.
@@ -3305,7 +3331,7 @@ R"hlsl(
                     coarse*=1-whole*smoothstep(.08,.25,max(gap.r,max(gap.g,gap.b)));
                 }
                 rgb=lerp(extension,rgb,edgeBlend*(1-coarse));
-                if(independent) rgb=rememberLight(r,eyeMaterial.Load(int3(at,0)).rgb,rgb,edgeBlend*(1-coarse),false);
+                if(independent) rgb=rememberLight(r,at,rgb,edgeBlend*(1-coarse),false);
             }
             else alpha=edgeBlend;
         }
@@ -3985,6 +4011,103 @@ private:
         frame.observerLight=true;
         return true;
     }
+    bool prepareTrueLight() noexcept {
+        auto& t=true_;
+        if(t.attempted) return t.compare!=nullptr;
+        t.attempted=true;
+        try {
+            t.masks.resize(2*TrueLight::cells);
+            D3D11_BUFFER_DESC b{};
+            b.ByteWidth=sizeof(TrueLight::Constants);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            check(device_->CreateBuffer(&b,nullptr,&t.constants),"True light constants");
+            b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+            b.StructureByteStride=sizeof(Lamp);b.ByteWidth=sizeof(Lamp)*NormalTicket::maxLamps;
+            check(device_->CreateBuffer(&b,nullptr,&t.lamps),"Lamps");
+            b.StructureByteStride=16;b.ByteWidth=16*2*TrueLight::cells;
+            check(device_->CreateBuffer(&b,nullptr,&t.cellBuffer),"Lamp cells");
+            check(device_->CreateShaderResourceView(t.lamps.Get(),nullptr,&t.lampView),"Lamps");
+            check(device_->CreateShaderResourceView(t.cellBuffer.Get(),nullptr,&t.cellView),"Lamp cells");
+            D3D11_SAMPLER_DESC s{};
+            s.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+            s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+            s.ComparisonFunc=D3D11_COMPARISON_LESS_EQUAL;s.MaxLOD=D3D11_FLOAT32_MAX;s.MaxAnisotropy=1;
+            check(device_->CreateSamplerState(&s,&t.compare),"Shadow comparison");
+        } catch(...) {t=TrueLight{};t.attempted=true;}
+        return t.compare!=nullptr;
+    }
+    // The lamps, the sun and the sky of this scene, for both eyes.
+    bool loadTrueLight(ID3D11DeviceContext* ctx,const Sample& frame,const ShineInput& sample) {
+        const auto& f=frame.info;
+        if(!switches::trueLight.on() || !sample.lamps || !sample.lamps->sunKnown || !sample.lamps->lampsKnown ||
+           !sample.valid(f.lens.tanX,f.lens.tanY) || !planes_.valid ||
+           format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) return false;
+        const auto& t=*sample.lamps;
+        const auto& s=t.sun;
+        const float scale=s[0][0];
+        TrueLight::Constants c;
+        auto row=[](float (&to)[4],const LightField::Row& from) {std::copy(from.begin(),from.end(),to);};
+        row(c.right,sample.field.right);row(c.up,sample.field.up);row(c.forward,sample.field.forward);
+        c.right[3]=39.3700787f;c.up[3]=sample.center[3];c.forward[3]=1;
+        row(c.camera,s[13]);c.camera[3]=float(t.lamps.size());
+        for(int i=0;i<3;++i) {row(c.sky[i],s[50+i]);for(auto& v:c.sky[i]) v*=scale;}
+        row(c.sun,s[53]);row(c.colour,s[54]);for(auto& v:c.colour) v*=scale;
+        row(c.ray,s[55]);
+        // Only maps this shader can address. Without them the sun has no shadows
+        // where the game's camera does not look, as the carried ratio then says.
+        const float cascades=s[14][1];
+        const bool shadows=sample.shadow && cascades>=1 && cascades<=4 && cascades==std::floor(cascades);
+        for(int i=0;i<4 && shadows && i<int(cascades);++i) {
+            for(int k=0;k<3;++k) row(c.cascade[3*i+k],s[16+4*i+k]);
+            row(c.centre[i],s[32+i]);
+            c.reach[i]=s[15][i];c.bias[i]=s[4][i];
+        }
+        c.spread[0]=s[14][2]*1.723f;c.spread[1]=s[14][3]*1.723f;
+        c.spread[2]=shadows?cascades:0;c.spread[3]=shadows?1.f:0.f;
+        std::fill(true_.masks.begin(),true_.masks.end(),std::array<uint32_t,4>{});
+        for(int g=0;g<2;++g) {
+            const float size=g?640.f:160.f,half[]{16*size,16*size,8*size};
+            for(int i=0;i<3;++i) c.grid[g][i]=(std::floor(c.camera[i]/size))*size-half[i];
+            c.grid[g][3]=size;
+            for(size_t l=0;l<t.lamps.size();++l) {
+                const auto& lamp=t.lamps[l];
+                int lo[3],hi[3];
+                constexpr int sides[]{32,32,16};
+                for(int i=0;i<3;++i) {
+                    lo[i]=int(std::clamp(std::floor((lamp.position[i]-lamp.reach-c.grid[g][i])/size),0.f,float(sides[i])));
+                    hi[i]=int(std::clamp(std::floor((lamp.position[i]+lamp.reach-c.grid[g][i])/size),-1.f,float(sides[i]-1)));
+                }
+                for(int z=lo[2];z<=hi[2];++z) for(int y=lo[1];y<=hi[1];++y) for(int x=lo[0];x<=hi[0];++x) {
+                    const int at[]{x,y,z};
+                    float away=0;
+                    for(int i=0;i<3;++i) {
+                        const float a=c.grid[g][i]+at[i]*size,d=std::max({a-lamp.position[i],lamp.position[i]-a-size,0.f});
+                        away+=d*d;
+                    }
+                    if(away<lamp.reach*lamp.reach)
+                        true_.masks[g*TrueLight::cells+x+32*(y+32*z)][l>>5]|=1u<<(l&31);
+                }
+            }
+        }
+        ctx->UpdateSubresource(true_.constants.Get(),0,nullptr,&c,0,0);
+        ctx->UpdateSubresource(true_.cellBuffer.Get(),0,nullptr,true_.masks.data(),0,0);
+        if(!t.lamps.empty()) {
+            auto lamps=t.lamps;
+            for(auto& l:lamps) for(auto& v:l.color) v*=scale;
+            const D3D11_BOX box{0,0,0,UINT(lamps.size()*sizeof(Lamp)),1,1};
+            ctx->UpdateSubresource(true_.lamps.Get(),0,&box,lamps.data(),0,0);
+        }
+        true_.shadow=shadows?sample.shadow:nullptr;
+        return true;
+    }
+    void bindTrueLight(ID3D11DeviceContext* ctx,bool on,ID3D11ShaderResourceView* seen=nullptr) const {
+        ID3D11Buffer* buffer=on?true_.constants.Get():nullptr;
+        ID3D11ShaderResourceView* views[]{on?true_.lampView.Get():nullptr,on?true_.cellView.Get():nullptr,
+                                          on?true_.shadow.Get():nullptr,seen};
+        ID3D11SamplerState* compare=on?true_.compare.Get():nullptr;
+        ctx->PSSetConstantBuffers(6,1,&buffer);
+        ctx->PSSetShaderResources(42,4,views);
+        ctx->PSSetSamplers(11,1,&compare);
+    }
     // One picture for both eyes and every pair of a scene.
     ID3D11ShaderResourceView* steadyPicture(ID3D11DeviceContext* ctx,const Sample& frame) {
         const auto& f=frame.info;
@@ -4073,11 +4196,20 @@ public:
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
         adaptLight(ctx,frame,z,sample);
         lab::passMark(1);
+        const bool lamps=loadTrueLight(ctx,frame,sample);
+        if(lamps!=true_.last) {
+            // Ratios to the one and to the other material do not mix.
+            archive_.invalidate();
+            for(auto& side:memory_.side) side.known=false;
+            true_.last=lamps;
+        }
+        if(lamps) bindTrueLight(ctx,true,sample.light);
         ID3D11ShaderResourceView* input[]{frame.world.Get(),frame.depth.Get(),z};
         ID3D11ShaderResourceView* none[3]{};
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         measure(ctx);
+        if(lamps) bindTrueLight(ctx,false);
         lab::passMark(2);
         ctx->PSSetShaderResources(0,3,none);
         ctx->PSSetShaderResources(10,1,none);
@@ -4096,6 +4228,7 @@ public:
             ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
             reference_.steady=steadyPicture(ctx,frame);
         }
+        reference_.trueLight=lamps;
         // Keep the alias tied to the exact source reference. Never use a
         // decoded SRV from the previous packet after a format or map change.
         if(worldFormat==DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -5249,6 +5382,7 @@ public:
             if(!known) {kept={};leave=true;}
             kept.reuse=leave?0.f:1.f;
             kept.spare[0]=switches::plainLight.on()?0.f:1.f;
+            kept.spare[1]=1;
             ctx->UpdateSubresource(memory_.constants.Get(),0,nullptr,&kept,0,0);
             ctx->PSSetConstantBuffers(1,1,memory_.constants.GetAddressOf());
             const auto& side=memory_.side[eyeIndex];
@@ -5273,6 +5407,8 @@ public:
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
         if(decoded) ctx->PSSetShaderResources(25,1,reference_.decoded.GetAddressOf());
         if(steady) ctx->PSSetShaderResources(41,1,reference_.steady.GetAddressOf());
+        const bool lamps=planes && reference_.trueLight;
+        if(lamps) bindTrueLight(ctx,true);
         // A scene without a draw that reads the picture behind it (no water,
         // no glass) is lit by the general program: two passes there as well.
         // Only where the leading pass can leave a pixel on purpose (flag 512).
@@ -5353,6 +5489,7 @@ public:
         }
         if(decoded) ctx->PSSetShaderResources(25,1,none);
         if(steady) ctx->PSSetShaderResources(41,1,none);
+        if(lamps) bindTrueLight(ctx,false);
         if(carryLight) ctx->PSSetShaderResources(13,4,none);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,none);
         if(dome_.active) ctx->PSSetShaderResources(6,1,none);

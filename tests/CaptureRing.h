@@ -209,6 +209,7 @@ public:
         front_->onBlend(c,rt,z,w,h);
     }
     void directional(ID3D11DeviceContext* c,UINT w,UINT h) {front_->directional(c,w,h);}
+    void lamp(ID3D11DeviceContext* c) {front_->lamp(c);}
     template<class... Args> void captureSurface(Args&&... args) {front_->captureSurface(std::forward<Args>(args)...);}
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
     template<class... Args> void sampleShadow(Args&&... args) {front_->sampleShadow(std::forward<Args>(args)...);}

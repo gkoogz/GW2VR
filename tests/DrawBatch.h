@@ -1225,6 +1225,7 @@ public:
         return true;
     }
     void directional(ID3D11DeviceContext* c,UINT w,UINT h) {materials_.observeLight(c,w,h);}
+    void lamp(ID3D11DeviceContext* c) {materials_.observeLamp(c);}
     void pixel(ID3D11PixelShader* ps,const void* src,SIZE_T len) { materials_.program(ps,src,len); }
     ~DrawBatch(){ join(); }
     static constexpr bool programFits(size_t count,size_t used,size_t incoming) noexcept {

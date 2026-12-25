@@ -19,4 +19,16 @@ public:
     ID3D11Texture2D* original() const noexcept {return input_.Get();}
     ID3D11Texture2D* convert(ID3D11DeviceContext*) const noexcept;
 };
+// The sun's shadow maps, side by side in one depth atlas. Read once after the
+// completed world, from the game's own view, before the next frame redraws it.
+class SunShadow {
+    template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    Ptr<ID3D11Texture2D> output_;
+    Ptr<ID3D11UnorderedAccessView> write_;
+    Ptr<ID3D11ComputeShader> shader_;
+    UINT width_{},height_{};
+public:
+    static bool usable(ID3D11ShaderResourceView*) noexcept;
+    ID3D11Texture2D* convert(ID3D11DeviceContext*,ID3D11ShaderResourceView*) noexcept;
+};
 } // namespace vr

@@ -310,8 +310,11 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         // A mark that writes depth (rig switch) is carried by the game's own
         // paint: the solid and the see-through route must not take it too.
         if(batch.writingMark()) return true;
-        if(n==3 && !copies && !afterOpaque) {
-            try { batch.directional(c,width,height); } catch(...) { ++captureErrors; }
+        if(!copies && !afterOpaque) {
+            try {
+                batch.lamp(c);
+                if(n==3) batch.directional(c,width,height);
+            } catch(...) { ++captureErrors; }
         }
 #endif
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))

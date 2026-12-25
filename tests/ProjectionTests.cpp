@@ -6,6 +6,7 @@
 #include "TestDevice.h"
 #include "good_render.h"
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <vector>
 
@@ -17,12 +18,28 @@ void expect(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+// The game hands over a picture every frame. A single one can expire before
+// slow software rendering takes it, and nothing would ever follow it.
+std::function<void()> again;
 template<class Predicate>
 void waitFor(Session& session, Predicate ready, const char* message) {
     const auto deadline = GetTickCount64() + 5000;
+    auto next = GetTickCount64() + 100;
     while (!ready()) {
+        if (again && GetTickCount64() >= next) {
+            again();
+            next = GetTickCount64() + 100;
+        }
         const auto status = session.status();
         if (status.error) throw std::runtime_error(status.message);
+        if(GetTickCount64() >= deadline) {
+            const auto f=fake::lastFrame();
+            std::printf("Waited in vain. Projected %d, heading %d, remembered %u, coverage %.3f, frames %u (empty %u, projected %u), "
+                        "pictures refused %u, last layer %d token %llu lit %.3f. %s\n",int(status.projected),int(status.headingActive),
+                        unsigned(status.remembered),status.coverage,unsigned(fake::frames()),unsigned(fake::emptyFrames()),
+                        unsigned(fake::projectionFrames()),unsigned(session.bridge.skipped),int(f.layer),
+                        static_cast<unsigned long long>(f.token),f.lit,status.message.c_str());
+        }
         expect(fake::valid() && session.active() && GetTickCount64() < deadline, message);
         Sleep(2);
     }
@@ -39,6 +56,7 @@ fake::Frame observe(Session& session, fake::Head head, fake::Layer expected) {
 }
 
 void stop(Session& session) {
+    again = nullptr;
     session.requestStop();
     session.join();
     expect(!session.active() && !session.status().error && fake::valid() && fake::clean(),
@@ -94,10 +112,13 @@ struct Source {
     }
 
     void publish(Session& session, bool withDepth) {
-        waitFor(session, [&] {
+        again = nullptr;
+        const auto send = [this, &session, withDepth] {
             if (withDepth) session.bridge.onWorld(moment);
             return session.bridge.publish(color.Get(), -1, -1);
-        }, "game frame not accepted");
+        };
+        waitFor(session, send, "game frame not accepted");
+        again = send;
     }
 };
 
@@ -175,6 +196,7 @@ void stabilized(LUID id,Source& source) {
     session.configure(s);
     source.publish(session,true);
     waitFor(session,[&]{return session.status().remembered==1;},"history not restored");
+    again=nullptr; // the game stalls
     waitFor(session,[&]{
         const auto st=session.status();
         return !st.projected && !st.headingActive && !st.remembered && fake::emptyFrames()>0;
@@ -306,6 +328,9 @@ void compareModes(LUID id, ID3D11Device* device, ID3D11DeviceContext* ctx) {
 } // namespace
 
 int main(int argc,char** argv) try {
+    // Software rendering shares one processor with this thread, which stands
+    // in for the game. Below the session's priority it can starve for seconds.
+    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_HIGHEST);
     const bool warp=vr::test::software(argc,argv);
     vr::ComPtr<ID3D11Device> device;
     vr::ComPtr<ID3D11DeviceContext> ctx;

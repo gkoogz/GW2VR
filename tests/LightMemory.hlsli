@@ -49,11 +49,23 @@ float4 recallLight(float3 hit,float slack) {
     recalledInside=total>.12 ? within/total : 0;
     return total>.12 ? sum/total : 0;
 }
+// This eye's plain material, under the lamps and the sun of the game where
+// their records are known. Only for pixels that need an estimate.
+static float3 plainKnown=-1;
+float3 plainAt(Receiver r,int2 at) {
+    [branch] if(plainKnown.x<0) {
+        plainKnown=max(0,eyeMaterial.Load(int3(at,0)).rgb);
+        [branch] if(lightKnown()) plainKnown=underLight(plainKnown,trueLight(r.hit,r.normal));
+    }
+    return plainKnown;
+}
 float3 lightBy(float3 raw,float3 ratio) {return saturate((max(raw,0)+.006)*exp2(ratio)-.006);}
 // `shown`: how surely the game's picture gave `lit`, now or in the last
 // moments (`late`). A picture of another moment has finer detail than the
 // memory, which would come and go with it: it only teaches the memory.
-float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
+float3 rememberLight(Receiver r,int2 at,float3 lit,float shown,bool late) {
+    [branch] if(keepSpare.y<=0) return lit;
+    float3 raw=plainAt(r,at);
     float3 now=lightRatio(raw,lit);
     float4 then=recallLight(r.hit,dot(abs(r.slope),1));
     keptWhy=float3(saturate((then.a-.01)/.99),late?0:shown,late?shown:recalledInside);
