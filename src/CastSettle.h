@@ -14,7 +14,11 @@ public:
     // The game's camera glides on after our drag has ended. Wait until it is
     // reported at rest, at most this long, then send whatever it does.
     static constexpr ULONGLONG rest=100;
+#ifdef GW2VR_RIG
+    static constexpr ULONGLONG limit=900;
+#else
     static constexpr ULONGLONG limit=220;
+#endif
     PresentedPick point{};  // the ground under the ring at the key press
     MSG hover{};
     ULONGLONG due{};        // nonzero while waiting for the frame

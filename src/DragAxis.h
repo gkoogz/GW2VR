@@ -866,7 +866,13 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
     lastPickFrame=usable?now:0;
     if(const auto cast=settleDue.load();cast && window) {
         // Two steps, never both for one frame: the pixel, then the key.
+#ifdef GW2VR_RIG
+        static ULONGLONG which=0;static int left=0;
+        if(settleSent && which!=cast) {which=cast;left=rigtrace::waitFrames();}
+        if(settleSent) {if(--left<=0)PostMessageW(window,gazeMessage,castPicked,LPARAM(cast));}
+#else
         if(settleSent)PostMessageW(window,gazeMessage,castPicked,LPARAM(cast));
+#endif
         else if(cameraRests || now-cast>=CastSettle::rest)PostMessageW(window,gazeMessage,finishCast,LPARAM(cast));
     }
     const auto due=pickDue.load();
