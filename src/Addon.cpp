@@ -87,6 +87,33 @@ struct Addon {
                  c.ready,c.bars,c.attached,c.digits,c.numbers,c.placedDigits);
         api->Log(LOGL_INFO,title,msg);
     }
+#if defined(GW2VR_LAB) && defined(GW2VR_RIG)
+    // The last thing in a picture of the game: is the next one needed in full
+    // (tests/SparePicture.h), and is it this one's turn yet?
+    void nextPicture() {
+        auto* ctx=drawsurvey::arming.load();
+        if(ctx && GetCurrentThreadId()!=drawsurvey::renderThread) return;
+        auto& c=labControl;
+        const auto* nexus=static_cast<const NexusLinkData_t*>(api->DataLink_Get ? api->DataLink_Get(DL_NEXUS_LINK):nullptr);
+        SparePicture::Now now;
+        now.world=ctx && xr.capturing() && settings.immersive && c.walking() && c.currentPair() && xr.status().projected &&
+            nexus && nexus->IsGameplay && GetTickCount64()-c.lastWorld<400;
+        now.paused=c.mapPaused || c.parked || c.pendingStart || c.changes.load() || c.mountChanged || lab::failed.load() || c.overlayThisPost;
+        now.learning=c.captures<=4 || c.learnNext || c.scanning() || c.request || drawsurvey::batch.missingCalibration();
+        now.menu=visible;
+        HWND game=nullptr;
+        DXGI_SWAP_CHAIN_DESC d{};
+        if(api->SwapChain && SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&d))) game=d.OutputWindow;
+        now.focus=game && game==GetForegroundWindow();
+        now.armed=drawsurvey::phase!=drawsurvey::Phase::Off || drawsurvey::afterOpaque;
+        now.waiting=c.waiting;
+        now.ms=GetTickCount64();now.earliest=c.earliest;
+        // A late start would capture a picture whose shadows were left out.
+        if(drawsurvey::spare.begin(ctx,now,drawsurvey::width,drawsurvey::height)) drawsurvey::retry=nullptr;
+        const bool play=now.world && !now.paused && !now.menu && now.focus;
+        drawsurvey::spare.held(drawsurvey::gameCap.hold(play?GameCap::period():0));
+    }
+#endif
     bool wantsHud() const {
 #if defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_LOCAL_UI_CHECK)
         // Default audits must never record a chat panel or a name.
@@ -674,6 +701,9 @@ struct Addon {
                 windowStats.gpuSamples,windowStats.averageGpu,windowStats.maxGpu,windowStats.gpuOver,windowStats.imports,
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
+#ifdef GW2VR_RIG
+            api->Log(LOGL_INFO,title,drawsurvey::spare.report(queryobserver::report()).c_str());
+#endif
             const auto flow=scenePipeline.take();
             std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u, of that the builder %.2f/%.2f.",
                 windowStats.serial,drawsurvey::batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
@@ -1770,6 +1800,10 @@ void world(const good_render::Moment* moment) {
     // Seen before any check of the world, for the game phase only.
     if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;
     else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;
+#if defined(GW2VR_LAB) && defined(GW2VR_RIG)
+    if(moment->context && moment->context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread && !drawsurvey::inDraw)
+        drawsurvey::spare.moment(moment->context,unsigned(moment->moment));
+#endif
 #ifdef GW2VR_LAB
     if(!a.labControl.acceptsWorld(*moment)) return;
     if(moment->map)
@@ -1801,6 +1835,9 @@ void world(const good_render::Moment* moment) {
         if (moment->moment == good_render::MOMENT_WORLD_FINISHED &&
             a.settings.wantsDepth() && a.xr.capturing()) {
 #ifdef GW2VR_LAB
+#ifdef GW2VR_RIG
+            if(!drawsurvey::spare.picture() || !a.xr.bridge.coverWorld(*moment))
+#endif
             a.xr.bridge.onWorld(*moment,view);
             a.preparePointer();
 #else
@@ -1808,7 +1845,12 @@ void world(const good_render::Moment* moment) {
 #endif
         }
 #ifdef GW2VR_LAB
-        if(a.wantsHud() && a.xr.capturing())
+#ifdef GW2VR_RIG
+        const bool leaveHud=switches::spareHud.on() && drawsurvey::spare.picture();
+#else
+        constexpr bool leaveHud=false;
+#endif
+        if(!leaveHud && a.wantsHud() && a.xr.capturing())
             a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view);
 #endif
     }
@@ -1825,6 +1867,9 @@ void post() {
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
     try { addon->showCard(); } catch(...) {}
+#ifdef GW2VR_RIG
+    addon->nextPicture();
+#endif
     if(ledger::observer) {
         auto& c=addon->labControl;
         const bool idleXR=!addon->xr.active() && !addon->xr.capturing() && !addon->start;

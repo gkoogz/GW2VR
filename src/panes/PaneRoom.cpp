@@ -82,7 +82,11 @@ PaneRoom::Report PaneRoom::report() const noexcept {
 }
 void PaneRoom::words(FocusNotice::Input& in) const noexcept {
     if(!awake_)return;
-    in.eligible=in.eligible && !row_.visible() && !using_(); // never both, and a used window is no loss
+    in.eligible=in.eligible && !row_.visible();              // never both
+    // A window of ours has the keyboard: a quiet line on the HUD, which the
+    // windows may cover. Everything else is said in front of them.
+    in.hung=using_();
+    if(in.hung)return;
     in.why=homeWhy_;in.quick=homeWhy_!=Refusal::None;
     for(const auto& w:shelf_.all())in.window=in.window>0?std::min(in.window,w.place.distance):w.place.distance;
 }
@@ -158,7 +162,6 @@ void PaneRoom::stop() noexcept {
     hint_=plain_={};plainView_.Reset();
     pointer_={};under_={};hand_={};homeWhy_={};
     pressed_=0;wheel_=0;display_=0;
-    sheetAt_=HudPlacement::distance;
     started_=capturing_=awake_=shown_=false;
 }
 void PaneRoom::fail(const char* why) noexcept {
@@ -382,16 +385,10 @@ void PaneRoom::publish(const Pair& p) noexcept {
         under_=hit(scene_,pointer_.sight);
         float u,v,range;
         if(under_)pointer_.range=under_.range;
-        else if(sheet_.meets(pointer_.sight,u,v,range))pointer_.range=under_.menu?range*sheetAt_/HudPlacement::distance:range;
+        else if(sheet_.meets(pointer_.sight,u,v,range))pointer_.range=range;
         else pointer_.range=sheet_.distance;
     }
     shown_=scene_.count || pointer_.on;
-    // The add-on sheet stays in front of every window.
-    float to=HudPlacement::distance;
-    for(const auto& w:all)to=std::min(to,HudPlacement::distance*(w.place.distance-.05f)/hudNear_);
-    to=std::max(to,.4f);
-    sheetAt_+=(1-std::exp(-.012f*float(std::min<uint64_t>(p.now-updated_,100))))*(to-sheetAt_);
-    if(std::abs(sheetAt_-to)<.001f)sheetAt_=to;
 }
 void PaneRoom::wishes() noexcept {
     if(!capturing_)return;
