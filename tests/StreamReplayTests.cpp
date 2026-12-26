@@ -173,6 +173,8 @@ struct Target {
 };
 #include "PlacementPageTests.inl"
 #include "PackingTests.inl"
+#include "SceneryBudgetTests.inl"
+#include "HistoryDrawCost.inl"
 
 // A narrow source misses the red post after only 63 cm of camera travel.
 // An independent wider view can still see it. A blue live actor crosses
@@ -1404,6 +1406,7 @@ int main(int argc,char** argv) try {
     using namespace vr;
     Device game,eyes;
     if(!game.create()) {std::puts("SKIP: hardware D3D11 unavailable");return 77;}
+    if(argc==2 && std::string_view(argv[1])=="--history-cost") return historyCost(game);
     if(argc==2 && std::string_view(argv[1])=="--scenery-cost") return sceneryCost(game);
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
@@ -1415,6 +1418,11 @@ int main(int argc,char** argv) try {
                switches::reuseConstants.on(),"unexpected shipping buffer defaults");
         Target output(eyes);
         comparePlacements(eyes,output,Scene{});
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--budget") {
+        Target output(eyes);
+        sceneryBudgetTrial(eyes,output);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="--packing") {

@@ -18,7 +18,7 @@ from body import cloud, compare, locate
 from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
-from session import windows, report as session_report, shared_card_clock
+from session import windows, report as session_report, shared_card_clock, scenery_groups
 
 def take_at(folder,cols):
     m=np.zeros((2,cols))
@@ -144,6 +144,22 @@ class Measure(TestCase):
         self.assertFalse(compare(t,0,2)['checked'].any())
         with self.assertRaises(ValueError):
             compare(t,1,2)
+
+    def test_budget_windows(self):
+        lines=['Stereo window 19. Intervals 404, fresh 114, elapsed 5010 ms, p95 18.0 ms, peak 32 ms, World age mean 52.1',
+               'Stereo targets 19. World 1822 x 1822, display 1822 x 1822, adaptive 0',
+               'Rolling scenery 19. Scenes 113, limit MiB 768 to 768, peak charged MiB 674, above 512 on 43. Refused slots / records / memory only 40/5/19.']
+        w=next(windows(lines))
+        key=(0,1822,1822,0,'unknown',768)
+        self.assertEqual(list(scenery_groups([w])),[key])
+        self.assertEqual([w[k] for k in ('scenes','charge','extended','slots','records','memory')],[113,674,43,40,5,19])
+        self.assertEqual(len(scenery_groups([w,dict(w,world=1440),dict(w,cap_min=1024,cap_max=1024)])),3)
+        for change in (dict(focus='transition'),dict(focus='background'),dict(cap_min=512),dict(seconds=.5),dict(extended=114)):
+            self.assertFalse(scenery_groups([dict(w,**change)]))
+        self.assertFalse(scenery_groups(windows(lines[:2]+[lines[2].replace('19.', '12.')])))
+        with redirect_stdout(StringIO()) as display:
+            session_report([w])
+        self.assertIn('113 43 674 40 5 19',display.getvalue())
 
     def test_card_clock(self):
         w='Stereo window 9. Intervals 400, fresh 106, elapsed 5000 ms, p95 20 ms, peak 30 ms, World age mean 51.0'

@@ -1,5 +1,6 @@
 #include "HistoryResources.h"
 #include "AngleOrder.h"
+#include "../src/SceneryBudget.h"
 #include <cstdio>
 #include <stdexcept>
 
@@ -43,7 +44,47 @@ static void orderTurns() {
     expect(first==1,"Preferred an older duplicate");
 }
 
+static void headroom() {
+    using M=vr::scenery::SceneryBudget;
+    static_assert(M::fits(500*M::unit,12*M::unit,512));
+    static_assert(!M::fits(500*M::unit,12*M::unit+1,512));
+    static_assert(M::fits(500*M::unit,268*M::unit,768));
+    static_assert(!M::fits(500*M::unit,268*M::unit+1,768));
+    static_assert(M::fits(500*M::unit,524*M::unit,1024));
+    static_assert(!M::fits(500*M::unit,524*M::unit+1,1024));
+    static_assert(!M::fits(SIZE_MAX,1,1024) && !M::fits(1,SIZE_MAX,1024));
+    static_assert(!M::fits(513*M::unit,0,2048) && M::effective(512,1024)==512);
+    static_assert(M::effective(768,1024)==768 && M::effective(1024,768)==768);
+    // One real budget sample, followed by other work arriving on the card.
+    unsigned cap=M::supply(512,19652,5223,155547,34047,20000);
+    expect(cap==1024,"high budget");
+    auto tick=[&](int64_t free) {
+        return cap=M::supply(cap,12000,12000-free,30000,15000,20000);
+    };
+    expect(tick(3072)==1024 && tick(3071)==768 && tick(3200)==768 &&
+           tick(2559)==512 && tick(2900)==512 && tick(3072)==768 && tick(3584)==1024,"headroom hysteresis");
+    expect(M::supply(cap,-1,-1,10000,2000,20000)==512 &&
+           M::supply(cap,10000,10001,10000,2000,20000)==512 &&
+           M::supply(cap,10000,-1,10000,2000,20000)==512 &&
+           M::supply(cap,10000,3000,10000,2000,1000)==512 &&
+           M::supply(cap,10000,3000,10000,9500,20000)==512 &&
+           M::supply(cap,10000,3000,-1,-1,20000)==512,"unknown or tight budget");
+    vr::scenery::HistoryPressure a{},b{},sum{};
+    a.begin(768);b.begin(512);
+    expect(!a.admit(760*M::unit,10*M::unit,false,false) &&
+           !a.admit(760*M::unit,10*M::unit,false,true) &&
+           !a.admit(760*M::unit,10*M::unit,true,true) &&
+           a.admit(760*M::unit,8*M::unit,false,false),"rejection classification");
+    a.finish(768*M::unit,256*M::unit);b.finish(512*M::unit,200*M::unit);
+    sum.add(a);sum.add(b);sum.add({});
+    b.finish(520*M::unit,520*M::unit);
+    expect(!b.extended,"primary alone reported as retained history");
+    expect(sum.scenes==2 && sum.peak==768 && sum.low==512 && sum.high==768 &&
+           sum.slots==1 && sum.memory==1 && sum.records==1 && sum.extended==1,"pressure accounting");
+}
+
 int main() try {
+    headroom();
     using namespace vr::switches;
     expect(compactHistory.on() && shareHistory.on() && sharePages.on() &&
            shareAngles.on() && spanHistory.on() && !releaseViewLights.on(),

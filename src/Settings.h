@@ -8,6 +8,7 @@
 #include "HudPlacement.h"
 #include "DeskWindow.h"
 #include "DynamicLevels.h"
+#include "SceneryBudget.h"
 
 namespace vr {
 // One key or side mouse button with modifiers. Scan codes follow the
@@ -94,6 +95,7 @@ struct Settings {
     bool headThread = false;    // Experimental: own thread and rate for head motion.
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.
+    unsigned sceneryMiB=scenery::SceneryBudget::medium; // Maximum, subject to available memory.
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},

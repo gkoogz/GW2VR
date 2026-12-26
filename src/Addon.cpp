@@ -353,6 +353,7 @@ struct Addon {
     bool reportedFallback{};
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
+    unsigned scenerySupply=scenery::SceneryBudget::base;
     unsigned lastStereoWindow{};
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
@@ -504,6 +505,7 @@ struct Addon {
         lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
         keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
+        lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
@@ -650,17 +652,23 @@ struct Addon {
         if(projected || display.stage || !xr.capturing()) reportStage(display.stage,GetTickCount64());
         // Sample even during calibration and loading, when a stereo
         // coverage report is unavailable. Do no work while VR is off.
-        if(!xr.capturing()) lastResources=0;
-        else if(device && api->Log && (!lastResources || GetTickCount64()-lastResources>=10000)) {
+        if(!xr.capturing()) {
+            if(lastResources) lab::sceneryLimitMiB=scenerySupply=scenery::SceneryBudget::base;
+            lastResources=0;
+        } else if(!lastResources || GetTickCount64()-lastResources>=10000) {
             lastResources=GetTickCount64();
+            const auto resources=SessionResources::read(device.Get());
+            scenerySupply=scenery::SceneryBudget::supply(scenerySupply,resources.budgetMiB,resources.localMiB,
+                resources.limitMiB,resources.commitMiB,resources.availableMiB);
+            lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
             char line[320];
-            SessionResources::read(device.Get()).report(line,sizeof line);
-            api->Log(LOGL_INFO,title,line);
+            resources.report(line,sizeof line);
+            if(api->Log) api->Log(LOGL_INFO,title,line);
             // Use the same clock and counters across runtimes. Screen
             // submissions during map travel do not add projection pixels.
             std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s.",
                 lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered");
-            api->Log(LOGL_INFO,title,line);
+            if(api->Log) api->Log(LOGL_INFO,title,line);
         }
         // The headset thread watches this window's place in Windows.
         HWND gameWindow=nullptr;
@@ -881,6 +889,11 @@ struct Addon {
                 windowStats.serial,f.examined,f.matrices,f.absolute,f.relative,e.supported,f.corrected,f.displacement,f.degrees,f.conflict,f.withheld,
                 e.candidates,e.confirmed,e.retired,e.missing,e.held,e.early,e.stationary,e.absent,e.replayed,e.blockViews,e.sharper,e.fallback,e.pressured);
             api->Log(LOGL_INFO,title,line);
+            if(const auto& h=e.pressure;h.scenes) {
+                std::snprintf(line,sizeof line,"Rolling scenery %u. Scenes %u, limit MiB %u to %u, peak charged MiB %u, above 512 on %u. Refused slots / records / memory only %u/%u/%u.",
+                    windowStats.serial,h.scenes,h.low,h.high,h.peak,h.extended,h.slots,h.records,h.memory);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(e.kept.scenes) {
                 std::snprintf(line,sizeof line,"Kept scenery %u. Scenes %u. Most surfaces %u, most memory %u MiB. Added %u, gone %u, dropped for space %u.",
                     windowStats.serial,e.kept.scenes,e.kept.most,e.kept.mib,e.kept.added,e.kept.gone,e.kept.evicted);
@@ -1651,6 +1664,7 @@ struct Addon {
         v.cameraReport=watch.report().c_str();v.frameReport=survey.report().c_str();
         v.copied=xr.bridge.copied.load();v.skipped=xr.bridge.skipped.load();
 #ifdef GW2VR_LAB
+        v.scenerySupply=scenerySupply;
         if(v.busy && settings.immersive) v.running=!labControl.wantsGeometry() ? 0 : settings.cameraOrigin==2 ? 1 : 2;
         const bool live=v.running>0 && v.served && current.worldReady && !labControl.mapPaused && !labControl.pendingStart;
         v.canRebuild=live && (labControl.captures || labControl.closed);
@@ -2089,6 +2103,7 @@ void load(AddonAPI_t* api) {
     keptSmallest=a.settings.level().leastKept;
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
+    lab::sceneryLimitMiB=a.scenerySupply=scenery::SceneryBudget::base;
     lab::sceneSlots=a.settings.sceneSlots;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;

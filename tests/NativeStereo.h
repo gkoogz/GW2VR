@@ -17,6 +17,7 @@
 #include "SceneryCatalog.h"
 #include "HistoryBounds.h"
 #include "HistoryResources.h"
+#include "../src/SceneryBudget.h"
 #include "AngleOrder.h"
 #include "StillScenery.h"
 #include "AnimationPair.h"
@@ -386,6 +387,7 @@ private:
         std::array<Keyframe,wide+narrow> frames;
         size_t used{},bytes{},views{},draws{};
         size_t instanceCalls{},instanceIndices{},suppressed{},budgetDrops{};
+        scenery::HistoryPressure pressure;
         unsigned located{},early{},locatedIndices{},stationary{};
         unsigned narrowCalls{},narrowIndices{};
         bool packed{};
@@ -1732,12 +1734,13 @@ public:
     static constexpr bool fitsRefresh(size_t front,size_t saved) noexcept {
         return fitsMerge(front,saved,true);
     }
-    // Automatic walking can collect new packets continuously. Keep the
-    // original smaller budget even when manual captures allow more.
-    static constexpr bool fitsRolling(size_t front,size_t saved) noexcept {
-        constexpr size_t limit=512ull*1024*1024;
-        return front<=limit && saved<=limit-front;
+    // This is independent of the initial manual panorama. Freeze the
+    // selected rolling limit across a whole adoption and both eyes.
+    static constexpr bool fitsRolling(size_t front,size_t saved,
+                                      unsigned limit=scenery::SceneryBudget::base) noexcept {
+        return scenery::SceneryBudget::fits(front,saved,limit);
     }
+    const scenery::HistoryPressure& historyAccounting() const noexcept {return rolling_.pressure;}
     size_t primaryBytes() const {return payload_;}
     size_t savedBytes() const {return saved_.payload;}
     bool inheritAngles(NativeStereo& old,const CameraDelta& oldToNew,const char** reason=nullptr) {
@@ -1773,7 +1776,8 @@ public:
     // opaque, unskinned, non-instanced calls and charge their full packet.
     // No manual lighting, old primary, or extra sweep budget is inherited.
     bool seedWalking(NativeStereo& old,const good_render::Camera& anchor,
-                     const good_render::Camera& current,uint64_t currentMs,const WalkAvatar& avatar={}) noexcept {
+                     const good_render::Camera& current,uint64_t currentMs,const WalkAvatar& avatar={},
+                     unsigned limitMiB=scenery::SceneryBudget::base) noexcept {
         CameraDelta step;
         if(this==&old || rolling_.used || saved_.used || old.rolling_.used || !old.saved_.used ||
            draws_.empty() || old.draws_.empty() || device_.Get()!=old.device_.Get() ||
@@ -1791,6 +1795,7 @@ public:
             if(rigidPose(c.pose) && ViewHistory::visible(c.pose))
                 c.count=size_t(std::count_if(angle.draws.begin(),angle.draws.end(),eligible));
         }
+        rolling_.pressure.begin(limitMiB);
         // Choose the opposite view first. Subsequent picks maximize the
         // smallest heading separation from the fresh front and prior picks.
         // All failed candidates leave their resources in the original sweep.
@@ -1801,8 +1806,8 @@ public:
             for(size_t i=0;i<old.saved_.used;++i) if(candidates[i].count) {
                 const auto& a=old.saved_.angles[i];
                 const auto used=draws_.size()+rolling_.draws;
-                if(rolling_.used>=Rolling::wide || used>rollingDrawLimit ||
-                   candidates[i].count>rollingDrawLimit-used || !fitsRolling(payload_+rolling_.bytes,a.bytes)) {
+                if(!rolling_.pressure.admit(payload_+rolling_.bytes,a.bytes,rolling_.used>=Rolling::wide,
+                     used>rollingDrawLimit || candidates[i].count>rollingDrawLimit-used)) {
                     ++dropped;
                     candidates[i].count=0;
                     continue;
@@ -1836,6 +1841,7 @@ public:
             ++rolling_.views;
             candidates[chosen].count=0;
         }
+        rolling_.pressure.finish(payload_+rolling_.bytes,payload_);
         if(!rolling_.used) return false;
         rolling_.budgetDrops=dropped;
         old.saved_={};
@@ -1854,7 +1860,7 @@ public:
         try {
             auto limit=stillLimits;
             limit.calls=std::min(limit.calls,draws_.size()<rollingDrawLimit?(rollingDrawLimit-draws_.size())/2:0);
-            constexpr size_t total=512ull*1024*1024;
+            const size_t total=scenery::SceneryBudget::bytes(rolling_.pressure.high);
             limit.bytes=std::min(limit.bytes,payload_<total?(total-payload_)/3:0);
             still_.roll(std::move(old.still_),old.draws_,old.blockRefs_,old.lighting_,old.packedDraws_!=0,
                         previous,previousMs,previousAvatar,current,currentMs,avatar,fringe_.motion,limit,locateAvatar);
@@ -1875,13 +1881,15 @@ public:
     bool rollAngles(NativeStereo& old,const good_render::Camera& previous,uint64_t previousMs,
                     const good_render::Camera& current,uint64_t currentMs,
                     const WalkAvatar& previousAvatar={},const WalkAvatar& avatar={},
-                    const StereoFraming& optics={},bool neutralHistory=false) noexcept {
+                    const StereoFraming& optics={},bool neutralHistory=false,
+                    unsigned limitMiB=scenery::SceneryBudget::base) noexcept {
         CameraDelta step;
         if(this==&old || rolling_.used || saved_.used || old.saved_.used ||
            draws_.empty() || old.draws_.empty() || displayEncoded_!=old.displayEncoded_ ||
            device_.Get()!=old.device_.Get() || !relativeCamera(previous,current,step) ||
            !ViewHistory::step(step,previousMs,currentMs,previousAvatar,avatar)) return false;
 
+        rolling_.pressure.begin(limitMiB);
         // Preserve the first sample across many small steps, even while it
         // is too close to submit. Start a new one after enough travel or yaw.
         constexpr size_t views=Rolling::wide+Rolling::narrow;
@@ -1960,8 +1968,8 @@ public:
         size_t records=draws_.size()+still_.calls(),charged=payload_+still_.bytes(),dropped=0;
         size_t slots[2]{};
         auto reserve=[&](size_t n,size_t bytes,bool edge=false) {
-            if(slots[edge]>=(edge?Rolling::narrow:Rolling::wide) || records>rollingDrawLimit || n>rollingDrawLimit-records ||
-               !fitsRolling(charged,bytes)) {++dropped;return false;}
+            if(!rolling_.pressure.admit(charged,bytes,slots[edge]>=(edge?Rolling::narrow:Rolling::wide),
+                  records>rollingDrawLimit || n>rollingDrawLimit-records)) {++dropped;return false;}
             records+=n;
             charged+=bytes;
             ++slots[edge];
@@ -2196,6 +2204,7 @@ public:
             frame=std::move(prior);
             activate(frame,poses[i]);
         }
+        rolling_.pressure.finish(charged,payload_);
         if(!rolling_.used && still_.empty()) return false;
         rolling_.bytes=charged-payload_;
         rolling_.budgetDrops=dropped;

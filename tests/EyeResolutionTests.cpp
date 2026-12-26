@@ -561,6 +561,14 @@ void keyedSettings() {
     expect(!r.mode && r.autoStart && !r.quickMenu && r.iconX==-12.5f && r.aimLead==1 && r.nameSize==133.25f &&
            r.keys==s.keys && r.unknown==s.unknown,"keyed settings round trip");
     expect(Settings::read(old).mode==1,"the old profile was changed");
+    expect(r.sceneryMiB==scenery::SceneryBudget::medium,"initial scenery budget");
+    for(unsigned cap:{512u,768u,1024u,0u,UINT_MAX}) {
+        s.sceneryMiB=cap;
+        expect(s.write(ini),"save scenery limit");
+        r=Settings::load(folder);
+        expect(r.sceneryMiB==scenery::SceneryBudget::valid(cap) && r.unknown==s.unknown,"scenery limit round trip");
+    }
+    s.sceneryMiB=scenery::SceneryBudget::medium;
     // Windows in VR: on unless the player says otherwise, stored by name.
     expect(r.panes && r.paneAltTab,"windows must be on by default");
     s.panes=s.paneAltTab=s.paneInput=false;expect(s.write(ini),"save without windows");
