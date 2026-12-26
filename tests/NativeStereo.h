@@ -17,6 +17,7 @@
 #include "SceneryCatalog.h"
 #include "HistoryBounds.h"
 #include "HistoryResources.h"
+#include "AngleOrder.h"
 #include "StillScenery.h"
 #include "AnimationPair.h"
 #include "ParticlePair.h"
@@ -2056,7 +2057,51 @@ public:
             if(distinct) for(size_t i=0;i<old.rolling_.used;++i)
                 if(replace[i]) valid[i]=false;
         };
-        if(distinct && eligible && reserve(eligible,needed())) adopt();
+        std::array<ViewHistory::Fringe,views> edges{};
+        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
+                                                    ViewHistory::visible(poses[i]))
+            edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
+        std::array<bool,views> selected{};
+        // Separate admission from rendering. Previously every departing
+        // packet got the first reservation even when a turn was carrying
+        // us straight toward a much more useful observation.
+        const bool departing=distinct && eligible;
+        bool planned=false;
+        if(switches::spanHistory.on() && !keepingStill && avatar.valid && previousAvatar.valid &&
+           ViewHistory::travel(step,previousAvatar,avatar)<.65f &&
+           std::none_of(replace.begin(),replace.end(),[](bool b){return b;})) {
+            static_assert(Rolling::wide==3);
+            scenery::AngleOrder order(step);
+            bool other=false,manual=false;
+            for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
+                const auto& frame=old.rolling_.frames[i];
+                if(frame.edgeOnly) continue;
+                if(frame.seeded) {manual=true;continue;}
+                const auto age=currentMs-frame.time;
+                if(frame.avatar.valid && travel[i]<=2.f && age<=4200) {
+                    order.add(i,poses[i],unsigned(age),edges[i]);
+                    other=true;
+                }
+            }
+            if(other && !manual) {
+                planned=true;
+                if(departing) order.add(views,step,0,ViewHistory::visible(step) ?
+                    ViewHistory::fringe(current,previous,step,optics) : ViewHistory::Fringe{});
+                order.reserve([&](size_t i) {
+                    if(i==views) {
+                        if(!reserve(eligible,needed())) return false;
+                        adopt();
+                        return true;
+                    }
+                    valid[i]=false;
+                    const auto& frame=old.rolling_.frames[i];
+                    selected[i]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices));
+                    if(selected[i]) account(frame);
+                    return selected[i];
+                });
+            }
+        }
+        if(!planned && departing && reserve(eligible,needed())) adopt();
         // Under pressure the newest two observations often contain nearly
         // identical geometry. Reserve room first for a different heading,
         // then for a farther view along the path. Favor a fresher alternative
@@ -2064,14 +2109,11 @@ public:
         // A newly adopted packet is often too close to draw. Keep the
         // neighbour that covers an exposed edge before a redundant rear
         // view. Deduct rays the other selected views already cover.
-        std::array<ViewHistory::Fringe,views> edges{};
         ViewHistory::Fringe covered;
         if(rolling_.used && !rolling_.frames[0].edgeOnly && rolling_.frames[0].visible)
             covered=ViewHistory::fringe(current,previous,step,optics);
-        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
-                                                    ViewHistory::visible(poses[i]))
-            edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
-        std::array<bool,views> selected{};
+        if(planned) for(size_t i=0;i<old.rolling_.used;++i)
+            if(selected[i]) covered|=edges[i];
         for(size_t pick=0;pick<old.rolling_.used;++pick) {
             float best=-1.f;
             size_t chosen=0;
