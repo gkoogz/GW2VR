@@ -1188,6 +1188,13 @@ struct Runtime {
                 drawn.valid=seat.observer.valid;
                 std::copy_n(seat.observer.avatar,3,drawn.avatar);
                 std::copy_n(seat.observer.pos,3,drawn.observer);
+                const auto& movement=materialEyes.motionCheck();
+                const auto& shown=movement.shown;
+                const float motion[]{float(shown.pairs),float(shown.smooth),shown.age,shown.newest,
+                    float(shown.steps),shown.speed,float(movement.blended),float(movement.seated),
+                    float(movement.snapped),movement.carry,float(movement.refused),float(movement.stopped)};
+                static_assert(sizeof motion==sizeof drawn.motion);
+                std::copy_n(motion,12,drawn.motion);
                 std::copy_n(c.position,3,drawn.camera);std::copy_n(c.front,3,drawn.camera+3);std::copy_n(c.up,3,drawn.camera+6);
                 drawn.camera[9]=c.fov;drawn.camera[10]=c.aspect;
                 drawn.scene=lab::shown.load();

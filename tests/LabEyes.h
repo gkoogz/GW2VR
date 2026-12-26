@@ -1169,6 +1169,7 @@ public:
     };
 #ifdef GW2VR_RIG
     const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
+    const auto& motionCheck() const noexcept {return lastImport_.evidence.motion;}
 #endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,

@@ -45,6 +45,7 @@ struct Drawn {
     float eye[11]{},camera[11]{};
     unsigned scene{};
     float fit[14]{},avatar[3]{},observer[3]{};
+    float motion[12]{};
     bool valid{};
 };
 void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&);
