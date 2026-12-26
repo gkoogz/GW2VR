@@ -1,6 +1,7 @@
 #pragma once
 #include "../src/LiveSwitch.h"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -8,15 +9,18 @@
 namespace vr::switches {
 inline LiveSwitch compactHistory{"compact-history",false};
 inline LiveSwitch shareHistory{"share-history",false};
+inline LiveSwitch sharePages{"share-pages",false};
+inline LiveSwitch shareAngles{"share-angles",false};
 }
 
 namespace vr::scenery {
 // A price list, never an owner. The primary pays the original packet cost.
 // After removing actors and transient effects a view may return the prices
-// of unused PS textures, then pay only for views the current primary does
-// not already own. No estimates from dimensions or similarity of pixels.
-// Geometry, constant pages and all unknown resources keep their full cost.
-class HistoryImages {
+// of unused PS textures and private vertex pages. Shared owners pay the
+// maximum charge for a given allocation exactly once. No estimates from
+// dimensions or similarity of contents. All unknown resources keep their
+// full cost, as do index buffers, instance records and constant pages.
+class HistoryResources {
     struct Entry {
         uintptr_t id;
         size_t bytes;
@@ -71,7 +75,7 @@ public:
         return true;
     }
     bool ready() const noexcept {return sealed_;}
-    // A price is shareable only if a live call owns this very SRV. A
+    // A price is shareable only if a live call owns this exact resource. A
     // failed preparation may leave a price without a corresponding call.
     void own(const void* view) noexcept {if(auto p=lookup(view)) p->live=true;}
     void resetSelection() noexcept {for(auto& e:entries_) e.kept=false;}
@@ -93,18 +97,27 @@ public:
     }
     // Recompute this discount every time the primary changes. Never store
     // a price relative to an earlier primary on a keyframe.
-    size_t marginal(size_t full,const HistoryImages& primary) const noexcept {
+    static constexpr size_t maxAngles=7;
+    using Reserved=std::array<const HistoryResources*,maxAngles>;
+    size_t marginal(size_t full,const HistoryResources& primary,const Reserved& other={}) const noexcept {
         if(!sealed_ || !primary.sealed_) return full;
         size_t cost=full;
-        auto p=primary.entries_.begin();
+        // Each sorted price list is visited at most once. No allocations,
+        // COM queries or GPU commands during the handoff between scenes.
+        std::array<size_t,maxAngles+1> cursor{};
         for(const auto& e:entries_) if(e.kept && e.live) {
-            while(p!=primary.entries_.end() && p->id<e.id) ++p;
-            if(p==primary.entries_.end()) break;
-            if(p->id==e.id && p->live) {
-                const auto rebate=std::min(e.bytes,p->bytes);
-                if(rebate>cost) return full;
-                cost-=rebate;
-            }
+            auto charge=[&](const HistoryResources& owner,size_t& p) {
+                const auto& table=owner.entries_;
+                while(p<table.size() && table[p].id<e.id) ++p;
+                if(p==table.size() || table[p].id!=e.id || !table[p].live) return size_t(0);
+                return table[p].bytes;
+            };
+            size_t covered=charge(primary,cursor[0]);
+            for(size_t i=0;i<other.size() && other[i] && covered<e.bytes;++i)
+                covered=std::max(covered,charge(*other[i],cursor[i+1]));
+            const auto rebate=std::min(e.bytes,covered);
+            if(rebate>cost) return full;
+            cost-=rebate;
         }
         return cost;
     }

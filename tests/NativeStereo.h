@@ -19,7 +19,7 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "HistoryBounds.h"
-#include "HistoryImages.h"
+#include "HistoryResources.h"
 #include "StillScenery.h"
 #include "AnimationPair.h"
 #include "ParticlePair.h"
@@ -367,7 +367,7 @@ private:
     // A frozen sweep may hand off rigid draws to walking once. Preserve
     // the angle-to-start transform, never an accumulated camera delta.
     struct Keyframe : Angle {
-        scenery::HistoryImages prices;
+        scenery::HistoryResources prices;
         good_render::Camera camera{};
         WalkAvatar avatar{};
         CameraDelta seedToStart{},toAvatar{};
@@ -495,7 +495,8 @@ private:
     size_t lightBytes_{};
     std::vector<std::shared_ptr<BlockTexture>> blockRefs_;
     size_t fieldPayload_{};
-    scenery::HistoryImages prices_;
+    scenery::HistoryResources prices_;
+    bool measurePages_{};
     size_t blockImports_{},blockBytes_{},blockReuses_{},blockFailures_{};
     double blockMs_{};
     // Retain private byte copies even if the next batch reuses addresses.
@@ -1059,6 +1060,7 @@ private:
                 d.vb->GetDevice(&owner);
                 if(owner!=device_) throw std::runtime_error("Expired private device");
                 payload_+=s.meshRange->pageBytes;
+                if(measurePages_) prices_.note(d.vb.Get(),s.meshRange->pageBytes);
 #ifdef GW2VR_RIG
                 if(spans::active) spans::active->stream+=s.meshRange->pageBytes;
 #endif
@@ -1327,6 +1329,7 @@ public:
         draws_.reserve(mesh.parts.size());
         fieldPayload_=payload_=0;
         prices_.begin(switches::compactHistory.on());
+        measurePages_=switches::sharePages.on();
         failed_=mipViews_=instances_=instanceCalls_=hits_=0;
         bufferHits_=bufferCreates_=programHits_=layoutHits_=0;
         bufferMs_=programMs_=imageMs_=0;
@@ -1367,6 +1370,7 @@ public:
                 cache.vb=std::move(lights.vb);
                 cache.ticket=std::move(lights.ticket);
                 payload_+=cache.ticket->bytes;
+                if(measurePages_) prices_.note(cache.vb.Get(),cache.ticket->bytes);
 #ifdef GW2VR_RIG
                 if(spans::active) spans::active->stream+=cache.ticket->bytes;
 #endif
@@ -1492,7 +1496,10 @@ public:
         auto finishImages=[&] {
             images_=cache.views.size();
             if(prices_.seal(payload_-std::min(payload_,fieldPayload_)))
-                for(const auto& d:draws_) for(const auto& t:d.textures) if(t) prices_.own(t.Get());
+                for(const auto& d:draws_) {
+                    if(measurePages_ && d.streamedBytes) prices_.own(d.vb.Get());
+                    for(const auto& t:d.textures) if(t) prices_.own(t.Get());
+                }
         };
         if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) {
             finishImages();
@@ -1974,8 +1981,17 @@ public:
         // still count against both the byte and record limits.
         const bool compact=prices_.ready() && old.prices_.ready();
         const bool share=prices_.ready() && switches::shareHistory.on();
-        auto cost=[&](size_t full,const scenery::HistoryImages& images) {
-            return share ? images.marginal(full,prices_) : full;
+        // Hold only pointers to already admitted packets. No source is
+        // moved again before the last reservation is complete.
+        static_assert(views<=scenery::HistoryResources::maxAngles);
+        scenery::HistoryResources::Reserved paid{};
+        size_t owners=0;
+        const bool accumulate=share && switches::shareAngles.on();
+        auto account=[&](const Keyframe& frame) {
+            if(accumulate && frame.prices.ready()) paid[owners++]=&frame.prices;
+        };
+        auto cost=[&](size_t full,const scenery::HistoryResources& resources) {
+            return share ? resources.marginal(full,prices_,paid) : full;
         };
         size_t records=draws_.size()+still_.calls(),charged=payload_+still_.bytes(),dropped=0;
         size_t slots[2]{};
@@ -2069,11 +2085,14 @@ public:
         size_t eligible=0;
         if(distinct || needNarrow) for(const auto& d:old.draws_) if(keep(d)) {
             ++eligible;
-            if(compact) for(const auto& t:d.textures) if(t) old.prices_.select(t.Get());
+            if(compact) {
+                if(old.measurePages_ && d.streamedBytes) old.prices_.select(d.vb.Get());
+                for(const auto& t:d.textures) if(t) old.prices_.select(t.Get());
+            }
         }
         const size_t gross=old.payload_-std::min(old.payload_,old.fieldPayload_);
         const size_t keptBytes=compact ? old.prices_.standalone(gross) : gross;
-        const size_t needed=compact && eligible ? cost(keptBytes,old.prices_) : keptBytes;
+        auto needed=[&] {return compact ? cost(keptBytes,old.prices_) : keptBytes;};
 #ifdef GW2VR_RIG
         rolling_.offered=unsigned(eligible);
         rolling_.offerType=distinct?2u:unsigned(needNarrow);
@@ -2111,11 +2130,12 @@ public:
             }
             // Filtering can break the original delta-binding chain.
             for(size_t i=1;i<list.size();++i) list[i].changes=compareBindings(list[i-1],list[i]);
+            account(frame);
             activate(frame,step);
             if(distinct) for(size_t i=0;i<old.rolling_.used;++i)
                 if(replace[i]) valid[i]=false;
         };
-        if(distinct && eligible && reserve(eligible,needed)) adopt();
+        if(distinct && eligible && reserve(eligible,needed())) adopt();
         // Under pressure the newest two observations often contain nearly
         // identical geometry. Reserve room first for a different heading,
         // then for a farther view along the path. Favor a fresher alternative
@@ -2148,14 +2168,15 @@ public:
             valid[chosen]=false;
             const auto& frame=old.rolling_.frames[chosen];
             selected[chosen]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices));
-            if(selected[chosen]) covered|=edges[chosen];
+            if(selected[chosen]) {account(frame);covered|=edges[chosen];}
         }
         // Wide views have taken their share. Narrow ones use what is left,
         // newest first, so the youngest copy of a surface wins its permit.
-        if(!distinct && eligible && reserve(eligible,needed,true)) adopt();
+        if(!distinct && eligible && reserve(eligible,needed(),true)) adopt();
         for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && old.rolling_.frames[i].edgeOnly) {
             const auto& frame=old.rolling_.frames[i];
             selected[i]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices),true);
+            if(selected[i]) account(frame);
         }
         for(size_t i=0;i<old.rolling_.used;++i) {
             auto& prior=old.rolling_.frames[i];

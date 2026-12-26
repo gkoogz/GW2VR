@@ -1,13 +1,13 @@
-#include "HistoryImages.h"
+#include "HistoryResources.h"
 #include <cstdio>
 #include <stdexcept>
 
-using vr::scenery::HistoryImages;
+using vr::scenery::HistoryResources;
 void expect(bool ok,const char* why) {if(!ok) throw std::runtime_error(why);}
 
 int main() try {
     int a{},b{},c{};
-    HistoryImages first,live;
+    HistoryResources first,live;
     first.begin(true);
     first.note(&a,160);
     first.note(&c,64);
@@ -44,13 +44,25 @@ int main() try {
                first.standalone(256)==256 && first.marginal(256,live)==256,
                "Incomplete price data must give no discount or release");
     };
+    // Sharing with another reserved view costs only the greatest
+    // difference, even when two other views reference the same page.
+    HistoryResources middle,wide;
+    middle.begin(true);middle.note(&a,120);
+    wide.begin(true);wide.note(&a,150);
+    expect(middle.seal(200) && wide.seal(200),"Additional owners");
+    middle.own(&a);middle.select(&a);middle.trim();
+    wide.own(&a);wide.select(&a);wide.trim();
+    expect(first.marginal(448,live,{&middle,&wide})==298 &&
+           first.marginal(448,live,{&wide,&middle})==298 &&
+           first.marginal(448,live,{&middle})==328,
+           "Shared allocations not charged by maximum price");
     first.begin(false);first.note(&a,160);closed();
     first.begin(true);first.note(&a,160);first.note(nullptr,32);closed();
     first.begin(true);first.note(&a,SIZE_MAX);first.note(&b,32);closed();
     first.begin(true);first.note(&a,257);closed();
     first.begin(true);
-    for(size_t i=0;i<=HistoryImages::limit;++i) first.note(&a,1);
-    expect(!first.seal(HistoryImages::limit+1),"Partial table accepted after overflow");
+    for(size_t i=0;i<=HistoryResources::limit;++i) first.note(&a,1);
+    expect(!first.seal(HistoryResources::limit+1),"Partial table accepted after overflow");
     std::puts("PASS: retained image costs, aliases, changing owners and bounded fallback.");
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());

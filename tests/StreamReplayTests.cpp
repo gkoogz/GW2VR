@@ -620,10 +620,41 @@ void compareImageHistory(Device& eyes,Target& target,const Scene& pristine) {
     // A pooled wall, the live palette also used by a solid draw, and a
     // private overlay. Only the last image can go back to its pool.
     std::array<Image,2> reference;
-    for(int variant:{0,1,2}) {
+    const bool pages=vr::switches::sharePages.on();
+    constexpr UINT pageBytes=256;
+    auto resident=[&](Scene& scene,bool onlyOverlay) {
+        std::array<uint8_t,pageBytes> data{};
+        for(size_t i=0;i<scene.draws.size();++i) {
+            const auto& bytes=pristine.draws[i].vb;
+            expect(bytes.size()<=64,"Fixture vertex stride");
+            std::memcpy(data.data()+64*i,bytes.data(),bytes.size());
+        }
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth=pageBytes;b.BindFlags=D3D11_BIND_VERTEX_BUFFER;b.Usage=D3D11_USAGE_IMMUTABLE;
+        D3D11_SUBRESOURCE_DATA input{data.data(),0,0};
+        ComPtr<ID3D11Buffer> page;
+        check(eyes.dev->CreateBuffer(&b,&input,&page),"Shared vertex page");
+        for(UINT i=onlyOverlay?2:0;i<scene.draws.size();++i) {
+            auto& draw=scene.draws[i];
+            auto& m=draw.meshRange=std::make_shared<MeshRange>();
+            m->offset=draw.vbOffset=64*i;
+            m->bytes=draw.vbBytes=UINT(pristine.draws[i].vb.size());
+            m->pageBytes=pageBytes;
+            m->vertex=page;m->ready=true;
+            draw.reuseMesh=true;
+            draw.vb.clear();
+        }
+    };
+    for(int variant:{0,1,2,3}) {
         vr::LiveSwitch::set("compact-history",variant!=0);
-        vr::LiveSwitch::set("share-history",variant==2);
-        auto first=pristine;
+        vr::LiveSwitch::set("share-history",variant>=2);
+        vr::LiveSwitch::set("share-pages",variant==3);
+        auto base=pristine;
+        resident(base,false);
+        auto first=base;
+        // The transient page has exactly the same bytes as the wall's
+        // page. Only identity distinguishes a shared page from a new one.
+        resident(first,true);
         std::weak_ptr<BlockTexture> wall,overlay;
         NativeStereo prior;
         {
@@ -654,15 +685,15 @@ void compareImageHistory(Device& eyes,Target& target,const Scene& pristine) {
         }
         expect(prior.count()==3 && !wall.expired() && !overlay.expired(),"Initial image leases");
         const auto gross=prior.primaryBytes();
-        const auto kept=gross-(variant?24:0);
+        const auto kept=gross-(variant?24:0)-(variant==3?pageBytes:0);
         NativeStereo live;
         prior.handOffCache(live);
         SurfaceMesh blue;
         blue.parts.push_back(pristine.mesh.parts[2]);
-        live.init(eyes.dev.Get(),pristine.draws,blue,{},false);
+        live.init(eyes.dev.Get(),base.draws,blue,{},false);
         expect(live.rollAngles(prior,camera(0),1000,camera(5.5f),1100),"Image history adoption");
         expect(!wall.expired() && overlay.expired()==(variant!=0),"Released the wrong pooled image");
-        expect(live.rollingBytes()==kept-(variant==2?sizeof(colors):0),"Wrong cost under shared primary");
+        expect(live.rollingBytes()==kept-(variant>=2?sizeof(colors):0)-(variant==3?pageBytes:0),"Wrong cost under shared primary");
         NativeStereo fresh;
         // Same palette bytes, different image. The full standalone amount
         // must be charged again, and both eyes must still see the wall.
@@ -679,7 +710,8 @@ void compareImageHistory(Device& eyes,Target& target,const Scene& pristine) {
     }
     vr::LiveSwitch::set("compact-history",compact);
     vr::LiveSwitch::set("share-history",share);
-    std::puts("PASS: charging only surviving textures keeps the wall, releases the overlay and preserves both eyes.");
+    vr::LiveSwitch::set("share-pages",pages);
+    std::puts("PASS: retained buffers and textures keep the wall, release the overlay and preserve both eyes.");
 }
 void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
     auto camera=[](float metres,float yaw=0.f) {
