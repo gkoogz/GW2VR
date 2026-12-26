@@ -87,7 +87,7 @@ With `scene-times` on, a requested pair may include `surface.tsv` with the origi
 
 ### Which draws changed the colour?
 
-In a rig session with scene pairs enabled, write a single integer from 0 through 999 to `surface-line.once` in the scene journal directory. The value is thousandths of the height measured from the top. The next eligible world pass records that one horizontal row at classified draw boundaries on the verified scene target, up to 2048 draws, followed by one final row before UI. This may perturb timings. Exclude the interval from performance measurements. A request expires after 30 seconds if no scene starts. Each run accepts up to six rows, individually requested. There is no path or command field.
+In a rig session with scene pairs enabled, write a single integer from 0 through 999 to `surface-line.once` in the scene journal directory. The value is thousandths of the height measured from the top. The next eligible world pass records that one horizontal row at classified draw boundaries on the verified scene target, up to 2048 draws, followed by one final row before UI. When opaque drawing resumes and replaces the background, the earlier rows are discarded. The completion file reports the number of retired intervals. A recording without a final blend is incomplete. This may perturb timings. Exclude the interval from performance measurements. A request expires after 30 seconds if no scene starts. Each run accepts up to six rows, individually requested. There is no path or command field.
 
 Only inspect directories with the `complete` marker. For example,
 `python tools/measure/surface_line.py LINE_DIRECTORY --start 100 --end 240`

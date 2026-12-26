@@ -192,7 +192,16 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
     if(state.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ALL) {
         gate.observe(rt.Get(),z.Get());
 #ifdef GW2VR_LAB
-        if(z) batch.observeOpaque(rt.Get());
+        if(z) {
+#ifdef GW2VR_RIG
+            const bool ordered=batch.orderedSurfaces();
+#endif
+            batch.observeOpaque(rt.Get());
+#ifdef GW2VR_RIG
+            if(ordered && !batch.orderedSurfaces() && vr::ledger::observer)
+                vr::ledger::observer->retireLine();
+#endif
+        }
 #endif
         return true;
     }

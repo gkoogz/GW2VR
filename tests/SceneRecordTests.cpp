@@ -184,6 +184,13 @@ int main() try {
         };
         const float zero[]={0,0,0,1};
         ctx->ClearRenderTargetView(rt.Get(),zero);
+        // An early blend can be followed by many solid draws. Only
+        // the final interval, from the replacement colour baseline,
+        // may be measured. An abandoned overflow is harmless as well.
+        change(0xffabcdef);
+        for(unsigned i=0;i<2049;++i) sample(99);
+        line.retire();
+        line.retire();
         change(0xffff0000);sample(38);
         change(0xff00ff00);sample(57);
         change(0xff0000ff);line.seal(ctx.Get());
@@ -209,6 +216,9 @@ int main() try {
         next(200,45000);
         sample(91);line.poll(ctx.Get());line.serve(root,45100);
         expect(fs::exists(root/"line-45000"/"incomplete"),"Interrupted pass");
+        next(100,45500);
+        sample(12);line.retire();line.seal(ctx.Get());line.serve(root,45600);
+        expect(fs::exists(root/"line-45500"/"incomplete"),"Empty final interval");
         next(0,46000);
         line.serve(root,76000);
         expect(fs::exists(root/"line-46000"/"incomplete"),"Expired scan");

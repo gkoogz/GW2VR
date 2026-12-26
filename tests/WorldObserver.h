@@ -402,6 +402,7 @@ public:
     }
 #ifdef GW2VR_RIG
     bool needsLine() const noexcept {return line_.interested();}
+    void retireLine() noexcept {line_.retire();}
     void lineDraw(uint16_t id,UINT count,uintptr_t target) noexcept {
         if(active_ && id && !frame().ended)
             line_.before(context_,width_,height_,target,index_.members[id].key,count,drawRoute);

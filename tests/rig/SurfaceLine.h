@@ -22,7 +22,7 @@ class SurfaceLine {
     unsigned issued_{},permille_{};
     std::vector<Row> log_;
     Plane plane_;
-    unsigned row_{},height_{};
+    unsigned row_{},height_{},resets_{};
     Ptr<ID3D11Texture2D> target_,staging_;
     ID3D11DeviceContext* ctx_{};
     bool writing_{},overflow_{};
@@ -39,7 +39,8 @@ class SurfaceLine {
     }
     void finish(bool ok) {
         std::ofstream meta(dir_/(ok?"complete":"incomplete"));
-        meta<<(ok?"Scene colour row and draw boundaries":"No usable scene colour row")<<"\n";
+        meta<<(ok?"Scene colour row and draw boundaries":"No usable scene colour row")<<"\n"
+            <<"Earlier intervals retired "<<resets_<<"\n";
         plane_={};
         log_.clear();
         state_.store(State::Empty,std::memory_order_release);
@@ -68,7 +69,7 @@ class SurfaceLine {
         height_=h;row_=h*permille_/1000;
         plane_={"surface.ppm",w,0,w*4,true,bgr,{}};
         log_.reserve(capacity);
-        ctx_=c;overflow_=false;
+        ctx_=c;overflow_=false;resets_=0;
         return true;
     }
     void capture() noexcept {
@@ -130,9 +131,20 @@ public:
         capture();
         log_.push_back({key,count,route});
     }
+    void retire() noexcept {
+        // When solid drawing resumes, the earlier blend interval belongs
+        // to the next opaque image. Never attribute the unobserved gap
+        // to the last draw in that retired interval. Reuse the staging
+        // rows in command order, without waiting on the game thread.
+        if(!writing_ || log_.empty()) return;
+        plane_.height=0;
+        log_.clear();
+        overflow_=false;
+        ++resets_;
+    }
     void seal(ID3D11DeviceContext* c) noexcept {
         if(!writing_) return;
-        if(overflow_ || c!=ctx_) return done(State::Failed);
+        if(log_.empty() || overflow_ || c!=ctx_) return done(State::Failed);
         capture();
         target_.Reset();writing_=false;
     }
