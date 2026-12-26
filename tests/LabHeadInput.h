@@ -123,6 +123,8 @@ struct HeadInputWindows {
     }
     static bool send(INPUT& move) {return SendInput(1,&move,sizeof(move))==1;}
     static bool ready(HWND w) {return axis::orbitReady(w);}
+    static POINT pointer() {POINT p{};GetCursorPos(&p);return p;}
+    static bool wakePointer(HWND w) {return axis::wakePointer(w);}
     static bool owns(HWND w) {return axis::orbitWindow.load()==w;}
     static bool orbit(HWND w,int x,int y,bool begin) {return axis::orbit(w,x,y,begin);}
     static bool repeatMove(HWND w,unsigned id,uint64_t through) {
@@ -186,6 +188,20 @@ class HeadInputFor {
         }
     } request;
     unsigned manualYields{},resumed{},ctrlHolds{};
+    // Presses the game did not take, one after the other with the pointer at
+    // rest, and when it was last told again where that is.
+    unsigned untaken{},woken{};
+    POINT restingAt{};
+    uint64_t wokenAt{};
+    template<class Window> bool wake(Window window,uint64_t now) {
+        const auto at=Platform::pointer();
+        if(!untaken || at.x!=restingAt.x || at.y!=restingAt.y) {untaken=0;restingAt=at;}
+        if(++untaken<3 || (wokenAt && now-wokenAt<2000) || !switches::wakePointer.on() ||
+           !Platform::focused(window) || !Platform::visible() || !Platform::idleButtons() ||
+           Platform::captured() || Platform::menuOpen() || !Platform::wakePointer(window)) return false;
+        wokenAt=now;untaken=0;++woken;
+        return true;
+    }
     bool wasUnderCtrl{};
     bool manualTurn{},splitEnabled{},bodyTurning{},wasGripping{},waitingTick{};
     unsigned lastPointerSequence{};
@@ -426,12 +442,12 @@ public:
     HeadCalibration::Result learned() const {return settledGain;}
     const char* lastResult() const {return result;}
     void report(char* text,size_t length) const {
-        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u, camera still moving at the start left out %u, holds kept under Ctrl %u.",
+        std::snprintf(text,length,"Cone steering %s. %s Camera yaw %.1f, character yaw %.1f, pitch %.1f deg. Head error %.1f deg, moves %u, samples %u, sensitivity %.3f/%.3f deg per count. Manual yields %u, resumed %u. Map %u, UI 0x%02X. Starts timed out %u, lost %u, retried %u, captured after retry %u, camera still moving at the start left out %u, pointer told again %u, holds kept under Ctrl %u.",
             active?"tracking":armed?"arming":"idle",status,calibration.yaw,facing.bodyDegrees,calibration.pitch,
             handsFree() && active ? drive.lastError/CameraDrive::rad : -1.,calibration.packets,samples,
             handsFree() && active ? std::abs(drive.x.gain)/CameraDrive::rad : scaleX,
             handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi,
-            captures.timeouts,captures.lost,captures.repeated,captures.accepted,captures.foreign,ctrlHolds);
+            captures.timeouts,captures.lost,captures.repeated,captures.accepted,captures.foreign,woken,ctrlHolds);
     }
     void levelMouse(bool on) {levelDrag=on;}
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
@@ -445,7 +461,7 @@ public:
         automatic=enabled=true;
         status="Automatic cone tracking ready.";
         evidence={};checkingSeparation=false;recheckAfter=0;
-        earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=refused=waitingTick=false;
+        earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=untaken=woken=0;wokenAt=0;wasUnderCtrl=false;manualTurn=refused=waitingTick=false;
     }
     void follow(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age,
                 SceneClock::Sample packet={}) {
@@ -792,7 +808,11 @@ public:
                 ++captures.timeouts;
                 if(Platform::owns(window) && Platform::visible()) sites.missed();
             }
-            recoverCamera("Camera cursor not captured.",now,!responding);return;
+            const bool untouched=!responding && !drive.ready;
+            recoverCamera("Camera cursor not captured.",now,!responding);
+            // The next press follows soon after, not after the long pause.
+            if(untouched && wake(window,now)) {misses=std::min(misses,1u);earliest=nextPatch=now+90;}
+            return;
         }
         if(!drive.ready) {
             // Start feedback at the actual game angle after the cursor
@@ -844,7 +864,7 @@ public:
         captures.foreign+=motion.foreign;
         if(motion.foreign) calibration.stray(stepYaw,stepPitch);
         if(!responding && sentAt && calibration.answered()) {
-            responding=active=true;starting=false;misses=0;
+            responding=active=true;starting=false;misses=untaken=0;
             if(manualTurn) {++resumed;manualTurn=false;}
             status="Game camera responding to headset.";
         }

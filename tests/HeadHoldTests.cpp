@@ -68,6 +68,8 @@ struct World {
     vr::lab::HeadFocus focusBlock{};
     bool right{},allowSplit{},shift{},aiming{};
     bool rejectStart{},rejectMove{},releasing{};
+    bool lost{},deaf{}; // forgot where its pointer is; and is not reached by a message
+    unsigned wakes{};uint64_t wokenAt{};POINT pointer{740,560};
     unsigned denied{};
     unsigned actions{};
     uint64_t keyUntil{}; // a tapped skill key is still down
@@ -147,6 +149,15 @@ struct Fake {
     static bool shiftOnly(bool) {return w.shift && !w.right;}
     static bool hidden() {return w.hidden;}
     static bool visible() {return !w.hidden;}
+    static POINT pointer() {return w.pointer;}
+    static bool wakePointer(bool window) {
+        require(window && w.focus && w.focusBlock==vr::lab::HeadFocus::Ok && !w.capture && !w.held && !w.hidden && !w.orbiting &&
+                !menu.blocks(w.ms),"Told the game about its pointer outside free play");
+        require(!w.wokenAt || w.ms-w.wokenAt>=2000,"Told the game about its pointer too often");
+        ++w.wakes;w.wokenAt=w.ms;
+        if(!w.deaf) w.lost=false;
+        return true;
+    }
     static bool ready(bool window) {return game(window) && !w.held && !w.aiming && !w.releasing;}
     static bool owns(bool) {return w.orbiting;}
     static bool repeatMove(bool window,unsigned id,uint64_t through) {
@@ -161,7 +172,8 @@ struct Fake {
         ++w.orbitMoves;
         if(begin) {
             ++w.starts;
-            if(w.starts>w.droppedStarts) w.orbiting=w.hidden=true;
+            if(w.lost) w.orbiting=true; // pressed, but the cursor stays
+            else if(w.starts>w.droppedStarts) w.orbiting=w.hidden=true;
             return true;
         }
         require(w.hidden && w.orbiting,"Relative motion before game capture");
@@ -1402,6 +1414,51 @@ void delayedStart() {
     require(!w.keep && !w.latched && !r.input.tracking(),"Panel kept latched mouse");
 }
 }
+// Guild Wars was in the background and came back without the mouse. It does not
+// take the camera press until its pointer moves. The player only turns the head.
+void forgottenPointer() {
+    const auto play=[](Run& r,double seconds,unsigned& tracked) {
+        for(unsigned i=0;i<unsigned(seconds*62.5);++i) {
+            if(r.input.needsPatch()) r.input.patch(true);
+            r.frame(20.f*std::sin(.002f*float(w.ms)));
+            tracked+=r.input.tracking();
+        }
+    };
+    const auto start=[](Run& r) {r.input.automaticAim();r.input.heading(0);w.lost=true;};
+    vr::LiveSwitch::set("wake-pointer",false);
+    unsigned tracked=0;
+    {
+        Run r;start(r);play(r,20,tracked);
+        std::printf("Forgotten pointer, as before: followed the head in %u of 1250 frames, %u presses, told %u times.\n",tracked,w.starts,w.wakes);
+        require(!tracked && !w.wakes && w.starts>5,"The fixture does not show the sleeping camera");
+        // As the pilot saw it, the real mouse ends it.
+        w.lost=false;w.pointer.y-=4;play(r,5,tracked);
+        require(tracked>100,"Moving the mouse does not wake the camera");
+    }
+    vr::LiveSwitch::set("wake-pointer",true);
+    {
+        Run r;start(r);tracked=0;
+        const auto from=w.ms;
+        while(!r.input.tracking() && w.ms-from<10000) play(r,.016,tracked);
+        std::printf("Forgotten pointer, told again: followed after %.2f s, %u presses, told %u times.\n",.001*double(w.ms-from),w.starts,w.wakes);
+        require(r.input.tracking() && w.wakes==1 && w.ms-from<2500,"The camera stays asleep");
+    }
+    {
+        // A game that is not reached this way: no more than every two seconds.
+        Run r;start(r);w.deaf=true;tracked=0;play(r,30,tracked);
+        require(!tracked && w.wakes>=2 && w.wakes<=15,"An unreachable game is told too often or never");
+    }
+    {
+        // The player's own mouse, another window, a text field, a menu.
+        Run r;start(r);tracked=0;
+        for(unsigned i=0;i<600;++i) {++w.pointer.x;play(r,.016,tracked);}
+        require(!w.wakes,"Spoke for a pointer that moves by itself");
+        w.focus=false;play(r,5,tracked);require(!w.wakes,"Reached into another window");
+        w.focus=true;w.focusBlock=vr::lab::HeadFocus::TextInput;play(r,5,tracked);require(!w.wakes,"Reached into a text field");
+        w.focusBlock={};w.capture=true;play(r,5,tracked);require(!w.wakes,"Reached into a menu");
+    }
+    vr::LiveSwitch::set("wake-pointer",false);
+}
 int main() try {
     storedGain();
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
@@ -1410,7 +1467,7 @@ int main() try {
     automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();tappedKey(false);tappedKey(true);ctrlHold(false);ctrlHold(true);
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);
     cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
-    reacquire(true);reacquire(false);repeatedFailure();
+    reacquire(true);reacquire(false);repeatedFailure();forgottenPointer();
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");
     return 0;

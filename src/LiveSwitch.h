@@ -137,5 +137,8 @@ inline LiveSwitch doubleReport{"double-report"};
 inline LiveSwitch worldFeet{"world-feet"};
 // The same for his poses, which ask for themselves. Apart, to see what each does.
 inline LiveSwitch doubleReportPoses{"double-report-poses",false};
+// A supervised trial for the handover's stationary cursor case when
+// returning from a different window. Defaults to the existing behavior.
+inline LiveSwitch wakePointer{"wake-pointer",false};
 } // namespace switches
 } // namespace vr
