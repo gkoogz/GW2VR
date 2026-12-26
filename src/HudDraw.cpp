@@ -287,7 +287,11 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     // A continuing game with missing UI, a map change, and a second miss
     // must all clear it. Never borrow a previous texture for a new layout.
     if(!fresh) {
-        if(!previous || now<previous || now-previous<180 || now-previous>400 ||
+        // Expiry is relative to the packet, not to the last time we
+        // drew it. A 78 ms old packet can already expire during a
+        // 109 ms stall. Require both sources to be late and consume
+        // the one-pair allowance exactly as for a longer stall.
+        if(!previous || now<=previous || now-previous>400 ||
            !frame_ || !sample.info.capturedMs || sample.info.capturedMs>now ||
            now-sample.info.capturedMs<180 || !hud->decodedMs || hud->decodedMs>sample.info.capturedMs ||
            !hud->current(hud->decodedMs,sample.info.generation) || now-hud->time>400 ||

@@ -3,6 +3,7 @@
 // No input hooks, window, headset or game process are involved.
 #include "Session.h"
 #include "TestDevice.h"
+#include "HudProbe.h"
 #include "SessionResources.h"
 #include "FakeXR.h"
 #include "VrStage.h"
@@ -275,6 +276,13 @@ struct PlayerHud {
         s.unequal+=left!=right;
         s.labels+=bool(left&right&1u);
         s.missing+=!(left&right&1u);
+        if(!(left&right&1u) && (s.missing<=4 || s.seen%19==1)) {
+            const auto& p=vr::test::hudProbe;
+            std::printf("Missing name at pair %u, generation %llu, inspecting %d, overlay %d, display only %d. "
+                        "Interval %llu ms, layout %llu, capture/decode/packet/previous ages %llu/%llu/%llu/%llu ms.\n",
+                        s.seen,p.generation,int(p.inspecting),int(p.visible),int(p.displayOnly),p.gap,p.layout,
+                        p.layoutAge,p.decodeAge,p.packetAge,p.previousAge);
+        }
         const bool both=left&right&2u;
         s.dialogs+=both;
         s.transitions+=s.open!=both;s.open=both;
