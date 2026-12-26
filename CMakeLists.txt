@@ -43,6 +43,16 @@ add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
         "${hud_dir}/HudPrograms.tmp"
     COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudPrograms.tmp" "${hud_dir}/HudPrograms.h"
     DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl src/ShadowDepth.hlsl VERBATIM)
+# Compile our geometry links from synthetic VS signatures, using the
+# same linker as the dynamic fallback. No external shader files needed.
+add_executable(BakeMaterials tools/BakeMaterials.cpp src/ShaderLink.cpp)
+target_include_directories(BakeMaterials PRIVATE src)
+target_link_libraries(BakeMaterials PRIVATE d3dcompiler)
+add_custom_command(OUTPUT "${hud_dir}/MaterialPrograms.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
+    COMMAND BakeMaterials "${hud_dir}/MaterialPrograms.tmp"
+    COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/MaterialPrograms.tmp" "${hud_dir}/MaterialPrograms.h"
+    DEPENDS BakeMaterials tools/MaterialLayouts.h src/ShaderLink.cpp src/ShaderLink.h VERBATIM)
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
@@ -51,6 +61,8 @@ add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Projec
     # Windows of the desktop inside VR.
     src/panes/Place.cpp src/panes/Types.cpp src/panes/WindowList.cpp src/panes/WindowCapture.cpp src/panes/PaneText.cpp
     src/panes/PanePainter.cpp src/panes/InputThread.cpp src/panes/DeskWorker.cpp src/panes/PaneRoom.cpp)
+target_sources(video PRIVATE "${hud_dir}/MaterialPrograms.h")
+target_compile_definitions(video PRIVATE GW2VR_MATERIAL_PROGRAMS)
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32
     dwmapi dwrite d2d1 windowscodecs ole32 shell32 advapi32)
@@ -278,7 +290,7 @@ if(BUILD_TESTING)
     target_link_libraries(CameraAimTests PRIVATE video)
     target_compile_options(CameraAimTests PRIVATE /W4)
     add_test(NAME CameraAim COMMAND CameraAimTests)
-    foreach(t HistoryBounds StillScenery Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Locomotion Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
+    foreach(t HistoryBounds StillScenery Replay CameraCheck Indexed Linkage Observer AngleSweep Pacing Heading Surround ShaderLink MaterialBank ProjectionRows StereoReplay DrawBatch ViewWatch SurfaceStereo Material Turn LitStereo MatchedFrame SharedLight SharedBlocks GpuStreams StreamReplay Walking WalkAnchor Locomotion Registration ImmutableImages Instance Overlay EyeDepth QueryObserver AuxiliaryPasses CasterLayer ShadowBridge)
         add_executable(${t}Tests tests/${t}Tests.cpp)
         target_link_libraries(${t}Tests PRIVATE video)
         target_compile_options(${t}Tests PRIVATE /W4)

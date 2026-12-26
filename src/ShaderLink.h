@@ -44,7 +44,13 @@ bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::s
 // identical output layouts and use the same verified geometry shader.
 class MaterialLinkCache {
     std::unordered_map<std::string,ShaderLink> links_;
+    std::size_t reused_{};
+    bool useLibrary_=true;
 public:
+    enum class Library { PreferBuiltIn, DynamicOnly };
+    MaterialLinkCache()=default;
+    explicit MaterialLinkCache(Library library) : useLibrary_(library==Library::PreferBuiltIn) {}
+    std::size_t builtIn() const noexcept {return reused_;}
     // Only draws that never enter the scenery history may omit its
     // depth tests. Keep this decision separate from the output signature.
     enum class Use { History, CurrentOnly };
@@ -52,6 +58,10 @@ public:
     // Synchronous to the private builder only. No source bytes or D3D
     // device are held by the cache. get() is the fallback for any miss.
     std::size_t prepare(const std::vector<Source>& sources) noexcept;
+    std::size_t layouts() const noexcept {return links_.size();}
+    template<class Visit> void layoutNames(Visit visit) const {
+        for(const auto& item:links_)visit(item.first);
+    }
     bool get(const void* vs,std::size_t size,ShaderLink& out,Use use=Use::History);
 };
 
