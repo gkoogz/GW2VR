@@ -23,7 +23,7 @@ struct Game {
     ComPtr<ID3D11ShaderResourceView> view;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11PixelShader> pixel;
-    vr::CaptureRing& batch=drawsurvey::batch;
+    vr::CaptureRing& batch=drawsurvey::graphics().batch;
     Game() {
         expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&gpu,nullptr),"Software device");
         scene=std::make_unique<Fixture>(gpu.Get());
@@ -509,6 +509,19 @@ void relayedPose() {
 }
 int main(int argc,char** argv) try {
     vr::test::software(2,argc>1?argv:new char*[2]{argv[0],const_cast<char*>("--warp")},vr::test::Devices::paired);
+    expect(!drawsurvey::Graphics::active(),"D3D session created before the host");
+    ComPtr<ID3D11VertexShader> held;
+    {
+        auto first=std::make_unique<drawsurvey::Graphics>();
+        Game game;
+        held=game.scene->vs;
+        first->accepted[first->used++]=held;
+        expect(drawsurvey::signature(held.Get()),"Hooks did not borrow this session");
+    }
+    expect(!drawsurvey::Graphics::active(),"Hook still points at retired D3D resources");
+    auto graphicsOwner=std::make_unique<drawsurvey::Graphics>();
+    expect(!drawsurvey::signature(held.Get()),"Shader survived host reload");
+    held.Reset();
     earlyPickup();
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
     lateScene();

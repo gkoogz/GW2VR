@@ -91,6 +91,7 @@ void measured(const PictureClock::Result& r) {
 #endif
 struct Addon {
 #ifdef GW2VR_LAB
+    drawsurvey::Graphics graphicsOwner;
     lab::Control labControl;
     PointerPick pick;
     HudExtract hud;
@@ -120,7 +121,7 @@ struct Addon {
         now.world=ctx && xr.capturing() && settings.immersive && c.walking() && c.currentPair() && xr.status().projected &&
             nexus && nexus->IsGameplay && GetTickCount64()-c.lastWorld<400;
         now.paused=c.mapPaused || c.parked || c.pendingStart || c.changes.load() || c.mountChanged || lab::failed.load() || c.overlayThisPost;
-        now.learning=c.captures<=4 || c.learnNext || c.scanning() || c.request || drawsurvey::batch.missingCalibration();
+        now.learning=c.captures<=4 || c.learnNext || c.scanning() || c.request || drawsurvey::graphics().batch.missingCalibration();
         now.menu=visible;
         HWND game=nullptr;
         DXGI_SWAP_CHAIN_DESC d{};
@@ -130,10 +131,10 @@ struct Addon {
         now.waiting=c.waiting;
         now.ms=GetTickCount64();now.earliest=c.earliest;
         // A late start would capture a picture whose shadows were left out.
-        drawsurvey::spare.clock().read=&measured;
-        if(drawsurvey::spare.begin(ctx,now,drawsurvey::width,drawsurvey::height)) drawsurvey::retry=nullptr;
+        drawsurvey::graphics().spare.clock().read=&measured;
+        if(drawsurvey::graphics().spare.begin(ctx,now,drawsurvey::width,drawsurvey::height)) drawsurvey::retry=nullptr;
         const bool play=now.world && !now.paused && !now.menu && now.focus;
-        drawsurvey::spare.held(drawsurvey::gameCap.hold(play?GameCap::period():0));
+        drawsurvey::graphics().spare.held(drawsurvey::graphics().gameCap.hold(play?GameCap::period():0));
     }
 #endif
     bool wantsHud() const {
@@ -764,11 +765,11 @@ struct Addon {
                 a.fence,h.fence,a.decode,h.decode,a.queue,h.queue,a.upload,h.upload);
             api->Log(LOGL_INFO,title,line);
 #ifdef GW2VR_RIG
-            api->Log(LOGL_INFO,title,drawsurvey::spare.report(queryobserver::report()).c_str());
+            api->Log(LOGL_INFO,title,drawsurvey::graphics().spare.report(queryobserver::report()).c_str());
 #endif
             const auto flow=scenePipeline.take();
             std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u, of that the builder %.2f/%.2f.",
-                windowStats.serial,drawsurvey::batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
+                windowStats.serial,drawsurvey::graphics().batch.slots(),flow.armed,flow.sealed,flow.published,flow.replaced,flow.exact,flow.flight,flow.peak,
                 a.draw,h.draw,a.gpu,h.gpu,a.pickup,h.pickup,windowStats.timedImports,a.decode,h.decode,a.queue,h.queue,
                 a.upload,h.upload,a.adopt,h.adopt,windowStats.adoptions,a.build,h.build);
             api->Log(LOGL_INFO,title,line);
@@ -850,7 +851,7 @@ struct Addon {
 #endif
             }
             if(const auto& m=windowStats.evidence.motion;m.pairs) {
-                const auto used=drawsurvey::batch.substitutes();
+                const auto used=drawsurvey::graphics().batch.substitutes();
                 std::snprintf(line,sizeof line,"Character motion %u. Moved between poses on %u pairs, parts per pair %.1f, with the seat %.1f, not paired %u. Largest carry %.2f m, mean blend %.0f ms. Polished parts kept / missed %u/%u, simplified %u.",
                     windowStats.serial,m.pairs,float(m.blended)/m.pairs,float(m.seated)/m.pairs,m.snapped,m.carry,m.span/m.pairs,
                     used.polished,used.missed,used.simple);
@@ -888,7 +889,7 @@ struct Addon {
                     windowStats.serial,s.smooth,s.pairs,s.age/s.pairs,s.p90(),s.newest/s.pairs,s.deviation(),s.repeated,s.steps);
                 api->Log(LOGL_INFO,title,line);
             }
-            if(const auto lane=drawsurvey::batch.animation().journal().take(CameraTrack::now());lane.total() || lane.dispute.count) {
+            if(const auto lane=drawsurvey::graphics().batch.animation().journal().take(CameraTrack::now());lane.total() || lane.dispute.count) {
                 const int head=std::snprintf(line,sizeof line,"Player frames %u. ",windowStats.serial);
                 lane.describe(line+head,sizeof line-head);
                 api->Log(LOGL_INFO,title,line);
@@ -1166,7 +1167,7 @@ struct Addon {
             api->Log(LOGL_INFO,title,msg);
         }
         reportFirstCombat();
-        const unsigned learned=drawsurvey::batch.autoLearnedShapes();
+        const unsigned learned=drawsurvey::graphics().batch.autoLearnedShapes();
         if(api->Log && projected && labControl.walking() && lab::shown &&
            GetTickCount64()-lastCoverage>10000) {
             const auto s=lab::surfaceReport.load();
@@ -1932,7 +1933,7 @@ void world(const good_render::Moment* moment) {
     else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;
 #if defined(GW2VR_LAB) && defined(GW2VR_RIG)
     if(moment->context && moment->context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread && !drawsurvey::inDraw)
-        drawsurvey::spare.moment(moment->context,unsigned(moment->moment));
+        drawsurvey::graphics().spare.moment(moment->context,unsigned(moment->moment));
 #endif
 #ifdef GW2VR_LAB
     if(!a.labControl.acceptsWorld(*moment)) return;
@@ -1966,7 +1967,7 @@ void world(const good_render::Moment* moment) {
             a.settings.wantsDepth() && a.xr.capturing()) {
 #ifdef GW2VR_LAB
 #ifdef GW2VR_RIG
-            if(!drawsurvey::spare.picture() || !a.xr.bridge.coverWorld(*moment))
+            if(!drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
 #endif
             a.xr.bridge.onWorld(*moment,view);
             a.preparePointer();
@@ -1976,7 +1977,7 @@ void world(const good_render::Moment* moment) {
         }
 #ifdef GW2VR_LAB
 #ifdef GW2VR_RIG
-        const bool leaveHud=switches::spareHud.on() && drawsurvey::spare.picture();
+        const bool leaveHud=switches::spareHud.on() && drawsurvey::graphics().spare.picture();
 #else
         constexpr bool leaveHud=false;
 #endif
@@ -2002,7 +2003,7 @@ void post() {
 #elif defined(GW2VR_LAB)
     if(auto* ctx=drawsurvey::arming.load();!ctx || GetCurrentThreadId()==drawsurvey::renderThread) {
         const auto& c=addon->labControl;
-        drawsurvey::gamePicture.next(ctx && addon->xr.capturing() && c.walking() && c.currentPair() && !c.parked && !c.overlayThisPost);
+        drawsurvey::graphics().gamePicture.next(ctx && addon->xr.capturing() && c.walking() && c.currentPair() && !c.parked && !c.overlayThisPost);
     }
 #endif
     if(ledger::observer) {

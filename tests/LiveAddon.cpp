@@ -31,6 +31,7 @@ constexpr char title[] = "GW2 VR Simulator";
 enum class Phase { Waiting, Running, Stopping, Done };
 
 struct Run {
+    drawsurvey::Graphics graphicsOwner;
     AddonAPI_t* api{};
     good_render::Link link{};
     good_render::Slot* slot{};
@@ -83,7 +84,7 @@ struct Run {
             waiting=1u<<sweep.sector;
             requestedAt=now;
             if(drawsurvey::refresh(true)) {
-                drawsurvey::batch.controlOnProducer=false;
+                drawsurvey::graphics().batch.controlOnProducer=false;
                 orbit.submitted.fetch_or(waiting);
             }
             orbit.requested.fetch_or(waiting);
@@ -552,11 +553,11 @@ struct Run {
 #endif
         drawsurvey::poll();
 #ifdef GW2VR_SIM_FASTWALK
-        if(walkAt && now-walkAt<9700 && !drawsurvey::batch.needsShadowFrame())
+        if(walkAt && now-walkAt<9700 && !drawsurvey::graphics().batch.needsShadowFrame())
             drawsurvey::schedule([](void* owner) {
                 auto& self=*static_cast<Run*>(owner);
                 const auto elapsed=GetTickCount64()-self.walkAt;
-                if(self.phase!=Phase::Running || elapsed>=9700 || drawsurvey::batch.needsShadowFrame() ||
+                if(self.phase!=Phase::Running || elapsed>=9700 || drawsurvey::graphics().batch.needsShadowFrame() ||
                    !drawsurvey::refresh()) return false;
                 ++self.walkRequests;
                 if(elapsed<5000) ++self.firstHalf;
@@ -631,7 +632,7 @@ void world(const good_render::Moment* m) {
         run->stats.observe(*m);
         if(run->watch.active()) run->watch.observe(*m);
         if (m->moment == good_render::MOMENT_AFTER_OPAQUE) {
-            drawsurvey::batch.opaque(*m);
+            drawsurvey::graphics().batch.opaque(*m);
             drawsurvey::afterOpaque = true;
             ++drawsurvey::opaqueBoundaries;
         }
@@ -644,7 +645,7 @@ void world(const good_render::Moment* m) {
             run->lastObserved=GetTickCount64();
         }
 #endif
-        drawsurvey::batch.world(*m);
+        drawsurvey::graphics().batch.world(*m);
         drawsurvey::advance(*m);
         ++run->worlds;
         if (m->camera && m->linear_depth && !m->map) ++run->withDepth;

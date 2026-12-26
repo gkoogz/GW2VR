@@ -18,7 +18,7 @@ struct Control {
     void trace(AddonAPI_t* api,const char* event) {
         if(!api->Log) return;
         char text[420];
-        const auto progress=drawsurvey::batch.progress();
+        const auto progress=drawsurvey::graphics().batch.progress();
         snprintf(text,sizeof text,"Geometry %s %u. %s. Imported %u, consumed %u, displayed %u, failed %u, basic %u.",
             event,captures,progress.c_str(),importedBatch.load(),consumedBatch.load(),shown.load(),failed.load(),unsigned(startup.basic));
         api->Log(LOGL_INFO,"GW2 VR",text);
@@ -216,7 +216,7 @@ struct Control {
         }
     }
     void waitForScenery(AddonAPI_t* api) {
-        const bool changed=drawsurvey::batch.projectionChanged();
+        const bool changed=drawsurvey::graphics().batch.projectionChanged();
         if(sceneryDelay==WorldArrival::settleMs || changed)
             trace(api,changed ? "waiting for stable projection" : "waiting for scenery");
         // GW2 may restore its camera before streaming in usable meshes.
@@ -253,7 +253,7 @@ struct Control {
         mapReady=learnNext=request=false;
         drawsurvey::schedule(nullptr,nullptr);
         drawsurvey::surfaceEnd();
-        retryAfterMap=drawsurvey::batch.interruptRefresh();
+        retryAfterMap=drawsurvey::graphics().batch.interruptRefresh();
         if(retryAfterMap && captures==scanSequence) scanSequence=0;
         mapThrough=captures-unsigned(retryAfterMap);
         mapPauseTime=GetTickCount64();
@@ -289,10 +289,10 @@ struct Control {
             if(api->Log) api->Log(LOGL_INFO,"GW2 VR","Renderer changed. Retiring the previous device's scene.");
             leaveWorld("Restarting True VR Mode on the main renderer.");
         }
-        drawsurvey::batch.setAutoLearn(autoLearn && walking() && !mapPaused && running && sourceReady);
+        drawsurvey::graphics().batch.setAutoLearn(autoLearn && walking() && !mapPaused && running && sourceReady);
         if(mountChanged) {
             mountChanged=false;
-            if(autoLearn && walking()) drawsurvey::batch.prioritizeAutoLearn();
+            if(autoLearn && walking()) drawsurvey::graphics().batch.prioritizeAutoLearn();
         }
         auto* swap=static_cast<IDXGISwapChain*>(api->SwapChain);
         if(!initialized && swap) {
@@ -311,7 +311,7 @@ struct Control {
                 if(!closed) end("Game device changed. Restart GW2.");
                 reason="Game device changed. Restart GW2.";pendingStart=false;return;
             }
-            if(closed && !drawsurvey::batch.resetCapture()) return;
+            if(closed && !drawsurvey::graphics().batch.resetCapture()) return;
             captures=recorded=scanSequence=0;
             earliest=deadline=0;sweep={};yaw=-1.f;atStart=carryFailed=false;
             mapThrough=failed=0;mapPauseTime=0;
@@ -330,7 +330,7 @@ struct Control {
         if(closed) return;
         if(!request && !captures) return;
         const bool enable=preferShadows && followAvatar && rememberTurns && !merge && autoRefresh && show && continuous;
-        if(shadowScenery.exchange(enable) && !enable) drawsurvey::batch.pauseShadows();
+        if(shadowScenery.exchange(enable) && !enable) drawsurvey::graphics().batch.pauseShadows();
         auto* link=api->DataLink_Get ? static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)) : nullptr;
         auto now=GetTickCount64();
         if(!swap) {end("Game swap chain unavailable.");return;}
@@ -341,7 +341,7 @@ struct Control {
         source=device.Get();
         using Feed=MapIdentity::Feed;
         bool gameplay=link && link->IsGameplay && fresh;
-        const bool calibrating=walking() && waiting && captures==1 && drawsurvey::batch.calibrationInFlight();
+        const bool calibrating=walking() && waiting && captures==1 && drawsurvey::graphics().batch.calibrationInFlight();
 #ifdef GW2VR_EYE_AUDIT
         // Exercise one lost gameplay signal in the simulator. Don't
         // modify the Nexus link or any other add-on's view of the game.
@@ -417,7 +417,7 @@ struct Control {
             trace(api,"acknowledged");
         }
         if(waiting && walking() && sourceReady && !parked && captures>1 && captures!=scanSequence &&
-           drawsurvey::batch.emptyResult()) {
+           drawsurvey::graphics().batch.emptyResult()) {
             if(startup.retried!=captures) {
                 startup.retried=captures;
                 trace(api,"retrying empty frame");
@@ -431,7 +431,7 @@ struct Control {
             // means the old fit cannot serve the new view. Refit on fresh
             // world data even after an earlier retry. Never change the mode
             // or disable unrelated material passes for an empty draw list.
-            if(drawsurvey::batch.needsNewView()) {waitForScenery(api);return;}
+            if(drawsurvey::graphics().batch.needsNewView()) {waitForScenery(api);return;}
             recoverOrStop(api,"No usable geometry after retry. Returning to Depth Mode.");return;
         }
         if(autoLearn && walking() && sourceReady && !parked && !mapPaused && !learnNext) {
@@ -439,7 +439,7 @@ struct Control {
             if(report.id<=captures && layouts.observe(report.id,report.eligible,report.unknown)) {
                 // Continue serving both eyes. Only a deliberate manual
                 // scan may replace a normal refresh with full calibration.
-                drawsurvey::batch.learnInBackground();
+                drawsurvey::graphics().batch.learnInBackground();
                 if(api->Log) api->Log(LOGL_INFO,"GW2 VR","New bindings. Inspecting in the background.");
             }
         }
@@ -456,7 +456,7 @@ struct Control {
         // one is still on its way. Only in plain walking mode, never around
         // a map, a learning scan or shadow recovery.
         const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
-            !scanning() && now>=earliest && drawsurvey::batch.canOverlap();
+            !scanning() && now>=earliest && drawsurvey::graphics().batch.canOverlap();
         if(captures && (!waiting || overlap) && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
            captures<5 && sweep.ready && now-sweep.last<180) request=true;
@@ -481,13 +481,13 @@ struct Control {
             }
             learnNext=false;
             ++captures;
-            drawsurvey::batch.allowEffects(startup.beginLayer(captures,surfaceReport.load().id));
+            drawsurvey::graphics().batch.allowEffects(startup.beginLayer(captures,surfaceReport.load().id));
             waiting=true;
             deadline=now+timeout();
             earliest=now+1000/std::max(1,refreshHz);
         }
         drawsurvey::poll();
-        if(waiting && captures==1 && (drawsurvey::batch.missingCalibration() ||
+        if(waiting && captures==1 && (drawsurvey::graphics().batch.missingCalibration() ||
            (drawsurvey::markers!=startMarkers && drawsurvey::eligible==startEligible))) {
             if(walking()) waitForScenery(api);
             else end("GW2 sent no usable geometry in the first frame.");
@@ -496,14 +496,14 @@ struct Control {
         // If the XR worker imports during the next frame's early passes,
         // a ready capture need not lose a full game frame.
         if(captures && !learnNext && autoRefresh && (!merge || atStart) && show && sourceReady && now+18>=earliest &&
-           !drawsurvey::batch.needsShadowFrame())
+           !drawsurvey::graphics().batch.needsShadowFrame())
             drawsurvey::schedule([](void* owner) {
                 auto& c=*static_cast<Control*>(owner);
                 const auto at=GetTickCount64();
-                if(at<c.earliest || c.request || !show || failed || !continuous || drawsurvey::batch.needsShadowFrame() ||
+                if(at<c.earliest || c.request || !show || failed || !continuous || drawsurvey::graphics().batch.needsShadowFrame() ||
                    !c.autoRefresh || (c.merge && !c.atStart) || c.closed || !canRecapture(c.captures) || !drawsurvey::refresh()) return false;
                 ++c.captures;
-                drawsurvey::batch.allowEffects(c.startup.beginLayer(c.captures,surfaceReport.load().id));
+                drawsurvey::graphics().batch.allowEffects(c.startup.beginLayer(c.captures,surfaceReport.load().id));
                 c.waiting=true;
                 c.deadline=at+c.timeout();
                 c.earliest=at+1000/std::max(1,c.refreshHz);
@@ -531,11 +531,11 @@ struct Control {
             // Resizing the swapchains can temporarily clear shown. The
             // last *completed* pair still identifies this world's queue.
             // Check the reader before publication to cover the handoff.
-            const bool processing=walking() && drawsurvey::batch.processingCapture(captures);
+            const bool processing=walking() && drawsurvey::graphics().batch.processingCapture(captures);
             const auto last=surfaceReport.load().id;
             const bool queued=walking() && last>mapThrough.load() && GeometryStart::queued(captures,
-                drawsurvey::batch.readyForImport(),last,consumedBatch.load(),importedBatch.load());
-            const bool pending=drawsurvey::batch.waitingForGpu() || processing || queued || drawsurvey::batch.backlog();
+                drawsurvey::graphics().batch.readyForImport(),last,consumedBatch.load(),importedBatch.load());
+            const bool pending=drawsurvey::graphics().batch.waitingForGpu() || processing || queued || drawsurvey::graphics().batch.backlog();
             deadline+=startup.queueGrace(captures,timeout(),pending);
             if(now>=deadline) {
                 // A queued packet behind a slow initial compilation is not
@@ -585,7 +585,7 @@ struct Control {
             ledger::observer->moment(m,!changes.load(),walking() && !mapPaused && !parked);
         if(m.context && m.context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread) {
             const bool eligible=walking() && !closed && !mapPaused && !parked && !mountChanged && !changes.load();
-            drawsurvey::batch.betweenMoment(m,eligible,view);
+            drawsurvey::graphics().batch.betweenMoment(m,eligible,view);
         }
         if(closed || mapPaused) return;
         if(merge && m.moment==good_render::MOMENT_WORLD_FINISHED && m.camera && !m.map) {
@@ -601,16 +601,16 @@ struct Control {
         if(!waiting) return;
         if(!drawsurvey::inDraw && m.moment!=good_render::MOMENT_WORLD_FINISHED) drawsurvey::advance(m);
         if(m.moment==good_render::MOMENT_AFTER_OPAQUE) {
-            drawsurvey::batch.opaque(m);
+            drawsurvey::graphics().batch.opaque(m);
             drawsurvey::afterOpaque=true;
         } else if(m.moment==good_render::MOMENT_AFTER_DECALS) {
-            if(drawsurvey::batch.effectsAllowed()) drawsurvey::batch.startEffects(m);
+            if(drawsurvey::graphics().batch.effectsAllowed()) drawsurvey::graphics().batch.startEffects(m);
         } else if(m.moment==good_render::MOMENT_SURFACE_END) {
-            drawsurvey::batch.surfaceColor(m);
+            drawsurvey::graphics().batch.surfaceColor(m);
             drawsurvey::surfaceEnd();
         }
         else if(m.moment==good_render::MOMENT_WORLD_FINISHED) {
-            drawsurvey::batch.world(m,view);
+            drawsurvey::graphics().batch.world(m,view);
             drawsurvey::advance(m,walking() && !parked);
         }
     }
@@ -873,15 +873,15 @@ struct Control {
         }
         if(walking() && shown) {
             ImGui::Checkbox("Learn new objects automatically",&autoLearn);
-            ImGui::TextDisabled("New layouts learned   %u%s",drawsurvey::batch.autoLearnedShapes(),
-                                drawsurvey::batch.autoLearning() ? "   Checking new objects" : "");
-            ImGui::TextDisabled("Draws skipped for unfamiliar shaders   %u",drawsurvey::batch.unknownDraws());
+            ImGui::TextDisabled("New layouts learned   %u%s",drawsurvey::graphics().batch.autoLearnedShapes(),
+                                drawsurvey::graphics().batch.autoLearning() ? "   Checking new objects" : "");
+            ImGui::TextDisabled("Draws skipped for unfamiliar shaders   %u",drawsurvey::graphics().batch.unknownDraws());
             if(learnNext || (scanSequence && scanSequence==captures && !canRecapture(captures)))
                 ImGui::TextWrapped("Learning visible geometry. Keep the camera steady.");
             else {
                 if(ImGui::Button("Learn visible scenery")) learnNext=true;
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Stand still and face a missing building. Checks newly visible shaders against game depth. May pause True VR Mode for several seconds.");
-                if(scanSequence) ImGui::TextDisabled("New shader layouts   %u",drawsurvey::batch.learnedShapes());
+                if(scanSequence) ImGui::TextDisabled("New shader layouts   %u",drawsurvey::graphics().batch.learnedShapes());
             }
         }
         if(!captures || (!waiting && (merge ? !liveFront && captures<5 && !mergeFull : !autoRefresh))) {

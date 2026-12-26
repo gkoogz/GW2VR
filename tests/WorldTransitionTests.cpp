@@ -111,7 +111,7 @@ struct TestActor {
             {"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
         expect(SUCCEEDED(f.device->CreateInputLayout(layout,2,f.code->GetBufferPointer(),
                          f.code->GetBufferSize(),&skin)),"Actor input");
-        drawsurvey::batch.layout(skin.Get(),layout,2);
+        drawsurvey::graphics().batch.layout(skin.Get(),layout,2);
         const auto make=[&](UINT bind,UINT bytes,D3D11_USAGE usage,const void* initial=nullptr) {
             D3D11_BUFFER_DESC desc{};
             desc.Usage=usage;desc.ByteWidth=bytes;desc.BindFlags=bind;
@@ -127,7 +127,7 @@ struct TestActor {
             "float4 main(float3 p : POSITION) : SV_Position { return mul(float4(p,1),view); }","vs_5_0");
         expect(SUCCEEDED(f.device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&second)),
             "Second actor shader");
-        drawsurvey::batch.program(second.Get(),code->GetBufferPointer(),code->GetBufferSize());
+        drawsurvey::graphics().batch.program(second.Get(),code->GetBufferPointer(),code->GetBufferSize());
         for(auto& vb:witnesses) vb=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
         for(auto* set:{&torso,&bystanders,&props}) for(auto& piece:*set)
             piece=make(D3D11_BIND_VERTEX_BUFFER,sizeof body,D3D11_USAGE_IMMUTABLE,body);
@@ -161,7 +161,7 @@ struct TestActor {
     void draw(drawfixture::Fixture& f,bool full,float x) {
         using namespace DirectX;
         auto* c=f.ctx.Get();
-        auto& batch=drawsurvey::batch;
+        auto& batch=drawsurvey::graphics().batch;
         auto& pose=batch.animation();
         if(!full) {
             ++updates;
@@ -400,7 +400,7 @@ struct Host {
             "Texture2D<float4> tex:register(t0); SamplerState samp:register(s0);"
             "float4 main(float4 p:SV_Position):SV_Target{return tex.Sample(samp,p.xy/64);}","ps_5_0");
         check(gpu->CreatePixelShader(program->GetBufferPointer(),program->GetBufferSize(),nullptr,&material),"pixel shader");
-        drawsurvey::batch.pixel(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
+        drawsurvey::graphics().batch.pixel(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
         if(auto* log=ledger::observer) {
             log->program(scene.vs.Get(),scene.code->GetBufferPointer(),scene.code->GetBufferSize());
             log->program(material.Get(),program->GetBufferPointer(),program->GetBufferSize());
@@ -443,7 +443,7 @@ struct Host {
         control.initialized=true;
         drawsurvey::watching=gpu;
         drawsurvey::installed=true;
-        scene.registerInputs(drawsurvey::batch);
+        scene.registerInputs(drawsurvey::graphics().batch);
         if(withActor) actor=std::make_unique<TestActor>(scene,outfit);
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
@@ -470,9 +470,9 @@ struct Host {
         xr.requestStop();xr.join();
         fake::observeProjection(nullptr);
         drawsurvey::stop();
-        drawsurvey::batch.join();
+        drawsurvey::graphics().batch.join();
         takeBatch();
-        drawsurvey::batch.releaseExports();
+        drawsurvey::graphics().batch.releaseExports();
     }
     void observeWorld() {
         fake::observeProjection([](fake::EyeSample,fake::EyeSample,unsigned) noexcept {});
@@ -512,7 +512,7 @@ struct Host {
                 // The game continues drawing while a scene is being read or prepared.
                 // Only a newly opened depth pass owns the complete-scene capture.
                 const bool between=drawsurvey::phase==drawsurvey::Phase::Off;
-                if(!between) drawsurvey::batch.animation().poll(ctx);
+                if(!between) drawsurvey::graphics().batch.animation().poll(ctx);
                 if(between && control.waiting) ++actor->overlap;
                 actor->draw(scene,!between,visible.enabled ? visible.motion(serial) : .18f*std::sin(.054f*serial));
                 // On two of three pose-only posts the final camera report
@@ -550,10 +550,10 @@ struct Host {
                         if(!drawsurvey::inspect(ctx,fixtureCount,first,1))
                             drawsurvey::surfaceCopy(ctx,fixtureCount,[](auto*){},fixtureCount,first,1);
                     } else if(control.waiting) {
-                        drawsurvey::batch.sample(ctx,scene.vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+                        drawsurvey::graphics().batch.sample(ctx,scene.vs.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
                     if(actor) {
                         ctx->VSSetShader(actor->second.Get(),nullptr,0);
-                        drawsurvey::batch.sample(ctx,actor->second.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
+                        drawsurvey::graphics().batch.sample(ctx,actor->second.Get(),fixtureCount,3+(i%2)*fixtureCount,1);
                         ctx->VSSetShader(scene.vs.Get(),nullptr,0);
                     }
                         ++drawsurvey::eligible;
@@ -598,11 +598,11 @@ struct Host {
         // A nested call or a second overlay must not get another turn
         // at the same event. Advance the driver exactly as a host would.
         if(control.walking() && !control.mapPaused) {
-            expect(!drawsurvey::batch.afterBridge(ctx),"One scene scheduled twice at the bridge");
+            expect(!drawsurvey::graphics().batch.afterBridge(ctx),"One scene scheduled twice at the bridge");
             if(drawsurvey::phase==drawsurvey::Phase::Off && !drawsurvey::afterOpaque) {
                 drawsurvey::Drawing scope;
-                drawsurvey::batch.nextDraw(ctx);
-                expect(!drawsurvey::batch.nextDraw(ctx),"Repeated draw checked the GPU twice");
+                drawsurvey::graphics().batch.nextDraw(ctx);
+                expect(!drawsurvey::graphics().batch.nextDraw(ctx),"Repeated draw checked the GPU twice");
             }
         }
         // This offscreen swapchain has no Present to limit queue depth.
@@ -1285,7 +1285,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
         else fake::setHead({.13f*std::sin(phase),.075f*std::cos(phase),0});
         // A post can publish its last pose and switch to a new scene.
         // Follow the producer that issued the draw across that handoff.
-        auto feed=drawsurvey::batch.animation().feed();
+        auto feed=drawsurvey::graphics().batch.animation().feed();
         // With overlap the newest scene is replaced before its poses could
         // be counted here. The scene before it receives them.
         if(lab::sceneSlots && feed && !feed->ready.load(std::memory_order_acquire))
@@ -1344,7 +1344,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
                 const auto& s=report.evidence.motion.shown;
                 std::printf("Player motion. Smoothing on for %u of %u pairs. Shown at an age of %.1f ms, p90 %.0f, newest pose %.1f. Speed deviation %.3f, pictures without motion %u of %u.\n",
                     s.smooth,s.pairs,s.age/std::max(1u,s.pairs),s.p90(),s.newest/std::max(1u,s.pairs),s.deviation(),s.repeated,s.steps);
-                const auto lane=drawsurvey::batch.animation().journal().take(CameraTrack::now());
+                const auto lane=drawsurvey::graphics().batch.animation().journal().take(CameraTrack::now());
                 char line[640];
                 lane.describe(line,sizeof line);std::printf("Player frames. %s\n",line);
                 lane.explain(line,sizeof line);std::printf("%s\n",line);
@@ -1427,6 +1427,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
 } // namespace
 
 int main(int argc,char** argv) try {
+    auto graphicsOwner=std::make_unique<drawsurvey::Graphics>();
     // Any of the runs below with two scenes on their way at once.
     if(argc>1 && !std::strcmp(argv[argc-1],"--overlap")) {lab::sceneSlots=true;--argc;}
     struct Flow {
@@ -1573,7 +1574,7 @@ int main(int argc,char** argv) try {
         // First count after normal host teardown. Then release the
         // process-lifetime shader registry and let WARP retire its jobs.
         sample("After session");
-        drawsurvey::batch.finish();
+        drawsurvey::graphics().batch.finish();
         gpu.Reset();
         sample("After registry release");
         Sleep(5000);

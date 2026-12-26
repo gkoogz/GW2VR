@@ -68,7 +68,7 @@ struct Stage {
         c->OMSetDepthStencilState(tests?test.Get():plain.Get(),0);
         c->OMSetBlendState(blends?blend.Get():nullptr,nullptr,~0u);
     }
-    void moment(unsigned id) {drawsurvey::spare.moment(c.Get(),id);}
+    void moment(unsigned id) {drawsurvey::graphics().spare.moment(c.Get(),id);}
 };
 // The parts in the order of the census: 0 always kept, 1 to 4 the level that spares it.
 std::vector<int> parts;
@@ -113,7 +113,7 @@ vr::SparePicture::Now good() {
     n.world=n.focus=n.waiting=true;n.ms=GetTickCount64();n.earliest=n.ms+500;
     return n;
 }
-bool next(Stage& s,const vr::SparePicture::Now& n) {return drawsurvey::spare.begin(s.c.Get(),n,W,H);}
+bool next(Stage& s,const vr::SparePicture::Now& n) {return drawsurvey::graphics().spare.begin(s.c.Get(),n,W,H);}
 void level(int l) {
     const char* names[]{"spare-1","spare-2","spare-3","spare-4"};
     for(int i=0;i<4;++i) expect(vr::LiveSwitch::set(names[i],i+1==l),"A switch is missing");
@@ -129,7 +129,7 @@ void onRead(const vr::PictureClock::Result& r) {
 }
 void testParts() {
     Stage s;
-    drawsurvey::spare.clock().read=onRead;
+    drawsurvey::graphics().spare.clock().read=onRead;
     using S=vr::SparePicture;
     using Why=S::Why;
     expect(S::level()==0 && !vr::switches::spareHud.on() && vr::GameCap::period()==0,"A switch does not start off");
@@ -176,7 +176,7 @@ void testParts() {
     s.set(nullptr,s.single.Get(),true);
     expect(drawsurvey::passed(s.c.Get(),300)==0,"The check itself is void");
     drawsurvey::phase=drawsurvey::Phase::WaitingForDepth;
-    expect(drawsurvey::passed(s.c.Get(),300)==300 && !drawsurvey::spare.picture(),"A captured picture was spared");
+    expect(drawsurvey::passed(s.c.Get(),300)==300 && !drawsurvey::graphics().spare.picture(),"A captured picture was spared");
     drawsurvey::phase=drawsurvey::Phase::Off;
     // Another context (a deferred one, our own device) is never touched.
     expect(next(s,good()),"Not spare");
@@ -197,8 +197,8 @@ void testParts() {
     for(int i=0;i<200 && whole<8;++i) {Sleep(2);next(s,good());picture(s);s.c->Flush();}
     expect(whole>=8 && ordered==pictures,"The time stamps do not come back whole and in order");
     std::printf("Read back %u pictures, %u with every mark.\n",pictures,whole);
-    drawsurvey::spare.clock().read=nullptr;
-    const auto text=drawsurvey::spare.report();
+    drawsurvey::graphics().spare.clock().read=nullptr;
+    const auto text=drawsurvey::graphics().spare.report();
     std::cout<<text<<"\n";
     expect(text.find("worlds lost 1.")!=std::string::npos,"The report is incomplete");
 }
@@ -305,7 +305,7 @@ void cost() {
             const double a=vr::steadyMs();
             next(s,good());
             const double b=vr::steadyMs();
-            expect(drawsurvey::spare.picture()==spare,"Wrong kind of picture");
+            expect(drawsurvey::graphics().spare.picture()==spare,"Wrong kind of picture");
             s.set(nullptr,s.cascades.Get(),true);
             for(int k=0;k<1716;++k) drawsurvey::draw(s.c.Get(),900,0,0);
             s.set(s.normals.Get(),s.depth.Get(),true);
@@ -328,6 +328,7 @@ void cost() {
 }
 }
 int main(int argc,char** argv) try {
+    auto graphicsOwner=std::make_unique<drawsurvey::Graphics>();
     if(argc>1 && !std::strcmp(argv[1],"--cost")) {cost();return 0;}
     testParts();testCover();testLight();testCap();
     std::cout<<"PASS: spare pictures\n";

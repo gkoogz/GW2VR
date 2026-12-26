@@ -16,7 +16,9 @@
 #include "HudQuads.h"
 #endif
 #include <atomic>
+#include <cassert>
 #include <mutex>
+#include <stdexcept>
 #ifdef GW2VR_SIM
 #include "PassCensus.h"
 #include "QueryObserver.h"
@@ -27,6 +29,44 @@
 // executable, edit a shader or change the original draw arguments.
 namespace drawsurvey {
 using Microsoft::WRL::ComPtr;
+// The hooks have no user-data argument. They borrow the one active
+// add-on's resources, installed before hooking and removed after unhook
+// and worker retirement. Ownership must stay with the host session.
+//
+// Sometimes the game destroys its window after the final Present and
+// exits without calling Unload. Process detach can then run after all
+// driver threads have stopped. In particular, neither a DrawBatch join
+// nor a D3D Release is safe from a DLL static destructor at that point.
+// Windows reclaims the session with the rest of the stopped process.
+struct Graphics {
+    vr::CaptureRing batch;
+    std::mutex shadersLock;
+    std::array<ComPtr<ID3D11VertexShader>,1024> accepted;
+    size_t used{};
+    vr::DrawCensus probe;
+#ifdef GW2VR_RIG
+    vr::LightDump lightDump;
+    vr::OutlineCensus outlineCensus;
+    vr::SparePicture spare;
+    vr::GameCap gameCap;
+#elif defined(GW2VR_LAB)
+    vr::GamePicture gamePicture;
+#endif
+    Graphics() {
+        if(active_) throw std::logic_error("A graphics session is already active");
+        active_=this;
+    }
+    Graphics(const Graphics&)=delete;
+    Graphics& operator=(const Graphics&)=delete;
+    ~Graphics() {active_=nullptr;}
+    static Graphics* active() noexcept {return active_;}
+private:
+    static inline Graphics* active_{};
+};
+inline Graphics& graphics() noexcept {
+    assert(Graphics::active());
+    return *Graphics::active();
+}
 using Draw = void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,INT);
 using CreateVS = HRESULT (STDMETHODCALLTYPE*)(ID3D11Device*,const void*,SIZE_T,ID3D11ClassLinkage*,ID3D11VertexShader**);
 inline Draw originalDraw{};
@@ -44,12 +84,7 @@ inline void* pixelAddress{};
 using CreateLayout = HRESULT (STDMETHODCALLTYPE*)(ID3D11Device*,const D3D11_INPUT_ELEMENT_DESC*,UINT,const void*,SIZE_T,ID3D11InputLayout**);
 inline CreateLayout originalLayout{};
 inline void* layoutAddress{};
-inline vr::CaptureRing batch;
 #ifdef GW2VR_RIG
-inline vr::LightDump lightDump;
-inline vr::OutlineCensus outlineCensus;
-inline vr::SparePicture spare;
-inline vr::GameCap gameCap;
 using Dispatch=void (STDMETHODCALLTYPE*)(ID3D11DeviceContext*,UINT,UINT,UINT);
 inline Dispatch originalDispatch{};
 inline void* dispatchAddress{};
@@ -60,10 +95,6 @@ inline void* createAddress{};
 inline std::atomic<ID3D11Device*> watching{};
 inline std::atomic<ID3D11DeviceContext*> arming{};
 inline std::atomic<ULONG> inspected{};
-inline std::mutex shadersLock;
-inline std::array<ComPtr<ID3D11VertexShader>,1024> accepted;
-inline size_t used{};
-inline vr::DrawCensus probe;
 inline std::atomic<DWORD> renderThread{};
 // D3D context calls may themselves invoke other callbacks. Report a map
 // change during a draw, but never run a second capture on that stack.
@@ -93,9 +124,9 @@ inline void advance(const good_render::Moment& m,bool live=false) {
     if(m.context && arming.load()==m.context && GetCurrentThreadId()==renderThread && !inDraw) {
         Drawing scope;
 #ifdef GW2VR_RIG
-        try {outlineCensus.moment(m);} catch(...) {}
+        try {graphics().outlineCensus.moment(m);} catch(...) {}
 #endif
-        batch.advance(m,live);
+        graphics().batch.advance(m,live);
     }
 }
 inline unsigned opaqueBoundaries{};
@@ -154,7 +185,7 @@ struct Command {
 // DrawCensus already checks the full viewport, RT0, DSV and vertex stages.
 inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) noexcept {
     overlay=vr::OverlayBlend::None;
-    auto& gate=batch.overlays();
+    auto& gate=graphics().batch.overlays();
     ComPtr<ID3D11DepthStencilState> depth;
     c->OMGetDepthStencilState(&depth,nullptr);
     D3D11_DEPTH_STENCIL_DESC state{};
@@ -177,14 +208,14 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
     if(state.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ALL) {
         gate.observe(rt.Get(),z.Get());
 #ifdef GW2VR_LAB
-        if(z) batch.observeOpaque(rt.Get());
+        if(z) graphics().batch.observeOpaque(rt.Get());
 #endif
         return true;
     }
 #ifdef GW2VR_LAB
     if(state.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ZERO) {
-        batch.onBlend(c,rt.Get(),z.Get(),width,height);
-        if(batch.orderedSurfaces()) return false;
+        graphics().batch.onBlend(c,rt.Get(),z.Get(),width,height);
+        if(graphics().batch.orderedSurfaces()) return false;
     }
 #endif
     overlay=gate.inspect(c,rt.Get(),z.Get(),state,width,height);
@@ -194,13 +225,13 @@ inline void afterBridge() {
     auto* ctx=arming.load();
     if(!ctx || GetCurrentThreadId()!=renderThread || inDraw) return;
     Drawing scope;
-    if(batch.ready()) batch.pickup(ctx);
+    if(graphics().batch.ready()) graphics().batch.pickup(ctx);
     if(phase!=Phase::Off || afterOpaque) return;
-    batch.afterBridge(ctx);
+    graphics().batch.afterBridge(ctx);
 }
 inline void surfaceEnd() noexcept {
     if(arming.load() && GetCurrentThreadId()==renderThread) {
-        batch.effects().active=false;
+        graphics().batch.effects().active=false;
         phase=Phase::Off;
     }
 }
@@ -220,9 +251,9 @@ inline bool reflect(const void* data,SIZE_T len) {
     return false;
 }
 inline bool signature(ID3D11VertexShader* vs) {
-    std::lock_guard guard(shadersLock);
-    for (size_t i=0; i<used; ++i)
-        if (accepted[i].Get()==vs) return true;
+    std::lock_guard guard(graphics().shadersLock);
+    for (size_t i=0; i<graphics().used; ++i)
+        if (graphics().accepted[i].Get()==vs) return true;
     return false;
 }
 inline HRESULT STDMETHODCALLTYPE create(ID3D11Device* device,const void* src,SIZE_T len,
@@ -233,13 +264,13 @@ inline HRESULT STDMETHODCALLTYPE create(ID3D11Device* device,const void* src,SIZ
         if(vr::ledger::observer) vr::ledger::observer->program(*vs,src,len);
 #endif
 #ifdef GW2VR_RIG
-        lightDump.program(*vs,src,len);
+        graphics().lightDump.program(*vs,src,len);
 #endif
         if(++inspected>4096) return hr;
-        batch.program(*vs,src,len);
+        graphics().batch.program(*vs,src,len);
         if(reflect(src,len)) {
-            std::lock_guard guard(shadersLock);
-            if (watching.load()==device && used<accepted.size()) accepted[used++]=*vs;
+            std::lock_guard guard(graphics().shadersLock);
+            if (watching.load()==device && graphics().used<graphics().accepted.size()) graphics().accepted[graphics().used++]=*vs;
         }
     } catch(...) { ++captureErrors; }
     return hr;
@@ -252,9 +283,9 @@ inline HRESULT STDMETHODCALLTYPE pixel(ID3D11Device* device,const void* src,SIZE
         if(vr::ledger::observer) vr::ledger::observer->program(*ps,src,bytes);
 #endif
 #ifdef GW2VR_RIG
-        lightDump.program(*ps,src,bytes);
+        graphics().lightDump.program(*ps,src,bytes);
 #endif
-        batch.pixel(*ps,src,bytes);
+        graphics().batch.pixel(*ps,src,bytes);
     } catch(...) { ++captureErrors; }
     return hr;
 }
@@ -262,7 +293,7 @@ inline HRESULT STDMETHODCALLTYPE layout(ID3D11Device* device,const D3D11_INPUT_E
                                         const void* code,SIZE_T bytes,ID3D11InputLayout** input) {
     auto hr=originalLayout(device,elems,count,code,bytes,input);
     if(device==watching.load() && SUCCEEDED(hr) && input && *input) try {
-        batch.layout(*input,elems,count);
+        graphics().batch.layout(*input,elems,count);
     } catch(...) { ++captureErrors; }
     return hr;
 }
@@ -273,25 +304,25 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         // finished staging memory leaves the game's pipeline state alone.
         // Never between effects or interface draws. The bridge or the next
         // PostRender takes a scene that finishes there.
-        if(!afterOpaque && batch.ready()) {Drawing scope;batch.pickup(c);}
+        if(!afterOpaque && graphics().batch.ready()) {Drawing scope;graphics().batch.pickup(c);}
 #ifdef GW2VR_RIG
-        {Drawing scope;try {outlineCensus.draw(c,n,first,base,copies,direct);} catch(...) {}}
+        {Drawing scope;try {graphics().outlineCensus.draw(c,n,first,base,copies,direct);} catch(...) {}}
 #endif
         if(direct && phase!=Phase::Color) return false;
         Drawing scope;
 #ifdef GW2VR_RIG
-        try {lightDump.draw(c,n,first,base,copies);} catch(...) {++captureErrors;}
+        try {graphics().lightDump.draw(c,n,first,base,copies);} catch(...) {++captureErrors;}
 #endif
-        if(phase==Phase::Off && !afterOpaque) batch.nextDraw(c);
+        if(phase==Phase::Off && !afterOpaque) graphics().batch.nextDraw(c);
         if(retry && phase==Phase::Off && !afterOpaque && !copies && n==4 && linearDepth(c)) {
             const auto attempt=retry;
             retry=nullptr;
             try {
                 if(attempt(retryOwner)) {
 #ifdef GW2VR_LAB
-                    batch.animation().poll(c);
+                    graphics().batch.animation().poll(c);
 #endif
-                    probe.poll(c);
+                    graphics().probe.poll(c);
                     phase=Phase::Color;
                     ++markers; ++intervals; ++lateStarts;
                 }
@@ -299,15 +330,15 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
             if(phase==Phase::Color) return false;
         }
 #ifdef GW2VR_LAB
-        if(phase==Phase::Off && !copies && !direct && batch.animation().available()) {
-            if(batch.animation().active()) batch.animation().observe(c,n,first,base);
-            else if(n==4 && linearDepth(c)) batch.animation().start(c);
+        if(phase==Phase::Off && !copies && !direct && graphics().batch.animation().available()) {
+            if(graphics().batch.animation().active()) graphics().batch.animation().observe(c,n,first,base);
+            else if(n==4 && linearDepth(c)) graphics().batch.animation().start(c);
         }
 #endif
         if(phase==Phase::WaitingForDepth) {
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
             if(n>=6) {
-                try {batch.sampleShadow(c,n,first,base,copies,start);} catch(...) {++captureErrors;}
+                try {graphics().batch.sampleShadow(c,n,first,base,copies,start);} catch(...) {++captureErrors;}
             }
 #endif
             if(!copies && n==4 && linearDepth(c)) {
@@ -315,7 +346,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
                 // Off passes collect during AnimationCapture::start. On a
                 // full capture, collect the preceding pose at that same
                 // boundary so it need not wait through an entire new scene.
-                batch.animation().poll(c);
+                graphics().batch.animation().poll(c);
 #endif
                 phase=Phase::Color;
                 ++markers;
@@ -324,11 +355,11 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         }
         if(phase!=Phase::Color) return false;
 #ifdef GW2VR_LAB
-        try {batch.observeMarks(c,width,height,n,direct);} catch(...) {++captureErrors;}
+        try {graphics().batch.observeMarks(c,width,height,n,direct);} catch(...) {++captureErrors;}
         if(!copies && !afterOpaque) {
             try {
-                batch.lamp(c);
-                if(n==3) batch.directional(c,width,height);
+                graphics().batch.lamp(c);
+                if(n==3) graphics().batch.directional(c,width,height);
             } catch(...) { ++captureErrors; }
         }
 #endif
@@ -336,7 +367,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         // One square depth-only pass can come after the linear depth
         // marker. ShadowBridge still rejects RT0 and non-square views.
         if(!direct && n>=6) {
-            try {batch.sampleShadow(c,n,first,base,copies,start,true);} catch(...) {++captureErrors;}
+            try {graphics().batch.sampleShadow(c,n,first,base,copies,start,true);} catch(...) {++captureErrors;}
         }
 #endif
         bool strip=false;
@@ -345,20 +376,20 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
 #else
         constexpr bool descriptors=true;
 #endif
-        probe.inspect(c,n,first,base,[&](ID3D11VertexShader* vs){
+        graphics().probe.inspect(c,n,first,base,[&](ID3D11VertexShader* vs){
             vr::OverlayBlend overlay{};
             if(!eligibleSceneDraw(c,overlay)) { ++rejectedState; return false; }
             ++eligible;
             if(copies) ++eligibleInstanced;
             if(afterOpaque) ++late;
-            const auto before=batch.overlays().staged;
-            try { batch.sample(c,vs,n,first,base,copies,start,overlay,false,{},{direct,strip}); }
+            const auto before=graphics().batch.overlays().staged;
+            try { graphics().batch.sample(c,vs,n,first,base,copies,start,overlay,false,{},{direct,strip}); }
             catch(...) { ++captureErrors; }
-            staged=batch.overlays().staged!=before;
+            staged=graphics().batch.overlays().staged!=before;
             // A verified depth writer cannot also enter the read-only
             // surface pass. Audit runs keep observing the boundary.
             if constexpr(!descriptors) {
-                if(overlay==vr::OverlayBlend::None && batch.effects().single) staged=true;
+                if(overlay==vr::OverlayBlend::None && graphics().batch.effects().single) staged=true;
             }
             return descriptors && signature(vs);
         },&strip,descriptors);
@@ -371,41 +402,38 @@ inline bool surfaceCopy(ID3D11DeviceContext* c,uint64_t count,Submit submit,
 #ifdef GW2VR_LAB
     if(c==arming.load() && GetCurrentThreadId()==renderThread && !inDraw) {
         if(phase!=Phase::Color) {
-            if(batch.betweenActive()) {
+            if(graphics().batch.betweenActive()) {
                 Drawing scope;
-                try {batch.captureBetween(c,width,height,n,first,base,copies,start,direct);}
+                try {graphics().batch.captureBetween(c,width,height,n,first,base,copies,start,direct);}
                 catch(...) {++captureErrors;}
             }
             return false;
         }
         Drawing scope;
-        batch.observeBlend(c,width,height);
+        graphics().batch.observeBlend(c,width,height);
         const auto primary=vr::ledger::drawRoute;
-        try {batch.captureSurface(c,width,height,n,first,base,copies,start,direct);}
+        try {graphics().batch.captureSurface(c,width,height,n,first,base,copies,start,direct);}
         catch(...) {++captureErrors;}
         if(primary>=vr::ledger::Shader && vr::ledger::drawRoute<=vr::ledger::State)
             vr::ledger::mark(primary);
-        if(batch.canCopyEffect()) return batch.effects().copy(c,count,submit);
+        if(graphics().batch.canCopyEffect()) return graphics().batch.effects().copy(c,count,submit);
     }
 #else
     (void)c;(void)count;(void)submit;(void)n;(void)first;(void)base;(void)copies;(void)start;(void)direct;
 #endif
     return false;
 }
-#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
-inline vr::GamePicture gamePicture; // the rig has its own clock with all parts
-#endif
 // How many indices of a draw go on to the card. All of them, except for the
 // spared parts of a spare picture in the test rig (SparePicture.h).
 inline UINT passed([[maybe_unused]] ID3D11DeviceContext* c,UINT n,[[maybe_unused]] UINT copies=0) noexcept {
 #ifdef GW2VR_RIG
     if(n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread) {
         Drawing scope;
-        if(phase!=Phase::Off) spare.full(); // a captured picture is never spare
-        if(spare.skips(c,n,copies,!copies && n==4 && linearDepth(c))) return 0;
+        if(phase!=Phase::Off) graphics().spare.full(); // a captured picture is never spare
+        if(graphics().spare.skips(c,n,copies,!copies && n==4 && linearDepth(c))) return 0;
     }
 #elif defined(GW2VR_LAB)
-    if(n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread) gamePicture.draw(c);
+    if(n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread) graphics().gamePicture.draw(c);
 #endif
     return n;
 }
@@ -476,7 +504,7 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
 inline void STDMETHODCALLTYPE dispatch(ID3D11DeviceContext* c,UINT x,UINT y,UINT z) {
     if(c==arming.load() && GetCurrentThreadId()==renderThread && !inDraw) {
         Drawing scope;
-        try {outlineCensus.dispatch(c,x,y,z);} catch(...) {}
+        try {graphics().outlineCensus.dispatch(c,x,y,z);} catch(...) {}
     }
     originalDispatch(c,x,y,z);
 }
@@ -538,14 +566,14 @@ inline bool start(ID3D11Device* dev, IDXGISwapChain* swap,bool requireCalibratio
     if(FAILED(swap->GetDesc(&d))) return false;
     const UINT w=sceneWidth?sceneWidth:d.BufferDesc.Width;
     const UINT h=sceneHeight?sceneHeight:d.BufferDesc.Height;
-    if(!probe.init(dev,w,h)) return false;
+    if(!graphics().probe.init(dev,w,h)) return false;
     ComPtr<ID3D11DeviceContext> ctx;
     dev->GetImmediateContext(&ctx);
     renderThread=GetCurrentThreadId();
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     queryobserver::start(ctx.Get());
 #endif
-    if(!ctx || !batch.arm(dev,requireCalibration)) return false;
+    if(!ctx || !graphics().batch.arm(dev,requireCalibration)) return false;
     width=w;
     height=h;
     phase=Phase::Pending;
@@ -557,14 +585,14 @@ inline bool refresh(bool recalibrate=false,bool learn=false,bool resume=false) {
     if(!ctx || GetCurrentThreadId()!=renderThread) return false;
     ComPtr<ID3D11Device> device;
     ctx->GetDevice(&device);
-    if(!(resume ? batch.resumeRefresh(device.Get()) : batch.refresh(device.Get(),recalibrate,learn))) return false;
-    probe.restart();
+    if(!(resume ? graphics().batch.resumeRefresh(device.Get()) : graphics().batch.refresh(device.Get(),recalibrate,learn))) return false;
+    graphics().probe.restart();
     phase=Phase::Pending;
     return true;
 }
 inline bool retryEmpty(ID3D11Device* device) {
-    if(!arming.load() || GetCurrentThreadId()!=renderThread || !batch.retryEmpty(device)) return false;
-    probe.restart();
+    if(!arming.load() || GetCurrentThreadId()!=renderThread || !graphics().batch.retryEmpty(device)) return false;
+    graphics().probe.restart();
     phase=Phase::Pending;
     return true;
 }
@@ -574,20 +602,20 @@ inline void poll() {
     auto ctx=arming.load();
     if(ctx && GetCurrentThreadId()==renderThread) {
 #ifdef GW2VR_RIG
-        try {outlineCensus.frame(ctx,lightDump);} catch(...) {}
+        try {graphics().outlineCensus.frame(ctx,graphics().lightDump);} catch(...) {}
 #endif
-        batch.post(ctx);
-        batch.frame();
+        graphics().batch.post(ctx);
+        graphics().batch.frame();
 #ifdef GW2VR_LAB
-        batch.animation().poll(ctx);
+        graphics().batch.animation().poll(ctx);
         // Prepare outside the scene so no private OM target bind can
         // terminate Good Render's world pass. Late starts reuse this state.
-        batch.prepareEffects(ctx,width,height);
+        graphics().batch.prepareEffects(ctx,width,height);
 #endif
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
         ++queryobserver::posts;
 #endif
-        probe.poll(ctx);
+        graphics().probe.poll(ctx);
         // Only inspect the requested interval. If Surface end is absent, the
         // next PostRender still disarms the marker and all state inspection.
         phase=phase==Phase::Pending?Phase::WaitingForDepth:Phase::Off;
@@ -605,40 +633,40 @@ inline void stop(bool unloading=true) {
     if(unloading) watching.store(nullptr);
     phase=Phase::Off;
     afterOpaque=false;
-    if(GetCurrentThreadId()==renderThread) batch.cancelCapture();
+    if(GetCurrentThreadId()==renderThread) graphics().batch.cancelCapture();
 }
 inline std::string report() {
-    std::lock_guard guard(shadersLock);
+    std::lock_guard guard(graphics().shadersLock);
     std::ostringstream out;
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     out<<queryobserver::report()<<'\n';
 #endif
     out << "DrawIndexed hook " << (installed?"active":"unavailable")
         << " | instanced " << (instancedAddress?"active":"unavailable") << " | VS creation " << (createAddress?"active":"unavailable")
-        << " | created " << inspected.load() << " | position first " << used
+        << " | created " << inspected.load() << " | position first " << graphics().used
         << " | opaque boundaries " << opaqueBoundaries;
     for (int i=0;i<33;++i) if(registers[i]) out << " | other position r" << i << " " << registers[i].load();
     out << "\nScene color intervals " << intervals << " | linear depth markers " << markers
         << " | eligible " << eligible << " | late starts "<<lateStarts<<" | instanced " << eligibleInstanced
         << " | eligible after opaque " << late << " | rejected color/depth state " << rejectedState;
-    out << '\n' << probe.report() << "\nStaging exceptions " << captureErrors.load()
-        << " | layout hook " << (layoutAddress?"active":"unavailable") << '\n' << batch.finish();
+    out << '\n' << graphics().probe.report() << "\nStaging exceptions " << captureErrors.load()
+        << " | layout hook " << (layoutAddress?"active":"unavailable") << '\n' << graphics().batch.finish();
     return out.str();
 }
 inline void release() {
-    std::lock_guard guard(shadersLock);
+    std::lock_guard guard(graphics().shadersLock);
 #if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
-    gamePicture.reset();
+    graphics().gamePicture.reset();
 #endif
-    for(size_t i=0; i<used; ++i) accepted[i].Reset();
-    used=0;
-    probe=vr::DrawCensus{};
+    for(size_t i=0; i<graphics().used; ++i) graphics().accepted[i].Reset();
+    graphics().used=0;
+    graphics().probe=vr::DrawCensus{};
     phase=Phase::Off;
     intervals=markers=eligible=eligibleInstanced=late=rejectedState=0;
 }
 inline void unload(AddonAPI_t* api) {
     stop();
-    batch.join();
+    graphics().batch.join();
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     for(auto* target:{queryobserver::endTarget,queryobserver::setTarget}) if(target) {
         api->MinHook_Disable(target);
@@ -653,7 +681,7 @@ inline void unload(AddonAPI_t* api) {
 #ifdef GW2VR_RIG
     if(dispatchAddress) {api->MinHook_Disable(dispatchAddress);api->MinHook_Remove(dispatchAddress);dispatchAddress=nullptr;}
 #endif
-    batch.releaseExports();
+    graphics().batch.releaseExports();
     release();
 }
 } // namespace drawsurvey
