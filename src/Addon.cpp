@@ -20,6 +20,7 @@
 #include "good_render.h"
 #ifdef GW2VR_LAB
 #include "LabControl.h"
+#include "OrderTrial.h"
 #include "HudExtract.h"
 #include "MenuCapture.h"
 #include "FlatNotice.h"
@@ -459,6 +460,9 @@ struct Addon {
     ViewWatch watch;
     Settings settings;
     std::filesystem::path file;
+#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
+    OrderTrial orderTrial;
+#endif
     good_render::Link link;
     good_render::Slot* slot = nullptr;
     bool visible = false, start = false, cleanup = false;
@@ -633,6 +637,12 @@ struct Addon {
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
         const bool projected=inWorld && display.projected;
+#ifndef GW2VR_RIG
+        if(orderTrial.claim(projected && !lab::backgroundGame.load() && !display.head.active && !LateImage::failed() && labControl.currentPair())) {
+            LateImage::trial(true);
+            if(api->Log)api->Log(LOGL_INFO,title,"Image order comparison started for this session only.");
+        }
+#endif
         if(static bool told=false;!told && LateImage::failed()) {
             told=true;
             if(api->Log)api->Log(LOGL_WARNING,title,"Image order. The new order failed and is off until the game is started again.");
@@ -762,9 +772,9 @@ struct Addon {
             }
             // Only the order and its times (LateImage.h, for one session of 0.9.51.6).
             if(const auto& o=display.imageOrder;o.oldPairs || o.newPairs) {
-                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s, world %u, blocks ended early %u. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
+                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s%s, world %u, blocks ended early %u. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
                     windowStats.serial,o.order(),o.block,o.oldPairs,o.newPairs,o.changes,o.alternates?", alternating":"",
-                    o.failed?", the new order failed and is off":"",o.width,o.ended,
+                    o.failed?", the new order failed and is off":"",o.background?", background":"",o.width,o.ended,
                     windowStats.elapsedMs>0?1000.*windowStats.intervals/windowStats.elapsedMs:0.,
                     windowStats.intervals?windowStats.elapsedMs/windowStats.intervals:0.,display.gpuParts.ms[GpuParts::headsetImage]);
                 int n=int(std::strlen(line));
@@ -1342,6 +1352,10 @@ struct Addon {
 #ifdef GW2VR_EYE_AUDIT
             tested=recorderStarted=true;
             fake::reset(adapter);
+#endif
+#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
+            LateImage::trial(false);
+            orderTrial.prepare(file);
 #endif
             xr.start(adapter, settings);
             cleanup = true;

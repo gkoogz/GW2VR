@@ -17,9 +17,9 @@ namespace vr {
 // go of it. In the old order that is the whole eye, and our own time stamps wait
 // with it and show nothing. The picture is the same in both.
 //
-// VERSION 0.9.51.6 ONLY: the order changes by itself, with the owner's consent,
-// so that one session compares both. The next version has ONE order, decided by
-// that log (scratch/outline-evidence/order.py). Then `alternates` goes, and this
+// Version 0.9.51.6 only. One explicit request enables timed order changes
+// for one session of up to 16 foreground minutes. Choose one order in the next version from
+// its log (tools/measure/headset/order.py). Then `alternates` goes, and this
 // class with it.
 //
 // Dynamic resolution goes by how long a pair spans the card. In the new order the
@@ -33,11 +33,7 @@ namespace switches {
 // Which order holds while nothing alternates. On: the new one.
 inline LiveSwitch lateImage{"late-image",false};
 // Off: the order is fixed by late-image. A test rig measures one order at a time.
-#ifdef GW2VR_RIG
 inline LiveSwitch lateAlternate{"late-alternate",false};
-#else
-inline LiveSwitch lateAlternate{"late-alternate",true};
-#endif
 }
 class LateImage {
 public:
@@ -49,7 +45,7 @@ public:
         unsigned oldPairs{},newPairs{};
         unsigned changes{};       // of the order inside this window: leave it out
         unsigned block{};         // counts the minutes, from 0
-        bool alternates{},failed{};
+        bool alternates{},failed{},background{};
         unsigned ended{};         // new blocks broken off so far, because they were slower
         unsigned width{};         // of the world, 0 if it changed within the window
         bool sizes{};
@@ -65,7 +61,10 @@ public:
     };
 private:
     // For the rest of the program's life, also after VR was started again.
-    inline static std::atomic<bool> failed_{},late_{};
+    inline static std::atomic<bool> failed_{},late_{},trial_{};
+    bool alternating() const noexcept {
+        return switches::lateAlternate.on() || (block_<16 && trial_.load(std::memory_order_relaxed));
+    }
     double last_{},spent_{};
     unsigned block_{},turn_{},used_[Window::most]{};
     bool any_{},now_{};
@@ -93,6 +92,8 @@ public:
     static bool failed() noexcept {return failed_;}
     // The order of the pair being drawn, for whoever measures it.
     static bool late() noexcept {return late_;}
+    // Armed by an explicit local request, consumed once per headset session.
+    static void trial(bool on) noexcept {trial_.store(on,std::memory_order_relaxed);}
     // A pair that keeps the old order whatever the minute says.
     static bool usual() noexcept {late_=false;return false;}
 #ifdef GW2VR_TEST_HANDOFF
@@ -103,8 +104,16 @@ public:
     // Before each pair of eyes that shows the world. Never inside one. Time in
     // which no world is shown does not count.
     // dynamic: the resolution follows the load.
-    bool next(double ms,bool dynamic=false) noexcept {
-        const bool alternates=switches::lateAlternate.on();
+    bool next(double ms,bool dynamic=false,bool foreground=true) noexcept {
+        const bool alternates=alternating();
+        // Other windows can stall both the game and xrEndFrame. Neither
+        // count those pairs toward the minute nor let them trip the guard
+        // against a slower order. Resume on a fresh interval after focus.
+        if(alternates && !foreground) {
+            last_=0;
+            window_.background=true;
+            return usual();
+        }
         if(std::isfinite(ms)) {
             if(last_>0 && ms>last_ && ms-last_<500) {
                 spent_+=ms-last_;slice_+=ms-last_;++pairs_;
@@ -129,7 +138,7 @@ public:
         return now_=want;
     }
     // The size of the world stays while the new order is on trial.
-    bool holdsSize() const noexcept {return now_ && switches::lateAlternate.on();}
+    bool holdsSize() const noexcept {return now_ && alternating();}
     void size(unsigned width) noexcept {
         if(window_.width && window_.width!=width) window_.sizes=true;
         window_.width=width;
@@ -156,7 +165,7 @@ public:
         auto out=window_;
         if(out.sizes) out.width=0;
         out.ended=ended_;
-        out.block=block_;out.alternates=switches::lateAlternate.on();out.failed=failed_;
+        out.block=block_;out.alternates=alternating();out.failed=failed_;
         window_={};
         return out;
     }

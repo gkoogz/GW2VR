@@ -1079,7 +1079,7 @@ struct Runtime {
         float early=0;(void)early;
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         const bool ownWorldShown=inspecting && geometrySelected;
-        const bool lateOrder=ownWorldShown?lateImage.next(CameraTrack::now(),adaptive):LateImage::usual();
+        const bool lateOrder=ownWorldShown?lateImage.next(CameraTrack::now(),adaptive,!lab::backgroundGame.load()):LateImage::usual();
         if(ownWorldShown) lateImage.size(worldSize.eye[0].width);
         const unsigned lateBefore=materialEyes.lateTakes;
 #endif

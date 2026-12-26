@@ -7,6 +7,8 @@
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
 #include "LateImage.h"
+#include "OrderTrial.h"
+#include <fstream>
 #include "CornerLight.h"
 #include "FirstUse.h"
 #include <cstdio>
@@ -243,6 +245,48 @@ HeldPairs heldPairs(bool mixed,double build,int quickFrom=1<<30,double jitter=0,
     r.wait=used?sum/used:0;
     return r;
 }
+// Only a deliberately armed player session compares orders. Simulated
+// time exercises the complete experiment and the first minute after it.
+bool orderTrial() {
+    namespace fs=std::filesystem;
+    using vr::LateImage;
+    if(vr::switches::lateAlternate.on() || vr::switches::lateImage.on()) return false;
+    const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
+                                             L"-"+std::to_wstring(GetTickCount64()));
+    if(!fs::create_directory(work)) return false;
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.6.once",used=work/"image-order-0.9.51.6.used";
+    vr::OrderTrial trial;
+    trial.prepare(file);
+    if(trial.claim(true)) return false;
+    std::ofstream(request)<<"not a marker";
+    trial.prepare(file);
+    if(trial.claim(true) || !fs::exists(request)) return false;
+    std::ofstream(request,std::ios::trunc).close();
+    trial.prepare(file);
+    if(trial.claim(false) || !fs::exists(request) || !trial.claim(true) || trial.claim(true))return false;
+    if(!fs::exists(used) || fs::exists(request))return false;
+    trial.prepare(file);
+    if(trial.claim(true))return false;
+    std::ofstream(request,std::ios::trunc).close();
+    trial.prepare(file);
+    if(trial.claim(true) || !fs::exists(request))return false;
+    fs::remove(request);fs::remove(used);fs::remove(work);
+    LateImage first;
+    LateImage::trial(true);
+    unsigned late=0;
+    for(unsigned i=0;i<18*2400;++i) {
+        const bool after=i>=16*2400;
+        const bool old=!first.next(1000.+25.*i,true);
+        if(after && (!old || first.holdsSize()))return false;
+        late+=!old;
+    }
+    LateImage::trial(false);
+    LateImage second;
+    for(unsigned i=0;i<5*2400;++i)if(second.next(1000.+25.*i,true))return false;
+    if(late!=8*2400 || second.take().alternates)return false;
+    std::puts("PASS: a single armed headset session, 16 visible minutes at most, no persistent switch.");
+    return true;
+}
 // Old, new, new, old, a minute of shown world each, and only between pairs.
 bool imageOrder() {
     using vr::LateImage;
@@ -275,6 +319,16 @@ bool imageOrder() {
     for(int i=0;i<200;++i)if(paused.next(now+=25))return false;       // 55 s: still the first minute
     for(int i=0;i<400;++i)paused.next(now+=25);
     if(!paused.next(now+=25))return false;
+    const auto before=paused.take();
+    if(before.background || before.block!=1)return false;
+    // Two minutes at 5 Hz while another app is in front. Neither advance
+    // the trial nor blame the order for the background frame rate.
+    for(int i=0;i<600;++i)if(paused.next(now+=200,true,false))return false;
+    const auto away=paused.take();
+    if(!away.background || away.ended || away.block!=before.block)return false;
+    for(int i=0;i<400;++i)if(!paused.next(now+=25,true,true))return false;
+    const auto back=paused.take();
+    if(back.background || back.ended || back.block!=before.block)return false;
     // Fixed, as in a rig.
     if(!vr::LiveSwitch::set("late-alternate",false))return false;
     LateImage fixed;
@@ -525,6 +579,7 @@ int main() {
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!steadyBlock())return 48;
+    if(!orderTrial())return 50;
     if(!imageOrder())return 49;
     if(!rhythm() || !stepTimes())return 36;
     if(!liveSwitches())return 46;
