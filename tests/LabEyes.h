@@ -583,6 +583,8 @@ class Eyes {
                     trace.row.indexRows=unsigned(result->indexRows());
                     trace.row.indexBytes=unsigned(result->indexBytes());
                     trace.row.indexReuse=unsigned(result->indicesReused());
+                    trace.row.placementRows=unsigned(result->placementRows());
+                    trace.row.placementBytes=unsigned(result->placementBytes());
                     spans::observeRegistrations(batch->registeredPrograms);
                     trace.finish(*result,ready);
 #endif

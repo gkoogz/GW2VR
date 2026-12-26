@@ -629,7 +629,7 @@ private:
     static void check(HRESULT hr) {
         if(FAILED(hr)) throw std::runtime_error("Material resource on private device");
     }
-    Buffer buffer(UINT flags,size_t bytes,const void* data) {
+    Buffer buffer(UINT flags,size_t bytes,const void* data,[[maybe_unused]] bool placement=false) {
         if(!bytes || bytes>8*1024*1024) throw std::runtime_error("Invalid material input length");
         const auto* srcBytes=static_cast<const uint8_t*>(data);
         const auto key=data?fingerprint(srcBytes,bytes,flags):0;
@@ -656,7 +656,13 @@ private:
 #ifdef GW2VR_RIG
             if(spans::active) {
                 spans::active->madeIndices+=flags==D3D11_BIND_INDEX_BUFFER;
-                spans::active->madeVertices+=flags==D3D11_BIND_VERTEX_BUFFER;
+                if(flags==D3D11_BIND_VERTEX_BUFFER) {
+                    ++spans::active->madeVertices;
+                    if(placement) {
+                        ++spans::active->madePlacements;
+                        spans::active->instanceSize+=bytes;
+                    } else spans::active->vertexSize+=bytes;
+                }
                 spans::active->madeConstants+=flags==D3D11_BIND_CONSTANT_BUFFER;
             }
 #endif
@@ -1063,11 +1069,11 @@ private:
                 rows.reserve(s.instances.size()+extra->bytes.size());
                 rows.insert(rows.end(),s.instances.begin(),s.instances.end());
                 rows.insert(rows.end(),extra->bytes.begin(),extra->bytes.end());
-                d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,rows.size(),rows.data());
+                d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,rows.size(),rows.data(),true);
                 d.extraInstances=unsigned(extra->bytes.size()/s.instanceStride);
                 d.oldestInstance=extra->oldest;
             } catch(...) {}
-            if(!d.perInstance) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data());
+            if(!d.perInstance) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data(),true);
         }
         if(s.reuseMesh) {
             if(!s.meshRange || !s.meshRange->ready.load(std::memory_order_acquire) || s.streamedVB ||
