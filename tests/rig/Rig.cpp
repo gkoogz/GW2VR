@@ -520,7 +520,7 @@ void writeTake() {
     if(!t.done.load() || t.pairs.empty() || nowMs()-t.lastAt<400) return;
     t.done=false;
     std::sort(t.pairs.begin(),t.pairs.end(),[](const auto& a,const auto& b){return a.first.frame<b.first.frame;});
-    const fs::path to=L"D:/GW2VR/Claude/swarm/scratch/motion/takes";
+    const fs::path to=folder/"takes";
     std::error_code ec;
     fs::create_directories(to,ec);
     FILE *pixels=nullptr,*text=nullptr;
@@ -856,7 +856,17 @@ void begin(Log log) {
     logger=log;
     wchar_t custom[MAX_PATH]{};
     const DWORD n=GetEnvironmentVariableW(L"GW2VR_RIG_DIR",custom,MAX_PATH);
-    folder=n && n<MAX_PATH?fs::path(custom):fs::path(L"D:/GW2VR/Claude/swarm/scratch/rig");
+    if(n && n<MAX_PATH) folder=fs::path(custom);
+    else {
+        // The game is launched by Steam and often has no test environment.
+        // Keep its control file and captures out of other checkouts.
+        const DWORD len=GetEnvironmentVariableW(L"LOCALAPPDATA",custom,MAX_PATH);
+        if(!len || len>=MAX_PATH) {
+            if(logger)logger("Test rig: set GW2VR_RIG_DIR to a writable local directory.");
+            return;
+        }
+        folder=fs::path(custom)/"GW2VR"/"DeskRig";
+    }
     outFolder=folder/"out";
     quit=false;
     if(logger) logger("SIMULATED HEADSET (test rig). No OpenXR runtime is used. Control file, status and eye pairs under the rig folder.");
