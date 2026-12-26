@@ -58,6 +58,7 @@ class AnimationPair {
     const Side& first() const noexcept {return player_.enabled ? player_ : others_;}
     // Everything of his that shows the complete scene itself.
     WalkAvatar origin_{};
+    scenery::Point sceneFeet_{};
     CameraDelta ride_{};
     scenery::Point target_{};
     scenery::Rigid view_{};
@@ -142,7 +143,7 @@ public:
     float miss(unsigned slot,const PoseContinuity::Binding& found) const noexcept {
         using scenery::Point;
         if(!placed_) return 0;
-        Point feet=Point::read(origin_.position),moved=rides_?Point::read(ride_.translation):Point{};
+        Point feet=sceneFeet_,moved=rides_?Point::read(ride_.translation):Point{};
         if(found) {
             const auto& s=side(slot);
             const bool own=found.retained && slot<s.held.size() && s.held[slot].state==Held::Carried;
@@ -188,14 +189,15 @@ private:
         if(!(clock>0)) return;
         view_=scenery::Rigid::from(base);
         if(!origin_.valid) return;
-        const auto feet=scenery::Point::read(origin_.position);
+        auto feet=scenery::Point::read(origin_.position);
         if(player_.enabled) {
             if(!player_.blending()) return;
             target_=player_.blend->target();refused_=player_.blend->refused();
+            feet=player_.blend->recorded(feed_->game,feet);
         } else if(seat && seat->valid) target_=scenery::Point::read(seat->position);
         else return;
         if(!scenery::nearPoint(target_,feet,PoseBlend::reach)) {refused_=true;return;}
-        placed_=true;
+        placed_=true;sceneFeet_=feet;
         ride_={{1,0,0,0,1,0,0,0,1},{}};
         rides_=PoseBlend::shift(ride_,base,target_-feet);
     }
@@ -223,8 +225,9 @@ private:
             const bool write=s.blend->step(*feed_,s.frame,base,s.delta,clock,seat,&origin_,smooth);
             if(s.kept && s.blend->active()) {
                 s.held.resize(PoseBlend::slots);
-                s.kept->each([&](unsigned slot,const CameraDelta& camera,const WalkAvatar& actor) {
+                s.kept->each([&](unsigned slot,const CameraDelta& camera,WalkAvatar actor,unsigned game) {
                     if(!s.blend->follows(slot)) return;
+                    s.blend->recorded(game,scenery::Point::read(actor.position)).write(actor.position);
                     auto& h=s.held[slot];
                     h.camera=camera;h.raw=scenery::Point::read(camera.translation);h.feet=scenery::Point::read(actor.position);
                     h.state=PoseBlend::carry(h.camera,actor,base,s.blend->target()) ? Held::Carried : Held::Lost;

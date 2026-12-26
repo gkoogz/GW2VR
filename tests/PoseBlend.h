@@ -1,5 +1,6 @@
 #pragma once
 #include "PartAnchor.h"
+#include "Stride.h"
 #include "PoseContinuity.h"
 #include "LiveSwitch.h"
 #include <bitset>
@@ -32,6 +33,7 @@ public:
         // Of the parts of this pose: by the reason they do not glide, how
         // many are left to themselves, and whether one stopped all the others.
         unsigned why[whys]{},alone{},stopped{};
+        Stride::Sample stride{};
         unsigned halt[whys]{}; // the reason of the part that stopped them
     };
 private:
@@ -69,6 +71,9 @@ private:
     Point target_{};
     bool moves_{},goalMoves_{},refused_{};
     Report report_{};
+    Stride stride_;
+    Stride::Sample strideSample_;
+    bool strideEnabled_{};
 
     static const Slice& source(const AnimationFrame& f,unsigned base,unsigned slot) noexcept {
         if(f.scene!=base) slot=f.fromPrevious[slot];
@@ -225,6 +230,7 @@ private:
 public:
     void reset() noexcept {
         goal_.reset();scene_=0;span_=0;shown_=1;moves_=goalMoves_=refused_=false;
+        stride_={};strideSample_={};strideEnabled_=false;
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
         report_={};
     }
@@ -234,6 +240,9 @@ public:
     bool active() const noexcept {return bool(goal_);}
     // The place all of the player's parts share on this pair.
     Point target() const noexcept {return target_;}
+    Point recorded(unsigned game,Point feet) const noexcept {
+        return strideEnabled_ ? stride_.recorded(game,feet) : feet;
+    }
     bool refused() const noexcept {return refused_;}
     // The moment the shown body belongs to, on the clock of the draws.
     // Where none of his parts glides he shows the new pose itself, whatever
@@ -285,6 +294,8 @@ public:
         moves_=goalMoves_=refused_=false;
         if(!frame || !(clock>0) || !feed.reference.valid() || !frame->player.valid) {reset();return false;}
         if(goal_ && scene_!=feed.scene) reset();
+        const bool use=feed.sorted && lane_!=AnimationFeed::Lane::Others && seat && seat->valid && seatStride.on();
+        if(strideEnabled_!=use) {reset();strideEnabled_=use;}
         const bool fresh=goal_!=frame;
         if(!smooth) settle();
         wide_=switches::longGlide.on();
@@ -305,6 +316,7 @@ public:
             refused_=!within(here_) || !within(player_) || (origin && origin->valid && !within(Point::read(origin->position)));
             if(!refused_) {target_=p;report_.carry=std::sqrt((p-here_).norm2());}
         }
+        report_.stride=strideSample_;
         goalSeat_=toBase;
         goalMoves_=shift(goalSeat_,base,target_-player_);
         moves_=true;
@@ -396,13 +408,14 @@ private:
                 p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
                         row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
                 if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
-                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,Point::read(f.player.position));
+                if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,
+                                            strideEnabled_ ? player_ : Point::read(f.player.position));
             } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
         goal_=frame;scene_=feed.scene;
-        player_=Point::read(f.player.position);
+        if(!strideEnabled_)player_=Point::read(f.player.position);
         return true;
     }
     // One of two equal weapons is told from the other by the whole scene only,
@@ -449,7 +462,7 @@ private:
         float m[16];
         if(!matrix(theirs,row.bytes,clip_,p,view) || 16u*(unsigned(p.row)+4)>p.bytes) return false;
         std::memcpy(m,mine+16*p.row,sizeof m);
-        const Point way=Point::read(f.player.position)-p.from;
+        const Point way=(strideEnabled_ ? player_ : Point::read(f.player.position))-p.from;
         const auto b=PoseLandmarks::read(theirs,row.bytes),a=b.along(mine,row.bytes);
         return standing(m,p.transpose,clip_,old) &&
             apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3) &&
@@ -487,13 +500,51 @@ private:
         const auto& f=*frame;
         const auto before=goal_;
         const float t=progress(clock);
-        const auto feet=Point::read(f.player.position);
+        auto feet=Point::read(f.player.position);
         const double content=f.clock>0 ? f.clock : double(f.time);
         const double lead=before ? content-goalClock_ : 0;
         CameraDelta turnTo{};
         const bool joined=before && sameLens(feed,f) && lead>0 && lead<260 && (feet-player_).norm2()<36.f &&
             relativeCamera(before->camera,f.camera,turnTo);
         clip_=feed.reference;
+        const bool playerLane=feed.sorted && lane_!=AnimationFeed::Lane::Others;
+        strideSample_={};
+        // The rig also measures the inactive route to compare exactly
+        // the same packets. Production never inspects disabled controls.
+        bool measure=strideEnabled_;
+#ifdef GW2VR_RIG
+        measure=true;
+#endif
+        if(!joined || !playerLane || !measure) stride_={};
+        else {
+            const auto prior=Point::read(before->player.position);
+            const auto step=feet-prior;
+            Stride::Vote votes;
+            strideSample_.feet=feet;strideSample_.game=f.game;
+            strideSample_.pivot=Point::read(f.pivot);
+            const bool good=Stride::residual(before->camera,prior,f.camera,feet,strideSample_.camera);
+            if(step.norm2()>.0001f || f.player.moving || before->player.moving || stride_.active()) {
+                for(unsigned i=1;i<slots && votes.count<votes.part.size();++i) if(follows(feed,i)) {
+                    const auto& row=source(f,feed.scene,i);
+                    const auto& was=shownRow(*before,feed,i);
+                    if(!row.valid(f.data.size(),row.bytes) || !was.valid(before->data.size(),row.bytes))continue;
+                    // Inspect a copy. Failed probe matrices must not change the blend decision.
+                    auto part=parts_[i];
+                    scenery::Placement view,old;
+                    const auto* now=f.data.data()+row.first;
+                    const auto* previous=before->data.data()+was.first;
+                    if(!matrix(now,row.bytes,clip_,part,view))continue;
+                    float m[16];
+                    std::memcpy(m,previous+16*part.row,sizeof m);
+                    if(!scenery::Placement::extract(m,part.transpose,clip_,old)) continue;
+                    ++strideSample_.candidates;
+                    votes.compare({old,clip_,scenery::Rigid::from(before->camera),prior},previous,
+                                  {view,clip_,scenery::Rigid::from(f.camera),feet},now,row.bytes,part.row+4);
+                }
+            }
+            stride_.next(strideSample_,votes,step,float(lead),good,strideEnabled_);
+            if(strideEnabled_)feet=feet+strideSample_.offset;
+        }
         const Point moved=joined ? feet-player_ : Point{};
         const float covered=std::sqrt(moved.norm2());
         const Point shownFeet=fromPlayer_+(player_-fromPlayer_)*t;
@@ -591,7 +642,7 @@ private:
         // left alone, or it would take the smooth motion from all others.
         const auto member=[&](unsigned i){return parts_[i].follow>0 && source(f,feed.scene,i).bytes;};
         if(feed.sorted) for(unsigned i=1;i<slots;++i) parts_[i].follow=follows(feed,i);
-        if(feed.sorted && joined && lane_!=AnimationFeed::Lane::Others) sway(feed,f,covered);
+        if(playerLane && joined) sway(feed,f,covered);
         bool whole=true;
         std::bitset<slots> refused;
         for(unsigned i=1;i<slots;++i) {
