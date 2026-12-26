@@ -30,9 +30,12 @@ class Sight:
                 or np.any(np.diff(m[:, 0]) <= 0) or np.any(np.diff(m[:, 1]) <= 0)
                 or np.any(m[:, 2] == 0) or np.any(m[:, 5] != 1)):
             raise ValueError('Invalid frame time, scene or tracking')
-        if np.any(m[:, 3:5] != m[0, 3:5]) or m[0, 3] < COLS or m[0, 4] < 2*ROWS:
-            raise ValueError('Resolution changed during the take or the grid was undersampled')
-        w, h = m[0, 3:5].astype(int)
+        self.sizes, self.grid = np.unique(m[:, 3:5].astype(int), axis=0, return_inverse=True)
+        self.grid = self.grid.reshape(-1)
+        if (np.any(self.sizes[:, 0] < COLS) or np.any(self.sizes[:, 1] < 2*ROWS)
+                or self.sizes.max() > 16384):
+            raise ValueError('Unsupported depth resolution or undersampled grid')
+        w, h = self.sizes.T[:, :, None]
         self.x = (np.floor((np.arange(COLS)+.5)*w/COLS)+.5)/w
         self.y = (np.floor((.125+.625*(np.arange(ROWS)+.5)/ROWS)*h)+.5)/h
         self.frame, self.scene = m[:, [0, 2]].astype(np.int64).T
@@ -72,10 +75,16 @@ class Sight:
             raise ValueError(f'Insufficient samples in {self.name}')
         return i
 
-    def rays(self, eye):
+    def rays(self, eye, idx):
         left, right, down, up = self.lens[eye]
-        x, y = np.meshgrid(left+(right-left)*self.x, up+(down-up)*self.y)
-        return np.stack((x, y, -np.ones_like(x)), axis=2).reshape(-1, 3)
+        # The headset can keep the same lens and swapchain while the
+        # private depth surface changes size between two frames.
+        uv = self.grid[idx]
+        x = (left+(right-left)*self.x[uv])[:, None, :]
+        y = (up+(down-up)*self.y[uv])[:, :, None]
+        p = np.empty((len(idx), ROWS, COLS, 3))
+        p[:, :, :, 0], p[:, :, :, 1], p[:, :, :, 2] = x, y, -1.
+        return p.reshape(len(idx), -1, 3)
 
 
 def closest(ref, test, r, t, tolerance):
@@ -111,13 +120,18 @@ def witness(ref, e, indices, rotation, rays):
     sx = (p[:, :, 0]/np.maximum(z, 1.e-6)-left)/(right-left)
     sy = (up-p[:, :, 1]/np.maximum(z, 1.e-6))/(up-down)
     # Locate actual pixel centres, including uneven row spacing at low resolution.
-    x = np.searchsorted((ref.x[1:]+ref.x[:-1])*.5, sx)
-    fy = np.interp(sy, ref.y, np.arange(ROWS))
+    grid = ref.grid[indices]
+    x = np.empty(sx.shape, dtype=int)
+    fy = np.empty_like(sy)
+    for g in np.unique(grid):
+        group = grid == g
+        x[group] = np.searchsorted((ref.x[g, 1:]+ref.x[g, :-1])*.5, sx[group])
+        fy[group] = np.interp(sy[group], ref.y[g], np.arange(ROWS))
     y = np.rint(fy).astype(int)
     # If looking between rows, both rows have to be solid.
     y2 = y + np.where(np.abs(fy-y) > .13, np.sign(fy-y), 0).astype(int)
-    valid = ((z > 0) & (sx >= ref.x[1]) & (sx <= ref.x[-2])
-             & (sy >= ref.y[0]-.00001) & (sy <= ref.y[-1]+.00001))
+    valid = ((z > 0) & (sx >= ref.x[grid, 1, None]) & (sx <= ref.x[grid, -2, None])
+             & (sy >= ref.y[grid, 0, None]-.00001) & (sy <= ref.y[grid, -1, None]+.00001))
     d = ref.depth[indices, e]
     span = np.minimum(np.minimum(d[:, :, :-2], d[:, :, 1:-1]), d[:, :, 2:])
     x = np.clip(x-1, 0, COLS-3)
@@ -130,10 +144,10 @@ def measure(ref, test, r, t, tolerance=1.4):
     matched, pairs = closest(ref, test, r, t, tolerance)
     samples = np.empty((len(matched), 2, 3))
     for e in range(2):
-        rays = test.rays(e)
         for k in range(0, len(matched), 32):
             j = slice(k, k+32)
             frames = matched[j]
+            rays = test.rays(e, frames)
             bounds = []
             for refs in pairs[j].T:
                 rotation = test.axes[frames, e] @ ref.axes[refs, e].transpose(0, 2, 1)

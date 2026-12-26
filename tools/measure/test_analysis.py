@@ -603,6 +603,12 @@ class TurnVisibility(TestCase):
         self.assertTrue(np.all((result[:, :, 0] > 60) & (result[:, :, 0] < 70)))
         self.assertEqual(longest(b, idx, result[:, 0, 1]>3), 22)
         self.assertEqual(longest(b, idx, result[:, 1, 1]>3), 0)
+        # Frame-by-frame changes in depth resolution are valid if both
+        # eyes in each recorded pair used the same surface size.
+        c = self.take('scaled', mutate=lambda m,d:m.__setitem__((1,slice(3,5)),[1640,1640]))
+        idx2, check = measure(c,b,c.window(),b.window())
+        np.testing.assert_array_equal(idx2, idx)
+        np.testing.assert_allclose(check[:, :, 1:], result[:, :, 1:])
         np.testing.assert_array_equal(b.window(10, 50), [1,2])
 
     def test_distinct_slow_worlds(self):
@@ -620,7 +626,7 @@ class TurnVisibility(TestCase):
 
     def test_invalid(self):
         from turn_visibility import Sight, measure
-        for i, (row, col, value) in enumerate(((1,0,1),(1,3,400),(0,5,0),(1,16,0),
+        for i, (row, col, value) in enumerate(((1,0,1),(1,3,220),(0,5,0),(1,16,0),
                                                 (0,103,2),(3,1,1),(2,40,np.nan),(1,38,1))):
             with self.assertRaises(ValueError):
                 self.take('bad'+str(i), mutate=lambda m,d: m.__setitem__((row,col),value))
