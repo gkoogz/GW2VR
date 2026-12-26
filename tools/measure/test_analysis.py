@@ -631,6 +631,52 @@ class TurnVisibility(TestCase):
         np.testing.assert_allclose(check[:, :, 1:], result[:, :, 1:])
         np.testing.assert_array_equal(b.window(10, 50), [1,2])
 
+    def test_adoption_spans(self):
+        from spans import adoptions, scene_cost
+        path = Path(self.tmp.name)/'adoptions.csv'
+        source = ('scene,start,surface,readers,outline,separate,history,casters,swap,lost\n'
+                  '4,10,1,2,3,4,5,6,7,0\n5,38,1,2,506,4,5,6,7,0\n')
+        path.write_text(source)
+        self.assertEqual([r['elapsed'] for r in adoptions(path)], [28, 531])
+        messages = StringIO()
+        with redirect_stdout(messages):
+            scene_cost(path)
+        self.assertIn('outline 506.000 ms, scene 5', messages.getvalue())
+        for old, new in [('506','inf'), ('506','-1'), ('38','37'), ('7,0','7,1')]:
+            path.write_text(source.replace(old,new))
+            with self.assertRaises(ValueError):
+                adoptions(path)
+
+    def test_turn_trial_clock(self):
+        from turn_trials import load_pairs, trial, join
+        ref, t = self.take('reference'), self.take('fast', miss=14)
+        file = Path(self.tmp.name)/'pairs.csv'
+        file.write_text('frame,scene,generation,age,width,end,lost\n' +
+                        ''.join(f'{i+1},{1+i//2},3,{i},1822,{11*i+.003},0\n' for i in range(7)))
+        p = load_pairs(file)
+        row = trial(p, ref, t)
+        self.assertEqual(row['matched'], 4)
+        self.assertAlmostEqual(row['pairs_s'], 1000/11)
+        self.assertAlmostEqual(row['worlds_s'], 500/11)
+        self.assertAlmostEqual(row['age_ms'], 3)
+        self.assertAlmostEqual(row['gap_pct'], 6.25*22/24/4)
+        self.assertAlmostEqual(row['farther_pct'], row['gap_pct'])
+        self.assertEqual(row['R95_pct'], 0)
+        for key, index in [('generation',1), ('frame',2), ('scene',2), ('end',2), ('width',2)]:
+            with self.subTest(key):
+                q = p.copy()
+                q[key][index] += 20
+                with self.assertRaises(ValueError):
+                    join(q, t, t.window())
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            trial(p, ref, t, 10, 90)
+        with self.assertRaisesRegex(ValueError, 'independent'):
+            trial(p, t, t)
+        with file.open('a') as f:
+            f.write('8,5,3,7,1822,77.003,1\n')
+        with self.assertRaisesRegex(ValueError, 'invalid'):
+            load_pairs(file)
+
     def test_edge_history(self):
         from turn_visibility import edge_support
         t = self.take("arc")

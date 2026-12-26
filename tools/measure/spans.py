@@ -5,6 +5,7 @@ generation. The CPU spans can overlap. They are not accumulated GPU times.
 """
 import argparse
 import csv
+import math
 from pathlib import Path
 import statistics as stats
 
@@ -59,6 +60,40 @@ def describe(items, keys):
         print()
 
 
+ADOPTION_PARTS = 'surface readers outline separate history casters swap'
+
+
+def adoptions(path):
+    """Contiguous splits of one foreground adoption, in milliseconds."""
+    jobs = list(rows(path, 'scene start lost '+ADOPTION_PARTS))
+    keys = ADOPTION_PARTS.split()
+    for job in jobs:
+        if (not all(math.isfinite(job[k]) and job[k] >= 0 for k in keys+['start'])
+                or not math.isfinite(job['scene']) or job['scene'] <= 0):
+            raise ValueError('Invalid adoption time or scene')
+        job['elapsed'] = sum(job[k] for k in keys)
+    if any(a['start']+a['elapsed'] > b['start']+.001 for a,b in zip(jobs, jobs[1:])):
+        raise ValueError('Overlapping scene adoptions')
+    return jobs
+
+
+def scene_cost(path):
+    if not path.is_file():
+        return
+    scenes = adoptions(path)
+    if not scenes:
+        print('No completed foreground adoptions.')
+        return
+    # Do not discard a cold start by rounding it out of a percentile.
+    print(f'{len(scenes)} foreground adoptions. First 100 by order of adoption')
+    first = scenes[:100]
+    for key in ('elapsed','outline'):
+        peak = max(first, key=lambda x: x[key])
+        print(f"  highest {key} {peak[key]:.3f} ms, scene {peak['scene']:.0f}")
+    print('All foreground adoptions')
+    describe(scenes, 'elapsed '+ADOPTION_PARTS)
+
+
 def report(path, threshold=22.22):
     jobs = list(rows(path/'builders.csv', 'begin end program image buffer block links lost'))
     pairs = list(rows(path/'pairs.csv', 'end generation age frame scene eyes flush lost'))
@@ -91,6 +126,7 @@ def report(path, threshold=22.22):
         else:
             print(f"{baked:.0f} built-in, {total-baked:.0f} dynamic additions to scene caches.")
     describe(jobs, 'length program prepare lookup gs vs ps buffer image block')
+    scene_cost(path/'adoptions.csv')
     common = list(groups(slow, jobs))
     print(f"Overlapping a build {sum(bool(g) for _,g in common)}, "
           f"including new layouts {sum(any(b['links'] for b in g) for _,g in common)}.")

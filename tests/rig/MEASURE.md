@@ -148,3 +148,19 @@ Start a fresh rig session with `flag early-materials 1` and `flag scene-times 1`
 In `builders.csv`, `examined`, `attempted` and `ready` are cumulative worker counts. The first counts program registrations, the others count distinct variant keys. A registered program may never be drawn and the worker can prepare both historic and current variants. Per build, `links` is the number of new entries in the active cache, `baked` counts built-in entries and `early` counts hits on background results. Their remainder was prepared on demand. Check build latency, world age and frame intervals together.
 
 The remaining new columns record packet charges in bytes before scenery filtering. The combined total includes lights, blocks, ordinary images, stream pages, packed records, later surface pages, sampled vertex fields and a residual for private buffers. These are accounting prices at import. They do not measure total GPU residency.
+
+### Timed turn comparisons
+
+Record a separate slow sweep, another slow sweep as the control, and repeated faster turns from the same seat. Use the same rig session, lens, pitch, desktop zoom, target size and scene timing settings. Let each motion and file close before starting the next. Compare A/B/B/A or rotate more than two variants. Mark any captures with additional readbacks separately.
+
+```sh
+python tools/measure/turn_trials.py SESSION/pairs.csv takes/slow1 takes/slow2 takes/a1 takes/b1 takes/b2 takes/a2 --skip-ms 950 --duration-ms 11850 > turns.csv
+```
+
+Each row keeps the original trial order and name. Camera matching uses the independent slow run. Check matched vs available counts, confirmed surface fraction, and both eyes separately. The empty and farther columns give percentages of the sampled region. The combined percentage counts either failure and is averaged across both eyes. The longest interval over 3% uses consecutive observations only. The worst frame number can be cross-checked against the local pairs journal. Inspect pictures before attributing any difference to culling.
+
+Pair rates and scene changes use all submissions in the requested window, including submissions between depth samples. A scene rate counts transitions, so the first observed scene earns no credit. The join checks frame number, monotonic time, generation, scene ID and actual width. It rejects missing pairs in a window, map changes, more than 10 ms skew, and truncated recordings. Compare internal eye widths as well as requested resolution. Under dynamic scaling the average can conceal several steps.
+
+The charged size refers to active plus held resources as accounted by the current policy. It is not a GPU memory reading. Replay draws count calls available after the first suppression pass. Each eye can still reject some later. Edge support is a count of angular opportunities among pairs with over 1% empty and among pairs with over 30 degrees of lag, separately. Record both numerators and denominators.
+
+When present, `adoptions.csv` splits foreground preparation on the same clock. `spans.py` reports the worst of the first 100 scene adoptions and summarizes the complete run. Compare launches separately. A long first use can disappear into the 99th percentile. The splits measure elapsed CPU time, including any waits. They do not measure exclusive GPU work.
