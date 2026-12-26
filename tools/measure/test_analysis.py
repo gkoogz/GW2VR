@@ -19,6 +19,9 @@ from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
 from session import windows
+from sky_separation import steps, sky_pixels, owners, inspect
+from surface_line import changed as changed_line
+from material_coverage import candidate, read_bank, report as material_report
 
 def take_at(folder,cols):
     m=np.zeros((2,cols))
@@ -363,6 +366,137 @@ class Measure(TestCase):
         rows=[report(i,'old',0) for i in range(3)]
         rows+=[report(3,'new',1),report(4,'new',1,1440)]
         self.assertIn('new blocks compared: 0',summarize(rows))
+
+class ReceiverComparison(TestCase):
+    @staticmethod
+    def view():
+        return np.array([0, 0, 1, 16, 12, 800, 1, 1, 1, -.08,
+                         0, 0, 0, 1, 7, -33, 1, -1, 1, -1, 1, 0], float)
+
+    def test_only_changes_over_unaffected_game_sky(self):
+        img = np.zeros((12, 16, 3),np.uint8)
+        alt = img.copy()
+        alt[:, 8:] = 127
+        z = np.ones(img.shape[:2], np.float32)
+        d = z.copy()
+        d[0, 7] = .5
+        z[1, 8] = .7
+        z[2, 8] = np.nan
+        (x, y, _, _), vertical = steps(img, img, img, alt, z, d)
+        self.assertEqual(list(x), [7]*9)
+        self.assertEqual(list(y), list(range(3, 12)))
+        self.assertFalse(vertical[0].size)
+        for old in range(3):
+            images = [img]*3
+            images[old] = alt
+            self.assertFalse(any(t[0].size for t in steps(*images, alt, z, d)))
+        self.assertEqual(len(next(steps(img, img, img, alt[:, ::-1], z, d))[0]), 9)
+
+    def test_eye_projection_ignores_position_and_uses_inverse_rotation(self):
+        view = self.view()
+        x, y = np.array([1.5, 7.5]), np.array([.5, 4.5])
+        a, b, visible = sky_pixels(view, (12, 16), x, y)
+        self.assertEqual(list(a), [0, 4])
+        self.assertEqual(list(b), [1, 7])
+        self.assertTrue(visible.all())
+        view[10:14] = (0, 0, np.sqrt(.5), np.sqrt(.5))
+        a, b, visible = sky_pixels(view, (12, 16), x, y)
+        self.assertEqual(list(a), [1, 5])
+        self.assertEqual(list(b), [15, 10])
+        self.assertTrue(visible.all())
+        view[10:14] = (0, 1, 0, 0)
+        self.assertFalse(sky_pixels(view, (12, 16), x, y)[2].any())
+
+    def test_surface_conventions(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            view = self.view()
+            depth = np.ones((1, 6), np.float32)
+            self.assertIsNone(owners(p, view, depth))
+            (p/'surface.tsv').write_text('1.0001 -0.08 0.5')
+            for name, data in [
+                    ('coverage', [1, .48, .5, .49, .5, .4]),
+                    ('linked', [1, 1, 1, .49, .5, 1]),
+                    ('readers', [0, 0, 0, 0, 0, .9])]:
+                np.float32(data).tofile(p/f'00-0-{name}.f32')
+            self.assertEqual(owners(p, view, depth).tolist(), [[0, 1, 2, 3, 4, 5]])
+            (p/'surface.tsv').write_text('1 -0.08 0.5')
+            self.assertEqual(owners(p, view, depth).tolist(), [[0, 1, 1, 3, 3, 5]])
+            (p/'surface.tsv').write_text('1 -0.08 0')
+            with self.assertRaises(ValueError):
+                owners(p, view, depth)
+
+    def test_compare_only_an_entire_pair(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            p = Path(tmp)
+            with self.assertRaises(ValueError):
+                inspect(p)
+            np.savetxt(p/'eyes.tsv', self.view()[None, :])
+            img = np.zeros((12, 16, 3), np.uint8)
+            for name in ['before', 'after', 'world', 'clean', 'final']:
+                if name == 'clean':
+                    img[:, 8:] = 90
+                (p/f'00-0-{name}.ppm').write_bytes(b'P6\n16 12\n255\n'+img.tobytes())
+            z = np.ones((12, 16), np.float32)
+            for name in ['depth', 'effect-depth', 'native-depth']:
+                if name == 'native-depth':
+                    z.fill(0)
+                    z[2:4] = .5
+                z.tofile(p/f'00-0-{name}.f32')
+            (p/'complete').touch()
+            self.assertEqual(inspect(p), (12, 12, 10, 10))
+
+
+class LineReport(TestCase):
+    def test_draw_boundaries_preserve_signed_byte_changes(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            with self.assertRaises(ValueError):
+                list(changed_line(p))
+            img = np.zeros((3, 12, 3), np.uint8)
+            img[1, 4:] = 220
+            img[2, 4:] = 20
+            (p/'surface.ppm').write_bytes(b'P6\n12 3\n255\n'+img.tobytes())
+            meta = 'index y height count route vertex pixel flags\n'
+            meta += '0 2 8 93 13 1 3 256\n1 2 8 12 14 3 8 32768\n'
+            (p/'draws.tsv').write_text(meta)
+            (p/'complete').touch()
+            a, b = list(changed_line(p))
+            self.assertEqual((a['pixels'], a['depth'], a['peak_change']), (8, 1, 220))
+            self.assertEqual((b['pixels'], b['blend'], b['peak_change']), (8, True, 200))
+            self.assertEqual(len(list(changed_line(p, threshold=210))), 1)
+            self.assertFalse(list(changed_line(p, 0, 4)))
+            (p/'draws.tsv').write_text(meta.replace('1 2 8', '1 4 8'))
+            with self.assertRaises(ValueError):
+                list(changed_line(p))
+
+
+class MaterialCoverage(TestCase):
+    def test_only_suggest_contiguous_shapes(self):
+        end = 'SV_Position:float4:2:15|'
+        key = 'TEXCOORD1:float3:1:7|TEXCOORD0:float2:0:3|'+end
+        self.assertEqual(candidate('history|'+key), 'h23')
+        self.assertEqual(candidate('live|'+key), 'l23')
+        for k in [key.replace('TEXCOORD1', 'TEXCOORD0'), key.replace('TEXCOORD1', 'TEXCOORD2'),
+                  key.replace('TEXCOORD1', 'NORMAL'), key[:-1], key.replace('2:15', '2:3')]:
+            self.assertIsNone(candidate('live|'+k))
+
+    def test_compare_exact_keys_and_reject_incomplete_reports(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            bank, log = p/'bank.txt', p/'layouts.csv'
+            bank.write_text('{"live|A|",0},\n{"live|B|",0},\n')
+            log.write_text('layout,lost\nlive|A|,0\nlive|A|,0\nlive|C|,0\n')
+            with redirect_stdout(StringIO()) as out:
+                material_report(log, read_bank(bank))
+            self.assertIn('1/2 unique', out.getvalue())
+            log.write_text('layout,lost\nlive|A|,1\n')
+            with self.assertRaises(ValueError):
+                material_report(log, read_bank(bank))
+            bank.write_text('{"live|A|",0},\n{"live|A|",0},\n')
+            with self.assertRaises(ValueError):
+                read_bank(bank)
+
 
 if __name__=='__main__':
     with warnings.catch_warnings():

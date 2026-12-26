@@ -130,6 +130,9 @@ struct Command {
     uint16_t id{};
     bool sampled{};
     vr::ledger::Observer* sink{};
+#ifdef GW2VR_RIG
+    UINT count{};
+#endif
     Command(ID3D11DeviceContext* c,UINT n,bool indexed,bool instanced) noexcept {
         auto* log=vr::ledger::observer;
         if(!log || !n || inDraw) return;
@@ -144,8 +147,20 @@ struct Command {
         sampled=native && phase==Phase::Color;
         id=log->classify(c,indexed,instanced,sampled);
         if(id) sink=log;
+#ifdef GW2VR_RIG
+        count=n;
+#endif
     }
-    void finish() noexcept {if(sink) sink->record(id,sampled);}
+    void finish() noexcept {
+        if(!sink) return;
+#ifdef GW2VR_RIG
+        if(sampled && sink->needsLine() && batch.orderedSurfaces()) {
+            Drawing scope;
+            sink->lineDraw(id,count,batch.overlays().color);
+        }
+#endif
+        sink->record(id,sampled);
+    }
 #else
     Command(ID3D11DeviceContext*,UINT,bool,bool) noexcept {}
     void finish() noexcept {}

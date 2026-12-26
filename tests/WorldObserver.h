@@ -1,6 +1,9 @@
 #pragma once
 #include "WorldLedger.h"
 #include "SceneRecord.h"
+#ifdef GW2VR_RIG
+#include "rig/SurfaceLine.h"
+#endif
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <condition_variable>
@@ -183,6 +186,9 @@ class Observer {
     std::atomic<DWORD> desktopThread_{};
     const unsigned cap_{};
     std::chrono::steady_clock::time_point lastPost_{};
+#ifdef GW2VR_RIG
+    study::SurfaceLine line_;
+#endif
     Frame& frame() noexcept {return queue_[head_.load(std::memory_order_relaxed)%capacity];}
     void flush() {
         // A final eye or delayed GPU result can arrive after the last
@@ -201,7 +207,12 @@ class Observer {
         try {
             uint64_t idleAt=elapsed()+500;
             for(;;) {
-                if(recording) recording->serve(GetTickCount64());
+                if(recording) {
+                    recording->serve(GetTickCount64());
+#ifdef GW2VR_RIG
+                    line_.serve(recording->root(),GetTickCount64());
+#endif
+                }
                 unsigned next=tail_.load(std::memory_order_relaxed);
                 if(next==head_.load(std::memory_order_acquire)) {
                     std::unique_lock lock(eventLock_);
@@ -223,6 +234,9 @@ class Observer {
                 if(w.frames>=(part_?600u:60u) || w.last-w.first>=10000) flush();
             }
             if(recording && recording->state.load()==study::State::Ready) recording->serve(GetTickCount64());
+#ifdef GW2VR_RIG
+            if(recording) line_.serve(recording->root(),GetTickCount64());
+#endif
             flush();
         } catch(...) {failed_.store(true);}
     }
@@ -275,6 +289,9 @@ public:
     }
     void end(bool valid) noexcept {
         if(!active_ || thread_!=GetCurrentThreadId()) return;
+#ifdef GW2VR_RIG
+        line_.poll(valid?context_:nullptr);
+#endif
         active_=false;
         desktopThread_.store(0,std::memory_order_release);
         auto at=head_.load(std::memory_order_relaxed);
@@ -300,7 +317,12 @@ public:
             return;
         }
         if(!active_ || context_!=m.context) return;
-        if(m.moment==good_render::MOMENT_SURFACE_END) frame().ended=true;
+        if(m.moment==good_render::MOMENT_SURFACE_END) {
+            frame().ended=true;
+#ifdef GW2VR_RIG
+            line_.seal(context_);
+#endif
+        }
         if(m.moment==good_render::MOMENT_AFTER_OPAQUE || m.moment==good_render::MOMENT_AFTER_DECALS)
             frame().color=true;
     }
@@ -378,6 +400,13 @@ public:
         drawRoute=f.ended?Late:sampled?State:Between;
         return id;
     }
+#ifdef GW2VR_RIG
+    bool needsLine() const noexcept {return line_.interested();}
+    void lineDraw(uint16_t id,UINT count,uintptr_t target) noexcept {
+        if(active_ && id && !frame().ended)
+            line_.before(context_,width_,height_,target,index_.members[id].key,count,drawRoute);
+    }
+#endif
     void record(uint16_t id,bool sampled) noexcept {
         if(!id) return;
         if(active_) {

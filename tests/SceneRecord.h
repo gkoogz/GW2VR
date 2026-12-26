@@ -49,6 +49,9 @@ struct Pair {
     std::array<Eye,2> eyes{};
     uint64_t start{};
     float slope{},offset{};
+    // The effect image has already been converted to the eye convention.
+    // The three inputs to separation still use the original clip planes.
+    float sourceSlope{},sourceOffset{},sourceEnd{};
     unsigned path{};
     std::vector<Plane> planes;
     bool write(const fs::path& dir) {
@@ -72,6 +75,12 @@ struct Pair {
             <<" "<<info.generation<<" "<<planes.size()<<"\n";
         views.close();camera.close();meta.close();
         if(!views || !camera || !meta) return false;
+        if(sourceEnd>0) {
+            std::ofstream source(dir/"surface.tsv");
+            source<<std::setprecision(9)<<sourceSlope<<" "<<sourceOffset<<" "<<sourceEnd<<"\n";
+            source.close();
+            if(!source) return false;
+        }
         for(auto& p:planes) if(!p.write(dir)) return false;
         return true;
     }
@@ -97,6 +106,7 @@ public:
     uint64_t requestedAt{};
     Pair packet;
     explicit Requests(const fs::path& root):dir_(root) {}
+    const fs::path& root() const noexcept {return dir_;}
     bool pending() const noexcept {return state.load(std::memory_order_acquire)==State::Requested;}
     bool take(uint64_t now,const FrameInfo& f) noexcept {
         auto s=State::Requested;
@@ -214,6 +224,32 @@ public:
         } catch(...) {abort();}
     }
 #if defined(GW2VR_RIG) || defined(GW2VR_TEST_SKY_RECORDER)
+    // Borrow the exact coverage inputs of the most recent separation.
+    // They are rewritten in place on the next call to SurfaceReplay.
+    // LabEyes clears this stamp before any such write. Never label a
+    // rejected candidate scene as the one that reached the eyes.
+    struct SurfaceInputs {
+        FrameInfo info{};
+        ComPtr<ID3D11ShaderResourceView> covered,native,reader;
+        float slope{},offset{},end{};
+        bool matches(const FrameInfo& f) const noexcept {
+            return info.sequence && info.sequence==f.sequence && info.capturedMs==f.capturedMs &&
+                info.generation==f.generation && info.map==f.map && info.width==f.width && info.height==f.height;
+        }
+    };
+    void surfaces(ID3D11DeviceContext* ctx,const SurfaceInputs& in,unsigned width,unsigned height) noexcept {
+        // Leave room for both eyes and the six small sky planes.
+        if(!active() || index_ || !in.matches(owner_->packet.info) ||
+            width>8192 || height>8192 || in.info.width>8192 || in.info.height>8192 ||
+            total_+uint64_t(width)*height*4*8+uint64_t(in.info.width)*in.info.height*4*3+
+                (1ull<<20)>Requests::limit) return;
+        owner_->packet.sourceSlope=in.slope;
+        owner_->packet.sourceOffset=in.offset;
+        owner_->packet.sourceEnd=in.end;
+        copy(ctx,in.covered.Get(),"coverage");
+        copy(ctx,in.native.Get(),"linked");
+        copy(ctx,in.reader.Get(),"readers");
+    }
     // Rig only. Pack the six real faces of each coarse level into one
     // staging plane. These are the actual filtered weights, colour sums,
     // and moments used by angularSky, before any headset overlays.

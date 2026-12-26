@@ -1,5 +1,6 @@
 #define GW2VR_TEST_SKY_RECORDER 1
 #include "SceneRecord.h"
+#include "rig/SurfaceLine.h"
 #include <stdexcept>
 #include <cstdio>
 using namespace vr;
@@ -63,6 +64,20 @@ int main() try {
     light.info.capturedMs=1005;
     begin(0,1010);
     expect(r.active(),"Failed to arm");
+    const auto coveredInput=tex(DXGI_FORMAT_R32_FLOAT,0x3ef00000u);
+    const auto nativeInput=tex(DXGI_FORMAT_R32_FLOAT,0x3e800000u);
+    const auto readerInput=tex(DXGI_FORMAT_R32_FLOAT,0x3e000000u);
+    study::Recorder::SurfaceInputs witness{light.info,coveredInput,nativeInput,readerInput,1.0001f,-.05f,.5f};
+    ++witness.info.sequence;
+    expect(!witness.matches(light.info),"Another scene supplied coverage");
+    --witness.info.sequence;
+    ++witness.info.generation;
+    expect(!witness.matches(light.info),"Another map supplied coverage");
+    --witness.info.generation;
+    ++witness.info.capturedMs;
+    expect(!witness.matches(light.info),"A reused scene number supplied coverage");
+    --witness.info.capturedMs;
+    r.surfaces(ctx.Get(),witness,17,3);
     r.copy(ctx.Get(),left.Get(),"native",true);
     auto reduced=tex(DXGI_FORMAT_R8G8B8A8_UNORM,0xff00ff00u,9);
     r.copy(ctx.Get(),reduced.Get(),"composed");
@@ -101,6 +116,21 @@ int main() try {
         for(unsigned i=0;i<3*columns;i++) if(in.get()!=int(a) || in.get()!=int(b) || in.get()!=int(c)) return false;
         return in.get()==EOF;
     };
+    const auto depthIs=[&](const char* name,float target){
+        std::ifstream in(output/name,std::ios::binary);
+        for(int i=0;i<3*17;++i) {
+            float p=0;
+            if(!in.read(reinterpret_cast<char*>(&p),sizeof(p)) || p!=target) return false;
+        }
+        return in.get()==EOF;
+    };
+    float scale=0,bias=0,end=0;
+    std::ifstream projection(output/"surface.tsv");
+    expect((projection>>scale>>bias>>end) && scale==1.0001f && bias==-.05f && end==.5f,
+        "Coverage took the converted clip planes");
+    projection.close();
+    expect(depthIs("00-0-coverage.f32",.46875f) && depthIs("00-0-linked.f32",.25f) &&
+           depthIs("00-0-readers.f32",.125f),"Wrong surface input or stale row padding");
     expect(fs::exists(output/"complete") && !fs::exists(output/"00-0-color.ppm") &&
            fs::file_size(output/"00-0-depth.f32")==204 &&
            matches("00-0-world.ppm",0x12,0x34,0x56) && matches("00-0-clean.ppm",0x45,0x67,0x89) &&
@@ -123,6 +153,67 @@ int main() try {
     expect(fs::exists(root/"pair-4000"/"incomplete") && !fs::exists(root/"pair-4000"/"00-0-world.ppm"),"Published partial image");
     arm("pair",5000);q->serve(35001);
     expect(!q->pending() && fs::exists(root/"pair-5000"/"incomplete"),"Unbounded pending request");
+    {
+        // Change the source target twice between captured draws. A
+        // different target (e.g. another UI or temporary) is invisible.
+        study::SurfaceLine line;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=5;d.Height=4;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        ComPtr<ID3D11Texture2D> t;
+        ComPtr<ID3D11RenderTargetView> rt;
+        expect(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&t)) &&
+               SUCCEEDED(dev->CreateRenderTargetView(t.Get(),nullptr,&rt)),"Surface target");
+        auto next=[&](unsigned value,uint64_t tick) {
+            {std::ofstream file(root/"surface-line.once");file<<value<<"\n";}
+            line.serve(root,tick);
+        };
+        next(1000,40000);
+        expect(!line.interested(),"Invalid request");
+        next(500,41000);
+        expect(line.interested(),"Pending surface request");
+        auto sample=[&](UINT count) {
+            line.before(ctx.Get(),5,4,reinterpret_cast<uintptr_t>(rt.Get()),{777,11,9},count,ledger::Surface);
+        };
+        sample(400);
+        ctx->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);
+        auto change=[&](unsigned value) {
+            std::array<unsigned,5> bits;bits.fill(value);
+            D3D11_BOX row{0,2,0,5,3,1};
+            ctx->UpdateSubresource(t.Get(),0,&row,bits.data(),20,0);
+        };
+        const float zero[]={0,0,0,1};
+        ctx->ClearRenderTargetView(rt.Get(),zero);
+        change(0xffff0000);sample(38);
+        change(0xff00ff00);sample(57);
+        change(0xff0000ff);line.seal(ctx.Get());
+        ctx->ClearRenderTargetView(rt.Get(),zero);
+        ctx->Flush();
+        const auto out=root/"line-41000";
+        for(unsigned i=0;i<1500 && !fs::exists(out/"complete");++i) {
+            line.poll(ctx.Get());
+            line.serve(root,41001+i);
+            if(i>1) Sleep(1);
+        }
+        expect(fs::exists(out/"complete"),"Line never read back");
+        {
+            std::ifstream rgb(out/"surface.ppm",std::ios::binary);
+            std::string header;
+            std::getline(rgb,header);expect(header=="P6","Scan image");
+            std::getline(rgb,header);expect(header=="5 3","Scan height");
+            std::getline(rgb,header);expect(header=="255","Scan intensity");
+            for(int row=0;row<3;++row) for(int col=0;col<5;++col) for(int ch=0;ch<3;++ch)
+                expect(rgb.get()==(ch==row?255:0),"Scan content");
+            expect(rgb.get()==EOF,"Scan padding");
+        }
+        next(200,45000);
+        sample(91);line.poll(ctx.Get());line.serve(root,45100);
+        expect(fs::exists(root/"line-45000"/"incomplete"),"Interrupted pass");
+        next(0,46000);
+        line.serve(root,76000);
+        expect(fs::exists(root/"line-46000"/"incomplete"),"Expired scan");
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    }
     fs::remove_all(root);
     std::puts("SceneRecord passed, idle and map safety, expiry, private source and distinct eye pixels.");
     return 0;

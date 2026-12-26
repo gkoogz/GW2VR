@@ -236,6 +236,9 @@ class Eyes {
     std::unique_ptr<NativeStereo> live_, spare_;
     Sample lighting_,nextLight_;
     study::Recorder record_;
+#ifdef GW2VR_RIG
+    study::Recorder::SurfaceInputs recordedInputs_;
+#endif
     LitStereo lit_;
     EdgeSmooth edges_;
     TargetOutline outline_;
@@ -710,6 +713,9 @@ public:
         }
         resetShadows();
         record_.abort();
+#ifdef GW2VR_RIG
+        recordedInputs_={};
+#endif
         solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
         for(auto& picture:own_) picture={};
@@ -785,6 +791,9 @@ public:
                     if(surfaces.packet && nextLight_.surfaceColor) try {
                         const auto projection=incomingStats_.projection;
                         ID3D11ShaderResourceView* coverage=nullptr;
+#ifdef GW2VR_RIG
+                        recordedInputs_={};
+#endif
 #ifdef GW2VR_EYE_AUDIT
                         coverageSequence_=0;
 #endif
@@ -853,6 +862,13 @@ public:
                             before=nextLight_.opaqueColor;
                             after=nextLight_.surfaceColor;
                         }
+#ifdef GW2VR_RIG
+                        if(auto* log=ledger::observer;log && log->recording && log->recording->pending() &&
+                            spans::enabled.on() && nextLight_.auditSource) {
+                            recordedInputs_={nextLight_.info,coverage,native,readers,
+                                projection.slope,projection.offset,SurfaceDepth::end};
+                        }
+#endif
                         outline_.scene(device,ctx,*result,nextLight_,lighting_.displayCurve.Get());
                         incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
                                                               projection.offset,native,readers,SurfaceDepth::end);
@@ -1297,6 +1313,10 @@ public:
         if(auto* log=ledger::observer;log && log->recording && !replay_)
             record_.begin(ctx,log->recording,lighting_,eye,index,solid && hasLighting && !menuActive_,
                           stats_.fxStart,pairTime_);
+#ifdef GW2VR_RIG
+        if(!index && record_.active() && spans::enabled.on())
+            record_.surfaces(ctx,recordedInputs_,w,h);
+#endif
 #ifdef GW2VR_EYE_AUDIT
         audit_.begin(observer_.valid && hasLighting && mode_,index,eye,anchor_,!lit_.hasReference(lighting_));
 #ifdef GW2VR_FRAME_AUDIT
