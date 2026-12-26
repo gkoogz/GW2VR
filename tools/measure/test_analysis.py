@@ -54,7 +54,7 @@ def summarize(rows):
             runpy.run_path(str(HERE/'headset'/'order.py'),run_name='__main__')
         return result.getvalue()
 
-class Measure(TestCase):
+class RigAnalysis(TestCase):
     def test_rehearsal_boundaries(self):
         from boundary import read,metric,eligible
         from dataclasses import replace
@@ -94,8 +94,29 @@ class Measure(TestCase):
             with self.assertRaises(ValueError):
                 totals(parse(['Capture copies 1. captured x2, surface span 1.000 ms. '+bad]))
 
+
+class Measure(TestCase):
+    def test_rec_count_ignores_notes(self):
+        import take
+        script=HERE/'light'/'rec.py'
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            (p/'status.txt').touch()
+            (p/'takes').mkdir()
+            def fill(_):
+                if 'record ' not in (p/'control.txt').read_text():
+                    return
+                folder=p/'takes'
+                take_at(folder,74)
+                with (folder/'shot.txt').open('a') as notes:
+                    notes.write('# body 0 1 24 0 1 5 0 2 5\n')
+            result=StringIO()
+            with patch.object(take,'RIG',p), patch('time.sleep',fill), redirect_stdout(result), \
+                 patch.object(sys,'argv',[str(script),'shot','2','0','0','16','16']):
+                runpy.run_path(str(script),run_name='__main__')
+            self.assertIn('done 2 pairs',result.getvalue())
+
     def test_submitted_body(self):
-        from tempfile import TemporaryDirectory
         with TemporaryDirectory() as tmp:
             p=Path(tmp)
             t=take_at(p,74)

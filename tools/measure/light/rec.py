@@ -1,6 +1,6 @@
 # rec.py name pairs x y w h -- control lines...   waits until the files are there
 import sys,time,os,re
-from take import RIG
+from take import RIG, Take
 a=sys.argv[1:7]; extra=sys.argv[7:]
 if len(a)!=6 or not re.fullmatch('[a-zA-Z0-9_-]+',a[0]):
     sys.exit('rec.py name pairs x y width height [control lines...]')
@@ -28,7 +28,12 @@ if d:
 send(lines)
 for _ in range(110):
     time.sleep(.5)
-    if f.exists(): print(a[0],'done',len(f.read_text().splitlines()),'pairs'); break
+    if f.exists():
+        saved=Take(a[0],base.parent).n
+        if saved!=count:
+            sys.exit(f'{a[0]} stopped early. Saved {saved} of {count} pairs')
+        print(a[0],'done',saved,'pairs')
+        break
 else:
     print([l for l in status.read_text(errors='ignore').splitlines() if 'control' in l or 'saved' in l])
     sys.exit('No complete take appeared before the deadline')
