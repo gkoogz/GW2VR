@@ -3,6 +3,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,17 +41,26 @@ static_assert(sizeof(MaterialTransform)==208);
 // private material pass. Does not alter the original vertex program.
 bool buildMaterialLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason = nullptr);
 
+class MaterialSources;
+class MaterialPrimer;
+
 // Owned by one private scene builder. Distinct game programs can have
 // identical output layouts and use the same verified geometry shader.
 class MaterialLinkCache {
     std::unordered_map<std::string,ShaderLink> links_;
     std::size_t reused_{};
+    std::shared_ptr<MaterialPrimer> primer_;
     bool useLibrary_=true;
 public:
     enum class Library { PreferBuiltIn, DynamicOnly };
     MaterialLinkCache()=default;
     explicit MaterialLinkCache(Library library) : useLibrary_(library==Library::PreferBuiltIn) {}
     std::size_t builtIn() const noexcept {return reused_;}
+    // Optional, per-session preparation of newly registered layouts. Owner
+    // thread only, like get(). Never waits for a result on a cache miss.
+    struct Ahead {std::size_t examined{},attempted{},ready{},used{};};
+    void watch(const std::shared_ptr<MaterialSources>& source) noexcept;
+    Ahead ahead() const noexcept;
     // Only draws that never enter the scenery history may omit its
     // depth tests. Keep this decision separate from the output signature.
     enum class Use { History, CurrentOnly };

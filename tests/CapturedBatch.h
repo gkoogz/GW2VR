@@ -27,8 +27,10 @@ struct ShadowSurface {
     std::vector<uint32_t> indices;
     size_t baselineCorners{};
 };
+class MaterialSources;
 struct CapturedBatch {
     unsigned sequence{};
+    std::shared_ptr<MaterialSources> registeredPrograms;
     unsigned eligible{},unknown{},staged{};
     unsigned effectsTested{},effectsStaged{};
     // Where the see-through draws of the scene left the way to the eyes: other

@@ -37,6 +37,10 @@
 
 namespace vr {struct NameCoverTest;struct TargetOutlineTest;} // in MaterialTests
 
+namespace vr::switches {
+inline LiveSwitch earlyMaterials{"early-materials",false};
+}
+
 namespace vr::lab {
 // This runs only in the opt-in lab. The private OpenXR D3D device permits
 // multithreaded creation. Its immediate context stays on the XR worker.
@@ -534,6 +538,7 @@ class Eyes {
 #endif
                 ]() mutable {
                     const auto from=monotonicMs();
+                    if(switches::earlyMaterials.on()) programs->watch(batch->registeredPrograms);
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
 #ifdef GW2VR_RIG
