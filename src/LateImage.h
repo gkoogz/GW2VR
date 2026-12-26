@@ -97,6 +97,8 @@ public:
     static bool usual() noexcept {late_=false;return false;}
 #ifdef GW2VR_TEST_HANDOFF
     static void forget() noexcept {failed_=false;}
+    // Completed handovers, as opposed to the order requested by next().
+    inline static std::atomic<unsigned> testEarlyPairs{},testLatePairs{};
 #endif
     // Before each pair of eyes that shows the world. Never inside one. Time in
     // which no world is shown does not count.
@@ -144,7 +146,12 @@ public:
         }
         used_[index]=turn_;
     }
-    void drawn(bool late) noexcept {++(late?window_.newPairs:window_.oldPairs);}
+    void drawn(bool late) noexcept {
+        ++(late?window_.newPairs:window_.oldPairs);
+#ifdef GW2VR_TEST_HANDOFF
+        ++(late?testLatePairs:testEarlyPairs);
+#endif
+    }
     Window take() noexcept {
         auto out=window_;
         if(out.sizes) out.width=0;
