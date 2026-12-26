@@ -29,6 +29,7 @@
 #include "PlainView.h"
 #include "FirstUse.h"
 #include "PlacementPage.h"
+#include "../src/LiveSwitch.h"
 #include "DriverCalls.h"
 #include "LevelCull.h"
 #include "good_render.h"
@@ -45,6 +46,10 @@
 #include <cctype>
 #endif
 namespace vr {
+namespace switches {
+inline LiveSwitch keepIndices{"keep-indices",false};
+inline LiveSwitch reuseConstants{"reuse-constants",false};
+}
 namespace program_cache {
 // One head turn can briefly remove a shader from many consecutive captures.
 // Allow a busy map to keep both opaque and late programs resident through
@@ -464,6 +469,10 @@ private:
         unsigned frame{};
     };
     std::unordered_multimap<uint64_t,BufferEntry> buffers_;
+    std::vector<uint8_t> constantScratch_;
+    std::vector<uint8_t>* scratch() noexcept {
+        return switches::reuseConstants.on()?&constantScratch_:nullptr;
+    }
     static uint64_t fingerprint(const uint8_t* data,size_t size,UINT kind) {
         uint64_t key=size+(uint64_t(kind)<<32);
         for(size_t i=0;i<16 && i<size;++i)
@@ -587,7 +596,7 @@ private:
     void packConstants(const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,BatchCache& cache) {
         if(!canOffset_ || mesh.parts.size()<2 || batch.size()>8192) return;
         std::vector<Ranges> ranges(batch.size());
-        ConstantPage packed(16u<<20);
+        ConstantPage packed(16u<<20,scratch());
         size_t included=0;
         for(const auto& part:mesh.parts) if(part.draw<batch.size()) {
             const auto& s=batch[part.draw];
@@ -1283,8 +1292,23 @@ public:
         bufferMs_=programMs_=imageMs_=0;
         bufferBytesReused_=0;
         ++serial_;
+        // An index array is immutable geometry, not evidence of a live
+        // object. Only an exact match on a returning draw can use it.
+        // Keep previous-frame entries first. At most half of the existing
+        // pool can be occupied by old indices. No extra global allowance.
+        const bool revisit=switches::keepIndices.on();
+        if(!switches::reuseConstants.on()) std::vector<uint8_t>{}.swap(constantScratch_);
+        size_t cold=0,coldBytes=0;
         for(auto it=buffers_.begin();it!=buffers_.end();) {
-            if(serial_-it->second.frame<=1) {++it;continue;}
+            const auto age=serial_-it->second.frame;
+            if(age<=1) {++it;continue;}
+            if(revisit && it->second.flags==D3D11_BIND_INDEX_BUFFER && age<=96 && cold<2048 &&
+               coldBytes+it->second.bytes.size()<=(32ull<<20)) {
+                ++cold;
+                coldBytes+=it->second.bytes.size();
+                ++it;
+                continue;
+            }
             bufferCacheBytes_-=it->second.bytes.size();
             it=buffers_.erase(it);
         }
@@ -1472,7 +1496,7 @@ public:
         if(allowPacking) {
             const auto start=Clock::now();
             try {
-                if(page.build(device,*surfaces,canOffset_,true)) {
+                if(page.build(device,*surfaces,canOffset_,true,scratch())) {
                     cache.pages=&page;
                     cache.packed=page.constants;
                     bufferCreates_+=1+unsigned(page.vertices.Get()!=nullptr)+unsigned(page.constants.Get()!=nullptr);
@@ -1646,6 +1670,7 @@ public:
         if(spare.device_.Get()!=device_.Get() || !spare.raster_.back())
             spare.init(device_.Get(),{},{});
         spare.buffers_=std::move(buffers_);
+        spare.constantScratch_=std::move(constantScratch_);
         spare.vertices_=std::move(vertices_);
         spare.links_=std::move(links_);
         spare.pixels_=std::move(pixels_);
@@ -2256,6 +2281,9 @@ public:
     unsigned instanceCalls() const {return instanceCalls_+saved_.instanceCalls;}
     unsigned hits() const {return hits_;}
     unsigned bufferHits() const {return bufferHits_;}
+    size_t constantCapacity() const {return constantScratch_.capacity();}
+    size_t bufferCount() const {return buffers_.size();}
+    size_t cachedBufferBytes() const {return bufferCacheBytes_;}
     unsigned bufferCreates() const {return bufferCreates_;}
     size_t packedDraws() const {return packedDraws_+saved_.packedDraws;}
     size_t placementRows() const {return placementRows_;}
