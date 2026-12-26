@@ -18,8 +18,24 @@ class ConstantPage {
     std::unordered_multimap<uint64_t,Entry> locations_;
     std::vector<uint8_t> store_;
     size_t limit_;
+    std::vector<uint8_t>* scratch_{};
 public:
-    explicit ConstantPage(size_t limit):limit_(limit) {}
+    // Borrow scratch only while assembling one set of immutable constants.
+    // The D3D buffer owns its own data after CreateBuffer returns. Clear all
+    // row offsets and bytes even if assembly throws or the upload fails.
+    static constexpr size_t reuseLimit=8ull<<20;
+    explicit ConstantPage(size_t limit,std::vector<uint8_t>* scratch=nullptr):
+            limit_(limit),scratch_(scratch) {
+        if(scratch_) {scratch_->clear();store_.swap(*scratch_);}
+    }
+    ConstantPage(const ConstantPage&)=delete;
+    ConstantPage& operator=(const ConstantPage&)=delete;
+    ~ConstantPage() {
+        if(scratch_ && store_.capacity()<=reuseLimit) {
+            store_.clear();
+            store_.swap(*scratch_);
+        }
+    }
     size_t bytes() const {return store_.size();}
     size_t unique() const {return locations_.size();}
     bool add(const std::vector<uint8_t>& data,ConstantRanges& row,UINT slot) {
@@ -95,7 +111,8 @@ public:
     bool matches(ID3D11Device* device,const std::vector<Snapshot>& draws) const {
         return indices && device_==device && source_==draws.data() && rows.size()==draws.size();
     }
-    bool build(ID3D11Device* device,const std::vector<Snapshot>& draws,bool offsetting,bool pixels) {
+    bool build(ID3D11Device* device,const std::vector<Snapshot>& draws,bool offsetting,bool pixels,
+               std::vector<uint8_t>* scratch=nullptr) {
         *this={};
         if(!device || draws.empty() || draws.size()>SurfaceLimits::draws) return false;
         size_t count=0,bytes=0;
@@ -116,7 +133,7 @@ public:
             vb.resize((vb.size()+3u)&~size_t(3));
             return start;
         };
-        ConstantPage packed(SurfaceLimits::bytes);
+        ConstantPage packed(SurfaceLimits::bytes,scratch);
         rows.resize(draws.size());
         for(size_t i=0;i<draws.size();++i) {
             const auto& s=draws[i];
