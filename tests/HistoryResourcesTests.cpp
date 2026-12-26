@@ -44,6 +44,10 @@ static void orderTurns() {
 }
 
 int main() try {
+    using namespace vr::switches;
+    expect(compactHistory.on() && shareHistory.on() && sharePages.on() &&
+           shareAngles.on() && spanHistory.on() && !releaseViewLights.on(),
+           "unexpected shipping scenery policy");
     orderTurns();
     int a{},b{},c{};
     HistoryResources first,live;

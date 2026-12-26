@@ -47,8 +47,8 @@
 #endif
 namespace vr {
 namespace switches {
-inline LiveSwitch keepIndices{"keep-indices",false};
-inline LiveSwitch reuseConstants{"reuse-constants",false};
+inline LiveSwitch keepIndices{"keep-indices"};
+inline LiveSwitch reuseConstants{"reuse-constants"};
 }
 namespace program_cache {
 // One head turn can briefly remove a shader from many consecutive captures.
@@ -1940,9 +1940,9 @@ public:
             // is visible now may be the next to go missing.
             return distinct ? !d.perInstance || groups.contains(d) : d.stationary!=0;
         };
-        // Charge all geometry and constants, including shared pages. Image
-        // credits require exact view identity. Dormant and suppressed draws
-        // still count against both the byte and record limits.
+        // Shared images and streamed vertex pages qualify for credit
+        // only by exact allocation identity. Keep the remaining geometry,
+        // indices, constants and dormant draws inside the same limits.
         const bool compact=prices_.ready() && old.prices_.ready();
         const bool share=prices_.ready() && switches::shareHistory.on();
         // Hold only pointers to already admitted packets. No source is

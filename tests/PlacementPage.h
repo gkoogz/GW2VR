@@ -11,7 +11,7 @@
 
 namespace vr {
 namespace switches {
-inline LiveSwitch placementPages{"placement-pages",false};
+inline LiveSwitch placementPages{"placement-pages"};
 }
 
 // Batching makes the buffer address unsuitable as a placement identifier.

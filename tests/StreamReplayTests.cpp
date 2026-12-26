@@ -1411,6 +1411,8 @@ int main(int argc,char** argv) try {
     check(dxgi->GetAdapter(&adapter),"source adapter");
     expect(eyes.create(adapter.Get()),"second device unavailable");
     if(argc==2 && std::string_view(argv[1])=="--placements") {
+        expect(switches::placementPages.on() && switches::keepIndices.on() &&
+               switches::reuseConstants.on(),"unexpected shipping buffer defaults");
         Target output(eyes);
         comparePlacements(eyes,output,Scene{});
         return 0;
