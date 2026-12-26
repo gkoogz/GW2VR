@@ -12,7 +12,7 @@ import re
 import statistics
 
 BEGIN=re.compile(r'Stereo window (\d+)\. Intervals (\d+), fresh (\d+), .*?elapsed ([\d.]+) ms, p95 ([\d.]+) ms, peak ([\d.]+) ms,.*?World age mean ([\d.]+)')
-PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order) (\d+)\. ')
+PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order|Card) (\d+)\. ')
 RATE=1000.
 def windows(lines):
     current=None
@@ -93,6 +93,17 @@ def windows(lines):
                 read(r'\b'+label+r' ([\d.]+)/[\d.]+ \(([1-9]\d*)\)',label,'n_'+label)
         elif key=='Frame steps':
             read(r'blocked in xrEndFrame ([\d.]+)/([\d.]+)\.','end','end_peak')
+        elif key=='Card':
+            # CardLedger attributes overlap to the higher priority eyes.
+            # This is a division of elapsed time, never a utilization sample.
+            read(r'Of each second the game (\d+) ms, eyes (\d+), neither (\d+), over ([\d.]+) s\.',
+                 'card_game','card_eyes','card_other','card_time')
+            read(r'Not measured (\d+) game pictures, (\d+) of (\d+) eye pairs\.',
+                 'card_game_missing','card_eye_missing','card_count')
+            read(r'Game pictures (\d+) at ([\d.]+) ms','card_pictures','card_picture')
+            read(r'the card waited for us ([\d.]+) / [\d.]+ ms, was busy elsewhere or held back ([\d.]+) / ',
+                 'card_wait','card_busy')
+            current['card_mix']='Order changed' in tail
         elif key=='Image order':
             current['order']=tail.partition(',')[0]
     if current is not None:
@@ -114,6 +125,17 @@ def movement(w):
     if w['still']>=.9*total:
         return 'still'
     return 'other'
+
+
+def shared_card_clock(w):
+    # Use comparable windows only. Count gaps inside a bracket as belonging
+    # to that bracket. Do not infer encoder or compositor costs from them.
+    parts=('card_game','card_eyes','card_other')
+    return (all(k in w and 0<=w[k]<=1000 for k in parts) and
+            abs(sum(w[k] for k in parts)-1000)<=1 and w.get('card_pictures',0)>=2 and
+            not w.get('card_mix') and w.get('card_game_missing')==0 and w.get('card_eye_missing')==0 and
+            'card_time' in w and w['seconds']>=1 and abs(w['seconds']-w['card_time'])<.1*w['seconds'] and
+            abs(w.get('card_count',0)-w['pairs'])<=max(2,.05*w['pairs']))
 
 
 def report(rows):
@@ -142,6 +164,17 @@ def report(rows):
               f'pairs/s {med(group,"stereo")}, poses/s {med(group,"pose")}, end frame {med(group,"end")} ms')
         print('  Median peak ms per window, game '+med(group,'game_peak')+', GPU '+med(group,'gpu_peak')+
               ', xrEndFrame '+med(group,'end_peak')+', submitted pairs '+med(group,'peak'))
+        common=[w for w in group if shared_card_clock(w)]
+        if any('card_mix' in w for w in group):
+            print(f'  Shared GPU clock, {len(common)}/{len(group)} comparable windows')
+        if common:
+            for k in ('card_game','card_eyes','card_other'):
+                # Normalize by the matching submission rate, not the refresh
+                # rate or number of distinct worlds. Both clocks are rounded.
+                equivalent=statistics.median(w[k]/w['stereo'] for w in common)
+                print(f'    {k[5:]:6s} {med(common,k)} ms/s, about {equivalent:5.2f} ms per pair')
+            print('    Median game frame, excluding overlaps with eyes:',med(common,'card_picture'),'ms')
+            print('    Overlap goes to eyes. Other includes gaps and work outside both brackets.')
     for label in ('moving','turning','still'):
         shown=sum(w.get(label+'_shown',0) for w in rows)
         total=sum(w.get(label,0) for w in rows)
