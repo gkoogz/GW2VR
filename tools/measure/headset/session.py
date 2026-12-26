@@ -68,7 +68,8 @@ def windows(lines):
             if current.get('post_ms'):
                 current['game']=RATE*current['posts']/current['post_ms']
         elif key=='Stereo targets':
-            read(r'World (\d+) x \d+, display (\d+) x \d+, adaptive (\d+)','world','eye','adaptive')
+            read(r'World (\d+) x (\d+), display (\d+) x (\d+), adaptive (\d+)',
+                 'world','world_height','eye','eye_height','adaptive')
         elif key=='Player frames' and tail.startswith('Game frames'):
             read(r'Game frames (\d+)\. Pose shown (\d+)','player_game','player_shown')
             if 'player_shown' in current:

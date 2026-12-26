@@ -1,5 +1,7 @@
 # Handover, 25 December 2026, evening
 
+**26 December update.** Start with the [scenery timing candidate and its measurements](docs/SceneryTiming.md). It has separate controls for complete scene collection and per-eye lighting. Keep both off for a baseline. The earlier release notes below are historical.
+
 ## Follow-up after scenery performance
 
 - [ ] **Depth Mode pointer depth.** The gold ray currently ends at the theater surface even over open terrain. Intersect interactive interface elements at their actual curved placement. Elsewhere use the scene depth behind the HUD and place the ring at the same world point in both eyes. Keep the native mouse hit aligned. Check near and far ground casts, inventory edges, open and closed panels, head turns and mode switches against True VR Mode.

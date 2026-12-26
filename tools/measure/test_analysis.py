@@ -20,8 +20,44 @@ from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
 from session import windows, report as session_report, shared_card_clock, scenery_groups, lighting_groups
 from returns import summarize as focus_returns
+from pace import compare as compare_pace, RATES, COUNTS
 
 class SteamReturnTests(TestCase):
+    @staticmethod
+    def example_ranges():
+        fields=dict.fromkeys(RATES+COUNTS,0)
+        fields.update(session=2, seconds=5, focus='foreground', pairs=450, moving=0, turning=0, still=280,
+                      world=1821, world_height=1821, eye=1821, eye_height=1821, adaptive=0,
+                      light_rate=0, light_requested=0, anchors=0, paused=0, bypassed=0,
+                      across=0, reused=0, probes=0, accepted=-1, order='old', cap_min=768, cap_max=768)
+        return ([dict(fields,serial=i,shown_rate=32) for i in (1,2,3)] +
+                [dict(fields,serial=i,shown_rate=48,light_rate=2,light_requested=2,
+                      anchors=90,reused=350,paused=10) for i in (5,6,7)])
+
+    def test_comparable_ranges(self):
+        rows=self.example_ranges()
+        out=StringIO()
+        with redirect_stdout(out):
+            compare_pace(rows,(1,3),(5,7))
+        self.assertIn('+50.0%',out.getvalue())
+        with self.assertRaisesRegex(ValueError,'overlap'):
+            compare_pace(rows,(1,3),(3,5))
+        with self.assertRaisesRegex(ValueError,'consecutive'):
+            compare_pace(rows,(1,4),(5,7))
+        del rows[1]['game']
+        with self.assertRaisesRegex(ValueError,'Missing'):
+            compare_pace(rows,(1,3),(5,7))
+
+    def test_incomparable_ranges(self):
+        for change in [dict(session=3),dict(eye_height=1800),dict(order='new'),dict(cap_max=512),
+                       dict(focus='background'),dict(light_requested=1),dict(across=1),
+                       dict(moving=300,still=0),dict(world_height=1300)]:
+            rows=self.example_ranges()
+            for w in rows[3:]:
+                w.update(change)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                compare_pace(rows,(1,3),(5,7))
+
     def test_scenery_sampling(self):
         rows=list(windows([
             'Stereo window 2. Intervals 450, fresh 90, elapsed 5000 ms, p95 13 ms, peak 22 ms, World age mean 86.0',

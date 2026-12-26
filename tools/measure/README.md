@@ -60,6 +60,27 @@ Zero-based metadata columns in the text file are listed below. Earlier recording
 
 An old rig read the previous scene number during the left eye, before the right eye reported the new pair. The reader preserves the raw values in `reported_scene` and recovers the true value from the next consecutive row only. A gap, a delay of at least 125 ms, a non-increasing clock or the last row can leave the scene unknown. `change` labels transitions as 1 for new, 0 for held and −1 for unknown. Format 2 uses the current row directly. The old camera fit sometimes belonged to a pending import and cannot reliably be recovered. Use `fit` only when available. The reader never modifies a recording.
 
+## Scenery timing
+
+Use the regular add-on log from a single session. Keep the character, headset trajectory, menu state, resolution, graphics options and location comparable. For each setting, collect at least three complete five-second windows with the game in the foreground. Leave a gap around changes. Record the window numbers and repeat in the opposite order. The comparison accepts either chronological order.
+
+```text
+python -B tools/measure/headset/session.py PATH_TO_LOG --focus foreground
+python -B tools/measure/headset/pace.py PATH_TO_LOG --before 2 5 --after 7 10
+```
+
+The range endpoints are inclusive. Use `--session N` for earlier sessions. The tool rejects incomplete windows, changed picture sizes or image order, a changed scenery limit, mixed movement classes, a fallback to a different setting and inconsistent sample counts. A movement class describes the character and camera. It cannot prove the same head motion, map or combat state. The settings pair is lighting (0 every frame, 1 per scene, 2 automatic) then updates (0 full speed, 1 balanced, 2 favor characters).
+
+Compare `shown_rate` (distinct poses that reached the eyes per second), `pose_age`, `pose_p90`, `fresh` (complete scenes per second), `age` (scene age), `p95` (stereo interval) and `gpu` together. `stereo` includes repeated content. Totals such as `expired` are over the whole range. A zero probe count means coverage was not measured. The latest skip time in the log measures age at the decision to defer. It cannot bound the time until a new world reaches the eyes.
+
+For the [recorded lighting comparison](../../docs/SceneryTiming.md), build the **LightingCost** target in this tree. Use a local recording with matching camera rows and textures. The example uses a pose index of 8. Pick one that exists in the recording.
+
+```text
+python -B tools/measure/light/scenery.py --exe PATH_TO_LIGHTINGCOST --scene gate CAPTURE_FOLDER 8 --size 1822 --rounds 2 --samples 8 --motion first still micro sway gentle lean 3deg 20cm --out NEW_REPORT.csv
+```
+
+The program alternates order and rejects changed depth hashes, unexpected reuse and changes of more than one level in a stationary RGB channel. Each trial uses the same recorded view for both lighting calls. These are lighting costs, not total headset frame times. For small changes, also check the fraction of pixels differing by more than 8 and 20 levels and review high-contrast edges in motion.
+
 ## Offline lighting
 
 Build `LightingCost` from the separate `handover/light-tool` tree. The optional comparison shaders stay out of the headset DLL. Use a folder containing `eyes.tsv`, `camera.tsv` and the recorded textures for a single scene. The following example compares a later pair with and without the fine texture work. It leaves the game closed.

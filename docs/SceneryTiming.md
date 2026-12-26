@@ -1,0 +1,59 @@
+# Scenery timing in 0.9.51.9
+
+This is an opt-in Windows test build. In **True VR Mode**, press **Ctrl+Alt+V** and open **Advanced → Experimental**. Start with **Scenery updates → Favor characters** and **Scenery lighting → Automatic**. Leave resolution and every other option unchanged while comparing. Both controls take effect in the running session. Close the menu before taking measurements.
+
+| Setting | What it does |
+| --- | --- |
+| Full speed | Original scene collection schedule. The default. |
+| Balanced | Aim for a new complete scene about every 54 ms while settled. |
+| Favor characters | Allow about 72 ms between complete scenes while settled. New objects can take longer to appear. |
+| Every frame | Compute all lighting every time. The default. |
+| Per scene | Try reusing safe lighting on later stereo pairs from the same scene, even if slower. Useful for comparisons. |
+| Automatic | Time the two eyes and back off if reuse costs too much or the timing stops working. |
+
+Return to **Full speed** and **Every frame** to restore the old behavior. If fine detail shimmers, try **Every frame** first. If something new takes too long to appear, change **Scenery updates** first. Neither option changes the graphics settings in GW2, the OpenXR target size, tracking frequency or the older **Keep scenery outside the view** option.
+
+## What changes between frames
+
+GW2 still draws its desktop view. The add-on can spend less work collecting the complete scene and relighting the same static surfaces. The eyes still get current transforms, geometry and depth on every render. The existing pose and short-lived effect paths can sample intervening game frames. New meshes and effects outside those paths can wait for the next full capture.
+
+1. [Scene scheduling](../src/SceneryCadence.h) needs 250 ms of stable, current observations. Only an automatic refresh can be deferred. A slow producer gets no extra wait. The scheduler makes a decision at the ordinary frame boundary and checks again at the late capture opportunity. Both use the same last capture time.
+2. Movement, a physical drag, a wheel change, an input event, combat, a fast or accumulated head turn, a camera shift, a map transition and unreliable tracking all interrupt the quiet interval. A short effect waiting for its next observation or a shadow refresh also takes priority. At most six game intervals can pass before the time gate opens. The numbers above are scheduling targets. GW2 and the GPU can still take longer to deliver a scene.
+3. [Surface eligibility](../src/SceneryTime.h) excludes animated or carried draws, transient effects and skinned meshes from reuse. The opaque material target keeps a private mask regardless of the alpha in the original game shader. Each eye stores its own fully lit color, unlit material and allowed depth. Subsequent frames never become the reference for another reuse.
+4. [Reprojection](../src/SceneryLight.hlsli) starts with the current eye's visible surface and looks it up in the earlier eye. A stationary sample must match depth and material. A moving sample has to pass checks on all four neighboring depths, the material and lighting edges. The current fine texture is retained. Newly uncovered or doubtful pixels get ordinary lighting in the same frame. Transparent effects, actor repair, refraction, the interface and the pointer still have their own passes.
+5. The lighting reference expires whenever the source scene changes. Map, lens, projection, render path and resolution changes also invalidate it. A 12° turn or a 1 m step forces fresh lighting. Near surfaces age out first, at 42 and 84 ms. Nothing is kept after 125 ms. Translation increases the near exclusion distance. No depth buffer from an older picture becomes display depth.
+6. [Automatic timing](../src/SceneryPacing.h) compares repeat pairs in blocks of nine valid GPU samples. The first pair carries unrelated setup costs and cannot vote. Two slow blocks cause a pause. A missing timer, too few repeated pairs or stale timing data also prevent continued reuse. The normal path is sampled again after 15 seconds. Retries back off from 1.5 to 12 seconds. GPU queries are read without waiting or flushing.
+
+Lighting uses 24 extra bytes per eye pixel for both eyes together, about 76 MiB at 1821 square or 211 MiB at 3036 square. A 320 MiB ceiling, available graphics and system memory, texture compatibility and allocation checks can all disable it. The separate **Scenery limit** continues to govern geometry memory. It does not have to be increased for lighting.
+
+## Live measurements
+
+Real GW2, Arborstone, stationary character, Fixed Mode, simulated 90 Hz headset, 1821 × 1821 per eye at the 60% setting. No dynamic resolution. The same game session alternated settings and head movements. Each row uses medians of complete foreground windows of about five seconds, excluding switches and image comparison work. The first number is **Full speed + Every frame**, the second is **Favor characters + Automatic**.
+
+| Simulated head motion | Windows | Game frames/s | Full scenes/s | Distinct player poses shown/s | Pose age in ms | GPU ms per stereo pair |
+| --- | --- | --- | --- | --- | --- | --- |
+| Still | 4 / 4 | 45.9 → 70.2 | 21.6 → 16.9 | 36.0 → 54.0 | 80.5 → 48 | 8.14 → 7.26 |
+| Very small, ±0.15° | 6 / 5 | 48.5 → 56.2 | 18.4 → 15.2 | 36.1 → 42.6 | 71.5 → 60 | 7.94 → 8.01 |
+| Gentle, ±3.2° | 5 / 4 | 44.3 → 52.2 | 19.6 → 16.1 | 35.9 → 40.7 | 68 → 56.5 | 7.91 → 8.22 |
+| Wide, ±20° | 4 / 4 | 42.7 → 43.1 | 17.8 → 17.9 | 33.6 → 33.9 | 55 → 53.5 | 8.37 → 8.12 |
+
+The simulator kept accepting about 90 pairs per second, including repeats. The biggest gain was in new poses actually reaching the eyes while standing still. Wide turns showed little difference. For gentle motion, changing only capture timing reached 37.3 poses/s and changing only lighting reached 37.0. GPU time increased slightly during gentle movement even as poses arrived sooner. This is a short, changing online scene. These figures do not predict headset frame rate or combat performance.
+
+The run completed 5,886 captures with no capture failure. In the comparison windows no pose was reported backward, mixed between states or different between eyes. Some copied poses still expired without being shown. In the stationary combined sample, 32 expired while 1,069 reached the display. The gentle combined sample also had three incomplete pose candidates. Continue to track both. The final candidate adds a missing-timer fallback and explicit wheel and manual-drag wakeups after this run. The simulator and packaged build contain the same 57 compiled stereo shaders.
+
+For reproduction, the log's session 6 used the following inclusive windows with the ordinary path first in each pair. Still used 2–5 and 7–10. Very small used 51–56 and 45–49. Gentle used 18–22 and 13–16. Wide used 24–27 and 30–33. Timing alone used 35–38, lighting alone 40–43. Window 1 lacked the game post rate. The ranges omit transition windows and the separate image audit.
+
+## Image checks and tradeoffs
+
+An additional live comparison sampled 89 individual eyes during the very small and gentle movements. It compared the opaque lighting output to an ordinary redraw of the same input, before the remaining effects and interface. The median frame's mean largest RGB channel difference was 0.96 on a 0–255 scale. The median fraction of pixels differing by more than 20 levels was 0.012%. Individual pixels could differ by as much as 118 levels. This measurement cannot establish the absence of shimmer in a headset.
+
+Four recorded scenes at 1822 square, two rounds and eight samples per round, gave identical depth hashes. Unmoved repeats saved 57–69% of the measured **lighting pass**. Storing the first pair cost 0.16–0.37 ms. A slight turn in the forest made lighting 7.3% slower and a 20 cm step at the gate made it 8.5% slower. Automatic mode exists for this reason. Carrying lighting into a different source scene, compacting misses into a separate GPU queue and relaxing the neighborhood checks were rejected on cost or image differences.
+
+The capture resources also have a new lifetime. The session owns the graphics queries, stored draws and shader references. Normal unload still joins the worker and releases resources. When the game exits without a final draw, global destructors no longer call into the driver to clean up those objects. Two test exits had failed in driver teardown. The next test returned exit code zero. More exit cycles are needed. This does not diagnose any earlier machine power loss.
+
+## Next checks
+
+- On a physical headset, repeat the stationary and gentle comparisons in both orders. Look for moving highlights, hair and thin foliage. Check the time until new scenery appears.
+- Hold right drag while strafing, turn rapidly and then stop. Verify the quiet interval restarts only after settling. Repeat with left drag, wheel zoom, a skill and a map change.
+- Check crowded combat, newly spawned effects, underwater transitions and stop/start in one game. Compare first-pose age, long holds, stale poses, GPU cost and missed effects in addition to raw frame rates.
+- Keep the [measurement procedures](../tools/measure/README.md#scenery-timing) and source logs together locally. Do not upload game captures or private game logs.

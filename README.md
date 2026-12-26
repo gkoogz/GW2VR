@@ -1,5 +1,7 @@
 # GW2VR
 
+**0.9.51.9 test build.** Try [scenery timing](docs/SceneryTiming.md) in **True VR Mode → Advanced → Experimental**. The new controls are off by default. The installer linked below is the previous public release.
+
 **0.9.51.8** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release518.md) · [Download 0.9.51.8](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.8)
 
 **Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
