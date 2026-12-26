@@ -219,6 +219,8 @@ World is the end of the 3D pass. Post is the start of the add-on update, drive i
 
 ## Comparing the rolling scenery limit
 
+To compare limits within a single simulator run, send `scenery-limit 512`, `scenery-limit 768` or `scenery-limit 1024` through the test rig's control file. Check the requested, allowed and active values in `status.txt`. Wait for fresh worlds and for at least one history lifetime after a switch, then use complete steady windows. `scenery-limit settings` returns to the saved menu choice. The override respects the memory check, leaves saved settings alone and is absent from the headset build.
+
 Use the normal headset log for the active limit and frame timings. One steady limit, the same location, game settings, display size, world size and movement make the best comparison. The log reports memory-only refusals separately from slots and records. Use a fresh steady interval after each change. Keep the two-angle depth sampling off for timing.
 
 ```text
@@ -238,3 +240,11 @@ The defaults skip 950 ms and measure 11,850 ms on the short arc. For the wide ar
 The second reader counts nearby solid depth samples that precede a missing surface in the fast turn. The slow references must each confirm the surface in two distinct scenes. Use `--when next` for the first observation of the new scene. Use `--when return` to wait for the first reversal after at least 15° of travel, within 1.4° of the old direction and within 12 seconds. Each return counts only once. The candidate needs a free wide slot and enough bytes and records at every observed intermediate point, counting the full standalone charge after the change. `return-open` drops this last condition to study how many cases also need a different eviction policy. `--cap 1024` selects the high ceiling. The columns with 0.1% and 1% thresholds require that much of the sampled area **in each eye**.
 
 A sparse ray cannot identify which draw or actor produced the depth. Rotational matching ignores small eye translations, rejects large changes and samples only part of each eye. An unseen intermediate scene, a different owner of the same resource or an expired motion permit could invalidate an apparent opportunity. The results describe the old recording. Only repeat measurements with the real higher limit can establish whether scenery improved.
+
+### A moving stereo test with a known complete view
+
+Run `StreamReplayTests.exe --history-tour TAKES/fast1.txt` on the rig branch. This takes a stationary format 3 recording at the previous 512 MiB ceiling. It reads the first sample of each distinct scene, including camera transforms, stereo eye positions, asymmetric lenses, timestamps and the primary charge. It needs no color, HUD, depth capture or game input.
+
+The test surrounds the avatar with 72 opaque panels. It compares an all-around reference against three independent instances of the stereo renderer. They receive only the panels reaching the source camera horizontally. Each current packet uses its recorded KiB as a simulated page charge. The backing buffer holds only the vertices in use. Retained pages are unique and pay the full charge, so this stresses retention more than a live scene with many shared owners. The walls also have far fewer draw records than the real plaza. This is a controlled stress case. Use the separate cost and depth checks to understand actual exposure.
+
+The test reports missing reference pixels, extra pixels outside the reference and incorrect panel colors for each eye. The percentages use visible reference wall pixels as their denominator. The first view starts cold. The 160-square readback and wait are deliberate, so do not use this mode to time the game.

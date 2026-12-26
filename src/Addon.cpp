@@ -357,6 +357,12 @@ struct Addon {
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
     unsigned scenerySupply=scenery::SceneryBudget::base;
+    unsigned sceneryRequest() const noexcept {
+#ifdef GW2VR_RIG
+        if(const auto cap=rig::sceneryOverride()) return cap;
+#endif
+        return settings.sceneryMiB;
+    }
     unsigned lastStereoWindow{};
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
@@ -508,7 +514,7 @@ struct Addon {
         lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
         keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
-        lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
+        lab::sceneryLimitMiB=scenery::SceneryBudget::effective(sceneryRequest(),scenerySupply);
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
@@ -663,7 +669,7 @@ struct Addon {
             const auto resources=SessionResources::read(device.Get());
             scenerySupply=scenery::SceneryBudget::supply(scenerySupply,resources.budgetMiB,resources.localMiB,
                 resources.limitMiB,resources.commitMiB,resources.availableMiB);
-            lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
+            lab::sceneryLimitMiB=scenery::SceneryBudget::effective(sceneryRequest(),scenerySupply);
             char line[320];
             resources.report(line,sizeof line);
             if(api->Log) api->Log(LOGL_INFO,title,line);
@@ -1785,9 +1791,14 @@ struct Addon {
         std::memcpy(&tick,m+4,4);
         if(tick) spans::phases.push({spans::now(),head.sequence,tick,where});
     }
-    // Numbers for the rig's status file. No work beyond copying them.
+    // Refresh the rig-only override before publishing the matching status.
+    // Never change the saved menu value or bypass the game memory check.
     void rigFeed() {
         rig::Feed f;
+        f.requestedMiB=sceneryRequest();
+        f.allowedMiB=scenerySupply;
+        f.activeMiB=scenery::SceneryBudget::effective(f.requestedMiB,f.allowedMiB);
+        if(lab::sceneryLimitMiB.load()!=f.activeMiB) lab::sceneryLimitMiB=f.activeMiB;
         const auto& c=current;
         f.active=xr.active();f.capturing=xr.capturing();f.projected=c.projected;f.stage=c.stage;f.asleep=c.asleep;
         f.headActive=c.head.active;f.headFailed=c.head.failed;f.adaptive=settings.adaptiveWorld;f.immersive=settings.immersive;

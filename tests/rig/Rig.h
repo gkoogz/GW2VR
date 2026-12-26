@@ -72,6 +72,7 @@ void fault(const char* function,int line,const char* text);
 struct Feed {
     bool active{},capturing{},projected{},stage{},asleep{},headActive{},headFailed{},adaptive{},immersive{};
     unsigned mode{},dynamicLevel{},detail{};
+    unsigned requestedMiB{},allowedMiB{},activeMiB{};
     float renderScale{};
     uint64_t presented{},projectionPairs{},stagePairs{},scenes{},copied{},skipped{};
     unsigned sceneAge{},width{},height{},worldWidth{},worldHeight{},submittedWidth{},submittedHeight{};
@@ -90,4 +91,6 @@ bool takeStart(bool ready); // "start" waits for a ready game, "start now" does 
 bool takeStop();
 bool takeRecenter();
 bool takeResume();
+// For one simulated session. Zero returns to the settings file.
+unsigned sceneryOverride() noexcept;
 }

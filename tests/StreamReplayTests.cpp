@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <future>
+#include <fstream>
 #include <string_view>
 
 namespace {
@@ -176,6 +177,7 @@ struct Target {
 #include "PackingTests.inl"
 #include "SceneryBudgetTests.inl"
 #include "HistoryDrawCost.inl"
+#include "rig/HistoryTour.inl"
 
 // A narrow source misses the red post after only 63 cm of camera travel.
 // An independent wider view can still see it. A blue live actor crosses
@@ -1408,6 +1410,7 @@ int main(int argc,char** argv) try {
     Device game,eyes;
     if(!game.create()) {std::puts("SKIP: hardware D3D11 unavailable");return 77;}
     if(argc==2 && std::string_view(argv[1])=="--history-cost") return historyCost(game);
+    if(argc==3 && std::string_view(argv[1])=="--history-tour") return historyTour(game,argv[2]);
     if(argc==2 && std::string_view(argv[1])=="--scenery-cost") return sceneryCost(game);
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;

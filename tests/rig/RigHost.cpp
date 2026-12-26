@@ -10,6 +10,7 @@
 #include "Rig.h"
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -216,6 +217,7 @@ int wmain(int argc,wchar_t** argv) {
 
     const auto began=GetTickCount64();
     bool turned=false,ok=false;
+    unsigned limits=0;
     while(GetTickCount64()-began<uint64_t(seconds)*1000) {
         MSG m;
         while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
@@ -225,7 +227,33 @@ int wmain(int argc,wchar_t** argv) {
         Sleep(8);
         const auto elapsed=GetTickCount64()-began;
         if(manual) continue;
-        if(!turned && elapsed>5000) {
+        const auto status=slurp(rig/"status.txt");
+        // Exercise the override through the actual command reader, render
+        // thread and status report. The adapter may allow a smaller ceiling.
+        auto shows=[&](unsigned wanted) {
+            for(unsigned supply:{512u,768u,1024u})
+                if(status.find("scenery MiB requested "+std::to_string(wanted)+", allowed "+
+                       std::to_string(supply)+", active "+std::to_string(std::min(supply,wanted)))!=std::string::npos)
+                    return true;
+            return false;
+        };
+        if(limits==0 && shows(768)) {
+            control(rig,"scenery-limit 512\nstats\n");
+            ++limits;
+        } else if(limits==1 && shows(512)) {
+            control(rig,"scenery-limit 1024\nstats\n");
+            ++limits;
+        } else if(limits==2 && shows(1024)) {
+            control(rig,"scenery-limit settings\nstats\n");
+            ++limits;
+        } else if(limits==3 && shows(768)) {
+            const auto config=slurp(files/"settings.ini");
+            if(config.empty() || config.find("sceneryMiB=512")!=std::string::npos ||
+               config.find("sceneryMiB=1024")!=std::string::npos) return 1;
+            ++limits;
+            std::puts("PASS: both overrides honored the memory check and returned to the saved scenery setting.");
+        }
+        if(!turned && elapsed>5000 && limits==4) {
             turned=true;
             control(rig,"head yaw 25 pitch -5\nsnap 2 every 400\nstats\n");
         }

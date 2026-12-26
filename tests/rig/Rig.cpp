@@ -181,6 +181,7 @@ struct Capture {
 Capture& capture=*new Capture; // never freed: the game may end at any moment
 std::atomic<int> want{},everyMs{},scalePercent{50};
 std::atomic<bool> watchOrder{};
+std::atomic<unsigned> sceneryMiB{};
 thread_local Order order;
 std::atomic<uint64_t> taken{},saved{},dropped{},failed{},busySkips{};
 char lastFile[64]{};
@@ -767,6 +768,15 @@ bool command(const std::vector<std::string>& t) {
         watchOrder=(a==1);
         return true;
     }
+    if(word=="scenery-limit") {
+        if(t.size()!=i+2) return false;
+        if(t[i+1]=="settings") sceneryMiB=0;
+        else {
+            if(!number(t,i+1,a) || (a!=512 && a!=768 && a!=1024)) return false;
+            sceneryMiB=unsigned(a);
+        }
+        return true;
+    }
     if(word=="scale") {
         if(!number(t,i+1,a) || a<5 || a>100) return false;
         scalePercent=int(a);
@@ -902,6 +912,7 @@ void writeStatus(double now) {
     add("world captures per second: %.1f (game pictures copied %.1f, skipped %.1f)",rate(f.scenes,marks.fed.scenes),
         rate(f.copied,marks.fed.copied),rate(f.skipped,marks.fed.skipped));
     add("age of the shown scene: %u ms",f.sceneAge);
+    add("scenery MiB requested %u, allowed %u, active %u",f.requestedMiB,f.allowedMiB,f.activeMiB);
     add("GPU ms per pair: %.2f (smoothed). Fastest display period seen %.2f ms",f.gpuMs,f.displayMs);
     add("resolution: headset images %u x %u, world %u x %u, sent %u x %u. Render scale %.0f%%, detail %u",f.width,f.height,
         f.worldWidth,f.worldHeight,f.submittedWidth,f.submittedHeight,f.renderScale*100,f.detail);
@@ -993,6 +1004,7 @@ extern "C" __declspec(dllexport) void GW2VRRigResumeView() noexcept {
     if(afterMove.on())resumed=true;
 }
 bool takeResume() {return resumed.exchange(false);}
+unsigned sceneryOverride() noexcept {return sceneryMiB.load();}
 extern "C" __declspec(dllexport) int GW2VRRigRemainingPairs() noexcept {
     const auto until=take.until.load();
     return until>0 && nowMs()>=until ? 0 : std::max(0,take.left.load());
@@ -1000,6 +1012,7 @@ extern "C" __declspec(dllexport) int GW2VRRigRemainingPairs() noexcept {
 
 void begin(Log log) {
     if(worker) return;
+    sceneryMiB=0;
     logger=log;
     wchar_t custom[MAX_PATH]{};
     const DWORD n=GetEnvironmentVariableW(L"GW2VR_RIG_DIR",custom,MAX_PATH);
