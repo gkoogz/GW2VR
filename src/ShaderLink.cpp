@@ -182,6 +182,9 @@ bool verifyShaderLink(const void* vs, std::size_t vsSize, const void* gs, std::s
     return vertexLayout(vs, vsSize, vertex, reason) && verify(vertex, gs, gsSize, reason);
 }
 
+// Keep room for 256 novel signatures independently of the finite built-in
+// table. Otherwise a long session repeatedly compiles everything past the
+// old ceiling, including common layouts introduced by a later map.
 static constexpr size_t maxLinks=256;
 using MaterialUse=MaterialLinkCache::Use;
 static std::string layoutKey(const Layout& vertex,MaterialUse use) {
@@ -244,10 +247,8 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
             return true;
         }
         if(material && builtIn && readProgram(vertex,key,use,out)) {
-            if(cache->size()<maxLinks) {
-                cache->emplace(std::move(key),out);
-                ++*builtIn;
-            }
+            cache->emplace(std::move(key),out);
+            ++*builtIn;
             return true;
         }
     }
@@ -440,7 +441,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     } else if (!verify(vertex, code->GetBufferPointer(), code->GetBufferSize(), reason)) return false;
     out.bytecode = code;
     out.positionRegister = vertex.position;
-    if(cache && cache->size()<maxLinks) cache->emplace(std::move(key),out);
+    if(cache && cache->size()<maxLinks+(builtIn ? *builtIn : 0)) cache->emplace(std::move(key),out);
     return true;
 }
 bool buildShaderLink(const void* vs,std::size_t size,ShaderLink& out,std::string* reason) {
@@ -454,7 +455,7 @@ bool PositionLinkCache::get(const void* vs,std::size_t size,ShaderLink& out) {
 }
 std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexcept {
     const size_t initial=links_.size();
-    if(initial>=maxLinks || sources.empty()) return 0;
+    if(sources.empty()) return 0;
     try {
         // Reflect and deduplicate on the owner. Each worker only touches
         // its own result and the immutable source snapshot. All workers
@@ -463,7 +464,6 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
         std::vector<Job> jobs;
         std::unordered_set<std::string> pending;
         for(const auto& vs:sources) {
-            if(links_.size()+jobs.size()>=maxLinks) break;
             Layout v;
             if(!vertexLayout(vs.data,vs.size,v,nullptr)) continue;
             auto key=layoutKey(v,vs.use);
@@ -474,6 +474,7 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
                 ++reused_;
                 continue;
             }
+            if(links_.size()+jobs.size()>=maxLinks+reused_) continue;
             pending.insert(key);
             jobs.push_back({vs,std::move(key),{}});
         }
