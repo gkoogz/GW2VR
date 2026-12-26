@@ -65,6 +65,8 @@ Use stationary recordings as controls. Neither report establishes a fix without 
 
 ## Simultaneous motion
 
+Use `record-step` in place of `record` to wait for an attended click before taking the first sample. A pending capture expires after 30 seconds of headset frames. With `flag walk-swing 1` the same click starts a simulated 7.4° yaw swing and 4.2° pitch swing lasting 2.4 seconds. Keep the first camera and player samples even when a movement is blocked. Check the actual displacement and angles.
+
 The VR settings panel pauses private camera control. The rig command `flag walk-resume 1` allows an accepted, attended movement click during a recording to hide that panel on the next game frame. There is no command to walk. The optional Nexus panel and the rig are separate from the headset build. Verify the actual game-camera motion in the saved data.
 
 `python tools/measure/hop/run_quality.py TAKE [TAKE ...]` puts headset yaw range, game yaw and pitch ranges, pose age, the 95th percentile of the submitted displacement and the counts of coherent 10 cm changes side by side. The two denominators differ. A nonzero camera span is necessary but cannot prove that the camera followed on time. A curved path, an obstruction, a limited crop or a change of outfit needs visual review. Use `--height` to compare the same band definitions across repeat trials.

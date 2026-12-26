@@ -42,6 +42,11 @@ double nowMs() {
     return double(t.QuadPart)*scale;
 }
 
+// The attended movement panel can release a pending short capture. It
+// never receives a movement command from the recorder. Its optional head
+// swing is a deterministic pair of cycles measured from the same click.
+std::atomic<double> swingStart{};
+vr::LiveSwitch walkSwing{"walk-swing",false};
 // ---- The head. Degrees and metres: yaw pitch roll x y z.
 struct Motion { enum Kind { Sweep, Wave, Ease } kind; int axis; double start,duration,a,b; };
 struct Head {
@@ -53,6 +58,12 @@ struct Head {
     void at(double t,double out[6],bool fold) {
         std::lock_guard guard(lock);
         for(int i=0;i<6;++i) out[i]=base[i];
+        const double origin=swingStart.load();
+        const double ms=t-origin;
+        if(origin>0 && ms>=0 && ms<2400) {
+            out[0]+=7.4*std::sin(2*pi*ms/1200);
+            out[1]+=4.2*std::sin(2*pi*ms/2400);
+        }
         for(size_t i=0;i<motions.size();) {
             const auto& m=motions[i];
             const double u=t-m.start;
@@ -172,6 +183,7 @@ char lastFile[64]{};
 // its depth, nothing compressed. Kept in memory, written when it is complete.
 struct Take {
     std::atomic<int> left{};          // pairs still to copy
+    std::atomic<double> until{};      // nonzero while awaiting a click
     std::atomic<unsigned> x{},y{},w{},h{};
     int requested{};                  // worker only from here
     std::string name;
@@ -643,7 +655,7 @@ bool command(const std::vector<std::string>& t) {
         }
         return true;
     }
-    if(word=="center") {for(int k=0;k<6;++k) head.set(k,0);return true;}
+    if(word=="center") {swingStart=0;for(int k=0;k<6;++k) head.set(k,0);return true;}
     if(word=="sweep") {
         const int axis=i+1<t.size()?axisOf(t[i+1]):-1;
         if(axis<0 || !number(t,i+2,a) || !number(t,i+3,b) || b<=0 || b>3600) return false;
@@ -663,7 +675,7 @@ bool command(const std::vector<std::string>& t) {
         head.add({Motion::Wave,axis,now,b*1000*c,a,b*1000});
         return true;
     }
-    if(word=="record") { // record <name> <pairs> <x> <y> <width> <height>
+    if(word=="record" || word=="record-step") { // record[-step] <name> <pairs> <x> <y> <width> <height>
         double n=0,x=0,y=0;
         if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) || !number(t,i+5,a) || !number(t,i+6,b)) return false;
         if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.requested || std::trunc(n)!=n) return false;
@@ -675,6 +687,7 @@ bool command(const std::vector<std::string>& t) {
         take.name=t[i+1];take.pairs.clear();
         take.x=unsigned(x);take.y=unsigned(y);take.w=unsigned(a);take.h=unsigned(b);
         take.requested=int(n);
+        take.until=word=="record-step"?now+30000:0;
         take.left=take.requested;
         return true;
     }
@@ -861,6 +874,7 @@ void writeStatus(double now) {
     add("eye pairs saved %llu, dropped %llu, failed %llu, still wanted %d, in flight %d, scale %d%%, last %s",
         static_cast<unsigned long long>(saved.load()),static_cast<unsigned long long>(dropped.load()),
         static_cast<unsigned long long>(failed.load()),std::max(want.load(),0),flight,scalePercent.load(),*file?file:"none");
+    if(take.until.load()>0 && take.left.load()>0) add("awaiting attended click");
     if(take.requested) add("exact capture %s, %zu received, %d pending of %d",take.name.c_str(),take.pairs.size(),take.left.load(),take.requested);
     add("frames on which the copy queue was busy and nothing was copied or polled: %llu",static_cast<unsigned long long>(busySkips.load()));
     add("control file: read at %s, %u commands applied, %u not understood%s%s",*c.at?c.at:"never",c.applied,c.errors,
@@ -917,11 +931,19 @@ void work() {
 // the very next game frame after an attended movement. It cannot arm
 // another move, change a binding or re-open the menu.
 extern "C" __declspec(dllexport) void GW2VRRigResumeView() noexcept {
-    if(afterMove.on() && take.left.load()>0)resumed=true;
+    if(take.left.load()<=0)return;
+    auto limit=take.until.load();
+    if(limit>0) {
+        const double now=nowMs();
+        if(now>=limit || !take.until.compare_exchange_strong(limit,0.))return;
+        if(walkSwing.on())swingStart=now;
+    }
+    if(afterMove.on())resumed=true;
 }
 bool takeResume() {return resumed.exchange(false);}
 extern "C" __declspec(dllexport) int GW2VRRigRemainingPairs() noexcept {
-    return std::max(0,take.left.load());
+    const auto until=take.until.load();
+    return until>0 && nowMs()>=until ? 0 : std::max(0,take.left.load());
 }
 
 void begin(Log log) {
@@ -1021,6 +1043,10 @@ void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Dra
     auto& c=capture;
     c.fresh=false;
     if(take.left.load()<=0 || !ctx || !depth) return;
+    if(auto limit=take.until.load();limit>0) {
+        if(nowMs()>=limit && take.until.compare_exchange_strong(limit,0.))take.left=0;
+        return;
+    }
     ComPtr<ID3D11Resource> resource;
     ComPtr<ID3D11Texture2D> from;
     depth->GetResource(&resource);
