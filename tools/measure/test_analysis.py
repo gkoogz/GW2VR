@@ -23,7 +23,7 @@ from sky_separation import steps, sky_pixels, owners, inspect
 from surface_line import changed as changed_line
 from sky_retention import basis as sky_basis, project as project_sky, score as sky_score
 from sky_edges import directions
-from material_coverage import candidate, read_bank, report as material_report
+from material_coverage import proposals, write_proposals, candidate, read_bank, report as material_report
 
 def take_at(folder,cols):
     m=np.zeros((2,cols))
@@ -541,6 +541,26 @@ class MaterialCoverage(TestCase):
         for k in [key.replace('TEXCOORD1', 'TEXCOORD0'), key.replace('TEXCOORD1', 'TEXCOORD2'),
                   key.replace('TEXCOORD1', 'NORMAL'), key[:-1], key.replace('2:15', '2:3')]:
             self.assertIsNone(candidate('live|'+k))
+
+    def test_propose_only_well_formed_new_recipes(self):
+        key = 'live|TEXCOORD0:float3:0:7|TEXCOORD1:float1:0:8|SV_Position:float4:1:15|'
+        old = 'live|TEXCOORD0:float3:0:7|SV_Position:float4:1:15|'
+        keys = [key, key.replace('live', 'history'), old]
+        self.assertEqual(proposals(keys, {old}), ['31'])
+        self.assertEqual(proposals(keys, set(keys)), [])
+        for bad in [key.replace(':8|', ':4|'), key.replace(':7|', ':5|'),
+                    key.replace(':1:15', ':32:15'), key.replace('float1', 'float2'),
+                    key.replace(':0:8', ':1:8'), key.replace('TEXCOORD1', 'COLOR0'),
+                    'live|SV_Position:float4:0:15|']:
+            self.assertIsNone(candidate(bad))
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)/'proposed.txt'
+            with self.assertRaises(ValueError):
+                write_proposals(out, ['invalid'])
+            write_proposals(out, proposals(keys, {old}))
+            with self.assertRaises(FileExistsError):
+                write_proposals(out, [])
+            self.assertEqual(out.read_text(), '    "31",\n')
 
     def test_compare_exact_keys_and_reject_incomplete_reports(self):
         with TemporaryDirectory() as tmp:

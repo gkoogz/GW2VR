@@ -1,5 +1,6 @@
 #include "Spans.h"
 #include "Sight.h"
+#include "../../tools/MaterialLayouts.h"
 #include <vector>
 #include <cstdio>
 #include <thread>
@@ -26,14 +27,14 @@ int main(){
             }
         }
     }
-    Queue<unsigned,4> small;
+    Queue<unsigned,4> bounded;
     unsigned n{};
-    CHECK(!small.pop(n));
-    for(unsigned i=0;i<5;++i) small.push(i);
-    CHECK(small.lost()==1);
-    for(unsigned i=0;i<4;++i)CHECK(small.pop(n) && n==i);
-    CHECK(!small.pop(n));
-    for(unsigned i=0;i<10;++i) {small.push(i);CHECK(small.pop(n) && n==i);}
+    CHECK(!bounded.pop(n));
+    for(unsigned i=0;i<5;++i) bounded.push(i);
+    CHECK(bounded.lost()==1);
+    for(unsigned i=0;i<4;++i)CHECK(bounded.pop(n) && n==i);
+    CHECK(!bounded.pop(n));
+    for(unsigned i=0;i<10;++i) {bounded.push(i);CHECK(bounded.pop(n) && n==i);}
     struct Msg {int k;int copy;};
     Queue<Msg,8> concurrent;
     std::atomic<int> finished{};
@@ -71,5 +72,25 @@ int main(){
         measure(&Builder::lookup,[]{throw 2;});
     } catch(int){}
     CHECK(!active && !built.pop(row));
+    auto blob=samples::makeVertex("44");
+    CHECK(blob);
+    const auto* first=static_cast<const uint8_t*>(blob->GetBufferPointer());
+    auto code=std::make_shared<const std::vector<uint8_t>>(first,first+blob->GetBufferSize());
+    auto sources=std::make_shared<vr::MaterialSources>();
+    const auto key=vr::MaterialLinkCache::interfaceOf(code->data(),code->size());
+    CHECK(!key.empty());
+    for(unsigned i=0;i<6;++i) CHECK(sources->offer(code));
+    Layout item;
+    {Scope scope(4,13.);observeRegistrations(sources);}
+    CHECK(!registrations.pop(item));
+    CHECK(vr::LiveSwitch::set("registered-layouts",true));
+    observeRegistrations(sources); // no scope
+    for(unsigned id:{5u,6u}) {
+        Scope scope(id,14.);
+        observeRegistrations(sources);
+        for(unsigned i=0;i<(id==5?4u:2u);++i)
+            CHECK(registrations.pop(item) && item.scene==id && item.name==key);
+        CHECK(!registrations.pop(item));
+    }
     std::puts("Bounded queue, concurrent producers, defaults, counters and exception cleanup passed.");
 }

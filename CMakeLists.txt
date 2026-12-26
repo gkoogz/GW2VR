@@ -738,7 +738,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(RigSpansTests PRIVATE GW2VR_RIG)
     target_include_directories(RigSpansTests PRIVATE src)
     target_compile_options(RigSpansTests PRIVATE /W4)
-    target_link_libraries(RigSpansTests PRIVATE user32)
+    target_link_libraries(RigSpansTests PRIVATE user32 video)
     add_test(NAME RigSpans COMMAND RigSpansTests)
     add_executable(RigFilesTests tests/rig/LocalFilesTests.cpp)
     target_compile_definitions(RigFilesTests PRIVATE GW2VR_RIG)
