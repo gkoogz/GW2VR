@@ -442,6 +442,9 @@ class Eyes {
             auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_[lane],&blocks_[lane],&streams_[lane],
                 &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane],&sunReader_[lane]);
             stage(11);
+#ifdef GW2VR_RIG
+            const double gotLight=monotonicMs();
+#endif
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
                 FILE* fp=nullptr;
@@ -544,6 +547,11 @@ class Eyes {
                 const auto clip=nextLight_.surfaceColor?projection.clip:ClipSource{};
 #ifdef GW2VR_EYE_AUDIT
                 auditBuild_=GetTickCount64();
+#endif
+#ifdef GW2VR_RIG
+                if(spans::enabled.on()) spans::transfers.push({batch->sequence,unsigned(lane),unsigned(prefetch),
+                    batch->began,batch->sealedAt,batch->gpuDoneAt,batch->readAt,batch->publishedAt,
+                    received,gotLight,received+lastImport_.upload,monotonicMs()});
 #endif
                 pending_=std::async(std::launch::async,[dev,clip,programs=programs_,positions=pendingSurfaces_.positions,
                     lights=std::move(lights),batch=std::move(batch),old=std::move(spare_),built=&buildMs_

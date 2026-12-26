@@ -4,6 +4,10 @@
 #include <dxgi1_4.h>
 
 namespace vr {
+#ifdef GW2VR_RIG
+// Use the normal startup, drain and memory checks. Leave settings alone.
+namespace switches { inline LiveSwitch tryTwoLanes{"try-two-lanes",false}; }
+#endif
 #ifdef GW2VR_TEST_SIGNAL
 namespace test { inline bool fullCard{}; }
 #endif
@@ -52,8 +56,15 @@ class CaptureRing : public DrawBatch {
         front_=this;age_=0;
         closeLane(*this,second_);
     }
+    static bool twoLanes() noexcept {
+#ifdef GW2VR_RIG
+        return lab::sceneSlots.load() || switches::tryTwoLanes.on();
+#else
+        return lab::sceneSlots.load();
+#endif
+    }
     bool wanted(ID3D11Device* device) noexcept {
-        if(!lab::sceneSlots.load() || !device) {tight_=false;checked_=0;return false;}
+        if(!twoLanes() || !device) {tight_=false;checked_=0;return false;}
         // The game can fill the card at any time. Look again now and then.
         if(!(checked_++%256)) tight_=!videoMemoryAllows(device,headroom);
         return !tight_;
@@ -73,7 +84,7 @@ public:
     // The first scenes compile shaders and prove the calibration. Leave
     // them alone, as well as a view that is not yet on the headset.
     bool canOverlap() const noexcept {
-        return lab::sceneSlots.load() && !tight_ && age_>=spacing() && consumedBatch.load()>=4 &&
+        return twoLanes() && !tight_ && age_>=spacing() && consumedBatch.load()>=4 &&
                front_->sealedLive() && !front_->idle() && !front_->emptyResult() && settled();
     }
     // An older scene that has not reached the headset yet.

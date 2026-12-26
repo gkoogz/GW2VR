@@ -81,6 +81,18 @@ struct Steering {
     double gain{},coast{},pending{},confirmed{},dx{},dy{},foreign{},failed{};
 };
 inline Queue<Steering> steered;
+struct TimingMark {
+    double at{};
+    uint64_t sequence{};
+    uint32_t tick{},phase{};
+};
+inline LiveSwitch samplePhases{"camera-phases",false};
+inline Queue<TimingMark> phases;
+struct Transfer {
+    unsigned scene{},lane{},prefetched{};
+    double began{},sealed{},gpu{},read{},sent{},received{},lights{},uploaded{},launch{};
+};
+inline Queue<Transfer> transfers;
 inline Queue<Builder> built;
 inline Queue<Eye> shown;
 // Measure the handoff on the eye thread independently of the builder.
@@ -193,6 +205,18 @@ void write(Queue<T>& q,unsigned& n,const char* file,const char* heading,F print)
 }
 inline void drain() noexcept {
     static unsigned a=0,b=0,c=0,d=0,e=0;
+    static unsigned transferCount=0;
+    write(transfers,transferCount,"transfers.csv","scene,lane,prefetched,began,sealed,gpu,read,sent,received,lights,uploaded,launch,lost",
+        [](FILE* f,const Transfer& r,unsigned lost) {
+            std::fprintf(f,"%u,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u\n",
+                r.scene,r.lane,r.prefetched,r.began,r.sealed,r.gpu,r.read,r.sent,r.received,
+                r.lights,r.uploaded,r.launch,lost);
+        });
+    static unsigned phaseCount=0;
+    write(phases,phaseCount,"camera-phases.csv","at,seq,tick,phase,lost",
+        [](FILE* f,const TimingMark& r,unsigned lost) {
+            std::fprintf(f,"%.4f,%llu,%u,%u,%u\n",r.at,r.sequence,r.tick,r.phase,lost);
+        });
     static unsigned steeringCount=0;
     write(steered,steeringCount,"steering.csv",
         "at,inputTime,stamp,prediction,seq,tick,sample,validRate,grip,moving,yaw,pitch,rate,lift,desk,deskRate,camera,tilt,body,sweep,sweepTilt,delay,period,smooth,elapsed,interval,packet,packetYaw,packetPitch,age,filteredAge,secant,lead,pan,horizon,bound,preparation,error,speed,allowance,gain,coast,pending,confirmed,dx,dy,foreign,failed,lost",

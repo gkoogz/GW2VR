@@ -194,3 +194,25 @@ For a coverage-only analysis add `--lag 5` to compare 5-degree ranges of signed 
 The last columns of builders.csv separate the builder's private allocation counts from the number of draws. The three made columns count raw index, vertex and constant uploads through the original buffer creator. Both vertex slots are included. The madePlacements count is the subset of those uploads from the second stream. The vertexSize and instanceSize fields count bytes uploaded by the original route in each slot. The placementRows and placementBytes counters independently measure the packed part of slot one. A cache hit does not create another buffer. The creates and hits counters describe the broader builder. The index fields report the number of packed draws, the byte length of their shared allocation and whether the entire page could be reused. Compare the CPU build interval, scene cadence and eye cadence over the same steady interval, including the overhead of copying and checking packed data. A drop in calls alone may lose time.
 
 In adoptions.csv a nonzero eligible count identifies an offer to the compact scenery cache. Gross, kept and shared are the original cost, the selected subset and the remaining cost after subtracting objects still owned by the current scene. Page, light and texture partition the known additional backing storage in that last estimate. The estimate can also include draw overhead. Touched sums the selected draw ranges and may count overlap. Admitted means this candidate passed the budget and replaced a slot. Admission and later participation in a particular turn are separate events. These are estimates in bytes before accounting for sharing with additional views, not a measurement of resident GPU memory. No addresses or identifiers are exported.
+
+## Trace the age of a submitted world
+
+With scene-times enabled, transfers.csv records the producer lane and monotonic timestamps. Join it by scene with the builder, adoption and pair traces. A submission here means the first pair made with a new world. It does not measure arrival at a headset. This command expects one uninterrupted capture epoch.
+
+```sh
+python tools/measure/scene_path.py SESSION takes/a1.txt takes/b1.txt
+```
+
+The transfer stages are in ms. Draw ends at sealing, fence ends at GPU completion, pickup ends at the read, decode ends at publication and queue ends when the stereo consumer takes the scene. Lights includes the stream and texture imports in acquireLights. Other includes the matched world and depth. Launch ends just before starting the builder and dispatch ends at its first timestamp. Ready measures the gap from the end of building to the start of adoption. Show includes both adoption and the first submission. There can be partial timetables, for example when the GPU completion time was unavailable. Changes counts first deliveries, joined counts deliveries with all records and timed counts complete timestamp sets. A reported mean age includes repeat submissions as well. The secondary count indicates the lane identity only. After a mode change a single active lane can be either number.
+
+The rig switch try-two-lanes allows the existing two-lane option while the saved option is off. Use capture-spacing off to test starting after one game frame. The usual memory, calibration, map and back-pressure checks remain in force. Confirm both lanes are alternating and restore both switches for controls. Include a settling period. Check throughput, age and image quality together.
+
+## Compare camera update opportunities
+
+Enable camera-phases and scene-times to sample the shared game tick and headset sequence at four points on the game renderer. Each mark is read-only. The rig does not send any extra movement. Use the same recording interval for both commands.
+
+```sh
+python tools/measure/camera_phases.py SESSION takes/a1.txt takes/b1.txt
+```
+
+World is the end of the 3D pass. Post is the start of the add-on update, drive immediately precedes steering and tail follows the next-picture decision. The analysis compares how often a changed game tick also sees a changed pose. A skipped tick was never seen at that checkpoint. A duplicate cannot provide fresh camera feedback. A repeated pose can retire work without triggering movement. Combinations show timing opportunities only. The procedure does not simulate cursor ownership, actual button input, sensitivity or the response of the game camera. The limit of 120,000 rows per trace also applies here. Use a complete window within that recording.

@@ -1055,6 +1055,9 @@ struct Addon {
            !ImGui::GetIO().WantCaptureMouse && !ImGui::GetIO().WantTextInput &&
            !axis::orbitWindow.load() && axis::active(axis::gameWindow) && axis::hidden() &&
            axis::held(VK_RBUTTON) && !axis::held(VK_LBUTTON)) visible=false;
+#ifdef GW2VR_RIG
+        clockMark(3);
+#endif
         labControl.steer(api,projected,settings.lockHeading && settings.desk,visible);
         if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {
             reportedHeadState=head.message();
@@ -1756,6 +1759,18 @@ struct Addon {
     }
 
 #ifdef GW2VR_RIG
+    // Timing only. Never produce a command, alter the controller or
+    // inspect mouse or keyboard state at these extra checkpoints.
+    void clockMark(uint32_t where) const {
+        if(!spans::samplePhases.on() || !spans::enabled.on() || !api || !api->DataLink_Get) return;
+        auto* m=static_cast<const std::byte*>(api->DataLink_Get(DL_MUMBLE_LINK));
+        if(!m) return;
+        const auto head=headSample.read();
+        if(!head.valid) return;
+        uint32_t tick{};
+        std::memcpy(&tick,m+4,4);
+        if(tick) spans::phases.push({spans::now(),head.sequence,tick,where});
+    }
     // Numbers for the rig's status file. No work beyond copying them.
     void rigFeed() {
         rig::Feed f;
@@ -1933,8 +1948,10 @@ void world(const good_render::Moment* moment) {
     if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;
     else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;
 #if defined(GW2VR_LAB) && defined(GW2VR_RIG)
-    if(moment->context && moment->context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread && !drawsurvey::inDraw)
+    if(moment->context && moment->context==drawsurvey::arming.load() && GetCurrentThreadId()==drawsurvey::renderThread && !drawsurvey::inDraw) {
+        if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.clockMark(1);
         drawsurvey::spare.moment(moment->context,unsigned(moment->moment));
+    }
 #endif
 #ifdef GW2VR_LAB
     if(!a.labControl.acceptsWorld(*moment)) return;
@@ -1994,6 +2011,9 @@ void post() {
     addon->hud.finish();
 #endif
     // Runs even while the host hides all add-on windows.
+#if defined(GW2VR_LAB) && defined(GW2VR_RIG)
+    addon->clockMark(2);
+#endif
     addon->pulse();
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
@@ -2001,6 +2021,7 @@ void post() {
     try { addon->showCard(); } catch(...) {}
 #ifdef GW2VR_RIG
     addon->nextPicture();
+    addon->clockMark(4);
 #elif defined(GW2VR_LAB)
     if(auto* ctx=drawsurvey::arming.load();!ctx || GetCurrentThreadId()==drawsurvey::renderThread) {
         const auto& c=addon->labControl;

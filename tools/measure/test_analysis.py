@@ -780,6 +780,57 @@ class TurnVisibility(TestCase):
             Sight(broken)
 
 
+class PhaseTests(TestCase):
+    def test_independent_clock_changes(self):
+        import camera_phases as phases
+        rows=np.rec.fromrecords([(0.,1,1,3),(9.,1,2,3),(17.,3,2,3),(40.,4,4,3),
+                                 (50.,4,5,1),(53.,5,5,3),(82.,6,6,3)],
+                                names='at,seq,tick,phase')
+        r=phases.opportunities(rows,0,89,(3,))
+        self.assertEqual([r[k] for k in ('reads','duplicate','skipped','repeated','opportunities')],
+                         [6,1,1,1,3])
+        self.assertEqual(r['maximum'],29.)
+        # Reading the same pose early can also lose an opportunity.
+        self.assertEqual(phases.opportunities(rows,0,89,(1,3))['opportunities'],2)
+        rows['seq'][-1]=0
+        with self.assertRaisesRegex(ValueError,'Clock reset'):
+            phases.opportunities(rows,0,89,(3,))
+
+
+class TransferTests(TestCase):
+    def one(self):
+        import scene_path as path
+        def rec(name, rows):
+            return np.rec.fromrecords(rows, names=path.INPUTS[name].replace(' ', ','))
+        t=rec('transfers',[(n, n%2, 1, *[10.*n+j for j in range(9)]) for n in (1,2,3)])
+        b=rec('builders',[(n,10.*n+9,10.*n+10) for n in (1,2,3)])
+        a=rec('adoptions',[(n,10.*n+11) for n in (1,2,3)])
+        p=rec('pairs',[(n+1,1+n//2,1,22.,1800.,22.+n*5) for n in range(6)])
+        return t,b,a,p
+
+    def test_one_link_per_new_scene(self):
+        import scene_path as path
+        t,b,a,p=self.one()
+        r=path.summary(t,b,a,p,20.,50.)
+        self.assertEqual([r[k] for k in ('frames','changes','joined','timed','secondary')],[6,2,2,2,1])
+        self.assertEqual(r['total'],12.)
+        np.testing.assert_allclose(r['stages'],np.ones(len(path.STEPS)))
+        t['gpu'][1]=0
+        self.assertEqual(path.summary(t,b,a,p,20.,50.)['timed'],1)
+        t['gpu'][1]=15.
+        with self.assertRaisesRegex(ValueError,'Backwards'):
+            path.summary(t,b,a,p,20.,50.)
+        self.assertEqual(path.summary(t,b[2:],a,p,20.,50.)['joined'],1)
+
+    def test_discontinuities(self):
+        import scene_path as path
+        for which,key in [(0,'scene'),(1,'scene'),(2,'scene'),(3,'generation'),(3,'frame'),(3,'end')]:
+            rows=self.one()
+            rows[which][key][1]=0
+            with self.assertRaises(ValueError):
+                path.summary(*rows,20.,50.)
+
+
 if __name__=='__main__':
     with warnings.catch_warnings():
         warnings.simplefilter('error',ResourceWarning)
