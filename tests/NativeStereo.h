@@ -16,6 +16,8 @@
 #include "ViewHistory.h"
 #include "SceneryCatalog.h"
 #include "HistoryBounds.h"
+#include "HistoryResources.h"
+#include "AngleOrder.h"
 #include "StillScenery.h"
 #include "AnimationPair.h"
 #include "ParticlePair.h"
@@ -341,7 +343,7 @@ private:
         CameraDelta transform;
         std::shared_ptr<scenery::HistorySurvey> survey;
         unsigned reuses{};
-        bool tooSmallForSurvey{},slotted{};
+        bool tooSmallForSurvey{},slotted{},neutralOnly{};
         std::vector<Call> draws;
         std::vector<std::shared_ptr<BlockTexture>> blocks;
         Lighting lighting;
@@ -359,6 +361,7 @@ private:
     // A frozen sweep may hand off rigid draws to walking once. Preserve
     // the angle-to-start transform, never an accumulated camera delta.
     struct Keyframe : Angle {
+        scenery::HistoryResources prices;
         good_render::Camera camera{};
         WalkAvatar avatar{};
         CameraDelta seedToStart{},toAvatar{};
@@ -483,6 +486,8 @@ private:
     size_t lightBytes_{};
     std::vector<std::shared_ptr<BlockTexture>> blockRefs_;
     size_t fieldPayload_{};
+    scenery::HistoryResources prices_;
+    bool measurePages_{};
     size_t blockImports_{},blockBytes_{},blockReuses_{},blockFailures_{};
     double blockMs_{};
     // Retain private byte copies even if the next batch reuses addresses.
@@ -639,6 +644,7 @@ private:
             if(it==cache.blocks.end()) throw std::runtime_error("Unavailable private compressed texture");
             blockRefs_.push_back(it->second);
             payload_+=it->second->size;
+            prices_.note(it->second->view.Get(),it->second->size);
             if(t.level) ++mipViews_;
             return cache.views[&t]=it->second->view;
         }
@@ -660,6 +666,7 @@ private:
                 if(t.level) ++mipViews_;
                 it->second.frame=serial_;
                 payload_+=t.pixels.size();
+                prices_.note(it->second.view.Get(),t.pixels.size());
                 return cache.views[&t]=it->second.view;
             }
         }
@@ -699,6 +706,7 @@ private:
         }
         check(device_->CreateShaderResourceView(surface.Get(),faces.empty() && !comparison?nullptr:&srv,&view));
         payload_+=t.pixels.size();
+        prices_.note(view.Get(),t.pixels.size());
         if(t.level) ++mipViews_;
         if(!comparison && t.format!=DXGI_FORMAT_R32G32_FLOAT && cacheBytes_+t.pixels.size()<=96ull*1024*1024 && recent_.size()<2048) {
             recent_.emplace(key,CachedImage{std::make_shared<const TransientImage>(t),view,serial_});
@@ -999,6 +1007,7 @@ private:
                 d.vb->GetDevice(&owner);
                 if(owner!=device_) throw std::runtime_error("Expired private device");
                 payload_+=s.meshRange->pageBytes;
+                if(measurePages_) prices_.note(d.vb.Get(),s.meshRange->pageBytes);
                 cache.charged.insert(d.vb.Get());
             }
         } else if(s.streamedVB) {
@@ -1259,6 +1268,8 @@ public:
         blockRefs_.clear();
         draws_.reserve(mesh.parts.size());
         fieldPayload_=payload_=0;
+        prices_.begin(switches::compactHistory.on());
+        measurePages_=switches::sharePages.on();
         failed_=mipViews_=instances_=instanceCalls_=hits_=0;
         bufferHits_=bufferCreates_=programHits_=layoutHits_=0;
         bufferMs_=programMs_=imageMs_=0;
@@ -1299,6 +1310,7 @@ public:
                 cache.vb=std::move(lights.vb);
                 cache.ticket=std::move(lights.ticket);
                 payload_+=cache.ticket->bytes;
+                if(measurePages_) prices_.note(cache.vb.Get(),cache.ticket->bytes);
             }
         }
         blockImports_=0;
@@ -1332,6 +1344,7 @@ public:
                 lighting_.comparison=std::move(lights.comparisonView);
                 cache.views.emplace(lights.comparison.get(),lighting_.comparison->srv);
                 payload_+=size_t(lights.comparison->pitch)*lights.comparison->h;
+                prices_.note(lighting_.comparison->srv.Get(),size_t(lights.comparison->pitch)*lights.comparison->h);
             } else ++lightFailures_;
         }
         if(lights.atlas) {
@@ -1341,6 +1354,7 @@ public:
                 lighting_.atlas=std::move(lights.atlasView);
                 cache.views.emplace(lights.atlas.get(),lighting_.atlas->srv);
                 payload_+=size_t(lights.atlas->pitch)*lights.atlas->h;
+                prices_.note(lighting_.atlas->srv.Get(),size_t(lights.atlas->pitch)*lights.atlas->h);
             } else ++lightFailures_;
         }
         if(lights.source) {
@@ -1361,6 +1375,7 @@ public:
                 lightImports_=1;
                 lightBytes_=size_t(lights.source->pitch)*lights.source->h;
                 payload_+=lightBytes_;
+                prices_.note(lighting_.source->srv.Get(),lightBytes_);
             } else lightFailures_=1;
         }
         for(auto& part:mesh.parts) if(part.draw<batch.size() && batch[part.draw].material) {
@@ -1403,8 +1418,18 @@ public:
         hasPoseLabels_=label!=0;
         if(hasPoseLabels_) poses_.prepare(device);
         projections_.reserve(device);
-        images_=cache.views.size();
-        if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) return;
+        auto finishImages=[&] {
+            images_=cache.views.size();
+            if(prices_.seal(payload_-std::min(payload_,fieldPayload_)))
+                for(const auto& d:draws_) {
+                    if(measurePages_ && d.streamedBytes) prices_.own(d.vb.Get());
+                    for(const auto& t:d.textures) if(t) prices_.own(t.Get());
+                }
+        };
+        if(!surfaces || surfaces->size()>SurfaceLimits::draws || !projection.valid() || draws_.empty()) {
+            finishImages();
+            return;
+        }
         // The original VS runs unchanged. The material link remaps clip
         // coordinates before clipping, retaining the complete PS signature.
         // Only successful preparations may claim the source contribution.
@@ -1465,7 +1490,7 @@ public:
                 }
             }
         }
-        images_=cache.views.size();
+        finishImages();
     }
     // Take one time sample for the pair so an effect never expires
     // between the left and right draw calls.
@@ -1802,7 +1827,7 @@ public:
     bool rollAngles(NativeStereo& old,const good_render::Camera& previous,uint64_t previousMs,
                     const good_render::Camera& current,uint64_t currentMs,
                     const WalkAvatar& previousAvatar={},const WalkAvatar& avatar={},
-                    const StereoFraming& optics={}) noexcept {
+                    const StereoFraming& optics={},bool neutralHistory=false) noexcept {
         CameraDelta step;
         if(this==&old || rolling_.used || saved_.used || old.saved_.used ||
            draws_.empty() || old.draws_.empty() || displayEncoded_!=old.displayEncoded_ ||
@@ -1822,7 +1847,8 @@ public:
         for(size_t i=0;i<old.rolling_.used;++i) {
             const auto& frame=old.rolling_.frames[i];
             CameraDelta prior;
-            valid[i]=frame.time<=previousMs && relativeCamera(frame.camera,current,poses[i]) &&
+            valid[i]=(!frame.neutralOnly || neutralHistory) &&
+                     frame.time<=previousMs && relativeCamera(frame.camera,current,poses[i]) &&
                      ViewHistory::valid(poses[i],frame.time,currentMs,frame.avatar,avatar);
             if(!valid[i]) continue;
             // The third-person boom can span 42 m. The walking radius is
@@ -1866,9 +1892,23 @@ public:
             // is visible now may be the next to go missing.
             return distinct ? !d.perInstance || groups.contains(d) : d.stationary!=0;
         };
-        // Charge the full packet bytes even after filtering. Shared streams,
-        // constants and block leases can span many calls. Include dormant
-        // and duplicate-suppressed calls in the 3,840 record limit.
+        // Charge all geometry and constants, including shared pages. Image
+        // credits require exact view identity. Dormant and suppressed draws
+        // still count against both the byte and record limits.
+        const bool compact=prices_.ready() && old.prices_.ready();
+        const bool share=prices_.ready() && switches::shareHistory.on();
+        // Hold only pointers to already admitted packets. No source is
+        // moved again before the last reservation is complete.
+        static_assert(views<=scenery::HistoryResources::maxAngles);
+        scenery::HistoryResources::Reserved paid{};
+        size_t owners=0;
+        const bool accumulate=share && switches::shareAngles.on();
+        auto account=[&](const Keyframe& frame) {
+            if(accumulate && frame.prices.ready()) paid[owners++]=&frame.prices;
+        };
+        auto cost=[&](size_t full,const scenery::HistoryResources& resources) {
+            return share ? resources.marginal(full,prices_,paid) : full;
+        };
         size_t records=draws_.size()+still_.calls(),charged=payload_+still_.bytes(),dropped=0;
         size_t slots[2]{};
         auto reserve=[&](size_t n,size_t bytes,bool edge=false) {
@@ -1880,7 +1920,6 @@ public:
             return true;
         };
         auto activate=[&](Keyframe& frame,const CameraDelta& pose) {
-            rolling_.bytes+=frame.bytes;
             frame.transform=pose;
             const bool broad=!frame.edgeOnly && ViewHistory::visible(pose);
             const size_t before=rolling_.draws;
@@ -1951,11 +1990,29 @@ public:
                                         fringe_.motion.needs(d.stationary));
             });
         }
-        const auto eligible=(distinct || needNarrow)?
-            std::count_if(old.draws_.begin(),old.draws_.end(),keep):0;
-        // The transient draws are removed below. Their private leases
-        // must not displace a valid historical angle from the byte budget.
-        const size_t keptBytes=old.payload_-std::min(old.payload_,old.fieldPayload_);
+        // Select on the same predicate used by erase below. Until a
+        // reservation succeeds these marks never release any resource.
+        // The solid receiver always substitutes the live neutral light.
+        // Its history needs the original dimensions, not the original
+        // screen texture. Other bindings of the same image still own it.
+        const bool stripLights=neutralHistory && compact && switches::releaseViewLights.on();
+        auto substituted=[&](const Call& d,size_t slot) {
+            return stripLights && ((slot==14 && d.lightW) || (slot==13 && d.auxLightW)) &&
+                   !(d.screenInputs&(1u<<slot));
+        };
+        if(compact) old.prices_.resetSelection();
+        size_t eligible=0;
+        if(distinct || needNarrow) for(const auto& d:old.draws_) if(keep(d)) {
+            ++eligible;
+            if(compact) {
+                if(old.measurePages_ && d.streamedBytes) old.prices_.select(d.vb.Get());
+                for(size_t i=0;i<d.textures.size();++i)
+                    if(d.textures[i] && !substituted(d,i)) old.prices_.select(d.textures[i].Get());
+            }
+        }
+        const size_t gross=old.payload_-std::min(old.payload_,old.fieldPayload_);
+        const size_t keptBytes=compact ? old.prices_.standalone(gross) : gross;
+        auto needed=[&] {return compact ? cost(keptBytes,old.prices_) : keptBytes;};
         auto adopt=[&] {
             auto& frame=rolling_.frames[rolling_.used++];
             frame.edgeOnly=!distinct;
@@ -1970,13 +2027,81 @@ public:
             frame.draws=std::move(old.draws_);
             auto& list=frame.draws;
             list.erase(std::remove_if(list.begin(),list.end(),[&](const Call& d){return !keep(d);}),list.end());
+            if(compact) {
+                // A surviving view retains its pool lease even if another
+                // frame already pays for the image. COM alone cannot keep
+                // a tile or a light out of a writable pool.
+                if(stripLights) for(auto& d:list) for(unsigned i:{13u,14u}) {
+                    if(d.textures[i] && substituted(d,i)) {
+                        frame.neutralOnly=true;
+                        d.textures[i].Reset();
+                    }
+                }
+                auto& prices=old.prices_;
+                auto& blocks=frame.blocks;
+                blocks.erase(std::remove_if(blocks.begin(),blocks.end(),
+                    [&](const auto& b){return b && prices.unused(b->view.Get());}),blocks.end());
+                auto drop=[&](LightLease& lease) {
+                    if(lease && prices.unused(lease->srv.Get())) lease.reset();
+                };
+                drop(frame.lighting.source);
+                drop(frame.lighting.atlas);
+                drop(frame.lighting.comparison);
+                prices.trim();
+                frame.prices=std::move(prices);
+            }
             // Filtering can break the original delta-binding chain.
             for(size_t i=1;i<list.size();++i) list[i].changes=compareBindings(list[i-1],list[i]);
+            account(frame);
             activate(frame,step);
             if(distinct) for(size_t i=0;i<old.rolling_.used;++i)
                 if(replace[i]) valid[i]=false;
         };
-        if(distinct && eligible && reserve(size_t(eligible),keptBytes)) adopt();
+        std::array<ViewHistory::Fringe,views> edges{};
+        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
+                                                    ViewHistory::visible(poses[i]))
+            edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
+        std::array<bool,views> selected{};
+        // Separate admission from rendering. Previously every departing
+        // packet got the first reservation even when a turn was carrying
+        // us straight toward a much more useful observation.
+        const bool departing=distinct && eligible;
+        bool planned=false;
+        if(switches::spanHistory.on() && !keepingStill && avatar.valid && previousAvatar.valid &&
+           ViewHistory::travel(step,previousAvatar,avatar)<.65f &&
+           std::none_of(replace.begin(),replace.end(),[](bool b){return b;})) {
+            static_assert(Rolling::wide==3);
+            scenery::AngleOrder order(step);
+            bool other=false,manual=false;
+            for(size_t i=0;i<old.rolling_.used;++i) if(valid[i]) {
+                const auto& frame=old.rolling_.frames[i];
+                if(frame.edgeOnly) continue;
+                if(frame.seeded) {manual=true;continue;}
+                const auto age=currentMs-frame.time;
+                if(frame.avatar.valid && travel[i]<=2.f && age<=4200) {
+                    order.add(i,poses[i],unsigned(age),edges[i]);
+                    other=true;
+                }
+            }
+            if(other && !manual) {
+                planned=true;
+                if(departing) order.add(views,step,0,ViewHistory::visible(step) ?
+                    ViewHistory::fringe(current,previous,step,optics) : ViewHistory::Fringe{});
+                order.reserve([&](size_t i) {
+                    if(i==views) {
+                        if(!reserve(eligible,needed())) return false;
+                        adopt();
+                        return true;
+                    }
+                    valid[i]=false;
+                    const auto& frame=old.rolling_.frames[i];
+                    selected[i]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices));
+                    if(selected[i]) account(frame);
+                    return selected[i];
+                });
+            }
+        }
+        if(!planned && departing && reserve(eligible,needed())) adopt();
         // Under pressure the newest two observations often contain nearly
         // identical geometry. Reserve room first for a different heading,
         // then for a farther view along the path. Favor a fresher alternative
@@ -1984,14 +2109,11 @@ public:
         // A newly adopted packet is often too close to draw. Keep the
         // neighbour that covers an exposed edge before a redundant rear
         // view. Deduct rays the other selected views already cover.
-        std::array<ViewHistory::Fringe,views> edges{};
         ViewHistory::Fringe covered;
         if(rolling_.used && !rolling_.frames[0].edgeOnly && rolling_.frames[0].visible)
             covered=ViewHistory::fringe(current,previous,step,optics);
-        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && !old.rolling_.frames[i].seeded && !old.rolling_.frames[i].edgeOnly &&
-                                                    ViewHistory::visible(poses[i]))
-            edges[i]=ViewHistory::fringe(current,old.rolling_.frames[i].camera,poses[i],optics);
-        std::array<bool,views> selected{};
+        if(planned) for(size_t i=0;i<old.rolling_.used;++i)
+            if(selected[i]) covered|=edges[i];
         for(size_t pick=0;pick<old.rolling_.used;++pick) {
             float best=-1.f;
             size_t chosen=0;
@@ -2008,14 +2130,17 @@ public:
             if(best<0) break;
             valid[chosen]=false;
             const auto& frame=old.rolling_.frames[chosen];
-            selected[chosen]=reserve(frame.draws.size(),frame.bytes);
-            if(selected[chosen]) covered|=edges[chosen];
+            selected[chosen]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices));
+            if(selected[chosen]) {account(frame);covered|=edges[chosen];}
         }
         // Wide views have taken their share. Narrow ones use what is left,
         // newest first, so the youngest copy of a surface wins its permit.
-        if(!distinct && eligible && reserve(size_t(eligible),keptBytes,true)) adopt();
-        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && old.rolling_.frames[i].edgeOnly)
-            selected[i]=reserve(old.rolling_.frames[i].draws.size(),old.rolling_.frames[i].bytes,true);
+        if(!distinct && eligible && reserve(eligible,needed(),true)) adopt();
+        for(size_t i=0;i<old.rolling_.used;++i) if(valid[i] && old.rolling_.frames[i].edgeOnly) {
+            const auto& frame=old.rolling_.frames[i];
+            selected[i]=reserve(frame.draws.size(),cost(frame.bytes,frame.prices),true);
+            if(selected[i]) account(frame);
+        }
         for(size_t i=0;i<old.rolling_.used;++i) {
             auto& prior=old.rolling_.frames[i];
             if(!selected[i]) continue;
@@ -2024,6 +2149,7 @@ public:
             activate(frame,poses[i]);
         }
         if(!rolling_.used && still_.empty()) return false;
+        rolling_.bytes=charged-payload_;
         rolling_.budgetDrops=dropped;
         if(old.bounds_) bounds_=std::move(old.bounds_);
         old.rolling_={};
@@ -2486,7 +2612,7 @@ public:
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
                 if(merged) {
                     // A kept surface has no light of its own any more.
-                    if(angle->slotted && (call.lightW || call.auxLightW) && !stable) continue;
+                    if((angle->slotted || angle->neutralOnly) && (call.lightW || call.auxLightW) && !stable) continue;
                     const uint64_t indices=uint64_t(call.count)*call.instanceCount;
                     ++submission_.historyCandidates;
                     submission_.historyIndices+=indices;
