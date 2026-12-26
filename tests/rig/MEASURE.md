@@ -216,3 +216,25 @@ python tools/measure/camera_phases.py SESSION takes/a1.txt takes/b1.txt
 ```
 
 World is the end of the 3D pass. Post is the start of the add-on update, drive immediately precedes steering and tail follows the next-picture decision. The analysis compares how often a changed game tick also sees a changed pose. A skipped tick was never seen at that checkpoint. A duplicate cannot provide fresh camera feedback. A repeated pose can retire work without triggering movement. Combinations show timing opportunities only. The procedure does not simulate cursor ownership, actual button input, sensitivity or the response of the game camera. The limit of 120,000 rows per trace also applies here. Use a complete window within that recording.
+
+## Comparing the rolling scenery limit
+
+Use the normal headset log for the active limit and frame timings. One steady limit, the same location, game settings, display size, world size and movement make the best comparison. The log reports memory-only refusals separately from slots and records. Use a fresh steady interval after each change. Keep the two-angle depth sampling off for timing.
+
+```text
+python -B tools/measure/headset/session.py GW2VR.log --focus foreground
+```
+
+For a 512 MiB recording with the compact history path and scene times enabled, use the adoption table and format 3 sight files from the same launch. Use separate slow reference recordings with the same stationary avatar, seat and zoom.
+
+```text
+python -B tools/measure/history_pressure.py SESSION/adoptions.csv TAKES/fast1.txt TAKES/fast2.txt
+python -B tools/measure/history_witness.py SESSION/adoptions.csv TAKES/slow1 TAKES/slow2 TAKES/fast1 TAKES/fast2 --when next
+python -B tools/measure/history_witness.py SESSION/adoptions.csv TAKES/slow1 TAKES/slow2 TAKES/fast1 TAKES/fast2 --when return
+```
+
+The defaults skip 950 ms and measure 11,850 ms on the short arc. For the wide arc use the corresponding two wide references and `--skip-ms 880 --duration-ms 14800` on each command. The first reader asks what one extra offer would cost alongside the actual retained set. It counts a displayed scene once, checks the scene number, time and eligible record count, and credits only sharing with the front. It cannot replay later replacement decisions.
+
+The second reader counts nearby solid depth samples that precede a missing surface in the fast turn. The slow references must each confirm the surface in two distinct scenes. Use `--when next` for the first observation of the new scene. Use `--when return` to wait for the first reversal after at least 15° of travel, within 1.4° of the old direction and within 12 seconds. Each return counts only once. The candidate needs a free wide slot and enough bytes and records at every observed intermediate point, counting the full standalone charge after the change. `return-open` drops this last condition to study how many cases also need a different eviction policy. `--cap 1024` selects the high ceiling. The columns with 0.1% and 1% thresholds require that much of the sampled area **in each eye**.
+
+A sparse ray cannot identify which draw or actor produced the depth. Rotational matching ignores small eye translations, rejects large changes and samples only part of each eye. An unseen intermediate scene, a different owner of the same resource or an expired motion permit could invalidate an apparent opportunity. The results describe the old recording. Only repeat measurements with the real higher limit can establish whether scenery improved.

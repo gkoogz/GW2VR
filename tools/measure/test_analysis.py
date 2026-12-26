@@ -610,6 +610,38 @@ class TurnVisibility(TestCase):
         depth.tofile(path.with_suffix('.bin'))
         return Sight(path)
 
+    def test_history_witness(self):
+        from history_witness import comparison_rows, returns, compare
+        refs = [self.take('slow1'),self.take('slow2')]
+        def change(m,d):
+            m[1:,34] = 2
+            # Keep the headset at the fixed seat even as GW2 orbits.
+            m[1:,16] -= 2
+            m[1:,27] -= 2
+            m[1:,48:51] = 0
+            d[1,:,:,45:48] = 0
+            d[4,:,:,48:57] = 0
+        t = self.take('turn',(0,1,22,19,0,-1),mutate=change)
+        m = np.loadtxt(Path(self.tmp.name)/'turn.txt')
+        ids = np.array([1])
+        cost = np.array([622.])
+        a = np.rec.fromrecords([(2,164*(1<<20),40)],names='scene,kept,eligible')
+        nxt = comparison_rows(m,ids,cost,768)
+        np.testing.assert_array_equal(nxt,[1])
+        j, old = returns(t,m,a,ids,cost,768,len(m))
+        np.testing.assert_array_equal(j,[4])
+        np.testing.assert_array_equal(old,[0])
+        matched, n = compare(t,refs,j,old)
+        self.assertEqual(len(matched),1)
+        np.testing.assert_array_equal(n[0],np.full((2,2),24*9))
+        m[2,52] = 630*1024
+        self.assertEqual(len(returns(t,m,a,ids,cost,768,len(m))[0]),0)
+        self.assertEqual(len(returns(t,m,a,ids,cost,1024,len(m))[0]),1)
+        t.slots[3,:3,3] = 1
+        self.assertEqual(len(returns(t,m,a,ids,cost,1024,len(m))[0]),0)
+        m[1,2] += 1
+        self.assertEqual(len(comparison_rows(m,ids,cost,768)),0)
+
     def test_matched_eyes(self):
         from turn_visibility import measure, longest
         a = self.take('slow')
@@ -795,6 +827,42 @@ class PhaseTests(TestCase):
         rows['seq'][-1]=0
         with self.assertRaisesRegex(ValueError,'Clock reset'):
             phases.opportunities(rows,0,89,(3,))
+
+
+class PressureTests(TestCase):
+    def test_refused_views(self):
+        import history_pressure as hp
+        pictures=np.zeros((7,104))
+        pictures[:,0]=np.arange(7)
+        pictures[:,1]=np.arange(7)*10
+        pictures[:,2]=[1,2,2,3,4,5,6]
+        pictures[:,5]=1
+        pictures[:,103]=3
+        pictures[:,51:53]=[900,200*1024]
+        pictures[:,55]=260*1024
+        pictures[:,68]=1
+        pictures[:,70:73]=[1200,230,2]
+        pictures[4,78:87:4]=1     # all three wide slots taken
+        pictures[5,70]=3000      # draw budget exhausted
+        rows=np.rec.fromrecords([(n,10*n-12,230,1,int(n==6),500*hp.MIB,(170 if n==2 else 385)*hp.MIB,0)
+                                 for n in range(1,7)],
+                               names='scene,start,eligible,distinct,admitted,kept,shared,lost')
+        count,sizes=hp.measure(pictures,rows,0,60)
+        self.assertEqual(count,4)
+        np.testing.assert_array_equal(hp.offers_in_window(pictures,rows,0,60)[1],[1,3])
+        pictures[1,72]=1
+        with self.assertRaisesRegex(ValueError,'wide offers'):
+            hp.measure(pictures,rows,0,60)
+        pictures[1,72]=2
+        np.testing.assert_allclose(sizes,[630,845],atol=.002)
+        self.assertEqual([int(np.sum(sizes<=c)) for c in hp.TIERS],[0,1,2])
+        with self.assertRaisesRegex(ValueError,'incomplete'):
+            hp.measure(pictures,rows,0,70)
+        with self.assertRaisesRegex(ValueError,'recording'):
+            hp.measure(pictures,rows[2:],0,60)
+        rows['lost'][-1]=1
+        with self.assertRaisesRegex(ValueError,'unordered'):
+            hp.measure(pictures,rows,0,60)
 
 
 class TransferTests(TestCase):
