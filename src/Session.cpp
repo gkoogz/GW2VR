@@ -19,6 +19,9 @@
 #ifdef GW2VR_RIG
 #include "rig/Rig.h"
 #endif
+#ifdef GW2VR_TEST_DELAY
+#include "HudProbe.h"
+#endif
 #include "../tests/RigCost.h"
 #endif
 #define XR_USE_PLATFORM_WIN32
@@ -947,7 +950,11 @@ struct Runtime {
                                                   settings.cameraOrigin,geometrySelected);
 #endif
         if(!inspecting)hud.interrupt();
-        auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,GetTickCount64()) : HudDraw::Pair{};
+        const auto hudNow=GetTickCount64();
+        auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,hudNow) : HudDraw::Pair{};
+#ifdef GW2VR_TEST_DELAY
+        test::hudProbe.observe(hudNow,inspecting,frame,overlay);
+#endif
         lab::eyeMark(2);
         locateAt=CameraTrack::now();
 #else

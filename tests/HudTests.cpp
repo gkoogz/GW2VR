@@ -2187,6 +2187,12 @@ struct Fixture {
         };
         expect(prep().image,"Missing initial UI");
         resume(1575);
+        // At 62 or 78 ms the packet was fresh, then both producers
+        // stalled. The display missed less than one packet lifetime.
+        expect(prep(1262).image,"Missing UI before 157 ms stall");
+        resume(1419);
+        expect(prep(1278).image,"Missing UI before 109 ms stall");
+        resume(1387);
         expect(prep().image,"Missing repeated UI");
         auto newer=std::make_shared<HudFrame>(*f);
         ++newer->sequence;
@@ -2208,7 +2214,7 @@ struct Fixture {
         sample.info.capturedMs=1480;
         expect(!prep(1500).image,"Extended stale UI over a fresh game frame");
         sample.info.capturedMs=0;
-        std::puts("PASS: Names and skills on one noninteractive pair after 328 and 375 ms gaps.");
+        std::puts("PASS: One noninteractive pair with names and skills after stalls of 109 to 375 ms.");
         f->decodedMs=0;
         ++sample.info.generation;
         expect(!prep().image,"Different map drew previous labels");
