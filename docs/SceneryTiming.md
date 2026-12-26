@@ -53,6 +53,8 @@ The capture resources also have a new lifetime. The session owns the graphics qu
 
 ## Repeatable checks
 
+The Release build at `de5a63d` passed 206 distinct CTest checks in three groups. The groups contained 6, 177 and 24 tests, with `SceneryTime` repeated after adding the independent projection checks. There were no failures or skips among those run. One registered test, `SkySteadySoftware`, was left out of the time-limited run. `SkySteadyHardware`, the sky edge, curvature, memory and occlusion checks, both image orders and the map transitions passed. The Python measurement suite passed 21 tests. The installer passed its embedded payload check and the installation, recovery and rollback tests against temporary folders.
+
 The [timing tests](../tests/SceneryTimeTests.cpp) exercise all three update settings with 11 producer rates from 10 to 144 Hz, on both a 1 ms and a 15.625 ms clock. They include an input arriving between capture opportunities, zoom, an accumulated slow pan, loss of tracking and a stopped GPU timer. An independent projection test uses DirectXMath to transform 4,800 points between two camera poses with asymmetric eye fields, canted eyes, tilt and roll. The largest mathematical difference was 0.00101 pixel on a 3036-square grid. That is a coordinate check. It does not measure rendered color or performance at that resolution.
 
 The [lighting tests](../tests/SceneryLightTests.cpp) use hardware and software D3D11 to check both eyes, moving silhouettes, thin edges, occlusion, sky, material changes, recovery and mismatched targets. The [comparison tool](../tools/measure/headset/pace.py) rejects missing counters instead of substituting zero. Run the [measurement checks](../tools/measure/README.md) before relying on a new log format.
