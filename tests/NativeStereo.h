@@ -645,6 +645,13 @@ private:
         check(device_->CreateBuffer(&d,data?&src:nullptr,&b));
         if(data) {
             ++bufferCreates_;
+#ifdef GW2VR_RIG
+            if(spans::active) {
+                spans::active->madeIndices+=flags==D3D11_BIND_INDEX_BUFFER;
+                spans::active->madeVertices+=flags==D3D11_BIND_VERTEX_BUFFER;
+                spans::active->madeConstants+=flags==D3D11_BIND_CONSTANT_BUFFER;
+            }
+#endif
             if(bufferCacheBytes_+bytes<=64ull*1024*1024 && buffers_.size()<4096) {
                 buffers_.emplace(key,BufferEntry{flags,std::vector<uint8_t>(srcBytes,srcBytes+bytes),b,serial_});
                 bufferCacheBytes_+=bytes;
@@ -2124,7 +2131,14 @@ public:
         if(distinct || needNarrow) for(const auto& d:old.draws_) if(keep(d)) {
             ++eligible;
             if(compact) {
-                if(old.measurePages_ && d.streamedBytes) old.prices_.select(d.vb.Get());
+                if(old.measurePages_ && d.streamedBytes) {
+#ifdef GW2VR_RIG
+                    old.prices_.selectPage(d.vb.Get());
+                    if(spans::onAdoption) spans::onAdoption->touched+=size_t(d.vertices)*d.stride;
+#else
+                    old.prices_.select(d.vb.Get());
+#endif
+                }
                 for(size_t i=0;i<d.textures.size();++i)
                     if(d.textures[i] && !substituted(d,i)) old.prices_.select(d.textures[i].Get());
             }
@@ -2133,10 +2147,25 @@ public:
         const size_t keptBytes=compact ? old.prices_.standalone(gross) : gross;
         auto needed=[&] {return compact ? cost(keptBytes,old.prices_) : keptBytes;};
 #ifdef GW2VR_RIG
+        if(auto* r=spans::onAdoption; r && compact && eligible) {
+            r->eligible=eligible;
+            r->distinct=distinct;
+            r->gross=gross;
+            r->kept=keptBytes;
+            r->shared=old.prices_.marginal(keptBytes,prices_);
+            auto id=[](const LightLease& ref) {return ref ? ref->srv.Get():nullptr;};
+            const auto& l=old.lighting_;
+            old.prices_.measure(prices_,{id(l.source),id(l.atlas),id(l.comparison)},*r);
+        }
+#endif
+#ifdef GW2VR_RIG
         rolling_.offered=unsigned(eligible);
         rolling_.offerType=distinct?2u:unsigned(needNarrow);
 #endif
         auto adopt=[&] {
+#ifdef GW2VR_RIG
+            if(spans::onAdoption) spans::onAdoption->admitted=1;
+#endif
             auto& frame=rolling_.frames[rolling_.used++];
             frame.edgeOnly=!distinct;
             frame.camera=previous;

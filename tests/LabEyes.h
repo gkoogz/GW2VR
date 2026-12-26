@@ -578,6 +578,11 @@ class Eyes {
                     trace.row.links=unsigned(cache->layouts()-layouts);
                     trace.row.baked=unsigned(cache->builtIn()-library);
                     trace.row.total=result->primaryBytes();
+                    trace.row.creates=result->bufferCreates();
+                    trace.row.hits=result->bufferHits();
+                    trace.row.indexRows=unsigned(result->indexRows());
+                    trace.row.indexBytes=unsigned(result->indexBytes());
+                    trace.row.indexReuse=unsigned(result->indicesReused());
                     spans::observeRegistrations(batch->registeredPrograms);
                     trace.finish(*result,ready);
 #endif

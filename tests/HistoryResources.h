@@ -27,6 +27,9 @@ class HistoryResources {
         uintptr_t id;
         size_t bytes;
         bool live{},kept{};
+#ifdef GW2VR_RIG
+        bool page{};
+#endif
     };
     std::vector<Entry> entries_;
     bool enabled_{},sealed_{};
@@ -99,6 +102,29 @@ public:
     }
     // Recompute this discount every time the primary changes. Never store
     // a price relative to an earlier primary on a keyframe.
+#ifdef GW2VR_RIG
+    void selectPage(const void* view) noexcept {
+        if(auto p=lookup(view)) {p->kept=true;p->page=true;}
+    }
+    // Price each kept owner once. Resolve only primary sharing, before
+    // other orientations compete for the same objects. Never emit IDs.
+    template<class Report> void measure(const HistoryResources& active,
+            const std::array<const void*,3>& lights,Report& r) const noexcept {
+        size_t i=0;
+        for(const auto& e:entries_) if(e.kept) {
+            while(i<active.entries_.size() && active.entries_[i].id<e.id) ++i;
+            size_t bytes=e.bytes;
+            if(i<active.entries_.size()) {
+                const auto& p=active.entries_[i];
+                if(p.id==e.id && p.live && e.live) bytes-=std::min(bytes,p.bytes);
+            }
+            if(e.page) r.page+=bytes;
+            else if(std::find(lights.begin(),lights.end(),reinterpret_cast<const void*>(e.id))!=lights.end())
+                r.light+=bytes;
+            else r.texture+=bytes;
+        }
+    }
+#endif
     static constexpr size_t maxAngles=7;
     using Reserved=std::array<const HistoryResources*,maxAngles>;
     size_t marginal(size_t full,const HistoryResources& primary,const Reserved& other={}) const noexcept {

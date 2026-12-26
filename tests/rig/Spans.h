@@ -55,6 +55,7 @@ struct Part {
 };
 struct Builder {
     unsigned scene{},draws{},links{},baked{};
+    unsigned creates{},hits{},indexRows{},indexBytes{},indexReuse{},madeIndices{},madeVertices{},madeConstants{};
     unsigned examined{},attempted{},ready{},early{};
     size_t total{},lights{},blocks{},images{},stream{},packed{},later{},vertices{};
     double begin{},end{},program{},buffer{},image{},block{};
@@ -85,14 +86,17 @@ inline Queue<Eye> shown;
 struct Adoption {
     unsigned scene{};
     double start{},surface{},readers{},outline{},separate{},history{},casters{},swap{};
+    size_t eligible{},distinct{},gross{},kept{},shared{},page{},light{},texture{},touched{},admitted{};
 };
+inline thread_local Adoption* onAdoption{};
 inline Queue<Adoption> adopted;
 struct AdoptionTrace {
     Adoption row;
     double last{};
     explicit AdoptionTrace(unsigned id) noexcept {
-        if(enabled.on()) {row.scene=id;row.start=last=now();}
+        if(enabled.on()) {row.scene=id;row.start=last=now();onAdoption=&row;}
     }
+    ~AdoptionTrace(){if(onAdoption==&row) onAdoption=nullptr;}
     void split(double Adoption::* part) noexcept {
         if(!row.scene) return;
         const auto t=now();
@@ -101,6 +105,7 @@ struct AdoptionTrace {
     void finish() noexcept {
         if(!row.scene) return;
         split(&Adoption::swap);
+        if(onAdoption==&row) onAdoption=nullptr;
         adopted.push(row);
         row.scene=0;
     }
@@ -198,10 +203,11 @@ inline void drain() noexcept {
                 std::fprintf(f,"%.12g,",v);
             std::fprintf(f,"%u\n",lost);
         });
-    write(adopted,e,"adoptions.csv","scene,start,surface,readers,outline,separate,history,casters,swap,lost",
+    write(adopted,e,"adoptions.csv","scene,start,surface,readers,outline,separate,history,casters,swap,eligible,distinct,gross,kept,shared,page,light,texture,touched,admitted,lost",
         [](FILE* f,const Adoption& r,unsigned lost){
-            std::fprintf(f,"%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u\n",
-                         r.scene,r.start,r.surface,r.readers,r.outline,r.separate,r.history,r.casters,r.swap,lost);
+            std::fprintf(f,"%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u\n",
+                         r.scene,r.start,r.surface,r.readers,r.outline,r.separate,r.history,r.casters,r.swap,
+                         r.eligible,r.distinct,r.gross,r.kept,r.shared,r.page,r.light,r.texture,r.touched,r.admitted,lost);
         });
     write(registrations,d,"registered.csv","scene,lost,layout",[](FILE* f,const Layout& l,unsigned lost){
         std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
@@ -210,13 +216,14 @@ inline void drain() noexcept {
         std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
     });
     write(built,a,"builders.csv",
-        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,baked,examined,attempted,ready,early,total,lights,blocks,images,stream,packed,later,vertices,lost",
+        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,baked,examined,attempted,ready,early,total,lights,blocks,images,stream,packed,later,vertices,creates,hits,indexRows,indexBytes,indexReuse,madeIndices,madeVertices,madeConstants,lost",
         [](FILE* f,const Builder& r,unsigned lost){
             std::fprintf(f,"%u,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",r.scene,r.draws,r.links,r.begin,r.end,r.program,r.buffer,r.image,r.block);
             for(auto& part:{r.prepare,r.lookup,r.gs,r.vs,r.ps})std::fprintf(f,",%u,%.4f,%.4f",part.count,part.total,part.longest);
-            std::fprintf(f,",%u,%u,%u,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u\n",
+            std::fprintf(f,",%u,%u,%u,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
                          r.baked,r.examined,r.attempted,r.ready,r.early,r.total,r.lights,r.blocks,
-                         r.images,r.stream,r.packed,r.later,r.vertices,lost);
+                         r.images,r.stream,r.packed,r.later,r.vertices,r.creates,r.hits,r.indexRows,r.indexBytes,
+                         r.indexReuse,r.madeIndices,r.madeVertices,r.madeConstants,lost);
         });
     write(shown,b,"pairs.csv",
         "frame,scene,generation,age,programs,width,end,prediction,wait,start,setup,eyes,submit,flush,acquire,launch,held,fence,decode,queue,upload,build,adopt,lost",
