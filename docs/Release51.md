@@ -1,17 +1,16 @@
 # 0.9.51.6 (preview for a play test)
 
-Checked in the running game with a simulated headset. **Not tested on Meta Quest or any other headset yet.** Please report how it runs on yours.
+This preview is under test. The earlier team measured world placement and lighting in Guild Wars 2 using a simulated headset. Steam Frame and Meta Quest still need testing on this revision. The [engineering notes](../HANDOVER.md) track validation.
 
-- **The world no longer hops while you run or ride.** At speed, many new pictures of the world stood up to about 27 cm beside their place. The faster the PC, the more often. In the test runs 11 to 21 of about 45 were off before, none after.
-- **Less work for the graphics card.** The light for the eyes costs about 1.8 ms less per picture pair while you stand, measured in one place. While you run it is less.
-- **Cleaner edges.** Fewer bright specks along the outlines of figures in front of a bright background.
-- **When another window has the keyboard,** the world outside the game's own view turns darker, to 30 % at the least, because the game stops drawing there. A quiet notice tells you how to go back.
-- **Menus, the VR icon and the performance display** lie behind external windows.
-- Messages name the software of every headset, not only SteamVR.
+- **Running and riding.** Three recorded tests started with 21 of 49, 11 of 47 and 21 of 39 world updates out of place. After the correction, the three runs had zero misplaced updates out of 47, 46 and 40. Movement of the character's body relative to the camera is a separate open issue.
+- **Lighting.** The earlier team measured about 1.8 ms less GPU time per stereo pair while standing in one location. The saving varied with motion.
+- **Edges.** The renderer reduces bright specks around figures against a bright background.
+- **Window switching.** When another window has keyboard focus, the add-on dims the area outside the game's view because the game stops drawing it. A notice explains how to return. Menus, the VR icon and the performance display stay behind other windows.
+- **Headset detection.** Messages identify the active OpenXR runtime.
 
-For this preview only: the add-on changes the order in which it hands pictures to the headset, every minute or two, and writes timings and the active order to its log. The picture stays the same. The **GPU** number in the performance display jumps by a few milliseconds when it changes. That is no fault. If the new order runs worse, the old one returns by itself.
+The normal preview uses the established order for acquiring each headset image. A developer can request a single comparison session. During that comparison the order changes every minute or two while you can see the game world. Its log contains the order and timings. The GPU figure may change by a few milliseconds when other work overlaps the eyes. A sustained drop in performance returns the renderer to the established order. The comparison pauses in the background.
 
-Known gap: after you come back to the game by keyboard, the surroundings may not follow your head until you move the mouse a little. Your own character still moves unevenly while running.
+After returning to the game with the keyboard, a small mouse movement may still be needed before the game camera follows your head.
 
 # 0.9.51.5 (preview for a play test)
 

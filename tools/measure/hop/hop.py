@@ -19,10 +19,12 @@ def fit(t,i,j):
     ev=np.linalg.eigvalsh((N*g[:,None]).T@N); return np.degrees(np.arccos(np.clip((np.trace(R)-1)/2,-1,1))),T,used,np.median(np.abs(res[w])),ev[0]/ev[2]
 if __name__=='__main__':
     for n in sys.argv[1:]:
-        t=Take(n); cam=np.r_[0,np.linalg.norm(np.diff(t.cam[:,:3],axis=0),axis=1)]; new=[i for i in range(1,t.n) if cam[i]>.02]; old=[i for i in range(1,t.n) if cam[i]<1e-3][::7]
-        for nm,I in(('same picture',old),('new picture',new)):
+        t=Take(n); cam=np.r_[0,np.linalg.norm(np.diff(t.cam[:,:3],axis=0),axis=1)]; new=[i for i in range(1,t.n) if t.change[i-1]==1]; old=[i for i in range(1,t.n) if t.change[i-1]==0][::7]
+        unknown=[i for i in range(1,t.n) if t.adjacent[i-1] and t.change[i-1]<0]
+        for nm,I in(('same picture',old),('new picture',new),('unknown',unknown)):
+            if not I: continue
             R=[(i,fit(t,i,i-1)) for i in I]; R=[(i,r) for i,r in R if r]
             if not R: print(n,nm,'nothing to fit'); continue
             T=np.array([np.linalg.norm(r[1]) for _,r in R]); a=np.array([r[0] for _,r in R]); print('%-9s %-12s %2d fits: shift median %.3f m, 90%% %.3f, largest %.3f; turn median %.3f deg, largest %.2f'%(n,nm,len(R),np.median(T),np.percentile(T,90),T.max(),np.median(a),a.max()))
-            if nm=='new picture':
-                for k in np.argsort(-T)[:5]: i,r=R[k]; print('     pair %d: %.3f m %s, turn %.2f deg, rest %.4f m, points %d, conditioning %.3f; game camera moved %.2f m'%(i,T[k],r[1].round(3),r[0],r[3],r[2],r[4],cam[i]))
+            if nm!='same picture':
+                for k in np.argsort(-T)[:5]: i,r=R[k]; print('     pair %d (frame %d): %.3f m %s, turn %.2f deg, rest %.4f m, points %d, conditioning %.3f, game camera moved %.2f m'%(i,t.frame[i],T[k],r[1].round(3),r[0],r[3],r[2],r[4],cam[i]))

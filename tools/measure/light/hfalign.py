@@ -17,11 +17,12 @@ def go(n):
     for i in range(1,t.n): off.append(fit(t,i,i-1)) # where i-1 would have to be, against i
     off=np.array(off); L=[]
     for i in range(1,t.n-1):
+        if K[i]=='unknown' or not t.adjacent[i]: continue
         t.eye[i-1,6]=e0[i-1,6]+off[i]; D,far,st=step(t,i,i-1); t.eye[i-1]=e0[i-1]
         t.eye[i+1,6]=e0[i+1,6]-off[i+1]; E,_,_=step(t,i,i+1); t.eye[i+1]=e0[i+1]
         both=np.isfinite(D[...,0])&np.isfinite(E[...,0]); m=np.nan_to_num(np.minimum(np.abs(D),np.abs(E))*(np.sign(D)==np.sign(E))).max(2); ok=np.isfinite(D[...,0]); v=np.nanmax(np.abs(D),2)
         L.append((('world','again','read').index(K[i]),(v[ok]>6).mean()*100,v[ok].mean(),(m[both]>6).mean()*100,st.sum()/max(1,far.sum())*100,off[i]*100))
-    return n,np.array(L)
+    return n,np.array(L,float).reshape(-1,6)
 if __name__=='__main__':
     with ProcessPoolExecutor(4) as ex:
         for n,L in ex.map(go,sys.argv[1:]):

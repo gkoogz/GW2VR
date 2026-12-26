@@ -21,13 +21,38 @@ class Take:
         if not name or not all(c.isascii() and (c.isalnum() or c in '-_') for c in name):
             raise ValueError('Use the recording name without a path or extension')
         base=Path(folder) if folder is not None else ROOT
-        s.meta=np.atleast_2d(np.loadtxt(base/(name+'.txt')))
+        s.meta=np.loadtxt(base/(name+'.txt'),ndmin=2)
         m=s.meta; s.n=len(m)
-        if m.shape[1]<38 or not np.isfinite(m[:,:38]).all() or np.any(m[:,3:10]!=np.floor(m[:,3:10])):
+        if not s.n or m.shape[1] not in (38,52,61,73,74):
+            raise ValueError(f'{name} has an incomplete or unsupported recording header')
+        s.format=2 if m.shape[1]==74 else 1
+        if s.format==2 and np.any(m[:,73]!=2):
+            raise ValueError(f'{name} has an unsupported scene format')
+        integers=m[:,[0,*range(2,10)]]
+        if (not np.isfinite(m).all() or np.any(integers<0) or
+                np.any(integers!=np.floor(integers)) or np.any(m[:,9]>1)):
             raise ValueError(f'{name} has incomplete pose or crop data')
         if not np.all(m[:,3:10]==m[0,3:10]) or np.any(np.diff(m[:,0])<=0):
             raise ValueError(f'{name} changed crop, resolution, pixel format or frame order')
-        s.frame=m[:,0].astype(int); s.ms=m[:,1]; s.scene=m[:,2].astype(int)
+        s.frame=m[:,0].astype(np.int64); s.ms=m[:,1]
+        s.reported_scene=m[:,2].astype(np.int64)
+        # Older rigs sampled "shown" during the left eye, before the right
+        # eye published the pair. Recover this scene only from an adjacent
+        # frame. Never guess across a missing pair, pause or end of file.
+        dt=np.diff(s.ms)
+        s.adjacent=(np.diff(s.frame)==1)&(dt>0)&(dt<125)
+        if s.format==2:
+            s.scene=s.reported_scene.copy()
+        else:
+            s.scene=np.full(s.n,-1,dtype=np.int64)
+            s.scene[:-1]=np.where(s.adjacent,s.reported_scene[1:],-1)
+        s.scene[s.scene==0]=-1
+        s.scene_count=len(np.unique(s.scene[s.scene>0]))
+        known=s.adjacent&(s.scene[1:]>0)&(s.scene[:-1]>0)
+        s.change=np.where(known,s.scene[1:]!=s.scene[:-1],-1)
+        # The old fit could be a pending import. Only the new recorder
+        # binds the fit to the world actually displayed.
+        s.fit=m[:,38:52] if s.format==2 else None
         s.w,s.h=int(m[0,3]),int(m[0,4]); s.x,s.y=int(m[0,5]),int(m[0,6]); s.W,s.H=int(m[0,7]),int(m[0,8]); s.bgr=m[0,9]>0
         s.head=m[:,10:16]; s.eye=m[:,16:27]; s.cam=m[:,27:38]
         # Optional columns added by the adaptive capture rig. Keep the
@@ -35,7 +60,8 @@ class Take:
         s.depth_size=s.avatar=s.observer=s.tracked=None
         s.pose=None
         if m.shape[1]>=61:
-            if not np.isfinite(m[:,52:61]).all() or np.any(m[:,52:54]<1):
+            if (np.any(m[:,52:54]<1) or np.any(m[:,52:54]!=np.floor(m[:,52:54]))
+                    or not np.isin(m[:,54],[0,1]).all()):
                 raise ValueError(f'{name} has invalid depth or observer metadata')
             s.depth_size=m[:,52:54].astype(int)
             s.tracked=m[:,54]!=0

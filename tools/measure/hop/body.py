@@ -105,10 +105,9 @@ def report(t,name,height=None,radius=.62):
         p95=100*np.percentile(np.abs(delta[valid]),95,axis=0)
         results[axis]=(delta,valid,jump)
         print(f'  {axis:10s} {valid.sum():3d}/{len(valid):3d}   '+''.join(f'{p:9.2f}' for p in p95)+f'      {jump.sum():3d}')
-        new=t.scene[1:]!=t.scene[:-1]
         def rate(where):
             return f'{(jump&where).sum()}/{(valid&where).sum()}'
-        print(f'    New world {rate(new)}, reused world {rate(~new)}')
+        print(f'    New world {rate(t.change==1)}, reused world {rate(t.change==0)}, unknown {rate(t.change<0)}')
         if t.pose is not None:
             step=t.pose[1:,4]>0
             held=np.abs(t.pose[1:,5])<1.e-4
