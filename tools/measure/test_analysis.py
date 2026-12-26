@@ -21,6 +21,8 @@ sys.path.insert(0,str(HERE/'headset'))
 from session import windows, report as session_report, shared_card_clock
 from sky_separation import steps, sky_pixels, owners, inspect
 from surface_line import changed as changed_line
+from sky_retention import basis as sky_basis, project as project_sky, score as sky_score
+from sky_edges import directions
 from material_coverage import candidate, read_bank, report as material_report
 
 def take_at(folder,cols):
@@ -486,6 +488,39 @@ class LineReport(TestCase):
             (p/'draws.tsv').write_text(meta.replace('1 2 8', '1 4 8'))
             with self.assertRaises(ValueError):
                 list(changed_line(p))
+
+
+class KeptSky(TestCase):
+    def test_direction_mapping_ignores_camera_translation(self):
+        a = np.array([0.,2.,0.,0.,1.,0.,1.,0.,4.,3.,400.])
+        b = a.copy()
+        b[1], b[8], b[9] = 9., 100., -10.
+        b[2:5] = [1.,0.,0.]
+        v = np.zeros(22)
+        v[6:8] = [.9,.6]
+        v[13] = 1.
+        v[17:21] = [-1,1,-1,1]
+        ray, _ = directions(v, sky_basis(a), 120, 70, np.array([60.,90.]),np.array([35.,35.]))
+        x,y,ok = project_sky(ray,sky_basis(a),v[6:8],180,96)
+        np.testing.assert_allclose(x,[90.,140.])
+        np.testing.assert_allclose(y,[48.,48.])
+        self.assertTrue(ok.all())
+        self.assertFalse(project_sky(ray,sky_basis(b),v[6:8],180,96)[2].any())
+        b[2:5] = a[2:5]
+        self.assertTrue(np.array_equal(sky_basis(a), sky_basis(b)))
+        b[5:8] = a[2:5]
+        with self.assertRaises(ValueError):
+            sky_basis(b)
+
+    def test_spill_and_feature_loss_reported_separately(self):
+        ref=np.zeros((200,3))
+        ref[:30]=210
+        image=ref.copy()
+        image[:10]=90
+        image[-12:]=75
+        self.assertEqual(sky_score(ref,image)[:4],(20,30,12,170))
+        with self.assertRaises(ValueError):
+            sky_score(ref[30:],image[30:])
 
 
 class MaterialCoverage(TestCase):

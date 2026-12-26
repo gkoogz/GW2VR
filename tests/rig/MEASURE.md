@@ -92,3 +92,11 @@ In a rig session with scene pairs enabled, write a single integer from 0 through
 Only inspect directories with the `complete` marker. For example,
 `python tools/measure/surface_line.py LINE_DIRECTORY --start 100 --end 240`
 compares those columns, exclusive of 240. Image row N is the colour **before** draw N. The next row can include unclassified work. Compare the draw route, element count, depth and blending flags with the spatial evidence from a stationary pair. Recheck at another angle. A family ID is for investigation, never for deciding what is a sky material. The scan is independent of the stereo pair recorder. Do not claim that the two samples show the same instant.
+
+### Checking a feature after it leaves the native picture
+
+Record a pair showing a bright feature clearly in the native view. On the same map, move the native camera until that direction is outside the game image but visible to the simulated eye. Record a second pair. Use a crop in the later left eye around that direction.
+
+`python tools/measure/sky_retention.py EARLIER LATER --rect X0 Y0 X1 Y1 --replay LEFT_A.ppm LEFT_B.ppm`
+
+The last two files are optional study-sequence replays of the same later view. The reader projects directions onto the earlier game image. It excludes later geometry in the eye and earlier foreground or effect depth. It reports a bright core retained, spill into dark surroundings and the 95th percentile of absolute dark-region luma differences in display codes. Check both the picture and denominators. The threshold test is for a bright feature against dark sky. Moving clouds, source exposure, less frequent captures in the replay and missing directions at the start of a replay can all affect the result.
