@@ -2,6 +2,7 @@
 #include "Theater.h"
 #include "HudPrograms.h"
 #include "HudProjection.h"
+#include "GoldPointer.h"
 #include <d3dcompiler.h>
 #include <cmath>
 #include <stdexcept>
@@ -198,6 +199,14 @@ void Project::init(ID3D11Device* d) {
     b0.SrcBlendAlpha=D3D11_BLEND_ONE; b0.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
     b0.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
     check(d->CreateBlendState(&blend,&composite_),"Surround blend");
+    // Retain the existing sheet marker on devices without the optional
+    // shader model 5 pointer. Never make it a condition of starting VR.
+    rayVs_.Reset();rayPs_.Reset();rayParams_.Reset();
+    b.ByteWidth=sizeof(GoldPointerParams);
+    if(d->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0 &&
+       SUCCEEDED(d->CreateVertexShader(hudProgram::pointerVS,sizeof(hudProgram::pointerVS),nullptr,&rayVs_)) &&
+       SUCCEEDED(d->CreatePixelShader(hudProgram::pointerPS,sizeof(hudProgram::pointerPS),nullptr,&rayPs_)))
+        d->CreateBuffer(&b,nullptr,&rayParams_);
 }
 
 void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsigned width, unsigned height,
@@ -260,5 +269,64 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
     c->PSSetShaderResources(0,3,empty);
     c->OMSetRenderTargets(0,nullptr,nullptr);
     if(overHistory||cursorOnly) c->OMSetBlendState(nullptr,nullptr,0xffffffff);
+}
+bool Project::drawRay(ID3D11DeviceContext* c,ID3D11RenderTargetView* target,unsigned width,unsigned height,
+                      const Eye& eye,const Sample& src,const Theater& room,float scale,
+                      const TheaterRay& ray,bool desktopFallback) {
+    if(!c || !target || !rayReady() || !ray.ready() || !width || !height || !src.depth ||
+       !src.world || !src.color || !(scale>0 && std::isfinite(scale)))return false;
+    HudProjection panel{};
+    if(!panel.place(room.panel,eye,scale,room.center))return false;
+    const auto hand=ray.emitter(eye);
+    const float fx=width/(eye.right-eye.left),fy=height/(eye.up-eye.down);
+    if(!(fx>0 && fy>0 && hand.z>.01f && std::isfinite(fx+fy+hand.x+hand.y+hand.z)))return false;
+    auto layer=ray.layer;
+    if(desktopFallback && !ray.menu && src.info.panel==GamePanel::Ordinary)layer=TheaterRay::Layer::Desktop;
+    auto* base=src.world.Get();
+    if(layer==TheaterRay::Layer::Artwork) {
+        if(!src.hud || !src.hudColor || !src.hud->height || !src.hud->rows())return false;
+        base=src.hudColor.Get();
+        const auto& hud=*src.hud;
+        panel.atlas[0]=float(hud.height)/hud.rows();
+        if(hud.lowerWindow && hud.extraRows && hud.extraRows<=hud.height) {
+            const auto a=hud.windowArea();
+            if(a.l<=ray.u*hud.width && ray.u*hud.width<a.r && a.t<=ray.v*hud.height && ray.v*hud.height<a.b) {
+                panel.atlas[1]=1;
+                panel.atlas[2]=float(hud.extraRows)/hud.rows();
+            }
+        }
+    }
+    GoldPointerParams data{};
+    data.uv[0]=ray.u;data.uv[1]=ray.v;
+    data.renderSize[0]=float(width);data.renderSize[1]=float(height);
+    data.farPlane=src.info.zFar;data.radius=std::clamp(.053f*fy,16.f,86.f);
+    data.phase=src.info.pointerPhase;data.unitsToMetres=1;
+    data.focal[0]=fx;data.focal[1]=fy;data.optical[0]=-eye.left*fx;data.optical[1]=eye.up*fy;
+    data.emitter[0]=hand.x;data.emitter[1]=hand.y;data.emitter[2]=hand.z;
+    data.spare=static_cast<float>(layer);
+    c->UpdateSubresource(sheet_.Get(),0,nullptr,&panel,0,0);
+    c->UpdateSubresource(rayParams_.Get(),0,nullptr,&data,0,0);
+    const D3D11_VIEWPORT vp{0,0,float(width),float(height),0,1};
+    c->RSSetViewports(1,&vp);c->RSSetState(nullptr);
+    c->OMSetRenderTargets(1,&target,nullptr);
+    c->OMSetDepthStencilState(nullptr,0);
+    c->OMSetBlendState(composite_.Get(),nullptr,~0u);
+    c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(rayVs_.Get(),nullptr,0);c->GSSetShader(nullptr,nullptr,0);
+    c->PSSetShader(rayPs_.Get(),nullptr,0);
+    ID3D11Buffer* blocks[]{sheet_.Get(),rayParams_.Get()};
+    ID3D11ShaderResourceView* views[]{base,src.depth.Get(),src.color.Get()};
+    ID3D11SamplerState* samplers[]{linear_.Get(),point_.Get()};
+    c->VSSetConstantBuffers(0,2,blocks);c->PSSetConstantBuffers(1,1,blocks+1);
+    c->VSSetShaderResources(0,3,views);c->VSSetSamplers(0,2,samplers);
+    c->Draw(18,0);
+    ID3D11ShaderResourceView* none[3]{};
+    ID3D11Buffer* buffers[2]{};
+    ID3D11SamplerState* clear[2]{};
+    c->VSSetShaderResources(0,3,none);c->VSSetSamplers(0,2,clear);
+    c->VSSetConstantBuffers(0,2,buffers);c->PSSetConstantBuffers(1,1,buffers);
+    c->OMSetRenderTargets(0,nullptr,nullptr);
+    c->OMSetBlendState(nullptr,nullptr,~0u);
+    return true;
 }
 } // namespace vr

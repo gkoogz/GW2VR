@@ -13,6 +13,7 @@ struct Theater {
     Lens aperture{};
     HudPlacement panel{};
     float center[3]{};
+    float head[4]{0,0,0,1};
     static constexpr float distance=2.f;
     struct Vector { float x,y,z; };
     static Vector rotate(const float* q,Vector a) {
@@ -32,7 +33,10 @@ struct Theater {
         for(int j=0;j<4;++j) {inv[j]=a[j]+sign*b[j];squared+=inv[j]*inv[j];}
         if(!(squared>.01f && std::isfinite(squared))) return false;
         const float r=1/std::sqrt(squared);
-        for(int j=0;j<4;++j) inv[j]*=j==3?r:-r;
+        for(int j=0;j<4;++j) {
+            head[j]=inv[j]*r;
+            inv[j]*=j==3?r:-r;
+        }
         const float x=inv[0],y=inv[1],z=inv[2],w=inv[3];
         // Intersect the four aperture corners with all eight eye
         // half-spaces. Use the binocular overlap, including the IPD.

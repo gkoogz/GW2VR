@@ -28,6 +28,7 @@ struct PointerVertex {
 };
 PointerVertex pointerVS(uint id:SV_VertexID) {
     PointerVertex v=(PointerVertex)0;
+#ifndef GW2VR_THEATER_RAY
     // The late source patch is in depth texels. A press and the tip
     // both use the client pixel centre. Never read the last texel of
     // a stale crop when the mouse has moved out of it.
@@ -79,11 +80,18 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
         v.border=1;
         return v;
     }
+#endif
     uint part=(id-(pointerPulse.z>0?24:0))/6;
     uint tri=id%6;
     float2 corner=float2((tri%3)&1,(tri%3)>>1);
     if(tri>=3)corner=1-corner;
+#ifdef GW2VR_THEATER_RAY
+    bool surface=true,registered=true;
+    float z=1;
+    float4 clip=theaterRayClip(mouseUV,farPlane,spare,v.uncertain);
+#else
     float4 clip=mul(tip,clickToEye);
+#endif
     // View axes are right, down and forward. The same physical
     // midpoint is used for both eyes, even with scaled game units.
     float3 binocular=emitter/emitter.z;

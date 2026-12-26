@@ -25,7 +25,13 @@ At 100% size and 0% curvature, the screen fits the overlapping view of both eyes
 
 **Names and damage numbers in 3D** uses the same label recognition as True VR. When a label has a depth estimate, the two eyes place it at the corresponding point in the stereo picture. Turning the option off leaves text in the original game HUD. If a frame lacks a usable separate HUD, Depth Mode can show the original HUD for that frame. **Name size** affects the separated names and their attached details.
 
+**Mouse → 3D pointer with golden beam** keeps the gold wedge near your hands. Move the mouse between a nearby object and distant terrain. The ring at the end of the beam should sit on each surface, then move forward onto the inventory, skills or a dialog. You can turn 3D names off independently. With the golden beam switched off, the simple marker stays on the theater screen.
+
+Depth Mode keeps the same desktop pixel that GW2 receives. It reads distance from the game image on the graphics card. This is the visible surface at that pixel. A transparent surface can expose the depth behind it, and a ground skill can have its own range or collision rules. A missing depth sample leaves the ring on the screen. If the interface cannot be separated, the comparison between the game and HUD pictures can miss faint controls.
+
 ### Menu and performance
+
+For the [True VR performance choices](SceneryTiming.md), open **Advanced**. You can switch between the two timing options while playing. They leave your eye resolution, interface and game settings alone.
 
 All tabs keep the same performance readout below the settings. Scroll the settings area to reach more controls on a small screen. The readout shows the measurements available in the current mode, including world updates in True VR.
 
@@ -94,11 +100,13 @@ The shipping HUD keeps the images in memory. The Nexus log reports counts for th
 
 ## Automated checks
 
+The [Depth Mode pointer test](../tests/TheaterRayTests.cpp) renders targets through the world shader and measures the gold ring against the resulting pixels in both eyes. It checks near and far surfaces, a smaller depth texture, head pose, lens asymmetry, curvature, screen and world scale, missing depth, HUD coverage, and fallback menus. The [session test](../tests/PaneSessionTests.cpp) holds a single pixel through a dialog, its dismissal, a desktop fallback and a skill bar. These are synthetic checks. Confirm actual target selection in a physical headset separately.
+
 With the [Windows build](../README.md#build-the-headset-add-on) configured, run the following in PowerShell.
 
 ```powershell
-cmake --build build --config Release --target HudTests LitStereoTests BridgeTests MouseHandoffTests EyeResolutionTests RegistrationTests DrawBatchTests
-ctest --test-dir build -C Release -R "^(HudHardware|HudSoftware|HudRaySoftware|Bridge|MouseHandoff|EyeResolution|Registration|DrawBatch)$" --output-on-failure
+cmake --build build --config Release --target HudTests LitStereoTests TheaterRayTests PaneSessionTests UxTests MenuShots BridgeTests MouseHandoffTests EyeResolutionTests RegistrationTests DrawBatchTests
+ctest --test-dir build -C Release -R "^(HudHardware|HudSoftware|HudRaySoftware|TheaterRayHardware|TheaterRaySoftware|PaneSession|Ux|MenuShots|Bridge|MouseHandoff|EyeResolution|Registration|DrawBatch)$" --output-on-failure
 ```
 
 The [pointer sweep](../tests/HudSweep.inl) checks the rendered marker, beam origin and contact in both eyes as the mouse crosses the former skill bar boundary. The hardware and WARP tests generate a world, labels, skills and a crossing dialog on Direct3D 11. They check layer isolation, transparency, near and far stereo disparity, vertical agreement, head movement, world scale, rising numbers and expiry. Additional tests cover reused constant buffers, clipped quads, overlapping names, hidden labels, invalid ranges, changing UI scale and a nearby character unrelated to a name. The bridge checks transmission with the cursor visible and hidden. The mouse test moves the observer between hover and press, including a client size that differs from the artwork.

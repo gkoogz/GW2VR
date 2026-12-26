@@ -158,11 +158,12 @@ struct Addon {
         const bool shown=settings.immersive && !settings.demo && live &&
             (labControl.wantsGeometry() ? labControl.walking() && labControl.currentPair() :
                                          settings.depthLayout.worldLabels || !settings.hud);
+        const bool theater=shown && !labControl.wantsGeometry();
+        pane::Menus boxes;
+        if(shown && (settings.panes || theater))VrMenu::boxes(boxes);
         if(settings.panes) {
             // Exposed menu pixels own their clicks. A desktop window over
             // the menu takes precedence in both the picture and hit test.
-            pane::Menus boxes;
-            if(shown) VrMenu::boxes(boxes);
             boxes.time=GetTickCount64();
             pane::hub.menus.store(boxes);
         }
@@ -189,6 +190,10 @@ struct Addon {
            GetClientRect(desc.OutputWindow,&client) && client.right>0 && client.bottom>0) {
             x=(float(cursor.ptScreenPos.x)+.5f)/client.right;
             y=(float(cursor.ptScreenPos.y)+.5f)/client.bottom;
+            // Opening Settings should not pin every visible world pixel
+            // to the screen. Keep an active menu drag across its border.
+            if(theater && !boxes.holds(x,y) &&
+               !(io.WantCaptureMouse && (io.MouseDown[0] || io.MouseDown[1]))) x=y=-1;
         }
         xr.menus.pointer(x,y);
         if(menuCapture.updates() && !loggedMenus) {

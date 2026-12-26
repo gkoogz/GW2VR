@@ -4,6 +4,7 @@
 #include "EyeTiming.h"
 #include "Observer.h"
 #include "HudPlacement.h"
+#include "GoldPointer.h"
 #include "panes/Types.h"
 #include "LightArchive.h"
 #ifdef GW2VR_TEST_MIRROR_INPUTS
@@ -311,17 +312,7 @@ private:
     bool poseLight_{};
     ComPtr<ID3D11PixelShader> pointerPS_;
     ComPtr<ID3D11Buffer> pointerParams_;
-    struct PointerParams {
-        float transform[16], uv[2], renderSize[2];
-        UINT width,height;
-        float farPlane,radius;
-        float eyeOffset,phase,focal[2];
-        float optical[2],tipUV[2];
-        float contact,unitsToMetres,registeredRay,spare,pulse[4];
-        float across[3],handX,down[3],handY;
-        float emitter[4];
-    };
-    static_assert(sizeof(PointerParams)==208);
+    using PointerParams=GoldPointerParams;
     ComPtr<ID3D11ComputeShader> linearDepthCS_,mirrorCS_,projectMirrorCS_,closeMirrorCS_;
     struct MirrorGuide {
         ComPtr<ID3D11ShaderResourceView> view,source;

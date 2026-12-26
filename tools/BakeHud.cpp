@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 
 using Microsoft::WRL::ComPtr;
 int wmain(int argc,wchar_t** argv) try {
@@ -14,10 +16,12 @@ int wmain(int argc,wchar_t** argv) try {
     std::ofstream out(std::filesystem::path(argv[4]),std::ios::binary|std::ios::trunc);
     out.exceptions(std::ios::badbit|std::ios::failbit);
     out<<"#pragma once\nnamespace vr::hudProgram {\n";
-    auto bake=[&](const wchar_t* path,const char* entry,const char* target) {
+    auto bake=[&](const wchar_t* path,const char* entry,const char* target,const std::string* source=nullptr) {
         ComPtr<ID3DBlob> shader,error;
-        const HRESULT result=D3DCompileFromFile(path,nullptr,nullptr,entry,target,
-            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&shader,&error);
+        constexpr UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3;
+        const HRESULT result=source ?
+            D3DCompile(source->data(),source->size(),"Theater pointer",nullptr,nullptr,entry,target,flags,0,&shader,&error) :
+            D3DCompileFromFile(path,nullptr,nullptr,entry,target,flags,0,&shader,&error);
         if(error)std::fwrite(error->GetBufferPointer(),1,error->GetBufferSize(),stderr);
         if(FAILED(result))throw std::runtime_error("Cannot compile HUD shader");
         auto data=static_cast<const unsigned char*>(shader->GetBufferPointer());
@@ -32,6 +36,18 @@ int wmain(int argc,wchar_t** argv) try {
     bake(argv[2],"vs","vs_5_0");
     bake(argv[2],"ps","ps_5_0");
     bake(argv[2],"theaterVs","vs_4_0");
+    // One projection for the screen, labels and ray. Use the exact same
+    // emitter, ring and beam artwork as the native stereo renderer.
+    std::ifstream hud(std::filesystem::path(argv[2]),std::ios::binary);
+    if(!hud)throw std::runtime_error("Missing theater surface shader");
+    std::string ray="#define GW2VR_THEATER_RAY 1\n";
+    ray.append(std::istreambuf_iterator<char>(hud),std::istreambuf_iterator<char>());
+    ray+="\n"
+#include "../src/Wedge.hlsli"
+#include "../src/GoldRay.hlsli"
+    ;
+    bake(nullptr,"pointerVS","vs_5_0",&ray);
+    bake(nullptr,"pointerPS","ps_5_0",&ray);
     bake(argv[3],"shadowDepth","cs_5_0");
     bake(argv[3],"sunShadow","cs_5_0");
     out<<"}\n";

@@ -694,6 +694,8 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     m.moment=good_render::MOMENT_WORLD_FINISHED;m.context=ctx;m.camera=&c;
     m.linear_depth=linear.Get();m.width=width;m.height=height;m.z_far=32;
     unsigned sequence=0;
+    float mouseX=-1,mouseY=-1;
+    bool modal=false;
     const auto submit=[&](bool split){
         ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
         r.xr.bridge.onWorld(m);
@@ -706,9 +708,15 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
             hud->lens=r.xr.bridge.liveLens();hud->camera=c;
             hud->skills=SkillArea::fallback(width,height);
             hud->labels={{237,117,301,143,1.25f},{339,117,403,143,12.f}};
+            hud->modal=modal;
+            hud->coverage.resize((width/4)*(height/4));
+            for(unsigned y=117;y<143;++y)for(unsigned x=237;x<403;++x)
+                hud->coverage[(y/4)*(width/4)+x/4]=0x80;
+            for(unsigned y=278;y<304;++y)for(unsigned x=260;x<380;++x)
+                hud->coverage[(y/4)*(width/4)+x/4]=31;
             motion.hud={separated.Get(),hud};
         }
-        r.xr.bridge.publish(desktopImage.Get(),-1,-1,DeskDrag::Disabled,false,{},motion);
+        r.xr.bridge.publish(desktopImage.Get(),mouseX,mouseY,DeskDrag::Disabled,false,{},motion);
         ctx->Flush();
     };
     const auto scene=[&](bool split,bool bar) {
@@ -735,6 +743,43 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     const float closeName=disparity(0x00ff00),farName=disparity(0xff00ff),bar=disparity(0xff0000);
     std::printf("Theater disparity near %.2f, HUD %.2f, far %.2f pixels\n",closeName,bar,farName);
     expect(closeName>bar+1 && bar>farName+1,"Both depths collapsed onto the theater screen");
+    // Keep the same physical pixel as a modal opens and closes. The gold
+    // ring must move in depth, not stay on the menu or adopt a label's z.
+    // The game image is 16 m away. The magenta sample is at 12 m, within
+    // half a pixel at this viewing distance and a good independent anchor.
+    const auto ringAt=[&](float u,float v,bool split,uint32_t anchor) {
+        mouseX=u;mouseY=v;
+        const auto serial=shot().serial;
+        r.until([&]{submit(split);return shot().serial>=serial+6;},"Theater cursor missed a transfer");
+        const auto image=shot();
+        float delta=0;
+        for(int i=0;i<2;++i) {
+            const auto ref=find(shown,i,anchor);
+            float sum=0,total=0;
+            for(int y=int(ref.y)-10;y<=int(ref.y)+10;++y)
+                for(int x=int(ref.x)-13;x<=int(ref.x)+13;++x) {
+                    if(unsigned(x)>=image.w || unsigned(y)>=image.h)continue;
+                    const auto* p=image.at(i,x,y);
+                    if(p[0]>120 && p[1]>60 && p[1]>p[2]+20) {sum+=x;++total;}
+                }
+            expect(total>=6,"Gold ring missing from a theater eye");
+            delta+=(i?-1:1)*sum/total;
+        }
+        return delta;
+    };
+    const auto worldRing=ringAt(371.f/width,130.f/height,true,0xff00ff);
+    modal=true;
+    const auto dialogRing=ringAt(mouseX,mouseY,true,0xff00ff);
+    modal=false;
+    const auto restoredRing=ringAt(mouseX,mouseY,true,0xff00ff);
+    const auto desktopRing=ringAt(mouseX,mouseY,false,0xff00ff);
+    const auto skillRing=ringAt(.5f,291.f/height,true,0xff0000);
+    std::printf("Depth ring world/dialog/world/desktop/skill %.2f %.2f %.2f %.2f %.2f px\n",
+                worldRing,dialogRing,restoredRing,desktopRing,skillRing);
+    expect(std::abs(worldRing-farName)<1.5f && std::abs(dialogRing-bar)<1.5f &&
+           std::abs(restoredRing-worldRing)<1.f && std::abs(desktopRing-bar)<1.5f &&
+           std::abs(skillRing-bar)<1.5f,"Depth ray failed a HUD or scene transition");
+    mouseX=mouseY=-1;
     auto* menu=r.xr.menus.begin(device,width,height);
     expect(menu!=nullptr,"Theater menu not available");
     const float clear[4]{},aqua[]{0,1,1,1},bounds[]{.4f,.45f,.6f,.55f};

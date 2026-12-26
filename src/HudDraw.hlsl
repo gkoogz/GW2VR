@@ -99,6 +99,50 @@ float2 stereoStep(float2 uv,float3 p) {
     if(abs(determinant)<.00001)return 0;
     return float2(dot(baseline.xyz,right),dot(baseline.xyz,cross(ray,du)))/determinant;
 }
+// Invert the world's mapping src = screen + step * (D/Z - 1) at a
+// particular source pixel. Grouped labels and the gold ring must use
+// the same convergence even off centre, on a curve or when leaning.
+float2 theaterContact(float2 uv,float z) {
+    float factor=1-shape.y*theaterEye.w/max(z,.08);
+    float2 shifted=uv+stereoStep(uv,deskPoint(uv))*factor;
+    return uv+stereoStep(shifted,deskPoint(shifted))*factor;
+}
+#ifdef GW2VR_THEATER_RAY
+Texture2D<float4> desktopImage:register(t2);
+SamplerState pointClamp:register(s1);
+// The theater uses the original normalized camera depth (metres/zFar).
+// Only the separated True VR label path binds inverse depth at t1.
+float4 theaterRayClip(float2 uv,float farZ,float route,out float uncertain) {
+    // Routes match TheaterRay::Layer. Never replace the game mouse pixel
+    // with a ray cast from the displaced near-hand model.
+    bool panel=route==0;
+    if(route==2) {
+        // Same desktop fallback and halfway point as Project::draw.
+        float3 diff=abs(desktopImage.SampleLevel(linearClamp,uv,0).rgb-artwork.SampleLevel(linearClamp,uv,0).rgb);
+        panel=max(diff.r,max(diff.g,diff.b))>=.045;
+    }
+    if(route==3) {
+        float2 at=float2(uv.x,uv.y*atlas.x);
+        panel=artwork.SampleLevel(linearClamp,at,0).a>.1;
+        if(atlas.y>0)
+            panel=panel || artwork.SampleLevel(linearClamp,float2(at.x,at.y+atlas.z),0).a>.1;
+    }
+    float raw=sceneDepth.SampleLevel(pointClamp,uv,0);
+    float z=raw*farZ;
+    bool valid=raw>0 && raw<=1.01 && z>.08 && isfinite(z);
+    uncertain=!panel && (!valid || raw>=.998) ? 1 : 0;
+    float2 hit=uv;
+    float distanceScale=1;
+    if(!panel && valid) {
+        hit=theaterContact(uv,z);
+        // Preserve the exact projected pixel. The emitter additionally
+        // needs the contact's metric range to point at it in both eyes.
+        distanceScale=z/max(shape.y*theaterEye.w,.001);
+    }
+    float3 p=deskPoint(hit);
+    return mul(float4(p.xy,1,p.z),desk)*distanceScale;
+}
+#endif
 struct TheaterVertex {float4 p:SV_Position;float4 surface:TEXCOORD0;};
 TheaterVertex theaterVs(uint id:SV_VertexID) {
     static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
@@ -133,12 +177,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
         float2 uv=.5+now.xy/max(now.w,.08)*float2(.5,-.5);
         bool inside=now.w>.08 && all(uv>-.5) && all(uv<1.5);
         uv=clamp(uv,-.5,1.5);
-        // The world sampler solves src = screen + step * (D/Z - 1).
-        // Invert this at the contact, leaving every glyph in a group at
-        // the same disparity. The captured ink keeps GW2's occlusion.
-        float factor=1-shape.y*theaterEye.w/max(now.w,.08);
-        float2 shifted=uv+stereoStep(uv,deskPoint(uv))*factor;
-        shifted=uv+stereoStep(shifted,deskPoint(shifted))*factor;
+        float2 shifted=theaterContact(uv,now.w);
         float2 target=shifted+(o.uv-at)*(nameLayer<0?1:name.x);
         float3 p=deskPoint(target);
         o.p=inside?mul(float4(p.xy,1,p.z),desk):float4(0,0,-1,1);

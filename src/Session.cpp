@@ -1094,21 +1094,21 @@ struct Runtime {
                         settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
-        bool golden=false;
-#ifdef GW2VR_PANES
-        SheetPointer theaterRay{};
-        if(seated && settings.worldCursor && settings.cursor){
-            float u=frame.info.cursorX,v=frame.info.cursorY;
-            windows.pointer(u,v);
-            theaterRay=sheetPointer(theater.panel,theater.eyes[0],theater.eyes[1],1,u,v,frame.info.pointerPhase);
-            golden=theaterRay.ready();
-        }
-#endif
         bool split=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
         if(seated && !geometrySelected && settings.depthLayout.worldLabels){
             overlay=hud.prepare(ctx.Get(),frame,settings,hudNow,&theater);
             split=overlay.image!=nullptr;
+        }
+#endif
+        bool golden=false;
+#ifdef GW2VR_PANES
+        TheaterRay theaterRay{};
+        if(seated && settings.worldCursor && settings.cursor && project.rayReady()){
+            float u=frame.info.cursorX,v=frame.info.cursorY;
+            const bool menu=windows.pointer(u,v);
+            theaterRay=TheaterRay::pick(theater,frame,u,v,menu,settings.hud,split,split && overlay.displayOnly);
+            golden=theaterRay.ready();
         }
 #endif
         const bool useHistory=!seated && settings.surround && !settings.demo && surroundReady
@@ -1225,9 +1225,9 @@ struct Runtime {
                     project.draw(ctx.Get(),rt,w,h,eye,frame,!split && settings.hud,!separate && !golden && settings.cursor,filled,
                                  theater.aperture,settings.worldScale,theater.center,&theater.panel);
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                    bool desktop=false;
                     if(separate){
-                        const bool desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay)
-                                            && settings.hud;
+                        desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay) && settings.hud;
                         if(desktop)
                             project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
                                          settings.worldScale,theater.center,&theater.panel);
@@ -1242,7 +1242,7 @@ struct Runtime {
 #endif
                     bool needMark=separate;
 #ifdef GW2VR_PANES
-                    if(golden)needMark=!drawPointer(rt,w,h,eye,i,theaterRay);
+                    if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,settings.worldScale,theaterRay,desktop);
 #endif
                     if(needMark && settings.cursor && frame.info.cursorX>=0)
                         project.draw(ctx.Get(),rt,w,h,eye,frame,false,true,false,theater.aperture,
