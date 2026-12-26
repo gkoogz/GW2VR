@@ -567,7 +567,8 @@ void writeTake() {
             for(float v:m.drawn.avatar) std::fprintf(text," %.9g",v);
             for(float v:m.drawn.observer) std::fprintf(text," %.9g",v);
             for(float v:m.drawn.motion) std::fprintf(text," %.9g",v);
-            std::fputc('\n',text);
+            // Format 2. The scene and camera fit belong to this exact pair.
+            std::fprintf(text," 2\n");
         }
         return true;
     });

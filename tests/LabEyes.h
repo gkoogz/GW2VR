@@ -358,6 +358,11 @@ class Eyes {
     }
     float advance_{};
     StereoPacing::Work::Import lastImport_{};
+#ifdef GW2VR_RIG
+    // An import can take several pairs or be refused. Keep the fit that
+    // belongs to the adopted world until that world is actually replaced.
+    vr::scenery::Registration incomingFit_{},drawnFit_{};
+#endif
     double receivedAt_{};
     bool refreshing_{},importedThisFrame_{},deferredToEnd_{};
     // Only the XR thread owns the immediate context. The producer has
@@ -372,6 +377,9 @@ class Eyes {
         building_=batch->sequence;
         const auto received=receivedAt_=monotonicMs();
         lastImport_.evidence=batch->evidence;
+#ifdef GW2VR_RIG
+        incomingFit_=batch->evidence.fit;
+#endif
         if(batch->sealedAt>0 && batch->sealedAt<=batch->readAt &&
            batch->readAt<=batch->publishedAt && batch->publishedAt<=received) {
             lastImport_.fence=float(batch->readAt-batch->sealedAt);
@@ -709,6 +717,9 @@ public:
         recenter();
         observer_={};player_={};nextPlayer_={};offset_={};
         sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
+#ifdef GW2VR_RIG
+        incomingFit_={};drawnFit_={};
+#endif
         deferredToEnd_=false;lastImport_={};gate_.reset();playerPresentation_={};
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
@@ -934,6 +945,9 @@ public:
                     stage(8);
                     if(adopted) {
                         sequence_=building_;stats_=incomingStats_;
+#ifdef GW2VR_RIG
+                        drawnFit_=incomingFit_;
+#endif
                         stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
                         lastImport_.build=buildMs_.load(std::memory_order_relaxed);
@@ -1168,7 +1182,10 @@ public:
         bool complete[2]{}; // no depth means sky, see HudDraw::Scene
     };
 #ifdef GW2VR_RIG
-    const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
+    // shown changes after the right eye. An exact left-eye capture must
+    // take its scene from the pair already prepared for both eyes.
+    unsigned recordedScene() const noexcept {return held_.sequence;}
+    const auto& cameraCheck() const noexcept {return drawnFit_;}
     const auto& motionCheck() const noexcept {return lastImport_.evidence.motion;}
 #endif
     Seat seat() const noexcept {

@@ -1197,7 +1197,7 @@ struct Runtime {
                 std::copy_n(motion,12,drawn.motion);
                 std::copy_n(c.position,3,drawn.camera);std::copy_n(c.front,3,drawn.camera+3);std::copy_n(c.up,3,drawn.camera+6);
                 drawn.camera[9]=c.fov;drawn.camera[10]=c.aspect;
-                drawn.scene=lab::shown.load();
+                drawn.scene=materialEyes.recordedScene();
                 const auto& fit=materialEyes.cameraCheck();
                 const float decided[14]{float(fit.inliers),float(fit.corrected),float(fit.refusal),float(fit.absolute),float(fit.relative),
                     float(fit.conflict+2*fit.withheld),fit.check[0],fit.check[1],fit.check[2],fit.check[3],fit.check[4],fit.check[5],fit.check[6],fit.check[7]};
@@ -1218,7 +1218,7 @@ struct Runtime {
 #ifdef GW2VR_PANES
             safeOrderSample=safeOrderSample && !paneRoom.drawn();
 #endif
-            rig::presented({lateImage.rigBlock(),unsigned(materialEyes.lateTakes-lateBefore),unsigned(lab::shown.load()),
+            rig::presented({lateImage.rigBlock(),unsigned(materialEyes.lateTakes-lateBefore),materialEyes.recordedScene(),
                             unsigned(worldSize.eye[0].width),lateImage.rigElapsed(),safeOrderSample});
 #endif
             lateImage.image(projected[0].taken,unsigned(projected[0].rt.size()));
