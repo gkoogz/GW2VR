@@ -104,7 +104,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
         }
         constexpr unsigned mesh=columns.back();
         const auto& blocks=depth==-2?frame->windows:frame->artwork;
-        const unsigned n=((b-t)*64+h-1)/h;
+        const unsigned n=((b-t)*HudProjection::rows+h-1)/h;
         unsigned top=t;
         for(unsigned i=1;i<=n;i++){
             const unsigned bottom=t+(b-t)*i/n;
@@ -269,15 +269,22 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     frame_=frame;bands_=sizes;panels_=panels;words_=unsigned(quads.size())-panels;return true;
 }
 
-HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const Settings& s,uint64_t now) noexcept {
+HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const Settings& s,uint64_t now,
+                               const Theater* theater) noexcept {
     const auto previous=std::exchange(lastFreshPair_,uint64_t{});
     const auto& hud=sample.hud;
-    if(!c || (!s.gameHud && !s.worldLabels) || !hud || !sample.hudColor || !sample.info.cameraOnly ||
+    const bool enabled=theater?s.hud:s.gameHud;
+    const bool labels=theater?s.depthLayout.worldLabels:s.worldLabels;
+    const float size=theater?s.depthLayout.nameSize:s.nameSize;
+    const bool source=theater ? !sample.info.cameraOnly && sample.info.panel==GamePanel::Ordinary &&
+        theater->aperture.valid() && sample.color && sample.world && sample.depth && sample.info.lens.valid() &&
+        labels : sample.info.cameraOnly;
+    if(!c || (!enabled && !labels) || !hud || !sample.hudColor || !source ||
        hud->extraRows>hud->height || hud->width!=sample.info.width ||
        hud->height!=sample.info.height || !(s.worldScale>0.f) ||
        (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows) ||
        hud->letterWidth>hud->width || (hud->letterRows && hud->letterRows!=HudFrame::pageSide)) {
-        without+=c && (s.gameHud || s.worldLabels) && sample.info.cameraOnly;
+        without+=c && (enabled || labels) && source;
         return {};
     }
     const bool fresh=hud->current(now,sample.info.generation);
@@ -298,15 +305,17 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
            frame_->generation!=hud->generation || frame_->width!=hud->width || frame_->height!=hud->height ||
            hud->time<frame_->time || hud->sequence<frame_->sequence) {++without;return {};}
     }
+    const float aspect=float(hud->width)/hud->height;
+    const auto panel=theater?theater->panel:HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward);
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,s.hudCurve>0)) {++without;return {};}
+        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,panel.curve>0)) {++without;return {};}
     } catch(...) {++without;return {};}
     if(fresh)lastFreshPair_=now;
-    const float aspect=float(hud->width)/hud->height;
-    return {&sample,HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward),
-            s.worldScale,s.gameHud,s.worldLabels,
-            std::isfinite(s.nameSize)?std::clamp(s.nameSize,75.f,200.f)*.01f:1.f,!fresh};
+    Pair result{&sample,panel,s.worldScale,enabled,labels,
+                std::isfinite(size)?std::clamp(size,75.f,200.f)*.01f:1.f,!fresh};
+    result.theater=theater;
+    return result;
 }
 
 bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
@@ -318,21 +327,27 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     p.atlas[0]=frame_->height/rows;
     p.atlas[1]=frame_->extraRows/rows;
     p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
-    bool panel=pair.hud && panels_ && pair.panel.matrix(desk,pair.scale,p.desk);
-    const auto patch=[](const HudPlacement& q) {
-        return Params::Patch{{q.halfWidth,q.halfHeight,q.sine,q.cosine},
-                             {q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,0.f}};
-    };
-    p.panel=patch(pair.panel);
-    p.shape[0]=HudPlacement::flatPivot;
-    p.shape[2]=HudPlacement::distance;p.shape[3]=pair.panel.curve;
-    p.grid[0]=float(columns.back());p.grid[1]=1.f/p.grid[0];
+    const bool valid=p.place(pair.panel,desk,pair.scale,pair.theater?pair.theater->center:nullptr);
+    const bool panel=pair.hud && panels_ && valid;
+    // Name measurements arrive asynchronously. Transform each contact
+    // from its measured camera to this desktop image first. Only then
+    // apply the physical eye baseline, exactly once, on the theater mesh.
+    Eye reference{};
+    if(pair.theater){
+        if(!valid)return false;
+        const auto lens=pair.image->info.lens;
+        reference.left=-lens.tanX;reference.right=lens.tanX;
+        reference.down=-lens.tanY;reference.up=lens.tanY;
+    }
     CameraDelta delta{};
     bool labels=pair.names && words_ && relativeCamera(frame_->camera,anchor,delta) &&
         std::hypot(delta.translation[0],delta.translation[1],delta.translation[2])<80 &&
-        eyePointMatrix({frame_->lens,1,0,.08f},world,p.world,&delta);
+        eyePointMatrix({frame_->lens,1,0,.08f},pair.theater?reference:world,p.world,&delta);
     if(labels){
         p.grid[2]=frame_->lens.tanX;p.grid[3]=frame_->lens.tanY;
+        p.name[0]=pair.nameScale;
+    }
+    if(labels && !pair.theater){
         // Put the shared eye midpoint and world up in the original
         // label camera's axes. Orientation changes must not rotate a
         // label about its contact or change its size on a fixed ray.
@@ -344,7 +359,6 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
             p.observer[i]+=delta.rotation[3*i+j]*(v-delta.translation[j]);
         }
         const auto& c0=frame_->camera;
-        p.name[0]=pair.nameScale;
         p.name[1]=c0.up[2]*c0.front[0]-c0.up[0]*c0.front[2];
         p.name[2]=c0.up[1];p.name[3]=c0.front[1];
         const unsigned mode=lab::nameCover.load();

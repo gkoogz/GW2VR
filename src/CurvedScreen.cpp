@@ -61,8 +61,8 @@ float4 sheetPixel(Point v):SV_Target {
         result=float4(decode(c.rgb),1)*(rim.x*rim.y);
     }
     if(cursor.x>=0) {
-        // The desktop cursor is not part of any game image. A white ring
-        // with a dark outline and a dot on the exact hotspot.
+        // Fallback only. The sheet leaves this disabled when the golden
+        // pointer is drawn from the same physical mouse position.
         float radius=clamp(cursor.w/110,7,20);
         float range=length((v.uv-cursor.xy)*cursor.zw);
         float soft=max(fwidth(range),.75);
@@ -212,7 +212,7 @@ bool CurvedScreen::sheet(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsig
     const float flat[]{q.halfWidth,q.halfHeight,q.sine,q.cosine};
     const float arc[]{q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,q.curve};
     std::copy_n(flat,4,p.flat);std::copy_n(arc,4,p.arc);
-    p.look[0]=std::min(s.opacity,1.f);p.look[1]=s.transparent?1.f:0.f;p.look[2]=HudPlacement::distance;
+    p.look[0]=std::min(s.opacity,1.f);p.look[1]=s.transparent?1.f:0.f;p.look[2]=q.metres;
     p.cursor[0]=cursor?s.cursorX:-1.f;p.cursor[1]=s.cursorY;
     p.cursor[2]=float(s.width);p.cursor[3]=float(s.height);
     begin(c,rt,w,h,p);

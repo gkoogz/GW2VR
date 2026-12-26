@@ -254,9 +254,9 @@ bool orderTrial() {
     const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
                                              L"-"+std::to_wstring(GetTickCount64()));
     if(!fs::create_directory(work)) return false;
-    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.7.once",used=work/"image-order-0.9.51.7.used";
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.8.once",used=work/"image-order-0.9.51.8.used";
     // Never pick up an unclaimed marker for a previous version.
-    const auto old=work/"image-order-0.9.51.6.once";
+    const auto old=work/"image-order-0.9.51.7.once";
     std::ofstream(old,std::ios::trunc).close();
     vr::OrderTrial trial;
     trial.prepare(file);
@@ -301,7 +301,7 @@ bool imageOrder() {
     std::string seen;
     unsigned changes=0,pairs=0;
     for(int window=0;window<96;++window) { // eight minutes in windows of five seconds
-        for(int i=0;i<200;++i) {now+=25;const bool late=order.next(now);if(late!=LateImage::late())return false;order.drawn(late);}
+        for(int i=0;i<200;++i) {now+=25;const bool late=order.next(now);if(late!=LateImage::late())return false;order.drawn(late,i>=7);}
         const auto w=order.take();
         pairs+=w.oldPairs+w.newPairs;changes+=w.changes;
         if(w.oldPairs && w.newPairs && !w.changes)return false;        // a change that nobody could leave out

@@ -34,7 +34,8 @@ public:
                 }
                 letGo();
             }
-            return {true,false,{},was==Owner::Home && active};
+            return {true,false,{},was==Owner::Home && active && mode==Mode::Using &&
+                                  c.focus.serial==homeSerial_[b]};
         }
         if(!active)return {};
         if(mode!=Mode::Using) {                              // on its way. Nothing may hit the wrong window
@@ -57,7 +58,10 @@ public:
         owner_[b]=Owner::Nobody;
         if(waits(c.scene))return {true};                     // nobody may click what he cannot see
         const auto h=hit(c.scene,pointerAt(c.scene,hand_));
-        if(!h)owner_[b]=b<2?Owner::Home:Owner::Nobody;
+        if(!h){
+            owner_[b]=b<2?Owner::Home:Owner::Nobody;
+            homeSerial_[b]=c.focus.serial;
+        }
         else if(!b && !hand_.held) {
             owner_[b]=Owner::Ours;
             hand_.held=h.id;hand_.part=h.part;hand_.u=h.u;hand_.v=h.v;
@@ -75,6 +79,7 @@ public:
 private:
     enum class Owner:uint8_t{Free,Real,Ours,Home,Nobody};    // Free: pressed before we looked
     Owner owner_[4]{};
+    uint32_t homeSerial_[4]{};
     Hand hand_{};
     uint32_t serial_{},count_{0x80000000u};                  // apart from the numbers of the hand in Play
     bool known_{},on_{};

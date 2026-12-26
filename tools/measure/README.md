@@ -2,6 +2,10 @@
 
 Run these commands from the repository root with Python 3.10+ and NumPy. Some of the older image tools also need SciPy and Pillow. Use `python -B tools/measure/test_analysis.py` for the generated samples. Test assets, game logs, headset recordings, shader headers and private machine paths belong outside the repository.
 
+## Return from a desktop window
+
+Run `python -B tools/measure/headset/returns.py STEAM_LOGS_DIR GW2VR.1.log GW2VR.log` with the matching logs. This reads the SteamVR client and system UI logs locally. For each session with game focus returns, it counts outgoing GW2 dashboard requests and interruptions in OpenXR focus within 600 ms. The last column requires both in that order. An interruption must have resumed to count, so rerun after resuming. Closing VR is excluded. Old logs include regular Alt+Tab returns too. Compare with the click counters in the add-on log. Missing records and log rotation can reduce these counts. Coincidence alone cannot establish the cause.
+
 ## Diagnose the right clock
 
 ```text

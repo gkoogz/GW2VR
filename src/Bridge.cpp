@@ -118,7 +118,9 @@ struct Surface {
     }
 };
 
-using Surfaces = std::array<Surface, 3>; // final, pre-HUD, linear depth
+// Theater: final, pre-HUD, linear depth, optional split HUD.
+// True VR: just the pointer depth tile and the split HUD.
+using Surfaces = std::array<Surface, 4>;
 struct Locks {
     Surfaces& planes;
     size_t first=0,acquired=0;
@@ -146,8 +148,8 @@ struct ReadState {
     std::weak_ptr<SharedFrames> generation,other;
     std::weak_ptr<const HudFrame> copiedHud;
     Surfaces input,alternate;
-    std::array<Texture, 3> local;
-    std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
+    std::array<Texture, 4> local;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
 };
 
 void Bridge::onWorld(const good_render::Moment& m,const DrawCamera::Ticket& registration) {
@@ -356,7 +358,9 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         transfer.Format=DXGI_FORMAT_R32_FLOAT;
     }
     const auto& overlay=motion.hud;
-    bool hud=camera && overlay.color && overlay.layout && overlay.layout->current(now,generation_.load()) &&
+    const unsigned uiPlane=camera?1:3;
+    bool hud=stereo && panel==GamePanel::Ordinary && overlay.color && overlay.layout &&
+        overlay.layout->current(now,generation_.load()) &&
         overlay.layout->width==d.Width && overlay.layout->height==d.Height;
     D3D11_TEXTURE2D_DESC ui{};
     if(hud) {
@@ -379,18 +383,18 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
     if (!out || (trim && out->planes[1].tex) || !matches(out->planes[0].tex.Get(), device.Get(), transfer) ||
-        (hud && !matches(out->planes[1].tex.Get(),device.Get(),ui)) ||
+        (hud && !matches(out->planes[uiPlane].tex.Get(),device.Get(),ui)) ||
         (stereo && !camera && (!matches(out->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
                     !matches(out->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
         if(!pending)standby_.reset();
         try {
             auto next = std::make_shared<SharedFrames>();
             next->planes[0].create(device.Get(), transfer);
-            if(hud) next->planes[1].create(device.Get(),ui);
             if (stereo && !camera) {
                 next->planes[1].create(device.Get(), descriptor(world_.Get()));
                 next->planes[2].create(device.Get(), descriptor(depth_.Get()));
             }
+            if(hud)next->planes[uiPlane].create(device.Get(),ui);
             out = std::move(next);
         } catch(const std::exception&) {
             if(!pending)throw;
@@ -416,7 +420,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         ctx->CopyResource(out->planes[2].tex.Get(), depth_.Get());
     }
     if(uploadHud)
-        copyHud(ctx.Get(),out->planes[1].tex.Get(),overlay.color,*overlay.layout);
+        copyHud(ctx.Get(),out->planes[uiPlane].tex.Get(),overlay.color,*overlay.layout);
     out->hud=hud ? overlay.layout:nullptr;
     if(!copies.empty()) ctx->Flush();
     out->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
@@ -478,7 +482,8 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
                               const std::shared_ptr<SharedFrames>& other,
                               ID3D11Device* device,ID3D11DeviceContext* ctx) {
     const bool camera=packet->info.cameraOnly;
-    const bool hud=camera && bool(packet->hud);
+    const unsigned uiPlane=camera?1:3;
+    const bool hud=bool(packet->hud);
     if(camera && !hud && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
                    packet->info.cursorY>=0 && packet->info.cursorY<1)) {
         frame={};
@@ -521,7 +526,7 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     for (size_t i=copies.first;i<copies.last;++i) {
         auto* dst=source_->local[i].Get();
         auto* src=source_->input[i].tex.Get();
-        if(hud && i==1){
+        if(hud && i==uiPlane){
             copyHud(ctx,dst,src,*packet->hud);
             source_->copiedHud=packet->hud;
         } else ctx->CopyResource(dst,src);
@@ -532,7 +537,7 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     frame.world = stereo ? source_->views[1].Get() : nullptr;
     frame.depth = pointer ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
     frame.hud=hud?packet->hud:nullptr;
-    frame.hudColor=hud?source_->views[1].Get():nullptr;
+    frame.hudColor=hud?source_->views[uiPlane].Get():nullptr;
     return true;
 }
 

@@ -170,7 +170,7 @@ void frame(Scene& x,bool bar) {
     MenuWish wish;
     x.menu.icon(x.at,1.11f,x.open,x.s,x.v,wish);
     if(x.quick) x.menu.quick(x.at,x.s,x.v,wish);
-    if(x.monitor) x.menu.monitor(x.at,x.v.perf);
+    if(x.monitor) x.menu.monitor(x.at,x.v.perf,x.s,wish);
     if(x.open) x.menu.window(x.open,x.s,x.v,x.keys,wish);
     ImGui::Render();
 }
@@ -253,6 +253,10 @@ int wmain(int argc,wchar_t** argv) try {
         page("Picture",L"2-picture-light",[&](Scene& x){playing(x);x.s.dynamicLevel=1;});
         page("Picture",L"2-picture-strong",[&](Scene& x){playing(x);x.s.dynamicLevel=3;});
         page("Interface",L"3-interface",playing);
+        page("Interface",L"3-depth",[&](Scene& x){
+            playing(x);x.v.running=0;x.v.perf.trueVr=false;
+            x.s.depthLayout.size=115;x.s.depthLayout.down=-4;x.s.depthLayout.curve=20;
+        });
         page("Interface",L"3-interface-windows",[&](Scene& x){playing(x);x.s.panes=true;});
         page("Interface",L"3-interface-windows-alttab",[&](Scene& x){playing(x);x.s.panes=x.s.paneAltTab=true;x.v.altTab=pane::AltTab::GameReads;});
         page("Mouse",L"4-mouse",playing);
@@ -275,6 +279,17 @@ int wmain(int argc,wchar_t** argv) try {
             shoot(x,L"8-quick-countdown",nullptr,2);
             x.v.countdown=0;x.v.busy=true;x.v.title="Waiting for the world";
             shoot(x,L"8-quick-running",nullptr,2);
+        }
+        // Resize an open, busy menu, including the longest footer. The
+        // screenshot should show the whole shell and the inner scrollbar.
+        for(const auto viewport:{ImVec2{1920,1080},ImVec2{1280,720}}){
+            io.DisplaySize=viewport;
+            page("Interface",viewport.y==1080?L"9-interface-1080p":L"9-interface-720p",[&](Scene& x){
+                playing(x);
+                x.s.performance=x.s.panes=x.s.paneAltTab=true;
+                x.s.iconPlace=2;
+                x.v.altTab=pane::AltTab::GameReads;
+            });
         }
         ImGui::DestroyContext();
     }

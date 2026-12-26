@@ -103,6 +103,20 @@ struct Lease{
 
 struct Source{Latest<Hand> hand;Queue<Event,64> events;};
 
+// A return click belongs to the window that owned the original press.
+// Carry its focus serial across the thread boundary so a delayed release
+// cannot raise the game over a newer window or over a Windows dialog.
+enum class HomeCause:uint32_t{None,Click,Shortcut,Closed};
+struct HomeRequest {
+    HomeCause cause{};
+    uint32_t serial{};
+    explicit operator bool() const noexcept {return cause!=HomeCause::None;}
+    bool current(const Focus& focus) const noexcept {
+        return (cause!=HomeCause::Click && cause!=HomeCause::Closed) ||
+            (focus.mode==Mode::Using && focus.serial==serial);
+    }
+};
+static_assert(std::atomic<HomeRequest>::is_always_lock_free);
 struct Hub{
     Latest<Scene> scene;                   // headset thread
     Source play;                           // game window thread: mouse in Play, keys of a pinned panel
@@ -121,7 +135,16 @@ struct Hub{
     std::atomic<bool> panel{},pinned{};    // open now
     std::atomic<bool> menuOpen{},typing{},exclusive{},probing{}; // game render thread
     std::atomic<bool> keysPrimed{},mousePrimed{},homeKey{};      // input thread
-    std::atomic<bool> homeAsked{};         // input thread -> desk thread: Ctrl+Alt+W
+    std::atomic<HomeRequest> homeAsked{};
+    // Counts only. No window title, process ID, key or pointer position.
+    std::atomic<unsigned> directReturns{},returnFailures{},xrLosses{};
+    std::atomic<uint64_t> lastReturn{};
+    // The runtime can revoke input focus while continuing to display
+    // both eyes. Count a following transition once, without assuming why.
+    void lostXR(uint64_t now) noexcept {
+        const auto when=lastReturn.exchange(0);
+        if(when && now>=when && now-when<=600)++xrLosses;
+    }
     // Game render thread -> headset thread: Ctrl+Alt+W in the game, or the
     // menu button. Opens or closes the pinned panel. Not an Event: that
     // thread may not push into play, whose producer is the window thread.

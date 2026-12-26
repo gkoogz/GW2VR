@@ -9,7 +9,9 @@ struct TransferPlanes {
     constexpr bool empty() const {return first==last;}
 };
 constexpr TransferPlanes transferPlanes(bool camera,bool stereo,bool pointer,bool changeHud) {
-    if(!camera)return {0,stereo?3u:1u};
+    // The theater keeps the original composite for a gap in the
+    // measurements. Plane 3 carries the split HUD only when it changed.
+    if(!camera)return {0,stereo?(changeHud?4u:3u):1u};
     if(changeHud)return {pointer?0u:1u,2};
     return {0,pointer?1u:0u};
 }

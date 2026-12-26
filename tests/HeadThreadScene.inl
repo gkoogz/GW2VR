@@ -220,7 +220,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     frame.init(device,ctx);
     Settings settings;
     settings.staticSource=settings.immersive=true;
-    settings.hud=settings.cursor=settings.worldCursor=settings.gameHud=settings.menus=false;
+    settings.hud=settings.cursor=settings.worldCursor=settings.gameHud=false;
     World world{ctx,frame,frame.sample().info.lens};
     fake::observePixels(look);
     fake::refreshEvery(12);

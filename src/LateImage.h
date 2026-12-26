@@ -98,7 +98,8 @@ public:
     static bool usual() noexcept {late_=false;return false;}
 #ifdef GW2VR_TEST_HANDOFF
     static void forget() noexcept {failed_=false;}
-    // Completed handovers, as opposed to the order requested by next().
+    // Completed handovers of unobscured stereo pairs. Partial transition
+    // blends have different pixels even when the pose is identical.
     inline static std::atomic<unsigned> testEarlyPairs{},testLatePairs{};
 #endif
     // Before each pair of eyes that shows the world. Never inside one. Time in
@@ -155,10 +156,10 @@ public:
         }
         used_[index]=turn_;
     }
-    void drawn(bool late) noexcept {
+    void drawn(bool late,[[maybe_unused]] bool unobscured=true) noexcept {
         ++(late?window_.newPairs:window_.oldPairs);
 #ifdef GW2VR_TEST_HANDOFF
-        ++(late?testLatePairs:testEarlyPairs);
+        if(unobscured)++(late?testLatePairs:testEarlyPairs);
 #endif
     }
     Window take() noexcept {

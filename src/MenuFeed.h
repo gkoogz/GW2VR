@@ -29,6 +29,14 @@ public:
         // Fills everything except the placement. False when there is
         // nothing to draw.
         bool sheet(CurvedScreen::Sheet&) const noexcept;
+        // The same physical hand that ImGui accepted. Never reuse a
+        // hidden sheet's last pixel as a live pointer on another window.
+        bool pointer(float& u,float& v) const noexcept {
+            if(!visible_ || !image_ || !sequence_ || !(cursorX_>=0 && cursorX_<1 && cursorY_>=0 && cursorY_<1))
+                return false;
+            u=cursorX_;v=cursorY_;
+            return true;
+        }
         void reset() noexcept {*this={};}
     private:
         std::weak_ptr<Shared> source_;

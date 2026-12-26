@@ -150,6 +150,7 @@ Settings restored(const Settings& old) {
     s.autoStart=old.autoStart;s.quickMenu=old.quickMenu;
     s.showIcon=old.showIcon;s.iconPlace=old.iconPlace;s.iconSlots=old.iconSlots;
     s.iconX=old.iconX;s.iconY=old.iconY;s.interfaceScale=old.interfaceScale;
+    s.monitorX=old.monitorX;s.monitorY=old.monitorY;
     return s;
 }
 
@@ -164,13 +165,18 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
     const Look look;
     const float em=ImGui::GetFontSize();
     const auto screen=ImGui::GetIO().DisplaySize;
+    const float edge=std::min(12.f,em);
+    const float width=std::max(1.f,std::min(em*33.f,screen.x-2*edge));
+    const float height=std::max(1.f,screen.y-2*edge);
     ImGui::SetNextWindowPos({60.f,90.f},ImGuiCond_FirstUseEver);
-    // As tall as the page needs, so nothing below the menu is hidden.
-    ImGui::SetNextWindowSizeConstraints({em*31.f,0},{em*31.f,std::max(em*20.f,screen.y-40.f)});
+    ImGui::SetNextWindowSizeConstraints({width,0},{width,height});
     if(ImGui::Begin("GW2 VR",&open,ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoCollapse)) {
-        // Keep an old or dragged position reachable after a smaller window.
-        const auto at=ImGui::GetWindowPos();
-        if(at.x>screen.x-em*6 || at.y>screen.y-em*3) ImGui::SetWindowPos({60.f,90.f});
+        // The window can grow downwards on a tab change or be left on a
+        // larger monitor. Keep all four sides reachable, including the X.
+        const auto at=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
+        const ImVec2 within{std::clamp(at.x,edge,std::max(edge,screen.x-size.x-edge)),
+                            std::clamp(at.y,edge,std::max(edge,screen.y-size.y-edge))};
+        if(at.x!=within.x || at.y!=within.y)ImGui::SetWindowPos(within);
         // The bar and its tabs must agree on the padding, or names are cut.
         const ImVec2 tight(std::round(em*.36f),std::round(em*.3f));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,tight);
@@ -178,13 +184,37 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
         ImGui::PopStyleVar();
         if(tabs) {
             bool keysShown=false;
+            unsigned index=0;
             const auto page=[&](const char* name,auto&& body) {
+                auto& previous=pageHeights_[index++];
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,tight);
                 const bool shown=ImGui::BeginTabItem(name);
                 ImGui::PopStyleVar();
                 if(!shown) return;
                 ImGui::Spacing();
-                body();
+                // Each tab owns its scroll offset. Only the options scroll,
+                // leaving the tabs and the same live readings in reach.
+                auto* root=ImGui::GetCurrentWindow();
+                const auto pageId=root->IDStack.back();
+                const float reserve=footerHeight_>0?footerHeight_:em*11.f;
+                const float available=std::max(4*em,height-ImGui::GetCursorPosY()-reserve-
+                    root->WindowPadding.y-ImGui::GetStyle().ItemSpacing.y-2);
+                const float bodyHeight=std::min(available,previous>0?previous:available);
+                if(ImGui::BeginChild("##options",{0,std::floor(bodyHeight)},false,ImGuiWindowFlags_NoBackground)) {
+                    // Keep the existing widget IDs and expanded sections.
+                    ImGui::PushOverrideID(pageId);
+                    ImGui::SetStateStorage(root->DC.StateStorage);
+                    body();
+                    const auto& dc=ImGui::GetCurrentWindow()->DC;
+                    previous=std::ceil(dc.CursorMaxPos.y-dc.CursorStartPos.y)+1;
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
+                const float bottom=ImGui::GetCursorPosY();
+                section("Performance");
+                performance(s,v,out);
+                if(v.saveError)note("Your settings could not be saved.",amber);
+                footerHeight_=ImGui::GetCursorPosY()-bottom;
                 ImGui::EndTabItem();
             };
             page("Start",[&]{start(s,v,out);});
@@ -198,7 +228,6 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
             ImGui::EndTabBar();
             if(!keysShown) closed(hot);
         }
-        if(v.saveError) note("Your settings could not be saved.",amber);
     }
     ImGui::End();
     if(!open) closed(hot);
@@ -240,15 +269,16 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
     out.changed|=check("Start VR when a headset is connected",s.autoStart,
         "Starts the mode you used last, a few seconds after GW2 is open and in front. Stop VR keeps it off until the headset was away.");
     out.changed|=check("Quick menu at character select",s.quickMenu,"A small Start VR button before you enter the world.");
-    section("Performance");
-    performance(s,v,out);
 }
 
 void VrMenu::performance(Settings& s,const MenuView& v,MenuWish& out) {
     const auto& p=v.perf;
     if(!p.valid) note(v.busy ? "Measuring..." : "The numbers appear while VR is running.");
     else {
-        const float at=ImGui::GetFontSize()*8.f;
+        // Leave a visible gutter even at the smallest desktop font, where
+        // the frame padding takes a larger share of a character's width.
+        const float at=std::max(ImGui::GetFontSize()*8.f,ImGui::GetCursorPosX()+
+            ImGui::CalcTextSize("Graphics card").x+ImGui::GetStyle().ItemSpacing.x);
         const auto line=[&](const char* name,bool bad,const char* format,auto... values) {
             ImGui::TextColored(soft,"%s",name);
             ImGui::SameLine(at);
@@ -280,11 +310,11 @@ void VrMenu::performance(Settings& s,const MenuView& v,MenuWish& out) {
         }
     }
     bool numbers=s.performance;
-    if(check("Show these numbers while playing",numbers,"A small line beside the VR icon, on the desktop and in the headset.")) {
+    if(check("Show these numbers while playing",numbers,"Shows the performance display on the desktop and in the headset.")) {
         s.performance=numbers;
-        if(numbers) s.menus=true; // it reaches the headset as an add-on window
         out.changed=true;
     }
+    if(s.performance && s.iconPlace==2)note("Right-drag the floating numbers to move them.");
 }
 
 void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
@@ -310,32 +340,50 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     }
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","At 1.00x one step of your head is one step in the world. Higher makes the world smaller.");
-    if(v.trueVr) out.changed|=check("Smooth character motion",s.smoothMotion,
-        "Fills the time between two poses of the game. Turn it off if weapons or cloth trail behind your character.");
+    if(v.trueVr) {
+        out.changed|=check("Smooth character motion",s.smoothMotion,nullptr);
+        note("Interpolates character poses to greatly increase the framerate of your player character. May cause occasional distortion.");
+    }
 }
 
 void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
-    section("Game HUD",true);
-    out.changed|=check("Show the game HUD",s.gameHud,"Skills, map, chat and windows on a curved sheet in front of you.");
-    if(s.gameHud) {
-        out.changed|=slide("Size",s.hudSize,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",nullptr);
-        out.changed|=slide("Height",s.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down","How far down the skill bar sits. The whole HUD moves with it.");
-        out.changed|=slide("Forward / back",s.hudForward,HudPlacement::nearest,HudPlacement::farthest,"%+.2f m","Slides the whole HUD along the floor. Plus is further away. Its real size and height stay the same. Far away, the mouse cannot aim at the ground close to your character.");
+    const bool theater=v.running>=0 ? v.running==int(Mode::Depth) : s.mode==unsigned(Mode::Depth);
+    auto& depth=s.depthLayout;
+    auto& shown=theater?s.hud:s.gameHud;
+    auto& labels=theater?depth.worldLabels:s.worldLabels;
+    section(theater?"Depth Mode theater":"True VR HUD",true);
+    out.changed|=check("Show the game HUD",shown,"Skills, map, chat and game windows.");
+    // Different IDs prevent a held drag from editing the other layout
+    // if the mode hotkey is used while a slider is active.
+    ImGui::PushID(theater?"Depth":"TrueVR");
+    if(theater || shown) {
+        auto& size=theater?depth.size:s.hudSize;
+        auto& forward=theater?depth.forward:s.hudForward;
+        auto& curve=theater?depth.curve:s.hudCurve;
+        out.changed|=slide("Size",size,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",
+            theater?"Resizes the game and HUD together. At 100% the flat screen fits both eyes.":nullptr);
+        if(theater)
+            out.changed|=slide("Height",depth.down,-Settings::DepthLayout::limit,Settings::DepthLayout::limit,"%+.1f deg",
+                "The center of the screen is at eye level at zero. Negative moves it up, positive moves it down.");
+        else out.changed|=slide("Height",s.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down","How far down the skill bar sits. The whole HUD moves with it.");
+        out.changed|=slide("Forward / back",forward,HudPlacement::nearest,HudPlacement::farthest,"%+.2f m",
+            theater?"Moves the whole theater closer or farther away. Plus is farther away.":
+            "Slides the whole HUD along the floor. Plus is further away. Its real size and height stay the same. Far away, the mouse cannot aim at the ground close to your character.");
+        out.changed|=slide("HUD curvature",curve,0.f,100.f,"%.0f%%",
+            theater?"Curves the screen and HUD together. At 0% the theater is flat.":"0% is a flat HUD.");
         if(ImGui::SmallButton("Reset HUD position")) {
-            s.hudForward=0;
-            s.hudSize=Settings{}.hudSize;
-            s.skillDrop=HudPlacement::defaultDrop;
-            s.hudCurve=HudPlacement::defaultCurve;
+            size=100.f;
+            forward=0;
+            curve=theater?0.f:HudPlacement::defaultCurve;
+            if(theater)depth.down=0;
+            else s.skillDrop=HudPlacement::defaultDrop;
             out.changed=true;
         }
     }
-    out.changed|=check("Names and damage numbers in 3D",s.worldLabels,"Places them at the character instead of on the HUD.");
-    if(s.worldLabels) out.changed|=slide("Name size",s.nameSize,75.f,200.f,"%.0f%%",nullptr);
+    out.changed|=check("Names and damage numbers in 3D",labels,"Places them at the character's depth.");
+    if(labels) out.changed|=slide("Name size",theater?depth.nameSize:s.nameSize,75.f,200.f,"%.0f%%",nullptr);
+    ImGui::PopID();
     section("Extras");
-    if(check("Show add-on windows",s.menus,"Shows this menu and other add-on windows in the headset.")) {
-        if(!s.menus) s.performance=false;
-        out.changed=true;
-    }
     out.changed|=check("Say when the game is not in front",s.focusNotice,
         "Shows a message in the headset when another window has the keyboard and the game stops listening.");
     out.changed|=check("Show the VR notice on the monitor",s.flatNotice,
@@ -370,6 +418,7 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     section("Keyboard camera");
     out.changed|=check("Show my keyboard (experimental)",s.keyboard,
         "Opens a window below the skill bar to the headset's own cameras. Recenter while facing your desk.");
+    note("Passthrough opens a window onto your real keyboard. You can move the opening, but the keyboard stays where it is on your desk.");
     if(s.keyboard && v.busy && v.state.projected && !v.state.passthrough)
         note("The headset does not offer its cameras to games right now. On Steam Frame this needs SteamOS 0.5.8 and a matching SteamVR, both from the beta channel.");
     else if(s.keyboard) {
@@ -493,7 +542,11 @@ void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
         const bool listens=waiting_==i;
         const auto label=(listens ? std::string("Press a key...") : Hotkeys::name(key))+"##key";
         ImGui::PushStyleColor(ImGuiCol_Text,listens ? amber : key ? ink : soft);
-        if(wide(label.c_str(),listens,{em*10.5f,0})) {
+        const auto& style=ImGui::GetStyle();
+        const float buttons=ImGui::CalcTextSize("Clear").x+ImGui::CalcTextSize("Default").x+
+                            4*style.FramePadding.x+2*style.ItemSpacing.x+2;
+        const float space=std::clamp(ImGui::GetContentRegionAvail().x-buttons,em*4.f,em*10.5f);
+        if(wide(label.c_str(),listens,{space,0})) {
             if(listens) {hot.ignore();waiting_=-1;}
             else {hot.listen();waiting_=i;waitUntil_=now+8000;clash_=-1;keyNote_=nullptr;}
         }
@@ -565,7 +618,6 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
         out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");
         out.changed|=check("Smooth edges",s.smoothEdges,"Softens jagged edges of the world, like the game's own anti-aliasing.");
-        out.changed|=slide("HUD curvature",s.hudCurve,0.f,100.f,"%.0f%%","0% is a flat HUD.");
     }
     if(group("Flat game screen")) {
         const auto& key=s.keys[size_t(KeyAction::FullScreen)];
@@ -705,7 +757,6 @@ void VrMenu::icon(const IconRect& at,float scale,bool open,Settings& s,const Men
             if(v.busy && ImGui::MenuItem("Recenter")) out.recenter=true;
             if(ImGui::MenuItem("Performance display",nullptr,s.performance)) {
                 s.performance=!s.performance;
-                if(s.performance) s.menus=true;
                 out.changed=true;
             }
             ImGui::Separator();
@@ -782,16 +833,40 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
     ImGui::End();
 }
 
-void VrMenu::monitor(const IconRect& at,const PerfView& p) {
+void VrMenu::monitor(const IconRect& at,const PerfView& p,Settings& s,MenuWish& out) {
     const Look look;
     const float em=ImGui::GetFontSize();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(std::round(em*.45f),std::round(em*.2f)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(std::round(em*.5f),1.f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize,ImVec2(1,1));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,0.f);
-    ImGui::SetNextWindowPos({at.right()+4.f,at.y});
+    const auto& io=ImGui::GetIO();
+    const bool movable=s.iconPlace==2;
+    const bool placed=movable && s.monitorX>=0 && s.monitorY>=0;
+    const auto pad=ImGui::GetStyle().WindowPadding;
+    const ImVec2 size{std::ceil(em*19.f+2*pad.x),std::ceil(2*ImGui::GetTextLineHeight()+1+2*pad.y)};
+    const float dx=std::max(0.f,io.DisplaySize.x-size.x),dy=std::max(0.f,io.DisplaySize.y-size.y);
+    const float beside=at.right()+4.f<=dx ? at.right()+4.f : at.x-size.x-4.f;
+    const ImVec2 pos{placed?dx*s.monitorX:std::clamp(beside,0.f,dx),placed?dy*s.monitorY:std::clamp(at.y,0.f,dy)};
+    ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(size);
     ImGui::SetNextWindowBgAlpha(.62f);
-    if(ImGui::Begin("##GW2VRMonitor",nullptr,quiet|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoInputs)) {
+    if(ImGui::Begin("##GW2VRMonitor",nullptr,quiet|(movable?0:ImGuiWindowFlags_NoInputs))) {
+        if(movable) {
+            const auto start=ImGui::GetCursorPos();
+            ImGui::SetCursorPos({0,0});
+            ImGui::InvisibleButton("##MoveNumbers",size,ImGuiButtonFlags_MouseButtonRight);
+            if(ImGui::IsItemActivated()){
+                monitorGrabX_=io.MousePos.x-pos.x;
+                monitorGrabY_=io.MousePos.y-pos.y;
+            }
+            if(ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Right) && ImGui::IsMousePosValid()){
+                s.monitorX=std::clamp((io.MousePos.x-monitorGrabX_)/std::max(dx,1.f),0.f,1.f);
+                s.monitorY=std::clamp((io.MousePos.y-monitorGrabY_)/std::max(dy,1.f),0.f,1.f);
+                out.changed=true;
+            }
+            ImGui::SetCursorPos(start);
+        }
         // Fixed columns, so the window keeps its size while numbers change.
         const auto cell=[&](float x,const char* name,bool bad,const char* format,auto... values) {
             if(x>0) ImGui::SameLine(x);

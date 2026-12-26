@@ -55,8 +55,7 @@ public:
     void icon(const IconRect&,float scale,bool open,Settings&,const MenuView&,MenuWish&);
     // Under the icon. Never takes the keyboard.
     void quick(const IconRect&,const Settings&,const MenuView&,MenuWish&);
-    // Beside the icon. Lets the mouse through.
-    void monitor(const IconRect&,const PerfView&);
+    void monitor(const IconRect&,const PerfView&,Settings&,MenuWish&);
     // The bar of another add-on host that shares our ImGui. Unknown when it
     // has none here: it is absent, or it draws with its own copy.
     enum class Bar { Unknown, Hidden, Shown };
@@ -75,6 +74,8 @@ private:
     void advanced(Settings&,const MenuView&,MenuWish&);
     void performance(Settings&,const MenuView&,MenuWish&);
     EyeResolutionControl resolution_;
+    float footerHeight_{},monitorGrabX_{},monitorGrabY_{};
+    float pageHeights_[6]{};
     bool quickClosed_{},dragged_{};
     int waiting_{-1}; // KeyAction that listens for a key
     uint64_t waitUntil_{};

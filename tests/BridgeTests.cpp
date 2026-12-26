@@ -424,6 +424,8 @@ int main(int argc,char** argv) try {
         auto cursor=transferPlanes(true,true,true,false);
         auto both=transferPlanes(true,true,true,true);
         auto depth=transferPlanes(false,true,false,false);
+        expect(transferPlanes(false,true,false,true).last==4 && transferPlanes(false,false,false,true).last==1,
+               "Split theater and flat overlay share different planes");
         auto flat=transferPlanes(false,false,false,false);
         expect(ui.first==1 && ui.last==2 && cursor.first==0 && cursor.last==1 &&
                both.first==0 && both.last==2 && depth.first==0 && depth.last==3 &&
@@ -784,6 +786,24 @@ int main(int argc,char** argv) try {
         take();
         expect(!xr.frame.info.cameraOnly && xr.frame.color && xr.frame.world && xr.frame.depth &&
                other.read(xr.frame.depth.Get())==0x3f000000u,"Depth mode lost the full packet");
+        // Both modes use the same HUD artwork. The theater still needs all
+        // three original surfaces, even on an unchanged UI or a dropped UI.
+        ui.nativePair=false;ui.hud={ink.Get(),hud};
+        const auto shade=other.read(xr.frame.world.Get());
+        const auto whole=other.read(xr.frame.color.Get());
+        for(unsigned i=0;i<3;++i){
+            ui.hud.layout=i==2?nullptr:hud;
+            hud->time=GetTickCount64();
+            cameraFeed.onWorld(m);
+            expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Disabled,false,{},ui),"Theater transfer");
+            take();
+            expect(!xr.frame.info.cameraOnly && other.read(xr.frame.color.Get())==whole &&
+                other.read(xr.frame.world.Get())==shade && other.read(xr.frame.depth.Get())==0x3f000000u,
+                "A theater UI upload replaced the world, game or depth plane");
+            if(i<2)expect(xr.frame.hud==hud && xr.frame.hudColor &&
+                other.read(xr.frame.hudColor.Get(),639,479)==0xAA115577,"Theater lost the split HUD");
+            else expect(!xr.frame.hud && !xr.frame.hudColor,"A missing theater layout kept stale names");
+        }
         const UINT old=0x3f000000u;
         game.ctx->UpdateSubresource(depth.Get(),0,&box,&old,4,0);
     }

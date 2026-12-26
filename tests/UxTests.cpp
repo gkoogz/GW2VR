@@ -9,6 +9,7 @@
 #include "IconPlace.h"
 #include "PerfMonitor.h"
 #include "VrMenu.h"
+#include "panes/InputThread.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <cmath>
@@ -375,7 +376,7 @@ struct Desk {
     MenuWish wish;
     bool open=true;
     IconRect iconAt{0,33,38,38};
-    bool quick{};
+    bool quick{},floating{};
     Desk() {
         ImGui::CreateContext();
         auto& io=ImGui::GetIO();
@@ -390,6 +391,7 @@ struct Desk {
         wish={};
         ImGui::NewFrame();
         menu.icon(iconAt,1.11f,open,s,v,wish);
+        if(floating)menu.monitor(iconAt,v.perf,s,wish);
         if(quick) menu.quick(iconAt,s,v,wish);
         if(open) menu.window(open,s,v,keys,wish);else menu.closed(keys);
         ImGui::Render();
@@ -425,14 +427,91 @@ struct Desk {
     }
     void tab(const char* name) {click("GW2 VR",{"##Tabs",name});frame();}
 };
+void menuBounds() {
+    Desk d;
+    d.v.busy=d.v.served=d.v.state.projected=d.v.state.passthrough=true;
+    d.v.running=1;d.v.title="True VR Orbit is on";
+    d.v.perf={true,true,true,true,77,80,23,58,14.7f,12.5f,173,1848,3072,PerfView::Hint::Heavy};
+    d.s.keyboard=d.s.panes=d.s.paneAltTab=d.s.performance=true;d.s.iconPlace=2;
+    d.v.altTab=pane::AltTab::GameReads;
+    auto* root=ImGui::FindWindowByName("GW2 VR");
+    auto& io=ImGui::GetIO();
+    for(const auto screen:{ImVec2{1920,1080},ImVec2{1366,768},ImVec2{1280,720},ImVec2{1024,768}}){
+        io.DisplaySize=screen;
+        for(float scale:{1.f,1.5f,2.f}){
+            io.FontGlobalScale=scale;
+            ImGui::SetWindowPos(root,{screen.x-24,screen.y-28});
+            float footer=-1;
+            for(const auto name:{"Start","Picture","Interface","Mouse","Keys","Advanced"}){
+                auto* tabs=ImGui::GetCurrentContext()->TabBars.GetByKey(ImHashStr("##Tabs",0,root->ID));
+                tabs->NextSelectedTabId=ImHashStr(name,0,tabs->ID);
+                for(int n=0;n<6;++n)d.frame();
+                require(root->Pos.x>=0 && root->Pos.y>=0 && root->Pos.x+root->Size.x<=screen.x &&
+                    root->Pos.y+root->Size.y<=screen.y,"Settings escaped the screen");
+                ImGuiWindow* body=nullptr;
+                for(auto* child:ImGui::GetCurrentContext()->Windows)
+                    if(child->Active && child->ParentWindow==root && (child->Flags&ImGuiWindowFlags_ChildWindow))body=child;
+                require(body && body->Size.y>0,"Missing scrolling settings area");
+                const auto gap=root->Pos.y+root->Size.y-body->Pos.y-body->Size.y;
+                if(root->ScrollMax.y>1 || root->ScrollbarX || body->ScrollMax.x>2 ||
+                    (footer>0 && std::abs(gap-footer)>2))
+                    std::fprintf(stderr,"%s %.0fx%.0f @%.2f root scroll=%.0f options X=%.0f footer=%.0f wanted=%.0f\n",
+                        name,screen.x,screen.y,scale,root->ScrollMax.y,body->ScrollMax.x,gap,footer);
+                require(root->ScrollMax.y<=1 && !root->ScrollbarX,"Tabs or performance display can scroll off the screen");
+                require(body->ScrollMax.x<=2,"A control was cut off horizontally");
+                require(gap>60 && (footer<0 || std::abs(gap-footer)<=2),"Different footer on another page");
+                footer=gap;
+                if(!std::strcmp(name,"Interface") && screen.y<=768 && scale>=1.5f) {
+                    require(body->ScrollMax.y>0,"Long list did not scroll");
+                    io.MousePos={body->Pos.x+20,body->Pos.y+20};
+                    ImGui::SetScrollY(body,0);d.frame();
+                    io.MouseWheel=-2;d.frame();d.frame();
+                    require(body->Scroll.y>0 && root->Scroll.y==0,"Wheel did not reach the settings body");
+                    for(int n=0;n<4;++n){io.MouseWheel=-100;d.frame();}
+                    d.frame();
+                    if(std::abs(body->Scroll.y-body->ScrollMax.y)>=2)
+                        std::fprintf(stderr,"%.0fx%.0f @%.2f Scroll %.1f of %.1f\n",screen.x,screen.y,scale,body->Scroll.y,body->ScrollMax.y);
+                    require(std::abs(body->Scroll.y-body->ScrollMax.y)<2,"Last option isn't reachable");
+                    io.MousePos={-1,-1};
+                }
+            }
+        }
+    }
+}
+void dragNumbers() {
+    Desk d;
+    d.open=false;d.floating=true;d.s.iconPlace=2;
+    auto& io=ImGui::GetIO();
+    d.frame();d.frame();
+    auto* numbers=ImGui::FindWindowByName("##GW2VRMonitor");
+    require(numbers && numbers->Active,"Missing floating numbers");
+    const auto start=numbers->Pos;
+    io.MousePos={start.x+23,start.y+10};d.frame();
+    io.MouseDown[1]=true;d.frame();
+    io.MousePos={1093,631};d.frame();
+    require(d.wish.changed,"Right dragging the numbers didn't save their new home");
+    io.MouseDown[1]=false;d.frame();d.frame();
+    require(std::abs(numbers->Pos.x-1070)<2 && std::abs(numbers->Pos.y-621)<2,"Numbers jumped away from the grab point");
+    const auto x=d.s.monitorX,y=d.s.monitorY;
+    io.DisplaySize={1280,720};d.frame();d.frame();
+    require(std::abs(numbers->Pos.x-x*(1280-numbers->Size.x))<2 &&
+            std::abs(numbers->Pos.y-y*(720-numbers->Size.y))<2,"Numbers lost their position on resize");
+    d.s.iconPlace=0;d.frame();
+    require(numbers->Flags&ImGuiWindowFlags_NoInputs,"Automatic position blocked the game");
+    d.s.iconPlace=2;d.frame();
+    io.MousePos={numbers->Pos.x+20,numbers->Pos.y+5};d.frame();
+    io.MouseDown[1]=true;d.frame();io.MousePos={2200,1400};d.frame();
+    io.MouseDown[1]=false;d.frame();d.frame();
+    require(d.s.monitorX==1 && d.s.monitorY==1 && numbers->Pos.x+numbers->Size.x<=1280 &&
+        numbers->Pos.y+numbers->Size.y<=720,"Right drag can strand the floating window");
+}
 void menu() {
     Desk d;
     require(d.click("GW2 VR",{"##Tabs","Start","True VR Orbit"}).mode==1 && d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==0,"Mode buttons");
     d.click("GW2 VR",{"##Tabs","Start","Start VR when a headset is connected"});
     require(d.s.autoStart,"Automatic start");
-    d.s.menus=false;
     d.click("GW2 VR",{"##Tabs","Start","Show these numbers while playing"});
-    require(d.s.performance && d.s.menus,"The numbers need the add-on windows in the headset");
+    require(d.s.performance,"Performance display");
     d.v.busy=true;d.frame();
     require(d.click("GW2 VR",{"##Tabs","Start","Stop VR"}).stop && d.click("GW2 VR",{"##Tabs","Start","Recenter"}).recenter,"Running VR");
     d.v.busy=false;
@@ -444,6 +523,27 @@ void menu() {
         require(&d.s.level()==&DynamicLevel::of(level),"The menu and the eye pass must mean the same level");
     }
     d.tab("Interface");
+    require(!d.seen("GW2 VR",{"##Tabs","Interface","Show add-on windows"}),"The removed switch is still present");
+    d.v.running=1;d.s.mode=0;d.frame();
+    d.click("GW2 VR",{"##Tabs","Interface","TrueVR","HUD curvature","##value"});
+    const float curve=d.s.hudCurve;
+    require(curve!=HudPlacement::defaultCurve && !d.s.depthLayout.curve,"Editing the live Orbit HUD affected Depth");
+    d.v.running=0;d.s.mode=2;d.frame();
+    d.click("GW2 VR",{"##Tabs","Interface","Show the game HUD"});
+    require(!d.s.hud && d.s.gameHud,"Theater toggle changed True VR");
+    for(const auto label:{"Size","Height","Forward / back","HUD curvature","Name size"})
+        d.click("GW2 VR",{"##Tabs","Interface","Depth",label,"##value"});
+    const auto edited=d.s.depthLayout;
+    require(edited.size<100 && edited.down<0 && edited.forward<0 && edited.curve<5 && edited.nameSize<100 &&
+        d.s.hudSize==100 && d.s.hudCurve==curve && d.s.nameSize==100,"Depth controls must remain independent even without the game HUD");
+    d.v.running=2;d.frame();
+    d.click("GW2 VR",{"##Tabs","Interface","TrueVR","Reset HUD position"});
+    require(d.s.hudCurve==HudPlacement::defaultCurve && d.s.depthLayout.size==edited.size,"Fixed and Orbit must share just their own HUD");
+    d.v.running=-1;d.s.mode=0;d.frame();
+    d.click("GW2 VR",{"##Tabs","Interface","Depth","Reset HUD position"});
+    require(d.s.depthLayout.size==100 && d.s.depthLayout.down==0 && d.s.depthLayout.curve==0 &&
+        d.s.depthLayout.forward==0 && d.s.depthLayout.nameSize==edited.nameSize,"Stopped mode reset changed unrelated settings");
+    d.s.mode=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});
     require(!d.s.focusNotice,"Focus notice");
     // Windows of the PC: off, and nothing more to see until they are on.
@@ -589,6 +689,8 @@ int main() {
     monitor();
     defaults();
     menu();
+    menuBounds();
+    dragNumbers();
     card();
     std::puts("PASS: icon, keys, phase, automatic start, headset watch, numbers and menu.");
 }

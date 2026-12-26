@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.51.7** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release517.md) · [Download 0.9.51.7](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.7)
+**0.9.51.8** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release518.md) · [Download 0.9.51.8](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.8)
 
 **Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
@@ -20,13 +20,13 @@ Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. T
 
 | Mode | What you see |
 | --- | --- |
-| **Depth** | A stationary screen with the game and HUD. Depth from the game produces stereo. Mouse turns move the world inside the screen. |
+| **Depth** | A stationary theater with adjustable size, position and curvature. Depth from the game produces stereo for the world and supported labels. Mouse turns move the world inside the screen. |
 | **True VR Orbit** | A separate view for each eye, with head tracking, a seated HUD and experimental 3D labels. The camera uses GW2's own distance and shoulder offset and moves around your character as you look around. |
 | **True VR Fixed** | The same view, always from behind your character. Scroll over the game to set your distance. Height adjusts automatically. |
 
 **Start VR when a headset is connected** is off by default. When it is on, VR starts in the last mode a few seconds after GW2 is open and in front. **Stop VR** keeps it off until the headset was away. The add-on recognizes a headset by the running SteamVR compositor. With other OpenXR runtimes it may make only a single attempt.
 
-**Interface** holds HUD size, height and name size. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. **Ctrl+Alt+B** shows the full game screen when you need a large window. **Keys** changes every shortcut. Side mouse buttons work too.
+**Interface** holds size, height, distance, curvature and name size. Depth and True VR remember their layouts separately. Each tab keeps the same performance readout at the bottom while you scroll. **Ctrl+Alt+C** recenters the HUD while you face the keyboard. **Ctrl+Alt+B** shows the full game screen when you need a large window. **Keys** changes every shortcut. Side mouse buttons work too.
 
 **Picture** sets the eye image size, from 50% to 200% or as a width in pixels. **Dynamic resolution** below it has four choices: none, light, medium and strong. Each gives up more for speed than the one before: a smaller world while the graphics card falls behind, then also a larger share of the card left to the game, black corners in each eye and, at strong, no edge smoothing. The grey text under the dropdown says what the chosen one gives up, and [the table](docs/Interface.md#dynamic-resolution) has the details. Menus, text and pointer keep the chosen size. [Steam Frame sizing](docs/SteamFrame.md#choose-the-eye-image-size) explains the live numbers.
 

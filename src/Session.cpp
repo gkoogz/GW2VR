@@ -327,8 +327,39 @@ struct Runtime {
     HudPlacement paneHud{};
     HudPlacement::Point paneEmitter{};
     float panePhase{},gameAspect=16.f/9;
+    // State shared by both eyes. A physical mouse may belong to ImGui
+    // even without a desktop window open or a registered terrain pick.
+    struct SheetPointer {
+        pane::Sight sight{};
+        HudPlacement::Point emitter{};
+        float range{},halfIpd{},scale{1},phase{};
+        bool ready() const noexcept {return range>.01f;}
+    } menuRay;
+    SheetPointer sheetPointer(const HudPlacement& panel,const Eye& left,const Eye& right,
+                              float scale,float u,float v,float phase) const noexcept {
+        SheetPointer at{};
+        if(!paneTools || !(u>=0 && u<1 && v>=0 && v<1 && panel.halfWidth>0))return at;
+        const auto head=pane::View::from(left,right,scale,projected[0].width);
+        if(!head.valid())return at;
+        auto to=panel.point(u,v);
+        to.z+=panel.forward;
+        at.sight.from=head.at;
+        const pane::Point ray{to.x-head.at.x,to.y-head.at.y,to.z-head.at.z};
+        at.range=std::hypot(ray.x,ray.y,ray.z);
+        pane::direction(ray,at.sight.yaw,at.sight.pitch);
+        at.emitter=LitStereo::surfaceEmitter(panel,head,at.sight,at.range);
+        const auto a=left.position,b=right.position;
+        at.halfIpd=.5f*std::hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
+        at.scale=scale;at.phase=phase;
+        return at;
+    }
+    bool drawPointer(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& eye,unsigned i,
+                     const SheetPointer& at) {
+        return at.ready() && paneTools && paneTools->pointer.surfacePointer(ctx.Get(),rt,w,h,eye,
+            i?at.halfIpd:-at.halfIpd,at.scale,at.sight,at.range,at.phase,0,at.emitter);
+    }
     void preparePanes(const Settings& s) {
-        if(!s.panes || !s.immersive || s.demo || paneTools || paneRoom.report().failed)return;
+        if((!s.panes && !s.worldCursor) || !s.immersive || s.demo || paneTools || paneRoom.report().failed)return;
         if(!paneToolsSoon.valid()) {
             // Compiling takes a while. Never do it on this thread.
             paneToolsSoon=std::async(std::launch::async,[device=ComPtr<ID3D11Device>(device)] {
@@ -346,19 +377,26 @@ struct Runtime {
     // live: the game's frame while its world is on display, with the pointer
     // where the hand is now.
     void stepRoom(const Eye& left,const Eye& right,const Settings& s,XrTime when,VrStage::View stage,const FrameInfo* live) {
-        if(!paneTools || !s.panes)return;
+        menuRay={};
+        if(!paneTools)return;
         paneHud=HudPlacement::fit(gameAspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward);
+        panePhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         pane::PaneRoom::Pair p;
         p.left=&left;p.right=&right;p.settings=&s;p.hud=paneHud;p.eyeWidth=projected[0].width;
         p.display=when;p.now=GetTickCount64();
         p.pointer=live && s.worldCursor && !stage.covered();
-        p.menus=live && s.menus && !stage.covered();
-        if(p.pointer && live->mapped && live->grid) {p.gold=true;p.u=live->grid.x;p.v=live->grid.y;}
+        p.menus=live && !stage.covered();
+        if(p.pointer && windows.pointer(p.u,p.v)){
+            p.gold=p.menuHand=true;
+            menuRay=sheetPointer(paneHud,left,right,s.worldScale,p.u,p.v,panePhase);
+        } else if(p.pointer && live->mapped && live->grid) {
+            p.gold=true;p.u=live->grid.x;p.v=live->grid.y;
+        }
+        if(!s.panes)return;
         p.notice=notice.visible() && !notice.picture().hung; // the quiet line is no reason to refuse the cards
         p.ease=world?headPace.ease():0;p.adapter=adapter;
         p.device=device.Get();p.ctx=ctx.Get();
         paneRoom.update(p);
-        panePhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         if(const auto& at=paneRoom.pointer();at.on)
             paneEmitter=LitStereo::surfaceEmitter(paneHud,pane::View::from(left,right,s.worldScale,p.eyeWidth),at.sight,at.range);
         if(paneRoom.drawn())StereoGpuTime::mark(GpuParts::windows);
@@ -649,6 +687,9 @@ struct Runtime {
         if(menus && stage.pane<1 && windows.sheet(sheet)) {
             place();
             sheet.opacity=1-stage.pane;
+#ifdef GW2VR_PANES
+            if(paneRoom.pointer().on || menuRay.ready())sheet.cursorX=sheet.cursorY=-1;
+#endif
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
         }
         screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
@@ -800,7 +841,7 @@ struct Runtime {
         worldSize=pair->size;
         gpuTime.start(ctx.Get(),frame.info.generation,0,now);
         stepRoom(desk[0],desk[1],settings,when,stage,&pointer.info);
-        const auto* aimed=settings.worldCursor && !paneRoom.pointer().on?&pointer:nullptr;
+        const auto* aimed=settings.worldCursor && !menuRay.ready() && !paneRoom.pointer().on?&pointer:nullptr;
         for(unsigned i=0;i<2;++i) {
             auto& target=projected[i];
             const unsigned w=target.width,h=target.height;
@@ -811,12 +852,13 @@ struct Runtime {
                 const bool late=paneRoom.drawn();
                 const bool shown=headView.front(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],hud,overlay,aimed,
                                                 side,settings.worldScale,now,late);
-                if(late)drawRoom(rt,w,h,desk[i],settings,stage,settings.menus,side,[&] {
+                if(late)drawRoom(rt,w,h,desk[i],settings,stage,true,side,[&] {
                     headView.point(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],overlay,aimed,side,settings.worldScale,now,shown,true);
                 });
                 else {
-                    foreground(rt,w,h,desk[i],settings,stage,settings.menus);
+                    foreground(rt,w,h,desk[i],settings,stage,true);
                     openDesk(rt,w,h,desk[i],settings);
+                    drawPointer(rt,w,h,desk[i],i,menuRay);
                 }
                 drawNotice(rt,w,h,desk[i],settings);
             });
@@ -946,7 +988,8 @@ struct Runtime {
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
                                                   settings.cameraOrigin,geometrySelected);
 #endif
-        if(!inspecting)hud.interrupt();
+        if(!inspecting && (geometrySelected || !settings.depthLayout.worldLabels ||
+                           settings.demo || !frame.hud))hud.interrupt();
         const auto hudNow=GetTickCount64();
         auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,hudNow) : HudDraw::Pair{};
 #ifdef GW2VR_TEST_DELAY
@@ -1048,9 +1091,26 @@ struct Runtime {
         // Live Depth has its own stable frame independent of desk rotation.
         if(!inspecting && !settings.demo && frame.info.height)
             theater.fit(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),
-                        settings.worldScale,float(frame.info.width)/frame.info.height);
+                        settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
+        bool golden=false;
+#ifdef GW2VR_PANES
+        SheetPointer theaterRay{};
+        if(seated && settings.worldCursor && settings.cursor){
+            float u=frame.info.cursorX,v=frame.info.cursorY;
+            windows.pointer(u,v);
+            theaterRay=sheetPointer(theater.panel,theater.eyes[0],theater.eyes[1],1,u,v,frame.info.pointerPhase);
+            golden=theaterRay.ready();
+        }
+#endif
+        bool split=false;
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+        if(seated && !geometrySelected && settings.depthLayout.worldLabels){
+            overlay=hud.prepare(ctx.Get(),frame,settings,hudNow,&theater);
+            split=overlay.image!=nullptr;
+        }
+#endif
         const bool useHistory=!seated && settings.surround && !settings.demo && surroundReady
 #ifdef GW2VR_SIM
             && diagnostic<0
@@ -1131,7 +1191,7 @@ struct Runtime {
                         materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aimed,side,&hud,&overlay,&recordedEye,settings.worldScale,
                                           scaled?sceneBuffer.get(i):WorldSurface::Target{},&shown);
                         if(taken)rt=taken();
-                        drawRoom(rt,w,h,recordedEye,settings,stage,settings.menus,side,[&] {
+                        drawRoom(rt,w,h,recordedEye,settings,stage,true,side,[&] {
                             materialEyes.point(ctx.Get(),rt,w,h,materialEyes.placed(i),i,aimed,side,&overlay,&recordedEye,
                                                settings.worldScale,shown,true);
                         });
@@ -1139,12 +1199,19 @@ struct Runtime {
                         return;
                     }
 #endif
-                    materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,settings.worldCursor ? &pointer : nullptr,
+                    bool aim=settings.worldCursor;
+#ifdef GW2VR_PANES
+                    aim=aim && !menuRay.ready();
+#endif
+                    materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aim ? &pointer : nullptr,
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     if(taken)rt=taken();
-                    foreground(rt,w,h,recordedEye,settings,stage,settings.menus);
+                    foreground(rt,w,h,recordedEye,settings,stage,true);
                     openDesk(rt,w,h,recordedEye,settings);
+#ifdef GW2VR_PANES
+                    drawPointer(rt,w,h,recordedEye,i,menuRay);
+#endif
                     drawNotice(rt,w,h,recordedEye,settings);
                     return;
                 }
@@ -1152,8 +1219,34 @@ struct Runtime {
                 if (settings.demo) scene.draw(ctx.Get(), rt, w, h, eye);
                 else {
                     const bool filled=useHistory && surround.draw(ctx.Get(),rt,w,h,eye,frame,now);
-                    project.draw(ctx.Get(), rt, w, h, eye, frame, settings.hud, settings.cursor,filled,
-                                 theater.aperture,settings.worldScale,theater.center);
+                    // A complete, matching UI packet replaces the desktop
+                    // difference mask. Never draw both copies of a name.
+                    const bool separate=split || (seated && !settings.hud);
+                    project.draw(ctx.Get(),rt,w,h,eye,frame,!split && settings.hud,!separate && !golden && settings.cursor,filled,
+                                 theater.aperture,settings.worldScale,theater.center,&theater.panel);
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                    if(separate){
+                        const bool desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay)
+                                            && settings.hud;
+                        if(desktop)
+                            project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
+                                         settings.worldScale,theater.center,&theater.panel);
+                        CurvedScreen::Sheet sheet;
+                        if(!desktop && windows.sheet(sheet) && screen.init(device.Get())){
+                            sheet.panel=theater.panel;
+                            sheet.scale=1;
+                            sheet.cursorX=sheet.cursorY=-1;
+                            screen.sheet(ctx.Get(),rt,w,h,eye,sheet);
+                        }
+                    }
+#endif
+                    bool needMark=separate;
+#ifdef GW2VR_PANES
+                    if(golden)needMark=!drawPointer(rt,w,h,eye,i,theaterRay);
+#endif
+                    if(needMark && settings.cursor && frame.info.cursorX>=0)
+                        project.draw(ctx.Get(),rt,w,h,eye,frame,false,true,false,theater.aperture,
+                                     settings.worldScale,theater.center,&theater.panel,true);
 #ifdef GW2VR_EYE_AUDIT
                     if(seated && settings.hud && settings.cursor)
                         theaterAudit.theater(ctx.Get(),rt,i,frame.info,eye,theater.aperture);
@@ -1172,7 +1265,7 @@ struct Runtime {
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         gpuTime.finish(ctx.Get());
         if(ownWorldShown) {
-            lateImage.drawn(materialEyes.lateTakes-lateBefore==2);
+            lateImage.drawn(materialEyes.lateTakes-lateBefore==2,!stage.covered());
             lateImage.image(projected[0].taken,unsigned(projected[0].rt.size()));
         }
 #endif
@@ -1294,6 +1387,9 @@ void Session::run(LUID adapter) {
 #endif
         message("Waiting for headset...");
         bool running = false, closing = false, done = false, presenting = false;
+#ifdef GW2VR_PANES
+        bool xrFocused=false;
+#endif
         auto deadline = std::chrono::steady_clock::time_point::max();
         Bridge::Reader reader;
         TravelScreen travel;
@@ -1324,6 +1420,11 @@ void Session::run(LUID adapter) {
                 if (event.type != XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) continue;
                 auto& change = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
                 if (change.session != r.session) continue;
+#ifdef GW2VR_PANES
+                if(xrFocused && !closing && !stop_ && change.state==XR_SESSION_STATE_VISIBLE)
+                    pane::hub.lostXR(GetTickCount64());
+                xrFocused=change.state==XR_SESSION_STATE_FOCUSED;
+#endif
                 // SteamVR may present both eyes for minutes in VISIBLE
                 // before granting XR controller focus. Our culling camera
                 // follows VIEW, independently of the XR action system.
@@ -1529,6 +1630,10 @@ void Session::run(LUID adapter) {
                 }
                 lastWorldGeneration=frame.info.generation;
                 VrStage::View look{};
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                if(anchor.valid && (geometrySelected || (s.immersive && !s.demo)))
+                    r.windows.update(menus,r.device.Get(),r.ctx.Get());
+#endif
                 if(geometrySelected && anchor.valid) {
                     const auto now=GetTickCount64();
                     bool scene=false;
@@ -1537,7 +1642,6 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_HEAD_THREAD
                     if(r.world)scene=r.worldState.canHold && r.current();
 #endif
-                    r.windows.update(menus,r.device.Get(),r.ctx.Get());
 #endif
                     look=stage.step({frame.info.panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
                                      wasLive,scene,now,focus.lost,focus.minimised});

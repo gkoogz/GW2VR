@@ -66,7 +66,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     FramePublisher scene,effects;
     Settings settings;
     settings.staticSource=settings.immersive=true;
-    settings.adaptiveWorld=settings.hud=settings.cursor=settings.worldCursor=settings.menus=false;
+    settings.adaptiveWorld=settings.hud=settings.cursor=settings.worldCursor=false;
     expect(LiveSwitch::set("late-alternate",false) && LiveSwitch::set("late-image",false),"Order switches missing");
     Session xr;
     xr.start(id,settings);
@@ -82,11 +82,11 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         waitFor(xr,[&]{return pairs>=before+3 && lab::shown==1 && lab::hasLighting;},
                 late?"Both eyes did not acquire late":"Both eyes did not return to ordinary acquisition");
     };
+    // VrStage caps each fade step at 34 ms. Elapsed wall time cannot tell
+    // us the last blended pair has left both eyes on a busy device.
+    // Keep both three-pair warmups, now counting only complete, uncovered
+    // handovers. The comparison below still checks every byte.
     completed(false);
-    // The opening room blends away over several pairs. Establish that two
-    // ordinary submissions are identical before judging another order.
-    const auto clearAt=GetTickCount64()+VrStage::fadeMs;
-    waitFor(xr,[&]{return GetTickCount64()>=clearAt;},"Opening room did not clear");
     completed(false);
     const auto original=both(xr);
     expect(both(xr)==original,"Ordinary acquisition changed a pixel at a fixed pose");

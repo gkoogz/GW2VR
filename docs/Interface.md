@@ -1,25 +1,43 @@
-# True VR interface
+# VR interface
 
 The game HUD and 3D labels start enabled in both **Fixed Mode** and **Orbit mode**. Face your keyboard and press **Ctrl+Alt+C** to center the interface. Glance down for health and skills. The corners of the HUD stay in the same place relative to your seat when you turn the game camera. You can look away from them.
 
 ## Adjust the view
 
-Open **Ctrl+Alt+V → Interface**.
+Open **Ctrl+Alt+V → Interface**. The section heading names the view you are adjusting. **True VR HUD** is shared by Fixed and Orbit. **Depth Mode theater** has its own saved settings. Switching modes restores that mode's size, height, distance, curvature, HUD visibility, label depth and name size. With VR stopped, the controls follow the last selected mode.
+
+### True VR HUD
 
 | Setting | What changes |
 | --- | --- |
 | **Show the game HUD** | Shows the game controls, including the skill bar. Turn this off to see just the world and any enabled 3D labels. |
 | **Size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
-| **HUD curvature** (under **Advanced → Picture details**) | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
+| **HUD curvature** | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
 | **Height** | Moves the whole HUD with the bar. The lower center ranges from 32° to 67° below level. Decrease it to raise the controls. Increase it to leave more room for the character. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
 | **Forward / back** | Slides the whole HUD along the floor, from 0.6 m closer to 2 m further away. It keeps its real size and height, so it looks smaller from further away. Beyond about 0.7 m the lower edge rises so far that the mouse can no longer aim at the ground right at your character's feet. |
 | **Reset HUD position** | Restores size, height, distance and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
-**Desktop windows** holds the switch **Windows in VR**, which starts on. It hangs the open windows of your PC beside the game. See [Windows in VR](Windows.md) for the keys, the mouse and the limits.
+### Depth Mode theater
 
-**Keyboard camera** places the window to the headset's own cameras. The headset fills it by itself with whatever is really behind that spot, so its picture cannot be shown at another place. **Find it with my controllers** moves it onto your keyboard: lay both controllers on it, one at each end, for two seconds.
+At 100% size and 0% curvature, the screen fits the overlapping view of both eyes at a distance of 2 m. **Size** scales the picture from 70% to 130%. **Height** angles the center up or down by up to 30°. Positive values lower it. **Forward / back** moves the screen from 0.6 m closer to 2 m farther away. **HUD curvature** bends the game picture, HUD and pointer surface together. You can adjust the screen even with the game HUD hidden. **Reset HUD position** resets only the current view's four placement controls.
+
+**Names and damage numbers in 3D** uses the same label recognition as True VR. When a label has a depth estimate, the two eyes place it at the corresponding point in the stereo picture. Turning the option off leaves text in the original game HUD. If a frame lacks a usable separate HUD, Depth Mode can show the original HUD for that frame. **Name size** affects the separated names and their attached details.
+
+### Menu and performance
+
+All tabs keep the same performance readout below the settings. Scroll the settings area to reach more controls on a small screen. The readout shows the measurements available in the current mode, including world updates in True VR.
+
+Turn on **Show these numbers while playing** for a compact floating readout. Choose **Interface → VR icon → Place → Where I put it** and drag the numbers with the right mouse button. Their position is saved separately from the icon and scales with the window. The two automatic placements keep the numbers beside the icon.
+
+### Windows and keyboard
+
+Add-on windows are always enabled. **Desktop windows** holds the separate switch **Windows in VR**, which starts on. It hangs the open windows of your PC beside the game. See [Windows in VR](Windows.md) for the keys, the mouse and the limits.
+
+**Keyboard camera** opens a passthrough window onto the real keyboard. Moving the opening changes what you can see. The keyboard stays where it is on your desk. To use **Find it with my controllers**, lay one controller at each end of the keyboard for two seconds.
+
+### Aiming in True VR
 
 The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.
 
@@ -27,7 +45,7 @@ Aim with the ring at the far end of the beam. The gold wedge follows the mouse o
 
 When a name disappears behind a panel on the monitor, the lettering already drawn by the game can still appear in full above the subject in VR. A panel that you look through in the headset can cover it there. Decorations drawn with the name share its contact point. Try selecting a friendly character, then turn your head while watching the separation between the name, head and health bar.
 
-Press **Ctrl+Alt+B** for the full game screen if you need a large window, a dense menu or an overlay from another add-on. Press again to return. **Depth Mode** retains its own fixed screen and HUD controls.
+Press **Ctrl+Alt+B** for the full game screen if you need a large window, a dense menu or an overlay from another add-on. Press again to return. The full game screen has its own controls under **Advanced**.
 
 The dimmer behind a confirmation can cover the whole screen. A coarse brightness comparison and evidence of a central window distinguish this from a fade. In that case the backdrop also receives UI input. A menu that uses a different draw order or very low contrast may still need the manual full-screen shortcut.
 

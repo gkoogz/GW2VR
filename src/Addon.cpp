@@ -141,8 +141,9 @@ struct Addon {
         // Default audits must never record a chat panel or a name.
         return false;
 #else
-        return settings.immersive && !settings.demo && (settings.gameHud || settings.worldLabels) &&
-               labControl.currentPair() && labControl.walking();
+        if(!settings.immersive || settings.demo)return false;
+        if(!labControl.wantsGeometry())return settings.depthLayout.worldLabels;
+        return (settings.gameHud || settings.worldLabels) && labControl.currentPair() && labControl.walking();
 #endif
     }
     PresentBudget presentBudget;
@@ -150,12 +151,15 @@ struct Addon {
     float mapOpen=1; // progress reported by the last map callback of this frame
     // Nexus has just drawn its windows on the desktop. Repeat them for the
     // headset, and mark the real mouse position while it belongs to them.
-    // Outside True VR the full game picture already contains both.
+    // An unsplit desktop already contains the menus. The isolated game
+    // interface in either mode finishes before these windows are painted.
     void showMenus(ID3D11Device* device,ID3D11Texture2D* back,IDXGISwapChain* swap,bool live) {
-        const bool shown=settings.menus && settings.immersive && !settings.demo && live &&
-            labControl.walking() && labControl.currentPair();
+        const bool shown=settings.immersive && !settings.demo && live &&
+            (labControl.wantsGeometry() ? labControl.walking() && labControl.currentPair() :
+                                         settings.depthLayout.worldLabels || !settings.hud);
         if(settings.panes) {
-            // They lie in front of the desktop windows and get their clicks.
+            // Exposed menu pixels own their clicks. A desktop window over
+            // the menu takes precedence in both the picture and hit test.
             pane::Menus boxes;
             if(shown) VrMenu::boxes(boxes);
             boxes.time=GetTickCount64();
@@ -363,6 +367,7 @@ struct Addon {
     unsigned reportedHeadThread{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
+    unsigned reportedClicks{},reportedXrLosses{};
     bool reportedMouse{};
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
@@ -678,6 +683,17 @@ struct Addon {
         axis::stepProbe(api,gameWindow,inWorld && labControl.walking() && !labControl.mapPaused,visible);
         if(char line[200];focusReport.step(xr.focus(),GetTickCount64(),lab::shown,line,sizeof line) && api->Log)
             api->Log(LOGL_INFO,title,line);
+        const unsigned returned=pane::hub.directReturns.load()+pane::hub.returnFailures.load();
+        const unsigned lost=pane::hub.xrLosses.load();
+        if(reportedClicks!=returned || reportedXrLosses!=lost){
+            reportedClicks=returned;reportedXrLosses=lost;
+            if(api->Log && returned){
+                char line[200];
+                std::snprintf(line,sizeof line,"Window return by click. Direct %u, denied %u, XR focus loss within 600 ms %u.",
+                              pane::hub.directReturns.load(),pane::hub.returnFailures.load(),lost);
+                api->Log(LOGL_INFO,title,line);
+            }
+        }
         if(!xr.capturing())reportedMouse=false;
         else if(char line[120];!reportedMouse && projected && api->Log && mouseRegistration(line,sizeof line)) {
             reportedMouse=true;
@@ -1070,16 +1086,19 @@ struct Addon {
         HWND axisWindow=nullptr;
         // Arm on the selected walking session. A single late XR pair or
         // temporarily missing avatar must not release the game pitch lock.
-        if((settings.horizontal || head.handsFree()) && inWorld && labControl.walking() && lab::followAvatar &&
-           !labControl.mapPaused && !ImGui::GetIO().WantTextInput &&
+        const auto& mouseIO=ImGui::GetIO();
+        const bool menuMouse=visible || mouseIO.WantCaptureMouse || mouseIO.WantTextInput;
+        const bool overMenu=menuMouse && settings.panes && settings.worldCursor && projected && labControl.currentPair();
+        if((settings.horizontal || head.handsFree() || overMenu) && inWorld && labControl.walking() && lab::followAvatar &&
+           !labControl.mapPaused && (!mouseIO.WantTextInput || overMenu) &&
            api->SwapChain && GetTickCount64()-labControl.lastWorld<400) {
             DXGI_SWAP_CHAIN_DESC desc{};
             if(SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) axisWindow=desc.OutputWindow;
         }
         const bool arming=axisWindow && !axis::gameWindow.load();
+        axis::menuPointer=axisWindow && overMenu;
         axis::worldPointer=axisWindow && projected && labControl.currentPair() &&
-            head.autoAim() && settings.worldCursor && !visible &&
-            !ImGui::GetIO().WantCaptureMouse;
+            head.autoAim() && settings.worldCursor && !menuMouse;
         axis::level=settings.horizontal;
         axis::enableFor(axisWindow);
         const bool canAim=axis::worldPointer && labControl.worldId.gameInput;
@@ -1537,12 +1556,14 @@ struct Addon {
         motion.confirmed=head.takeDeskMotion();
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
-            if(motion.nativePair && wantsHud())
-                motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
-        if(hideWorld || !settings.immersive || (!settings.gameHud && !settings.worldLabels)) hud.reset();
+        if(!hideWorld && panel==GamePanel::Ordinary && wantsHud() &&
+           (motion.nativePair || !labControl.wantsGeometry()))
+            motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
+        if(hideWorld || !settings.immersive || (labControl.wantsGeometry() ?
+            !settings.gameHud && !settings.worldLabels : !settings.depthLayout.worldLabels))hud.reset();
 #endif
 #ifdef GW2VR_FRAME_AUDIT
         const double sourceMs=CameraTrack::now();
@@ -1742,7 +1763,7 @@ struct Addon {
             if(settings.showIcon) menu.icon(at,in.scale,visible,settings,v,wish);
             else at.w=0;
             if(v.countdown>0 || (settings.quickMenu && where==Phase::CharacterSelect && !visible)) menu.quick(at,settings,v,wish);
-            if(settings.performance && xr.capturing() && where!=Phase::CharacterSelect) menu.monitor(at,v.perf);
+            if(settings.performance && xr.capturing() && where!=Phase::CharacterSelect) menu.monitor(at,v.perf,settings,wish);
         }
         if(visible) menu.window(visible,settings,v,hotkeys,wish);
         else menu.closed(hotkeys);
@@ -1850,7 +1871,6 @@ struct Addon {
         if(pressed(KeyAction::NextMode)) choose(Mode((settings.mode+1)%3),false);
         if(pressed(KeyAction::Performance)) {
             settings.performance=!settings.performance;
-            if(settings.performance) settings.menus=true;
             configure();
         }
         if(pressed(KeyAction::StartStop)) {

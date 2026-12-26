@@ -1,6 +1,8 @@
 #pragma once
 #include "Bridge.h"
 #include "HudPlacement.h"
+#include "HudProjection.h"
+#include "Theater.h"
 #include "Settings.h"
 #include <array>
 #include <atomic>
@@ -16,12 +18,7 @@ class HudDraw {
         float band=-1,height{},unseen{};    // the game's own test, see WorldCaption
         float overX{},overY{},overOpacity{}; // text painted on top of a bar
     };
-    struct Params {
-        float desk[16],world[16];
-        struct Patch {float flat[4],arc[4];} panel;
-        float shape[4],grid[4],atlas[4],name[4],observer[4];
-        float cover[16],coverEye[4],coverSize[4];
-    };
+    using Params=HudProjection;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
@@ -34,7 +31,7 @@ class HudDraw {
     uint64_t lastFreshPair_{};
     // One strip per band. Shorter spans need fewer vertices. Keep the
     // window overlay last in the largest group.
-    static constexpr std::array<unsigned,4> columns{12,32,64,96};
+    static constexpr std::array<unsigned,4> columns{12,32,64,HudProjection::columns};
     std::array<unsigned,columns.size()> bands_{};
     unsigned capacity_{},panels_{},words_{};
     bool ready_{},curved_{};
@@ -53,6 +50,7 @@ public:
         float nameScale=1;
         bool displayOnly{};
         HudPlacement::Point emitter=HudPlacement::neutralEmitter;
+        const Theater* theater{}; // only for the duration of the current stereo pair
         void aim(const FrameInfo& f,const Eye& left,const Eye& right) noexcept {
             emitter=f.grid ? panel.emitter(f.grid.x,f.grid.y,left,right) : HudPlacement::neutralEmitter;
         }
@@ -91,7 +89,8 @@ public:
     // Submitted area of the HUD mesh relative to one native layer.
     float panelArea() const noexcept {return panelArea_;}
     void interrupt() noexcept {lastFreshPair_=0;}
-    Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now) noexcept;
+    Pair prepare(ID3D11DeviceContext*,const Sample&,const Settings&,uint64_t now,
+                 const Theater* theater=nullptr) noexcept;
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
               const Eye& desk,const Eye& world,const good_render::Camera& source,const Pair&,
               float signedHalfIpd=0,const Scene* scene=nullptr) const noexcept;

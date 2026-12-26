@@ -2,6 +2,7 @@
 // headset or recorded pixels are needed. Coordinates are client pixels.
 #include "EyeWarp.h"
 #include "HudDraw.h"
+#include "Project.h"
 #include "PointerRig.h"
 #include "HudExtract.h"
 #include "HudLabels.h"
@@ -1333,6 +1334,9 @@ struct Fixture {
         const float black[4]{0,0,0,1};
         c->ClearRenderTargetView(rt.Get(),black);
         expect(draw.draw(c.Get(),rt.Get(),W,H,desk,world,anchor,pair,ipd)==show,"Unexpected HUD submission");
+        return imageResult();
+    }
+    Result imageResult(){
         c->CopyResource(read.Get(),dst.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read eye");
@@ -1349,6 +1353,88 @@ struct Fixture {
         }
         c->Unmap(read.Get(),0);
         return r;
+    }
+    void theaterNames() {
+        // Project identical marks through the world shader and the label
+        // shader independently. A flat duplicate or a second application
+        // of the eye offset pulls the two centroids apart.
+        Project project;
+        project.init(d.Get());
+        Sample data=sample;
+        data.info.cameraOnly=false;data.info.lens=f->lens;data.info.camera=f->camera;data.info.zFar=32;
+        data.color=data.world=data.hudColor;
+        std::vector<float> z(960*540);
+        for(unsigned y=0;y<540;++y)for(unsigned x=0;x<960;++x)
+            z[y*960+x]=(x<476?2.25f:12.f)/data.info.zFar;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Width=960;desc.Height=540;desc.Format=DXGI_FORMAT_R32_FLOAT;
+        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{z.data(),4*desc.Width,0};
+        ComPtr<ID3D11Texture2D> texture;
+        check(d->CreateTexture2D(&desc,&init,&texture),"Depth test image");
+        check(d->CreateShaderResourceView(texture.Get(),nullptr,&data.depth),"Depth test view");
+        Settings s;
+        s.hud=true;s.gameHud=false;s.worldLabels=false;
+        s.hudCurve=73;s.skillDrop=66;s.nameSize=200;
+        Theater theater;
+        auto prep=[&]{return draw.prepare(c.Get(),data,s,1210,&theater);};
+        expect(!prep().image,"Theater without an aperture accepted names");
+        float worst=0;
+        for(int trial=0;trial<4;++trial){
+            auto& t=s.depthLayout;
+            if(trial) {
+                s.worldScale=trial==1?.8f:1.25f;
+                t.size=trial==3?77.f:106.f;t.down=trial==2?-6.f:8.f;
+                t.forward=trial==1?-.15f:.5f;t.curve=trial==2?100.f:trial==1?40.f:0.f;
+            }
+            Eye l=pose(-.032f/s.worldScale,trial?-8.f:0,trial?4.f:0),r=l;
+            r.position[0]=.032f/s.worldScale;
+            if(trial)l.position[0]+=.08f,r.position[0]+=.08f;
+            expect(theater.fit(l,r,s.worldScale,16.f/9,t),"No theater for label test");
+            const auto pair=prep();
+            expect(pair.image && pair.names && pair.hud && pair.nameScale==1 && pair.theater==&theater,
+                "True VR options leaked into Depth Mode");
+            Result labels[2]{};
+            for(unsigned i=0;i<2;++i){
+                const auto& e=theater.eyes[i];
+                project.draw(c.Get(),rt.Get(),W,H,e,data,false,false,false,theater.aperture,
+                             s.worldScale,theater.center,&theater.panel);
+                const auto world=imageResult();
+                labels[i]=eye(e,e,f->camera,pair);
+                const auto compare=[&](Color a,Color b){
+                    expect(a.count>20 && b.count>20,"Missing theater label or depth mark");
+                    const float miss=std::hypot(a.cx()-b.cx(),a.cy()-b.cy());
+                    if(miss>1.5f)std::printf("Theater %d eye %u world %.2f %.2f, label %.2f %.2f\n",
+                                             trial,i,a.cx(),a.cy(),b.cx(),b.cy());
+                    expect(miss<=1.5f,"Name detached from depth in the theater");
+                    worst=std::max(worst,miss);
+                };
+                compare(world.nearName,labels[i].nearName);compare(world.farName,labels[i].farName);
+            }
+            if(!trial) {
+                const auto& a=labels[0];const auto& b=labels[1];
+                const float pixels=.064f*W/3.5f;
+                expect(a.skill.count>100 && b.skill.count>100 &&
+                       std::abs(a.skill.cx()-b.skill.cx()-pixels/Theater::distance)<1 &&
+                       std::abs(a.nearName.cx()-b.nearName.cx()-pixels/2.25f)<1 &&
+                       std::abs(a.farName.cx()-b.farName.cx()-pixels/12.f)<1,
+                       "Flat copy, missing skill bar or incorrect theater stereo");
+                s.hud=false;
+                const auto alone=eye(l,l,f->camera,prep());
+                expect(!alone.skill.count && alone.farName.count==a.farName.count,"Hiding HUD hid the deep names");
+                s.hud=true;t.nameSize=150;
+                expect(eye(l,l,f->camera,prep()).farName.count>1.8f*a.farName.count,"Theater name size ignored");
+                t.nameSize=100;
+            }
+        }
+        s.depthLayout.worldLabels=false;
+        expect(!prep().image,"Disabled depth labels drew a second UI");
+        s.depthLayout.worldLabels=true;data.info.panel=GamePanel::Loading;
+        expect(!prep().image,"Names on a loading screen");
+        data.info.panel=GamePanel::Ordinary;++data.info.generation;
+        expect(!prep().image,"Another map's names appeared in Depth Mode");
+        std::printf("Theater depth and name centroids, largest difference %.2f px across 16 comparisons.\n",worst);
     }
     // Two parts of the same plate, far from its contact. Each coloured
     // patch has a known fixed position in the scene. Screen-space offsets
@@ -3155,6 +3241,7 @@ int main(int argc,char** argv) try {
     Fixture f;
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
+    f.theaterNames();
     f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();

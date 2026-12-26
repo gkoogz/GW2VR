@@ -320,6 +320,7 @@ struct Room {
         game={};look(0,-.2f);frame();
     }
     ~Room() {
+        menuPointer=false;pane::hub.menuOpen=false;
         physicalLeft=physicalRight=hide=false;focus=w;worldPointer=true;
         pane::hub.live=pane::hub.under=pane::hub.panel=false;
         clockMs+=2000;
@@ -818,6 +819,23 @@ void stillHand() {
     }
 }
 
+void menuHand() {
+    for(bool rawFirst:{false,true}){
+        Room r;
+        during="A Windows pane above the settings menu";
+        r.handTo({600,350});
+        const auto at=r.shown();
+        r.window(at.yaw,at.pitch);
+        r.steer=false;
+        worldPointer=false;menuPointer=true;pane::hub.menuOpen=true;
+        r.frame();
+        cursorPos=screen({600,350});
+        r.game={};r.events.clear();
+        r.left(true,rawFirst);r.left(false,rawFirst);r.frame();
+        expectIn(!worldPointer && r.game.nothing() && r.count(Event::Kind::Press)==1 &&
+                 r.count(Event::Kind::Release)==1,"One physical click must go only to the front window");
+    }
+}
 void clearSpot() {
     for(int holding=0;holding<2;++holding) {
         Room r;
@@ -1183,7 +1201,7 @@ void unloading() {
 }
 void floating() {
     const auto position=previousPosition;
-    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
+    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;
     REQUIRE(messages && hookThread==GetCurrentThreadId());

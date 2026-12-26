@@ -2,7 +2,7 @@ cbuffer Placement:register(b0) {
     row_major float4x4 desk;
     row_major float4x4 projection;
     float4 panelFlat,panelArc; // tangent plane, tilt, angular spans and sphere radius
-    float4 shape; // vertical pivot, reserved, centre distance, curvature
+    float4 shape; // vertical pivot, theater focal distance or 0, centre distance, curvature
     float4 grid;  // columns, reciprocal, source lens tangents
     float4 atlas; // native height ratio, tail offset, half texel UV
     float4 name;  // name scale, world up in source camera axes
@@ -10,6 +10,8 @@ cbuffer Placement:register(b0) {
     row_major float4x4 cover; // into the eye that drew the scene's depth
     float4 coverEye;  // where it was, lab::nameCover or 0 without depth
     float4 coverSize; // of its picture, then 1 if nothing drawn is sky
+    float4 theaterEye; // physical eye relative to the sheet origin, inverse world scale
+    float4 baseline;   // this eye minus the head midpoint in metres, mesh rows
 };
 Texture2D<float4> artwork:register(t0);
 Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn, negative past the picture
@@ -74,6 +76,40 @@ float3 deskPoint(float2 uv) {
     shell.z+=1;
     return tilt(shell,panelFlat.zw)*shape.z;
 }
+// Project the physical baseline into the tangent plane along this ray.
+// For a flat screen this is the exact epipolar displacement. On a curve
+// the displacement varies along the surface, so evaluate it on the same
+// mesh as the game and at the anchor of each complete name. A shared
+// translation of both eyes moves neither the world nor the name off the HUD.
+float2 stereoStep(float2 uv,float3 p) {
+    float3 du=float3(2*panelFlat.x,0,0),dv=float3(0,-2*panelFlat.y,0);
+    [branch] if(shape.w>0) {
+        float s,c;
+        sincos((2*uv.x-1)*panelArc.x,s,c);
+        float e=exp((1-2*uv.y)*panelArc.y),inv=rcp(e*e+1);
+        float r=2*e*inv,h=(e*e-1)*inv;
+        du=float3(c,0,-s)*(2*panelArc.x*r*panelArc.z);
+        dv=float3(s*h,-r,c*h)*(2*panelArc.y*r*panelArc.z);
+    }
+    du=shape.z*tilt(du,panelFlat.zw);
+    dv=shape.z*tilt(dv,panelFlat.zw);
+    float3 ray=p-theaterEye.xyz;
+    float3 right=cross(dv,ray);
+    float determinant=dot(du,right);
+    if(abs(determinant)<.00001)return 0;
+    return float2(dot(baseline.xyz,right),dot(baseline.xyz,cross(ray,du)))/determinant;
+}
+struct TheaterVertex {float4 p:SV_Position;float4 surface:TEXCOORD0;};
+TheaterVertex theaterVs(uint id:SV_VertexID) {
+    static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
+    uint cols=(uint)grid.x,cell=id/6;
+    float2 uv=(float2(cell%cols,cell/cols)+corners[id%6])/float2(grid.x,baseline.w);
+    float3 p=deskPoint(uv);
+    TheaterVertex o;
+    o.p=mul(float4(p.xy,1,p.z),desk);
+    o.surface=float4(uv,stereoStep(uv,p));
+    return o;
+}
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
           float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5,
           float3 tested:TEXCOORD6,float3 over:TEXCOORD7) {
@@ -90,7 +126,25 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     } else {
         o.uv=lerp(rect.xy,rect.zw,float2(id&1,(id>>1)&1));
     }
-    if(z>0) {
+    [branch] if(z>0 && shape.y>0) {
+        float2 at=contact.y>0?contact.xy:(rect.xy+rect.zw)*.5;
+        float2 ndc=(at+contact.zw-.5)*float2(2,-2);
+        float4 now=mul(float4(ndc*z,1,z),projection);
+        float2 uv=.5+now.xy/max(now.w,.08)*float2(.5,-.5);
+        bool inside=now.w>.08 && all(uv>-.5) && all(uv<1.5);
+        uv=clamp(uv,-.5,1.5);
+        // The world sampler solves src = screen + step * (D/Z - 1).
+        // Invert this at the contact, leaving every glyph in a group at
+        // the same disparity. The captured ink keeps GW2's occlusion.
+        float factor=1-shape.y*theaterEye.w/max(now.w,.08);
+        float2 shifted=uv+stereoStep(uv,deskPoint(uv))*factor;
+        shifted=uv+stereoStep(shifted,deskPoint(shifted))*factor;
+        float2 target=shifted+(o.uv-at)*(nameLayer<0?1:name.x);
+        float3 p=deskPoint(target);
+        o.p=inside?mul(float4(p.xy,1,p.z),desk):float4(0,0,-1,1);
+        o.test.x=-2;
+        o.spot.xy=target;
+    } else if(z>0) {
         // Build the complete plate in metric space before projection.
         // A pixel offset added afterwards rolls with the headset and
         // slides across the scene as the contact leaves the lens centre.
@@ -211,6 +265,7 @@ float3 decode(float3 c) {
     return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));
 }
 float4 ps(Vertex v):SV_Target {
+    if(v.test.x==-2 && (any(v.spot.xy<0) || any(v.spot.xy>1)))discard;
     // Pixels hold premultiplied display RGB. Undo premultiplication
     // before decoding for the headset's sRGB render target.
     float4 ink=visibleInk(v);

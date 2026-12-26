@@ -219,7 +219,7 @@ std::shared_ptr<CapturedBatch> wall(Lens lens,unsigned sequence) {
     return packet;
 }
 
-enum class Way{Stage,Direct,Thread};
+enum class Way{Stage,Direct,Thread,Depth};
 constexpr const char* names[]{"map and waiting","world on the headset thread","world on its own thread"};
 struct Rig{
     ID3D11Device* device;ID3D11DeviceContext* ctx;
@@ -247,6 +247,13 @@ struct Rig{
         s.panes=panes;
         s.keys[size_t(KeyAction::Windows)]={}; // or it would be registered with Windows
         s.headThread=way==Way::Thread;
+        if(way==Way::Depth) {
+            s.hud=s.cursor=true;
+            xr.selectGeometry(false);
+            xr.start(id,s);
+            until([&]{return xr.capturing();},"The theater did not start");
+            return;
+        }
         if(way==Way::Stage) {
             D3D11_TEXTURE2D_DESC t{};
             t.Width=640;t.Height=360;t.ArraySize=t.MipLevels=t.SampleDesc.Count=1;
@@ -595,6 +602,164 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
         expect(f.count>40 && f.left>x-3,"The add-on window beside the window is missing, or in front of it");
         expect(find(s,e,desktop->colour[0]).count>200,"The window is gone");
     }
+    hub.menuOpen=true;
+    r.xr.menus.pointer(u,v);
+    r.until([&]{
+        const auto a=r.scene();
+        return a.pointer && a.gold.valid && std::abs(a.gold.u-u)<.0001f && std::abs(a.gold.v-v)<.0001f &&
+               hit(a,a.gold.sight).part==Part::Content && hub.under;
+    },"The settings pointer never reached the Windows pane");
+    const auto over=r.settled();
+    for(int e=0;e<2;++e){
+        const auto plain=find(s,e,desktop->colour[0]),aimed=find(over,e,desktop->colour[0]);
+        expect(aimed.count<plain.count-8 && aimed.count>plain.count/2,"No pointer on the pane in front of Settings");
+    }
+    r.xr.menus.pointer(side+.05f,v);
+    r.until([&]{
+        Menus m;m.count=1;m.boxes[0]=box;m.time=GetTickCount64();
+        hub.menus.store(m);
+        const auto a=r.scene();
+        return a.pointer && a.gold.valid && !hub.under && hit(a,a.gold.sight).menu;
+    },"The same hand did not return to the exposed settings panel");
+    // Settings must keep the same laser when desktop windows are switched
+    // off. Compare both eyes to the actual legacy marker and to no marker.
+    r.s.panes=false;
+    r.xr.configure(r.s);
+    r.until([&]{return !hub.enabled && !deskThread;},"Window input did not stop");
+    r.xr.menus.pointer(-1,-1);
+    const auto empty=r.settled(6);
+    r.xr.menus.pointer(u,v);
+    const auto laser=r.settled(6);
+    r.s.worldCursor=false;
+    r.xr.configure(r.s);
+    const auto legacy=r.settled(6);
+    for(int e=0;e<2;++e) {
+        float x,y;
+        project(empty,e,sc.sheet.point(u,v),0,x,y);
+        int marked=0,white=0,duplicate=0;
+        for(unsigned iy=0;iy<empty.h;++iy)for(unsigned ix=0;ix<empty.w;++ix) {
+            if(std::abs(float(ix)-x)>20 || std::abs(float(iy)-y)>20 ||
+               !near3(empty.at(e,ix,iy),colour)) continue;
+            const auto* gold=laser.at(e,ix,iy);
+            if(!near3(gold,colour))++marked;
+            if(near3(legacy.at(e,ix,iy),0xffffff,28)) {
+                ++white;
+                if(near3(gold,0xffffff,28))++duplicate;
+            }
+        }
+        if(marked<4 || white<4 || duplicate*3>=white)
+            std::printf("Menu pointer eye %d, moved %d white %d duplicate %d at %.1f %.1f\n",e,marked,white,duplicate,x,y);
+        expect(marked>=4 && white>=4 && duplicate*3<white,"Settings lost the laser or retained the white cursor with desktop windows off");
+    }
+    r.xr.menus.pointer(-1,-1);
+    hub.menuOpen=false;
+}
+
+// Run an ordinary game packet, optional separated names and an add-on sheet
+// through both D3D devices and the actual Depth session. The flat version
+// carries a blue sentinel where the stereo version has no blue at all.
+void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    Rig r(device,ctx,Way::Depth,false);
+    constexpr unsigned width=640,height=360;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=width;desc.Height=height;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    const auto texture=[&](DXGI_FORMAT format,const void* pixels){
+        desc.Format=format;
+        D3D11_SUBRESOURCE_DATA init{pixels,width*4,0};
+        ComPtr<ID3D11Texture2D> t;
+        check(device->CreateTexture2D(&desc,&init,&t),"Theater source");
+        return t;
+    };
+    std::vector<unsigned> art(width*height,0xff181818u);
+    const auto fill=[&](unsigned x,unsigned y,unsigned w,unsigned h,unsigned pixel){
+        for(unsigned j=0;j<h;++j)std::fill_n(art.data()+(y+j)*width+x,w,pixel);
+    };
+    const auto world=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data());
+    fill(240,110,160,40,0xffff0000u);
+    const auto desktopImage=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data());
+    std::fill(art.begin(),art.end(),0u);
+    fill(240,120,58,20,0xff00ff00u);
+    fill(342,120,58,20,0xffff00ffu);
+    fill(260,278,120,26,0xff0000ffu);
+    const auto separated=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data());
+    const auto depth=texture(DXGI_FORMAT_R32_FLOAT,std::vector<float>(width*height,.5f).data());
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> linear;
+    check(device->CreateRenderTargetView(world.Get(),nullptr,&target),"Theater world target");
+    check(device->CreateShaderResourceView(depth.Get(),nullptr,&linear),"Theater depth view");
+    good_render::Camera c{};
+    c.fov=1.2f;c.aspect=float(width)/height;c.front[2]=c.up[1]=1;
+    good_render::Moment m{};
+    m.moment=good_render::MOMENT_WORLD_FINISHED;m.context=ctx;m.camera=&c;
+    m.linear_depth=linear.Get();m.width=width;m.height=height;m.z_far=32;
+    unsigned sequence=0;
+    const auto submit=[&](bool split){
+        ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        r.xr.bridge.onWorld(m);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ViewMotion motion{};
+        if(split){
+            auto hud=std::make_shared<HudFrame>();
+            hud->width=width;hud->height=height;hud->time=GetTickCount64();
+            hud->generation=r.xr.bridge.generation();hud->sequence=++sequence;
+            hud->lens=r.xr.bridge.liveLens();hud->camera=c;
+            hud->skills=SkillArea::fallback(width,height);
+            hud->labels={{237,117,301,143,1.25f},{339,117,403,143,12.f}};
+            motion.hud={separated.Get(),hud};
+        }
+        r.xr.bridge.publish(desktopImage.Get(),-1,-1,DeskDrag::Disabled,false,{},motion);
+        ctx->Flush();
+    };
+    const auto scene=[&](bool split,bool bar) {
+        Shot seen;
+        uint64_t next=0;
+        r.until([&] {
+            const auto now=GetTickCount64();
+            if(now>=next){submit(split);next=now+24;}
+            seen=shot();
+            if(!r.xr.status().projected || !seen.w)return false;
+            for(int i=0;i<2;++i){
+                if((find(seen,i,0xff0000).count>20)!=bar ||
+                   (find(seen,i,0x0000ff).count>20)==split ||
+                   (find(seen,i,0x00ff00).count>20)!=split ||
+                   (find(seen,i,0xff00ff).count>20)!=split)return false;
+            }
+            return true;
+        },split?(bar?"No separate names and skills in the theater":"Hiding the HUD lost the names"):
+                "Missing or double desktop fallback");
+        return seen;
+    };
+    const auto shown=scene(true,true);
+    const auto disparity=[&](uint32_t colour){return find(shown,0,colour).x-find(shown,1,colour).x;};
+    const float closeName=disparity(0x00ff00),farName=disparity(0xff00ff),bar=disparity(0xff0000);
+    std::printf("Theater disparity near %.2f, HUD %.2f, far %.2f pixels\n",closeName,bar,farName);
+    expect(closeName>bar+1 && bar>farName+1,"Both depths collapsed onto the theater screen");
+    auto* menu=r.xr.menus.begin(device,width,height);
+    expect(menu!=nullptr,"Theater menu not available");
+    const float clear[4]{},aqua[]{0,1,1,1},bounds[]{.4f,.45f,.6f,.55f};
+    ctx->ClearRenderTargetView(menu,clear);
+    ComPtr<ID3D11DeviceContext1> one;
+    check(ctx->QueryInterface(IID_PPV_ARGS(&one)),"Theater D3D 11.1");
+    const D3D11_RECT area{256,162,384,198};
+    one->ClearView(menu,aqua,&area,1);
+    r.xr.menus.end(ctx,bounds);
+    ctx->Flush();
+    r.s.hud=false;r.s.depthLayout.curve=45;r.xr.configure(r.s);
+    const auto hidden=scene(true,false);
+    r.xr.menus.pointer(.5f,.5f);
+    const auto markerAt=shot().serial;
+    r.until([&]{submit(true);return shot().serial>=markerAt+5;},"The theater stopped updating");
+    const auto marked=scene(true,false);
+    for(int i=0;i<2;++i){
+        const auto plain=find(hidden,i,0x00ffff),aimed=find(marked,i,0x00ffff);
+        expect(plain.count>30 && aimed.count>plain.count/2 && aimed.count+4<plain.count,
+               "The theater menu or its pointer vanished with the HUD");
+    }
+    r.xr.menus.pointer(-1,-1);
+    r.s.hud=true;r.xr.configure(r.s);
+    scene(false,false);
+    scene(true,true);
 }
 
 // Lost focus: the notice, never together with the cards.
@@ -860,7 +1025,7 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     expect(vr::test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&device,&ctx),"No software device");
-    // One part only: sums, places, menus, typing, behind, notice, trouble, quick or stops. "plain"
+    // One part only: sums, places, menus, depth, typing, behind, notice, trouble, quick or stops. "plain"
     // prints the sums without the setting, to compare with another build.
     const std::string only=argc>1?argv[1]:"";
     const auto wanted=[&](const char* part) {return only.empty() || only==part;};
@@ -870,6 +1035,7 @@ int main(int argc,char** argv) try {
         if(wanted("places")) {step(names[int(way)]);places(device.Get(),ctx.Get(),way);}
     }
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
+    if(wanted("depth")) {step("Depth theater and separated labels");theater(device.Get(),ctx.Get());}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("behind")) {step("Another program before an open window");behind(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}

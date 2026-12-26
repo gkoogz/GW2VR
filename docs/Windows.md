@@ -22,11 +22,13 @@ The mouse can leave the game's rectangle at its edges. Out there, and on one of 
 * Click the X beside the bar to take the window out of VR. The program keeps running on your PC.
 * Turn the wheel while you hold the bar to bring the window closer or push it away.
 
-Up to six windows fit. They hang in front of the game and its HUD. Add-on windows, the row of cards and the pointer come in front of them. They stay whole above the opening for the real keyboard. The places last until VR stops.
+Up to six windows fit. They hang in front of the game, HUD and add-on menus. The row of cards and the pointer come in front of them. With the VR settings open, the golden beam can still reach a desktop window over the menu. Move the window aside to reach a covered control. The windows stay whole above the opening for the real keyboard. The places last until VR stops.
 
 ## Use a window
 
-Click inside a window to use it. Mouse, wheel and keyboard then go to that program, not to the game, and its menus and dialogs appear with it. Click outside the window or press **Alt+Tab** to return to the game. That click does nothing in the game. Untick **Click and type in my windows** if you only want to look.
+Click inside a window to use it. Mouse, wheel and keyboard then go to that program, and its menus and dialogs appear with it. Click outside the window or press **Alt+Tab** to return to the game. The return click is consumed. It cannot activate a skill or a control underneath. Untick **Click and type in my windows** if you only want to look.
+
+An outside click makes one direct request to bring GW2 forward. If Windows declines, use **Ctrl+Alt+W** to return. The add-on records counts for direct returns, denials and headset focus losses within 600 ms of a return. Focus loss can have more than one cause. If a SteamVR dashboard appears, resume the game there.
 
 * While you use a window, Windows brings the real one to the front of your monitor. It goes back behind the game afterwards.
 * Programs that run as administrator cannot be used this way. A line of text says so.

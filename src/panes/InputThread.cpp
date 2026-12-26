@@ -118,7 +118,7 @@ struct Input final:Loop,KeyPort,HomePort{
            GetForegroundWindow()!=hub.game && hub.lease.use(now) && hub.focus.load(focus) && focus.mode==Mode::Using) {
             homeTab=true;
             quietUntil=now+1000;
-            hub.homeAsked=true;
+            hub.homeAsked.store({HomeCause::Shortcut});
             wakeDesk();
             return true;
         }
@@ -159,7 +159,7 @@ struct Input final:Loop,KeyPort,HomePort{
         // Our own click says nothing about the player's hand.
         if(in.from==MouseIn::From::Player)hub.desk.hand.store(hand);
         if(out.place)SetCursorPos(out.at.x,out.at.y);
-        if(out.home) {hub.homeAsked=true;wakeDesk();}
+        if(out.home) {hub.homeAsked.store({HomeCause::Click,focus.serial});wakeDesk();}
         return out.swallow;
     }
     static LRESULT CALLBACK mouseCallback(int code,WPARAM w,LPARAM l) {
@@ -231,7 +231,7 @@ struct Input final:Loop,KeyPort,HomePort{
                 // The right to choose the front window came with this key.
                 // It has to hold for the desk thread too.
                 AllowSetForegroundWindow(GetCurrentProcessId());
-                hub.homeAsked=true;
+                hub.homeAsked.store({HomeCause::Shortcut});
                 wakeDesk();
             }
         }

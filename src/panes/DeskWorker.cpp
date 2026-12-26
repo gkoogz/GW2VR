@@ -235,10 +235,17 @@ struct Desk final:Loop{
         ShowWindowAsync(r.window,SW_SHOWMINNOACTIVE);
     }
 
-    void home() noexcept {
+    void home(HomeRequest request={}) noexcept {
+        if(!request.current(focus))return;
+        const bool clicked=request.cause==HomeCause::Click;
         const HWND game=hub.game;
         if(!game || !IsWindow(game)) {leave();answer(Request::Kind::Home,0,Refusal::Gone);return;}
         const bool used=user.window!=nullptr;
+        const auto owned=[&] {
+            const auto front=GetForegroundWindow();
+            return used && alive(user) && (!front || front==game || belongs(front,user));
+        };
+        if(clicked && !owned())return;
         // Where the player points now, there his hand goes on in the game.
         float u=.5f,v=.5f;
         if(used) {
@@ -251,7 +258,7 @@ struct Desk final:Loop{
             set(Mode::Returning,user.id);
             lower();                                         // before the game comes, or it would end above it
             InputThread::settle();
-            if(GetAsyncKeyState(VK_MENU)&0x8000) {
+            if(request.cause==HomeCause::Shortcut && (GetAsyncKeyState(VK_MENU)&0x8000)) {
                 // Alt alone would open the menu of that program. This key means nothing.
                 INPUT in[2]{};
                 for(auto& i:in) {i.type=INPUT_KEYBOARD;i.ki.wVk=0xe8;i.ki.dwExtraInfo=ownInput;}
@@ -264,7 +271,24 @@ struct Desk final:Loop{
             wait(1000,[&] {return !IsIconic(game);});
         }
         const auto there=[&] {return GetForegroundWindow()==game;};
-        for(int i=0;i<2 && !stop && !there();++i)bring(game,[](HWND w,const Request&) {return w==hub.game;},user);
+        // A click to return was already consumed on the release. Ask for
+        // the real game window once, without a second click or an Alt key.
+        // In particular a slow game can take longer than bring()'s 60 ms
+        // to acknowledge activation. Do not activate a helper in that gap.
+        if(clicked){
+            // Restoration can take several frames. Recheck who owns the
+            // foreground before a delayed click can change it.
+            if(!stop && !there() && owned()){
+                const bool accepted=SetForegroundWindow(game)!=FALSE;
+                wait(accepted?500:120,there);
+            }
+            if(there()){
+                hub.lastReturn=GetTickCount64();
+                ++hub.directReturns;
+            } else ++hub.returnFailures;
+        } else if(!stop && !there()) {
+            bring(game,[](HWND w,const Request&) {return w==hub.game;},user);
+        }
         RECT rc{};
         if(used && there() && GetClientRect(game,&rc) && rc.right>0 && rc.bottom>0) {
             POINT p{LONG(u*float(rc.right)),LONG(v*float(rc.bottom))};
@@ -290,7 +314,7 @@ struct Desk final:Loop{
         ShowWindowAsync(w,SW_SHOWNOACTIVATE);
         below();                                             // both wait in the same queue, in this order
         wait(1000,[&] {
-            if(hub.homeAsked.exchange(false))home();         // never waits for a slow program
+            if(auto ask=hub.homeAsked.exchange({}))home(ask);
             return !IsIconic(w) || !IsWindow(w);
         });
         if(!same())return Refusal::Gone;
@@ -307,13 +331,13 @@ struct Desk final:Loop{
         }
     }
     void run() noexcept override {
-        hub.homeAsked=false;                                 // not one from the last session
+        hub.homeAsked.store({});                             // not one from the last session
         deskThread=id.load();
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); // the same pixels as the mouse hook
         set(Mode::Off,0);
         while(!stop) {
             Request r;
-            if(hub.homeAsked.exchange(false))home();
+            if(auto ask=hub.homeAsked.exchange({}))home(ask);
             else if(hub.wishes.pop(r))serve(r);
             else if(user.window) {watch();rest(8);}
             else rest(50);

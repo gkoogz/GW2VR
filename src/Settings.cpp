@@ -19,6 +19,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("showIcon",&s.showIcon); at("iconPlace",&s.iconPlace); at("iconSlots",&s.iconSlots);
     at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
     at("performance",&s.performance); at("focusNotice",&s.focusNotice); at("flatNotice",&s.flatNotice);
+    at("monitor.x",&s.monitorX); at("monitor.y",&s.monitorY);
     at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle); at("aimHold",&s.aimHold);
     at("sceneryMiB",&s.sceneryMiB);
     at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery); at("shareGpu",&s.shareGpu);
@@ -37,7 +38,10 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);
-    at("menus",&s.menus); at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
+    at("depth.size",&s.depthLayout.size); at("depth.down",&s.depthLayout.down);
+    at("depth.forward",&s.depthLayout.forward); at("depth.curve",&s.depthLayout.curve);
+    at("depth.nameSize",&s.depthLayout.nameSize); at("depth.worldLabels",&s.depthLayout.worldLabels);
+    at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
     at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
     at("horizontal",&s.horizontal);
     at("keyboard",&s.keyboard); at("keyboard.right",&s.keyboardPlace.right);
@@ -99,7 +103,7 @@ Settings keyed(std::istream& in) {
         const auto found=std::find_if(known.begin(),known.end(),[&](const auto& k){return key==k.first;});
         // A damaged value keeps the default of that one field.
         if(found!=known.end()) assign(found->second,value);
-        else if(key.rfind("seat.",0)==0) continue; // 0.9.51.1 only. Moved the eyes, not the keyboard.
+        else if(key=="menus" || key.rfind("seat.",0)==0) continue; // Retired settings.
         else if(!key.empty() && s.unknown.size()<256) s.unknown.emplace_back(key,value);
     }
     s.clamp();
@@ -169,6 +173,13 @@ void Settings::clamp() {
     hudCurve=safe(hudCurve,0.f,100.f,defaults.hudCurve);
     hudForward=safe(hudForward,HudPlacement::nearest,HudPlacement::farthest,0.f);
     nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
+    auto& theater=depthLayout;
+    const auto& initial=defaults.depthLayout;
+    theater.size=safe(theater.size,HudPlacement::minSize,HudPlacement::maxSize,initial.size);
+    theater.down=safe(theater.down,-DepthLayout::limit,DepthLayout::limit,initial.down);
+    theater.forward=safe(theater.forward,HudPlacement::nearest,HudPlacement::farthest,initial.forward);
+    theater.curve=safe(theater.curve,0.f,100.f,initial.curve);
+    theater.nameSize=safe(theater.nameSize,75.f,200.f,initial.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
@@ -185,6 +196,7 @@ void Settings::clamp() {
     iconX=safe(iconX,-8000.f,8000.f,0.f);
     iconY=safe(iconY,-8000.f,8000.f,0.f);
     interfaceScale=safe(interfaceScale,.5f,4.f,1.f);
+    if(!(monitorX>=0 && monitorX<=1 && monitorY>=0 && monitorY<=1))monitorX=monitorY=-1.f;
     sceneryMiB=scenery::SceneryBudget::valid(sceneryMiB);
     if(aimLead>3) aimLead=defaults.aimLead;
     behind=safe(behind,1.f,16.f,defaults.behind);
@@ -277,7 +289,7 @@ Settings Settings::read(const std::filesystem::path& path) {
                                                 in >> layoutRevision;
                                                 bool windows;
                                                 if(in >> windows) {
-                                                    s.menus=windows;
+                                                    // Read the obsolete switch to keep later fields aligned.
                                                     float pace;
                                                     if(in >> pace) {
                                                         s.cursorSpeed=pace;

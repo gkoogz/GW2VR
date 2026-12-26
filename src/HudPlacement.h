@@ -24,14 +24,23 @@ struct HudPlacement {
     // Slides the finished sheet along the floor, away from the seat. Its
     // size, tilt and height above the floor stay as they are.
     float forward{};
+    float metres=distance; // distance to the centre before sliding the sheet
 
     static HudPlacement fit(float aspect,float size,float drop,float curvature=defaultCurve,
                             float slide=0) noexcept {
         if(!(aspect>=.25f && aspect<=6.f && std::isfinite(size) && std::isfinite(drop) &&
              std::isfinite(curvature) && std::isfinite(slide)))return {};
         const float scale=std::clamp(size,minSize,maxSize)*.01f;
-        const float bottom=std::clamp(drop,minDrop,maxDrop)*rad;
-        const float half=std::min(std::tan(defaultArc)*scale,2.30f/aspect);
+        return shape(aspect,std::tan(defaultArc)*scale,std::clamp(drop,minDrop,maxDrop)*rad,
+                     curvature,slide,distance,true);
+    }
+    // One surface equation for the game, HUD, pointer and add-on windows.
+    // The theater uses the headset's binocular aperture and a centre angle.
+    static HudPlacement shape(float aspect,float tangent,float angle,float curvature,
+                              float slide,float metres,bool pinBottom) noexcept {
+        if(!(aspect>.05f && aspect<=16 && tangent>0 && metres>0 && std::isfinite(tangent) &&
+             std::isfinite(angle) && std::isfinite(curvature) && std::isfinite(slide)))return {};
+        const float half=std::min(tangent,2.30f/aspect);
         const float k=curvature<.5f ? 0.f:std::min(curvature,100.f)*.01f;
         float extent=std::atan(half),span=0;
         if(k>0) {
@@ -46,9 +55,9 @@ struct HudPlacement {
             // the whole sheet to keep the bottom centre at its setting.
             extent=std::atan2(std::tanh(span),1/std::cosh(span)-(1-k));
         }
-        const float tilt=bottom-extent;
+        const float tilt=angle-(pinBottom?extent:0.f);
         return {half*aspect,half,std::sin(tilt),std::cos(tilt),span*aspect,span,k,
-                std::clamp(slide,nearest,farthest)};
+                std::clamp(slide,nearest,farthest),metres};
     }
     struct Point { float x,y,z; };
     // Relative to the sheet's own origin. matrix() and before() add the slide.
@@ -61,7 +70,7 @@ struct HudPlacement {
             y=std::tanh(t)/curve;
             z=1+(std::cos(longitude)*r-1)/curve;
         }
-        return {distance*x,distance*(y*cosine-z*sine),distance*(z*cosine+y*sine)};
+        return {metres*x,metres*(y*cosine-z*sine),metres*(z*cosine+y*sine)};
     }
     // The gold wedge rides a uniformly reduced copy of this same
     // surface. Its midpoint stays low in view. Only the displacement
@@ -74,7 +83,7 @@ struct HudPlacement {
     // points would introduce a ridge and a speed change near the edges.
     float handScale() const noexcept {
         const float flat=std::hypot(halfWidth,halfHeight);
-        const float extent=distance*(curve>0?
+        const float extent=metres*(curve>0?
             std::sqrt(std::max(0.f,2.f-2.f*std::cos(angleX)/std::cosh(angleY)))/curve:flat);
         return extent*emitterScale>.31f ? .31f/extent : emitterScale;
     }
@@ -107,12 +116,12 @@ struct HudPlacement {
     // True while a head at this position still has the sheet in front of it.
     bool before(Point p) const noexcept {
         p=local(p);
-        constexpr float spare=.1f*distance;
+        const float spare=.1f*metres;
         const float ahead=p.z*cosine-p.y*sine;
-        if(!(curve>0))return ahead<distance-spare;
+        if(!(curve>0))return ahead<metres-spare;
         // The inside of the sphere that touches the sheet at its centre.
         // Someone behind the middle of that sphere has all of the sheet ahead.
-        const float radius=distance/curve,middle=distance-radius;
+        const float radius=metres/curve,middle=metres-radius;
         if(ahead<=middle)return true;
         return std::hypot(p.x,p.y+middle*sine,p.z-middle*cosine)<radius-spare;
     }

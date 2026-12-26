@@ -37,7 +37,7 @@ struct Settings {
     bool immersive = false;
     bool demo = false; // standalone tool only, never persisted
     bool staticSource = false; // standalone chart and courtyard reference never expire
-    bool hud = true;
+    bool hud = true; // The game interface in Depth Mode.
     float worldScale = 1.f;
     float renderScale = .80f;
     bool lockHeading = false;
@@ -61,6 +61,13 @@ struct Settings {
     float hudForward = 0.f; // Metres the sheet moves away along the floor.
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
     float nameSize = 100.f;
+    // A theater is centred on the desk, whereas the True VR HUD is
+    // anchored at its lower edge. Never exchange their values on a switch.
+    struct DepthLayout {
+        static constexpr float limit=30.f;
+        float size=100.f,down=0.f,forward=0.f,curve=0.f,nameSize=100.f;
+        bool worldLabels=true;
+    } depthLayout;
     bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
     unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.
     // What the chosen level gives up: DynamicLevels.h. Level 0 is "No dynamic resolution".
@@ -74,7 +81,6 @@ struct Settings {
     unsigned keyboardLay = 0;  // Counts his wishes to find it with the controllers. Not saved.
     bool smoothMotion = true; // Fill the time between two poses of the game.
     bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
-    bool menus = true; // Nexus and other add-on windows on the same sheet as the game HUD.
 
     // Version 4 fields, stored by name in settings.ini.
     unsigned mode = 2;          // Last VR mode: 0 Depth, 1 True VR Orbit, 2 True VR Fixed.
@@ -86,6 +92,9 @@ struct Settings {
     float iconX = 0.f, iconY = 0.f; // Offset in pixels at interface scale 1.
     float interfaceScale = 1.f; // Last scale seen in a world, for character select.
     bool performance = false;   // Small performance display.
+    // Fractions of the space available to the display. Until dragged,
+    // or when icon placement is automatic, it lives beside the icon.
+    float monitorX=-1.f,monitorY=-1.f;
     bool focusNotice = true;    // Say in the headset that the game lost focus.
     bool flatNotice = true;     // Say on the monitor that VR runs.
     bool menuGuard = true;      // Pause head steering while a right-click menu is open.

@@ -1,5 +1,7 @@
 #include "Project.h"
 #include "Theater.h"
+#include "HudPrograms.h"
+#include "HudProjection.h"
 #include <d3dcompiler.h>
 #include <cmath>
 #include <stdexcept>
@@ -38,10 +40,9 @@ struct Constants {
     float tanX, tanY, width, height;
     float cursorX, cursorY, hud, aspect;
     float history, inverseScale, screenDistance, pointerPhase;
-    float center[3], pad;
     float edge[4];
 };
-static_assert(sizeof(Constants) == 128);
+static_assert(sizeof(Constants) == 112);
 
 constexpr char source[] =
 #include "Wedge.hlsli"
@@ -53,7 +54,6 @@ cbuffer Params : register(b0) {
     float2 lens, targetSize;
     float2 cursor; float hud, aspect;
     float history, inverseScale, screenDistance, pointerPhase;
-    float3 center; float pad;
     float4 pulse;
 };
 Texture2D<float4> world : register(t0);
@@ -62,9 +62,13 @@ Texture2D<float4> finalImage : register(t2);
 SamplerState smoothSampler : register(s0);
 SamplerState sharpSampler : register(s1);
 
-float4 vs(uint id : SV_VertexID) : SV_Position {
+struct V { float4 p:SV_Position; float4 surface:TEXCOORD0; };
+V vs(uint id : SV_VertexID) {
     float2 uv = float2((id << 1) & 2, id & 2);
-    return float4(uv * float2(2,-2) + float2(-1,1), 0, 1);
+    V o;
+    o.p=float4(uv * float2(2,-2) + float2(-1,1), 0, 1);
+    o.surface=0;
+    return o;
 }
 float3 linearRGB(float3 c) {
     return lerp(c / 12.92, pow((c + .055) / 1.055, 2.4), step(.04045, c));
@@ -73,32 +77,43 @@ float fade(float2 uv) {
     float2 e = min(uv, 1-uv);
     return smoothstep(0, .036, min(e.x, e.y));
 }
-float4 ps(float4 pos : SV_Position) : SV_Target {
+float4 pointerInk(float2 ui,float2 slope) {
+    float4 ink=0;
+    if (all(cursor>=0) && all(cursor<1)) {
+        [branch] if(pulse.z>0) ink=pointerEdge(ui,pulse);
+        float2 extent=float2(.034/aspect,.034);
+        float2 model=(ui-cursor)/extent;
+        float2 sx=ddx(model),sy=ddy(model);
+        [branch] if(all(abs(model)<1.6)) {
+            float3 toEye=float3(-slope.x,slope.y,1);
+            float4 marker=wedge(float3(model,0),toEye,float3(sx,0),float3(sy,0),pointerPhase);
+            ink=marker+(1-marker.a)*ink;
+        }
+    }
+    return ink;
+}
+float4 ps(float4 pos : SV_Position,float4 surface:TEXCOORD0) : SV_Target {
     float2 pixel = pos.xy / targetSize;
     float3 local = float3(lerp(angles.x, angles.y, pixel.x), lerp(angles.w, angles.z, pixel.y), -1);
     float3 ray = local + 2*cross(q.xyz, cross(q.xyz, local) + q.w * local);
     // XR forward is -Z. Good Render stores positive view depth in metres / zFar.
     float3 outside = float3(.002,.003,.005);
-    if (ray.z >= -.0001) return float4(outside*(1-history),1-history);
-    float2 slope = ray.xy / -ray.z;
+    bool theater = screenDistance>0;
+    if (!theater && ray.z >= -.0001) return float4(outside*(1-history),1-history);
+    float2 slope = ray.xy / max(.0001,-ray.z);
     float2 map = float2(.5,-.5) / lens;
     float2 base = .5 + slope * map;
     float2 offset = (origin.xy + slope * origin.z) * map;
     float2 delta = offset * inverseScale;
-    bool theater = screenDistance>0;
-    float2 ui = base + offset / (theater ? screenDistance : 2);
-    // Both eyes see the same physical aperture. The HUD lies on that
-    // plane. World samples retain their own depth-dependent disparity.
+    float2 ui = base + offset / 2;
+    // The screen mesh gives the world and the HUD one physical aperture.
+    // Only the difference between eyes separates the near and far layers.
     if (theater) {
-        if(any(ui<0) || any(ui>=1)) return float4(outside,1);
-        // Translate both eyes together across the physical screen.
-        // Only their difference should separate the near and far layers.
-        // Otherwise a lean makes the scene slide out from under its HUD.
-        float3 baseline=origin-center;
-        float2 stereo=(baseline.xy+slope*baseline.z)*map;
-        base=ui-stereo/screenDistance;
-        delta=stereo*inverseScale;
+        ui=surface.xy;
+        base=ui-surface.zw;
+        delta=surface.zw*screenDistance*inverseScale;
     }
+    if(hud<0) return pointerInk(ui,slope);
     // Project an eye ray into the source camera. For the plane Z=-d,
     // uv(d) = base + delta/d. Iteratively solve using source view depth.
     float weight = theater ? 1 : fade(base);
@@ -132,29 +147,15 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
     float3 backing = theater ? linearRGB(world.SampleLevel(smoothSampler,ui,0).rgb) : outside;
     float3 combined = lerp(backing, rgb, weight);
 
-    // A fixed plane two metres ahead in the game's forward direction. The
-    // difference mask approximates HUD coverage. No world texture is shifted
-    // into the missing periphery by clamping its samples to the screen edge.
+    // Use the desktop difference only when no separated HUD is available.
     if (hud > 0) {
         float3 flat = finalImage.SampleLevel(smoothSampler, ui, 0).rgb;
         float3 diff = abs(flat - world.SampleLevel(smoothSampler, ui, 0).rgb);
         float alpha = smoothstep(.015, .075, max(max(diff.r, diff.g), diff.b));
         combined = lerp(combined, linearRGB(flat), alpha * (theater ? 1 : fade(ui)));
     }
-    if (all(cursor>=0) && all(cursor<1)) {
-        [branch] if(pulse.z>0) {
-            float4 flash=pointerEdge(ui,pulse);
-            combined=flash.rgb+(1-flash.a)*combined;
-        }
-        float2 extent=float2(.034*lens.y/lens.x,.034);
-        float2 model=(ui-cursor)/extent;
-        float2 sx=ddx(model),sy=ddy(model);
-        [branch] if(all(abs(model)<1.6)) {
-            float3 toEye=float3(-slope.x,slope.y,1);
-            float4 marker=wedge(float3(model,0),toEye,float3(sx,0),float3(sy,0),pointerPhase);
-            combined=marker.rgb+(1-marker.a)*combined;
-        }
-    }
+    float4 marker=pointerInk(ui,slope);
+    combined=marker.rgb+(1-marker.a)*combined;
     return float4(combined - history*outside*(1-current), lerp(1,current,history));
 }
 )hlsl";
@@ -173,11 +174,14 @@ ComPtr<ID3DBlob> compile(const char* entry, const char* model) {
 void Project::init(ID3D11Device* d) {
     auto vs = compile("vs", "vs_4_0"), ps = compile("ps", "ps_4_0");
     check(d->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vs_),"Projection VS");
+    check(d->CreateVertexShader(hudProgram::theaterVs,sizeof(hudProgram::theaterVs),nullptr,&theaterVs_),"Theater VS");
     check(d->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&ps_),"Projection PS");
     D3D11_BUFFER_DESC b{};
     b.ByteWidth = sizeof(Constants);
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     check(d->CreateBuffer(&b, nullptr, &params_), "Projection parameters");
+    b.ByteWidth=sizeof(HudProjection);
+    check(d->CreateBuffer(&b,nullptr,&sheet_),"Theater parameters");
     D3D11_SAMPLER_DESC s{};
     s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     s.MaxAnisotropy = 1;
@@ -198,30 +202,52 @@ void Project::init(ID3D11Device* d) {
 
 void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsigned width, unsigned height,
                    const Eye& eye, const Sample& src, bool hud, bool cursor, bool overHistory,
-                   Lens aperture,float scale,const float* headCenter) {
+                   Lens aperture,float scale,const float* headCenter,const HudPlacement* panel,bool cursorOnly) {
     auto& f = src.info;
     if (!f.lens.valid() || !f.height || !src.depth || !src.color || !src.world)
         throw std::runtime_error("Incomplete projection source");
     const auto* q = eye.orientation;
     const auto* p = eye.position;
     const bool theater=aperture.valid();
-    if(theater) overHistory=false;
+    float distance=0;
+    unsigned vertices=3;
+    if(theater) {
+        overHistory=false;
+        HudPlacement flat{aperture.tanX,aperture.tanY,0,1};
+        flat.metres=Theater::distance;
+        const auto& surface=panel?*panel:flat;
+        const float neutral[3]{};
+        HudProjection placement{};
+        if(!placement.place(surface,eye,scale>0?scale:1.f,headCenter?headCenter:neutral))
+            throw std::runtime_error("Invalid theater eye");
+        distance=surface.metres+surface.forward;
+        vertices=6*HudProjection::columns*HudProjection::rows;
+        if(!surface.curve) {
+            placement.grid[0]=placement.grid[1]=placement.baseline[3]=1;
+            vertices=6;
+        }
+        c->UpdateSubresource(sheet_.Get(),0,nullptr,&placement,0,0);
+        c->VSSetConstantBuffers(0,1,sheet_.GetAddressOf());
+        if(!cursorOnly){
+            const float outside[]{.002f,.003f,.005f,1};
+            c->ClearRenderTargetView(target,outside);
+        }
+    }
     const Lens lens=theater?aperture:f.lens;
     const Constants k{{q[0],q[1],q[2],q[3]}, {p[0],p[1],p[2]}, f.zFar,
         eye.left,eye.right,eye.down,eye.up, lens.tanX,lens.tanY,float(width),float(height),
-        cursor ? f.cursorX : -1.f, cursor ? f.cursorY : -1.f, hud ? 1.f : 0.f, float(f.width)/f.height,
-        overHistory?1.f:0.f, theater && scale>0?1.f/scale:1.f, theater?Theater::distance:0.f,f.pointerPhase,
-        {headCenter?headCenter[0]:0,headCenter?headCenter[1]:0,headCenter?headCenter[2]:0},0,
+        cursor ? f.cursorX : -1.f, cursor ? f.cursorY : -1.f, cursorOnly?-1.f:hud ? 1.f : 0.f, float(f.width)/f.height,
+        overHistory?1.f:0.f, theater && scale>0?1.f/scale:1.f, distance,f.pointerPhase,
         {f.edge.x,f.edge.y,f.edge.light,float(f.width)/f.height}};
     c->UpdateSubresource(params_.Get(),0,nullptr,&k,0,0);
     D3D11_VIEWPORT viewport{0,0,float(width),float(height),0,1};
     c->RSSetViewports(1,&viewport);
     c->RSSetState(nullptr);
-    c->OMSetBlendState(overHistory?composite_.Get():nullptr,nullptr,0xffffffff);
+    c->OMSetBlendState(overHistory||cursorOnly?composite_.Get():nullptr,nullptr,0xffffffff);
     c->OMSetDepthStencilState(nullptr,0);
     c->IASetInputLayout(nullptr);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    c->VSSetShader(vs_.Get(),nullptr,0);
+    c->VSSetShader(theater?theaterVs_.Get():vs_.Get(),nullptr,0);
     c->PSSetShader(ps_.Get(),nullptr,0);
     c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
     ID3D11SamplerState* samplers[]{linear_.Get(),point_.Get()};
@@ -229,10 +255,10 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
     ID3D11ShaderResourceView* resources[]{src.world.Get(),src.depth.Get(),src.color.Get()};
     c->PSSetShaderResources(0,3,resources);
     c->OMSetRenderTargets(1,&target,nullptr);
-    c->Draw(3,0);
+    c->Draw(vertices,0);
     ID3D11ShaderResourceView* empty[3]{};
     c->PSSetShaderResources(0,3,empty);
     c->OMSetRenderTargets(0,nullptr,nullptr);
-    if(overHistory) c->OMSetBlendState(nullptr,nullptr,0xffffffff);
+    if(overHistory||cursorOnly) c->OMSetBlendState(nullptr,nullptr,0xffffffff);
 }
 } // namespace vr

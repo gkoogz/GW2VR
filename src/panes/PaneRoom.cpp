@@ -103,7 +103,10 @@ void PaneRoom::beat(const Beat& b) noexcept {
         while(hub.play.events.pop(e) || hub.desk.events.pop(e)) {}
         while(hub.answers.pop(a)) {}
         while(hub.wishes.pop(r)) {}
-        hub.homeAsked=hub.panelAsked=false;
+        hub.homeAsked.store({});
+        hub.panelAsked=false;
+        hub.directReturns=hub.returnFailures=hub.xrLosses=0;
+        hub.lastReturn=0;
         started_=true;
         if(!input_.start() || !desk_.start(input_)) {fail("Its helper threads could not start.");return;}
     }
@@ -353,7 +356,10 @@ void PaneRoom::publish(const Pair& p) noexcept {
         scene_.menuCount=uint8_t(std::min<unsigned>(m.count,maxMenus));
         std::copy_n(m.boxes,scene_.menuCount,scene_.menus);
     }
-    scene_.pointer=p.pointer && !hub.menuOpen;
+    // Opening Settings stops game steering. It doesn't put the menu in
+    // front of a Windows pane. Use the same ray for hit testing and ink.
+    const bool menuHand=p.menus && p.gold && p.menuHand;
+    scene_.pointer=p.pointer && (!hub.menuOpen || menuHand);
     scene_.panel=opening_.on || row_.active();
     scene_.pinned=scene_.panel && pinned_;
     ring_.fill(scene_);
@@ -363,7 +369,7 @@ void PaneRoom::publish(const Pair& p) noexcept {
         gold.valid=true;gold.u=p.u;gold.v=p.v;
         gold.sight.from=view_.at;
         direction({to.x-view_.at.x,to.y-view_.at.y,to.z-view_.at.z},gold.sight.yaw,gold.sight.pitch);
-        view_.rim(gold.sight.yaw,gold.sight.pitch);
+        if(!menuHand)view_.rim(gold.sight.yaw,gold.sight.pitch);
     }
     const bool under=underGold(scene_);
     hub.scene.store(scene_);
@@ -377,7 +383,7 @@ void PaneRoom::publish(const Pair& p) noexcept {
     const bool free=hand_.zone==Zone::Free;
     pointer_={};under_={};
     const bool content=using_() && hand_.onContent && scene_.user.id;
-    if(free || under || content) {
+    if(free || under || content || (menuHand && scene_.pointer)) {
         pointer_.on=true;
         pointer_.sight=free?ring_.sight():content?pointerAt(scene_,hand_):scene_.gold.sight;
         pointer_.red=ring_.red();
@@ -521,7 +527,7 @@ void PaneRoom::update(const Pair& p) noexcept {
         // The used window was closed here. The keyboard goes back.
         const auto& open=shelf_.all();
         if(focus_.mode==Mode::Using && std::none_of(open.begin(),open.end(),[&](const Shelf::Open& w) {return w.id==focus_.user;})) {
-            hub.homeAsked=true;
+            hub.homeAsked.store({HomeCause::Closed,focus_.serial});
             if(const DWORD desk=deskThread)PostThreadMessageW(desk,WM_NULL,0,0);
         }
         ring_.tick(hand_,view_,sheet_,shelf_.dragging(),dt);

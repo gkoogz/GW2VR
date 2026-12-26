@@ -19,6 +19,25 @@ from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
 from session import windows, report as session_report, shared_card_clock, scenery_groups
+from returns import summarize as focus_returns
+
+class SteamReturnTests(TestCase):
+    def test_restart_and_shutdown(self):
+        def state(second, old, new):
+            return (f"Thu May  7 2026 12:00:{second:02}.400 [Info] - Transitioning XrSession "
+                    f"from XR_SESSION_STATE_{old} to XR_SESSION_STATE_{new}")
+        xr = [state(0,"IDLE","READY"), state(1,"VISIBLE","FOCUSED"),
+              state(3,"FOCUSED","VISIBLE"), state(3,"VISIBLE","SYNCHRONIZED"),
+              state(4,"IDLE","READY"), state(5,"VISIBLE","FOCUSED"),
+              state(6,"FOCUSED","VISIBLE"), state(7,"VISIBLE","FOCUSED")]
+        game = [f"2026-05-07 12:00:0{s}.100 [INFO] Focus returned after 1.2 s." for s in (3,4,6,6,9)]
+        event = ('| [DashboardRequest] Send S->C {"reason":"ShowGame/ShowOverlay",'
+                 '"target":{"overlay_key":"valve.steam.gamepadui.appoverlay.1284210.12"}}')
+        dashboard = ["Thu May  7 2026 12:00:03.200 [Info] - Message",event.replace("1284210","123"),
+                     "Thu May  7 2026 12:00:06.300 [Info] - Message",event,event,
+                     "Thu May  7 2026 12:00:09.701 [Info] - Message",event]
+        self.assertEqual(focus_returns(game, xr, dashboard), [[1,0,0,0],[2,1,1,1]])
+        self.assertEqual(focus_returns(game, xr, []), [[1,0,0,0],[2,0,1,0]])
 
 def take_at(folder,cols):
     m=np.zeros((2,cols))

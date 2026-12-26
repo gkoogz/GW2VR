@@ -245,6 +245,9 @@ inline thread_local HoverOpportunity hoverOpportunity{};
 inline std::atomic<POINT> orbitCursor{}; // unmodified visible screen pixel at entry
 inline std::atomic<unsigned> delivered{},pointerYields{},keptPoints{},sharedMoves{};
 inline std::atomic<bool> worldPointer{};
+// Menu clicks are physical client coordinates. They may hit a Windows
+// pane, but must never arm a world pick, camera turn or skill correction.
+inline std::atomic<bool> menuPointer{};
 inline std::atomic<PointerInput> pointerField{};
 // Immutable 4x4 hit coverage only. No D3D resources on the message queue.
 // Re-test each actual mouse position, including the one just before a tap.
@@ -2078,8 +2081,9 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     pane::SurfaceHand::Around a;
     a.now=GetTickCount64();
     a.front=GetForegroundWindow()==w;
-    a.pointer=worldPointer && active(w);
-    a.relative=hand.relative();
+    const bool game=worldPointer.load();
+    a.pointer=(game || menuPointer) && active(w);
+    a.relative=game && hand.relative();
     a.gameButton=physicalButtons || gameLeft;
     a.grip=steering || grip.owns(w);
     // Without a registered hand the Windows cursor is the hand.

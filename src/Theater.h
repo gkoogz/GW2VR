@@ -1,5 +1,6 @@
 #pragma once
 #include "View.h"
+#include "Settings.h"
 #include <algorithm>
 #include <cmath>
 
@@ -10,6 +11,7 @@ namespace vr {
 struct Theater {
     Eye eyes[2]{};
     Lens aperture{};
+    HudPlacement panel{};
     float center[3]{};
     static constexpr float distance=2.f;
     struct Vector { float x,y,z; };
@@ -18,8 +20,10 @@ struct Theater {
         const float u=2*(y*a.z-z*a.y), v=2*(z*a.x-x*a.z), t=2*(x*a.y-y*a.x);
         return {a.x+w*u+y*t-z*v,a.y+w*v+z*u-x*t,a.z+w*t+x*v-y*u};
     }
-    bool fit(const Eye& left,const Eye& right,float scale,float aspect) {
+    bool fit(const Eye& left,const Eye& right,float scale,float aspect,
+             const Settings::DepthLayout& layout={}) {
         aperture={};
+        panel={};
         if(!(aspect>.05f && aspect<=16 && scale>0 && std::isfinite(scale))) return false;
         const auto* a=left.orientation;
         const auto* b=right.orientation;
@@ -59,9 +63,13 @@ struct Theater {
                 halfHeight=std::min(halfHeight,clearance/span);
             }
         }
-        halfHeight*=.93f; // include even the outermost HUD pixels
-        aperture={halfHeight*aspect,halfHeight};
-        return true;
+        halfHeight*=.93f; // the 100% flat preset includes the outermost HUD pixels
+        const float size=std::clamp(layout.size,HudPlacement::minSize,HudPlacement::maxSize);
+        const auto limit=Settings::DepthLayout::limit;
+        panel=HudPlacement::shape(aspect,halfHeight*(.01f*size),
+            std::clamp(layout.down,-limit,limit)*HudPlacement::rad,layout.curve,layout.forward,distance,false);
+        aperture={panel.halfWidth,panel.halfHeight};
+        return aperture.valid();
     }
 };
 } // namespace vr

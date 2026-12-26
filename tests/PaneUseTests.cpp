@@ -1,4 +1,5 @@
 #include "panes/MouseGate.h"
+#include "panes/Board.h"
 #include <cstdio>
 #include <cstdlib>
 using namespace vr;
@@ -44,6 +45,23 @@ struct Desk{
 bool close(float a,float b,float e) {return std::abs(a-b)<=e;}
 }
 int main() {
+    {
+        Desk d;
+        while(!d.by(0,-30)) {}
+        for(int i=0;i<30;++i)d.by(0,-20);
+        expect(d.press(WM_LBUTTONDOWN) && !d.out.home,"the return does not start on press");
+        HomeRequest ask{HomeCause::Click,d.focus.serial};
+        HomeRequest closed{HomeCause::Closed,d.focus.serial};
+        expect(ask.current(d.focus) && closed.current(d.focus),"current return lost");
+        ++d.focus.serial;
+        expect(!ask.current(d.focus) && !closed.current(d.focus) &&
+               d.press(WM_LBUTTONUP) && !d.out.home && !d.gate.owns(),
+               "a delayed click stole focus from a newer window");
+        hub.xrLosses=0;hub.lastReturn=1000;
+        hub.lostXR(1220);hub.lostXR(1330);
+        hub.lastReturn=4000;hub.lostXR(5000);
+        expect(hub.xrLosses==1,"unrelated or duplicate runtime focus loss counted");
+    }
     {
         Desk d;
         expect(!d.by(100,50),"on the window the cursor moves by itself");

@@ -609,7 +609,8 @@ void persistence() {
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==51.5f && s.hudCurve==40.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
-    expect(s.adaptiveWorld && s.menus,"adaptive or window default missing for v3 profiles");
+    expect(s.adaptiveWorld && s.depthLayout.size==100 && s.depthLayout.down==0 &&
+        s.depthLayout.curve==0 && s.depthLayout.worldLabels,"Older profiles need a centred theater with deep names");
     const auto legacy=[&](float size) {
         {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1 0\n"
                             <<"1 1 "<<size<<" 58.5 100 115 0\n";}
@@ -624,7 +625,8 @@ void persistence() {
     migrated.skillDrop=58.5f;migrated.hudCurve=100;
     expect(migrated.write(path) && Settings::read(path).skillDrop==58.5f &&
            Settings::read(path).hudCurve==100,"Explicit legacy layout migrated twice");
-    s.adaptiveWorld=s.menus=false;
+    s.adaptiveWorld=false;
+    s.depthLayout={119.f,-9.5f,-.2f,68.f,125.f,false};
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
     s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f,.25f,.33f};
     expect(!s.hudForward,"An older profile must keep its view");
@@ -642,6 +644,7 @@ void persistence() {
            "HUD settings changed during resolution adjustment");
     s.gameHud=true;s.worldLabels=false;
     s.eyePixels=2161;
+    s.iconPlace=2;s.monitorX=.3475f;s.monitorY=.5625f;
     expect(s.write(path),"save custom square");
     s=Settings::read(path);
     std::filesystem::remove(path);
@@ -649,11 +652,25 @@ void persistence() {
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");
+    expect(s.monitorX==.3475f && s.monitorY==.5625f && s.iconPlace==2,"Dragged performance display was not saved");
+    auto broken=s;broken.monitorX=-.5f;broken.clamp();
+    expect(broken.monitorX==-1 && broken.monitorY==-1,"A damaged monitor position must fall back beside the icon");
     expect(s.hudForward==.75f && s.dynamicLevel==3,"Alignment did not persist");
     auto wild=s;
     wild.hudForward=50;wild.dynamicLevel=9;wild.clamp();
     expect(wild.hudForward==HudPlacement::farthest && wild.dynamicLevel==2,"Alignment limits");
-    expect(!s.adaptiveWorld && !s.menus && s.cursorSpeed==185.f,"adaptive or window opt-out lost");
+    expect(!s.adaptiveWorld && s.cursorSpeed==185.f,"adaptive or cursor setting lost");
+    const auto& depth=s.depthLayout;
+    expect(depth.size==119 && depth.down==-9.5f && depth.forward==-.2f && depth.curve==68 &&
+        depth.nameSize==125 && !depth.worldLabels,"Independent Depth preferences lost");
+    wild.depthLayout={5.f,190.f,7.f,-4.f,400.f,true};wild.clamp();
+    expect(wild.depthLayout.size==HudPlacement::minSize && wild.depthLayout.down==Settings::DepthLayout::limit &&
+        wild.depthLayout.forward==HudPlacement::farthest && !wild.depthLayout.curve && wild.depthLayout.nameSize==200,"Theater limits");
+    {std::ofstream(path)<<"gw2vr 4\nmenus=0\nhudSize=108\ndepth.down=bad\ndepth.size=85\n";}
+    const auto retired=Settings::read(path);
+    expect(retired.unknown.empty() && retired.hudSize==108 && retired.depthLayout.size==85 &&
+        retired.depthLayout.down==0 && retired.depthLayout.worldLabels,"Obsolete menus setting survived or damaged another setting");
+    std::filesystem::remove(path);
     expect(!s.smoothMotion && s.keyboard && s.keyboardPlace.right==-.1f && s.keyboardPlace.forward==.5f &&
            s.keyboardPlace.down==.6f && s.keyboardPlace.width==.7f && s.keyboardPlace.turn==.25f && s.keyboardPlace.depth==.33f,"keyboard window lost");
     auto limits=frameLimits();

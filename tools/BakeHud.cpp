@@ -31,6 +31,7 @@ int wmain(int argc,wchar_t** argv) try {
     bake(argv[1],"cs","cs_5_0");
     bake(argv[2],"vs","vs_5_0");
     bake(argv[2],"ps","ps_5_0");
+    bake(argv[2],"theaterVs","vs_4_0");
     bake(argv[3],"shadowDepth","cs_5_0");
     bake(argv[3],"sunShadow","cs_5_0");
     out<<"}\n";

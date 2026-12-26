@@ -60,6 +60,7 @@ public:
                 bool pointer{};            // the live world with the 3D pointer
                 bool menus{};              // add-on windows are drawn in front of it, behind ours
                 bool gold{};float u{},v{}; // the hand's pixel under the ordinary pointer
+                bool menuHand{};           // physical client pixel while the add-on owns the mouse
                 bool notice{};             // the line about lost focus is on display
                 unsigned ease{};LUID adapter{};
                 ID3D11Device* device{};ID3D11DeviceContext* ctx{};};
