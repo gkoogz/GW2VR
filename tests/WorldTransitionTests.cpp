@@ -1393,7 +1393,7 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
             {
                 const auto& m=report.evidence.motion;const auto& p=report.evidence.parts;
                 std::printf("Player parts per scene %.1f of %.1f nearby. Drawn %u, own pose %u, riding %u, split %.4f m, CPU %.3f ms per pair. Blended %u, seated %u, carry %.3f m, out of reach %u.\n",
-                    float(p.members)/std::max(1u,a.pairs),float(p.close)/std::max(1u,a.pairs),m.spread.parts,m.spread.bound,m.spread.riding,m.spread.split,m.ms/std::max(1u,m.pairs),m.blended,m.seated,m.carry,m.refused);
+                    float(p.members)/std::max(1u,a.pairs),float(p.close)/std::max(1u,a.pairs),m.spread.parts,m.spread.bound,m.spread.riding,m.spread.split,m.cpuPerPair(),m.blended,m.seated,m.carry,m.refused);
                 if(!visible.enabled) expect(m.pairs && m.spread.bound && m.spread.split<.005f,"Parts of the player were drawn apart");
                 // The seat of this fixture rests on the scene, so the sword
                 // is where it belongs. It has to be on the list all the same.

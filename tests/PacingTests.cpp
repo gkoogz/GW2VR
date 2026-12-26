@@ -574,7 +574,27 @@ bool eyeDraws() {
     return e.draws==224 && e.direct==128 && e.geometry==74 && e.retained==40 && e.late==24 && e.indices==11200 && e.copies==6 && e.saved==4 &&
            std::abs(e.record-3.8f)<.001f && std::abs(e.peak-1.9f)<.001f && !sum.eye[1].draws;
 }
+// One window from a headset run had only three moving pairs out of 204.
+static bool motionCosts() {
+    vr::scenery::MotionEvidence total,held;
+    held.noteEye({80,64,0,1.f});
+    if(held.eyes || held.cpuPerPair() || held.perEye(80)) return false;
+    for(unsigned i=0;i<204;++i) {
+        vr::scenery::MotionEvidence m;
+        m.sampled=1;m.pairs=i<3;m.ms=.5f;
+        m.noteEye({8,6,0,0.f});m.noteEye({10,6,0,0.f});
+        total.add(m);
+    }
+    total.add(held);
+    if(total.pairs!=3 || total.sampled!=204 || total.eyes!=408 ||
+       total.cpuPerPair()!=.5f || total.perEye(total.spread.parts)!=9.f ||
+       total.perEye(total.spread.bound)!=6.f || total.spread.split) return false;
+    vr::scenery::MotionEvidence one;
+    one.sampled=1;one.ms=.25f;one.noteEye({7});
+    return one.cpuPerPair()==.25f && one.perEye(one.spread.parts)==7.f;
+}
 int main() {
+    if(!motionCosts())return 53;
     if(!worldPace())return 37;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;

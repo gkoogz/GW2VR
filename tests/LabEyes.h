@@ -1096,6 +1096,7 @@ public:
             lastImport_.evidence.poses=live_->poseTravel();
             const auto m=live_->poseMotion();
             lastImport_.evidence.motion={m.blended || m.seated || m.riding,m.blended,m.seated,m.snapped,m.carry,m.span,m.refused,m.ms,{m.sway[0],m.sway[1]},m.swayed,{},live_->poseShown()};
+            lastImport_.evidence.motion.sampled=1;
             static_assert(PoseBlend::whys==8,"MotionEvidence::why");
             for(unsigned i=0;i<PoseBlend::whys;++i) {lastImport_.evidence.motion.why[i]=m.why[i];lastImport_.evidence.motion.halt[i]=m.halt[i];}
             lastImport_.evidence.motion.alone=m.alone;lastImport_.evidence.motion.stopped=m.stopped;
@@ -1380,9 +1381,7 @@ public:
                 eyeWork.historyCandidates,eyeWork.historyMeasured,eyeWork.outside,eyeWork.historyIndices,eyeWork.outsideIndices};
             lastImport_.evidence.inputs.eye[index].issue(eyeWork,{},false);
         }
-        // Only count labels which made it into the compositor for this
-        // actual view. Draw submission alone doesn't prove this path ran.
-        lastImport_.evidence.motion.spread.add(live_->submission().spread);
+        if(!replay_) lastImport_.evidence.motion.noteEye(live_->submission().spread);
         auto& repair=lastImport_.evidence.actor.repair[index];
         repair.moved+=live_->submission().groupMoved;
 #ifdef GW2VR_FRAME_AUDIT
