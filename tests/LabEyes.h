@@ -545,6 +545,9 @@ class Eyes {
 #endif
                 ]() mutable {
                     const auto from=monotonicMs();
+#ifdef GW2VR_RIG
+                    spans::Scope trace(batch->sequence,from);
+#endif
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
                     result->keepStill=keepScenery.load();
 #ifdef GW2VR_RIG
@@ -553,7 +556,11 @@ class Eyes {
                     result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
-                    built->store(float(monotonicMs()-from),std::memory_order_relaxed);
+                    const auto ready=monotonicMs();
+                    built->store(float(ready-from),std::memory_order_relaxed);
+#ifdef GW2VR_RIG
+                    trace.finish(*result,ready);
+#endif
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif

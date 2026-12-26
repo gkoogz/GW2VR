@@ -8,6 +8,7 @@
 #include "DepthCrop.h"
 #include "TakeFiles.h"
 #include "LocalFiles.h"
+#include "Spans.h"
 #include "host/SystemD3D.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
@@ -885,7 +886,7 @@ void work() {
         unsigned long long n=0;
         if(std::sscanf(entry.path().filename().string().c_str(),"pair-%llu.jpg",&n)==1) reader.number=std::max<uint64_t>(reader.number,n);
     }
-    double lastControl=0,lastStatus=0;
+    double lastControl=0,lastStatus=0,lastSpans=0;
     while(!quit) {
         {
             std::unique_lock guard(wakeLock);
@@ -896,11 +897,13 @@ void work() {
             if(now-lastControl>=200) {lastControl=now;pollControl();}
             drain();
             writeTake();
+            if(now-lastSpans>=500) {lastSpans=now;vr::spans::drain();}
             if(now-lastStatus>=1000 || statsNow.exchange(false)) {lastStatus=now;writeStatus(now);}
         } catch(...) {}
     }
     for(auto& s:capture.slots) for(auto& t:s.opened) t.Reset();
     reader={};
+    vr::spans::drain();
     if(com) CoUninitialize();
 }
 } // namespace
@@ -1001,6 +1004,7 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     order={};
     capture.fresh=false;
 }
+uint64_t frameNumber() noexcept {return frames[1].load()+frames[2].load()+frames[3].load();}
 void presented(const Order& sample) {order=sample;}
 void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn,const vr::PoseStreams* player) {
     auto& c=capture;

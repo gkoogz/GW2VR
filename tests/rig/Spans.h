@@ -1,0 +1,129 @@
+#pragma once
+// Test rig only. Producers never write files or wait for a consumer. The
+// rig's disk worker owns both CSVs. All times share the steady clock.
+#ifdef GW2VR_RIG
+#include "LiveSwitch.h"
+#include "LocalFiles.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+
+namespace vr::spans {
+inline LiveSwitch enabled{"scene-times",false};
+inline double now() noexcept {
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+template<typename T,unsigned Capacity=1024>
+class Queue {
+    std::array<T,Capacity> data{};
+    std::atomic_flag writing=ATOMIC_FLAG_INIT;
+    std::atomic<uint32_t> put{},read{};
+    std::atomic<uint32_t> missed{};
+public:
+    void push(const T& item) noexcept {
+        // A new builder can start on a different thread. Reject an overlapping
+        // producer rather than imposing a wait on either one.
+        if(writing.test_and_set(std::memory_order_acquire)) {++missed;return;}
+        const auto index=put.load(std::memory_order_relaxed);
+        if(index-read.load(std::memory_order_acquire)<Capacity) {
+            data[index%Capacity]=item;
+            put.store(index+1,std::memory_order_release);
+        } else ++missed;
+        writing.clear(std::memory_order_release);
+    }
+    bool pop(T& item) noexcept {
+        const auto index=read.load(std::memory_order_relaxed);
+        if(index==put.load(std::memory_order_acquire))return false;
+        item=data[index%Capacity];
+        read.store(index+1,std::memory_order_release);
+        return true;
+    }
+    unsigned lost() const noexcept {return missed.load();}
+};
+struct Part {
+    double total{},longest{};
+    unsigned count{};
+    void add(double ms) noexcept {++count;total+=ms;longest=std::max(longest,ms);}
+};
+struct Builder {
+    unsigned scene{},draws{},links{};
+    double begin{},end{},program{},buffer{},image{},block{};
+    Part prepare,lookup,gs,vs,ps;
+};
+struct Eye {
+    uint64_t frame{};
+    unsigned scene{},generation{},age{},programs{},width{};
+    double end{},prediction{},wait{},start{},setup{},eyes{},submit{},flush{},acquire{},launch{},held{};
+    double fence{},decode{},queue{},upload{},build{},adopt{};
+};
+inline Queue<Builder> built;
+inline Queue<Eye> shown;
+inline thread_local Builder* active{};
+struct Scope {
+    Builder row{};
+    Scope(unsigned id,double begin) noexcept {
+        if(!enabled.on())return;
+        row.scene=id;row.begin=begin;active=&row;
+    }
+    Scope(const Scope&)=delete;
+    Scope& operator=(const Scope&)=delete;
+    ~Scope() {if(active==&row)active=nullptr;}
+    template<class Scene> void finish(const Scene& renderer,double end) noexcept {
+        if(active!=&row)return;
+        row.end=end;row.draws=unsigned(renderer.count());
+        row.program=renderer.programMs();row.buffer=renderer.bufferMs();
+        row.image=renderer.imageMs();row.block=renderer.blockMs();
+        built.push(row);
+    }
+};
+struct Section {
+    Part& part;
+    double begin;
+    explicit Section(Part& p):part(p),begin(now()){}
+    ~Section(){part.add(now()-begin);}
+};
+template<class F>
+auto measure(Part Builder::* field,F f) {
+    if(!active)return f();
+    Section timer(active->*field);
+    return f();
+}
+
+// The cap is per file and per rig session. A short recording at 90 Hz
+// should take under 2 MiB per minute. Include overflow counts in each row.
+template<class T,class F>
+void write(Queue<T>& q,unsigned& n,const char* file,const char* heading,F print) noexcept {
+    T row{};
+    if(!q.pop(row)) return;
+    FILE* out=nullptr;
+    if(n<120000) rigfiles::open(&out,file,L"a");
+    if(out && !n)std::fprintf(out,"%s\n",heading);
+    unsigned count=0;
+    do {
+        if(out && n<120000) {print(out,row,q.lost());++n;}
+    } while(++count<1024 && q.pop(row));
+    if(out)std::fclose(out);
+}
+inline void drain() noexcept {
+    static unsigned a=0,b=0;
+    write(built,a,"builders.csv",
+        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,lost",
+        [](FILE* f,const Builder& r,unsigned lost){
+            std::fprintf(f,"%u,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",r.scene,r.draws,r.links,r.begin,r.end,r.program,r.buffer,r.image,r.block);
+            for(auto& part:{r.prepare,r.lookup,r.gs,r.vs,r.ps})std::fprintf(f,",%u,%.4f,%.4f",part.count,part.total,part.longest);
+            std::fprintf(f,",%u\n",lost);
+        });
+    write(shown,b,"pairs.csv",
+        "frame,scene,generation,age,programs,width,end,prediction,wait,start,setup,eyes,submit,flush,acquire,launch,held,fence,decode,queue,upload,build,adopt,lost",
+        [](FILE* f,const Eye& r,unsigned lost){
+            std::fprintf(f,"%llu,%u,%u,%u,%u,%u",static_cast<unsigned long long>(r.frame),r.scene,r.generation,r.age,r.programs,r.width);
+            for(double ms:{r.end,r.prediction,r.wait,r.start,r.setup,r.eyes,r.submit,r.flush,r.acquire,r.launch,r.held,r.fence,r.decode,r.queue,r.upload,r.build,r.adopt})
+                std::fprintf(f,",%.4f",ms);
+            std::fprintf(f,",%u\n",lost);
+        });
+}
+}
+#endif

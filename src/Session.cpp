@@ -1859,6 +1859,15 @@ void Session::run(LUID adapter) {
                 reuses=r.worldState.reuses;boom=r.worldState.boom;
             }
 #endif
+#ifdef GW2VR_RIG
+            if(spans::enabled.on() && projected && geometrySelected && shownScene && !threaded) {
+                const auto& p=work.packet;
+                spans::shown.push({rig::frameNumber(),shownScene,unsigned(reader.frame.info.generation),
+                    work.age,work.newPrograms,unsigned(r.worldSize.eye[0].width),submitted,work.prediction,
+                    work.wait,work.begin,work.prepare,work.eyes,work.submit,work.flush,work.acquire,
+                    work.launch,work.held,p.fence,p.decode,p.queue,p.upload,p.build,p.adopt});
+            }
+#endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
                 projected && geometrySelected?shownScene:0u,

@@ -35,6 +35,12 @@ The rig creates a fresh \`diagnostics/<UTC time>-<pid>\` directory inside its ow
 * \`flag cast-trace 1\` enables the local position trace near a cast, off by default. The optional \`castframes.txt\` input now belongs in the rig root.
 * Explicit outline, reference, light and sky dumps use the session's \`outline\`, \`light\` and \`skydump\` subdirectories. Like exact recordings, they can use significant space.
 
+## Scene stalls
+
+`flag scene-times 1` enables paired clocks until `flag scene-times 0`. Run `python tools/measure/spans.py PATH_TO_DIAGNOSTIC_DIRECTORY` after the session. The rig worker writes `builders.csv` and `pairs.csv` with up to 120,000 records each. No file writes on the two rendering threads. Both tables use the same monotonic millisecond clock. The reader rejects dropped data and skips gaps, maps and changes of generation. It requires ordinary True VR Mode with the separate head thread off.
+
+The build table includes only finished builds. Program time includes layout preparation, lookup and shader creation. Flush and acquisition are part of recording both eyes. These times overlap. A slow submission may overlap a build without having been caused by it. Use the actual interval, compare against steady intervals, and verify changes in a second run. GPU timestamp results arrive later and belong to a different picture.
+
 ## Optional attended movement check
 
 The standalone rig can use a separate Nexus panel for a short straight or sideways sample. Build the optional `GW2VRWalkPanel` target explicitly. Keep it outside the installer. With the game closed, save the Nexus add-on configuration, then place the panel DLL in the Nexus add-ons folder alongside a standalone test rig installation. Remove that DLL after the test and restore the saved configuration. A normal headset build has no handshake for this panel.

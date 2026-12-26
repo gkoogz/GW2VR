@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/Spans.h"
+#endif
 #include "SurfaceDepth.h"
 #include "SurfaceMesh.h"
 #include "SurfacePages.h"
@@ -722,7 +725,11 @@ private:
         if(code.size()>256*1024 || !supportsMaterialInputs(code.data(),code.size()))
             throw std::runtime_error("Unsupported material inputs");
         Ptr<ID3D11PixelShader> ps;
+#ifdef GW2VR_RIG
+        spans::measure(&spans::Builder::ps,[&] {check(device_->CreatePixelShader(code.data(),code.size(),nullptr,&ps));});
+#else
         check(device_->CreatePixelShader(code.data(),code.size(),nullptr,&ps));
+#endif
         if(program_cache::makeRoom(pixels_,serial_,program_cache::pixelLimit))
             pixels_.emplace(key,Pixel{code,ps,serial_});
         return ps;
@@ -763,16 +770,29 @@ private:
                     }
                 }
             }
-            if(sources.size()>1) links_->prepare(sources);
+            if(sources.size()>1) {
+#ifdef GW2VR_RIG
+                const auto added=spans::measure(&spans::Builder::prepare,[&] {return links_->prepare(sources);});
+                if(spans::active) spans::active->links+=unsigned(added);
+#else
+                links_->prepare(sources);
+#endif
+            }
         } catch(...) {} // vertex() still validates every program on use
     }
     Ptr<ID3D11GeometryShader> materialShader(const std::vector<uint8_t>& code,LinkUse use) {
         auto make=[&](LinkUse kind) {
             ShaderLink link;
             Ptr<ID3D11GeometryShader> stage;
-            if(links_->get(code.data(),code.size(),link,kind))
-                check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
-                                                    link.bytecode->GetBufferSize(),nullptr,&stage));
+            auto acquire=[&]{return links_->get(code.data(),code.size(),link,kind);};
+            auto create=[&]{check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
+                                                link.bytecode->GetBufferSize(),nullptr,&stage));};
+#ifdef GW2VR_RIG
+            if(spans::measure(&spans::Builder::lookup,acquire))
+                spans::measure(&spans::Builder::gs,create);
+#else
+            if(acquire())create();
+#endif
             if(stage) FirstUse::count();
             return stage;
         };
@@ -855,7 +875,11 @@ private:
         if(!cached) {
             if(code.size()>256*1024) throw std::runtime_error("Material linkage");
             d.gs=materialShader(code,use);
+#ifdef GW2VR_RIG
+            spans::measure(&spans::Builder::vs,[&] {check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));});
+#else
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
+#endif
             if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit)) {
                 cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
                 cached->gs[size_t(use)]=d.gs;

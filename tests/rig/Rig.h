@@ -12,6 +12,7 @@ struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 namespace vr {class PoseStreams;}
 namespace rig {
+uint64_t frameNumber() noexcept;
 struct Config {
     unsigned width=3036,height=3036;   // recommended, per eye (Steam Frame, play-1224 logs)
     double hz=80;

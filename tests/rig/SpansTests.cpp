@@ -1,0 +1,55 @@
+#include "Spans.h"
+#include <cstdio>
+#include <thread>
+
+using namespace vr::spans;
+#define CHECK(e) do {if(!(e)){std::printf("Failed at line %d\n",__LINE__);return 1;}} while(false)
+int main(){
+    CHECK(!enabled.on() && !active);
+    Queue<unsigned,4> small;
+    unsigned n{};
+    CHECK(!small.pop(n));
+    for(unsigned i=0;i<5;++i) small.push(i);
+    CHECK(small.lost()==1);
+    for(unsigned i=0;i<4;++i)CHECK(small.pop(n) && n==i);
+    CHECK(!small.pop(n));
+    for(unsigned i=0;i<10;++i) {small.push(i);CHECK(small.pop(n) && n==i);}
+    struct Msg {int k;int copy;};
+    Queue<Msg,8> concurrent;
+    std::atomic<int> finished{};
+    auto worker=[&](int count){for(int i=1;i<=count;++i) concurrent.push({i,-i});++finished;};
+    std::thread a(worker,100000),b(worker,100000);
+    uint32_t got=0;
+    bool good=true;
+    Msg m{};
+    auto collect=[&]{while(concurrent.pop(m)) {++got;good&=m.k>0 && m.k==-m.copy;}};
+    while(finished!=2)collect();
+    a.join();b.join();collect();
+    CHECK(good && got+concurrent.lost()==200000);
+    struct Scene {
+        unsigned count() const{return 12;}
+        double programMs() const{return 3;}
+        double bufferMs() const{return 5;}
+        double imageMs() const{return 7;}
+        double blockMs() const{return 9;}
+    };
+    Builder row;
+    {Scope scope(1,10.);scope.finish(Scene{},13.);}
+    CHECK(!built.pop(row) && !active);
+    CHECK(vr::LiveSwitch::set("scene-times",true));
+    {
+        Scope scope(2,11.);
+        auto x=measure(&Builder::prepare,[]{return 123;});
+        measure(&Builder::vs,[]{});
+        CHECK(active && x==123);
+        scope.finish(Scene{},13.);
+    }
+    CHECK(!active && built.pop(row) && row.scene==2 && row.draws==12 && row.image==7 &&
+          row.prepare.count==1 && row.vs.count==1 && row.gs.count==0 && row.begin==11. && row.end==13.);
+    try {
+        Scope scope(3,12.);
+        measure(&Builder::lookup,[]{throw 2;});
+    } catch(int){}
+    CHECK(!active && !built.pop(row));
+    std::puts("Bounded queue, concurrent producers, defaults, counters and exception cleanup passed.");
+}
