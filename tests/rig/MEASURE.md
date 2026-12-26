@@ -32,3 +32,13 @@ Review per-eye brightness changes and edge energy against adjacent pairs at the 
 See the [measurement guide](../../tools/measure/README.md) for recording commands and analysis. The status file reports outstanding frames and the number saved. A short count means some submissions were lost. Exact takes wait for all issued copies to retire before the next take can start. Stopping a session ends its take. A completed text index appears only after the binary file and index have both closed successfully. Unfinished files are preserved for inspection. Always use a new base name.
 
 The adaptive crop reads the submitted left eye at the requested position. It matches each colour pixel centre to the corresponding depth sample in the actual world render, including at lower adaptive resolutions. The original depth dimensions and the avatar, observer and pose data are stored in the index. The rig does not write a recording unless requested.
+
+## Checking movement of the player
+
+Exact takes from this rig include optional `# body` rows. The ordinary numeric table and pixel file keep their existing format. Each row contains the pair number, a label valid only within this scene, a draw size and two centres in metres along the left eye's right, up and forward axes. Each centre follows the same group of submitted points, including parts behind other objects. The rig uses the existing player labels and the actual positions emitted by the eye shader. It records up to 16 matching draws per pair. No model data, character names or persistent object identifiers are written. The headset DLL has no such recording path.
+
+Only exact recording issues the extra copies, at most 48 KiB per pair. The rig checks the existing event and uses a nonblocking map. Late or absent data produce no row. An eye with no measured parts cannot establish stability.
+
+Run `python tools/measure/hop/patches.py NAME` and `python tools/measure/hop/body.py NAME` on the same straight run. Check the image first. A nearby object in the crop can move the apparent silhouette. The first report requires three or more matching draws with both patches moving together by more than ten centimetres in at least two thirds of them. A change of scene invalidates the match. The second report measures visible depth near the waist, chest and head, including across scene changes. Compare the affected pair numbers. A motion of the submitted body and a change of the visible outline have different causes. Check seated position and field of view separately for world changes.
+
+Use stationary recordings as controls. Neither report establishes a fix without a repeated in-game comparison.

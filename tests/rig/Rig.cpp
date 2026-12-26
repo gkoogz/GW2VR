@@ -4,6 +4,7 @@
 // D3D11 device. The thread that calls OpenXR only issues copies and polls a
 // query without waiting. The game thread only hands over numbers.
 #include "Rig.h"
+#include "BodySample.h"
 #include "DepthCrop.h"
 #include "TakeFiles.h"
 #include "host/SystemD3D.h"
@@ -120,6 +121,7 @@ struct Meta {
     Layer layer{};
     unsigned eyes{},level{},sourceW{},sourceH{};
     DepthCrop crop;
+    BodySample body;
 };
 struct Slot {
     std::atomic<int> state{0}; // 0 free, 1 copying (OpenXR thread), 2 ready, 3 reading (worker)
@@ -130,6 +132,7 @@ struct Slot {
     DXGI_FORMAT format{},second{};
     uint64_t version{};
     Meta meta;
+    BodyRead body;
     // Worker only.
     ComPtr<ID3D11Texture2D> opened[2];
     uint64_t openedVersion{};
@@ -151,6 +154,7 @@ struct Capture {
     // Exact recording: the depth of the left eye of the pair being drawn.
     ComPtr<ID3D11Texture2D> depth;
     Drawn drawn;
+    BodyRead body;
     bool fresh{};
 };
 Capture& capture=*new Capture; // never freed: the game may end at any moment
@@ -178,6 +182,7 @@ void releaseSession() { // gate held
     for(auto& s:c.slots) {
         const int state=s.state.load();
         if(state==1 || state==2) {s.state=0;++dropped;}
+        s.body={};
         ++s.version; // nothing of this session may be opened any more
         for(auto& t:s.texture) t.Reset();
         s.done.Reset();
@@ -190,7 +195,7 @@ void releaseSession() { // gate held
     c.adapter.Reset();
     c.device=nullptr;
     c.broken=false;
-    c.depth.Reset();c.fresh=false;
+    c.depth.Reset();c.fresh=false;c.body={};
 }
 
 bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned* w,const unsigned* h,unsigned count,DXGI_FORMAT second=DXGI_FORMAT_UNKNOWN) {
@@ -231,7 +236,10 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
         if(FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&c.adapter))) c.broken=true;
     }
     bool ready=false;
-    for(auto& s:c.slots) if(s.state.load()==1 && c.context->GetData(s.done.Get(),nullptr,0,0)==S_OK) {s.state=2;ready=true;}
+    for(auto& s:c.slots) if(s.state.load()==1 && c.context->GetData(s.done.Get(),nullptr,0,0)==S_OK) {
+        if(s.meta.exact) s.body.finish(c.context.Get(),s.meta.drawn.eye+7,s.meta.body);
+        s.state=2;ready=true;
+    }
     if(ready) wake.notify_one();
     const bool fresh=c.fresh;
     c.fresh=false;
@@ -265,6 +273,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
             m={};
             m.frame=frames[1].load()+frames[2].load()+frames[3].load();
             m.ms=now;m.layer=layer;m.eyes=1;m.exact=true;m.drawn=c.drawn;m.crop=crop;
+            std::swap(c.body,slot->body);
             m.sourceW=eyes[0].width;m.sourceH=eyes[0].height;
             for(int i=0;i<6;++i) m.head[i]=shownHead[i].load();
             slot->state=1;
@@ -569,6 +578,13 @@ void writeTake() {
             for(float v:m.drawn.motion) std::fprintf(text," %.9g",v);
             // Format 2. The scene and camera fit belong to this exact pair.
             std::fprintf(text," 2\n");
+            // Optional rows keep the numeric frame table readable by older tools.
+            for(unsigned i=0;i<m.body.count;++i) {
+                const auto& part=m.body.part[i];
+                std::fprintf(text,"# body %llu %u %u",static_cast<unsigned long long>(m.frame),part.tag,part.size);
+                for(const auto& p:part.patch) std::fprintf(text," %.9g %.9g %.9g",p.x,p.y,p.z);
+                std::fputc('\n',text);
+            }
         }
         return true;
     });
@@ -979,7 +995,7 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     capture.fresh=false;
 }
 void presented(const Order& sample) {order=sample;}
-void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn) {
+void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn,const vr::PoseStreams* player) {
     auto& c=capture;
     c.fresh=false;
     if(take.left.load()<=0 || !ctx || !depth) return;
@@ -1000,6 +1016,8 @@ void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Dra
         if(FAILED(device->CreateTexture2D(&d,nullptr,&c.depth))) return;
     }
     ctx->CopyResource(c.depth.Get(),from.Get());
+    // Copy before the right eye overwrites the same stream.
+    c.body.record(ctx,player);
     c.drawn=drawn;
     c.fresh=true;
 }

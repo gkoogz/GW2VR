@@ -1188,6 +1188,9 @@ public:
     unsigned recordedScene() const noexcept {return held_.sequence;}
     const auto& cameraCheck() const noexcept {return drawnFit_;}
     const auto& motionCheck() const noexcept {return lastImport_.evidence.motion;}
+    const PoseStreams* playerCheck() const noexcept {
+        return live_ && !replay_ && motionCheck().sampled ? &live_->playerCheck() : nullptr;
+    }
 #endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,

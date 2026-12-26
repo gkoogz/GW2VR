@@ -1202,7 +1202,7 @@ struct Runtime {
                 const float decided[14]{float(fit.inliers),float(fit.corrected),float(fit.refusal),float(fit.absolute),float(fit.relative),
                     float(fit.conflict+2*fit.withheld),fit.check[0],fit.check[1],fit.check[2],fit.check[3],fit.check[4],fit.check[5],fit.check[6],fit.check[7]};
                 std::copy_n(decided,14,drawn.fit);
-                rig::eyeDrawn(ctx.Get(),materialEyes.depth(),drawn);
+                rig::eyeDrawn(ctx.Get(),materialEyes.depth(),drawn,materialEyes.playerCheck());
             }
 #endif
             submitEye(views[i],poses[i],target);

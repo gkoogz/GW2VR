@@ -10,6 +10,7 @@ struct ID3D11Device;
 struct ID3D11Texture2D;
 struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
+namespace vr {class PoseStreams;}
 namespace rig {
 struct Config {
     unsigned width=3036,height=3036;   // recommended, per eye (Steam Frame, play-1224 logs)
@@ -60,7 +61,7 @@ struct Drawn {
     float motion[12]{};
     bool valid{};
 };
-void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&);
+void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&,const vr::PoseStreams*);
 void fault(const char* function,int line,const char* text);
 
 // The add-on, once per finished game frame. Numbers it already counts.

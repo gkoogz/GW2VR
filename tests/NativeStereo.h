@@ -1393,6 +1393,9 @@ public:
             if(d.paired) poses_.reserve(d.poseTag,d.count);
             if(label==255) break;
         }
+#ifdef GW2VR_RIG
+        poses_.riders(label);
+#endif
         for(unsigned pass=0;pass<3 && label<255;++pass) for(auto& d:draws_) {
             if(!d.animationSlot || d.poseTag || !animation_.selected(d.animationSlot)) continue;
             if(!pass && !animation_.priority(d.animationSlot)) continue;
@@ -2091,6 +2094,9 @@ public:
     size_t mergedCount() const { return saved_.count; }
     size_t overlayDraws() const { return overlayDraws_+saved_.overlayDraws; }
     // Reversed infinite depth. Positive eye distance in metres = .08 / sample.
+#ifdef GW2VR_RIG
+    const PoseStreams& playerCheck() const noexcept {return poses_;}
+#endif
     ID3D11ShaderResourceView* depthView() const { return linearInput_.Get(); }
     bool hasPoseDraws() const noexcept {return hasPoseLabels_;}
     PoseCoverage poseCoverage() const noexcept {

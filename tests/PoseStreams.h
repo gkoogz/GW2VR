@@ -27,8 +27,27 @@ class PoseStreams {
     Ptr<ID3D11Buffer> packet_;
     unsigned used_{},capacity_{},groups_{},pairs_{},cursor_{};
     bool ready_{};
+#ifdef GW2VR_RIG
+    unsigned lastRider_{};
+#endif
 public:
+#ifdef GW2VR_RIG
+    // The player is labelled first. Tags are local to this one scene.
+    void riders(unsigned last) noexcept {lastRider_=std::min(255u,last);}
+    template<class Take>
+    void playerRanges(Take take) const noexcept {
+        if(!ready_ || !plane_[1].vertices) return;
+        for(unsigned i=1;i<=lastRider_;++i) {
+            const auto& r=range_[i];
+            if(r.captured && r.matched && r.size && r.current<=cursor_ && r.size<=cursor_-r.current)
+                take(plane_[1].vertices.Get(),i,r.current,r.size);
+        }
+    }
+#endif
     void reset() noexcept {
+#ifdef GW2VR_RIG
+        lastRider_=0;
+#endif
         range_={};
         used_=groups_=pairs_=0;
         ready_=false;

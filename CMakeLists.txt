@@ -714,6 +714,12 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     set_target_properties(GW2VRDesk PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig")
+    add_executable(RigBodyTests tests/rig/BodySampleTests.cpp src/Observer.cpp)
+    target_include_directories(RigBodyTests PRIVATE src third_party/good_render)
+    target_compile_definitions(RigBodyTests PRIVATE GW2VR_RIG)
+    target_compile_options(RigBodyTests PRIVATE /W4)
+    target_link_libraries(RigBodyTests PRIVATE d3d11)
+    add_test(NAME RigBody COMMAND RigBodyTests)
     add_executable(RigHost tests/rig/RigHost.cpp)
     target_include_directories(RigHost PRIVATE src)
     target_link_libraries(RigHost PRIVATE d3d11 dxgi user32)
