@@ -4,6 +4,7 @@
 // D3D11 device. The thread that calls OpenXR only issues copies and polls a
 // query without waiting. The game thread only hands over numbers.
 #include "Rig.h"
+#include "DepthCrop.h"
 #include "host/SystemD3D.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
@@ -108,7 +109,16 @@ std::atomic<double> sessionHz{80};
 char firstFault[160]{};
 
 // ---- Saving eye pairs
-struct Meta { uint64_t frame{}; double ms{}; Drawn drawn;bool exact{}; double head[6]{}; Layer layer{}; unsigned eyes{},level{}; unsigned sourceW{},sourceH{}; };
+struct Meta {
+    uint64_t frame{};
+    double ms{};
+    Drawn drawn;
+    bool exact{};
+    double head[6]{};
+    Layer layer{};
+    unsigned eyes{},level{},sourceW{},sourceH{};
+    DepthCrop crop;
+};
 struct Slot {
     std::atomic<int> state{0}; // 0 free, 1 copying (OpenXR thread), 2 ready, 3 reading (worker)
     ComPtr<ID3D11Texture2D> texture[2];
@@ -219,28 +229,37 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     bool ready=false;
     for(auto& s:c.slots) if(s.state.load()==1 && c.context->GetData(s.done.Get(),nullptr,0,0)==S_OK) {s.state=2;ready=true;}
     if(ready) wake.notify_one();
-    if(take.left.load()>0 && layer==Projection && eyes[0].texture && c.fresh && c.depth && !c.broken) {
-        c.fresh=false;
+    const bool fresh=c.fresh;
+    c.fresh=false;
+    if(take.left.load()>0 && layer==Projection && count && eyes[0].texture && fresh && c.depth && !c.broken) {
+        D3D11_TEXTURE2D_DESC source{},z{};
+        eyes[0].texture->GetDesc(&source);
+        c.depth->GetDesc(&z);
+        DepthCrop crop;
+        if(!eyes[0].width || !eyes[0].height || eyes[0].x<0 || eyes[0].y<0 ||
+           uint64_t(eyes[0].x)+eyes[0].width>source.Width || uint64_t(eyes[0].y)+eyes[0].height>source.Height ||
+           source.SampleDesc.Count!=1) {++failed;return;}
         const unsigned x=std::min(take.x.load(),eyes[0].width-1),y=std::min(take.y.load(),eyes[0].height-1);
-        const unsigned w[2]{std::min(take.w.load(),eyes[0].width-x),std::min(take.w.load(),eyes[0].width-x)};
-        const unsigned h[2]{std::min(take.h.load(),eyes[0].height-y),std::min(take.h.load(),eyes[0].height-y)};
-        const unsigned pool=unsigned(std::clamp<size_t>((768u<<20)/(size_t(w[0])*h[0]*8),4,poolLimit));
+        if(!crop.x.set(eyes[0].width,z.Width,x,std::min(take.w.load(),eyes[0].width-x)) ||
+           !crop.y.set(eyes[0].height,z.Height,y,std::min(take.h.load(),eyes[0].height-y))) {++failed;return;}
+        const unsigned w[2]{crop.x.length,crop.x.size},h[2]{crop.y.length,crop.y.size};
+        const auto cost=(size_t(w[0])*h[0]+size_t(w[1])*h[1])*4;
+        const unsigned pool=unsigned(std::clamp<size_t>((768u<<20)/cost,4,poolLimit));
         Slot* slot=nullptr;
         for(unsigned i=0;i<pool && !slot;++i) if(c.slots[i].state.load()==0) slot=&c.slots[i];
-        D3D11_TEXTURE2D_DESC source{};
-        eyes[0].texture->GetDesc(&source);
         if(!slot) ++dropped;
         else if(!prepareSlot(*slot,device,source.Format,w,h,2,DXGI_FORMAT_R32_FLOAT)) {++failed;c.broken=true;}
         else {
             const UINT ex=UINT(eyes[0].x)+x,ey=UINT(eyes[0].y)+y;
-            const D3D11_BOX color{ex,ey,0,ex+w[0],ey+h[0],1},depth{x,y,0,x+w[0],y+h[0],1};
+            const D3D11_BOX color{ex,ey,0,ex+w[0],ey+h[0],1};
+            const D3D11_BOX depth{crop.x.begin,crop.y.begin,0,crop.x.begin+w[1],crop.y.begin+h[1],1};
             c.context->CopySubresourceRegion(slot->texture[0].Get(),0,0,0,0,eyes[0].texture,0,&color);
             c.context->CopySubresourceRegion(slot->texture[1].Get(),0,0,0,0,c.depth.Get(),0,&depth);
             c.context->End(slot->done.Get());
             auto& m=slot->meta;
             m={};
             m.frame=frames[1].load()+frames[2].load()+frames[3].load();
-            m.ms=now;m.layer=layer;m.eyes=1;m.exact=true;m.drawn=c.drawn;
+            m.ms=now;m.layer=layer;m.eyes=1;m.exact=true;m.drawn=c.drawn;m.crop=crop;
             m.sourceW=eyes[0].width;m.sourceH=eyes[0].height;
             for(int i=0;i<6;++i) m.head[i]=shownHead[i].load();
             slot->state=1;
@@ -435,8 +454,9 @@ void drain() {
                 D3D11_MAPPED_SUBRESOURCE map{};
                 ok=SUCCEEDED(reader.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
                 if(!ok) break;
-                for(unsigned y=0;y<h[e];++y)
-                    std::memcpy(raw.data()+(size_t(e)*h[0]+y)*w[0]*4,static_cast<const uint8_t*>(map.pData)+size_t(y)*map.RowPitch,size_t(w[0])*4);
+                if(e) meta.crop.copy(raw.data()+size_t(w[0])*h[0]*4,map.pData,map.RowPitch);
+                else for(unsigned y=0;y<h[0];++y)
+                    std::memcpy(raw.data()+size_t(y)*w[0]*4,static_cast<const uint8_t*>(map.pData)+size_t(y)*map.RowPitch,size_t(w[0])*4);
                 reader.context->Unmap(staging.Get(),0);
             }
             s.state=0;
@@ -528,7 +548,7 @@ void writeTake() {
     // Windows holds every cached write while a large copy elsewhere fills
     // its buffer. Written through, the pictures do not wait for that.
     auto through=[](const fs::path& name)->FILE* {
-        const HANDLE h=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_FLAG_WRITE_THROUGH,nullptr);
+        const HANDLE h=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_FLAG_WRITE_THROUGH,nullptr);
         if(h==INVALID_HANDLE_VALUE) return nullptr;
         const int d=_open_osfhandle(reinterpret_cast<intptr_t>(h),0);
         if(d<0) {CloseHandle(h);return nullptr;}
@@ -543,11 +563,14 @@ void writeTake() {
         for(const auto& [m,raw]:t.pairs) {
             std::fwrite(raw.data(),1,raw.size(),pixels);
             std::fprintf(text,"%llu %.3f %u %u %u %u %u %u %u %u",static_cast<unsigned long long>(m.frame),m.ms,m.drawn.scene,
-                m.sourceW&65535,m.sourceH&65535,take.x.load(),take.y.load(),m.sourceW>>16,m.sourceH>>16,m.level);
+                m.sourceW&65535,m.sourceH&65535,m.crop.x.first,m.crop.y.first,m.sourceW>>16,m.sourceH>>16,m.level);
             for(double v:m.head) std::fprintf(text," %.5f",v);
             for(float v:m.drawn.eye) std::fprintf(text," %.9g",v);
             for(float v:m.drawn.camera) std::fprintf(text," %.9g",v);
             for(float v:m.drawn.fit) std::fprintf(text," %.9g",v);
+            std::fprintf(text," %u %u %d",m.crop.x.depth,m.crop.y.depth,int(m.drawn.valid));
+            for(float v:m.drawn.avatar) std::fprintf(text," %.9g",v);
+            for(float v:m.drawn.observer) std::fprintf(text," %.9g",v);
             std::fputc('\n',text);
         }
     } else ++failed;
@@ -621,6 +644,10 @@ bool command(const std::vector<std::string>& t) {
         if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) || !number(t,i+5,a) || !number(t,i+6,b)) return false;
         if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.left.load()>0 || take.done.load()) return false;
         for(const char ch:t[i+1]) if(!std::isalnum(static_cast<unsigned char>(ch)) && ch!='-' && ch!='_') return false;
+        if(x>=16384 || y>=16384 || a>16384 || b>16384 || t[i+1].empty()) return false;
+        std::error_code ec;
+        for(const char* ext:{".bin",".txt",".part"})
+            if(fs::exists(folder/"takes"/(t[i+1]+ext),ec) || ec) return false;
         take.name=t[i+1];take.pairs.clear();
         take.x=unsigned(x);take.y=unsigned(y);take.w=unsigned(a);take.h=unsigned(b);
         take.left=int(n);
@@ -810,7 +837,9 @@ void writeStatus(double now) {
     {
         std::string switches;
         vr::LiveSwitch::each([&](const char* name,bool on) {switches+=name;switches+=on?"=1 ":"=0 ";});
-        add("live switches (control file: flag <name> 0|1): %s",switches.empty()?"none":switches.c_str());
+        text+="live switches (control file: flag <name> 0|1): ";
+        text+=switches.empty()?"none":switches;
+        text+='\n';
     }
     add("faults of the add-on against the simulated OpenXR rules: %llu%s%s",static_cast<unsigned long long>(faults.load()),
         faults.load()?", first ":"",firstFault);
@@ -938,17 +967,20 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     if(now>pace.wakeAt+pace.period) ++late;
     ++frames[layer];
     if(device) snapshot(device,layer,eyes,count,now);
+    capture.fresh=false;
 }
 void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn) {
-    if(take.left.load()<=0 || !ctx || !depth) return;
     auto& c=capture;
+    c.fresh=false;
+    if(take.left.load()<=0 || !ctx || !depth) return;
     ComPtr<ID3D11Resource> resource;
     ComPtr<ID3D11Texture2D> from;
     depth->GetResource(&resource);
     if(FAILED(resource.As(&from))) return;
     D3D11_TEXTURE2D_DESC d{},have{};
     from->GetDesc(&d);
-    if(d.SampleDesc.Count!=1) return;
+    if(d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1 ||
+       (d.Format!=DXGI_FORMAT_R32_TYPELESS && d.Format!=DXGI_FORMAT_R32_FLOAT)) return;
     d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=0;d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;
     if(c.depth) c.depth->GetDesc(&have);
     if(!c.depth || have.Width!=d.Width || have.Height!=d.Height || have.Format!=d.Format) {

@@ -41,7 +41,12 @@ void sessionClosed(); // before the device goes
 // The left eye of a pair as it was really drawn, on the thread that calls
 // OpenXR, right after the draw: its depth, its place in the frame of the
 // game camera of its scene, that camera, and the number of the scene.
-struct Drawn { float eye[11]{},camera[11]{}; unsigned scene{}; float fit[14]{}; };
+struct Drawn {
+    float eye[11]{},camera[11]{};
+    unsigned scene{};
+    float fit[14]{},avatar[3]{},observer[3]{};
+    bool valid{};
+};
 void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&);
 void fault(const char* function,int line,const char* text);
 

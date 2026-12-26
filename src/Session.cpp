@@ -1183,7 +1183,11 @@ struct Runtime {
                 const auto& e=materialEyes.placed(0);
                 std::copy_n(e.orientation,4,drawn.eye);std::copy_n(e.position,3,drawn.eye+4);
                 drawn.eye[7]=e.left;drawn.eye[8]=e.right;drawn.eye[9]=e.down;drawn.eye[10]=e.up;
-                const auto c=materialEyes.seat().source;
+                const auto seat=materialEyes.seat();
+                const auto c=seat.source;
+                drawn.valid=seat.observer.valid;
+                std::copy_n(seat.observer.avatar,3,drawn.avatar);
+                std::copy_n(seat.observer.pos,3,drawn.observer);
                 std::copy_n(c.position,3,drawn.camera);std::copy_n(c.front,3,drawn.camera+3);std::copy_n(c.up,3,drawn.camera+6);
                 drawn.camera[9]=c.fov;drawn.camera[10]=c.aspect;
                 drawn.scene=lab::shown.load();

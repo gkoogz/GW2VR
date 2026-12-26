@@ -4,6 +4,7 @@
 //   RigHost <GW2VRDesk.dll> <empty work folder> [seconds] [manual]
 // With "manual" it only starts VR and runs for the given time, steered by hand through <work>/rig/control.txt.
 #include "host/Entry.h"
+#include "DepthCrop.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -17,6 +18,30 @@ namespace fs=std::filesystem;
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr UINT width=1280,height=720;
+bool testDepthCrop() {
+    rig::CropAxis a;
+    if(a.set(0,1,0,1) || a.set(4,0,1,1) || a.set(4,2,2,3) || a.set(4,4,4,1) || a.set(4,4,1,0)) return false;
+    for(unsigned size : {1822u,1440u,1073u,911u,487u,1u,2200u}) {
+        for(unsigned x : {0u,373u,1396u,1821u}) {
+            const unsigned w=1822-x;
+            rig::DepthCrop crop;
+            if(!crop.x.set(1822,size,x,w) || !crop.y.set(1822,size,1731,91)) return false;
+            const unsigned pitch=crop.x.size+9;
+            std::vector<unsigned> input(pitch*crop.y.size,~0u),output(w*91);
+            for(unsigned j=0;j<crop.y.size;++j)
+                for(unsigned i=0;i<crop.x.size;++i)
+                    input[j*pitch+i]=(crop.y.begin+j)*size+crop.x.begin+i;
+            crop.copy(output.data(),input.data(),pitch*4);
+            for(unsigned j=0;j<91;++j)
+                for(unsigned i=0;i<w;++i) {
+                    const unsigned a0=unsigned((x+i+.5)*size/1822.);
+                    const unsigned b0=unsigned((1731+j+.5)*size/1822.);
+                    if(output[j*w+i]!=b0*size+a0 || a0>=size || b0>=size) return false;
+                }
+        }
+    }
+    return true;
+}
 std::string slurp(const fs::path& file) {
     std::ifstream in(file,std::ios::binary);
     std::ostringstream text;
@@ -38,13 +63,19 @@ size_t pairs(const fs::path& out) {
 
 int wmain(int argc,wchar_t** argv) {
     if(argc<3) {std::puts("RigHost <GW2VRDesk.dll> <work folder> [seconds]");return 2;}
-    const fs::path dll=argv[1],work=argv[2],game=work/"game",files=game/"addons"/"GW2VR",rig=work/"rig";
+    if(!testDepthCrop()) {std::puts("Depth did not follow the colour crop");return 1;}
+    std::puts("PASS: off-centre adaptive depth crops with padded rows.");
+    const fs::path dll=argv[1];
+    fs::path work=argv[2];
     const int seconds=argc>3?_wtoi(argv[3]):20;
     const bool manual=argc>4;
     std::error_code ec;
-    fs::remove_all(work,ec);
-    fs::create_directories(files,ec);
-    fs::create_directories(rig,ec);
+    // Never recursively remove an arbitrary caller-supplied folder.
+    if(fs::exists(work,ec) && !fs::is_empty(work,ec))
+        work/=L"run-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(GetCurrentProcessId());
+    const fs::path game=work/"game",files=game/"addons"/"GW2VR",rig=work/"rig";
+    if(ec || !fs::create_directories(files,ec) || !fs::create_directories(rig,ec)) return 1;
+    std::printf("RigHost working folder %s\n",work.u8string().c_str());
     SetEnvironmentVariableW(L"GW2VR_RIG_DIR",rig.c_str());
     // The owner's kind of session: True VR, full size.
     std::ofstream(files/"settings.ini")<<"gw2vr 4\nmode=2\nautoStart=0\nimmersive=1\nrenderScale=1\nadaptiveWorld=0\nheadThread=0\n";
@@ -90,7 +121,7 @@ int wmain(int argc,wchar_t** argv) {
     const HMODULE module=LoadLibraryW(dll.c_str());
     const auto start=module?reinterpret_cast<gw2vr::HostStartFn>(GetProcAddress(module,gw2vr::hostStartName)):nullptr;
     if(!start) {std::printf("The rig DLL did not load, error %lu.\n",GetLastError());return 1;}
-    control(rig,"scale 50\nstart now\n");
+    control(rig,"size 1822\nscale 50\nstart now\n");
     const std::wstring gameText=game.wstring(),filesText=files.wstring();
     const gw2vr::HostStart info{sizeof(gw2vr::HostStart),gw2vr::hostAbi,swap.Get(),gameText.c_str(),filesText.c_str()};
     const int answer=start(&info);
