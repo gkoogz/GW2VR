@@ -1,4 +1,7 @@
 #include "ShaderLink.h"
+#ifdef GW2VR_MATERIAL_PROGRAMS
+#include "MaterialPrograms.h"
+#endif
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <algorithm>
@@ -188,9 +191,44 @@ static std::string layoutKey(const Layout& vertex,MaterialUse use) {
     return key;
 }
 
+static bool checkMaterial(const Layout& vertex,ID3DBlob* code,bool history,std::string* reason) {
+    ComPtr<ID3D11ShaderReflection> gs;
+    D3D11_SHADER_DESC desc{};
+    Layout in, result;
+    if(!reflect(code->GetBufferPointer(),code->GetBufferSize(),D3D11_SHVER_GEOMETRY_SHADER,gs,desc) ||
+       desc.BoundResources!=(history?2u:1u) || !eyeBuffer(gs.Get(),true,history) ||
+       !layout(gs.Get(),desc.InputParameters,true,in,reason) ||
+       !layout(gs.Get(),desc.OutputParameters,false,result,reason) ||
+       in.fields!=vertex.fields || result.fields!=vertex.fields) return fail(reason,"Material signature changed");
+    return true;
+}
+
+// Lookup is on the full reflected interface and use, never a heuristic
+// material category. Revalidate even exact hits before publishing. A new
+// layout, any validation failure, or a build without the table takes the
+// same dynamic compiler path as before.
+static bool readProgram(const Layout& vertex,const std::string& key,MaterialUse use,ShaderLink& out) {
+#ifdef GW2VR_MATERIAL_PROGRAMS
+    const auto& programs=materials::programs;
+    const auto it=std::lower_bound(std::begin(programs),std::end(programs),std::string_view(key),
+        [](const auto& item,std::string_view k){return item.key<k;});
+    if(it==std::end(programs) || it->key!=key) return false;
+    ComPtr<ID3DBlob> code;
+    if(FAILED(D3DCreateBlob(it->size,&code)) || !code) return false;
+    std::memcpy(code->GetBufferPointer(),it->data,it->size);
+    if(!checkMaterial(vertex,code.Get(),use==MaterialUse::History,nullptr)) return false;
+    out.bytecode=std::move(code);
+    out.positionRegister=vertex.position;
+    return true;
+#else
+    (void)vertex; (void)key; (void)use; (void)out;
+    return false;
+#endif
+}
+
 static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason, bool material,
                       std::unordered_map<std::string,ShaderLink>* cache=nullptr,
-                      MaterialUse use=MaterialUse::History) {
+                      MaterialUse use=MaterialUse::History,std::size_t* builtIn=nullptr) {
     out = {};
     if (reason) reason->clear();
     Layout vertex;
@@ -203,6 +241,13 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
         key=layoutKey(vertex,use);
         if(auto it=cache->find(key);it!=cache->end()) {
             out=it->second;
+            return true;
+        }
+        if(material && builtIn && readProgram(vertex,key,use,out)) {
+            if(cache->size()<maxLinks) {
+                cache->emplace(std::move(key),out);
+                ++*builtIn;
+            }
             return true;
         }
     }
@@ -391,13 +436,7 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     // HLSL can pack adjacent fields into different components. Verify actual
     // registers and component masks before returning anything to the caller.
     if(material) {
-        ComPtr<ID3D11ShaderReflection> gs;
-        D3D11_SHADER_DESC desc{};
-        Layout in, result;
-        if(!reflect(code->GetBufferPointer(),code->GetBufferSize(),D3D11_SHVER_GEOMETRY_SHADER,gs,desc) ||
-            desc.BoundResources!=(history?2u:1u) || !eyeBuffer(gs.Get(),true,history) || !layout(gs.Get(),desc.InputParameters,true,in,reason) ||
-            !layout(gs.Get(),desc.OutputParameters,false,result,reason) ||
-            in.fields!=vertex.fields || result.fields!=vertex.fields) return fail(reason,"Material signature changed");
+        if(!checkMaterial(vertex,code.Get(),history,reason)) return false;
     } else if (!verify(vertex, code->GetBufferPointer(), code->GetBufferSize(), reason)) return false;
     out.bytecode = code;
     out.positionRegister = vertex.position;
@@ -424,14 +463,21 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
         std::vector<Job> jobs;
         std::unordered_set<std::string> pending;
         for(const auto& vs:sources) {
-            if(initial+jobs.size()>=maxLinks) break;
+            if(links_.size()+jobs.size()>=maxLinks) break;
             Layout v;
             if(!vertexLayout(vs.data,vs.size,v,nullptr)) continue;
             auto key=layoutKey(v,vs.use);
-            if(links_.count(key) || !pending.insert(key).second) continue;
+            if(links_.count(key) || pending.count(key)) continue;
+            ShaderLink ready;
+            if(useLibrary_ && readProgram(v,key,vs.use,ready)) {
+                links_.emplace(std::move(key),std::move(ready));
+                ++reused_;
+                continue;
+            }
+            pending.insert(key);
             jobs.push_back({vs,std::move(key),{}});
         }
-        if(jobs.empty()) return 0;
+        if(jobs.empty()) return links_.size()-initial;
         std::atomic<size_t> next{};
         auto compile=[&]() noexcept {
             for(;;) {
@@ -462,6 +508,6 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
     return links_.size()-initial;
 }
 bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out,Use use) {
-    return buildLink(vs,size,out,nullptr,true,&links_,use);
+    return buildLink(vs,size,out,nullptr,true,&links_,use,useLibrary_ ? &reused_ : nullptr);
 }
 } // namespace vr
