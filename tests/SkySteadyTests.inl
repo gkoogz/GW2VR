@@ -938,8 +938,8 @@ void skyBehindATower(SteadySky& s) {
     expect(step[1]<=8,"The outline of a tower in the game picture is a line in the sky behind it");
 }
 // Keep the full command for desk comparisons. CTest also exercises the
-// hardware in three bounded runs, each with its own D3D fixture.
-enum class SkyGroup { All, Motion, Edges, Occlusion };
+// hardware in four bounded runs, each with its own D3D fixture.
+enum class SkyGroup { All, Motion, Edges, Curve, Occlusion };
 void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
     const auto saved=f.frame;
     SteadySky s(f);
@@ -963,8 +963,12 @@ void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
     if(group==SkyGroup::All || group==SkyGroup::Edges) {
         run([&]{skyThroughLeaves(s,full?160:90);});
         run([&]{skyThroughAGate(s,full?160:90);});
+    }
+    if(group==SkyGroup::All || group==SkyGroup::Curve) {
         run([&]{skyUnderACurve(s,full?160:80,false);});
         run([&]{skyUnderACurve(s,full?160:80,true);});
+    }
+    if(group==SkyGroup::All || group==SkyGroup::Edges) {
         run([&]{rememberedPieces(s);});
         run([&]{skyLeftBehind(s);});
         run([&]{skySweptTwice(s);});
@@ -994,6 +998,7 @@ void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
     case SkyGroup::All: std::puts("PASS: remembered, drifting, fading, guessed and borrowed sky stay steady.");break;
     case SkyGroup::Motion: std::puts("PASS: sky age, motion and drift.");break;
     case SkyGroup::Edges: std::puts("PASS: skyline, small openings and fallback without ages.");break;
+    case SkyGroup::Curve: std::puts("PASS: remembered sky under changing exposure by day and night.");break;
     case SkyGroup::Occlusion: std::puts("PASS: occlusion, disocclusion and fading.");break;
     }
 }

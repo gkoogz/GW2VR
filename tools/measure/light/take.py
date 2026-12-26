@@ -21,7 +21,8 @@ class Take:
         if not name or not all(c.isascii() and (c.isalnum() or c in '-_') for c in name):
             raise ValueError('Use the recording name without a path or extension')
         base=Path(folder) if folder is not None else ROOT
-        s.meta=np.loadtxt(base/(name+'.txt'),ndmin=2)
+        s.meta_path=base/(name+'.txt')
+        s.meta=np.loadtxt(s.meta_path,ndmin=2)
         m=s.meta; s.n=len(m)
         if not s.n or m.shape[1] not in (38,52,61,73,74):
             raise ValueError(f'{name} has an incomplete or unsupported recording header')

@@ -15,6 +15,7 @@ sys.path.insert(0,str(HERE/'light'))
 from take import Take
 sys.path.insert(0,str(HERE/'hop'))
 from body import cloud, compare, locate
+from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
 from session import windows
@@ -92,6 +93,43 @@ class Measure(TestCase):
         for bad in ('geometry 3/9/4/9','constants 1/4/1/5','geometry 5/10/0','colour'):
             with self.assertRaises(ValueError):
                 totals(parse(['Capture copies 1. captured x2, surface span 1.000 ms. '+bad]))
+
+    def test_submitted_body(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            t=take_at(p,74)
+            del t.raw  # release the memory-mapped pixel file before Windows cleans up
+            # The eye, the player and the game camera move. Only one
+            # accessory moves on the body. The other three sit still.
+            t.avatar[1,0]+=1.25
+            t.cam[1,0]+=1.5
+            rows=[f'# body {i} {tag} 120 {x} 1 5 {x} 2 5' for i in (0,1)
+                  for tag in range(1,5) for x in [-.25*i+(.3*i if tag==4 else 0)]]
+            with t.meta_path.open('a') as f:
+                f.write(chr(10).join(rows)+chr(10))
+            self.assertEqual(Take('shot',p).n,2)
+            part=patches(t,rows)
+            def result():
+                return coherent_step(t,part,[1,0,0])
+            step,jump,matched=result()
+            self.assertEqual(matched[0],4)
+            self.assertAlmostEqual(step[0],0)
+            self.assertFalse(jump[0])
+            for tag in range(1,4):
+                part[1][tag][1][:,0]-=.12
+            self.assertTrue(result()[1][0])
+            part[1][1][1][1,0]+=.2
+            self.assertFalse(result()[1][0])
+            part[1][1]=(180,part[1][1][1])
+            self.assertEqual(result()[2][0],3)
+            t.change[0]=1
+            self.assertEqual(result()[2][0],0)
+            self.assertTrue(np.isnan(result()[0][0]))
+            with self.assertRaises(ValueError):
+                patches(t,rows+rows[:1])
+            with self.assertRaises(ValueError):
+                patches(t,['# body 0 1 123 0 1 2'])
 
     def test_surface_loss(self):
         from types import SimpleNamespace
