@@ -61,6 +61,7 @@ public:
     struct Ahead {std::size_t examined{},attempted{},ready{},used{};};
     void watch(const std::shared_ptr<MaterialSources>& source) noexcept;
     Ahead ahead() const noexcept;
+    static std::string interfaceOf(const void* data,std::size_t size);
     // Only draws that never enter the scenery history may omit its
     // depth tests. Keep this decision separate from the output signature.
     enum class Use { History, CurrentOnly };

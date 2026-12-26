@@ -3,6 +3,8 @@
 // rig's disk worker owns the CSVs. All times share the steady clock.
 #ifdef GW2VR_RIG
 #include "LiveSwitch.h"
+#include "MaterialSources.h"
+#include "ShaderLink.h"
 #include "LocalFiles.h"
 #include <algorithm>
 #include <array>
@@ -69,7 +71,25 @@ inline Queue<Eye> shown;
 inline thread_local Builder* active{};
 // Interface only. Neither the program nor any game data is recorded.
 struct Layout {char name[1024]{};unsigned scene{};};
-inline Queue<Layout> interfaces;
+inline Queue<Layout> interfaces,registrations;
+inline LiveSwitch survey{"registered-layouts",false};
+// A candidate is a supported output signature, not proof that the game
+// uses the material in the world. Keep them in separate files.
+inline void observeRegistrations(const std::shared_ptr<MaterialSources>& catalog) noexcept {
+    if(!catalog || !active || !survey.on()) return;
+    try {
+        for(unsigned i=0;i<4;++i) {
+            std::shared_ptr<const std::vector<uint8_t>> code;
+            if(!catalog->poll(code)) break;
+            if(!code) continue;
+            const auto key=MaterialLinkCache::interfaceOf(code->data(),code->size());
+            if(key.empty() || key.size()>=sizeof(Layout::name)) continue;
+            Layout l;l.scene=active->scene;
+            std::memcpy(l.name,key.data(),key.size());
+            registrations.push(l);
+        }
+    } catch(...) {}
+}
 template<class Cache> void observe(const Cache& cache) noexcept {
     if(!active)return;
     try {
@@ -128,7 +148,10 @@ void write(Queue<T>& q,unsigned& n,const char* file,const char* heading,F print)
     if(out)std::fclose(out);
 }
 inline void drain() noexcept {
-    static unsigned a=0,b=0,c=0;
+    static unsigned a=0,b=0,c=0,d=0;
+    write(registrations,d,"registered.csv","scene,lost,layout",[](FILE* f,const Layout& l,unsigned lost){
+        std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
+    });
     write(interfaces,c,"layouts.csv","scene,lost,layout",[](FILE* f,const Layout& l,unsigned lost){
         std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
     });

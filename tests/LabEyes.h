@@ -578,6 +578,7 @@ class Eyes {
                     trace.row.links=unsigned(cache->layouts()-layouts);
                     trace.row.baked=unsigned(cache->builtIn()-library);
                     trace.row.total=result->primaryBytes();
+                    spans::observeRegistrations(batch->registeredPrograms);
                     trace.finish(*result,ready);
 #endif
 #ifdef GW2VR_EYE_AUDIT

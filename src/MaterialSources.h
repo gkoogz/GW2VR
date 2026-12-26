@@ -16,6 +16,14 @@ class MaterialSources {
     using Code=std::vector<uint8_t>;
 public:
     static constexpr size_t limit=4096;
+    // The optional registration survey visits each entry at most once.
+    // Never wait for registration or hold the mutex while reflecting.
+    bool poll(std::shared_ptr<const Code>& code) {
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if(!lock || surveyed_>=used_) return false;
+        code=entries_[surveyed_++].lock();
+        return true;
+    }
     bool offer(const std::shared_ptr<const Code>& code) noexcept {
         if(!code || code->empty() || code->size()>256*1024) return false;
         try {
@@ -32,6 +40,6 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     std::array<std::weak_ptr<const Code>,limit> entries_{};
-    size_t used_{};
+    size_t used_{},surveyed_{};
 };
 } // namespace vr

@@ -195,6 +195,12 @@ static std::string layoutKey(const Layout& vertex,MaterialUse use) {
     return key;
 }
 
+std::string MaterialLinkCache::interfaceOf(const void* data,std::size_t size) {
+    Layout vertex;
+    if(!vertexLayout(data,size,vertex,nullptr)) return {};
+    return layoutKey(vertex,Use::CurrentOnly);
+}
+
 static bool checkMaterial(const Layout& vertex,ID3DBlob* code,bool history,std::string* reason) {
     ComPtr<ID3D11ShaderReflection> gs;
     D3D11_SHADER_DESC desc{};
