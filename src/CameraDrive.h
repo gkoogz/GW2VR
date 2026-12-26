@@ -4,6 +4,7 @@
 #include "HeadSample.h"
 #include "SceneClock.h"
 #include "StereoFraming.h"
+#include "TurnReserve.h"
 #include <iterator>
 
 namespace vr {
@@ -30,6 +31,7 @@ struct CameraDrive {
     CameraAim aim;
     SceneClock sceneClock;
     CameraCadence cadence;
+    TurnReserve reserve;
     // The automatic orbit can receive several XR samples between game
     // frames, or the same pose on two adjacent ticks. Estimate velocity
     // over elapsed game time instead of differentiating each display frame.
@@ -550,11 +552,14 @@ struct CameraDrive {
                 // Old packets can miss an entire side of a fast pan.
                 // Give only the source camera extra room for that delay.
                 const double late=std::max(0.,captureDelay-.070);
-                const double limit=std::min(38*rad,9*rad+(lag+extra+late)*std::min(5.,std::abs(secant)));
+                const double normal=std::min(38*rad,9*rad+(lag+extra+late)*std::min(5.,std::abs(secant)));
+                const double allowance=reserve.allowance(poseDt,secant,h.yawRate,captureDelay,
+                    switches::turnReserve.on() && x.responded && x.calibrated && x.unconfirmed<=1);
+                const double limit=std::min(48*rad,normal+allowance);
                 lead=std::clamp(panVelocity.advance(secant,poseDt,h.yawRate,horizon),-limit,limit);
                 lift=std::clamp(tiltVelocity.advance(rise,poseDt,h.pitchRate,horizon),-13*rad,13*rad);
                 panTime=std::max(0.,base-interval+preparation);
-            } else {panVelocity={};tiltVelocity={};}
+            } else {panVelocity={};tiltVelocity={};reserve={};}
             // Body motion changes the desk reference itself. Only aim the
             // game camera ahead of a confirmed turn. Preserve the measured
             // desk and XR pose used by the renderer and the input controller.
