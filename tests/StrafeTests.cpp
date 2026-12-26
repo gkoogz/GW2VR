@@ -1041,6 +1041,10 @@ static void run() {
 #include "MouseResponse.inl"
 #include "MovingPanTests.inl"
 int main(int argc,char** argv) try {
+    if(argc>=2 && std::string(argv[1])=="--reserve") {
+        if(!vr::LiveSwitch::set("turn-reserve",true)) return 2;
+        --argc;++argv;
+    }
     if(argc==2 && (std::string(argv[1])=="--moving" || std::string(argv[1])=="--moving-trace")) {
         replay::movingPan(std::string(argv[1])=="--moving-trace");
         return replay::failures?1:0;
