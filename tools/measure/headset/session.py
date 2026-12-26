@@ -1,0 +1,180 @@
+"""Summarize one GW2VR.log session without copying private log contents.
+
+Five-second windows measure distinct clocks. The rates count game presentations,
+new geometry, distinct player animation samples and submitted stereo pairs.
+They cannot tell us how many pictures the headset physically displayed.
+"""
+from pathlib import Path
+import argparse
+from collections import Counter
+from datetime import datetime
+import re
+import statistics
+
+BEGIN=re.compile(r'Stereo window (\d+)\. Intervals (\d+), fresh (\d+), .*?elapsed ([\d.]+) ms, p95 ([\d.]+) ms, peak ([\d.]+) ms,.*?World age mean ([\d.]+)')
+PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order) (\d+)\. ')
+RATE=1000.
+def windows(lines):
+    current=None
+    last=0
+    session=0
+    foreground=True
+    changed=None
+    def timestamp(line):
+        try:
+            return datetime.strptime(line[:23],'%Y-%m-%d %H:%M:%S.%f')
+        except ValueError:
+            return None
+    for line in lines:
+        # Only the dedicated transition notices count. A steering report
+        # can repeat the reason many times after a focus change.
+        if 'Focus returned after ' in line or ('Guild Wars 2 is in the background.' in line and
+                                               line.rstrip().endswith('Guild Wars 2 is in the background.')):
+            foreground='Focus returned after ' in line
+            changed=timestamp(line)
+            continue
+        m=BEGIN.search(line)
+        if m:
+            if current is not None:
+                yield current
+            serial,n,fresh,ms,p95,peak,age=map(float,m.groups())
+            if serial<=last:
+                session+=1
+            last=serial
+            if not n or not ms:
+                current=None
+                continue
+            end=timestamp(line)
+            state='foreground' if foreground else 'background'
+            if changed and end and (end-changed).total_seconds()<=ms/RATE+.05:
+                state='transition'
+            current=dict(session=session,serial=int(serial),focus=state,seconds=ms/RATE,stereo=n*RATE/ms,
+                         fresh=fresh*RATE/ms,p95=p95,peak=peak,age=age,pairs=n)
+            continue
+        if current is None:
+            continue
+        m=PART.search(line)
+        if not m or int(m[2])!=current['serial']:
+            continue
+        key=m[1]
+        tail=line[m.end():]
+        def read(pattern,*names):
+            found=re.search(pattern,tail)
+            if found:
+                current.update(zip(names,map(float,found.groups())))
+        if key=='Game posts':
+            read(r'Intervals (\d+) in ([\d.]+) ms','posts','post_ms')
+            read(r'Longest ([\d.]+) ms','game_peak')
+            if current.get('post_ms'):
+                current['game']=RATE*current['posts']/current['post_ms']
+        elif key=='Stereo targets':
+            read(r'World (\d+) x \d+, display (\d+) x \d+, adaptive (\d+)','world','eye','adaptive')
+        elif key=='Player frames' and tail.startswith('Game frames'):
+            read(r'Shown of moving (\d+)/(\d+), turning (\d+)/(\d+), still (\d+)/(\d+)',
+                 'moving_shown','moving','turning_shown','turning','still_shown','still')
+            read(r'Overtaken (\d+), held for a scene (\d+), withheld (\d+), incomplete (\d+), expired (\d+), not copied (\d+)',
+                 'overtaken','held','withheld','incomplete','expired','not_copied')
+        elif key=='Player cadence':
+            read(r'Continuous intervals / changes (\d+)/(\d+).*?ms (\d+)/(\d+)\. Longest ([\d.]+) ms',
+                 'continuous','new_poses','held100','held200','hold')
+            if 'new_poses' in current:
+                current['pose']=current['new_poses']/current['seconds']
+        elif key=='Actor':
+            read(r'Changes / backward / mixed / eye mismatch \d+/(\d+)/(\d+)/(\d+)','backward','mixed','mismatch')
+        elif key=='Stereo work':
+            read(r'GPU eye spans \d+, mean ([\d.]+) peak ([\d.]+) ms','gpu','gpu_peak')
+        elif key=='Player motion':
+            read(r'Shown at an age of ([\d.]+) ms, p90 ([\d.]+), newest pose ([\d.]+)','pose_age','pose_p90','newest')
+        elif key=='GPU parts':
+            for label in ('light','solid','mirror','effects','interface','smooth edges'):
+                read(r'\b'+re.escape(label)+r' ([\d.]+)',label)
+        elif key=='Rhythm':
+            for label in ('first','second','third','later'):
+                read(r'\b'+label+r' ([\d.]+)/[\d.]+ \(([1-9]\d*)\)',label,'n_'+label)
+        elif key=='Frame steps':
+            read(r'blocked in xrEndFrame ([\d.]+)/([\d.]+)\.','end','end_peak')
+        elif key=='Image order':
+            current['order']=tail.partition(',')[0]
+    if current is not None:
+        yield current
+
+
+def movement(w):
+    if 'turning' not in w:
+        return 'unknown'
+    total=w['moving']+w['turning']+w['still']
+    if not total:
+        return 'unknown'
+    if w['moving']>=.2*total and w['turning']>=.2*total:
+        return 'mixed'
+    if w['moving']>=.5*total:
+        return 'moving'
+    if w['turning']>=.5*total:
+        return 'turning'
+    if w['still']>=.9*total:
+        return 'still'
+    return 'other'
+
+
+def report(rows):
+    def med(data,key):
+        sample=[w[key] for w in data if key in w]
+        return f'{statistics.median(sample):6.2f}' if sample else '   n/a'
+    print(f'{len(rows)} windows, {sum(w["seconds"] for w in rows):.1f} s. '
+          'Median rates per second and frame times in ms. p95 is the median of the window p95s.')
+    sizes=Counter((int(w['eye']),int(w['world']),int(w['adaptive'])) for w in rows if 'eye' in w)
+    print('Display / world / adaptive:',', '.join(f'{a}/{b}/{c} ({n})' for (a,b,c),n in sizes.most_common(10)))
+    print('Group         n    game stereo  world  poses    p95    age   pose    GPU  light  xrEnd')
+    for category in ('all','still','moving','turning','mixed','other','unknown'):
+        group=[w for w in rows if category=='all' or movement(w)==category]
+        if group:
+            print(f'{category:<10} {len(group):4d} '+' '.join(med(group,k) for k in
+                ('game','stereo','fresh','pose','p95','age','pose_age','gpu','light','end')))
+    print('By focus state, excluding incomplete boundary windows from each side')
+    for state in ('foreground','background','transition'):
+        group=[w for w in rows if w['focus']==state]
+        if not group:
+            continue
+        seconds=sum(w['seconds'] for w in group)
+        holds=sum(w.get('held100',0) for w in group)
+        print(f'{state:11s} {len(group):3d} windows, {seconds:5.1f} s, {holds:.0f} holds >=100 ms '
+              f'({60*holds/seconds:.2f}/min), median p95 {med(group,"p95")} ms, '
+              f'pairs/s {med(group,"stereo")}, poses/s {med(group,"pose")}, end frame {med(group,"end")} ms')
+        print('  Median peak ms per window, game '+med(group,'game_peak')+', GPU '+med(group,'gpu_peak')+
+              ', xrEndFrame '+med(group,'end_peak')+', submitted pairs '+med(group,'peak'))
+    for label in ('moving','turning','still'):
+        shown=sum(w.get(label+'_shown',0) for w in rows)
+        total=sum(w.get(label,0) for w in rows)
+        if total:
+            print(f'  {label} poses displayed {int(shown)}/{int(total)} ({100*shown/total:.1f}%)')
+    keys=('held100','held200','backward','mixed','mismatch','overtaken','withheld','incomplete','not_copied')
+    print('Reported totals:',', '.join(f'{k} {int(sum(w.get(k,0) for w in rows))}' for k in keys if any(k in w for w in rows)))
+    if any('first' in w for w in rows):
+        print('By pair after a fresh world:',', '.join(k+' '+med(rows,k) for k in ('first','second','third','later')))
+    print('GPU parts, ms:',', '.join(k+' '+med(rows,k) for k in ('solid','light','mirror','effects','interface','smooth edges')))
+    print('Worst intervals:',', '.join(f'#{w["serial"]} {w["peak"]:.1f}' for w in sorted(rows,key=lambda w:-w['peak'])[:5]))
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log',type=Path)
+    parser.add_argument('--session',type=int,help='Zero-based index after restarts, last by default')
+    parser.add_argument('--start',type=int,default=0,help='First stereo window to include')
+    parser.add_argument('--end',type=int,default=2**32,help='Last stereo window to include')
+    parser.add_argument('--focus',choices=['foreground','background','transition'])
+    args=parser.parse_args()
+    with args.log.open(encoding='utf-8',errors='replace') as f:
+        rows=list(windows(f))
+    if not rows:
+        parser.error('No complete stereo windows')
+    which=rows[-1]['session'] if args.session is None else args.session
+    data=[w for w in rows if w['session']==which and args.start<=w['serial']<=args.end and
+          (not args.focus or w['focus']==args.focus)]
+    if not data:
+        parser.error('No windows in requested range')
+    print(f'Session {which}, windows {data[0]["serial"]} to {data[-1]["serial"]}')
+    report(data)
+
+
+if __name__=='__main__':
+    main()

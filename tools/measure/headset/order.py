@@ -3,18 +3,27 @@
 import re,sys,numpy as np
 from collections import OrderedDict
 if len(sys.argv)<2: sys.exit('order.py <log>')
-T=open(sys.argv[1],errors='replace').read().replace('\0','')
+with open(sys.argv[1],encoding='utf-8',errors='replace') as f:
+    T=f.read().replace('\0','')
 W=OrderedDict();N=r'(-?\d+(?:\.\d+)?)'
+# The logger timestamps each line independently. A single report can span
+# several milliseconds. All its lines carry the same window number instead.
+report=re.compile(r'\b(Stereo window|Stereo work|Image order|Card|Game posts|Frame steps) (\d+)\.')
+session=last=0
 def g(p,l):
     m=re.search(p,l);return float(m[1]) if m else np.nan
 for l in T.splitlines():
-    if len(l)<30: continue
-    w=W.setdefault(l[:23],{})
+    hit=report.search(l)
+    if not hit: continue
+    serial=int(hit[2])
+    if serial<last: session+=1
+    last=serial
+    w=W.setdefault((session,serial),dict(session=session))
     if 'Image order ' in l:
         m=re.search(r'Image order \d+\. (\w+), block (\d+), pairs old (\d+) new (\d+), changes (\d+)',l)
-        if m: w.update(order=m[1],block=int(m[2]),changes=int(m[5]),failed='failed' in l,rate=g('Pairs/s '+N,l),period=g('period '+N,l),image=g('at the headset image '+N,l),
+        if m: w.update(order=m[1],block=int(m[2]),changes=int(m[5]),failed='failed' in l,alternating=', alternating' in l and ', background' not in l,rate=g('Pairs/s '+N,l),period=g('period '+N,l),image=g('at the headset image '+N,l),
                        size=int(g(r'world (\d+)',l)) if 'world' in l else 1,ended=int(g(r'ended early (\d+)',l)) if 'ended early' in l else 0)
-    elif re.search(r'\] +Card \d+\.',l):
+    elif hit[1]=='Card':
         w.update(game=g('the game '+N+' ms',l),eyes=g('eyes '+N,l),none=g('neither '+N,l),pic=g(r'Game pictures \d+ at '+N,l))
         if 'Order early' in l: w['image2']=0.
         for k,p in (('idle',r'card waited for us '+N),('held',r'busy elsewhere or held back '+N),('image2',r'Held at the headset image '+N),('ahead',r'Display time told '+N),('refreshes',r'\), '+N+' refreshes')):
@@ -27,19 +36,23 @@ for l in T.splitlines():
     elif 'Stereo window' in l: w['age']=g('World age mean '+N,l)
 rows=[w for w in W.values() if 'order' in w]
 if not rows: sys.exit('no line "Image order" in this log')
-good=[w for w in rows if w['order'] in ('old','new') and not w['changes'] and w['size']>0]
+good=[w for w in rows if w['alternating'] and not w['failed'] and w['order'] in ('old','new') and not w['changes'] and w['size']>0]
 P=re.findall(r'Pictures of an eye (\d+).*?after (\d+) at the earliest',T)
-if P: print('pictures of an eye:',sorted(set(p[0] for p in P)),', the same one again after at least',min(int(p[1]) for p in P if int(p[1])))
+if P: print('pictures of an eye:',sorted(set(p[0] for p in P)),', the same one again after at least',min((int(p[1]) for p in P if int(p[1])),default='unknown'))
 ended=max(w['ended'] for w in rows)
-print('%d windows, %d left out (a change of the order or the size inside)%s'%(len(rows),len(rows)-len(good),'; THE NEW ORDER FAILED, everything after that is the old one' if any(w['failed'] for w in rows) else ''))
+print('%d windows, %d left out (fixed order, background, failure, change of order or size)%s'%(len(rows),len(rows)-len(good),'. THE NEW ORDER FAILED' if any(w['failed'] for w in rows) else ''))
 if ended: print('NEW BLOCKS ENDED EARLY BECAUSE THEY WERE SLOWER: %d. That is a result against the new order; the table below then shows only the parts that ran.'%ended)
 B=OrderedDict()
-for w in good: B.setdefault((w['block'],w['order']),[]).append(w)
+for w in good: B.setdefault((w['session'],w['block'],w['order']),[]).append(w)
 # pairs: each new block against the old windows of the blocks up to two away, at the size it was held at
 pairs=[]
-for (b,o),ws in B.items():
+for (run,b,o),ws in B.items():
     if o!='new' or len(ws)<2: continue
-    s=ws[0]['size'];near=[w for (c,x),v in B.items() if x=='old' and abs(c-b)<=2 for w in v if w['size']==s]
+    s=ws[0]['size']
+    if any(w['size']!=s for w in ws):
+        print('block %d: the held size changed, left out'%b)
+        continue
+    near=[w for (r,c,x),v in B.items() if x=='old' and run==r and abs(c-b)<=2 for w in v if w['size']==s]
     if len(near)>=3: pairs.append((b,s,ws,near))
     else: print('block %d: no old windows of the same size (%d) near it, left out'%(b,s))
 print('new blocks compared: %d, at world sizes %s'%(len(pairs),sorted(set(p[1] for p in pairs))))

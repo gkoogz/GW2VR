@@ -1,35 +1,142 @@
-# repeat.py [pictures]: with exact earlier pictures. Times and errors of today, kept estimates, kept picture; what the fine texture costs. "pictures": errors only, no timing, and the old place in Lion's Arch.
-src=open('D:/GW2VR/Claude/swarm/scratch/motion/limitlab.py',encoding='utf-8').read().split("for n in C:\n    R={}")[0]; exec(src)
-quick='pictures' in sys.argv
-if quick: # beside the game: every single run waits until nobody records
-    import time; plain=run; Q='D:/GW2VR/Claude/swarm/team/QUIET'
-    def run(*a):
-        n=0
-        while n<4: n=0 if os.path.exists(Q) else n+1; time.sleep(2 if n<4 else 0)
-        return plain(*a)
-def one(n,env,rep,t=0,k='8',dump=None):
-    os.environ.update(env); r=run(n,0,rep,t,k,dump)
-    for q in env: del os.environ[q]
-    return r
-L={'GW2VR_COST_LIMIT':'11,1'}; K={**L,'GW2VR_SWITCH_ON':'keep-picture'}; W=(('now',{}),('lasting',L),('kept picture',K)); P=[('20 cm',0,{'GW2VR_COST_MOVE':'0.2'}),('40 cm',0,{'GW2VR_COST_MOVE':'0.4'}),('80 cm',0,{'GW2VR_COST_MOVE':'0.8'}),('1 deg',1,{}),('3 deg',3,{}),('6 deg',6,{})]
-f=lambda v:f'{np.median(v):.2f} ({min(v):.2f}-{max(v):.2f}) ms, ' if v else ''
-off=lambda d:f'off {d.mean():.2f}, >8 {(d>8).mean()*100:.2f}%, >20 {(d>20).mean()*100:.2f}%'
-for n in C:
-    R={}
-    if not quick:
-        for rep in range(5):
-            for nm,e in(('with',{}),('without',{'GW2VR_COST_NOFINE':'1'})): R.setdefault(nm,[]).append(np.median(one(n,e,1)))
-            for wn,t,mo in P:
-                for nm,e in W: R.setdefault((wn,nm),[]).append(np.median(one(n,{**e,**mo},1,t)))
-        print(f'{n}: later pair, head still, both eyes: with fine texture {f(R["with"])}without {f(R["without"])}')
-    run(n,0,0,0,'1',S+'f0.bin'); a=load(S+'f0.bin'); print(n)
-    for wn,t,mo in P:
-        o=[]
-        for nm,e in W: one(n,{**e,**mo},1,t,'1',S+'f1.bin'); d=np.abs(a-load(S+'f1.bin')).max(1); o.append(f'{nm} {f(R.get((wn,nm)))}{off(d)}')
-        print(f'   {wn}: '+' | '.join(o),flush=True)
-    if quick:
-        ims=[]
-        for e in({'GW2VR_COST_ROUGH':'1'},{}): one(n,{**K,**e},1,3,'1',S+'f1.bin'); ims.append(load(S+'f1.bin'))
-        w=int(len(a)**.5); z=np.fromfile(f'{C[n][0]}/{C[n][1]:02d}-0-native-depth.f32',np.float32).reshape(w,w); zz=np.maximum(z,1e-6); edge=maximum_filter(zz,3)/minimum_filter(zz,3)>1.04
-        d=[np.abs(a-b).max(1).reshape(w,w) for b in ims]; q=((d[0]>8)&~edge)[:w//100*100,:w//100*100].reshape(w//100,100,w//100,100).sum((1,3)); y,x=np.unravel_index(q.argmax(),q.shape); y=max(0,min(w-400,y*100-150)); x=max(0,min(w-400,x*100-150)); c=lambda p:p.reshape(w,w,3)[y:y+400,x:x+400].astype(np.uint8)
-        print(f'   the old worst place at 3 deg, x {x} y {y}: over 8 at {(d[0][y:y+400,x:x+400]>8).mean()*100:.1f}% before, {(d[1][y:y+400,x:x+400]>8).mean()*100:.1f}% with exact pictures',flush=True); Image.fromarray(np.concatenate([c(a),c(ims[0]),c(ims[1])],1)).save(f'{S}place-{n}.png')
+"""Offline GPU comparisons using the handover/light-tool LightingCost executable.
+
+Inputs stay read-only. No game or headset is started. The optional no-fine
+variant is a cost ceiling, never a candidate to enable in a player's build.
+"""
+import argparse
+import csv
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import numpy as np
+
+LIMIT={'GW2VR_COST_LIMIT':'11,1'}
+LATER={'GW2VR_COST_REPEAT':'1'}
+VARIANTS={
+    'fresh':{},
+    'prior':LATER,
+    'lasting':dict(LATER,**LIMIT),
+    'no-fine':dict(LATER,**LIMIT,GW2VR_COST_NOFINE='1'),
+    'kept':dict(LATER,**LIMIT,GW2VR_SWITCH_ON='keep-picture'),
+    'strip':dict(LATER,GW2VR_SWITCH_ON='strip-estimates'),
+}
+PATHS={'still':{}}
+PATHS.update({f'{i}deg':{'GW2VR_COST_TURN':str(i)} for i in (1,3,6)})
+PATHS.update({f'{i}cm':{'GW2VR_COST_MOVE':str(i/100)} for i in (20,40,80)})
+
+
+def read_times(output,size,pose,samples):
+    rows=list(csv.DictReader(io.StringIO(output)))
+    if len(rows)!=samples:
+        raise ValueError(f'{len(rows)} measured pairs, expected {samples}')
+    values=[]
+    for i,line in enumerate(rows):
+        if (int(line['pose']),int(line['width']),int(line['height']),int(line['repeat']))!=(pose,size,size,i):
+            raise ValueError(f'Unexpected measurement dimensions, pose or sequence: {line}')
+        values.append([float(line[k]) for k in ('eye_gpu_ms','second_eye_gpu_ms')])
+    sides=np.array(values)
+    if not np.isfinite(sides).all() or not (sides>0).all():
+        raise ValueError('Missing or invalid GPU timestamps')
+    return sides.sum(axis=1)
+
+
+def run(exe,folder,pose,mode,path,side,samples,dump=None,lens=None):
+    env={k:v for k,v in os.environ.items() if not k.startswith(('GW2VR_COST_','GW2VR_SWITCH_'))}
+    env.update(VARIANTS[mode])
+    if mode!='fresh':
+        env.update(PATHS[path])
+    if lens:
+        env['GW2VR_COST_LENS']=lens
+    if dump:
+        env.update(GW2VR_COST_HASH='1',GW2VR_COST_DUMP=str(dump))
+    proc=subprocess.run([str(exe),'--gpu','--scale',str(side),str(side),str(samples),str(pose)],
+                        cwd=folder,env=env,capture_output=True,text=True,timeout=180)
+    if proc.returncode:
+        raise RuntimeError(f'LightingCost failed ({proc.returncode}): {proc.stderr[-640:]}')
+    values=read_times(proc.stdout,side,pose,samples)
+    image=None
+    if dump:
+        if dump.stat().st_size!=side*side*4:
+            raise ValueError('Wrong byte count in the rendered eye')
+        image=np.fromfile(dump,dtype=np.uint8).reshape(side,side,4)
+        dump.unlink()
+    return float(np.median(values)),image
+
+
+def difference(base,other):
+    delta=np.abs(base[:,:,:3].astype(np.int16)-other[:,:,:3].astype(np.int16)).max(axis=2)
+    return float(delta.mean()),float(np.mean(delta>8)*100),float(np.mean(delta>20)*100),int(delta.max())
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--exe',required=True,type=Path,help='LightingCost.exe from the isolated light tool branch')
+    parser.add_argument('--scene',nargs=3,action='append',required=True,metavar=('NAME','DIRECTORY','POSE'))
+    parser.add_argument('--size',default=1822,type=int,help='Square eye width, unchanged across all variants')
+    parser.add_argument('--rounds',default=5,type=int)
+    parser.add_argument('--samples',default=8,type=int)
+    parser.add_argument('--motion',nargs='+',choices=PATHS,default=['still'])
+    parser.add_argument('--variants',nargs='+',choices=VARIANTS,default=['lasting','no-fine'])
+    parser.add_argument('--lens',help='Signed tangents and optional yaw, as supported by LightingCost')
+    parser.add_argument('--csv',type=Path,help='New local file for individual round medians and errors')
+    args=parser.parse_args()
+    if not (256<=args.size<=4096 and 1<=args.samples<=30 and 1<=args.rounds<=50):
+        parser.error('Invalid eye size, sample count or rounds')
+    exe=args.exe.resolve(strict=True)
+    work=[]
+    for name,folder,number in args.scene:
+        base=Path(folder).resolve(strict=True)
+        if not 0<=int(number)<100 or not (base/'eyes.tsv').is_file() or not (base/'camera.tsv').is_file():
+            parser.error('Each scene needs its camera tables and a pose index from 0 to 99')
+        work.append((name,base,int(number)))
+    if len(set(args.variants))!=len(args.variants) or len(set(args.motion))!=len(args.motion):
+        parser.error('Duplicate motion or variant')
+    output=args.csv.open('x',newline='',encoding='utf-8') if args.csv else None
+    try:
+        if output:
+            writer=csv.writer(output)
+            writer.writerow(['scene','pose','eye_px','motion','method','round','pair_ms',
+                             'avg_max_channel_error','percent_over_8','percent_over_20','max_error'])
+        with TemporaryDirectory(prefix='gw2vr-light-') as directory:
+            dump=Path(directory)/'sample.bin'
+            for name,folder,pose in work:
+                _,ref=run(exe,folder,pose,'fresh','still',args.size,1,dump,args.lens)
+                print(f'{name}, pose {pose}, {args.size} px, {args.samples} samples per round',flush=True)
+                for path in args.motion:
+                    rounds={v:[] for v in args.variants}
+                    errors={}
+                    for q in range(args.rounds):
+                        # Reverse the order on alternate rounds to balance drift.
+                        for mode in (args.variants if q%2==0 else args.variants[::-1]):
+                            ms,eye=run(exe,folder,pose,mode,path,args.size,args.samples,
+                                       dump if q==0 else None,args.lens)
+                            if eye is not None:
+                                errors[mode]=difference(ref,eye)
+                            rounds[mode].append(ms)
+                            if output:
+                                writer.writerow([name,pose,args.size,path,mode,q,ms,*errors[mode]])
+                                output.flush()
+                    for mode,values in rounds.items():
+                        mean,eight,twenty,worst=errors[mode]
+                        print(f'  {path:>6} {mode:>8}  {np.median(values):6.3f} ms/pair '
+                              f'({min(values):.3f} to {max(values):.3f})   vs fresh eye '
+                              f'mean {mean:.3f}, >8 {eight:.3f}%, >20 {twenty:.3f}%, max {worst}',flush=True)
+                    if len(args.variants)>1:
+                        first=args.variants[0]
+                        for mode in args.variants[1:]:
+                            diff=np.array(rounds[mode])-rounds[first]
+                            print(f'    {mode} minus {first} median paired change {np.median(diff):+.3f} ms, '
+                                  f'faster {int((diff<0).sum())}/{len(diff)} rounds',flush=True)
+    finally:
+        if output:
+            output.close()
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired) as error:
+        sys.exit(str(error))

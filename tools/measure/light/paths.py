@@ -2,7 +2,7 @@
 import sys,numpy as np
 from take import Take
 for n in sys.argv[1:]:
-    t=Take(n); B=[];E=[];C=[]; T=np.array([float(l.split()[1]) for l in open(f'takes/{n}.txt')])/1000; T-=T[0]
+    t=Take(n); B=[];E=[];C=[]; T=(t.ms-t.ms[0])/1000
     for i in range(t.n):
         im=t.rgb(i).astype(int); z=t.z(i); m=np.where(z>1e-7,.08/np.maximum(z,1e-7),1e5); c=(im[...,0]>im[...,1]+25)&(im[...,2]>im[...,1]+25)&(m<14); y,x=np.nonzero(c); A,p=t.world(i); l,r,dn,up=t.tangents(i); lo,hi=min(dn,up),max(dn,up)
         E.append(p); C.append(t.cam[i][:3])
