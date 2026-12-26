@@ -127,6 +127,8 @@ Result oscillate(bool extra,double magnitude,double period,int game,int display,
     return result;
 }
 
+#include "InterruptedTurnTests.inl"
+
 void replay() {
     unsigned n=0,wins=0,regress=0;
     double before=0,after=0,old95=0,new95=0,slow=0,lead=0,last=0,back=0,snap=0;
@@ -161,6 +163,7 @@ void replay() {
 
 int main() try {
     gates();
+    interruptedTurn();
     replay();
     return 0;
 } catch(const std::exception& e) {
