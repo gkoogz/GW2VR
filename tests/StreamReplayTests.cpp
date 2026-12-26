@@ -862,20 +862,20 @@ void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
             expect(std::count(view.color.begin(),view.color.end(),colors[1])>100,
                    "Distant views displaced the only one covering the lens edge");
         }
+        if(!spread) continue; // The new policy additionally protects the arc ends.
         // Observe the near wall once. Sweep almost half a revolution
         // away, then return with the panel missing from the desktop
         // feed. It should still be visible from the wider eye frustum
         // on the second and third pass. Exercise the real reservation,
         // activation, stereo and expiry paths, not only the score.
-        NativeStereo arc;
+        NativeStereo arc,spare;
         arc.init(eyes.dev.Get(),panels,green);
         tick=500;prev=orbit(30);
         auto turn=[&](float yaw,uint64_t dt) {
-            NativeStereo next;
-            next.init(eyes.dev.Get(),panels,blue);
+            spare.init(eyes.dev.Get(),panels,blue);
             auto now=orbit(yaw);
-            next.rollAngles(arc,prev,tick,now,tick+dt,feet,feet);
-            arc=std::move(next);
+            spare.rollAngles(arc,prev,tick,now,tick+dt,feet,feet);
+            std::swap(arc,spare);
             prev=now;tick+=dt;
         };
         auto wall=[&](bool expected) {
@@ -898,7 +898,7 @@ void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
         wall(false);
     }
     LiveSwitch::set("span-history",priorSpread);
-    std::puts("PASS: both sides retain the visible neighbour during a boom turn with full history.");
+    std::puts("PASS: both lens edges protected, arc ends survive rapid returns in stereo and expire.");
     NativeStereo live;
     // Simulate a pooled BC1 lease and a real vertex export. The first
     // keyframe must keep the lease and private VB after producer reuse.
