@@ -498,6 +498,25 @@ void strideLimits() {
         const auto s=sample(state,51+n,20,.16f,.2f,.2f,n);
         expect(s.offset.norm2()==0 && !s.confidence,"Single accessory moved the body");
     }
+    // An observed long frame. The feet advance by two reports at
+    // once after the body has moved ahead in smaller increments.
+    Stride lateFeet;
+    sample(lateFeet,1,15,.39f,.17f,.17f);
+    auto ahead=sample(lateFeet,2,15,0,.16f,.16f);
+    auto repaid=sample(lateFeet,3,28,.794f,-.435f,-.466f);
+    expect(repaid.confidence==2 && std::abs(repaid.offset.x-ahead.offset.x+.427f)<.065f,
+        "Delayed report left a large body jump");
+    Stride noLead;
+    auto negative=sample(noLead,1,28,.794f,-.435f,-.466f);
+    expect(negative.offset.norm2()==0,"Large residual initiated a correction");
+    sample(noLead,2,15,.39f,.18f,.18f);
+    auto accessory=sample(noLead,3,28,.794f,-.435f,-.466f,1);
+    expect(accessory.offset.x>0 && !accessory.confidence,"Large residual trusted one accessory");
+    Stride lost;
+    auto start=sample(lost,1,25,.4f,-.36f,-.384f);
+    auto missing=sample(lost,2,28,.39f,0,0,0);
+    expect(!missing.confidence && std::abs(missing.offset.x-start.offset.x)<.08f,
+        "One missing palette bounced the body");
     auto e=sample(state,60,20,.16f,.18f,.18f);
     expect(e.offset.x>.17f && e.offset.y==0 && e.offset.z==0,"Coherent step was not corrected");
     expect(state.recorded(60,{}).x>.17f && state.recorded(59,{}).x==0 &&

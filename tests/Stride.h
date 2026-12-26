@@ -3,7 +3,7 @@
 #include "LiveSwitch.h"
 
 namespace vr {
-inline LiveSwitch seatStride{"seat-stride",false};
+inline LiveSwitch seatStride{"seat-stride"};
 
 // The game can publish the same avatar coordinate for two changing
 // poses. Estimate only the common horizontal translation *relative* to
@@ -107,15 +107,30 @@ public:
         // stride without evidence from the actual bones.
         const bool cameraOnly=std::abs(camera)>.035f && std::abs(joint)<.012f;
         const bool unanimous=agree && s.agreed==s.votes;
-        const bool direct=proof && reliable && !cameraOnly && aside.norm2()<.12f*.12f &&
-            std::abs(camera-joint)<(unanimous?.045f:.15f) && std::abs(camera)<.43f;
+        const float old=phase_.dot(axis_);
+        const bool consistent=proof && reliable && !cameraOnly && aside.norm2()<.12f*.12f;
+        // A delayed position report can contain two strides at once.
+        // Only let an unusually large residual *pay back* an existing
+        // lead, never initiate one. Require two parts and the camera.
+        const bool payback=consistent && advance>.5f && old>.06f && s.agreed>=2 &&
+            camera<-.39f && camera>-.50f && std::abs(camera-joint)<.065f;
+        const bool direct=payback || (consistent && std::abs(camera)<.43f &&
+            std::abs(camera-joint)<(unanimous?.045f:.15f));
         if(direct || agree) {
             float change=direct?camera+.15f*std::clamp(joint-camera,-.08f,.08f):joint;
-            if(std::abs(change)<.015f || std::abs(change)>.43f)change=0;
-            const float x=phase_.dot(axis_)*std::exp(-ms/130.f)+change;
+            if(std::abs(change)<.015f || (!payback && std::abs(change)>.43f))change=0;
+            // Centre decay on the interval. Otherwise a long frame
+            // attenuates the entire old lead before repaying it.
+            // A first observation has no older phase to decay.
+            const float half=.5f*change;
+            const float x=old==0 ? change : (old+half)*std::exp(-ms/130.f)+half;
             phase_=axis_*std::clamp(x,-.35f,.35f);
             s.confidence=direct?2.f:1.f;
-        } else phase_=phase_*std::exp(-ms/60.f);
+        } else {
+            // A missing palette during a stride is not a stop. A fast
+            // return here would manufacture a jump of its own.
+            phase_=phase_*std::exp(-ms/(moving?130.f:60.f));
+        }
         if(phase_.norm2()<1.e-6f) phase_={};
         s.offset=phase_;
         if(use && s.game)stamps_[serial_++%stamps_.size()]={s.game,s.feet,s.feet+s.offset};

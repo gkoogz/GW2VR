@@ -509,7 +509,13 @@ private:
         clip_=feed.reference;
         const bool playerLane=feed.sorted && lane_!=AnimationFeed::Lane::Others;
         strideSample_={};
-        if(!joined || !playerLane) stride_={};
+        // The rig also measures the inactive route to compare exactly
+        // the same packets. Production never inspects disabled controls.
+        bool measure=strideEnabled_;
+#ifdef GW2VR_RIG
+        measure=true;
+#endif
+        if(!joined || !playerLane || !measure) stride_={};
         else {
             const auto prior=Point::read(before->player.position);
             const auto step=feet-prior;
