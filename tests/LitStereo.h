@@ -1182,7 +1182,7 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
     float3 local=float3(dot(dir,axisX.xyz),dot(dir,axisY.xyz),dot(dir,axisZ.xyz));
     float exposed=measuredAperture(local);
     float4 sum=0;
-    float3 moments=0;
+    float4 moments=0;
     [unroll] for(uint i=0;i<16;i++) {
         uint v=skyMap.Load(int3(origin+uint2(i%4,i/4),0));
         if(v>>24) {
@@ -1200,12 +1200,13 @@ void reduceSky(uint3 id:SV_DispatchThreadID) {
             // With the brightness, so that a neighbourhood can tell how far
             // its older and its younger part differ (angularSky).
             float3 seen=linearColor(skyColor(v));
-            moments+=support*float3(age,age*age,age*dot(seen,float3(.2126,.7152,.0722)));
+            float light=dot(seen,float3(.2126,.7152,.0722));
+            moments+=support*float4(age,age*age,age*light,light*light);
             sum+=float4(seen,1)*support;
         }
     }
     skyBase[id]=sum/16;
-    timeBase[id]=float4(moments/16,0);
+    timeBase[id]=moments/16;
 }
 float4 observedSky(float3 d,out float2 at,out int2 face) {
     float3 m=abs(d);
@@ -1331,12 +1332,20 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // pieces of different times meet. Beyond that only soft sky is drawn,
     // in which neither their edges nor their brightness can form a patch.
     float4 wide=radiance.SampleLevel(skyLinear,d,5);
-    float sharp=lerp(smoothstep(.55,.97,wide.a),1,enclosed);
+    float retained=0,sharp=lerp(smoothstep(.55,.97,wide.a),1,enclosed);
+    // A wide mean of a small, bright source is a luminous square the
+    // size of a cube texel. The fraction of the local second moment lost
+    // to averaging tells us where a coarse estimate is unsuitable. Keep
+    // the original observation there only with dense angular support.
     [branch] if(wide.a>.05) {
-        float2 m=skyTime.SampleLevel(skyLinear,d,5).xy/wide.a;
-        // From 1 s to 3.5 s, before SkyTiles begins to pace the visits.
-        // Kept sky that is hidden inside the game picture keeps its detail.
-        if(m.y>0) sharp*=lerp(1-smoothstep(-2.57,-.86,m.x),1,(flags&4194304u)!=0?enclosed:0);
+        float4 m=skyTime.SampleLevel(skyLinear,d,5)/wide.a;
+        float light=dot(wide.rgb/wide.a,float3(.2126,.7152,.0722));
+        float loss=saturate((m.w-light*light)/max(m.w,1e-5));
+        retained=smoothstep(.55,.82,loss)*smoothstep(.74,.98,neighbourhood.a)*smoothstep(.4,.78,wide.a);
+        if(m.y>0) {
+            sharp*=lerp(1-smoothstep(-2.57,-.86,m.x),1,(flags&4194304u)!=0?enclosed:0);
+            sharp=lerp(sharp,1,retained);
+        }
     }
     // The game picture itself is such a piece. Clouds that cross its edge
     // would be cut off there in a straight line, against soft sky nobody
@@ -1425,7 +1434,7 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
     // distribution per angular footprint. Both eyes filter exactly the
     // same directions, independently of eye position and source UV.
     [branch] if(neighbourhood.a>.05) {
-        float2 m=skyTime.SampleLevel(skyLinear,d,4).xy/neighbourhood.a;
+        float4 m=skyTime.SampleLevel(skyLinear,d,4)/neighbourhood.a;
         float spread=max(0,m.y-m.x*m.x);
         // The support is half precision. Allow for cancellation when
         // the entire neighbourhood is equally old.
@@ -1466,6 +1475,14 @@ float4 angularSky(float3 ray,bool currentSky,bool revealed) {
             }
             mixed*=lerp(1,soften,enclosed);
         }
+        // A seam is evidence for a blur only if the change in age also
+        // predicts the change in brightness. A moving aperture across
+        // stationary detail can produce a large age variance by itself.
+        // Keep a real exposure step soft even beside bright detail.
+        float light=dot(neighbourhood.rgb/neighbourhood.a,float3(.2126,.7152,.0722));
+        float cov=m.z-m.x*light;
+        float explained=cov*cov/max(1e-7,spread*max(0,m.w-light*light));
+        mixed*=lerp(1,smoothstep(.12,.55,explained),retained);
         result.rgb=lerp(result.rgb,neighbourhood.rgb/neighbourhood.a,mixed);
     }
     return result;
