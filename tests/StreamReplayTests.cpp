@@ -609,6 +609,78 @@ void compareGearHistory(Device& eyes,Target& target,const Scene& scene) {
     }
     std::puts("PASS: both eyes reject rigid gear in walking and sweep history while preserving scenery.");
 }
+void compareImageHistory(Device& eyes,Target& target,const Scene& pristine) {
+    const auto compact=vr::switches::compactHistory.on(),share=vr::switches::shareHistory.on();
+    auto camera=[](float z) {
+        good_render::Camera c{};
+        c.front[2]=c.up[1]=1;
+        c.position[2]=z;
+        return c;
+    };
+    // A pooled wall, the live palette also used by a solid draw, and a
+    // private overlay. Only the last image can go back to its pool.
+    std::array<Image,2> reference;
+    for(int variant:{0,1,2}) {
+        vr::LiveSwitch::set("compact-history",variant!=0);
+        vr::LiveSwitch::set("share-history",variant==2);
+        auto first=pristine;
+        std::weak_ptr<BlockTexture> wall,overlay;
+        NativeStereo prior;
+        {
+            NativeStereo::LightViews input;
+            auto add=[&](unsigned i,std::weak_ptr<BlockTexture>& lease) {
+                auto tile=std::make_shared<BlockTexture>();
+                auto image=std::make_shared<TransientImage>();
+                image->blocks=std::make_shared<BlockTicket>();
+                const uint16_t rgb[]{0xf800,0,0,0,0x07e0,0,0,0,0x001f,0,0,0};
+                D3D11_TEXTURE2D_DESC d{};
+                d.Format=image->format=DXGI_FORMAT_BC1_UNORM;
+                d.Width=image->w=12;d.Height=image->h=4;
+                d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+                d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+                tile->size=image->pitch=sizeof(rgb);
+                D3D11_SUBRESOURCE_DATA data{rgb,image->pitch,0};
+                check(eyes.dev->CreateTexture2D(&d,&data,&tile->surface),"History fixture texture");
+                check(eyes.dev->CreateShaderResourceView(tile->surface.Get(),nullptr,&tile->view),"History fixture view");
+                input.blocks.tiles.push_back({image,tile});
+                lease=tile;
+                auto& m=first.draws[i].material;
+                m=std::make_shared<Material>(*m);
+                m->textures[0]=image;
+            };
+            add(0,wall);add(2,overlay);
+            first.draws[2].overlay=OverlayBlend::Add;
+            prior.init(eyes.dev.Get(),first.draws,first.mesh,std::move(input),false);
+        }
+        expect(prior.count()==3 && !wall.expired() && !overlay.expired(),"Initial image leases");
+        const auto gross=prior.primaryBytes();
+        const auto kept=gross-(variant?24:0);
+        NativeStereo live;
+        prior.handOffCache(live);
+        SurfaceMesh blue;
+        blue.parts.push_back(pristine.mesh.parts[2]);
+        live.init(eyes.dev.Get(),pristine.draws,blue,{},false);
+        expect(live.rollAngles(prior,camera(0),1000,camera(5.5f),1100),"Image history adoption");
+        expect(!wall.expired() && overlay.expired()==(variant!=0),"Released the wrong pooled image");
+        expect(live.rollingBytes()==kept-(variant==2?sizeof(colors):0),"Wrong cost under shared primary");
+        NativeStereo fresh;
+        // Same palette bytes, different image. The full standalone amount
+        // must be charged again, and both eyes must still see the wall.
+        fresh.init(eyes.dev.Get(),pristine.draws,blue,{},false);
+        expect(fresh.rollAngles(live,camera(5.5f),1100,camera(6.f),1200) &&
+               fresh.rollingBytes()==kept && !wall.expired(),"Primary rotation or pool lifetime");
+        for(size_t eye=0;eye<2;++eye) {
+            auto picture=target.render(fresh,eye?.032f:-.032f,false,true,true,true,true);
+            expect(std::count(picture.color.begin(),picture.color.end(),colors[0])>100,"Missing wall");
+            if(!variant) reference[eye]=std::move(picture);
+            else expect(picture.color==reference[eye].color && picture.depth==reference[eye].depth,
+                        "Historical image cost changed the eye pixels");
+        }
+    }
+    vr::LiveSwitch::set("compact-history",compact);
+    vr::LiveSwitch::set("share-history",share);
+    std::puts("PASS: charging only surviving textures keeps the wall, releases the overlay and preserves both eyes.");
+}
 void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
     auto camera=[](float metres,float yaw=0.f) {
         good_render::Camera c{};
@@ -1201,6 +1273,7 @@ int main(int argc,char** argv) try {
         // These cases need no tiled resources.
         Scene scene;
         Target output(eyes);
+        compareImageHistory(eyes,output,scene);
         compareStill(eyes,output,scene);
         for(bool stall:{false,true}) compareCatalog(eyes,output,scene,stall);
         compareGearHistory(eyes,output,scene);
