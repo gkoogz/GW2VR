@@ -12,6 +12,7 @@ inline LiveSwitch shareHistory{"share-history",false};
 inline LiveSwitch sharePages{"share-pages",false};
 inline LiveSwitch shareAngles{"share-angles",false};
 inline LiveSwitch releaseViewLights{"release-view-lights",false};
+inline LiveSwitch spanHistory{"span-history",false};
 }
 
 namespace vr::scenery {

@@ -1,11 +1,50 @@
 #include "HistoryResources.h"
+#include "AngleOrder.h"
 #include <cstdio>
 #include <stdexcept>
 
 using vr::scenery::HistoryResources;
 void expect(bool ok,const char* why) {if(!ok) throw std::runtime_error(why);}
 
+static void orderTurns() {
+    auto yaw=[](float degrees) {
+        vr::CameraDelta d{};
+        const float x=degrees*.01745329252f;
+        d.rotation[6]=std::sin(x);
+        d.rotation[8]=std::cos(x);
+        return d;
+    };
+    for(float sign:{-1.f,1.f}) {
+        const auto step=yaw(-10.f*sign);
+        auto run=[&](unsigned refused) {
+            vr::scenery::AngleOrder policy(step);
+            policy.add(1,yaw(-85*sign),650);
+            policy.add(2,yaw(80*sign),1050);
+            policy.add(3,yaw(-48*sign),450);
+            policy.add(4,step,0);
+            std::array<size_t,4> order{};
+            size_t n=0;
+            policy.reserve([&](size_t id) {order.at(n++)=id;return id!=refused;});
+            expect(n==4,"Skipped a candidate");
+            return order;
+        };
+        const auto picked=run(0);
+        expect(picked[0]==2 && picked[1]==1 && picked[2]==4,"Missed the leading side or the arc midpoint");
+        const auto denied=run(2);
+        expect(denied[0]==2 && denied[1]!=3 && denied[2]!=3 &&
+               denied[3]==3,"Rejected direction counted as present");
+    }
+    vr::scenery::AngleOrder refresh(yaw(0));
+    refresh.add(0,yaw(15),4200);
+    refresh.add(1,yaw(15),0);
+    refresh.add(2,yaw(15),1000);
+    size_t first=99;
+    refresh.reserve([&](size_t id){if(first==99) first=id;return true;});
+    expect(first==1,"Preferred an older duplicate");
+}
+
 int main() try {
+    orderTurns();
     int a{},b{},c{};
     HistoryResources first,live;
     first.begin(true);

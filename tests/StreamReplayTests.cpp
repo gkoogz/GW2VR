@@ -824,7 +824,9 @@ void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
     // independent 35 degree turn threshold. Neither remote view sees
     // the green panel. Both eyes need the neighbour even though the
     // newly saved front hasn't moved far enough to draw yet.
-    for(float sign:{-1.f,1.f}) {
+    const auto priorSpread=switches::spanHistory.on();
+    for(bool spread:{false,true}) for(float sign:{-1.f,1.f}) {
+        LiveSwitch::set("span-history",spread);
         auto orbit=[&](float degrees) {
             auto c=camera(0,sign*degrees*.01745329252f);
             c.fov=1.221730476f;c.aspect=16.f/9;
@@ -860,7 +862,42 @@ void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
             expect(std::count(view.color.begin(),view.color.end(),colors[1])>100,
                    "Distant views displaced the only one covering the lens edge");
         }
+        // Observe the near wall once. Sweep almost half a revolution
+        // away, then return with the panel missing from the desktop
+        // feed. It should still be visible from the wider eye frustum
+        // on the second and third pass. Exercise the real reservation,
+        // activation, stereo and expiry paths, not only the score.
+        NativeStereo arc;
+        arc.init(eyes.dev.Get(),panels,green);
+        tick=500;prev=orbit(30);
+        auto turn=[&](float yaw,uint64_t dt) {
+            NativeStereo next;
+            next.init(eyes.dev.Get(),panels,blue);
+            auto now=orbit(yaw);
+            next.rollAngles(arc,prev,tick,now,tick+dt,feet,feet);
+            arc=std::move(next);
+            prev=now;tick+=dt;
+        };
+        auto wall=[&](bool expected) {
+            for(float x:{-.032f,.032f}) {
+                auto view=target.render(arc,x);
+                const auto count=std::count(view.color.begin(),view.color.end(),colors[1]);
+                expect(expected?count>100:count==0,expected?"Lost the turn end on a rapid return":
+                                                           "Expired turn end survived a time jump");
+            }
+        };
+        for(unsigned cycle=0;cycle<2;++cycle) {
+            for(unsigned i=1;i<=36;++i) {
+                const float s=.5f-.5f*std::cos(i*6.283185307f/36.f);
+                const float start=!cycle && i<18 ? 30.f : -2.f;
+                turn(start-(start+145.f)*s,42);
+            }
+            wall(true);
+        }
+        turn(-2,12001);
+        wall(false);
     }
+    LiveSwitch::set("span-history",priorSpread);
     std::puts("PASS: both sides retain the visible neighbour during a boom turn with full history.");
     NativeStereo live;
     // Simulate a pooled BC1 lease and a real vertex export. The first
