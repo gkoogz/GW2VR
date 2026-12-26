@@ -342,7 +342,7 @@ private:
         CameraDelta transform;
         std::shared_ptr<scenery::HistorySurvey> survey;
         unsigned reuses{};
-        bool tooSmallForSurvey{},slotted{};
+        bool tooSmallForSurvey{},slotted{},neutralOnly{};
         std::vector<Call> draws;
         std::vector<std::shared_ptr<BlockTexture>> blocks;
         Lighting lighting;
@@ -1826,7 +1826,7 @@ public:
     bool rollAngles(NativeStereo& old,const good_render::Camera& previous,uint64_t previousMs,
                     const good_render::Camera& current,uint64_t currentMs,
                     const WalkAvatar& previousAvatar={},const WalkAvatar& avatar={},
-                    const StereoFraming& optics={}) noexcept {
+                    const StereoFraming& optics={},bool neutralHistory=false) noexcept {
         CameraDelta step;
         if(this==&old || rolling_.used || saved_.used || old.saved_.used ||
            draws_.empty() || old.draws_.empty() || displayEncoded_!=old.displayEncoded_ ||
@@ -1846,7 +1846,8 @@ public:
         for(size_t i=0;i<old.rolling_.used;++i) {
             const auto& frame=old.rolling_.frames[i];
             CameraDelta prior;
-            valid[i]=frame.time<=previousMs && relativeCamera(frame.camera,current,poses[i]) &&
+            valid[i]=(!frame.neutralOnly || neutralHistory) &&
+                     frame.time<=previousMs && relativeCamera(frame.camera,current,poses[i]) &&
                      ViewHistory::valid(poses[i],frame.time,currentMs,frame.avatar,avatar);
             if(!valid[i]) continue;
             // The third-person boom can span 42 m. The walking radius is
@@ -1990,13 +1991,22 @@ public:
         }
         // Select on the same predicate used by erase below. Until a
         // reservation succeeds these marks never release any resource.
+        // The solid receiver always substitutes the live neutral light.
+        // Its history needs the original dimensions, not the original
+        // screen texture. Other bindings of the same image still own it.
+        const bool stripLights=neutralHistory && compact && switches::releaseViewLights.on();
+        auto substituted=[&](const Call& d,size_t slot) {
+            return stripLights && ((slot==14 && d.lightW) || (slot==13 && d.auxLightW)) &&
+                   !(d.screenInputs&(1u<<slot));
+        };
         if(compact) old.prices_.resetSelection();
         size_t eligible=0;
         if(distinct || needNarrow) for(const auto& d:old.draws_) if(keep(d)) {
             ++eligible;
             if(compact) {
                 if(old.measurePages_ && d.streamedBytes) old.prices_.select(d.vb.Get());
-                for(const auto& t:d.textures) if(t) old.prices_.select(t.Get());
+                for(size_t i=0;i<d.textures.size();++i)
+                    if(d.textures[i] && !substituted(d,i)) old.prices_.select(d.textures[i].Get());
             }
         }
         const size_t gross=old.payload_-std::min(old.payload_,old.fieldPayload_);
@@ -2020,6 +2030,12 @@ public:
                 // A surviving view retains its pool lease even if another
                 // frame already pays for the image. COM alone cannot keep
                 // a tile or a light out of a writable pool.
+                if(stripLights) for(auto& d:list) for(unsigned i:{13u,14u}) {
+                    if(d.textures[i] && substituted(d,i)) {
+                        frame.neutralOnly=true;
+                        d.textures[i].Reset();
+                    }
+                }
                 auto& prices=old.prices_;
                 auto& blocks=frame.blocks;
                 blocks.erase(std::remove_if(blocks.begin(),blocks.end(),
@@ -2554,7 +2570,7 @@ public:
                 if(!includeSupplemental && call.overlay!=OverlayBlend::None && !call.surfaceLight) continue;
                 if(merged) {
                     // A kept surface has no light of its own any more.
-                    if(angle->slotted && (call.lightW || call.auxLightW) && !stable) continue;
+                    if((angle->slotted || angle->neutralOnly) && (call.lightW || call.auxLightW) && !stable) continue;
                     const uint64_t indices=uint64_t(call.count)*call.instanceCount;
                     ++submission_.historyCandidates;
                     submission_.historyIndices+=indices;
