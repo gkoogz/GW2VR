@@ -1,6 +1,6 @@
 # Handover, 25 December 2026, evening
 
-> For work after this snapshot, see the [candidate review and validation steps](docs/Quality51.md).
+> This is the original 25 December handover. Start with [0.9.51.7 and next steps](docs/Release517.md), the [candidate review](docs/Quality51.md) and [turn measurements](docs/TurnEvidence51.md). The version and open tests below describe the earlier snapshot.
 
 For the agent who takes over. This file gives the whole picture. The notes of the three helpers (`docs/handover/`) hold the details. Where a number was only calculated or guessed, it says so.
 

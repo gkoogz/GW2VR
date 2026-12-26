@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.51.6** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release51.md)
+**0.9.51.7** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release517.md) · [Download 0.9.51.7](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.7)
 
 **Please replace 0.9.50.3.** GW2 reported an unrecoverable graphics driver error during a combat test with that build. Versions from 0.9.50.4 on omit the extra shader dispatches between individual label draws. The cause of the error is still under investigation.
 
@@ -35,6 +35,8 @@ Both mouse drags now respond sooner to a short stroke. After a left drag, you ca
 **0.9.50.14** repairs the black shapes that appeared across the sky below floating islands in a Heart of the Mists capture. It also fixes delayed GPU measurements that could leave **Adapt world resolution to GPU load** without enough evidence to respond. If that option is on, watch the **World** size in the menu. The 3D scene can soften under load while the interface keeps your selected resolution. The [replay and timing report](docs/Release5014.md) includes the last headset session on 0.9.50.13 and the checks on 0.9.50.14. Both fixes carry over to this build.
 
 The [0.9.50.13 visibility changes](docs/Release5013.md) remain active. Each eye can skip retained scenery outside its own view and reflection work behind opaque surfaces. The renderer also reuses unchanged draw bindings and streamlines lighting before refraction.
+
+**Scenery during turns.** In True VR, open **Advanced → Picture details → Scenery limit**. The default is 768 MiB when memory allows. Select 512 MiB for the previous limit, or 1,024 MiB to try a larger history. The menu shows the active limit. Extra scenery can take longer to draw. See the [comparison and testing steps](docs/Release517.md#try-a-different-scenery-limit).
 
 The [scenery catalog](docs/Scenery.md) can briefly keep a stationary object in view during a turn. Live characters and mounts still depend on the current game capture. The add-on cannot recover objects the game has never drawn.
 

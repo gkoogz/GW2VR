@@ -1,6 +1,6 @@
 # What the renderer can keep during a head turn
 
-[0.9.50.23](Release5023.md) changes which still surfaces can be reused between wide saved views. Where the two pages differ, the newer one applies.
+[0.9.51.7](Release517.md#try-a-different-scenery-limit) adds an adjustable rolling scenery limit. [0.9.50.23](Release5023.md) describes reuse of still surfaces between wide views.
 
 In [0.9.50.13](Release5013.md), the renderer can exclude a retained mesh from one eye while keeping it in the other. Skipping a submission leaves the mesh in the catalog for the next head movement. The eligibility and expiry rules below remain in effect.
 
@@ -28,7 +28,7 @@ These checks use draw evidence. They cannot determine gameplay identity or guara
 4. An object can reappear at the edge only while the new capture permits it. A current observation wins, including a replacement mesh near that pivot. A missing object inside the source view, a moved copy, an incompatible draw or the arrival of a nearby character can revoke permission. The renderer does not force an earlier level of detail over a new one.
 5. Outside the source view the renderer can keep a confirmed object for at most 1.6 seconds and 5 m of travel from the last observation. The retained draw has its own age check at the start of each stereo pair. The object may briefly remain if it is removed out of sight. A gap over 400 ms, a sequence break, a map restart or an avatar jump greater than 6 m clears recognition.
 
-[Catalog](../tests/SceneryCatalog.h) tracks up to 2,048 placements in memory. The extra path admits at most 128 retained draws and 500,000 indices. It shares the existing three saved angles, 3,840 draw records and 512 MiB packet budget in [NativeStereo](../tests/NativeStereo.h). The full cost of a retained packet counts even when part of it is hidden. A permit alone cannot restore an evicted resource.
+[Catalog](../tests/SceneryCatalog.h) tracks up to 2,048 placements in memory. The extra path admits at most 128 retained draws and 500,000 indices. It shares the three wide views, 3,840 draw records and the current rolling budget in [NativeStereo](../tests/NativeStereo.h). There are also four narrow slots. The default ceiling is 768 MiB when memory allows. Each adoption includes the current view and surviving resources. Exact shared owners can count once. Hidden draws can still hold resources. A permit alone cannot restore an evicted resource.
 
 Terrain batches with only a common world transform and verified instance groups still use the earlier [view history](../tests/ViewHistory.h). Those views can last up to 12 seconds and 25 m of travel. The per-object lifetime applies only to the new catalog. Earlier manual angles also suppress recognized skeletal draws, writable meshes and objects requiring a current permit. Original captures are also used for rendering the current pair at headset cadence between game refreshes. That can show an older character pose briefly even though it is excluded from the catalog.
 
@@ -92,6 +92,8 @@ These short-lived permissions expire after 12 seconds or 25 m from the observati
 
 ## Reading a live session
 
-In the Nexus log, **Scene evidence** counts recognized matrices, agreement, corrections, observations, retired records and admitted old draws for each reporting interval. These counts measure submitted work. A retained draw can still be clipped or occluded. If matrices, confirmed placements or early retentions stay at zero during turns, the corresponding path has not demonstrated coverage on that map.
+In the standalone log or the Nexus log, **Rolling scenery** shows the active limit range, peak charge and how many scene changes used more than 512 MiB with history. Each rejected candidate increments just one counter in priority order. The renderer checks slots first, then draw records, then memory. Raising the limit can only address the third cause. The peak includes the live view, which always takes priority.
+
+**Scene evidence** counts recognized matrices, agreement, corrections, observations, retired records and admitted old draws for each reporting interval. These counts measure submitted work. A retained draw can still be clipped or occluded. If matrices, confirmed placements or early retentions stay at zero during turns, the corresponding path has not demonstrated coverage on that map.
 
 **Stereo window** reports submission cadence, age of the world capture and camera distance changes. **Stereo work** reports the worker, sampled GPU timing and time spent bringing in fresh scenes. A long gap between submissions is not a compositor drop count. Check both logs against actual head turns. Exact headset behavior and performance still require a live run.
