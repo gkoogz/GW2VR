@@ -53,6 +53,8 @@ struct Part {
 };
 struct Builder {
     unsigned scene{},draws{},links{},baked{};
+    unsigned examined{},attempted{},ready{},early{};
+    size_t total{},lights{},blocks{},images{},stream{},packed{},later{},vertices{};
     double begin{},end{},program{},buffer{},image{},block{};
     Part prepare,lookup,gs,vs,ps;
 };
@@ -131,11 +133,13 @@ inline void drain() noexcept {
         std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
     });
     write(built,a,"builders.csv",
-        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,baked,lost",
+        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,baked,examined,attempted,ready,early,total,lights,blocks,images,stream,packed,later,vertices,lost",
         [](FILE* f,const Builder& r,unsigned lost){
             std::fprintf(f,"%u,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",r.scene,r.draws,r.links,r.begin,r.end,r.program,r.buffer,r.image,r.block);
             for(auto& part:{r.prepare,r.lookup,r.gs,r.vs,r.ps})std::fprintf(f,",%u,%.4f,%.4f",part.count,part.total,part.longest);
-            std::fprintf(f,",%u,%u\n",r.baked,lost);
+            std::fprintf(f,",%u,%u,%u,%u,%u,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u\n",
+                         r.baked,r.examined,r.attempted,r.ready,r.early,r.total,r.lights,r.blocks,
+                         r.images,r.stream,r.packed,r.later,r.vertices,lost);
         });
     write(shown,b,"pairs.csv",
         "frame,scene,generation,age,programs,width,end,prediction,wait,start,setup,eyes,submit,flush,acquire,launch,held,fence,decode,queue,upload,build,adopt,lost",

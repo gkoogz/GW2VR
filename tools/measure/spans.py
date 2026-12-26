@@ -82,7 +82,14 @@ def report(path, threshold=22.22):
         total = sum(b['links'] for b in jobs)
         if any(b['baked'] > b['links'] for b in jobs):
             raise ValueError('Built-in count exceeds total layout additions')
-        print(f"{baked:.0f} built-in, {total-baked:.0f} dynamic additions to scene caches.")
+        if 'early' in jobs[0]:
+            if any(b['baked']+b['early']>b['links'] for b in jobs):
+                raise ValueError('Early and built-in counts exceed layout additions')
+            early=sum(b['early'] for b in jobs)
+            print(f"{baked:.0f} built-in, {early:.0f} prepared before use, "
+                  f"{total-baked-early:.0f} added on demand.")
+        else:
+            print(f"{baked:.0f} built-in, {total-baked:.0f} dynamic additions to scene caches.")
     describe(jobs, 'length program prepare lookup gs vs ps buffer image block')
     common = list(groups(slow, jobs))
     print(f"Overlapping a build {sum(bool(g) for _,g in common)}, "

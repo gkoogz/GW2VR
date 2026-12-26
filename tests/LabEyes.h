@@ -554,6 +554,9 @@ class Eyes {
                     const auto from=monotonicMs();
 #ifdef GW2VR_RIG
                     spans::Scope trace(batch->sequence,from);
+                    // programs_ owns the cache for the entire builder call.
+                    auto* cache=programs.get();
+                    const auto early=cache->ahead().used, layouts=cache->layouts(), library=cache->builtIn();
 #endif
                     if(switches::earlyMaterials.on()) programs->watch(batch->registeredPrograms);
                     auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
@@ -567,6 +570,14 @@ class Eyes {
                     const auto ready=monotonicMs();
                     built->store(float(ready-from),std::memory_order_relaxed);
 #ifdef GW2VR_RIG
+                    const auto report=cache->ahead();
+                    trace.row.early=unsigned(report.used-early);
+                    trace.row.examined=unsigned(report.examined);
+                    trace.row.attempted=unsigned(report.attempted);
+                    trace.row.ready=unsigned(report.ready);
+                    trace.row.links=unsigned(cache->layouts()-layouts);
+                    trace.row.baked=unsigned(cache->builtIn()-library);
+                    trace.row.total=result->primaryBytes();
                     trace.finish(*result,ready);
 #endif
 #ifdef GW2VR_EYE_AUDIT

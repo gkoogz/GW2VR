@@ -29,11 +29,11 @@ Review per-eye brightness changes and edge energy against adjacent pairs at the 
 
 ## Local diagnostics
 
-The rig creates a fresh \`diagnostics/<UTC time>-<pid>\` directory inside its own root per launch. Existing runs are never reopened for output. A collision creates a separate directory. A failed directory creation disables those files. Keep recordings, player data and game captures off the public repository.
+The rig creates a fresh `diagnostics/<UTC time>-<pid>` directory inside its own root per launch. Existing runs are never reopened for output. A collision creates a separate directory. A failed directory creation disables those files. Keep recordings, player data and game captures off the public repository.
 
-* \`flag rig-detail 1\` enables the old per-draw lighting, camera fit and producer logs. They can affect frame time. Leave them off in a comparison.
-* \`flag cast-trace 1\` enables the local position trace near a cast, off by default. The optional \`castframes.txt\` input now belongs in the rig root.
-* Explicit outline, reference, light and sky dumps use the session's \`outline\`, \`light\` and \`skydump\` subdirectories. Like exact recordings, they can use significant space.
+* `flag rig-detail 1` enables the old per-draw lighting, camera fit and producer logs. They can affect frame time. Leave them off in a comparison.
+* `flag cast-trace 1` enables the local position trace near a cast, off by default. The optional `castframes.txt` input now belongs in the rig root.
+* Explicit outline, reference, light and sky dumps use the session's `outline`, `light` and `skydump` subdirectories. Like exact recordings, they can use significant space.
 
 ## Scene stalls
 
@@ -137,3 +137,14 @@ Each .bin frame has 2 × 24 × 224 little-endian float32 reverse depths in eye, 
 - 103 format number 3.
 
 Like other diagnostics, keep these files local. They include game coordinates.
+
+
+The edge check reports whether an active history packet pointed toward the exposed side. A slot qualifies between 8 degrees behind the gaze and 95 degrees ahead along the direction away from the game camera, with at least 2 degrees of separation between the two cameras. This is an angular opportunity. A qualifying view may still lack the particular surface, and an unqualified wide view could still supply it. Use the per-eye depth checks to judge the actual result.
+
+### Testing material preparation
+
+Start a fresh rig session with `flag early-materials 1` and `flag scene-times 1`. Use a separate launch for the control. The first world starts an optional low-priority CPU worker. The program registry supplies weak references. No shader code, pictures or filenames enter the counters. The session cache of verified results stays warm while you move into a new area.
+
+In `builders.csv`, `examined`, `attempted` and `ready` are cumulative worker counts. The first counts program registrations, the others count distinct variant keys. A registered program may never be drawn and the worker can prepare both historic and current variants. Per build, `links` is the number of new entries in the active cache, `baked` counts built-in entries and `early` counts hits on background results. Their remainder was prepared on demand. Check build latency, world age and frame intervals together.
+
+The remaining new columns record packet charges in bytes before scenery filtering. The combined total includes lights, blocks, ordinary images, stream pages, packed records, later surface pages, sampled vertex fields and a residual for private buffers. These are accounting prices at import. They do not measure total GPU residency.

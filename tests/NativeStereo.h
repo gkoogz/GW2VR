@@ -607,6 +607,9 @@ private:
         packedBytes_+=packed.bytes();
         packedRanges_+=packed.unique();
         payload_+=packed.bytes();
+#ifdef GW2VR_RIG
+        if(spans::active) spans::active->packed+=packed.bytes();
+#endif
     }
     static void check(HRESULT hr) {
         if(FAILED(hr)) throw std::runtime_error("Material resource on private device");
@@ -652,6 +655,9 @@ private:
             if(it==cache.blocks.end()) throw std::runtime_error("Unavailable private compressed texture");
             blockRefs_.push_back(it->second);
             payload_+=it->second->size;
+#ifdef GW2VR_RIG
+            if(spans::active) spans::active->blocks+=it->second->size;
+#endif
             prices_.note(it->second->view.Get(),it->second->size);
             if(t.level) ++mipViews_;
             return cache.views[&t]=it->second->view;
@@ -674,6 +680,9 @@ private:
                 if(t.level) ++mipViews_;
                 it->second.frame=serial_;
                 payload_+=t.pixels.size();
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->images+=t.pixels.size();
+#endif
                 prices_.note(it->second.view.Get(),t.pixels.size());
                 return cache.views[&t]=it->second.view;
             }
@@ -714,6 +723,9 @@ private:
         }
         check(device_->CreateShaderResourceView(surface.Get(),faces.empty() && !comparison?nullptr:&srv,&view));
         payload_+=t.pixels.size();
+#ifdef GW2VR_RIG
+        if(spans::active) spans::active->images+=t.pixels.size();
+#endif
         prices_.note(view.Get(),t.pixels.size());
         if(t.level) ++mipViews_;
         if(!comparison && t.format!=DXGI_FORMAT_R32G32_FLOAT && cacheBytes_+t.pixels.size()<=96ull*1024*1024 && recent_.size()<2048) {
@@ -1047,6 +1059,9 @@ private:
                 d.vb->GetDevice(&owner);
                 if(owner!=device_) throw std::runtime_error("Expired private device");
                 payload_+=s.meshRange->pageBytes;
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->stream+=s.meshRange->pageBytes;
+#endif
                 cache.charged.insert(d.vb.Get());
             }
         } else if(s.streamedVB) {
@@ -1149,6 +1164,9 @@ private:
         if(d.vertexMap.lease) {
             fieldPayload_+=d.vertexMap.lease->size;
             payload_+=d.vertexMap.lease->size;
+#ifdef GW2VR_RIG
+            if(spans::active) spans::active->vertices+=d.vertexMap.lease->size;
+#endif
         }
         draws_.push_back(std::move(d));
         s.witness.add(ledger::Prepared);
@@ -1349,6 +1367,9 @@ public:
                 cache.vb=std::move(lights.vb);
                 cache.ticket=std::move(lights.ticket);
                 payload_+=cache.ticket->bytes;
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->stream+=cache.ticket->bytes;
+#endif
             }
         }
         blockImports_=0;
@@ -1382,6 +1403,9 @@ public:
                 lighting_.comparison=std::move(lights.comparisonView);
                 cache.views.emplace(lights.comparison.get(),lighting_.comparison->srv);
                 payload_+=size_t(lights.comparison->pitch)*lights.comparison->h;
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->lights+=size_t(lights.comparison->pitch)*lights.comparison->h;
+#endif
                 prices_.note(lighting_.comparison->srv.Get(),size_t(lights.comparison->pitch)*lights.comparison->h);
             } else ++lightFailures_;
         }
@@ -1392,6 +1416,9 @@ public:
                 lighting_.atlas=std::move(lights.atlasView);
                 cache.views.emplace(lights.atlas.get(),lighting_.atlas->srv);
                 payload_+=size_t(lights.atlas->pitch)*lights.atlas->h;
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->lights+=size_t(lights.atlas->pitch)*lights.atlas->h;
+#endif
                 prices_.note(lighting_.atlas->srv.Get(),size_t(lights.atlas->pitch)*lights.atlas->h);
             } else ++lightFailures_;
         }
@@ -1413,6 +1440,9 @@ public:
                 lightImports_=1;
                 lightBytes_=size_t(lights.source->pitch)*lights.source->h;
                 payload_+=lightBytes_;
+#ifdef GW2VR_RIG
+                if(spans::active) spans::active->lights+=lightBytes_;
+#endif
                 prices_.note(lighting_.source->srv.Get(),lightBytes_);
             } else lightFailures_=1;
         }
@@ -1492,6 +1522,9 @@ public:
                     cache.packed=page.constants;
                     bufferCreates_+=1+unsigned(page.vertices.Get()!=nullptr)+unsigned(page.constants.Get()!=nullptr);
                     payload_+=page.geometryBytes+page.constantBytes;
+#ifdef GW2VR_RIG
+                    if(spans::active) spans::active->later+=page.geometryBytes+page.constantBytes;
+#endif
                     packedBytes_+=page.constantBytes;
                     packedRanges_+=page.constantCount;
                 } else if(canOffset_) packConstants(*surfaces,ordered,cache);

@@ -44,6 +44,7 @@ class Sight:
         self.avatar, self.observer = m[:, 45:48], m[:, 48:51]
         cam = m[:, 34:45]
         front, up = cam[:, 3:6], cam[:, 6:9]
+        self.source_yaw = np.degrees(np.arctan2(front[:, 0], front[:, 2]))
         basis = np.stack((np.cross(up, front), up, -front), axis=1)
         eyes = m[:, 12:34].reshape((-1, 2, 11))
         self.lens = eyes[0, :, 7:11]
@@ -176,10 +177,28 @@ def longest(test, idx, over):
     return max(seq[-1]-seq[0] for seq in np.split(ms, splits))
 
 
+def edge_support(test, idx):
+    """Angular opportunity only. Even a well-placed packet can lack the missing triangles."""
+    def wrap(a):
+        return (a+180) % 360-180
+
+    delta = wrap(test.source_yaw[idx]-test.yaw[idx])
+    slots = test.slots[idx]
+    heading = slots[:, :, 0]*.01-180
+    visible = (slots[:, :, 3] & 5) == 5
+    toward_edge = -np.sign(delta[:, None])*wrap(heading-test.yaw[idx, None])
+    eligible = visible & (toward_edge >= -8) & (toward_edge < 95) & (np.abs(delta[:, None]) > 2.)
+    return delta, eligible.any(axis=1)
+
+
 def report(ref, test, r, t, tolerance=1.4):
     idx, m = measure(ref, test, r, t, tolerance)
     print(f'{test.name}  {len(idx)}/{len(t)} poses matched  {len(np.unique(test.scene[idx]))} worlds  '
           f'camera yaw error p95 {np.percentile(np.abs(test.lag[idx]),95):.2f} deg')
+    delta, supported = edge_support(test, idx)
+    misses = (m[:, :, 1].mean(axis=1) > 1) & (np.abs(delta) > 2)
+    print(f"  active history toward exposed edge on {supported[misses].sum()}/{misses.sum()} "
+          f"pairs over 1% empty, {supported[np.abs(delta)>30].sum()}/{sum(np.abs(delta)>30)} over 30 deg lag")
     for e, label in enumerate(('L', 'R')):
         known, holes, farther = m[:, e].T
         p95, p99 = np.percentile(holes, (95, 99))

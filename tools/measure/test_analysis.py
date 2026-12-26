@@ -611,6 +611,22 @@ class TurnVisibility(TestCase):
         np.testing.assert_allclose(check[:, :, 1:], result[:, :, 1:])
         np.testing.assert_array_equal(b.window(10, 50), [1,2])
 
+    def test_edge_history(self):
+        from turn_visibility import edge_support
+        t = self.take("arc")
+        t.source_yaw[:] = [140, -140, -40, 54]
+        t.yaw[:] = [175, -175, 0, 54]
+        # Two active views across the seam, one dormant packet and no lag.
+        t.slots[:, 0, 0] = [1200, 34700, 26000, 18000]
+        t.slots[:, 0, 3] = [5, 5, 1, 5]
+        delta, good = edge_support(t, np.arange(4))
+        np.testing.assert_allclose(delta, [-35, 35, -40, 0])
+        np.testing.assert_array_equal(good, [True, True, False, False])
+        t.slots[0, 0, 0] = 30700
+        t.slots[1, 0, 0] = 23500
+        t.slots[2, 0, 3] = 7
+        np.testing.assert_array_equal(edge_support(t, np.arange(4))[1], [False, False, True, False])
+
     def test_distinct_slow_worlds(self):
         from turn_visibility import measure
         def clear_first(m,d):
