@@ -140,13 +140,25 @@ static void quietParts(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(SUCCEEDED(device->CreateQuery(&q,&done)),"Quiet stage query");
     StereoGpuTime meter;
     constexpr unsigned busy=9,steady=13,never=16;
+    unsigned lightReports=0;
     for(unsigned i=0;i<9;++i) {
         meter.start(ctx,1,1,1000ull*(i+1));
+        auto timing=StereoGpuTime::takeLightTiming();
+        if(timing.trial) {
+            expect(i>=3 && timing.trial==i && timing.ms>0 && std::isfinite(timing.ms),"wrong pair tagged for lighting cost");
+            ++lightReports;
+        }
+        expect(!StereoGpuTime::takeLightTiming().trial,"lighting timer collected twice");
+        StereoGpuTime::timeLighting(i+1);
         for(unsigned k=0;k<(i%2?40u:1u);++k) ctx->CopyResource(copy.Get(),target.Get());
         StereoGpuTime::mark(busy);
         ctx->CopyResource(copy.Get(),target.Get());
         // A stage that sits out the first pair keeps its own minimum.
         if(i) StereoGpuTime::mark(steady);
+        if(i>=2) {
+            ctx->CopyResource(copy.Get(),target.Get());
+            StereoGpuTime::mark(steady);
+        }
         meter.finish(ctx);
         ctx->End(done.Get());ctx->Flush();
         BOOL ready=FALSE;
@@ -156,6 +168,7 @@ static void quietParts(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         expect(ready!=FALSE,"Quiet stage timeout");
     }
     meter.start(ctx,1,1,60000);meter.finish(ctx);
+    expect(lightReports>=3,"stereo cost did not reach the scheduler");
     const auto parts=meter.takeParts();
     std::printf("Stage with foreign work: mean %.3f, quiet %.3f ms over %u pairs.\n",parts.ms[busy],parts.quiet[busy],parts.pairs);
     expect(parts.pairs>=6 && parts.quiet[busy]>0 && parts.ms[busy]>3*parts.quiet[busy],"Quiet value followed the foreign work");
@@ -202,7 +215,7 @@ static void solids(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         for(int i=0;i<2;++i) {ctx->VSSetShader((i==0)==nearFirst?front.Get():back.Get(),nullptr,0);ctx->Draw(3,0);}
         solid.end(ctx);ctx->Flush();
         std::string text_;
-        for(int i=0;i<2000 && text_.empty();++i) {solid.begin(ctx,0,side,side,5001);text_=solid.report();if(text_.empty()) Sleep(1);}
+        for(int i=0;i<2000 && text_.empty();++i) {solid.begin(ctx,0,side,side,5001);text_=SolidCount::report();if(text_.empty()) Sleep(1);}
         expect(!text_.empty() && text_.find("Left eyes 1.")!=std::string::npos,"The solid pass was not counted once");
         const auto at=text_.find("depth test ");
         std::printf("%s\n",text_.c_str());

@@ -380,7 +380,7 @@ struct Cost {
         require(!nativeThen || (repeat && interval),"simulated motion needs a repeated pair and GPU timing");
         require(rate==scenery::LightingRate::EveryFrame || (interval && !compare),"scenery needs --gpu without --compare");
         auto& stats=scenery::lightCounts;
-        stats.reprojected=stats.recorded=stats.sampled=stats.coverage=0;
+        stats.reprojected=stats.recorded=0;stats.probes=0;
         for(unsigned step=0;step<(count+2)*choices;++step) {
             const unsigned i=step/choices,order=step%choices;
             const uint64_t beginTime=1000+i*500;
@@ -473,7 +473,18 @@ struct Cost {
         }
         if(rate!=scenery::LightingRate::EveryFrame)
             std::fprintf(stderr,"scenery recorded %u read %u accepted %d per mille\n",stats.recorded.load(),
-                         stats.reprojected.load(),stats.sampled?int(stats.coverage/stats.sampled):-1);
+                         stats.reprojected.load(),stats.coverage(stats.probes.load()));
+        // Optional, offline only. Examine a disagreement at the exact
+        // world depth and material of this sample, before lighting. This
+        // never enters the timed interval or the headset build.
+        if(const char* out=std::getenv("GW2VR_COST_INPUTS")) {
+            std::ofstream file(out,std::ios::binary);
+            for(auto* input:{native.Get(),nz.Get()}) {
+                const auto bytes=image(input);
+                file.write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()*4));
+            }
+            require(file.good(),"writing material and depth");
+        }
         // GW2VR_COST_HASH: one line on stderr that names the lit picture of
         // the last eye, so that two builds or two switch states can be
         // compared exactly. GW2VR_COST_DUMP: its pixels, four bytes each.

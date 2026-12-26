@@ -88,9 +88,13 @@ def windows(lines):
             read(r'GPU eye spans \d+, mean ([\d.]+) peak ([\d.]+) ms','gpu','gpu_peak')
         elif key=='Scenery light':
             read(r'Requested (\d+)','light_requested')
-            read(r'[Aa]ctive (\d+), first eyes recorded (\d+), reprojected (\d+), across scenes (\d+), '
+            # Early pilot recordings counted reads from an older scene
+            # here. They are not new pairs shaded by the automatic mode.
+            legacy='across scenes' in tail
+            current['paused' if legacy else 'across']=0
+            read(r'[Aa]ctive (\d+), first eyes recorded (\d+), reprojected (\d+), (?:across scenes|auto direct) (\d+), '
                  r'bypassed (\d+), accepted per mille (-?\d+) over (\d+) probes, resident (\d+) MiB',
-                 'light_rate','anchors','reused','across','bypassed','accepted','probes','resident')
+                 'light_rate','anchors','reused','across' if legacy else 'paused','bypassed','accepted','probes','resident')
         elif key=='Player motion':
             read(r'Shown at an age of ([\d.]+) ms, p90 ([\d.]+), newest pose ([\d.]+)','pose_age','pose_p90','newest')
         elif key=='GPU parts':
@@ -178,7 +182,7 @@ def lighting_groups(rows):
                 or (w['probes'] and not 0<=w['accepted']<=1000)):
             continue
         rate=int(w['light_rate'])
-        attempts=w['anchors']+w['reused']+w['bypassed']
+        attempts=w['anchors']+w['reused']+w['bypassed']+w['paused']
         if (not rate and attempts) or (rate and abs(w['pairs']-attempts)>max(4,.05*w['pairs'])):
             continue
         if w['probes']:
@@ -205,11 +209,11 @@ def report(rows):
     lighting=lighting_groups(rows)
     if lighting:
         print('session eye world scale_control movement lighting_mode windows game/s worlds/s shown_poses/s stereo/s '
-              'p95_ms age_ms pose_age_ms gpu_ms light_ms reuse_percent probes anchors reads other_scenes bypassed')
+              'p95_ms age_ms pose_age_ms gpu_ms light_ms reuse_percent probes anchors reads other_scenes auto_direct bypassed')
         for key,group in sorted(lighting.items()):
             print(*key,len(group),*(med(group,k) for k in
                   ('game','fresh','shown_rate','stereo','p95','age','pose_age','gpu','light','coverage')),
-                  *(int(sum(w[k] for w in group)) for k in ('probes','anchors','reused','across','bypassed')))
+                  *(int(sum(w[k] for w in group)) for k in ('probes','anchors','reused','across','paused','bypassed')))
     groups=scenery_groups(rows)
     if groups:
         print('Scenery in foreground, steady limit. Refusals count offers, not holes.')

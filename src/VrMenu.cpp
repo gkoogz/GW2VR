@@ -598,7 +598,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
             ImGui::TextDisabled("Headset %.0f per second, world %.0f per second",head.shown,head.world);
         out.changed|=check("Faster world updates",s.sceneSlots,restart);
         note("Starts the next world before the last one is shown. Needs more video memory.");
-        constexpr const char* rates[]{"Every frame","Per scene","Adaptive"};
+        constexpr const char* rates[]{"Every frame","Per scene","Automatic"};
         out.changed|=pick("Scenery lighting",s.sceneryLighting,rates,3,
                            "Reuse lighting where the same surface is still visible. Characters, effects and the pointer stay live.");
         if(s.sceneryLighting) {
@@ -606,7 +606,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
                 note("Drawing every frame until more memory is available.");
             else if(s.sceneryLighting==1)
                 note("Refresh when GW2 sends a new scene or you turn quickly.");
-            else note("Distant surfaces can keep matching light for up to a quarter second.");
+            else note("Measures GPU time and uses normal lighting when reuse costs more.");
         }
         out.changed|=check("Keep scenery outside the view",s.keepScenery,restart);
         note("Fewer holes when you turn. Things that changed meanwhile can show their old state.");

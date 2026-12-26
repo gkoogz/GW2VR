@@ -8,14 +8,11 @@ cbuffer Scenery : register(b12) {
     float4 earlierUV;     // scales and offsets for the earlier eye
     float4 extent;        // size and reciprocal size
     float4 rotation;      // current XR quaternion
-    float4 eye;           // current XR position and far distance
-    float4 source;        // game width, height and signed inverse lens
+    float4 eye;           // current XR position
     float4 water;         // world up in the game's LH camera and height
     float nearest;
-    uint recovery, changed, identical;
+    uint recovery, identical, spare;
 };
-Texture2D<float4> game : register(t0);
-Texture2D<float> gameZ : register(t1);
 Texture2D<float> z : register(t2);
 Texture2D<uint> recovered : register(t4);
 Texture2D<float4> material : register(t10);
@@ -32,19 +29,25 @@ float3 atGame(float2 xy,float d) {
 }
 bool fresh(int3 at) {return recovery && recovered.Load(at)!=0;}
 
-// 0 is excluded, -1 is open sky, positive numbers are opaque scenery.
+// Zero is excluded, -2 is open sky. Negative depth is valid only for
+// pixel-exact matches. Mark contrast once when saving the anchor.
 // The close-up, reflected and transparent passes have not run yet.
 float recordScenery(float4 p:SV_Position):SV_Target {
     int3 at=int3(p.xy,0);
     float d=z.Load(at);
+    float3 lit=litThen.Load(at).rgb;
+    float4 plain=material.Load(at);
+    float3 factor=min(2,(lit+.02)/(plain.rgb+.02));
+    float3 change=max(abs(ddx_fine(lit)-factor*ddx_fine(plain.rgb)),abs(ddy_fine(lit)-factor*ddy_fine(plain.rgb)));
+    bool edge=any(change>.15*sqrt(lit)+.004);
     if(!(d>=0 && d<=1) || fresh(at)) return 0;
-    if(d==0) return -1;
-    if(material.Load(at).a<.999) return 0;
+    if(d==0) return -2;
+    if(plain.a<.999) return 0;
     // The lighting pass can substitute a measured water reflection even
     // before refraction, including at the shallow edge of a bank.
     float3 hit=atGame(tangents(p.xy*extent.zw),d);
     if(abs(dot(water.xyz,hit)+water.w)<=1.25) return 0;
-    return d;
+    return edge?-d:d;
 }
 struct Cached {float4 colour:SV_Target;float done:SV_Depth;};
 Cached readScenery(float4 p:SV_Position) {
@@ -59,7 +62,7 @@ Cached readScenery(float4 p:SV_Position) {
     // current fragment to match both its earlier depth and material.
     [branch] if(identical) {
         float was=rangeThen.Load(at);
-        if(d==0 ? was!=-1 : (was!=d || any(plainThen.Load(at).rgb!=raw.rgb))) discard;
+        if(d==0 ? was!=-2 : (abs(was)!=d || any(plainThen.Load(at).rgb!=raw.rgb))) discard;
         o.colour=float4(litThen.Load(at).rgb,1);
         return o;
     }
@@ -75,7 +78,7 @@ Cached readScenery(float4 p:SV_Position) {
     if(!all(corner>=1 && corner<extent.xy)) discard;
     float4 prev=rangeThen.GatherRed(linearClamp,corner*extent.zw);
     [branch] if(d==0) {
-        if(changed || any(prev!=-1)) discard;
+        if(any(prev!=-2)) discard;
         o.colour=float4(litThen.SampleLevel(linearClamp,uv,0).rgb,1);
         return o;
     }
@@ -91,18 +94,6 @@ Cached readScenery(float4 p:SV_Position) {
     // Leave the current texture at its native frequency. Only the light
     // is resampled. Limit how much detail a bright reflection can lend.
     colour=saturate(colour+difference*min(2,(colour+.02)/(old+.02)));
-    [branch] if(changed) {
-        float3 hit=atGame(xy,d);
-        if(!(hit.z>.08)) discard;
-        float2 ref=.5+(hit.xy/hit.z)*source.zw;
-        if(!all(ref>=.01 && ref<=.99)) discard;
-        int3 q=int3(ref*source.xy,0);
-        float m=gameZ.Load(q);
-        if(!(m>0 && m<.998 && abs(m*eye.w-hit.z)<.003*hit.z)) discard;
-        float3 srgb=game.Load(q).rgb;
-        float3 now=lerp(srgb/12.92,pow((srgb+.055)/1.055,2.4),step(.04045,srgb));
-        if(any(abs(now-colour)>.004+.036*min(now,colour))) discard;
-    }
     o.colour=float4(colour,1);
     return o;
 }

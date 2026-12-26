@@ -38,6 +38,22 @@ class SteamReturnTests(TestCase):
         self.assertEqual(first['light'],1.69)
         self.assertEqual(first['coverage'],92.5)
         self.assertNotIn('coverage',second)
+        self.assertEqual(w['paused'],0)
+
+    def test_scenery_automatic(self):
+        row,=windows([
+            'Stereo window 3. Intervals 450, fresh 90, elapsed 5000 ms, p95 13 ms, peak 22 ms, World age mean 86.0',
+            'Stereo work 3. GPU eye spans 63, mean 7.25 peak 14.55 ms',
+            'GPU parts 3. Mean ms per pair over 63, priority 5. solid 2.42 light setup 0.1 light 1.69',
+            'Stereo targets 3. World 1821 x 1821, display 1821 x 1821, adaptive 0.',
+            'Scenery light 3. Requested 2, active 2, first eyes recorded 42, reprojected 108, auto direct 300, '
+            'bypassed 0, accepted per mille 757 over 4 probes, resident 75 MiB.'])
+        self.assertEqual(row['paused'],300)
+        self.assertEqual(row['across'],0)
+        groups=lighting_groups([row,dict(row,paused=0),dict(row,paused=450,reused=0,anchors=0,accepted=-1,probes=0)])
+        a,b=next(iter(groups.values()))
+        self.assertEqual(a['coverage'],75.7)
+        self.assertNotIn('coverage',b)
 
     def test_restart_and_shutdown(self):
         def state(second, old, new):

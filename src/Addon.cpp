@@ -825,12 +825,12 @@ struct Addon {
             {
                 auto& use=scenery::lightCounts;
                 const unsigned records=use.recorded.exchange(0),reads=use.reprojected.exchange(0);
-                const unsigned crossed=use.across.exchange(0),blocked=use.bypassed.exchange(0);
-                const unsigned probes=use.sampled.exchange(0),covered=use.coverage.exchange(0);
-                if(records || reads || blocked || settings.sceneryLighting) {
-                    std::snprintf(line,sizeof line,"Scenery light %u. Requested %u, active %u, first eyes recorded %u, reprojected %u, across scenes %u, bypassed %u, accepted per mille %d over %u probes, resident %u MiB.",
+                const unsigned paused=use.paused.exchange(0),blocked=use.bypassed.exchange(0);
+                const auto sample=use.probes.exchange(0);
+                if(records || reads || blocked || paused || settings.sceneryLighting) {
+                    std::snprintf(line,sizeof line,"Scenery light %u. Requested %u, active %u, first eyes recorded %u, reprojected %u, auto direct %u, bypassed %u, accepted per mille %d over %u probes, resident %u MiB.",
                         windowStats.serial,settings.sceneryLighting,unsigned(lab::lightingRate.load()),
-                        records,reads,crossed,blocked,probes?int(covered/probes):-1,probes,use.residentMiB.load());
+                        records,reads,paused,blocked,use.coverage(sample),use.count(sample),use.residentMiB.load());
                     api->Log(LOGL_INFO,title,line);
                 }
             }
@@ -846,7 +846,7 @@ struct Addon {
                     n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.quiet[i]);
                 api->Log(LOGL_INFO,title,line);
 #if defined(GW2VR_LAB) && defined(GW2VR_RIG)
-                if(const auto solid=solidCount.report();!solid.empty()) api->Log(LOGL_INFO,title,solid.c_str());
+                if(const auto solid=SolidCount::report();!solid.empty()) api->Log(LOGL_INFO,title,solid.c_str());
 #endif
             }
             if(const auto& m=windowStats.evidence.motion;m.pairs) {

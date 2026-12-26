@@ -1,4 +1,5 @@
 #include "SceneryTime.h"
+#include "SceneryPacing.h"
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -43,16 +44,19 @@ void schedule() {
     expect(LightSchedule::plan(adaptive,{},a).action==A::Record,"cold start");
     expect(test(LightingRate::EveryFrame).action==A::Direct,"off");
     b.clock+=22;
-    expect(test().read() && test().identical && !test().otherScene && test().nearest==0,"same scene");
+    expect(test().read() && test().identical && test().nearest==0,"same scene");
+    b.eye.position[0]=.2f;
+    expect(test().read() && test().nearest>=4 && test().nearest<5,"near parallax protection");
+    b.eye.position[0]=0;
     b.eye.orientation[3]=-1;
     expect(test().identical,"equivalent quaternion sign");
     b.clock=a.clock+42;expect(test().nearest>=3,"near expiry");
     b.clock=a.clock+84;expect(test().nearest>=9,"middle expiry");
     b.clock=a.clock+125;expect(test(sceneOnly).action==A::Record,"age on held game scene");
-    b.sequence++;b.capture+=80;
-    expect(test().read() && test().otherScene && test().nearest>=12,"distant lighting");
+    b.clock=a.clock+22;b.sequence++;b.capture+=20;
+    expect(test().action==A::Record,"changed source, same camera and material");
     expect(test(sceneOnly).action==A::Record,"per scene mode");
-    b.clock=a.clock+249;expect(test().read() && test().nearest>=36,"mountains");
+    b=a;b.clock=a.clock+124;expect(test().read() && test().nearest>=9,"retained distance");
     b.clock++;expect(test().action==A::Record,"absolute expiry");
     auto reject=[&](auto change,const char* why) {
         b=a;change(b);expect(!test().read(),why);
@@ -73,11 +77,72 @@ void schedule() {
     reject([](auto& k){k.eye.orientation[3]=0;}, "lost orientation");
     reject([](auto& k){k.eye.orientation[1]=std::sin(.11f);k.eye.orientation[3]=std::cos(.11f);}, "fast turn");
 }
+void pacing() {
+    using Phase=SceneryPacing::Phase;
+    SceneryPacing pace;
+    SceneryPacing::Frame f{500,1,400,1,50,1821,1821};
+    LightTiming pending{};
+    uint64_t stale{};
+    auto frame=[&](bool fresh,float cost) {
+        f.clock+=12;
+        if(fresh) {++f.sequence;f.capture=f.clock-60;}
+        auto choice=pace.begin(f,pending);
+        expect(!fresh || !choice.trial,"world setup included in lighting comparison");
+        pending={choice.trial,cost};
+        return choice;
+    };
+    auto scene=[&](float cost,unsigned n=3) {
+        auto first=frame(true,cost);
+        for(unsigned i=1;i<n;++i) {
+            auto next=frame(false,cost);
+            expect(next.reuse==first.reuse,"changed policy mid-scene");
+        }
+        return first.reuse;
+    };
+    expect(!scene(3),"measure direct first");
+    stale=pending.trial;
+    for(int i=0;i<4;++i) expect(!scene(3),"short direct sample");
+    expect(scene(2),"eligible repeats never enabled reuse");
+    expect(scene(40),"one hitch");
+    for(int i=0;i<20;++i) expect(scene(2),"faster path disabled by outlier");
+    // Results are delivered later. A sample from a previous direct
+    // measurement cannot vote against (or in favour of) a new policy.
+    for(int i=0;i<24;++i) {
+        pending={stale,40};
+        expect(frame(i%3==0,1.5f).reuse,"stale report counted");
+    }
+    for(int i=0;i<5;++i) expect(scene(4),"one slow block disabled reuse");
+    for(int i=0;i<12;++i) scene(4);
+    expect(pace.phase()==Phase::Wait,"sustained regression kept");
+    for(int i=0;i<18;++i) expect(!scene(3),"cooldown ignored");
+    for(unsigned i=0;i<48 && pace.phase()!=Phase::Reuse;++i) scene(3);
+    expect(pace.phase()==Phase::Reuse,"no retry");
+    auto restart=[&](auto change) {
+        change();
+        expect(!frame(false,1).reuse && pace.phase()==Phase::Measure,"invalidated clock not reset");
+        for(int i=0;i<6;++i) scene(3);
+        expect(pace.phase()==Phase::Reuse,"could not warm after reset");
+    };
+    restart([&]{++f.width;});restart([&]{++f.map;});restart([&]{++f.generation;});
+    restart([&]{f.clock+=800;});restart([&]{f.sequence=1;});restart([&]{pace.reset();});
+    for(int i=0;i<36;++i) scene(3,1);
+    expect(pace.phase()==Phase::Wait,"no repeats, yet paying for every new picture");
+    pace.reset();
+    for(int i=0;i<54;++i)
+        expect(!scene(i%2?0:std::numeric_limits<float>::quiet_NaN()),"invalid timing enabled reuse");
+    expect(pace.phase()==Phase::Wait,"failed timer never backed off");
+    pace.reset();
+    for(int i=0;i<6;++i) scene(3);
+    // An expensive record cannot be justified by a one percent win on
+    // the second pair of each scene.
+    for(int i=0;i<29;++i) scene(2.97f,2);
+    expect(pace.phase()==Phase::Wait,"ignored cost of recording");
+}
 void alignment() {
     // Turn and move the underlying camera, with an equal and opposite
     // headset movement. The same place in the world must stay put.
     auto a=scene(),b=a;
-    b.sequence++; b.capture+=57;b.clock+=58;
+    b.clock+=58;
     const float angle=.72f,c=std::cos(angle),s=std::sin(angle);
     b.camera.front[0]=s;b.camera.front[2]=c;
     b.camera.position[0]=5;
@@ -98,7 +163,7 @@ void alignment() {
 }
 }
 int main() try {
-    schedule();alignment();
+    schedule();alignment();pacing();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());return 1;

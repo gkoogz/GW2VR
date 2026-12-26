@@ -36,7 +36,7 @@ struct Test {
     SceneryLight cache;
     FrameInfo frame;
     Eye eyes[2];
-    Target raw,lit,z,fill,game,gameDepth;
+    Target raw,lit,z,fill;
     std::vector<Colour> plain=std::vector<Colour>(w*h,surface);
     std::vector<Colour> picture=std::vector<Colour>(w*h,red);
     std::vector<float> depth=std::vector<float>(w*h,wall);
@@ -52,8 +52,6 @@ struct Test {
         eyes[1].left=-.9f;eyes[1].right=1.1f;eyes[1].position[0]=.032f;
         raw.init(device.Get(),rgb,true);lit.init(device.Get(),rgb,true);
         z.init(device.Get(),DXGI_FORMAT_R32_FLOAT);fill.init(device.Get(),DXGI_FORMAT_R32_UINT);
-        game.init(device.Get(),DXGI_FORMAT_R8G8B8A8_UNORM);
-        gameDepth.init(device.Get(),DXGI_FORMAT_R32_FLOAT);
         D3D11_TEXTURE2D_DESC t{};lit.image->GetDesc(&t);
         t.BindFlags=0;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         check(device->CreateTexture2D(&t,nullptr,&stage),"inspection");
@@ -128,7 +126,7 @@ struct Test {
         ctx->UpdateSubresource(raw.image.Get(),0,nullptr,plain.data(),w*4,0);
         ctx->UpdateSubresource(z.image.Get(),0,nullptr,depth.data(),w*4,0);
         ctx->UpdateSubresource(fill.image.Get(),0,nullptr,recovery.data(),w*4,0);
-        ID3D11ShaderResourceView* views[]{game.view.Get(),gameDepth.view.Get(),z.view.Get(),nullptr,fill.view.Get()};
+        ID3D11ShaderResourceView* views[]{nullptr,nullptr,z.view.Get(),nullptr,fill.view.Get()};
         ctx->PSSetShaderResources(0,5,views);
         ctx->PSSetShaderResources(10,1,raw.view.GetAddressOf());
     }
@@ -161,7 +159,9 @@ struct Test {
             recovery[at(30,y)]=1;
             depth[at(35,y)]=0;
             depth[at(42,y)]=.04f;
+            for(unsigned x=78;x<90;++x) depth[at(x,y)]=.08f/2;
             for(unsigned x=60;x<75;++x) picture[at(x,y)]=green;
+            picture[at(67,y)]=red; // narrow high-contrast stripe on a uniform material
         }
         keep(0);
         auto left=picture;
@@ -170,7 +170,15 @@ struct Test {
         cadence.clock+=20;
         auto same=next(0);
         expect(same[at(12)]==red && same[at(64)]==green && same[at(35)]==red,"static or sky missing");
+        expect(same[at(67)]==red,"static lighting edge changed");
         expect(next(1)[at(12)]==green,"one eye borrowed the other");
+        // This wide, flat patch at two metres passes depth and colour
+        // even after a 20 cm sidestep. Only the parallax guard rejects it.
+        expect(same[at(81)]==red,"near surface should match an identical view");
+        eyes[0].position[0]+=.2f;
+        const auto lean=next(0);
+        expect(!lean[at(81)] && lean[at(12)]==red,"near surface borrowed light across a large step");
+        eyes[0].position[0]=-.032f;
         // The figure crosses a uniform wall, even matching the wall's
         // depth and colour. Old and new footprints must BOTH be live.
         std::fill(plain.begin(),plain.end(),surface);
@@ -190,18 +198,21 @@ struct Test {
         eyes[0].position[0]+=2.f*20*2/w;
         result=next(0);
         expect(result[at(59)]==green && result[at(56)]==red,"parallax direction or distance");
+        expect(!result[at(65)],"high-contrast lighting moved with the old pixels");
         expect(!result[at(w-1)] && !result[at(17)] && !result[at(40)],"edge or moving silhouette leaked");
         eyes[0].position[0]=-.032f;
         frame.sequence++;frame.capturedMs+=80;cadence.clock+=60;
-        auto flat=std::vector<float>(w*h,.20f);
-        std::fill(picture.begin(),picture.end(),red);
-        ctx->UpdateSubresource(game.image.Get(),0,nullptr,picture.data(),w*4,0);
-        ctx->UpdateSubresource(gameDepth.image.Get(),0,nullptr,flat.data(),w*4,0);
-        result=next(0);
-        expect(result[at(80)]==red && !result[at(65)],"new lighting was ignored");
-        std::fill(flat.begin(),flat.end(),.1f);
-        ctx->UpdateSubresource(gameDepth.image.Get(),0,nullptr,flat.data(),w*4,0);
-        expect(!next(0)[at(80)],"new source occluder ignored");
+        expect(plan(0).record() && plan(1).record(),"old lighting survived a new game update");
+        keep(0);
+        cadence.clock+=12;
+        expect(next(0)[at(80)]==green,"the fresh game's change of light was ignored");
+        auto wait=cadence;wait.paused=true;
+        expect(!cache.begin(device.Get(),wait,w,h) && plan(0).record(),"normal render kept an old key");
+        keep(0);
+        auto mismatched=cache.plan(device.Get(),ctx.Get(),frame,eyes[1],1,cadence,w+1,h,rgb,1,up,true);
+        expect(mismatched.plan.action==LightPlan::Action::Direct && !cache.begin(device.Get(),cadence,w,h),
+               "different eye sizes caused allocation churn");
+        cadence.clock+=10001;
         cache.invalidate();expect(plan(0).record() && plan(1).record(),"recenter / map cleanup");
         cache.release();
         expect(!cache.begin(device.Get(),{LightingRate::EveryFrame,1400},w,h),"direct path not restored");

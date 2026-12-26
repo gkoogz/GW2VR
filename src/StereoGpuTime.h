@@ -1,5 +1,6 @@
 #pragma once
 #include "CardTime.h"
+#include "SceneryPacing.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -102,6 +103,8 @@ private:
     unsigned used_{};
     ID3D11DeviceContext* recording_{};
     GpuParts parts_{};
+    uint64_t lightTrial_{};
+    scenery::LightTiming lightResult_{};
     std::array<bool,GpuParts::limit> seen_{};
     inline static thread_local StereoGpuTime* current_{};
     inline static thread_local ID3D11DeviceContext* split_{};
@@ -137,16 +140,19 @@ private:
         bool whole=used_>0;
         std::array<float,GpuParts::limit> span{};
         std::array<bool,GpuParts::limit> ran{};
+        unsigned litEyes=0;
         for(unsigned i=0;i<used_ && whole;++i) {
             UINT64 at{};
             whole=ctx->GetData(mark_[i].Get(),&at,sizeof at,flags)==S_OK && at>=before;
             if(whole) {
                 span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));
+                if(part_[i]==13) ++litEyes;
                 ran[part_[i]]=true;
                 before=at;
             }
         }
         if(whole) {
+            if(lightTrial_ && litEyes==2) lightResult_={lightTrial_,span[13]};
             for(unsigned i=0;i<GpuParts::limit;++i) if(ran[i]) {
                 parts_.ms[i]+=span[i];
                 parts_.quiet[i]=seen_[i] ? std::min(parts_.quiet[i],span[i]) : span[i];
@@ -173,7 +179,14 @@ public:
         ++counts_.submitted;
         ctx->Begin(clock_.Get());
         ctx->End(start_.Get());
-        used_=0;recording_=ctx;current_=this;
+        used_=0;lightTrial_=0;recording_=ctx;current_=this;
+    }
+    static scenery::LightTiming takeLightTiming() noexcept {
+        if(auto* t=current_) return std::exchange(t->lightResult_,{});
+        return {};
+    }
+    static void timeLighting(uint64_t trial) noexcept {
+        if(auto* t=current_) t->lightTrial_=trial;
     }
     // Hand over the work of this thread after every stage, so that another
     // device of higher priority can go in between. Null for one piece.

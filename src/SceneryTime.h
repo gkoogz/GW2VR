@@ -52,7 +52,6 @@ struct LightKey {
 
 struct LightPlan {
     enum class Action { Direct, Record, Read } action=Action::Direct;
-    bool otherScene{};
     float nearest{},age{};
     // Maps (current tangent x, current tangent y, 1, inverse metres)
     // to the previous eye with positive z forward. Divide xy by z.
@@ -97,17 +96,18 @@ struct LightSchedule {
         const LightPlan record{A::Record};
         const auto& a=old.eye;
         const auto& b=now.eye;
-        if(!old.clock || now.clock<old.clock || now.capture<old.capture || now.sequence<old.sequence ||
+        // A new source can change illumination without changing depth, a
+        // material, or the camera. Always refresh it. A long-lived cache
+        // that tried to validate each pixel against a newer capture cost
+        // more than fresh shading in both live trials.
+        if(!old.clock || now.clock<old.clock || now.capture!=old.capture || now.sequence!=old.sequence ||
            old.width!=now.width || old.height!=now.height || old.map!=now.map ||
            old.generation!=now.generation || old.path!=now.path || old.farZ!=now.farZ ||
            old.lens.tanX!=now.lens.tanX || old.lens.tanY!=now.lens.tanY ||
            a.left!=b.left || a.right!=b.right || a.up!=b.up || a.down!=b.down) return record;
         LightPlan p{A::Read};
-        p.otherScene=now.sequence!=old.sequence || now.capture!=old.capture;
-        if(p.otherScene && (rate!=LightingRate::Adaptive || now.sequence==old.sequence ||
-           !old.capture || !now.generation || !now.map)) return record;
-        const uint64_t age=std::max(now.clock-old.clock,now.capture-old.capture);
-        if(age>=(rate==LightingRate::Adaptive?250u:125u)) return record;
+        const uint64_t age=now.clock-old.clock;
+        if(age>=125) return record;
         p.age=float(age);
 
         CameraDelta d;
@@ -133,15 +133,17 @@ struct LightSchedule {
         // Combined camera motion, including the character's walk and the
         // game's orbit, matters more than the headset quaternion alone.
         if(!(shift<1.0f && trace>2.9563f)) return record; // 1 m or 12 degrees
-        p.identical=!p.otherScene && shift<1.e-12f;
+        p.identical=shift<1.e-12f;
         for(unsigned i=0;i<3;++i) for(unsigned j=0;j<3;++j)
             p.identical&=std::abs(p.axes[i][j]-(i==j?1.f:0.f))<1.e-6f;
-        // The game can change light, shadows and materials on a new scene.
-        // Only allow distant surfaces there, with an additional *current*
-        // source-colour and depth test in the shader. Closer surfaces get
-        // progressively shorter lifetimes even when the same scene repeats.
-        p.nearest=age<42?0.f:age<84?3.f:age<125?9.f:age<180?18.f:36.f;
-        if(p.otherScene) p.nearest=std::max(12.f,p.nearest);
+        // If the source is slow, close surfaces get progressively
+        // shorter lifetimes even while the very same scene repeats.
+        p.nearest=age<42?0.f:age<84?3.f:9.f;
+        // A short step exposes an entirely different side of a nearby
+        // surface even when its depth and diffuse material still match.
+        // Limit parallax to about 1/20 of the distance to the surface.
+        // Rotation about the eye does not consume this allowance.
+        if(!p.identical) p.nearest=std::max(p.nearest,20.f*std::sqrt(shift));
         return p;
     }
 };

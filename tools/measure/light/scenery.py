@@ -15,6 +15,11 @@ import numpy as np
 
 from repeat import PATHS, read_times, difference
 
+# The median interval in a gentle turn in the game was a fraction of
+# one degree. A 3-degree benchmark alone misses sub-pixel shimmer.
+PATHS = {**PATHS, 'gentle': {'GW2VR_COST_TURN': '0.085'},
+         'lean': {'GW2VR_COST_MOVE': '0.012'}}
+
 
 def run(exe, folder, pose, rate, path, size, samples, dump, age):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('GW2VR_COST_', 'GW2VR_SWITCH_'))}

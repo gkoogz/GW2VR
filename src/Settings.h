@@ -105,7 +105,7 @@ struct Settings {
     bool sceneSlots = false;    // Experimental: capture the next scene before the last is shown.
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.
     unsigned sceneryMiB=scenery::SceneryBudget::medium; // Maximum, subject to available memory.
-    unsigned sceneryLighting=0; // Every frame, per scene, or distance-adaptive.
+    unsigned sceneryLighting=0; // Every frame, per scene, or automatic based on measured cost.
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},

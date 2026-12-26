@@ -18,9 +18,12 @@ class SolidCount {
     ULONGLONG last_{};
     double pixels_{},asked_{};
     bool open_{},pending_{};
-    struct Sum {unsigned n{};double shaded{},written{},vertices{},primitives{},made{};};
-    std::mutex lock_;
-    Sum sum_;
+    // The logger and renderer are on different threads. Only the totals
+    // can outlive the eye renderer. Releasing a D3D query during CRT
+    // process detach can call the display driver after it has shut down.
+    struct Sum {unsigned n;double shaded,written,vertices,primitives,made;};
+    inline static std::mutex lock_;
+    inline static Sum sum_{};
     void collect(ID3D11DeviceContext* c) noexcept {
         D3D11_QUERY_DATA_PIPELINE_STATISTICS s{};UINT64 passed{};
         if(c->GetData(work_.Get(),&s,sizeof s,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK ||
@@ -53,7 +56,7 @@ public:
         asked_=pixels_;open_=false;pending_=true;
     }
     // For the log, on any thread. Empty if nothing was counted.
-    std::string report() {
+    static std::string report() {
         Sum s;
         {std::lock_guard guard(lock_);s=sum_;sum_={};}
         if(!s.n) return {};
@@ -64,6 +67,5 @@ public:
         return line;
     }
 };
-inline SolidCount solidCount;
 } // namespace vr
 #endif

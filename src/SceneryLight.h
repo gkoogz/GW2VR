@@ -10,7 +10,12 @@
 
 namespace vr::scenery {
 struct LightCounts {
-    std::atomic<unsigned> recorded{},reprojected{},across{},bypassed{},sampled{},coverage{},residentMiB{};
+    std::atomic<unsigned> recorded{},reprojected{},paused{},bypassed{},residentMiB{};
+    // Keep the numerator and count in one exchange. Render and menu
+    // threads can otherwise split a sample between adjacent reports.
+    std::atomic<uint64_t> probes{};
+    static unsigned count(uint64_t word) noexcept {return unsigned(word>>32);}
+    static int coverage(uint64_t word) noexcept {return count(word)?int(unsigned(word)/count(word)):-1;}
 };
 inline LightCounts lightCounts;
 
@@ -19,6 +24,7 @@ public:
     struct Request {
         LightingRate rate=LightingRate::EveryFrame;
         uint64_t clock{},generation{};
+        bool paused{};
     };
     struct Work {
         LightPlan plan{};
@@ -42,11 +48,11 @@ public:
     }
 private:
     struct Parameters {
-        float axes[3][4]{},lens[4]{},uv[4]{},size[4]{},rotation[4]{},eye[4]{},source[4]{},water[4]{};
+        float axes[3][4]{},lens[4]{},uv[4]{},size[4]{},rotation[4]{},eye[4]{},water[4]{};
         float nearest{};
-        UINT recovery{},changed{},identical{};
+        UINT recovery{},identical{},spare{};
     };
-    static_assert(sizeof(Parameters)==11*16);
+    static_assert(sizeof(Parameters)==10*16);
     struct Picture {
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> view;
@@ -128,12 +134,11 @@ private:
             if(hr==S_FALSE) return nullptr;
             q.pending=false;
             if(hr==S_OK && q.size && pixels<=q.size) {
-                lightCounts.coverage.fetch_add(unsigned(1000*pixels/q.size),std::memory_order_relaxed);
-                lightCounts.sampled.fetch_add(1,std::memory_order_relaxed);
+                lightCounts.probes.fetch_add((1ull<<32)+1000*pixels/q.size,std::memory_order_relaxed);
             }
         }
         if(now<q.next) return nullptr;
-        q.next=now+480;
+        q.next=now+337+now%137; // vary phase against regularly spaced scenes
         if(!q.query) {
             ComPtr<ID3D11Device> device;
             ctx->GetDevice(&device);
@@ -150,14 +155,16 @@ public:
     void release() noexcept {
         if(!width_ && !sides_[0].colour.texture) return;
         for(auto& s:sides_) s={};
+        sample_={};
         width_=height_=0;format_=DXGI_FORMAT_UNKNOWN;
         lightCounts.residentMiB.store(0,std::memory_order_relaxed);
     }
     SurfaceMask begin(ID3D11Device* device,Request r,UINT w,UINT h) noexcept {
-        if(r.rate!=rate_) {invalidate();rate_=r.rate;}
+        if(r.rate!=rate_) {invalidate();sample_={};rate_=r.rate;}
         if(!device || r.rate==LightingRate::EveryFrame || !LightSchedule::fits(w,h)) {
             release();return {};
         }
+        if(r.paused) {invalidate();return {};}
         if(r.clock<retry_) return {};
         if(!programs(device)) {retry_=r.clock+10000;return {};}
         return {static_.Get(),live_.Get()};
@@ -165,7 +172,12 @@ public:
     Work plan(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& f,const Eye& eye,
               unsigned side,Request r,UINT w,UINT h,DXGI_FORMAT format,unsigned path,
               const float* up,bool recovery) noexcept {
-        if(side>1 || r.rate==LightingRate::EveryFrame) return {};
+        if(side>1 || r.rate==LightingRate::EveryFrame || r.paused) return {};
+        // A stereo pair shares an allocation policy. If the two eyes
+        // disagree about size or format, don't reallocate on every eye.
+        if(side==1 && width_ && (width_!=w || height_!=h || format_!=format)) {
+            release();retry_=r.clock+10000;return {};
+        }
         if(!begin(device,r,w,h) || !reserve(device,w,h,format,r.clock)) {
             if(!side) ++lightCounts.bypassed;
             return {};
@@ -184,13 +196,11 @@ public:
         std::memcpy(p.rotation,eye.orientation,sizeof p.rotation);
         std::memcpy(p.eye,eye.position,sizeof eye.position);
         std::memcpy(p.water,up,sizeof(float)*3);
-        p.eye[3]=f.zFar;p.water[3]=f.camera.position[1];
+        p.water[3]=f.camera.position[1];
         p.lens[0]=eye.left;p.lens[1]=eye.up;p.lens[2]=dx;p.lens[3]=dy;
         p.uv[0]=1/dx;p.uv[1]=1/dy;p.uv[2]=-eye.left/dx;p.uv[3]=-eye.up/dy;
         p.size[0]=float(w);p.size[1]=float(h);p.size[2]=1.f/w;p.size[3]=1.f/h;
-        p.source[0]=float(f.width);p.source[1]=float(f.height);
-        p.source[2]=.5f/f.lens.tanX;p.source[3]=-.5f/f.lens.tanY;
-        p.recovery=recovery;p.changed=decision.otherScene;p.identical=decision.identical;
+        p.recovery=recovery;p.identical=decision.identical;
         p.nearest=decision.nearest;
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&p,0,0);
         return {decision,key,side};
@@ -209,10 +219,7 @@ public:
         ID3D11Buffer* blank=nullptr;
         ctx->PSSetShaderResources(48,3,none);
         ctx->PSSetConstantBuffers(12,1,&blank);
-        if(!work.side) {
-            ++lightCounts.reprojected;
-            if(work.plan.otherScene) ++lightCounts.across;
-        }
+        if(!work.side) ++lightCounts.reprojected;
     }
     template<class Draw> void record(ID3D11DeviceContext* ctx,const Work& work,ID3D11Resource* colour,
                                      ComPtr<ID3D11Texture2D>& material,ComPtr<ID3D11ShaderResourceView>& view,
@@ -222,6 +229,8 @@ public:
         constexpr float blank[4]{};
         if(cropped) ctx->ClearRenderTargetView(s.depth.target.Get(),blank);
         ctx->OMSetRenderTargets(1,s.depth.target.GetAddressOf(),nullptr);
+        ctx->CopySubresourceRegion(s.colour.texture.Get(),0,0,0,0,colour,0,nullptr);
+        ctx->PSSetShaderResources(48,1,s.colour.view.GetAddressOf());
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         ctx->PSSetConstantBuffers(12,1,constants_.GetAddressOf());
         ctx->PSSetShader(record_.Get(),nullptr,0);
@@ -229,7 +238,8 @@ public:
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ID3D11Buffer* none=nullptr;
         ctx->PSSetConstantBuffers(12,1,&none);
-        ctx->CopySubresourceRegion(s.colour.texture.Get(),0,0,0,0,colour,0,nullptr);
+        ID3D11ShaderResourceView* unbound=nullptr;
+        ctx->PSSetShaderResources(48,1,&unbound);
         // Donate the existing plain-material copy rather than reading or
         // duplicating it. t10 still points to that resource for pose repair.
         s.plain.texture.Swap(material);

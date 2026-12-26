@@ -236,6 +236,9 @@ class Eyes {
     Sample lighting_,nextLight_;
     study::Recorder record_;
     LitStereo lit_;
+#ifdef GW2VR_RIG
+    SolidCount solidCount;
+#endif
     EdgeSmooth edges_;
     TargetOutline outline_;
     ledger::WorldParity parity_;
@@ -282,6 +285,7 @@ class Eyes {
     ULONGLONG pairTime_{};
     scenery::SceneryLight::Request lightingRequest_{};
     uint64_t lightingGeneration_{};
+    scenery::SceneryPacing lightPacing_{};
     PlayerPresentation playerPresentation_;
     unsigned shadowPair_{};
     // The complete decision behind the last displayed pair. While the map
@@ -1360,6 +1364,14 @@ public:
             if(solid && hasLighting && lighting_.separated && !menuActive_ &&
                switches::lightTwoPass.on() && !switches::lightMemory.on())
                 lightingRequest_={lightingRate.load(std::memory_order_relaxed),GetTickCount64(),lightingGeneration_};
+            if(lightingRequest_.rate==scenery::LightingRate::Adaptive && scenery::LightSchedule::fits(w,h)) {
+                const auto& f=lighting_.info;
+                const auto choice=lightPacing_.begin({lightingRequest_.clock,f.sequence,f.capturedMs,
+                    lightingGeneration_,f.map,w,h},StereoGpuTime::takeLightTiming());
+                StereoGpuTime::timeLighting(choice.trial);
+                lightingRequest_.paused=!choice.reuse;
+                if(!choice.reuse) ++scenery::lightCounts.paused;
+            } else lightPacing_.reset();
         }
         const auto liveMask=lit_.sceneryMask(lightingRequest_,w,h);
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask);
