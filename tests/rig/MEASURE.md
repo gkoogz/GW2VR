@@ -100,3 +100,40 @@ Record a pair showing a bright feature clearly in the native view. On the same m
 `python tools/measure/sky_retention.py EARLIER LATER --rect X0 Y0 X1 Y1 --replay LEFT_A.ppm LEFT_B.ppm`
 
 The last two files are optional study-sequence replays of the same later view. The reader projects directions onto the earlier game image. It excludes later geometry in the eye and earlier foreground or effect depth. It reports a bright core retained, spill into dark surroundings and the 95th percentile of absolute dark-region luma differences in display codes. Check both the picture and denominators. The threshold test is for a bright feature against dark sky. Moving clouds, source exposure, less frequent captures in the replay and missing directions at the start of a replay can all affect the result.
+
+### Visibility in a head turn
+
+Use Fixed Mode, a stationary avatar and one seated origin. In one run take two independent slow sweeps before testing a fast sweep from the same place. The following blocks are separate control files. Let each wave and its capture finish, wait for the game camera to settle and check for drops between blocks. Pick unused names. Run the two slow blocks with different names.
+
+```text
+center
+yaw 88.5 pitch -11
+wave yaw 88.5 14 1
+sight slow1 630 2
+```
+
+```text
+center
+yaw 88.5 pitch -11
+wave yaw 88.5 1.64 8
+sight fast1 600 2
+```
+
+`sight NAME PAIRS EVERY` takes 1 to 2400 sparse pairs, every 1 to 12 presented frames. It cannot overlap a normal take. The rig copies the full depth surface before each reuse, gathers 24 rows per eye and samples 224 columns per row on a worker. No scene colour, interface pixels or desktop images. About 26 MB per 600 pairs. It still costs GPU time. Benchmark timing separately with recording off.
+
+```text
+python -B tools/measure/turn_visibility.py TAKES/slow1 TAKES/slow2 TAKES/fast1 --skip-ms 1100 --duration-ms 11800
+```
+
+Compare matched counts, the proportion with reliable reference geometry, empty and more distant samples, lag and longest consecutive gaps. Investigate unmatched orientations, dropped frames or low reference coverage before comparing results. Compare the slow control first. Two separate reference scenes, camera matrices, actual placement of both displayed eyes and subpixel ray projection distinguish motion lag from an absent surface. This is evidence of changes in opaque depth only. A geometry omission shared by both recordings is invisible to it. Moving actors, LOD changes or objects intentionally omitted by the game can also contribute. Review the images at the worst angles.
+
+Each .bin frame has 2 × 24 × 224 little-endian float32 reverse depths in eye, row, column order. Format 3 has 104 space-separated columns, numbered from 0.
+
+- 0–5 frame number, ms, displayed scene, full depth width, height, valid.
+- 6–11 head, 12–22 left and 23–33 right eye (quaternion, position, four tangents), 34–44 game camera, 45–50 avatar and observer.
+- 51–62 primary calls, KiB, active history slots, calls, KiB, drops, instanced calls, stationary calls, still calls, KiB, evictions and early calls.
+- 63–74 absent motion and located permits, claimed locations, narrow calls, failed slot, byte and record checks (can overlap), stored records excluding primary, offered records, kind of offer (0 none, 1 narrow, 2 wide), suppressed instances and saved slot count.
+- 75–102 seven groups of four. Camera heading and elevation in hundredths of degrees offset by 18000 and 9000, retained records, flags (1 present, 2 narrow, 4 visible, 8 seeded). A seeded slot's original transform also matters.
+- 103 format number 3.
+
+Like other diagnostics, keep these files local. They include game coordinates.

@@ -559,6 +559,84 @@ class MaterialCoverage(TestCase):
                 read_bank(bank)
 
 
+class TurnVisibility(TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def take(self, name, headings=(0, 0, 0, 0), size=1822, miss=0, mutate=None):
+        from turn_visibility import Sight, ROWS, COLS
+        path = Path(self.tmp.name)/name
+        m = np.zeros((len(headings), 104))
+        depth = np.zeros((len(m), 2, ROWS, COLS), dtype='<f4')
+        for i, yaw in enumerate(headings):
+            m[i, :6] = [2*i+1, 22*i, 1+i, size, size, 1]
+            m[i, 34:45] = [0,0,0, 0,0,1, 0,1,0, 1,1.8]
+            m[i, 103] = 3
+            a = np.radians(yaw)
+            for e, offset in enumerate((12, 23)):
+                h = .032*(2*e-1)
+                m[i, offset:offset+11] = [0,np.sin(.5*a),0,np.cos(.5*a),
+                                         h*np.cos(a),0,-h*np.sin(a), -1.65,1.23,-1.4,1.5]
+                x = (np.floor((np.arange(COLS)+.5)*size/COLS)+.5)/size
+                angle = np.arctan(-1.65+2.88*x)-a
+                depth[i, e, :, angle<.3] = .008
+            if miss and i in (1, 2):
+                depth[i, 0, 1:-1, 50:50+miss] = 0
+                depth[i, 1, 1:-1, 70:70+miss] = .003
+        if mutate:
+            mutate(m, depth)
+        np.savetxt(path.with_suffix('.txt'), m)
+        depth.tofile(path.with_suffix('.bin'))
+        return Sight(path)
+
+    def test_matched_eyes(self):
+        from turn_visibility import measure, longest
+        a = self.take('slow')
+        b = self.take('fast', (.7,-1.,1.,0,20), 911, 14)
+        idx, result = measure(a, b, a.window(), b.window())
+        np.testing.assert_array_equal(idx, [0,1,2,3])
+        np.testing.assert_allclose(result[:, 0, 1], np.array([0,6.25,6.25,0])*22/24)
+        np.testing.assert_allclose(result[:, 1, 2], np.array([0,6.25,6.25,0])*22/24)
+        np.testing.assert_array_equal(result[:, 0, 2], 0)
+        np.testing.assert_array_equal(result[:, 1, 1], 0)
+        self.assertTrue(np.all((result[:, :, 0] > 60) & (result[:, :, 0] < 70)))
+        self.assertEqual(longest(b, idx, result[:, 0, 1]>3), 22)
+        self.assertEqual(longest(b, idx, result[:, 1, 1]>3), 0)
+        np.testing.assert_array_equal(b.window(10, 50), [1,2])
+
+    def test_distinct_slow_worlds(self):
+        from turn_visibility import measure
+        def clear_first(m,d):
+            d[0,:,:,:] = 0
+            m[1,2] = 1
+        ref = self.take('empty', (0,0,4,4), mutate=clear_first)
+        test = self.take('test')
+        with self.assertRaisesRegex(ValueError, 'distinct'):
+            measure(ref,test,ref.window(),test.window())
+        ref = self.take('empty2', (0,0,.3,.3), mutate=clear_first)
+        with self.assertRaisesRegex(ValueError, 'confirmed'):
+            measure(ref,test,ref.window(),test.window())
+
+    def test_invalid(self):
+        from turn_visibility import Sight, measure
+        for i, (row, col, value) in enumerate(((1,0,1),(1,3,400),(0,5,0),(1,16,0),
+                                                (0,103,2),(3,1,1),(2,40,np.nan),(1,38,1))):
+            with self.assertRaises(ValueError):
+                self.take('bad'+str(i), mutate=lambda m,d: m.__setitem__((row,col),value))
+        with self.assertRaises(ValueError):
+            self.take('nan', mutate=lambda m,d:d.__setitem__((1,0,0,0),np.nan))
+        ref = self.take('check')
+        test = self.take('drift',mutate=lambda m,d:m.__setitem__((1,45),.3))
+        with self.assertRaisesRegex(ValueError, 'stationary'):
+            measure(ref,test,ref.window(),test.window())
+        broken = Path(self.tmp.name)/'short'
+        broken.with_suffix('.txt').write_bytes((broken.parent/'check.txt').read_bytes())
+        broken.with_suffix('.bin').write_bytes(bytes(100))
+        with self.assertRaisesRegex(ValueError, 'paired'):
+            Sight(broken)
+
+
 if __name__=='__main__':
     with warnings.catch_warnings():
         warnings.simplefilter('error',ResourceWarning)

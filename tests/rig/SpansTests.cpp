@@ -1,4 +1,6 @@
 #include "Spans.h"
+#include "Sight.h"
+#include <vector>
 #include <cstdio>
 #include <thread>
 
@@ -6,6 +8,24 @@ using namespace vr::spans;
 #define CHECK(e) do {if(!(e)){std::printf("Failed at line %d\n",__LINE__);return 1;}} while(false)
 int main(){
     CHECK(!enabled.on() && !active);
+    for(auto side:{512u,1458u,1640u,1822u,3036u}) {
+        const rig::Sight sight{side,side-7};
+        const auto pitch=side+11; // padding must not enter the right eye
+        std::vector<float> in(2*rig::Sight::rows*pitch,-1);
+        std::vector<float> out(rig::Sight::bytes/sizeof(float));
+        for(unsigned y=0;y<2*rig::Sight::rows;++y) for(unsigned x=0;x<side;++x)
+            in[y*pitch+x]=float(y*side+x);
+        sight.sample(out.data(),in.data(),unsigned(sizeof(float)*pitch));
+        for(unsigned row=0;row<2*rig::Sight::rows;++row) {
+            const auto i=row%rig::Sight::rows;
+            const double fraction=.125+.625*(i+.5)/rig::Sight::rows;
+            CHECK(rig::Sight::sourceY(sight.h,i)==unsigned(sight.h*fraction));
+            for(unsigned x=0;x<rig::Sight::columns;++x) {
+                const auto src=unsigned((x+.5)*side/rig::Sight::columns);
+                CHECK(out[row*rig::Sight::columns+x]==float(row*side+src));
+            }
+        }
+    }
     Queue<unsigned,4> small;
     unsigned n{};
     CHECK(!small.pop(n));

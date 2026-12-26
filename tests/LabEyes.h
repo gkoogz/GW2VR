@@ -1209,6 +1209,11 @@ public:
     // shown changes after the right eye. An exact left-eye capture must
     // take its scene from the pair already prepared for both eyes.
     unsigned recordedScene() const noexcept {return held_.sequence;}
+#ifdef GW2VR_RIG
+    void describeHistory(unsigned (&values)[52]) const noexcept {
+        if(live_ && !replay_) live_->historyPressure(values);
+    }
+#endif
     const auto& cameraCheck() const noexcept {return drawnFit_;}
     const auto& motionCheck() const noexcept {return lastImport_.evidence.motion;}
     Stride::Sample strideCheck() const noexcept {

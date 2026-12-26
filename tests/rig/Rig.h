@@ -61,9 +61,11 @@ struct Drawn {
     float fit[14]{},avatar[3]{},observer[3]{};
     float motion[12]{};
     float stride[29]{};
+    unsigned history[52]{};
     bool valid{};
 };
-void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&,const vr::PoseStreams*);
+bool measuringSight() noexcept;
+void eyeDrawn(unsigned side,ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&,const vr::PoseStreams*);
 void fault(const char* function,int line,const char* text);
 
 // The add-on, once per finished game frame. Numbers it already counts.

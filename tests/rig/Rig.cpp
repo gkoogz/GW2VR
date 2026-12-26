@@ -7,6 +7,7 @@
 #include "WalkPan.h"
 #include "BodySample.h"
 #include "DepthCrop.h"
+#include "SightCopy.h"
 #include "TakeFiles.h"
 #include "LocalFiles.h"
 #include "Spans.h"
@@ -138,6 +139,7 @@ struct Meta {
     Layer layer{};
     unsigned eyes{},level{},sourceW{},sourceH{};
     DepthCrop crop;
+    Sight sight;
     BodySample body;
 };
 struct Slot {
@@ -172,6 +174,8 @@ struct Capture {
     ComPtr<ID3D11Texture2D> depth;
     Drawn drawn;
     BodyRead body;
+    Sight left;
+    SightCopy scan;
     bool fresh{};
 };
 Capture& capture=*new Capture; // never freed: the game may end at any moment
@@ -186,7 +190,7 @@ char lastFile[64]{};
 struct Take {
     std::atomic<int> left{};          // pairs still to copy
     std::atomic<double> until{};      // nonzero while awaiting a click
-    std::atomic<unsigned> x{},y{},w{},h{};
+    std::atomic<unsigned> x{},y{},w{},h{},sightEvery{};
     int requested{};                  // worker only from here
     std::string name;
     std::vector<std::pair<Meta,std::vector<uint8_t>>> pairs;
@@ -213,7 +217,7 @@ void releaseSession() { // gate held
     c.adapter.Reset();
     c.device=nullptr;
     c.broken=false;
-    c.depth.Reset();c.fresh=false;c.body={};
+    c.depth.Reset();c.fresh=false;c.left={};c.scan={};c.body={};
 }
 
 bool prepareSlot(Slot& s,ID3D11Device* device,DXGI_FORMAT format,const unsigned* w,const unsigned* h,unsigned count,DXGI_FORMAT second=DXGI_FORMAT_UNKNOWN) {
@@ -255,7 +259,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     }
     bool ready=false;
     for(auto& s:c.slots) if(s.state.load()==1 && c.context->GetData(s.done.Get(),nullptr,0,0)==S_OK) {
-        if(s.meta.exact) s.body.finish(c.context.Get(),s.meta.drawn.eye+7,s.meta.body);
+        if(s.meta.exact && !s.meta.sight) s.body.finish(c.context.Get(),s.meta.drawn.eye+7,s.meta.body);
         s.state=2;ready=true;
     }
     if(ready) wake.notify_one();
@@ -263,6 +267,26 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     c.fresh=false;
     if(c.broken && take.left.load()>0) take.left=0;
     if(take.left.load()>0 && layer==Projection && count && eyes[0].texture && fresh && c.depth && !c.broken) {
+        if(take.sightEvery.load()) {
+            if(!c.left || count!=2) return;
+            const unsigned w[]{c.left.w},h[]{2*Sight::rows};
+            Slot* slot=nullptr;
+            for(auto& s:c.slots) if(!s.state.load()) {slot=&s;break;}
+            if(!slot) ++dropped;
+            else if(!prepareSlot(*slot,device,DXGI_FORMAT_R32_FLOAT,w,h,1)) {
+                ++failed;take.left=0;return;
+            } else {
+                c.context->CopyResource(slot->texture[0].Get(),c.scan.rows.Get());
+                c.context->End(slot->done.Get());
+                auto& m=slot->meta;
+                m={};m.frame=frameNumber();m.ms=now;m.exact=true;
+                m.sight=c.left;m.drawn=c.drawn;
+                for(int k=0;k<6;++k) m.head[k]=shownHead[k].load();
+                slot->state=1;
+            }
+            --take.left;
+            return;
+        }
         D3D11_TEXTURE2D_DESC source{},z{};
         eyes[0].texture->GetDesc(&source);
         c.depth->GetDesc(&z);
@@ -467,8 +491,10 @@ void drain() {
         }
         if(!ok) {s.state=0;++failed;continue;}
         if(meta.exact) {
-            std::vector<uint8_t> raw(size_t(w[0])*h[0]*8);
-            for(unsigned e=0;e<2 && ok;++e) {
+            std::vector<uint8_t> raw(meta.sight ? Sight::bytes : size_t(w[0])*h[0]*8);
+            const unsigned planes=meta.sight ? 1 : 2;
+            ok=count==planes;
+            for(unsigned e=0;e<planes && ok;++e) {
                 auto& d=reader.stagingDesc;
                 auto& staging=e?reader.depth:reader.staging;
                 D3D11_TEXTURE2D_DESC now{};
@@ -485,12 +511,13 @@ void drain() {
                 if(!e) d=now;
                 reader.context->CopyResource(staging.Get(),s.opened[e].Get());
             }
-            for(unsigned e=0;e<2 && ok;++e) {
+            for(unsigned e=0;e<planes && ok;++e) {
                 auto& staging=e?reader.depth:reader.staging;
                 D3D11_MAPPED_SUBRESOURCE map{};
                 ok=SUCCEEDED(reader.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
                 if(!ok) break;
-                if(e) meta.crop.copy(raw.data()+size_t(w[0])*h[0]*4,map.pData,map.RowPitch);
+                if(meta.sight) meta.sight.sample(raw.data(),map.pData,map.RowPitch);
+                else if(e) meta.crop.copy(raw.data()+size_t(w[0])*h[0]*4,map.pData,map.RowPitch);
                 else for(unsigned y=0;y<h[0];++y)
                     std::memcpy(raw.data()+size_t(y)*w[0]*4,static_cast<const uint8_t*>(map.pData)+size_t(y)*map.RowPitch,size_t(w[0])*4);
                 reader.context->Unmap(staging.Get(),0);
@@ -584,6 +611,19 @@ void writeTake() {
     const bool success=!t.pairs.empty() && saveTake(folder/"takes",t.name,[&](FILE* pixels,FILE* text) {
         for(const auto& [m,raw]:t.pairs) {
             if(std::fwrite(raw.data(),1,raw.size(),pixels)!=raw.size())return false;
+            if(m.sight) {
+                std::fprintf(text,"%llu %.3f %u %u %u %d",static_cast<unsigned long long>(m.frame),m.ms,
+                    m.drawn.scene,m.sight.w,m.sight.h,int(m.drawn.valid));
+                for(double v:m.head) std::fprintf(text," %.5f",v);
+                for(float v:m.drawn.eye) std::fprintf(text," %.9g",v);
+                for(float v:m.sight.right) std::fprintf(text," %.9g",v);
+                for(float v:m.drawn.camera) std::fprintf(text," %.9g",v);
+                for(float v:m.drawn.avatar) std::fprintf(text," %.9g",v);
+                for(float v:m.drawn.observer) std::fprintf(text," %.9g",v);
+                for(unsigned v:m.drawn.history) std::fprintf(text," %u",v);
+                std::fprintf(text," 3\n");
+                continue;
+            }
             std::fprintf(text,"%llu %.3f %u %u %u %u %u %u %u %u",static_cast<unsigned long long>(m.frame),m.ms,m.drawn.scene,
                 m.sourceW&65535,m.sourceH&65535,m.crop.x.first,m.crop.y.first,m.sourceW>>16,m.sourceH>>16,m.level);
             for(double v:m.head) std::fprintf(text," %.5f",v);
@@ -612,7 +652,7 @@ void writeTake() {
     if(!success) ++failed;
     {
         std::lock_guard guard(stateLock);
-        std::snprintf(lastFile,sizeof lastFile,"%.30s (%zu/%d %s)",t.name.c_str(),t.pairs.size(),t.requested,success?"exact":"failed");
+        std::snprintf(lastFile,sizeof lastFile,"%.30s (%zu/%d %s)",t.name.c_str(),t.pairs.size(),t.requested,success?(t.sightEvery.load()?"sight":"exact"):"failed");
     }
     t.requested=0;
     std::vector<std::pair<Meta,std::vector<uint8_t>>>().swap(t.pairs);
@@ -677,9 +717,17 @@ bool command(const std::vector<std::string>& t) {
         head.add({Motion::Wave,axis,now,b*1000*c,a,b*1000});
         return true;
     }
-    if(word=="record" || word=="record-step") { // record[-step] <name> <pairs> <x> <y> <width> <height>
+    if(word=="record" || word=="record-step" || word=="sight") {
+        // sight <name> <pairs> <every N frames>. Two depth grids only.
+        const bool sight=word=="sight";
         double n=0,x=0,y=0;
-        if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) || !number(t,i+5,a) || !number(t,i+6,b)) return false;
+        unsigned every=0;
+        if(sight) {
+            if(t.size()!=i+4 || !number(t,i+2,n) || !number(t,i+3,a) ||
+               a<1 || a>12 || std::trunc(a)!=a) return false;
+            every=unsigned(a);a=Sight::columns;b=Sight::rows;
+        } else if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) ||
+                  !number(t,i+5,a) || !number(t,i+6,b)) return false;
         if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.requested || std::trunc(n)!=n) return false;
         for(const char ch:t[i+1]) if(!std::isalnum(static_cast<unsigned char>(ch)) && ch!='-' && ch!='_') return false;
         if(x>=16384 || y>=16384 || a>16384 || b>16384 || t[i+1].empty()) return false;
@@ -688,6 +736,7 @@ bool command(const std::vector<std::string>& t) {
             if(fs::exists(folder/"takes"/(t[i+1]+ext),ec) || ec) return false;
         take.name=t[i+1];take.pairs.clear();
         take.x=unsigned(x);take.y=unsigned(y);take.w=unsigned(a);take.h=unsigned(b);
+        take.sightEvery=every;
         take.requested=int(n);
         take.until=word=="record-step"?now+30000:0;
         take.left=take.requested;
@@ -877,7 +926,7 @@ void writeStatus(double now) {
         static_cast<unsigned long long>(saved.load()),static_cast<unsigned long long>(dropped.load()),
         static_cast<unsigned long long>(failed.load()),std::max(want.load(),0),flight,scalePercent.load(),*file?file:"none");
     if(take.until.load()>0 && take.left.load()>0) add("awaiting attended click");
-    if(take.requested) add("exact capture %s, %zu received, %d pending of %d",take.name.c_str(),take.pairs.size(),take.left.load(),take.requested);
+    if(take.requested) add("%s capture %s, %zu received, %d pending of %d",take.sightEvery.load()?"sight":"exact",take.name.c_str(),take.pairs.size(),take.left.load(),take.requested);
     add("frames on which the copy queue was busy and nothing was copied or polled: %llu",static_cast<unsigned long long>(busySkips.load()));
     add("control file: read at %s, %u commands applied, %u not understood%s%s",*c.at?c.at:"never",c.applied,c.errors,
         c.errors?": ":"",c.lastError);
@@ -1038,14 +1087,18 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     ++frames[layer];
     if(device) snapshot(device,layer,eyes,count,now);
     order={};
-    capture.fresh=false;
+    capture.fresh=false;capture.left={};capture.scan.left=false;
 }
 uint64_t frameNumber() noexcept {return frames[1].load()+frames[2].load()+frames[3].load();}
 void presented(const Order& sample) {order=sample;}
-void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn,const vr::PoseStreams* player) {
+bool measuringSight() noexcept {return take.left.load()>0 && take.sightEvery.load()!=0;}
+void eyeDrawn(unsigned side,ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn,const vr::PoseStreams* player) {
     auto& c=capture;
     c.fresh=false;
     if(take.left.load()<=0 || !ctx || !depth) return;
+    const auto every=take.sightEvery.load();
+    if(side && (!every || !c.left)) return;
+    if(every && frameNumber()%every) return;
     if(auto limit=take.until.load();limit>0) {
         if(nowMs()>=limit && take.until.compare_exchange_strong(limit,0.))take.left=0;
         return;
@@ -1058,6 +1111,14 @@ void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Dra
     from->GetDesc(&d);
     if(d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1 ||
        (d.Format!=DXGI_FORMAT_R32_TYPELESS && d.Format!=DXGI_FORMAT_R32_FLOAT)) return;
+    // Both eyes use the same private depth target in sequence. Save the left
+    // scan lines before drawing the right eye. A partial pair is never fresh.
+    const unsigned sourceHeight=d.Height;
+    if(every) {
+        if(side && (d.Width!=c.left.w || sourceHeight!=c.left.h || c.drawn.scene!=drawn.scene)) {
+            ++failed;take.left=0;return;
+        }
+    }
     d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.MiscFlags=0;d.Usage=D3D11_USAGE_DEFAULT;d.CPUAccessFlags=0;
     if(c.depth) c.depth->GetDesc(&have);
     if(!c.depth || have.Width!=d.Width || have.Height!=d.Height || have.Format!=d.Format) {
@@ -1065,6 +1126,20 @@ void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Dra
         ctx->GetDevice(&device);
         c.depth.Reset();
         if(FAILED(device->CreateTexture2D(&d,nullptr,&c.depth))) return;
+    }
+    if(every) {
+        if(!side) {
+            c.left={d.Width,sourceHeight};
+            c.drawn=drawn;
+        }
+        if(!c.scan.collect(ctx,c.depth.Get(),from.Get(),side)) {
+            ++failed;take.left=0;return;
+        }
+        if(side) {
+            std::copy_n(drawn.eye,11,c.left.right);
+            c.fresh=true;
+        }
+        return;
     }
     ctx->CopyResource(c.depth.Get(),from.Get());
     // Copy before the right eye overwrites the same stream.

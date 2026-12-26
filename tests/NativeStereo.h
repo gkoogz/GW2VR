@@ -381,6 +381,9 @@ private:
         size_t instanceCalls{},instanceIndices{},suppressed{},budgetDrops{};
         unsigned located{},early{},locatedIndices{},stationary{};
         unsigned narrowCalls{},narrowIndices{};
+#ifdef GW2VR_RIG
+        unsigned slotLimit{},byteLimit{},recordLimit{},offered{},offerType{};
+#endif
         bool packed{};
     } rolling_;
     scenery::StillScenery<Keyframe> still_;
@@ -1922,6 +1925,11 @@ public:
         size_t records=draws_.size()+still_.calls(),charged=payload_+still_.bytes(),dropped=0;
         size_t slots[2]{};
         auto reserve=[&](size_t n,size_t bytes,bool edge=false) {
+#ifdef GW2VR_RIG
+            rolling_.slotLimit+=slots[edge]>=(edge?Rolling::narrow:Rolling::wide);
+            rolling_.byteLimit+=!fitsRolling(charged,bytes);
+            rolling_.recordLimit+=records>rollingDrawLimit || n>rollingDrawLimit-records;
+#endif
             if(slots[edge]>=(edge?Rolling::narrow:Rolling::wide) || records>rollingDrawLimit || n>rollingDrawLimit-records ||
                !fitsRolling(charged,bytes)) {++dropped;return false;}
             records+=n;
@@ -2003,6 +2011,10 @@ public:
         }
         const auto eligible=(distinct || needNarrow)?
             std::count_if(old.draws_.begin(),old.draws_.end(),keep):0;
+#ifdef GW2VR_RIG
+        rolling_.offered=unsigned(eligible);
+        rolling_.offerType=distinct?2u:unsigned(needNarrow);
+#endif
         // The transient draws are removed below. Their private leases
         // must not displace a valid historical angle from the byte budget.
         const size_t keptBytes=old.payload_-std::min(old.payload_,old.fieldPayload_);
@@ -2087,6 +2099,37 @@ public:
     bool keepStill{};
     scenery::StillLimits stillLimits;
     const scenery::StillScenery<Keyframe>& stillScenery() const noexcept {return still_;}
+#ifdef GW2VR_RIG
+    // Inspect existing decisions only. No additional draw walks, retained
+    // references or readback. Counts accompany the depth of the actual pair.
+    void historyPressure(unsigned (&values)[52]) const noexcept {
+        const auto& r=rolling_;
+        const unsigned data[]{
+            unsigned(draws_.size()+saved_.count),unsigned(payload_>>10),unsigned(r.views),
+            unsigned(r.draws),unsigned(r.bytes>>10),unsigned(r.budgetDrops),
+            unsigned(r.instanceCalls),r.stationary,unsigned(still_.calls()),unsigned(still_.bytes()>>10),
+            still_.report.evicted,r.early,
+            unsigned(fringe_.motion.absent.size()),unsigned(fringe_.missing.size()),r.located,r.narrowCalls,
+            r.slotLimit,r.byteLimit,r.recordLimit,unsigned(still_.calls()),r.offered,r.offerType,
+            unsigned(r.suppressed),unsigned(r.used)
+        };
+        static_assert(sizeof data / sizeof(unsigned) == 24);
+        static_assert(24+4*(Rolling::wide+Rolling::narrow)==sizeof values/sizeof(unsigned));
+        std::copy_n(data,24,values);
+        for(size_t i=0;i<r.used;++i) {
+            const auto& slot=r.frames[i];
+            const auto& f=slot.camera.front;
+            values[19]+=unsigned(slot.draws.size());
+            auto* out=values+24+4*i;
+            if(std::isfinite(f[0]) && std::isfinite(f[1]) && std::isfinite(f[2])) {
+                out[0]=unsigned(18000.5+std::atan2(double(f[0]),double(f[2]))*5729.5779513);
+                out[1]=unsigned(9000.5+std::asin(std::clamp(double(f[1]),-1.,1.))*5729.5779513);
+            }
+            out[2]=unsigned(slot.draws.size());
+            out[3]=1+2u*slot.edgeOnly+4u*slot.visible+8u*slot.seeded;
+        }
+    }
+#endif
     size_t rollingViews() const noexcept {return rolling_.views;}
     unsigned replayedObjects() const noexcept {return rolling_.stationary;}
     unsigned heldObjects() const noexcept {return rolling_.located;}

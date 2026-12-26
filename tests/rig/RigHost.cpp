@@ -5,6 +5,7 @@
 // With "manual" it only starts VR and runs for the given time, steered by hand through <work>/rig/control.txt.
 #include "host/Entry.h"
 #include "DepthCrop.h"
+#include "SightCopy.h"
 #include "TakeFiles.h"
 #include "Rig.h"
 #include <d3d11.h>
@@ -34,6 +35,54 @@ bool testOrderBoundary() {
     if(sample.boundary())return false;
     sample.ms=59824;
     return !sample.boundary();
+}
+bool testSight(ID3D11Device* device,ID3D11DeviceContext* context) {
+    using rig::Sight;
+    rig::SightCopy scan;
+    const auto value=[](unsigned e,unsigned x,unsigned y) {
+        return float((e+1)*4000000u+y*2048u+x)/16777216.f;
+    };
+    for(unsigned w:{911u,1822u,911u}) {
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width=w;t.Height=w-3;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
+        t.Format=DXGI_FORMAT_R32_TYPELESS;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_DEPTH_STENCIL;
+        ComPtr<ID3D11Texture2D> depth,copy;
+        if(FAILED(device->CreateTexture2D(&t,nullptr,&depth))) return false;
+        t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        if(FAILED(device->CreateTexture2D(&t,nullptr,&copy))) return false;
+        // Second eye cannot be carried over from the preceding size.
+        if(scan.collect(context,copy.Get(),depth.Get(),1)) return false;
+        std::vector<float> source(w*t.Height);
+        for(unsigned e=0;e<2;++e) {
+            for(unsigned y=0;y<t.Height;++y) for(unsigned x=0;x<w;++x)
+                source[y*w+x]=value(e,x,y);
+            context->UpdateSubresource(copy.Get(),0,nullptr,source.data(),4*w,0);
+            context->CopyResource(depth.Get(),copy.Get());
+            for(auto& v:source) v=0;
+            context->UpdateSubresource(copy.Get(),0,nullptr,source.data(),4*w,0);
+            if(!scan.collect(context,copy.Get(),depth.Get(),e)) return false;
+        }
+        if(scan.collect(context,copy.Get(),depth.Get(),1)) return false;
+        D3D11_TEXTURE2D_DESC read{};
+        scan.rows->GetDesc(&read);
+        read.BindFlags=0;read.Usage=D3D11_USAGE_STAGING;read.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        if(FAILED(device->CreateTexture2D(&read,nullptr,&staging))) return false;
+        context->CopyResource(staging.Get(),scan.rows.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        std::vector<float> samples(Sight::bytes/sizeof(float));
+        if(FAILED(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map))) return false;
+        Sight{w,t.Height}.sample(samples.data(),map.pData,map.RowPitch);
+        context->Unmap(staging.Get(),0);
+        for(unsigned e=0;e<2;++e) for(unsigned j=0;j<Sight::rows;++j)
+            for(unsigned i=0;i<Sight::columns;++i) {
+                const auto x=unsigned(w*(i+.5)/Sight::columns);
+                const auto y=unsigned(t.Height*(.125+.625*(j+.5)/Sight::rows));
+                if(samples[(e*Sight::rows+j)*Sight::columns+i]!=value(e,x,y)) return false;
+            }
+    }
+    return true;
 }
 bool testDepthCrop() {
     rig::CropAxis a;
@@ -134,6 +183,8 @@ int wmain(int argc,wchar_t** argv) {
         std::puts("No hardware device. Skipped.");
         return 77;
     }
+    if(!testSight(device.Get(),context.Get())) {std::puts("Wrong depth samples.");return 1;}
+    std::puts("Paired D3D11 sight grids survived resolution changes.");
     // A picture that shows which way is up and which eye is which.
     ComPtr<ID3D11Texture2D> picture;
     {
