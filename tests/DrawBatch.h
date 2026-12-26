@@ -4,6 +4,7 @@
 #include <cstring>
 #include "Snapshot.h"
 #include "CapturedBatch.h"
+#include "MaterialSources.h"
 #include "SceneryAudit.h"
 #if defined(GW2VR_LAB)
 #include "AnimationCapture.h"
@@ -684,6 +685,7 @@ class DrawBatch {
     Probe& probe_=common_->probe;
     struct Common {
         std::mutex registry;
+        const std::shared_ptr<MaterialSources> registrationList=std::make_shared<MaterialSources>();
         std::unordered_map<ID3D11VertexShader*,ProgramEntry> programs,exactOnly;
         UINT exactBytes{},registered{};
         std::unordered_map<ID3D11InputLayout*,LayoutEntry> layouts;
@@ -795,6 +797,7 @@ class DrawBatch {
         }
 #endif
         auto frame=std::make_shared<CapturedBatch>();
+        frame->registeredPrograms=common_->registrationList;
         const auto readStarted=monotonicMs();
         frame->began=startMs_;
         // A deferred poll counts toward fence latency. Only the CPU time
@@ -1259,6 +1262,7 @@ public:
         item->vertex=vertex;
         item->code.assign(bytes,bytes+len);
         registry[vs]={vs,item};used+=UINT(len);
+        common_->registrationList->offer(std::shared_ptr<const std::vector<uint8_t>>(item,&item->code));
     }
     // Layouts are created for multiple quality levels in one session. Budget
     // the retained descriptors and names as well as the device object count.

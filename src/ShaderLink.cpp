@@ -1,4 +1,5 @@
 #include "ShaderLink.h"
+#include "MaterialSources.h"
 #ifdef GW2VR_MATERIAL_PROGRAMS
 #include "MaterialPrograms.h"
 #endif
@@ -206,16 +207,24 @@ static bool checkMaterial(const Layout& vertex,ID3DBlob* code,bool history,std::
     return true;
 }
 
+#ifdef GW2VR_MATERIAL_PROGRAMS
+static const materials::Program* findProgram(const std::string& key) {
+    const auto& programs=materials::programs;
+    const auto it=std::lower_bound(std::begin(programs),std::end(programs),std::string_view(key),
+        [](const auto& item,std::string_view k){return item.key<k;});
+    return it!=std::end(programs) && it->key==key ? it : nullptr;
+}
+#endif
+static bool takePrimed(MaterialPrimer* primer,const std::string& key,ShaderLink& out);
+
 // Lookup is on the full reflected interface and use, never a heuristic
 // material category. Revalidate even exact hits before publishing. A new
 // layout, any validation failure, or a build without the table takes the
 // same dynamic compiler path as before.
 static bool readProgram(const Layout& vertex,const std::string& key,MaterialUse use,ShaderLink& out) {
 #ifdef GW2VR_MATERIAL_PROGRAMS
-    const auto& programs=materials::programs;
-    const auto it=std::lower_bound(std::begin(programs),std::end(programs),std::string_view(key),
-        [](const auto& item,std::string_view k){return item.key<k;});
-    if(it==std::end(programs) || it->key!=key) return false;
+    const auto it=findProgram(key);
+    if(!it) return false;
     ComPtr<ID3DBlob> code;
     if(FAILED(D3DCreateBlob(it->size,&code)) || !code) return false;
     std::memcpy(code->GetBufferPointer(),it->data,it->size);
@@ -231,7 +240,7 @@ static bool readProgram(const Layout& vertex,const std::string& key,MaterialUse 
 
 static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::string* reason, bool material,
                       std::unordered_map<std::string,ShaderLink>* cache=nullptr,
-                      MaterialUse use=MaterialUse::History,std::size_t* builtIn=nullptr) {
+                      MaterialUse use=MaterialUse::History,std::size_t* builtIn=nullptr,MaterialPrimer* primer=nullptr) {
     out = {};
     if (reason) reason->clear();
     Layout vertex;
@@ -249,6 +258,10 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
         if(material && builtIn && readProgram(vertex,key,use,out)) {
             cache->emplace(std::move(key),out);
             ++*builtIn;
+            return true;
+        }
+        if(material && primer && cache->size()<maxLinks+(builtIn?*builtIn:0) && takePrimed(primer,key,out)) {
+            cache->emplace(std::move(key),out);
             return true;
         }
     }
@@ -444,6 +457,107 @@ static bool buildLink(const void* vs, std::size_t size, ShaderLink& out, std::st
     if(cache && cache->size()<maxLinks+(builtIn ? *builtIn : 0)) cache->emplace(std::move(key),out);
     return true;
 }
+// One CPU worker per opt-in headset session. No device or COM objects
+// from the game enter its result table. The display never waits for work.
+class MaterialPrimer {
+    std::shared_ptr<MaterialSources> source_;
+    bool stop_{}; // protected by source_->mutex_
+    std::mutex readyLock_;
+    std::unordered_map<std::string,ShaderLink> ready_;
+    std::atomic<size_t> examined_{},attempted_{},readyCount_{};
+    size_t taken_{}; // one scene builder
+    std::thread worker_;
+
+    bool stopping() {
+        std::lock_guard lock(source_->mutex_);
+        return stop_;
+    }
+    static bool supplied(const std::string& key) {
+#ifdef GW2VR_MATERIAL_PROGRAMS
+        return findProgram(key)!=nullptr;
+#else
+        (void)key;
+        return false;
+#endif
+    }
+    void run() noexcept {
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        try {
+            size_t cursor=0;
+            std::unordered_set<std::string> visited;
+            for(;;) {
+                std::shared_ptr<const MaterialSources::Code> source;
+                {
+                    std::unique_lock lock(source_->mutex_);
+                    source_->changed_.wait(lock,[&]{return stop_ || cursor<source_->used_;});
+                    if(stop_) return;
+                    source=source_->entries_[cursor++].lock();
+                }
+                Layout vertex;
+                if(source && vertexLayout(source->data(),source->size(),vertex,nullptr)) {
+                    for(const auto use:{MaterialUse::CurrentOnly,MaterialUse::History}) {
+                        auto key=layoutKey(vertex,use);
+                        if(supplied(key) || visited.count(key)) continue;
+                        if(visited.size()>=maxLinks || stopping()) return;
+                        visited.insert(key);
+                        ++attempted_;
+                        ShaderLink link;
+                        if(!buildLink(source->data(),source->size(),link,nullptr,true,nullptr,use)) continue;
+                        {
+                            std::lock_guard lock(readyLock_);
+                            ready_.emplace(std::move(key),std::move(link));
+                        }
+                        ++readyCount_;
+                    }
+                }
+                examined_=cursor;
+            }
+        } catch(...) {} // optional speculative work only
+    }
+public:
+    explicit MaterialPrimer(std::shared_ptr<MaterialSources> source) :
+        source_(std::move(source)), worker_([this]{run();}) {}
+    ~MaterialPrimer() {
+        {
+            std::lock_guard lock(source_->mutex_);
+            stop_=true;
+        }
+        source_->changed_.notify_all();
+        worker_.join();
+    }
+    bool follows(const std::shared_ptr<MaterialSources>& source) const noexcept {
+        return source_==source;
+    }
+    MaterialLinkCache::Ahead report() const noexcept {
+        return {examined_.load(),attempted_.load(),readyCount_.load(),taken_};
+    }
+    bool take(const std::string& key,ShaderLink& out) {
+        if(!readyCount_.load(std::memory_order_relaxed)) return false;
+        std::unique_lock lock(readyLock_,std::try_to_lock);
+        if(!lock) return false;
+        auto it=ready_.find(key);
+        if(it==ready_.end()) return false;
+        // Every entry passed checkMaterial at creation. The builder
+        // independently reflects the new VS and matches the exact key.
+        out=it->second;
+        ++taken_;
+        return true;
+    }
+};
+
+void MaterialLinkCache::watch(const std::shared_ptr<MaterialSources>& source) noexcept {
+    if(!source || !useLibrary_ || (primer_ && primer_->follows(source))) return;
+    try {primer_=std::make_shared<MaterialPrimer>(source);}
+    catch(...) {} // Demand compilation is always available.
+}
+
+MaterialLinkCache::Ahead MaterialLinkCache::ahead() const noexcept {
+    return primer_ ? primer_->report() : Ahead{};
+}
+
+static bool takePrimed(MaterialPrimer* primer,const std::string& key,ShaderLink& out) {
+    return primer->take(key,out);
+}
 bool buildShaderLink(const void* vs,std::size_t size,ShaderLink& out,std::string* reason) {
     return buildLink(vs,size,out,reason,false);
 }
@@ -475,6 +589,10 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
                 continue;
             }
             if(links_.size()+jobs.size()>=maxLinks+reused_) continue;
+            if(primer_ && primer_->take(key,ready)) {
+                links_.emplace(std::move(key),std::move(ready));
+                continue;
+            }
             pending.insert(key);
             jobs.push_back({vs,std::move(key),{}});
         }
@@ -509,6 +627,6 @@ std::size_t MaterialLinkCache::prepare(const std::vector<Source>& sources) noexc
     return links_.size()-initial;
 }
 bool MaterialLinkCache::get(const void* vs,std::size_t size,ShaderLink& out,Use use) {
-    return buildLink(vs,size,out,nullptr,true,&links_,use,useLibrary_ ? &reused_ : nullptr);
+    return buildLink(vs,size,out,nullptr,true,&links_,use,useLibrary_ ? &reused_ : nullptr,primer_.get());
 }
 } // namespace vr
