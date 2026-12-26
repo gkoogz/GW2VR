@@ -273,7 +273,7 @@ void mutableAtlas(Device& game,Device& eyes,UINT n) {
     check(game.gpu->CreateShaderResourceView(source.Get(),nullptr,&srv),"Atlas view");
     std::vector<UINT> expected(n*n*2),zeros(n*n*2);
     LightReader imports;
-    unsigned onGpu=0;
+    unsigned onGpu=0,blocks=0;
     auto verify=[&](ID3D11ShaderResourceView* view,UINT bias) {
         ComPtr<ID3D11Resource> in;view->GetResource(&in);
         auto td=d;td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -317,6 +317,11 @@ void mutableAtlas(Device& game,Device& eyes,UINT n) {
                    !std::memcmp(expected.data(),t->pixels.data(),t->pixels.size()),"Invalid fallback atlas");
             continue;
         }
+        expect(t->light->handle->width==n && t->light->handle->height==n,"Changed logical atlas dimensions");
+        if(t->light->handle->blockTransport) {
+            ++blocks;
+            expect(AtlasStrips::canShareBlocks(game.gpu.Get()),"Unadvertised atlas transfer");
+        }
         expect(!imports.open(eyes.gpu.Get(),t->light,n,n),"Atlas accepted as a BGRA ticket");
         auto image=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),batch,nullptr,nullptr,nullptr,nullptr,nullptr,&imports);
         expect(image.atlasView && !image.source && !image.view && !image.mirror &&
@@ -327,6 +332,27 @@ void mutableAtlas(Device& game,Device& eyes,UINT n) {
         ++onGpu;
     }
     if(onGpu==3) expect(imports.reuses()==1,"Released RG32 atlas was not reused");
+    // Simulate the other device refusing the optional transport. The next
+    // snapshot must still make the complete round trip via the old route.
+    if(blocks) {
+        LightPublisher writer;
+        LightReader reader;
+        auto send=[&] {
+            auto t=writer.publish(game.ctx.Get(),source.Get(),DXGI_FORMAT_R32G32_FLOAT);
+            game.fence();
+            return t;
+        };
+        auto abandoned=send();
+        expect(abandoned && abandoned->handle->blockTransport,"Missing shared atlas");
+        abandoned->state=LightTicket::failed;
+        game.ctx->UpdateSubresource(source.Get(),0,nullptr,expected.data(),8*n,0);
+        auto t=send();
+        expect(t && !t->handle->blockTransport && reader.open(eyes.gpu.Get(),t,n,n,d.Format),
+               "Failed to resume with the compatible atlas");
+        expect(reader.copy(eyes.ctx.Get()),"Compatible transfer failed");
+        verify(reader.view()->srv.Get(),2);
+    }
+    std::printf("  %u x %u shared block transfers %u, compatible transfers %u.\n",n,n,blocks,onGpu-blocks);
     std::printf("PASS: 3 mutable RG32 atlases round tripped. GPU transfers %u, staging %u, reuses %zu.\n",
                 onGpu,3-onGpu,imports.reuses());
 }
