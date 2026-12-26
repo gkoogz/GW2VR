@@ -60,6 +60,7 @@ struct Drawn {
     unsigned scene{};
     float fit[14]{},avatar[3]{},observer[3]{};
     float motion[12]{};
+    float stride[29]{};
     bool valid{};
 };
 void eyeDrawn(ID3D11DeviceContext*,ID3D11ShaderResourceView* depth,const Drawn&,const vr::PoseStreams*);
@@ -86,4 +87,5 @@ void feed(const Feed&);
 bool takeStart(bool ready); // "start" waits for a ready game, "start now" does not
 bool takeStop();
 bool takeRecenter();
+bool takeResume();
 }

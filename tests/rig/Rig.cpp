@@ -100,6 +100,8 @@ Config pending;                  // for the next session
 Feed fed;
 std::vector<std::string> lines;  // for the add-on's log, written on the game thread
 std::atomic<bool> wishStart{},wishStartNow{},wishStop{},wishRecenter{},statsNow{},quit{};
+std::atomic<bool> resumed{};
+vr::LiveSwitch afterMove{"walk-resume",false};
 std::thread* worker{};
 std::condition_variable wake;
 std::mutex wakeLock;
@@ -581,6 +583,9 @@ void writeTake() {
             // Format 2. The scene and camera fit belong to this exact pair.
             std::fprintf(text," 2\n");
             // Optional rows keep the numeric frame table readable by older tools.
+            std::fprintf(text,"# stride %llu",static_cast<unsigned long long>(m.frame));
+            for(float v:m.drawn.stride) std::fprintf(text," %.9g",v);
+            std::fputc('\n',text);
             for(unsigned i=0;i<m.body.count;++i) {
                 const auto& part=m.body.part[i];
                 std::fprintf(text,"# body %llu %u %u",static_cast<unsigned long long>(m.frame),part.tag,part.size);
@@ -908,7 +913,13 @@ void work() {
 }
 } // namespace
 
-// Read-only handshake for the optional, separately built Nexus walk panel.
+// The optional panel can ask the rig to dismiss its own settings on
+// the very next game frame after an attended movement. It cannot arm
+// another move, change a binding or re-open the menu.
+extern "C" __declspec(dllexport) void GW2VRRigResumeView() noexcept {
+    if(afterMove.on() && take.left.load()>0)resumed=true;
+}
+bool takeResume() {return resumed.exchange(false);}
 extern "C" __declspec(dllexport) int GW2VRRigRemainingPairs() noexcept {
     return std::max(0,take.left.load());
 }

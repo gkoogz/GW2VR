@@ -16,6 +16,7 @@ class PoseContinuity {
         unsigned scene,ordinal,slot,originSlot;
         good_render::Camera sourceCamera;
         WalkAvatar actor;
+        unsigned game{};
     };
     std::array<uint16_t,AnimationFrame::maxSlots+1> index_{},incoming_{};
     std::vector<Row> rows_;
@@ -138,7 +139,7 @@ public:
                 if(!before.valid(old.data.size(),before.bytes) || !before.verticesFit(old.vertices.size())) continue;
                 const unsigned origin=old.scene==feed.scene ? slot : old.fromPrevious[slot];
                 if(!origin || origin>AnimationFrame::maxSlots) continue;
-                row={before,camera,old.time,old.scene,old.ordinal,slot,origin,old.camera,old.player};
+                row={before,camera,old.time,old.scene,old.ordinal,slot,origin,old.camera,old.player,old.game};
             } else {
                 const auto* carried=previous?previous->held(slot,handoff!=nullptr):nullptr;
                 if(!carried) continue;
@@ -197,7 +198,7 @@ public:
     unsigned count() const noexcept {return unsigned(rows_.size());}
     UINT bytes() const noexcept {return UINT(data_.size());}
     template<class Visit> void each(Visit&& visit) const {
-        for(const auto& row:rows_) visit(row.slot,row.camera,row.actor);
+        for(const auto& row:rows_) visit(row.slot,row.camera,row.actor,row.game);
     }
 };
 } // namespace vr

@@ -1195,6 +1195,9 @@ public:
     unsigned recordedScene() const noexcept {return held_.sequence;}
     const auto& cameraCheck() const noexcept {return drawnFit_;}
     const auto& motionCheck() const noexcept {return lastImport_.evidence.motion;}
+    Stride::Sample strideCheck() const noexcept {
+        return live_ && !replay_ && motionCheck().sampled ? live_->poseMotion().stride : Stride::Sample{};
+    }
     const PoseStreams* playerCheck() const noexcept {
         return live_ && !replay_ && motionCheck().sampled ? &live_->playerCheck() : nullptr;
     }
@@ -1697,6 +1700,12 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
         audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,index?audit::AvatarTrace::Right:audit::AvatarTrace::Left,sequence_);
 #endif
+#endif
+#ifdef GW2VR_RIG
+        if(!index && record_.active() && spans::enabled.on()) {
+            record_.sky(ctx,lit_.measuredSky(false),false);
+            record_.sky(ctx,lit_.measuredSky(true),true);
+        }
 #endif
         if(record_.active()) record_.end(ctx,rt,index);
         // The ordinary scene recorder must never save chat or the HUD.

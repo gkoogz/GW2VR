@@ -49,7 +49,13 @@ void panel() {
                 const bool available=ready && bound && frames>=ms*90/1000+20;
                 if(!available) ImGui::PushStyleVar(ImGuiStyleVar_Alpha,.38f);
                 if(ImGui::Button(ms==500?"0.5 s":"1.2 s",{84,34}) && available &&
-                   guard.click(host,now,avatar,free,remaining(),key,ms)) start=avatar;
+                   guard.click(host,now,avatar,free,remaining(),key,ms)) {
+                    start=avatar;
+                    if(const HMODULE rig=GetModuleHandleW(L"GW2VR.dll")) {
+                        const auto resume=reinterpret_cast<void(*)()>(GetProcAddress(rig,"GW2VRRigResumeView"));
+                        if(resume)resume();
+                    }
+                }
                 if(!available) ImGui::PopStyleVar();
             }
             if(!bound) {ImGui::SameLine();ImGui::TextUnformatted("Unbound");}

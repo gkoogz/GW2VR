@@ -1906,6 +1906,7 @@ struct Addon {
         if(rig::takeStart(where==Phase::CharacterSelect || phase.playing()) && !(active && !stopping)) choose(Mode(settings.mode),true);
         if(rig::takeStop() && active) stopVr();
         if(rig::takeRecenter()) recenter();
+        if(rig::takeResume() && active && !stopping && phase.playing())visible=false;
         rigFeed();
 #endif
         status.ready=where==Phase::CharacterSelect || phase.playing();

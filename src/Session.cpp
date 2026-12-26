@@ -1202,6 +1202,14 @@ struct Runtime {
                     float(movement.snapped),movement.carry,float(movement.refused),float(movement.stopped)};
                 static_assert(sizeof motion==sizeof drawn.motion);
                 std::copy_n(motion,12,drawn.motion);
+                const auto walk=materialEyes.strideCheck();
+                const float timing[]{float(walk.game),walk.gap,walk.age,walk.confidence,
+                    float(walk.candidates),float(walk.votes),float(walk.agreed),seatStride.on()?1.f:0.f};
+                std::copy_n(timing,8,drawn.stride);
+                unsigned offset=8;
+                for(const auto& p:{walk.feet,walk.step,walk.delta,walk.offset,walk.axis,walk.camera,walk.pivot}) {
+                    p.write(drawn.stride+offset);offset+=3;
+                }
                 std::copy_n(c.position,3,drawn.camera);std::copy_n(c.front,3,drawn.camera+3);std::copy_n(c.up,3,drawn.camera+6);
                 drawn.camera[9]=c.fov;drawn.camera[10]=c.aspect;
                 drawn.scene=materialEyes.recordedScene();

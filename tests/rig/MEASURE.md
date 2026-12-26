@@ -62,3 +62,17 @@ Only exact recording issues the extra copies, at most 48 KiB per pair. The rig c
 Run `python tools/measure/hop/patches.py NAME` and `python tools/measure/hop/body.py NAME` on the same straight run. Check the image first. A nearby object in the crop can move the apparent silhouette. The first report requires three or more matching draws with both patches moving together by more than ten centimetres in at least two thirds of them. A change of scene invalidates the match. The second report measures visible depth near the waist, chest and head, including across scene changes. Compare the affected pair numbers. A motion of the submitted body and a change of the visible outline have different causes. Check seated position and field of view separately for world changes.
 
 Use stationary recordings as controls. Neither report establishes a fix without a repeated in-game comparison.
+
+## Simultaneous motion
+
+The VR settings panel pauses private camera control. The rig command `flag walk-resume 1` allows an accepted, attended movement click during a recording to hide that panel on the next game frame. There is no command to walk. The optional Nexus panel and the rig are separate from the headset build. Verify the actual game-camera motion in the saved data.
+
+`python tools/measure/hop/run_quality.py TAKE [TAKE ...]` puts headset yaw range, game yaw and pitch ranges, pose age, the 95th percentile of the submitted displacement and the counts of coherent 10 cm changes side by side. The two denominators differ. A nonzero camera span is necessary but cannot prove that the camera followed on time. A curved path, an obstruction, a limited crop or a change of outfit needs visual review. Use `--height` to compare the same band definitions across repeat trials.
+
+`flag seat-stride 0` is the control. With 1, a shared horizontal correction can be applied for consistent camera and body motion. The optional `# stride` row starts with frame, game picture, time step, time without an advance, confidence (0 absent, 1 body, 2 corroborated camera), candidates, votes, agreed count and test state. Seven XYZ triples follow, in metres except for the direction. These are reported position, advance, joint median, candidate adjustment, direction, camera residual after orbit compensation and scene pivot. The row does not replace measurements of the actual rendered body. Never infer a displayed correction just from a nonzero candidate.
+
+## Material and sky evidence
+
+With `scene-times` enabled, `builders.csv` includes additions to the material cache and the built-in subset. The dynamic count is the difference. `layouts.csv` gives the scene, dropped record count and reflected interface. Deduplicate across workers. Only the interface, including live/history use, registers, component masks and types, is recorded. No vertex programs or textures are in this table.
+
+Only during a requested pre-HUD geometry pair with `scene-times` enabled, the rig can also copy three coarse levels of the sky. The files `sky-light-K.f16` and `sky-age-K.f32` are six faces of four channels each, with side length 256 shifted right K bits for levels 3, 4 and 5. Use `python tools/measure/sky_edges.py PATH_TO_PAIR [...]` for known cube-aligned discontinuities. A long step away from geometry warrants inspection. It is not by itself evidence that the sky is the cause. The optional age estimate is only for interiors of cube faces.

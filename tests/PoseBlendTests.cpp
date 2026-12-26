@@ -476,6 +476,114 @@ void grounded() {
         expect(rest<.015f,"He does not stand where the report says");
     }
 }
+// The shape of a movement error matters. Require agreement on the actual
+// uploaded location, separately from the camera reports or fit counters.
+void strideLimits() {
+    // A wheel step and a near wall can move the camera along the direction
+    // of travel. Neither is evidence of movement in the pose itself.
+    auto sample=[](Stride& state,unsigned game,float dt,float step,float motion,
+                   float cam,unsigned parts=4,bool enabled=true) {
+        Stride::Vote vote;
+        for(unsigned i=0;i<parts;++i) vote.part[vote.count++]={motion,0,0};
+        Stride::Sample s{};s.game=game;s.camera={cam,0,0};
+        state.next(s,vote,{step,0,0},dt,true,enabled);
+        return s;
+    };
+    Stride state;
+    for(unsigned k=0;k<30;++k) {
+        const float bump=k==12?2.f:.1f;
+        expect(sample(state,k+1,22,.16f,0,bump).offset.norm2()==0,"Zoom moved the body");
+    }
+    for(unsigned n:{0,1}) {
+        const auto s=sample(state,51+n,20,.16f,.2f,.2f,n);
+        expect(s.offset.norm2()==0 && !s.confidence,"Single accessory moved the body");
+    }
+    auto e=sample(state,60,20,.16f,.18f,.18f);
+    expect(e.offset.x>.17f && e.offset.y==0 && e.offset.z==0,"Coherent step was not corrected");
+    expect(state.recorded(60,{}).x>.17f && state.recorded(59,{}).x==0 &&
+           state.recorded(60,{3,0,0}).x==3,"Retained row used the wrong game stamp");
+    for(unsigned k=0;k<25;++k) {
+        auto quiet=sample(state,61+k,20,0,.18f,.18f);
+        expect(quiet.offset.norm2()<=.35f*.35f+.00001f,"Drift");
+    }
+    expect(state.recorded(85,{}).norm2()<1.e-6f && state.recorded(60,{}).norm2()==0,"Stopped runner kept an offset");
+    auto late=sample(state,86,20,.18f,.2f,.2f);
+    expect(late.offset.x>.17f,"New motion was suppressed");
+    expect(!sample(state,87,20,9,.3f,.3f).confidence && state.recorded(86,{}).norm2()==0,"Teleport left an offset");
+    expect(!sample(state,88,20,0,.25f,.25f).confidence,"Head turn while standing moved the feet");
+    sample(state,89,20,.2f,.2f,.2f);
+    expect(!sample(state,90,210,.2f,.2f,.2f).confidence && state.recorded(89,{}).norm2()==0,"Gap kept old motion");
+    sample(state,91,20,.2f,.2f,.2f,3,false);
+    expect(state.recorded(91,{}).norm2()==0,"Control run published an adjustment");
+}
+
+void strideClock() {
+    const bool original=seatStride.on();
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    using Course=Runner::Course;
+    for(unsigned mode=0;mode<Runner::courses;++mode) for(bool smooth:{false,true}) {
+        const Runner he{Course(mode),10};
+        struct Measurement {unsigned large{};float peak{},rest{},split{};double meanAge{};unsigned fresh{};};
+        auto replay=[&](bool enabled) {
+            LiveSwitch::set("seat-stride",enabled);
+            Measurement saw{};
+            AnimationFeed feed;feed.scene=1;feed.sorted=true;feed.reference=clip;
+            for(unsigned id=1;id<=4;++id)feed.member[id]=2;
+            PoseBlend blend(AnimationFeed::Lane::Player);
+            float last{};
+            for(unsigned i=0;i<220;++i) {
+                auto frame=std::make_shared<AnimationFrame>();
+                const double now=100.+20.*i;
+                frame->camera=he.view(now);
+                frame->player.valid=true;
+                he.told(now).write(frame->player.position);
+                frame->game=10+i;frame->scene=feed.scene;frame->ordinal=i+1;
+                frame->time=uint64_t(now);frame->clock=now;
+                const auto actual=he.feet(now);
+                for(unsigned slot=1;slot<=4;++slot) {
+                    // A moving accessory disagrees with the other parts.
+                    const float swing=slot==4?.34f*std::sin(i*.53f):0;
+                    const auto bytes=constants({at(actual+Point{swing,.18f*slot,0}),float(std::sin(.01*now)),slot,slot==2},frame->camera);
+                    expect(frame->place(slot,bytes.data(),UINT(bytes.size())),"Clock fixture");
+                }
+                WalkAvatar seat;seat.valid=true;actual.write(seat.position);
+                blend.step(feed,frame,frame->camera,same,now+21,&seat,nullptr,smooth);
+                auto data=frame->data;
+                if(blend.blending())blend.write(data.data(),nullptr,feed.scene);
+                Point aligned{};
+                for(unsigned slot=1;slot<=3;++slot) {
+                    const auto move=blend.camera(slot);
+                    const auto p=shown(data.data()+frame->rows[slot].first,slot==2,move?*move:same,frame->camera)-actual-
+                        Point{1/inches,.18f*slot+4/inches,2/inches};
+                    if(slot==1)aligned=p;
+                    else saw.split=std::max(saw.split,std::sqrt((aligned-p).norm2()));
+                }
+                if(!smooth)expect(blend.content()==now,"Stride delayed a fresh pose");
+                saw.meanAge+=now-blend.content();
+                ++saw.fresh;
+                const auto travel=he.feet(now+1)-he.feet(now-1);
+                const float length=std::sqrt(travel.norm2());
+                const float off=length>0 ? aligned.dot(travel)*(1.f/length) : 0;
+                if(i>8) {
+                    saw.large+=std::abs(off-last)>.1f;
+                    saw.peak=std::max(saw.peak,std::abs(off-last));
+                }
+                if(mode==Runner::Stops && now>Runner::event+650)saw.rest=std::max(saw.rest,std::sqrt(aligned.norm2()));
+                last=off;
+            }
+            return saw;
+        };
+        const auto old=replay(false),trial=replay(true);
+        std::printf("Seat phase %s smooth %d: %u to %u large, peak %.3f to %.3f, split %.4f, rest %.4f, age delta %.2f ms.\n",
+            Runner::name[mode],int(smooth),old.large,trial.large,old.peak,trial.peak,trial.split,trial.rest,
+            (trial.meanAge-old.meanAge)/trial.fresh);
+        expect(old.large>25,"Unrepresentative control shift");
+        expect(trial.large*4<old.large && trial.peak<=old.peak+.02f,"Seat phase still jumps");
+        expect(trial.split<.002f && trial.rest<.002f,"Separated parts or persistent offset");
+        expect(trial.meanAge<=old.meanAge+.001,"Seat phase costs an extra pose");
+    }
+    LiveSwitch::set("seat-stride",original);
+}
 void fates() {
     using J=PoseJournal;
     J journal;
@@ -759,6 +867,8 @@ int main() try {
     group();
     runner();
     grounded();
+    strideLimits();
+    strideClock();
     std::puts("PASS: even motion between poses, body and mount on the seat, integers, scene changes, coats and teleports.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
