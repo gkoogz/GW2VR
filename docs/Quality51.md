@@ -81,6 +81,8 @@ python -B tools/measure/team/check-shaders.py --same HEADSET_BUILD RIG_BUILD
 
 The three failures in the incoming report passed together in a full run after the corrections. That run still had a timeout in the sky tests and one missed player readback deadline. The player check passed on retry. The sky issue led to the color work above. Keep both the first run and retries in the record. Do not use concurrent workloads to estimate game frame rates.
 
+A subsequent complete run at `9b472c1` passed all **199 of 199** tests in 1843.56 seconds. This was before the built-in material library and the optional stride trials. Ten focused checks of the later desk build passed, including the material library, shader linker, pose interpolation, scene recorder, rig host and movement guards. The revised software sky checks retained all motion cases.
+
 The normal headset build keeps the existing image order. A developer can request one comparison by putting an empty regular file named `image-order-0.9.51.6.once` beside the active settings **before startup**. The first eligible foreground world renames it to `image-order-0.9.51.6.used`. An existing used marker prevents another claim. The request does not enable screenshots. The rig uses its own control file and ignores this marker.
 
 1. When changing acquisition or submission again, repeat the [nine-minute order comparison](handover/1-late-image-rehearsal.md) using the separate rig. Check both eye transitions, map recovery and pauses outside the foreground. Keep body sampling and copy accounting off during timing comparisons.
