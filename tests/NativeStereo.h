@@ -5,6 +5,7 @@
 #include "SurfaceDepth.h"
 #include "SurfaceMesh.h"
 #include "SurfacePages.h"
+#include "IndexPage.h"
 #include "ShaderLink.h"
 #include "Snapshot.h"
 #include "BetweenFrames.h"
@@ -453,6 +454,9 @@ private:
     unsigned failed_{},mipViews_{},instances_{},instanceCalls_{},hits_{};
     using Clock=std::chrono::steady_clock;
     double bufferMs_{},programMs_{},imageMs_{};
+    IndexPage::Previous priorIndices_;
+    size_t indexRows_{},indexBytes_{};
+    bool indicesReused_{};
     unsigned bufferHits_{},bufferCreates_{},programHits_{},layoutHits_{};
     size_t bufferBytesReused_{},bufferCacheBytes_{};
     bool canOffset_{};
@@ -536,6 +540,7 @@ private:
         Buffer packed;
         std::vector<Ranges> ranges;
         const SurfacePages* pages{};
+        IndexPage indices;
         std::unordered_multimap<uint64_t,std::shared_ptr<ScreenConstants>> viewport;
         std::unordered_map<UINT,Ptr<ID3D11BlendState>> blends;
     };
@@ -1078,7 +1083,8 @@ private:
             d.vb=page->vertices;d.vbOffset=row->vertices;
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
-        else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,s.indices.size()*4,s.indices.data());
+        else if(!cache.indices.lookup(drawIndex,d.ib,d.firstIndex))
+            d.ib=buffer(D3D11_BIND_INDEX_BUFFER,s.indices.size()*4,s.indices.data());
         const bool matrixRows=instanced && !s.splitVertices && !skeletal && s.overlay==OverlayBlend::None &&
                               (s.instanceStride==48 || s.instanceStride==64);
         if(instanced && (d.retainable || matrixRows)) {
@@ -1392,6 +1398,24 @@ public:
             } else ++blockFailures_;
         }
         packedDraws_=packedBytes_=packedRanges_=0;
+        indexRows_=indexBytes_=0;
+        indicesReused_=false;
+        if(allowPacking && switches::indexPages.on()) {
+            const auto start=Clock::now();
+            try {
+                if(cache.indices.build(device,batch,mesh,&priorIndices_)) {
+                    indicesReused_=cache.indices.reused();
+                    if(indicesReused_) {
+                        ++bufferHits_;
+                        bufferBytesReused_+=cache.indices.bytes();
+                    } else ++bufferCreates_;
+                    indexRows_=cache.indices.rows();
+                    indexBytes_=cache.indices.bytes();
+                    payload_+=indexBytes_;
+                }
+            } catch(const std::bad_alloc&) {} // individual index buffers remain available
+            bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        } else priorIndices_={};
         if(allowPacking && canOffset_) {
             const auto start=Clock::now();
             try { packConstants(batch,mesh,cache); }
@@ -1465,6 +1489,9 @@ public:
                 ++failed_;
             }
         }
+        // The next batches reuse the same ordinals for different meshes.
+        // Each prepared call already owns its page through its IB binding.
+        cache.indices={};
         // The stencil has 255 distinct nonzero labels. Give the player
         // first choice, then other articulated models, then moving props.
         // Unlabelled draws retain normal repair. Never reuse a label for
@@ -1708,6 +1735,7 @@ public:
         if(&spare==this || !device_) return;
         if(spare.device_.Get()!=device_.Get() || !spare.raster_.back())
             spare.init(device_.Get(),{},{});
+        spare.priorIndices_=std::move(priorIndices_);
         spare.buffers_=std::move(buffers_);
         spare.vertices_=std::move(vertices_);
         spare.links_=std::move(links_);
@@ -2361,6 +2389,9 @@ public:
     unsigned instances() const {return instances_+saved_.instances;}
     unsigned instanceCalls() const {return instanceCalls_+saved_.instanceCalls;}
     unsigned hits() const {return hits_;}
+    bool indicesReused() const {return indicesReused_;}
+    size_t indexRows() const {return indexRows_;}
+    size_t indexBytes() const {return indexBytes_;}
     unsigned bufferHits() const {return bufferHits_;}
     unsigned bufferCreates() const {return bufferCreates_;}
     size_t packedDraws() const {return packedDraws_+saved_.packedDraws;}
