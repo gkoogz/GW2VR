@@ -172,6 +172,7 @@ struct Target {
     }
 };
 #include "IndexPageTests.inl"
+#include "PlacementPageTests.inl"
 
 // A narrow source misses the red post after only 63 cm of camera travel.
 // An independent wider view can still see it. A blue live actor crosses
@@ -1414,6 +1415,11 @@ int main(int argc,char** argv) try {
         Target output(eyes);
         compareIndexPage(game,eyes,output,scene);
         indexCost(eyes,scene);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--placements") {
+        Target output(eyes);
+        comparePlacements(eyes,output,Scene{});
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="--history") {

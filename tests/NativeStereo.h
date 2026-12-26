@@ -32,6 +32,7 @@
 #include "OrbitCapture.h"
 #include "PlainView.h"
 #include "FirstUse.h"
+#include "PlacementPage.h"
 #include "DriverCalls.h"
 #include "LevelCull.h"
 #include "good_render.h"
@@ -181,6 +182,7 @@ private:
         Ptr<ID3D11PixelShader> ps;
         Ptr<ID3D11InputLayout> layout;
         Buffer vb,ib,cb,perInstance;
+        PlacementPage::Key rows;
         Ranges ranges;
         ProjectionPage::Range projected;
         std::array<Buffer,4> constants;
@@ -223,7 +225,11 @@ private:
             auto slot=locate(d);
             if(!slot || !*slot) return false;
             const auto& e=**slot;
-            return d.perInstance==e.perInstance && d.instanceCount==e.instanceCount &&
+            // A packed stream no longer identifies a particular placement.
+            // Mixed captures and storage failures conservatively miss.
+            const bool same=(d.rows.page || e.rows.page) ? d.rows.equal(e.rows) :
+                d.perInstance==e.perInstance && d.instanceOffset==e.instanceOffset;
+            return same && d.instanceCount==e.instanceCount &&
                    d.instanceStride==e.instanceStride &&
                    d.stride==e.stride && d.ib==e.ib && d.vs==e.vs && d.ps==e.ps &&
                    d.layout==e.layout && d.rasterIndex==e.rasterIndex &&
@@ -459,6 +465,7 @@ private:
     bool indicesReused_{};
     unsigned bufferHits_{},bufferCreates_{},programHits_{},layoutHits_{};
     size_t bufferBytesReused_{},bufferCacheBytes_{};
+    size_t placementRows_{},placementBytes_{};
     bool canOffset_{};
     ProjectionPage projections_;
     size_t packedDraws_{},packedBytes_{},packedRanges_{};
@@ -532,6 +539,7 @@ private:
     // These addresses are valid only for the duration of init's input batch.
     struct BatchCache {
         VertexMapCache vertexMaps;
+        PlacementPage placements;
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
         std::unordered_set<ID3D11Buffer*> charged;
@@ -1042,7 +1050,7 @@ private:
             throw std::runtime_error("Invalid surface stream");
         if(instanced && row) {
             d.perInstance=page->vertices;d.instanceOffset=row->instances;
-        } else if(instanced) {
+        } else if(instanced && !cache.placements.bind(drawIndex,d.perInstance,d.instanceOffset,d.rows)) {
             // A short immutable tail can restore missing static placements
             // with the current mesh, material, lighting and draw order.
             // Source calibration, saved groups and camera clearance use
@@ -1429,6 +1437,20 @@ public:
             catch(const std::bad_alloc&) {} // retain ordinary per-draw creation
             bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         }
+        placementRows_=placementBytes_=0;
+        if(allowPacking && switches::placementPages.on()) {
+            const auto start=Clock::now();
+            try {
+                if(cache.placements.build(device,batch,mesh,fringe_.instances)) {
+                    ++bufferCreates_;
+                    placementRows_=cache.placements.rows();
+                    placementBytes_=cache.placements.bytes();
+                    // The history key keeps one CPU copy for exact equality.
+                    payload_+=2*placementBytes_;
+                }
+            } catch(const std::bad_alloc&) {} // fall back to the existing buffers
+            bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        }
         lightImports_=lightFailures_=0;
         lightBytes_=0;
         if(lights.comparison) {
@@ -1499,6 +1521,7 @@ public:
         // The next batches reuse the same ordinals for different meshes.
         // Each prepared call already owns its page through its IB binding.
         cache.indices={};
+        cache.placements={}; // surface and interval ordinals are unrelated
         // The stencil has 255 distinct nonzero labels. Give the player
         // first choice, then other articulated models, then moving props.
         // Unlabelled draws retain normal repair. Never reuse a label for
@@ -2424,6 +2447,8 @@ public:
     unsigned bufferHits() const {return bufferHits_;}
     unsigned bufferCreates() const {return bufferCreates_;}
     size_t packedDraws() const {return packedDraws_+saved_.packedDraws;}
+    size_t placementRows() const {return placementRows_;}
+    size_t placementBytes() const {return placementBytes_;}
     size_t packedBytes() const {return packedBytes_+saved_.packedBytes;}
     size_t packedRanges() const {return packedRanges_+saved_.packedRanges;}
     size_t bufferBytesReused() const {return bufferBytesReused_;}
