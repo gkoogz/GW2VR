@@ -345,9 +345,23 @@ void posePasses(ID3D11Device* sourceDevice=nullptr) {
     Sleep(DWORD(vr::AnimationFrame::lifetime+20));
     capture->poll(c);
     expect(!std::atomic_load(&capture->feed()->latest),"Expired readback advanced the actor");
+    const auto restart=GetTickCount64();
     capture->start(c);
+    expect(capture->active(),"Expired readback left no slot for the next player update");
     submit(-103);
-    expect(has(end(),1,-103),"Expired readback stalled the next player update");
+    capture->feed()->ready.store(true);
+    capture->end(f.moment,true,avatar);
+    const auto sent=GetTickCount64();
+    f.waitHost();
+    const auto waited=GetTickCount64();
+    vr::PoseReadbackTest recovery{c};
+    recovery.advance(*capture);
+    if(!has(std::atomic_load(&capture->feed()->latest),1,-103)) {
+        recovery.trace();
+        std::printf("Recovery pose submit %llu ms, GPU fence %llu ms, read %llu ms, lifetime %llu ms.\n",
+                    sent-restart,waited-sent,GetTickCount64()-waited,vr::AnimationFrame::lifetime);
+        throw std::runtime_error("Expired readback stalled the next player update");
+    }
     start(false,false);
     c->OMSetDepthStencilState(transparent.Get(),0);
     submit(342);
