@@ -18,6 +18,7 @@
 #include "HistoryBounds.h"
 #include "HistoryResources.h"
 #include "../src/SceneryBudget.h"
+#include "../src/SceneryTime.h"
 #include "AngleOrder.h"
 #include "StillScenery.h"
 #include "AnimationPair.h"
@@ -164,6 +165,15 @@ private:
 #endif
         unsigned rasterIndex{};
         bool retainable{},hidden{};
+        bool lendsLight() const noexcept {
+            const scenery::SurfaceLife life{
+                retainable && overlay==OverlayBlend::None && !surface,
+                refractive || screenInputs || sourceDepthBias!=0,skinned,token==scenery::liveOnly,
+                bool(animationSlot || animatedVertices || rider || poseTag),
+                bool(surfaceLight || interval || particle.group)
+            };
+            return life.stable();
+        }
         bool inPicture{}; // kept scenery: its place lies inside the game's picture
         OverlayBlend overlay{};
         Ptr<ID3D11BlendState> capturedBlend;
@@ -2462,10 +2472,10 @@ public:
         return sourcePose_.depth();
     }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
-                 bool supplemental,bool history,NeutralLight* stable) {
+                 bool supplemental,bool history,NeutralLight* stable,ID3D11BlendState* markLive=nullptr) {
         poses_.begin(false);
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
-             nullptr,nullptr,nullptr,false,true);
+             nullptr,nullptr,nullptr,false,true,false,nullptr,markLive);
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               bool untextured=false,bool reuseState=true,bool includeSupplemental=false,bool includeMerged=true,
@@ -2473,7 +2483,7 @@ public:
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
-              bool tagSource=false,const DrawLabels* labelled=nullptr) {
+              bool tagSource=false,const DrawLabels* labelled=nullptr,ID3D11BlendState* markLive=nullptr) {
         // The scene itself and everything checked against the game's own
         // image stay in place. In the eyes the player is at the seat.
         const auto* ride=(refreshPose || effectsOnly || transmission) && !privateDepth && !reflected && !tagSource ?
@@ -2817,6 +2827,7 @@ public:
                     ++calls.uploads;
                 }
                 auto* nextBlend=call.capturedBlend?call.capturedBlend.Get():blend_[unsigned(call.overlay)].Get();
+                if(markLive && call.overlay==OverlayBlend::None && !call.lendsLight()) nextBlend=markLive;
                 if(call.overlay!=overlay || nextBlend!=activeBlend) {
                     overlay=call.overlay;
                     activeBlend=nextBlend;
@@ -3043,7 +3054,7 @@ public:
             ID3D11ShaderResourceView* clear=nullptr;
             ctx->GSSetShaderResources(0,1,&clear);
         }
-        if(overlay!=OverlayBlend::None || tagSource || labelled) {
+        if(activeBlend || overlay!=OverlayBlend::None || tagSource || labelled) {
             ctx->OMSetBlendState(nullptr,nullptr,~0u);
             ctx->OMSetDepthStencilState(depthState_.Get(),0);
         }

@@ -20,6 +20,7 @@
 #include "EstimateUse.h"
 #include "CornerLight.h"
 #include "TwoPassLight.h"
+#include "SceneryLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
 #include <memory>
@@ -172,6 +173,7 @@ private:
     // One leading program for each of the two programs that light an eye.
     ComPtr<ID3D11PixelShader> opaqueFirstPS_,firstPS_;
     ComPtr<ID3D11DepthStencilView> restDepth_;
+    scenery::SceneryLight sceneryLight_;
     ComPtr<ID3D11DepthStencilState> restMark_,restOnly_;
     UINT restW_{},restH_{},restRefused_{};
     // The private depth picture of the size of this eye picture, or nothing:
@@ -5564,11 +5566,15 @@ public:
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         return true;
     }
+    void forgetScenery() noexcept {sceneryLight_.invalidate();}
+    ID3D11BlendState* sceneryMask(scenery::SceneryLight::Request request,UINT w,UINT h) noexcept {
+        return sceneryLight_.begin(device_.Get(),request,w,h);
+    }
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               const Sample& frame,ID3D11ShaderResourceView* eyeDepth,bool fillGaps=false,
               bool shadeUnmatched=false,bool extendSky=false,bool aerial=false,bool holesOnly=false,
               ID3D11DepthStencilView* recover=nullptr,bool dense=true,unsigned eyeIndex=2,
-              Layer layer=Layer::Combined,PoseCoverage actors={}) {
+              Layer layer=Layer::Combined,PoseCoverage actors={},scenery::SceneryLight::Request cadence={}) {
         dense_=poseRepair_=poseLight_=false;
         const auto& f=frame.info;
         if(!constants_ || !owns(ctx) || !texture(rt,w,h) || !valid(eye) || !f.lens.valid() ||
@@ -5921,7 +5927,15 @@ public:
                 ctx->PSSetConstantBuffers(1,1,&noBuffer);
             }
         }
+        scenery::SceneryLight::Work sceneryWork;
         if(auto* rest=restFor(rt,leading)) {
+            if(cadence.rate!=scenery::LightingRate::EveryFrame && !memory && planes && !recover && linear_ &&
+               !steady && !mask && !borrowed && !shadeUnmatched && eyeIndex<2) {
+                const unsigned path=(before?1u:0u)|(scatter?2u:0u)|(soften?4u:0u)|(lamps?8u:0u)|
+                                    (activeCover_<2?16u:0u)|(marks?32u:0u);
+                sceneryWork=sceneryLight_.plan(device_.Get(),ctx,f,eye,eyeIndex,cadence,w,h,target.Format,
+                                                path,data.worldUp,scatter);
+            } else sceneryLight_.invalidate();
             // Depth 0 everywhere. The first pass writes 1 where it finishes a
             // pixel; both vertex programs draw at depth 0, so the second pass
             // ("equal") reaches only what the first left.
@@ -5931,14 +5945,26 @@ public:
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
 #endif
-            ctx->PSSetShader(leading,nullptr,0);
-            shadeEye(ctx);
+            if(sceneryWork.plan.read()) {
+                sceneryLight_.read(ctx,sceneryWork,[&]{shadeEye(ctx);});
+            } else {
+                ctx->PSSetShader(leading,nullptr,0);
+                shadeEye(ctx);
+            }
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
             ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
             shadeEye(ctx);
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
-        } else shadeEye(ctx);
+        } else {sceneryLight_.invalidate();shadeEye(ctx);}
+        if(sceneryWork.record()) {
+            // Before pose lighting, sky repair, refraction, effects, UI,
+            // cursor and colour grading. Their results are never cached.
+            sceneryLight_.record(ctx,sceneryWork,targetResource.Get(),materialCopy_,materialSRV_,materialRT_,
+                                  activeCover_<2,[&]{shadeEye(ctx);});
+            ctx->OMSetRenderTargets(1,&rt,nullptr);
+            if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
+        }
         if(halves) {
             ID3D11Buffer* noBuffer=nullptr;
             ctx->PSSetShaderResources(38,2,none);

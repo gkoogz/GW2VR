@@ -47,6 +47,7 @@ inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
 inline std::atomic<unsigned> sceneryLimitMiB{scenery::SceneryBudget::base};
+inline std::atomic<scenery::LightingRate> lightingRate{scenery::LightingRate::EveryFrame};
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 #ifdef GW2VR_RIG
 // Rig only: "flag keep-scenery 1" keeps it whatever the setting says. Starts off.
@@ -279,6 +280,7 @@ class Eyes {
     NeutralLight stableLight_;
     std::shared_ptr<CapturedBatch> pendingShadow_;
     ULONGLONG pairTime_{};
+    scenery::SceneryLight::Request lightingRequest_{};
     PlayerPresentation playerPresentation_;
     unsigned shadowPair_{};
     // The complete decision behind the last displayed pair. While the map
@@ -662,7 +664,7 @@ public:
     // With heading lock disabled the current stereo pair is still valid.
     // Acquire a new heading only at the next pair boundary.
     void unlockHeading() {pairOrbit_={};heading_.reset();walkAnchor_.reset();walkFollow_.reset();seatPose_.reset();seatFit_.reset();boom_.reset();aligned_=false;}
-    void recenter() {continuity_.reset();releaseHeading();unlockHeading();}
+    void recenter() {lit_.forgetScenery();continuity_.reset();releaseHeading();unlockHeading();}
     // A temporary Screen view can drop the source frame. Retain only the
     // neutral heading and wait for a new walking pair on the way back.
     void missingProjection(bool screen,bool lockHeading) {
@@ -1346,7 +1348,16 @@ public:
 #ifdef GW2VR_RIG
         solidCount.begin(ctx,index,w,h);
 #endif
-        live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr);
+        // Only the private, opaque eye is eligible. Controls, the game
+        // reference, mirrors and all transparent submissions run unchanged.
+        if(!index) {
+            lightingRequest_={};
+            if(solid && hasLighting && lighting_.separated && !menuActive_ &&
+               switches::lightTwoPass.on() && !switches::lightMemory.on())
+                lightingRequest_={lightingRate.load(std::memory_order_relaxed),GetTickCount64()};
+        }
+        auto* liveMask=lit_.sceneryMask(lightingRequest_,w,h);
+        live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask);
 #ifdef GW2VR_RIG
         solidCount.end(ctx);
 #endif
@@ -1439,7 +1450,7 @@ public:
 #endif
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
-                                                actorCoverage);
+                                                actorCoverage,liveMask?lightingRequest_:scenery::SceneryLight::Request{});
             const bool full=keep && lit_.denseActive();
             if(keep && lit_.poseRepair()) repair.tagged+=live_->submission().groupTagged;
 #ifdef GW2VR_FRAME_AUDIT

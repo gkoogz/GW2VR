@@ -1,0 +1,100 @@
+#include "SceneryTime.h"
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace vr;
+using namespace vr::scenery;
+using A=LightPlan::Action;
+void expect(bool valid,const char* what) {
+    if(!valid) throw std::runtime_error(what);
+}
+LightKey scene() {
+    FrameInfo f{};
+    f.width=2560;f.height=1440;f.zFar=700;f.lens={1.3f,.77f};
+    f.sequence=42;f.generation=70;f.capturedMs=980;f.map=50;
+    f.camera.front[2]=1;f.camera.up[1]=1;
+    Eye eye;
+    eye.left=-1.65f;eye.right=1.2f;eye.up=1.25f;eye.down=-1.7f;
+    return LightKey::at(f,eye,1000,1);
+}
+void schedule() {
+    constexpr auto sceneOnly=LightingRate::Scene;
+    constexpr auto adaptive=LightingRate::Adaptive;
+    static_assert(LightSchedule::fits(3036,3036) && !LightSchedule::fits(4096,4096));
+    static_assert(!LightSchedule::fits(0,0) && !LightSchedule::fits(UINT_MAX,UINT_MAX));
+    static_assert(LightSchedule::bytes(3036,3036)==221215104u);
+    static_assert(lightingRate(0)==LightingRate::EveryFrame && lightingRate(1)==sceneOnly &&
+                  lightingRate(2)==adaptive && lightingRate(UINT_MAX)==LightingRate::EveryFrame);
+    static_assert(SurfaceLife{true}.stable());
+    static_assert(!SurfaceLife{}.stable() && !SurfaceLife{true,true}.stable() &&
+                  !SurfaceLife{true,false,true}.stable() && !SurfaceLife{true,false,false,true}.stable() &&
+                  !SurfaceLife{true,false,false,false,true}.stable() &&
+                  !SurfaceLife{true,false,false,false,false,true}.stable());
+    const auto a=scene();
+    auto b=a;
+    auto test=[&](LightingRate rate=LightingRate::Adaptive){return LightSchedule::plan(rate,a,b);};
+    expect(LightSchedule::plan(adaptive,{},a).action==A::Record,"cold start");
+    expect(test(LightingRate::EveryFrame).action==A::Direct,"off");
+    b.clock+=22;
+    expect(test().read() && test().identical && !test().otherScene && test().nearest==0,"same scene");
+    b.eye.orientation[3]=-1;
+    expect(test().identical,"equivalent quaternion sign");
+    b.clock=a.clock+42;expect(test().nearest>=3,"near expiry");
+    b.clock=a.clock+84;expect(test().nearest>=9,"middle expiry");
+    b.clock=a.clock+125;expect(test(sceneOnly).action==A::Record,"age on held game scene");
+    b.sequence++;b.capture+=80;
+    expect(test().read() && test().otherScene && test().nearest>=12,"distant lighting");
+    expect(test(sceneOnly).action==A::Record,"per scene mode");
+    b.clock=a.clock+249;expect(test().read() && test().nearest>=36,"mountains");
+    b.clock++;expect(test().action==A::Record,"absolute expiry");
+    auto reject=[&](auto change,const char* why) {
+        b=a;change(b);expect(!test().read(),why);
+    };
+    reject([](auto& k){k.sequence--;}, "old scene");
+    reject([](auto& k){k.capture--;}, "old capture");
+    reject([](auto& k){k.clock--;}, "clock rollback");
+    reject([](auto& k){k.capture++;}, "repeated sequence");
+    reject([](auto& k){k.map++;}, "map");
+    reject([](auto& k){k.generation++;}, "generation");
+    reject([](auto& k){k.width++;}, "game resize");
+    reject([](auto& k){k.lens.tanX+=.001f;}, "zoom");
+    reject([](auto& k){k.eye.down-=.01f;}, "eye FOV");
+    reject([](auto& k){k.path++;}, "water or lighting change");
+    reject([](auto& k){k.eye.position[0]=1;}, "character teleport");
+    reject([](auto& k){k.eye.position[1]=std::numeric_limits<float>::infinity();}, "nonfinite pose");
+    reject([](auto& k){k.camera.front[0]=1;}, "bad camera");
+    reject([](auto& k){k.eye.orientation[3]=0;}, "lost orientation");
+    reject([](auto& k){k.eye.orientation[1]=std::sin(.11f);k.eye.orientation[3]=std::cos(.11f);}, "fast turn");
+}
+void alignment() {
+    // Turn and move the underlying camera, with an equal and opposite
+    // headset movement. The same place in the world must stay put.
+    auto a=scene(),b=a;
+    b.sequence++; b.capture+=57;b.clock+=58;
+    const float angle=.72f,c=std::cos(angle),s=std::sin(angle);
+    b.camera.front[0]=s;b.camera.front[2]=c;
+    b.camera.position[0]=5;
+    b.eye.position[0]=-5*c;b.eye.position[2]=5*s;
+    b.eye.orientation[1]=std::sin(.5f*angle);b.eye.orientation[3]=std::cos(.5f*angle);
+    auto p=LightSchedule::plan(LightingRate::Adaptive,a,b);
+    expect(p.read(),"a game orbit is not a head turn");
+    for(unsigned i=0;i<3;++i) for(unsigned j=0;j<4;++j)
+        expect(std::abs(p.axes[i][j]-(i==j?1.f:0.f))<2.e-6f,"camera correction");
+    b=a;b.eye.position[0]=.25f;b.eye.position[1]=-.5f;b.eye.position[2]=.1f;
+    p=LightSchedule::plan(LightingRate::Scene,a,b);
+    expect(p.read() && p.axes[0][3]==.25f && p.axes[1][3]==-.5f && p.axes[2][3]==-.1f,"translation sign");
+    // An independent analytic yaw, including the two changes of handedness.
+    b=a;b.eye.orientation[1]=std::sin(.075f);b.eye.orientation[3]=std::cos(.075f);
+    p=LightSchedule::plan(LightingRate::Scene,a,b);
+    expect(p.read() && std::abs(p.axes[0][2]+std::sin(.15f))<1.e-6f &&
+           std::abs(p.axes[2][0]-std::sin(.15f))<1.e-6f,"yaw direction");
+}
+}
+int main() try {
+    schedule();alignment();
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"%s\n",e.what());return 1;
+}

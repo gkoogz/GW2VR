@@ -49,6 +49,7 @@ int main(int argc,char** argv) try {
         }
         out<<"throw std::runtime_error(\"Missing fixed stereo shader\");}\n";
     };
+    pass("sceneryLight",vr::scenery::SceneryLight::compile,{{"ps_5_0",{"recordScenery","readScenery"}}});
     pass("outline",vr::TargetOutline::compile,{
         {"vs_5_0",{"corner"}},{"ps_5_0",{"draw"}},
         {"cs_5_0",{"peek","measure","choose","copy","spread","clear","find"}}

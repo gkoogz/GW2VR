@@ -1,5 +1,9 @@
 # Handover, 25 December 2026, evening
 
+## Follow-up after scenery performance
+
+- [ ] **Depth Mode pointer depth.** The gold ray currently ends at the theater surface even over open terrain. Intersect interactive interface elements at their actual curved placement. Elsewhere use the scene depth behind the HUD and place the ring at the same world point in both eyes. Keep the native mouse hit aligned. Check near and far ground casts, inventory edges, open and closed panels, head turns and mode switches against True VR Mode.
+
 > This is the original 25 December handover. Start with the [0.9.51.8 interface and window tests](docs/Release518.md), [0.9.51.7 and next steps](docs/Release517.md), the [candidate review](docs/Quality51.md) and [turn measurements](docs/TurnEvidence51.md). The version and open tests below describe the earlier snapshot.
 
 For the agent who takes over. This file gives the whole picture. The notes of the three helpers (`docs/handover/`) hold the details. Where a number was only calculated or guessed, it says so.

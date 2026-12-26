@@ -14,6 +14,10 @@
 // GW2VR_COST_COMBINED=1 lights with the general program (no water or glass).
 // GW2VR_COST_REPEAT=1 times the second pair of a scene: the first, which may
 // leave something for the others, is drawn before the clock starts.
+// GW2VR_COST_SCENERY=0,1,2 uses the shipping direct, per-scene or adaptive
+// lighting path. GW2VR_COST_AGE sets the interval in ms. GW2VR_COST_TURN
+// (degrees), MOVE (metres) and LENS (left,right,down,up[,degrees]) exercise
+// motion using the handover/light-tool recorded depth interpolation.
 // --compare runs both lighting programs on the same input in alternating
 // order. --combined forces the ordinary water path as a negative control.
 // --level 1..3 shades only the circle of that dynamic resolution level
@@ -27,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -51,7 +56,7 @@ struct Cost {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11Query> done;
-    ComPtr<ID3D11Query> interval,stamp[4];
+    ComPtr<ID3D11Query> interval,stamp[5];
     LitStereo candidate;
     std::unique_ptr<LitStereo> general;
     LevelRim rim;
@@ -182,6 +187,129 @@ struct Cost {
         UINT w=0,h=0;
         auto native=color("native.ppm",w,h,rgb);
         auto nz=depth("native-depth.f32",w,h,bits,world);
+        // A recorded picture between its pixels, for the pictures of an earlier eye. Depth
+        // is reciprocal, so it is flat on a plane. Across an outline: false, the caller
+        // takes the nearest pixel. The nearest everywhere would shift flat ground by half
+        // a pixel, and where two fall on one leave a grid that no real picture has.
+        const bool rough=std::getenv("GW2VR_COST_ROUGH")!=nullptr;
+        const auto between=[rough](const std::vector<uint32_t>& px,const std::vector<uint32_t>& dz,UINT side,UINT rows,
+                                   float u,float v,uint32_t& colour,float& d) {
+            const int i=int(std::floor(u)),j=int(std::floor(v));
+            if(rough || i<0 || j<0 || i+1>=int(side) || j+1>=int(rows)) return false;
+            const float fx=u-i,fy=v-j,share[4]{(1-fx)*(1-fy),fx*(1-fy),(1-fx)*fy,fx*fy};
+            float z4[4],sum=0,lo=1e9f,hi=0,rgb[3]{};
+            for(int n=0;n<4;++n) {
+                const size_t at=size_t(j+(n>>1))*side+i+(n&1);
+                std::memcpy(&z4[n],&dz[at],4);
+                sum+=share[n]*z4[n];lo=std::min(lo,z4[n]);hi=std::max(hi,z4[n]);
+                for(int k=0;k<3;++k) rgb[k]+=share[n]*float(px[at]>>(8*k)&255);
+            }
+            if(!(lo>0) || hi>lo*1.05f) return false;
+            d=sum;colour=0xff000000u;
+            for(int k=0;k<3;++k) colour|=uint32_t(rgb[k]+.5f)<<(8*k);
+            return true;
+        };
+        if(const char* lens=std::getenv("GW2VR_COST_LENS")) {
+            float l,r,b,t,out=0;
+            require(std::sscanf(lens,"%f,%f,%f,%f,%f",&l,&r,&b,&t,&out)>=4 && l<r && b<t,"lens: left,right,down,up tangents[,degrees turned to the left]");
+            const float half=.5f*out*.0174533f,qy=std::sin(half),qw=std::cos(half),co=std::cos(2*half),si=std::sin(2*half);
+            const float o[4]{eye.orientation[0],eye.orientation[1],eye.orientation[2],eye.orientation[3]};
+            const float now[4]{o[0]*qw-o[2]*qy,o[1]*qw+o[3]*qy,o[2]*qw+o[0]*qy,o[3]*qw-o[1]*qy};
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> shown(size_t(side)*rows,0xff000000u);
+            std::vector<float> deep(size_t(side)*rows);
+            size_t empty=0;
+            for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const float a=l+(r-l)*(x+.5f)/side,e=t+(b-t)*(y+.5f)/rows,dx=co*a-si,ahead=si*a+co;
+                const float u=(dx/ahead-eye.left)/(eye.right-eye.left)*side-.5f,v=(eye.up-e/ahead)/(eye.up-eye.down)*rows-.5f;
+                const int i=int(std::floor(u+.5f)),j=int(std::floor(v+.5f));
+                if(!(ahead>.05f) || i<0 || j<0 || i>=int(side) || j>=int(rows)) {++empty;continue;}
+                const size_t to=size_t(y)*side+x,from=size_t(j)*side+i;
+                float d;std::memcpy(&d,&dz[from],4);
+                shown[to]=px[from];
+                between(px,dz,side,rows,u,v,shown[to],d);
+                deep[to]=d*ahead;
+            }
+            std::fprintf(stderr,"lens %s: %.1f %% of it was not recorded\n",lens,100.*double(empty)/double(deep.size()));
+            native=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,shown.data());
+            nz=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,deep.data());
+            std::copy(now,now+4,eye.orientation);
+            eye.left=l;eye.right=r;eye.down=b;eye.up=t;
+        }
+        const float turn=std::getenv("GW2VR_COST_TURN")?float(std::atof(std::getenv("GW2VR_COST_TURN")))*.0174533f:0.f;
+        Eye earlier=eye;
+        ComPtr<ID3D11Texture2D> nativeThen,nzThen;
+        if(turn!=0) {
+            // Eye axes: x right, y up, z backward. The turn is about the eye's own y.
+            const float half=.5f*turn,qy=std::sin(half),qw=std::cos(half);
+            const auto* o=eye.orientation;
+            const float was[4]{o[0]*qw-o[2]*qy,o[1]*qw+o[3]*qy,o[2]*qw+o[0]*qy,o[3]*qw-o[1]*qy};
+            std::copy(was,was+4,earlier.orientation);
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> then(size_t(side)*rows,0xff000000u);
+            std::vector<float> thenZ(size_t(side)*rows);
+            const float c=std::cos(turn),sn=std::sin(turn);
+            for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                // The direction (a,b,-1) of the earlier eye in the axes of the recorded one.
+                const float dx=c*a-sn,dz1=-sn*a-c;
+                if(!(dz1<-.05f)) continue;
+                const float u=dx/-dz1,v=b/-dz1;
+                const int i=int(std::floor((u-eye.left)/(eye.right-eye.left)*side)),j=int(std::floor((eye.up-v)/(eye.up-eye.down)*rows));
+                if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
+                float d;std::memcpy(&d,&dz[size_t(j)*side+i],4);
+                then[size_t(y)*side+x]=px[size_t(j)*side+i];
+                between(px,dz,side,rows,(u-eye.left)/(eye.right-eye.left)*side-.5f,(eye.up-v)/(eye.up-eye.down)*rows-.5f,then[size_t(y)*side+x],d);
+                thenZ[size_t(y)*side+x]=d*-dz1; // the axial distance is that much shorter
+            }
+            nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
+            nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
+        }
+        const float back=std::getenv("GW2VR_COST_MOVE")?float(std::atof(std::getenv("GW2VR_COST_MOVE"))):0.f;
+        if(back>0) {
+            require(turn==0,"turn or move, not both");
+            // The eye's own backward axis in the axes of the capture.
+            const auto* q=eye.orientation;
+            const float axis[3]{2*(q[0]*q[2]+q[3]*q[1]),2*(q[1]*q[2]-q[3]*q[0]),1-2*(q[0]*q[0]+q[1]*q[1])};
+            for(int k=0;k<3;++k) earlier.position[k]+=back*axis[k];
+            const UINT side=world?world:w,rows=world?world:h;
+            const auto px=image(native.Get()),dz=image(nz.Get());
+            std::vector<uint32_t> then(size_t(side)*rows,0xff000000u);
+            std::vector<float> thenZ(size_t(side)*rows);
+            // Everything gets smaller, so no surface tears. The sky stays where it is.
+            for(int pass=0;pass<2;++pass) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const size_t from=size_t(y)*side+x;
+                float d;std::memcpy(&d,&dz[from],4);
+                if(!(d>0)) {if(!pass) then[from]=px[from];continue;}
+                if(!pass) continue;
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                const float away=.08f/d,scale=away/(away+back);
+                const int i=int(std::floor((a*scale-eye.left)/(eye.right-eye.left)*side)),j=int(std::floor((eye.up-b*scale)/(eye.up-eye.down)*rows));
+                if(i<0 || j<0 || i>=int(side) || j>=int(rows)) continue;
+                const size_t to=size_t(j)*side+i;
+                if(d*scale>thenZ[to]) {thenZ[to]=d*scale;then[to]=px[from];}
+            }
+            // GW2VR_COST_ROUGH=1 leaves the nearest pixels, to see what they do.
+            if(!rough) for(UINT y=0;y<rows;++y) for(UINT x=0;x<side;++x) {
+                const size_t to=size_t(y)*side+x;
+                if(!(thenZ[to]>0)) continue;
+                const float a=eye.left+(eye.right-eye.left)*(x+.5f)/side,b=eye.up+(eye.down-eye.up)*(y+.5f)/rows;
+                float reach=.08f/thenZ[to]-back,d=0;
+                uint32_t colour=0;
+                bool whole=reach>.01f;
+                for(int k=0;k<6 && whole;++k) {
+                    const float grow=(reach+back)/reach;
+                    whole=between(px,dz,side,rows,(a*grow-eye.left)/(eye.right-eye.left)*side-.5f,
+                                  (eye.up-b*grow)/(eye.up-eye.down)*rows-.5f,colour,d);
+                    if(whole) reach=.08f/d;
+                }
+                if(whole) {thenZ[to]=.08f/(reach+back);then[to]=colour;}
+            }
+            nativeThen=texture(side,rows,rgb,D3D11_BIND_SHADER_RESOURCE,then.data());
+            nzThen=texture(side,rows,bits,D3D11_BIND_SHADER_RESOURCE,thenZ.data());
+        }
         auto ref=color("reference.ppm",w,h,rgb);
         auto rz=srv(depth("reference-depth.f32",w,h,zf,world).Get(),zf);
         if(world)w=h=world;
@@ -242,8 +370,21 @@ struct Cost {
             s.camera=game;s.capturedMs+=2000;
         }
         std::vector<uint32_t> colorControl,depthControl;
+        const auto parameter=[](const char* key,unsigned fallback) {
+            const char* value=std::getenv(key);
+            return value?unsigned(std::stoul(value)):fallback;
+        };
+        const auto rate=scenery::lightingRate(parameter("GW2VR_COST_SCENERY",0));
+        const unsigned age=parameter("GW2VR_COST_AGE",28);
+        const bool repeat=std::getenv("GW2VR_COST_REPEAT")!=nullptr;
+        require(!nativeThen || (repeat && interval),"simulated motion needs a repeated pair and GPU timing");
+        require(rate==scenery::LightingRate::EveryFrame || (interval && !compare),"scenery needs --gpu without --compare");
+        auto& stats=scenery::lightCounts;
+        stats.reprojected=stats.recorded=stats.sampled=stats.coverage=0;
         for(unsigned step=0;step<(count+2)*choices;++step) {
             const unsigned i=step/choices,order=step%choices;
+            const uint64_t beginTime=1000+i*500;
+            const scenery::SceneryLight::Request current{rate,beginTime+(repeat?age:0)};
             const bool control=compare && order==(i&1u);
             auto& light=control ? *general : candidate;
             // Outside the measured region. Never queue a run's worth of
@@ -263,10 +404,14 @@ struct Cost {
                 ctx->Begin(interval.Get());
                 ctx->End(stamp[0].Get());
                 measure(light);
-                if(std::getenv("GW2VR_COST_REPEAT")) for(unsigned side=0;side<2;++side) {
+                if(repeat) for(unsigned side=0;side<2;++side) {
                     light.selectCover(side,cover);
-                    require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                        depthTarget.Get(),true,side,layer),"first pair of the scene");
+                    if(nativeThen) {
+                        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                        ctx->CopyResource(rt.Get(),nativeThen.Get());ctx->CopyResource(z.Get(),nzThen.Get());
+                    }
+                    require(light.draw(ctx.Get(),target.Get(),w,h,earlier,scene,in.Get(),true,false,true,false,true,
+                        depthTarget.Get(),true,side,layer,{},{rate,beginTime}),"first pair of the scene");
                     ctx->OMSetRenderTargets(0,nullptr,nullptr);
                     ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
                 }
@@ -274,15 +419,16 @@ struct Cost {
             }
             light.selectCover(0,cover);
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                depthTarget.Get(),true,0,layer) && light.denseActive(),"timed shading");
+                depthTarget.Get(),true,0,layer,{},current) && light.denseActive(),"timed shading");
             if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
             if(interval) {
                 ctx->End(stamp[2].Get());
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
                 ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                ctx->End(stamp[4].Get()); // Exclude the tool's own two copies from the second eye.
                 light.selectCover(1,cover);
                 require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                    depthTarget.Get(),true,1,layer),"second eye");
+                    depthTarget.Get(),true,1,layer,{},current),"second eye");
                 if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
                 ctx->End(stamp[3].Get());
                 ctx->End(interval.Get());
@@ -317,14 +463,17 @@ struct Cost {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
             require(ctx->GetData(interval.Get(),&freq,sizeof(freq),0)==S_OK && !freq.Disjoint && freq.Frequency,
                     "unreliable GPU clock");
-            UINT64 t[4]{};
-            for(unsigned k=0;k<4;++k)
+            UINT64 t[5]{};
+            for(unsigned k=0;k<5;++k)
                 require(ctx->GetData(stamp[k].Get(),&t[k],sizeof(t[k]),0)==S_OK,"missing GPU timestamp");
-            require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[3],"nonmonotonic GPU clock");
+            require(t[0]<=t[1] && t[1]<=t[2] && t[2]<=t[4] && t[4]<=t[3],"nonmonotonic GPU clock");
             const double scale=1000./double(freq.Frequency);
             std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,i-2,double(t[1]-t[0])*scale,
-                        double(t[2]-t[1])*scale,double(t[3]-t[2])*scale);
+                        double(t[2]-t[1])*scale,double(t[3]-t[4])*scale);
         }
+        if(rate!=scenery::LightingRate::EveryFrame)
+            std::fprintf(stderr,"scenery recorded %u read %u accepted %d per mille\n",stats.recorded.load(),
+                         stats.reprojected.load(),stats.sampled?int(stats.coverage/stats.sampled):-1);
         // GW2VR_COST_HASH: one line on stderr that names the lit picture of
         // the last eye, so that two builds or two switch states can be
         // compared exactly. GW2VR_COST_DUMP: its pixels, four bytes each.

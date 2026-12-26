@@ -21,7 +21,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("performance",&s.performance); at("focusNotice",&s.focusNotice); at("flatNotice",&s.flatNotice);
     at("monitor.x",&s.monitorX); at("monitor.y",&s.monitorY);
     at("menuGuard",&s.menuGuard); at("aimLead",&s.aimLead); at("aimSettle",&s.aimSettle); at("aimHold",&s.aimHold);
-    at("sceneryMiB",&s.sceneryMiB);
+    at("sceneryMiB",&s.sceneryMiB); at("sceneryLighting",&s.sceneryLighting);
     at("headThread",&s.headThread); at("sceneSlots",&s.sceneSlots); at("keepScenery",&s.keepScenery); at("shareGpu",&s.shareGpu);
     at("key.menu",&s.keys[size_t(KeyAction::Menu)]);
     at("key.recenter",&s.keys[size_t(KeyAction::Recenter)]);
@@ -198,6 +198,7 @@ void Settings::clamp() {
     interfaceScale=safe(interfaceScale,.5f,4.f,1.f);
     if(!(monitorX>=0 && monitorX<=1 && monitorY>=0 && monitorY<=1))monitorX=monitorY=-1.f;
     sceneryMiB=scenery::SceneryBudget::valid(sceneryMiB);
+    if(sceneryLighting>2) sceneryLighting=0;
     if(aimLead>3) aimLead=defaults.aimLead;
     behind=safe(behind,1.f,16.f,defaults.behind);
     above=safe(above,1.f,10.f,defaults.above);

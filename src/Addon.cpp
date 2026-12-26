@@ -511,6 +511,7 @@ struct Addon {
         keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
         lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
+        lab::lightingRate=scenery::lightingRate(scenerySupply>=scenery::SceneryBudget::medium?settings.sceneryLighting:0);
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
@@ -659,6 +660,7 @@ struct Addon {
         // coverage report is unavailable. Do no work while VR is off.
         if(!xr.capturing()) {
             if(lastResources) lab::sceneryLimitMiB=scenerySupply=scenery::SceneryBudget::base;
+            lab::lightingRate=scenery::LightingRate::EveryFrame;
             lastResources=0;
         } else if(!lastResources || GetTickCount64()-lastResources>=10000) {
             lastResources=GetTickCount64();
@@ -666,6 +668,7 @@ struct Addon {
             scenerySupply=scenery::SceneryBudget::supply(scenerySupply,resources.budgetMiB,resources.localMiB,
                 resources.limitMiB,resources.commitMiB,resources.availableMiB);
             lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
+            lab::lightingRate=scenery::lightingRate(scenerySupply>=scenery::SceneryBudget::medium?settings.sceneryLighting:0);
             char line[320];
             resources.report(line,sizeof line);
             if(api->Log) api->Log(LOGL_INFO,title,line);
@@ -816,6 +819,18 @@ struct Addon {
                 if(fresh) {
                     std::snprintf(line,sizeof line,"Light estimates. Pairs that made them for a new scene %u, again within it %u, read them %u. Later pairs by degrees turned since the scene's first pair, under 1/2/3/5/8/more: %u/%u/%u/%u/%u/%u.",
                         fresh,again,read,t[0],t[1],t[2],t[3],t[4],t[5]);
+                    api->Log(LOGL_INFO,title,line);
+                }
+            }
+            {
+                auto& use=scenery::lightCounts;
+                const unsigned records=use.recorded.exchange(0),reads=use.reprojected.exchange(0);
+                const unsigned crossed=use.across.exchange(0),blocked=use.bypassed.exchange(0);
+                const unsigned probes=use.sampled.exchange(0),covered=use.coverage.exchange(0);
+                if(records || reads || blocked || settings.sceneryLighting) {
+                    std::snprintf(line,sizeof line,"Scenery light %u. Requested %u, active %u, first eyes recorded %u, reprojected %u, across scenes %u, bypassed %u, accepted per mille %d over %u probes, resident %u MiB.",
+                        windowStats.serial,settings.sceneryLighting,unsigned(lab::lightingRate.load()),
+                        records,reads,crossed,blocked,probes?int(covered/probes):-1,probes,use.residentMiB.load());
                     api->Log(LOGL_INFO,title,line);
                 }
             }
@@ -2124,6 +2139,7 @@ void load(AddonAPI_t* api) {
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneryLimitMiB=a.scenerySupply=scenery::SceneryBudget::base;
+    lab::lightingRate=scenery::LightingRate::EveryFrame;
     lab::sceneSlots=a.settings.sceneSlots;
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
