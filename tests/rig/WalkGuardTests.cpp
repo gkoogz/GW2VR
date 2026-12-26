@@ -1,4 +1,5 @@
 #include "WalkGuard.h"
+#include "WalkPan.h"
 #include <cstdio>
 #include <initializer_list>
 using namespace trial;
@@ -14,6 +15,23 @@ void* data(const char*){return link;}
 template<typename T> void field(int offset,T value) {std::memcpy(&link[offset],&value,sizeof(value));}
 }
 int main(){
+    for(int hz:{24,40,90,165}) {
+        rig::WalkPan pan;
+        float total=0,minimum=0,maximum=0;
+        for(int i=0;i<2*hz;++i) {
+            const double sec=4.+i/double(hz);
+            auto step=pan.update(4.,sec,false);
+            total+=step.delta;
+            minimum=std::min(minimum,total);maximum=std::max(maximum,total);
+            CHECK(std::abs(step.delta)<.105f && std::isfinite(step.rate));
+            CHECK(!pan.follow.down && !pan.update(4.,sec,false).active);
+        }
+        CHECK(minimum<-.26f && maximum>.26f && std::abs(total)<1.e-5f && pan.finished);
+        CHECK(!pan.update(7.,7.02,true).active && !pan.update(7.,7.1,false).active);
+        CHECK(!pan.update(8.,8.4,false).active);
+        CHECK(pan.update(9.,9.1,false).active && !pan.update(9.,9.4,false).active);
+        CHECK(!pan.update(9.,9.41,false).active && !pan.update(0.,9.42,false).active);
+    }
     AddonAPI_t host{};
     host.GameBinds_InvokeAsync=invoke;
     host.GameBinds_IsBound=available;

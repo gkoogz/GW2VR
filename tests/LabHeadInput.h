@@ -3,6 +3,9 @@
 #include "HeadMouse.h"
 #include "MumbleUi.h"
 #include "SplitTurn.h"
+#ifdef GW2VR_RIG
+#include "rig/WalkPan.h"
+#endif
 #ifdef GW2VR_EYE_AUDIT
 #include "MotionAudit.h"
 #endif
@@ -228,6 +231,9 @@ class HeadInputFor {
     // within what the last pictures still cover until it follows.
     static constexpr float unseen=30.f*SplitTurn::rad;
     float ahead_{};
+#ifdef GW2VR_RIG
+    ::rig::WalkPan trialPan_{};
+#endif
     void moveDesk(float delta) {
         if(delta && std::isfinite(deskAxis)) {
             deskMotion+=delta;
@@ -677,6 +683,19 @@ public:
             moveDesk(sample.desk);
             deskRate=sample.rate;
             rightPan_=sample.desk!=0 || replay.moving();
+        }
+#endif
+#ifdef GW2VR_RIG
+        // Apply after physical input. Only the desk view and its source
+        // camera forecast see this optional, attended simulated motion.
+        if(const auto start=::rig::walkPanStart.load();start>0) {
+            const auto sample=trialPan_.update(start,seconds,gripping || picking || finishing ||
+                                                 step.following || !std::isfinite(deskAxis));
+            if(sample.active) {
+                moveDesk(sample.delta);
+                deskRate=sample.rate;
+                rightPan_=sample.delta!=0 || std::abs(deskRate)>.01f;
+            }
         }
 #endif
         bodyTurning=step.following;

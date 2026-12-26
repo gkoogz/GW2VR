@@ -4,6 +4,7 @@
 // D3D11 device. The thread that calls OpenXR only issues copies and polls a
 // query without waiting. The game thread only hands over numbers.
 #include "Rig.h"
+#include "WalkPan.h"
 #include "BodySample.h"
 #include "DepthCrop.h"
 #include "TakeFiles.h"
@@ -47,6 +48,7 @@ double nowMs() {
 // swing is a deterministic pair of cycles measured from the same click.
 std::atomic<double> swingStart{};
 vr::LiveSwitch walkSwing{"walk-swing",false};
+vr::LiveSwitch walkPan{"walk-pan",false};
 // ---- The head. Degrees and metres: yaw pitch roll x y z.
 struct Motion { enum Kind { Sweep, Wave, Ease } kind; int axis; double start,duration,a,b; };
 struct Head {
@@ -937,6 +939,7 @@ extern "C" __declspec(dllexport) void GW2VRRigResumeView() noexcept {
         const double now=nowMs();
         if(now>=limit || !take.until.compare_exchange_strong(limit,0.))return;
         if(walkSwing.on())swingStart=now;
+        walkPanStart.store(walkPan.on()?secondsForPan():0.);
     }
     if(afterMove.on())resumed=true;
 }
