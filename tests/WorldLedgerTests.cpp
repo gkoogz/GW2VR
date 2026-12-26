@@ -346,6 +346,60 @@ static bool allGameFrames(const std::string& text) {
     }
     return !open && frames==240 && armed==80 && calls==240000;
 }
+// A slow GPU can deliver S rows after the desktop catalog in the same
+// write. The emitter and its closing observation can also straddle a
+// flush. Count the one C key across complete, correctly sized windows.
+static bool desktopBurst(const std::string& text) {
+    std::istringstream lines(text);
+    uint64_t session=0,part=0,rows=0;
+    unsigned sums[6]{};
+    bool open=false;
+    std::string key;
+    for(std::string line;std::getline(lines,line);) {
+        std::istringstream fields(line);
+        char kind{};
+        if(!(fields>>kind))continue;
+        if(kind=='W') {
+            uint64_t version{},id{},n{};
+            if(open || !(fields>>version>>id>>n) || version!=1 || (part && id!=session) || n!=part+1)return false;
+            open=true;session=id;part=n;rows=0;
+        } else if(kind=='E') {
+            uint64_t id{},n{},length{};
+            if(!open || !(fields>>id>>n>>length) || id!=session || n!=part || length!=rows)return false;
+            open=false;
+        } else {
+            if(!open)return false;
+            ++rows;
+            if(kind!='C')continue;
+            std::string vertex,pixel,flags,extra;
+            if(!(fields>>vertex>>pixel>>flags))return false;
+            const auto here=vertex+'\t'+pixel+'\t'+flags;
+            if(!key.empty() && key!=here)return false;
+            key=here;
+            for(auto& sum:sums) {
+                unsigned value{};
+                if(!(fields>>value) || value>1 || (sum+=value)>1)return false;
+            }
+            if(fields>>extra)return false;
+        }
+    }
+    if(open)return false;
+    for(auto sum:sums)if(sum!=1)return false;
+    return true;
+}
+static void burstFormats() {
+    const std::string first="W\t1\t9\t1\n",next="W\t1\t9\t2\n",key="C\t0\tabc\t17\t";
+    const std::string complete=key+"1\t1\t1\t1\t1\t1\n";
+    require(desktopBurst(first+complete+"E\t9\t1\t1\n"),"desktop row alone");
+    require(desktopBurst(first+complete+"S\t1\nE\t9\t1\t2\n"),"late spatial data after desktop row");
+    require(desktopBurst(first+key+"1\t1\t1\t0\t0\t0\nE\t9\t1\t1\n"+
+                         next+key+"0\t0\t0\t1\t1\t1\nE\t9\t2\t1\n"),"desktop burst across flush");
+    require(!desktopBurst(first+complete+complete+"E\t9\t1\t2\n") &&
+            !desktopBurst(first+complete+"E\t9\t1\t2\n") &&
+            !desktopBurst(first+complete) &&
+            !desktopBurst(first+key+"0\t1\t1\t1\t1\t1\nS\t1\t1\t1\t1\t1\t1\nE\t9\t1\t2\n"),
+            "duplicate, miscounted, incomplete or wrong desktop data accepted");
+}
 static void worker(const fs::path& dir) {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> dev;
@@ -484,13 +538,18 @@ static void worker(const fs::path& dir) {
     require(log.find("W\t1\t")!=std::string::npos && log.find("\nE\t")!=std::string::npos,"journal frame");
     require(log.find("\nA\t")!=std::string::npos && log.find("\nA\t")==log.rfind("\nA\t") &&
             log.find("\t20480\t0\t16384\t4096\t3\t1\n")!=std::string::npos,"lost or repeated interface");
-    require(log.find("\nC\t")!=std::string::npos &&
-            log.find("\t1\t1\t1\t1\t1\t1\nE\t")!=std::string::npos,"desktop-only burst");
+    require(desktopBurst(log),"desktop-only burst");
     checkSamples(log);
     std::printf("240000 WARP binding observations %.3f ms per thousand including counters\n",ms/240.);
 }
 int main(int argc,char** argv) try {
     counts();
+    burstFormats();
+    if(argc==3 && !std::strcmp(argv[1],"--check-burst")) {
+        std::ifstream in(argv[2]);
+        require(in && desktopBurst(std::string(std::istreambuf_iterator<char>(in),{})),"saved desktop burst");
+        return 0;
+    }
     if(argc==2 && !std::strcmp(argv[1],"--hardware")) {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
