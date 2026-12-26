@@ -640,6 +640,11 @@ private:
     }
     Buffer buffer(UINT flags,size_t bytes,const void* data,[[maybe_unused]] bool placement=false) {
         if(!bytes || bytes>8*1024*1024) throw std::runtime_error("Invalid material input length");
+#ifdef GW2VR_RIG
+        spans::Elapsed costs(flags==D3D11_BIND_INDEX_BUFFER ? &spans::Builder::ibMs :
+            flags==D3D11_BIND_CONSTANT_BUFFER ? &spans::Builder::constantsMs :
+            placement ? &spans::Builder::placementMs : &spans::Builder::vbMs);
+#endif
         const auto* srcBytes=static_cast<const uint8_t*>(data);
         const auto key=data?fingerprint(srcBytes,bytes,flags):0;
         if(data) {
@@ -1463,6 +1468,9 @@ public:
         } else priorIndices_={};
         if(allowPacking && canOffset_) {
             const auto start=Clock::now();
+#ifdef GW2VR_RIG
+            spans::Elapsed costs(&spans::Builder::constantsMs);
+#endif
             try { packConstants(batch,mesh,cache); }
             catch(const std::bad_alloc&) {} // retain ordinary per-draw creation
             bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
@@ -1612,6 +1620,9 @@ public:
         if(allowPacking) {
             const auto start=Clock::now();
             try {
+#ifdef GW2VR_RIG
+                spans::Elapsed costs(&spans::Builder::surfaceMs);
+#endif
                 if(page.build(device,*surfaces,canOffset_,true,scratch())) {
                     cache.pages=&page;
                     cache.packed=page.constants;
