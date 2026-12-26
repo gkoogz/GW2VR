@@ -46,6 +46,29 @@ A full-length Radeon exposure test showed a two-code change in a sky region that
 
 In the hardware check the largest step in the finished sky fell to one code at night and zero by day. The independent color check covers both RGBA and BGRA, every 8-bit channel value, half-float input, scaling and unchanged target alpha. The largest deviation from the expected code before final rounding was 0.00003 on hardware and 0.00004 on WARP. A real skyline, foreground foliage, alpha effects and rapidly turning heads still require visual review.
 
+## Live rehearsal in Lion's Arch
+
+These measurements used GW2 itself with the separate OpenXR simulator. The initial per-eye size was 1822 square, with a 90 Hz clock and adaptive sizing. A pair counts one submission for both eyes. The number of distinct worlds and poses can be much lower. Streaming, compositor behaviour and physical comfort require a separate headset check.
+
+* The image-order rehearsal ran through the full sixteen minutes. Of 194 timing windows, 11 were excluded. The eight comparable blocks all used 1822. The established order produced 87.23 pairs/s and the alternative 86.32. The median of paired differences was −1.12 pairs/s, with an estimated 95% interval from −2.14 to −0.09. Keep the established order. These results do not establish a benefit on a physical headset.
+* During that run, opening the world map suspended geometry. The transition back to world was followed by the stereo resumption log 24 ms later. Images showed the world, then the curved map, then the world again. This check did not exercise a waypoint load.
+* A second 9½-minute run exposed the distinction between world stability and animation. On a straight run, 32 of 178 matched body samples moved together by more than 10 cm and 31 visible-depth changes crossed the threshold. With simulated head motion there were 28 of 181 and 19 respectively. The optional motion smoothing reduced this to 2 of 176 and 4, with the cost of raising mean pose age from about 30 ms to 51 ms. Leave this opt-in. The settings menu in these early movement runs prevented simultaneous native camera steering. Treat those samples as avatar evidence only.
+* The first joint-only experiment improved one straight run with head motion from 21 of 169 matched changes to 4 of 164. The depth measurement fell from 18 to 10. That missed the target of halving both counts. The two tests catch different problems and need separate reports.
+
+## Loading and transfer costs
+
+The owner of a scene does not need to compile each material layout during play. Two initial scene builds spent 886 and 779 ms in layout preparation out of 988 and 839 ms overall. The builder runs asynchronously. Its duration alone does not measure the time the headset was stalled.
+
+`BakeMaterials` asks the regular linker to compile geometry programs from synthetic vertex outputs during the build. Only common interface widths are specified. The compiler chooses register packing. Every hit requires the actual ordered semantic, type, slot, component mask and current/history use to match. Reflection verifies the complete material input, output and constant-buffer contract again. A new signature still uses the dynamic compiler. No game programs, textures or recordings are distributed.
+
+The 119 entries matched all unique layouts observed in one plaza session. `MaterialBankTests --repeat` alternates measurement order and compares each byte of every program to an independently populated dynamic cache, on batch and direct paths, with extra unknown layouts in both modes. Six runs with other checks active took 3.14–4.06 ms for 119 built-in entries and 1493–1922 ms for dynamic compilation. This is an isolated preparation test, not a frame-rate prediction. The table contains 816,232 bytes of programs. Keep it bounded and check real fallback counts before expanding it.
+
+The light transfer also has a smaller staging path. A BC1 block is already eight bytes. Carry those exact bits through a supported shared pair of 32-bit integers, preserving the old path when either device cannot share that format. At 2048 square this halves staging from 8 to 4 MiB. Software and hardware checks compare even non-finite bit patterns. A separate local transfer test measured about 350 to 271 µs. This does not change the original lighting compression or discard any pixels.
+
+## HUD after a missed display deadline
+
+A short display stall can age both the scene and its corresponding HUD before the next submission. Within the existing bounded, single-pair recovery window, use the packet ages to decide whether both have expired even when the previous display itself was late. A map, identity or generation change still invalidates the pair. Seven isolated software runs showed 897 of 897 stereo probes with 43 late recoveries. This covers a stall case, not all causes of nameplate motion.
+
 ## Validation and release checks
 
 The simulator and headset builds at `63f370e` contain 46 identical shader programs totaling 2,660,672 bytes. Restart a fresh process before checking different DLLs. Run the package checks separately from gameplay.
@@ -60,7 +83,7 @@ The three failures in the incoming report passed together in a full run after th
 
 The normal headset build keeps the existing image order. A developer can request one comparison by putting an empty regular file named `image-order-0.9.51.6.once` beside the active settings **before startup**. The first eligible foreground world renames it to `image-order-0.9.51.6.used`. An existing used marker prevents another claim. The request does not enable screenshots. The rig uses its own control file and ignores this marker.
 
-1. Rehearse the [nine-minute order comparison](handover/1-late-image-rehearsal.md) using the separate rig. Check both eye transitions, map recovery and pauses outside the foreground. Keep body sampling and copy accounting off during timing comparisons.
+1. When changing acquisition or submission again, repeat the [nine-minute order comparison](handover/1-late-image-rehearsal.md) using the separate rig. Check both eye transitions, map recovery and pauses outside the foreground. Keep body sampling and copy accounting off during timing comparisons.
 2. Record standing, a short straight run, a turn and a stop at the same location. Compare both the player geometry and visible silhouette. Report missing samples rather than assuming the body was steady.
 3. Compare the real headset at the same resolution and location. Track game frame rate, eye submissions, visible pose age and stalls separately. Check mouse steering, head motion and strafing together. Verify the pointer before and after a drag and test a real ground cast.
 4. Restore the previous DLL and user settings after each rehearsal. Keep experiments separate until they hold up in the game and on a physical headset.
