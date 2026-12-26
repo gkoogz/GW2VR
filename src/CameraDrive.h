@@ -553,8 +553,9 @@ struct CameraDrive {
                 // Give only the source camera extra room for that delay.
                 const double late=std::max(0.,captureDelay-.070);
                 const double normal=std::min(38*rad,9*rad+(lag+extra+late)*std::min(5.,std::abs(secant)));
-                const double allowance=reserve.allowance(poseDt,secant,h.yawRate,captureDelay,
-                    switches::turnReserve.on() && x.responded && x.calibrated && x.unconfirmed<=1);
+                const double allowance=reserve.correction(poseDt,secant,h.yawRate,captureDelay,
+                    switches::turnReserve.on() && x.responded && x.calibrated && x.unconfirmed<=1,
+                    wrap(origin+h.yaw+footprint.yaw-packet.yaw),packet.at && packet.at<=now && now-packet.at<=160);
                 const double limit=std::min(48*rad,normal+allowance);
                 lead=std::clamp(panVelocity.advance(secant,poseDt,h.yawRate,horizon),-limit,limit);
                 lift=std::clamp(tiltVelocity.advance(rise,poseDt,h.pitchRate,horizon),-13*rad,13*rad);

@@ -1040,7 +1040,12 @@ static void run() {
 #include "LeftDragTests.inl"
 #include "MouseResponse.inl"
 #include "MovingPanTests.inl"
+#include "DeliveredTurnTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--delivered-turn") {
+        replay::deliveredTurn();
+        return replay::failures?1:0;
+    }
     if(argc>=2 && std::string(argv[1])=="--reserve") {
         if(!vr::LiveSwitch::set("turn-reserve",true)) return 2;
         --argc;++argv;
