@@ -13,6 +13,7 @@ namespace vr {
 struct LightHandle {
     HANDLE value{};
     UINT width{},height{};
+    bool blockTransport{};  // BC1 stores raw words. It is never sampled.
     DXGI_FORMAT format=DXGI_FORMAT_B8G8R8A8_UNORM;
     LUID adapter{};
     LightHandle()=default;
@@ -31,7 +32,9 @@ struct LightTicket {
 // reinterpret bits only, with no sampling, quantisation or game state
 // changes. The allowed integer <-> BC1 pairings are documented under
 // "Format Conversion Using Direct3D 10.1" on Microsoft Learn.
-// Two short strips bound scratch memory to 8 MiB per D3D device.
+// A shareable BC1 texture can itself carry the raw blocks. Keep the RGBA16
+// route on devices without that capability. Scratch is at most 4 or 8 MiB
+// per device respectively. No compression or decompression ever takes place.
 class AtlasStrips {
     ComPtr<ID3D11Texture2D> words_,blocks_;
     UINT width_{},height_{},rows_{};
@@ -39,19 +42,28 @@ public:
     static DXGI_FORMAT shared(DXGI_FORMAT format) noexcept {
         return format==DXGI_FORMAT_R32G32_FLOAT ? DXGI_FORMAT_R16G16B16A16_UINT : format;
     }
-    bool prepare(ID3D11Device* device,UINT w,UINT h) {
+    static bool canShareBlocks(ID3D11Device* device) noexcept {
+        D3D11_FEATURE_DATA_FORMAT_SUPPORT2 f{DXGI_FORMAT_BC1_UNORM,0};
+        return device && device->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0 &&
+            SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2,&f,sizeof f)) &&
+            (f.OutFormatSupport2&D3D11_FORMAT_SUPPORT2_SHAREABLE)!=0;
+    }
+    bool prepare(ID3D11Device* device,UINT w,UINT h,bool direct=false) {
         if(!w || !h || w>2048 || h>2048 || device->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0) return false;
         ComPtr<ID3D11Device> owner;
         if(words_) words_->GetDevice(&owner);
-        if(owner.Get()==device && blocks_ && w==width_ && h==height_) return true;
+        if(owner.Get()==device && (!blocks_)==direct && w==width_ && h==height_) return true;
         D3D11_TEXTURE2D_DESC s{};
         s.Width=w;s.Height=std::min(h,256u);s.ArraySize=s.MipLevels=s.SampleDesc.Count=1;
         s.Format=DXGI_FORMAT_R32G32_UINT;s.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> words,blocks;
         if(FAILED(device->CreateTexture2D(&s,nullptr,&words))) return false;
-        s.Width*=4;s.Height*=4;s.Format=DXGI_FORMAT_BC1_UNORM;
-        if(FAILED(device->CreateTexture2D(&s,nullptr,&blocks))) return false;
-        width_=w;height_=h;rows_=s.Height/4;
+        const UINT rows=s.Height;
+        if(!direct) {
+            s.Width*=4;s.Height*=4;s.Format=DXGI_FORMAT_BC1_UNORM;
+            if(FAILED(device->CreateTexture2D(&s,nullptr,&blocks))) return false;
+        }
+        width_=w;height_=h;rows_=rows;
         words_=std::move(words);blocks_=std::move(blocks);
         return true;
     }
@@ -61,6 +73,20 @@ public:
             const D3D11_BOX from{0,y,0,width_,y+count,1};
             const D3D11_BOX words{0,0,0,width_,count,1};
             const D3D11_BOX blocks{0,0,0,width_*4,count*4,1};
+            if(!blocks_) {
+                // Coordinates are texels of their respective resources. The
+                // shared texture is four times wider and taller, including
+                // for odd input sizes and the short last strip.
+                if(pack) {
+                    ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&from);
+                    ctx->CopySubresourceRegion(dst,0,0,y*4,0,words_.Get(),0,&words);
+                } else {
+                    const D3D11_BOX rows{0,y*4,0,width_*4,(y+count)*4,1};
+                    ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&rows);
+                    ctx->CopySubresourceRegion(dst,0,0,y,0,words_.Get(),0,&words);
+                }
+                continue;
+            }
             if(pack) {
                 ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&from);
                 ctx->CopySubresourceRegion(blocks_.Get(),0,0,0,0,words_.Get(),0,&words);
@@ -82,7 +108,8 @@ class LightPublisher {
     std::shared_ptr<LightHandle> handle_;
     std::shared_ptr<LightTicket> active_;
     bool disabled_{};
-    bool create(ID3D11Device* device,D3D11_TEXTURE2D_DESC desc) {
+    bool rejectBlocks_{};
+    bool create(ID3D11Device* device,D3D11_TEXTURE2D_DESC desc,bool direct=false) {
         auto handle=std::make_shared<LightHandle>();
         try { handle->adapter=adapterId(device); }
         catch(...) { return false; }
@@ -92,9 +119,16 @@ class LightPublisher {
            desc.Format!=DXGI_FORMAT_R16_UNORM)
             desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         handle->format=desc.Format;
-        if(desc.Format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,desc.Width,desc.Height)) return false;
-        desc.Format=AtlasStrips::shared(desc.Format);
-        desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        if(desc.Format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,desc.Width,desc.Height,direct)) return false;
+        if(direct) {
+            desc.Width*=4;desc.Height*=4;
+            desc.Format=DXGI_FORMAT_BC1_UNORM;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            handle->blockTransport=true;
+        } else {
+            desc.Format=AtlasStrips::shared(desc.Format);
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        }
         desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX|D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
         ComPtr<IDXGIResource1> share;
         ComPtr<ID3D11Texture2D> surface;
@@ -165,7 +199,15 @@ public:
         UINT64 key=0;
         if(active_) {
             const auto state=active_->state.load();
-            if(state==LightTicket::failed) disabled_=true;
+            // If the importer rejected BC1, create the compatible transfer
+            // on the next capture. Do not keep retrying a rejected format.
+            if(state==LightTicket::failed) {
+                if(!active_->handle->blockTransport)disabled_=true;
+                else {
+                    rejectBlocks_=true;
+                    surface_.Reset();mutex_.Reset();handle_.reset();active_.reset();
+                }
+            }
             if(disabled_ || state==LightTicket::reading) return {};
             if(state==LightTicket::fresh) {
                 // A filtered batch might never use this light at all.
@@ -175,7 +217,12 @@ public:
         }
         if(surface_) surface_->GetDevice(owner.ReleaseAndGetAddressOf());
         if(!surface_ || device.Get()!=owner.Get() || handle_->width!=desc.Width || handle_->height!=desc.Height || handle_->format!=requested) {
-            if(!create(device.Get(),desc)) { disabled_=true; return {}; }
+            const bool direct=requested==DXGI_FORMAT_R32G32_FLOAT && !rejectBlocks_ &&
+                AtlasStrips::canShareBlocks(device.Get());
+            if(!direct || !create(device.Get(),desc,true)) {
+                if(direct)rejectBlocks_=true;
+                if(!create(device.Get(),desc)) { disabled_=true; return {}; }
+            }
             key=0;
         }
         auto next=std::make_shared<LightTicket>();
@@ -293,7 +340,10 @@ public:
         }
         D3D11_TEXTURE2D_DESC d{};
         shared_->GetDesc(&d);
-        if(d.Width!=w || d.Height!=h || d.Format!=AtlasStrips::shared(format) ||
+        const bool direct=handle.blockTransport;
+        if(direct && (format!=DXGI_FORMAT_R32G32_FLOAT || !w || w!=h || w>2048))return fail();
+        if(d.Width!=(direct?4*w:w) || d.Height!=(direct?4*h:h) ||
+           d.Format!=(direct?DXGI_FORMAT_BC1_UNORM:AtlasStrips::shared(format)) ||
            d.ArraySize!=1 || d.MipLevels!=1 || d.SampleDesc.Count!=1 ||
            !(d.MiscFlags&D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) return fail();
         if(format==DXGI_FORMAT_R32_FLOAT) {
@@ -306,8 +356,8 @@ public:
             if(FAILED(device->CheckFormatSupport(format,&flags)) ||
                !(flags&D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON))return fail();
         }
-        if(format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,w,h)) return fail();
-        d.Format=format;
+        if(format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,w,h,direct)) return fail();
+        d.Width=w;d.Height=h;d.Format=format;
         d.MiscFlags=0;
         d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         local_.reset();
