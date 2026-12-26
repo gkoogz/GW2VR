@@ -17,10 +17,10 @@ namespace vr {
 // go of it. In the old order that is the whole eye, and our own time stamps wait
 // with it and show nothing. The picture is the same in both.
 //
-// Version 0.9.51.6 only. One explicit request enables timed order changes
-// for one session of up to 16 foreground minutes. Choose one order in the next version from
-// its log (tools/measure/headset/order.py). Then `alternates` goes, and this
-// class with it.
+// One version-specific request enables timed order changes for one
+// session of at most 16 foreground minutes. Keep the usual order until
+// real headset times are available (tools/measure/headset/order.py).
+// Rig cadence alone cannot establish the cost of headset acquisition.
 //
 // Dynamic resolution goes by how long a pair spans the card. In the new order the
 // game's work gets in between the pieces of a pair, which then spans 4 ms more at

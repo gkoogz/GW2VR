@@ -770,7 +770,7 @@ struct Addon {
                     apart.warpMs,apart.gpuMs,apart.missed,apart.ease);
                 api->Log(LOGL_INFO,title,line);
             }
-            // Only the order and its times (LateImage.h, for one session of 0.9.51.6).
+            // Only the order and its times (LateImage.h, only by explicit request for this build).
             if(const auto& o=display.imageOrder;o.oldPairs || o.newPairs) {
                 std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s%s, world %u, blocks ended early %u. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
                     windowStats.serial,o.order(),o.block,o.oldPairs,o.newPairs,o.changes,o.alternates?", alternating":"",

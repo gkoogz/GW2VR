@@ -1,4 +1,4 @@
-# order.py <log>: the old and the new order of taking the headset's picture (src/LateImage.h, version 0.9.51.6).
+# order.py <log>: the old and the new order of taking the headset's picture (src/LateImage.h, versions 0.9.51.6 and 0.9.51.7).
 # A new block is compared with the old blocks next to it, and only with windows of the same world size.
 import re,sys,numpy as np
 from collections import OrderedDict
