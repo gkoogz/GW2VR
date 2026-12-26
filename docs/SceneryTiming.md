@@ -49,7 +49,11 @@ An additional live comparison sampled 89 individual eyes during the very small a
 
 Four recorded scenes at 1822 square, two rounds and eight samples per round, gave identical depth hashes. Unmoved repeats saved 57–69% of the measured **lighting pass**. Storing the first pair cost 0.16–0.37 ms. A slight turn in the forest made lighting 7.3% slower and a 20 cm step at the gate made it 8.5% slower. Automatic mode exists for this reason. Carrying lighting into a different source scene, compacting misses into a separate GPU queue and relaxing the neighborhood checks were rejected on cost or image differences.
 
-The capture resources also have a new lifetime. The session owns the graphics queries, stored draws and shader references. Normal unload still joins the worker and releases resources. When the game exits without a final draw, global destructors no longer call into the driver to clean up those objects. Two test exits had failed in driver teardown. The next test returned exit code zero. More exit cycles are needed. This does not diagnose any earlier machine power loss.
+The capture resources also have a new lifetime. The session owns the graphics queries, stored draws and shader references. Normal unload still joins the worker and releases resources. When the game exits without a final draw, global destructors no longer call into the driver to clean up those objects. This follows [Microsoft’s process termination guidance](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain). Two test exits had failed in driver teardown. The next test returned exit code zero. More exit cycles are needed. This does not diagnose any earlier machine power loss.
+
+## Repeatable checks
+
+The [timing tests](../tests/SceneryTimeTests.cpp) exercise all three update settings with 11 producer rates from 10 to 144 Hz, on both a 1 ms and a 15.625 ms clock. They include a wheel or button event arriving between capture opportunities, an accumulated slow pan, loss of tracking and a stopped GPU timer. The [lighting tests](../tests/SceneryLightTests.cpp) use hardware and software D3D11 to check both eyes, moving silhouettes, thin edges, occlusion, sky, material changes, zoom, recovery and loss of resources. The [comparison tool](../tools/measure/headset/pace.py) rejects missing counters instead of substituting zero. Run the [measurement checks](../tools/measure/README.md) before relying on a new log format.
 
 ## Next checks
 

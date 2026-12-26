@@ -5,6 +5,9 @@
 ## Follow-up after scenery performance
 
 - [ ] **Depth Mode pointer depth.** The gold ray currently ends at the theater surface even over open terrain. Intersect interactive interface elements at their actual curved placement. Elsewhere use the scene depth behind the HUD and place the ring at the same world point in both eyes. Keep the native mouse hit aligned. Check near and far ground casts, inventory edges, open and closed panels, head turns and mode switches against True VR Mode.
+  - Traced to the seated branch in [Session.cpp](src/Session.cpp). It calls `sheetPointer` with the game pixel before HUD preparation. That helper uses only `panel.point(u,v)` and the eye midpoint. The resulting range cannot respond to world depth. The caller also shares this helper with menus and desktop windows, which should keep their surface hits.
+  - Resolve overlay ownership first. For exposed terrain keep the game's original mouse pixel and use the matching frame's linear depth. Match the two-eye projection in [Project.cpp](src/Project.cpp) and the inverse `stereoStep` already used for theater names in [HudDraw.hlsl](src/HudDraw.hlsl). The distance to the curved panel and the world scale both matter. Keep the emitter continuous, avoid a CPU wait on the depth texture and handle missing depth, sky, loading and open windows explicitly.
+  - Extend the existing centroid comparison in [HudTests.cpp](tests/HudTests.cpp) to compare the ring with a known world feature and a visible button. Repeat at the same pixel with the panel open and closed. This is a follow-up, outside the scenery timing change.
 
 > This is the original 25 December handover. Start with the [0.9.51.8 interface and window tests](docs/Release518.md), [0.9.51.7 and next steps](docs/Release517.md), the [candidate review](docs/Quality51.md) and [turn measurements](docs/TurnEvidence51.md). The version and open tests below describe the earlier snapshot.
 

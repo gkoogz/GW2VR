@@ -106,6 +106,55 @@ void cadence() {
         expect(p.defer(1260+i*4)==(i<Pace::maxPosts),"short effect history exceeded");
     }
 }
+// Exercise the actual two capture opportunities under a fine clock and a
+// 15.625 ms clock. The latter can report two posts at the very same tick.
+// There is no wall-clock sleep or input injection in this test.
+void cadenceRuns() {
+    using Pace=SceneryCadence;
+    for(const auto rate:{Pace::Rate::Unrestricted,Pace::Rate::Balanced,Pace::Rate::Quiet})
+    for(unsigned hz:{10u,15u,20u,30u,45u,60u,72u,80u,90u,120u,144u})
+    for(unsigned tick:{1000u,15625u}) {
+        Pace p;
+        Pace::View v{};
+        v.map=80;v.epoch=10;v.fov=1.2f;v.aspect=1.77f;v.forward[2]=1;v.ready=true;
+        uint64_t previous=0,wake=0;
+        unsigned skipped=0,consecutive=0,after=0,emergency=0;
+        for(unsigned i=0;i<8*hz;++i) {
+            const uint64_t elapsed=(1000000ull*i/hz/tick)*tick/1000;
+            v.now=v.world=v.pose=8000+elapsed;
+            v.busy=(i>=hz && i<2*hz);
+            v.speed=(i>=3*hz && i<4*hz)?.5f:0.f;
+            if(i==5*hz) ++v.map;
+            if(i==6*hz) v.world-=76;
+            const bool urgent=v.busy || v.speed>Pace::maxSpeed || i==5*hz || i==6*hz;
+            if(urgent) wake=v.now;
+            p.observe(rate,v);
+            bool skip=p.defer(v.now);
+            expect(p.defer(v.now)==skip,"duplicate check changed the capture decision");
+            if(skip) {
+                ++skipped;
+                if(i>6*hz) ++after;
+                expect(rate!=Pace::Rate::Unrestricted && hz>15,"delayed a slow or disabled producer");
+                expect(!urgent && v.now-wake>=250,"capture delayed during input or recovery");
+                expect(previous && v.now-previous<(rate==Pace::Rate::Quiet?72u:54u),
+                       "new scene withheld past the time limit");
+                expect(++consecutive<Pace::maxPosts,"exhausted short effect history");
+                // Input after PostRender must still take ownership when
+                // the late depth marker arrives, without a new camera.
+                if(!emergency && i>2*hz && i<3*hz) {
+                    ++v.events;++emergency;wake=v.now;
+                    skip=p.late(v.now,v.events,v.pose,v.epoch,v.yaw,v.pitch,v.speed);
+                    expect(!skip,"missed an input between capture opportunities");
+                }
+            }
+            if(!skip) {p.started(v.now);previous=v.now;consecutive=0;}
+        }
+        auto report=p.take();
+        expect(report.deferred==skipped,"counted both capture decisions as separate deferrals");
+        if(rate!=Pace::Rate::Unrestricted && hz>=45)
+            expect(skipped && after && emergency,"failed to resume useful work after movement");
+    }
+}
 void schedule() {
     constexpr auto sceneOnly=LightingRate::Scene;
     constexpr auto adaptive=LightingRate::Adaptive;
@@ -257,7 +306,7 @@ void alignment() {
 }
 }
 int main() try {
-    schedule();alignment();pacing();cadence();
+    schedule();alignment();pacing();cadence();cadenceRuns();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());return 1;
