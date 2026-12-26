@@ -57,7 +57,18 @@ int main(){
     Builder row;
     {Scope scope(1,10.);scope.finish(Scene{},13.);}
     CHECK(!built.pop(row) && !active);
+    Adoption event;
+    AdoptionTrace idle(1);
+    idle.finish();
+    CHECK(!adopted.pop(event));
     CHECK(vr::LiveSwitch::set("scene-times",true));
+    AdoptionTrace timeline(2);
+    timeline.split(&Adoption::surface);
+    timeline.split(&Adoption::outline);
+    timeline.finish();
+    timeline.finish();
+    CHECK(adopted.pop(event) && event.scene==2 && event.surface>=0 && event.readers==0 &&
+          event.outline>=0 && event.swap>=0 && !adopted.pop(event));
     {
         Scope scope(2,11.);
         auto x=measure(&Builder::prepare,[]{return 123;});

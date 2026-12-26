@@ -68,6 +68,31 @@ struct Eye {
 };
 inline Queue<Builder> built;
 inline Queue<Eye> shown;
+// Measure the handoff on the eye thread independently of the builder.
+// Empty stages stay at zero so a skipped pass cannot inherit a duration.
+struct Adoption {
+    unsigned scene{};
+    double start{},surface{},readers{},outline{},separate{},history{},casters{},swap{};
+};
+inline Queue<Adoption> adopted;
+struct AdoptionTrace {
+    Adoption row;
+    double last{};
+    explicit AdoptionTrace(unsigned id) noexcept {
+        if(enabled.on()) {row.scene=id;row.start=last=now();}
+    }
+    void split(double Adoption::* part) noexcept {
+        if(!row.scene) return;
+        const auto t=now();
+        row.*part=t-last;last=t;
+    }
+    void finish() noexcept {
+        if(!row.scene) return;
+        split(&Adoption::swap);
+        adopted.push(row);
+        row.scene=0;
+    }
+};
 inline thread_local Builder* active{};
 // Interface only. Neither the program nor any game data is recorded.
 struct Layout {char name[1024]{};unsigned scene{};};
@@ -148,7 +173,12 @@ void write(Queue<T>& q,unsigned& n,const char* file,const char* heading,F print)
     if(out)std::fclose(out);
 }
 inline void drain() noexcept {
-    static unsigned a=0,b=0,c=0,d=0;
+    static unsigned a=0,b=0,c=0,d=0,e=0;
+    write(adopted,e,"adoptions.csv","scene,start,surface,readers,outline,separate,history,casters,swap,lost",
+        [](FILE* f,const Adoption& r,unsigned lost){
+            std::fprintf(f,"%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%u\n",
+                         r.scene,r.start,r.surface,r.readers,r.outline,r.separate,r.history,r.casters,r.swap,lost);
+        });
     write(registrations,d,"registered.csv","scene,lost,layout",[](FILE* f,const Layout& l,unsigned lost){
         std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
     });

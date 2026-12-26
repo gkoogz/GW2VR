@@ -796,6 +796,9 @@ public:
             eyeState(building_,1);
 #endif
             stage(3);
+#ifdef GW2VR_RIG
+            spans::AdoptionTrace timeline(building_);
+#endif
             auto shadows=std::move(pendingShadow_);
             auto surfaces=std::move(pendingSurfaces_);
             try {
@@ -824,6 +827,9 @@ public:
                             incomingStats_.surfaceSubmitted=surfaceReplay_.submitted;
                         } catch(...) {coverage=nullptr;}
                         stage(4);
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::surface);
+#endif
                         // Read once per scene. Off: no see-through effect is drawn
                         // again, each stays as the game painted it (the route of a
                         // scene whose effects cannot be linked).
@@ -886,7 +892,13 @@ public:
                                 projection.slope,projection.offset,SurfaceDepth::end};
                         }
 #endif
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::readers);
+#endif
                         outline_.scene(device,ctx,*result,nextLight_,lighting_.displayCurve.Get());
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::outline);
+#endif
                         incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
                                                               projection.offset,native,readers,SurfaceDepth::end);
                         if(!incomingStats_.fxLoaded) outline_.keepPicture();
@@ -898,6 +910,9 @@ public:
                                 originalPass(ctx,*result,nextLight_,before.Get(),readers!=nullptr));
                         }
                         stage(5);
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::separate);
+#endif
                     } catch(...) {nextLight_={};}
                     bool adopted=true;
                     incomingStats_.prepared=unsigned(result->count());
@@ -945,6 +960,9 @@ public:
                             result->rollAngles(*live_,anchor_,liveTime_,incoming_,nextTime_,
                                                tracking ? player_ : WalkAvatar{},historyAvatar,optics_,shading.load()==solidSurfaces);
                         stage(6);
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::history);
+#endif
                         surveyViews=unsigned(result->rollingSeeds());
                         historyViews=unsigned(result->rollingViews());
                         historyDraws=unsigned(result->rollingDraws());
@@ -967,6 +985,9 @@ public:
                         }
                         originToFront_={{1,0,0,0,1,0,0,0,1},{}};
                         stage(7);
+#ifdef GW2VR_RIG
+                        timeline.split(&spans::Adoption::casters);
+#endif
                         if(live_ && !panorama && !leaving && continuous && sequence_>mapThrough.load())
                             result->inheritAnimation(*live_);
                         spare_=std::move(live_);
@@ -983,6 +1004,9 @@ public:
                         else scenes_.clear();
                     }
                     stage(8);
+#ifdef GW2VR_RIG
+                    timeline.finish();
+#endif
                     if(adopted) {
                         sequence_=building_;stats_=incomingStats_;
 #ifdef GW2VR_RIG
