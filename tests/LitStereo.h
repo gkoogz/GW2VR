@@ -961,7 +961,15 @@ float4 finishEye(float4 pixel:SV_Position):SV_Target {
     } else color=eyeMaterial.Load(int3(int2(pixel.xy),0)).rgb;
     if((flags&2u)!=0)return float4(color,1);
     float3 c=encodeRGB(saturate(color));
+    // The display curve is fitted to encoded colours. For a single
+    // unfiltered sRGB texel the code is known exactly, even on devices
+    // whose sRGB decode and encode do not quite invert one another.
+    // Preserve fractional codes from filtering and float sources.
+    if((flags&4u)!=0) c=round(255*c)*(1./255.);
     float3 mapped=saturate(c+displayDelta(c));
+    // Round only at an actual 8-bit display boundary. Otherwise two
+    // different approximations can move a steady sky across two codes.
+    if((flags&8u)!=0) mapped=round(255*mapped)*(1./255.);
     return float4(linearColor(mapped)+max(0,color-1),1);
 }
 )hlsl"
@@ -5333,7 +5341,21 @@ public:
         Constants data{};
         data.mode=1;
         data.size[0]=float(w);data.size[1]=float(h);data.sourceW=sw;data.sourceH=sh;
-        data.flags=((sw!=w || sh!=h)?1u:0u) | (curve?0u:2u);
+        const bool scaled=sw!=w || sh!=h;
+        data.flags=(scaled?1u:0u) | (curve?0u:2u);
+        if(curve) {
+            const auto srgb8=[](DXGI_FORMAT format) noexcept {
+                return format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            };
+            if(!scaled) {
+                D3D11_SHADER_RESOURCE_VIEW_DESC input{};
+                image->GetDesc(&input);
+                if(srgb8(input.Format)) data.flags|=4u;
+            }
+            D3D11_RENDER_TARGET_VIEW_DESC output{};
+            rt->GetDesc(&output);
+            if(srgb8(output.Format)) data.flags|=8u;
+        }
         ctx->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
         const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         ctx->RSSetState(nullptr);ctx->RSSetViewports(1,&vp);

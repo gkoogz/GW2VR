@@ -3113,6 +3113,67 @@ void lensPasses(Fixture& f) {
     f.lit.selectCover(0,nullptr);
     std::printf("PASS: recovery, lighting and resolve inside the lens, %u pixels identical, %u recovered.\n",tested,filled);
 }
+// Test the actual transfer at each side of the curve, independently of
+// lighting and the shape of the sky. In particular, interpolation must not
+// disappear when the display or input can represent fractions of a code.
+void displayCodes(Fixture& f) {
+    constexpr UINT n=256;
+    auto decode=[](double c){return c<=.04045 ? c/12.92 : std::pow((c+.055)/1.055,2.4);};
+    auto encode=[](double c){return c<=.0031308 ? c*12.92 : 1.055*std::pow(c,1/2.4)-.055;};
+    float table[28]{};
+    table[24]=table[25]=table[26]=.39f/255.f;
+    auto curve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,table,7,1);
+    const auto floating=DXGI_FORMAT_R32G32B32A32_FLOAT;
+    auto resolve=[&](ID3D11ShaderResourceView* input,UINT count,DXGI_FORMAT fmt,UINT output) {
+        auto image=f.texture(output,1,fmt,D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> rt;
+        check(f.device->CreateRenderTargetView(image.Get(),nullptr,&rt),"Code output");
+        // The resolve owns RGB only. Give alpha a known value to keep.
+        constexpr float clear[]{0.f,1.f,1.f,64.f/255.f};
+        f.ctx->ClearRenderTargetView(rt.Get(),clear);
+        f.lit.resolveWorld(f.ctx.Get(),rt.Get(),output,1,input,count,1,curve.Get());
+        return image;
+    };
+    auto redCodes=[&](ID3D11ShaderResourceView* input,UINT count,UINT w) {
+        auto image=resolve(input,count,floating,w);
+        auto staging=f.texture(w,1,floating,0);
+        f.ctx->CopyResource(staging.Get(),image.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&m),"Display sample");
+        std::vector<double> result(w);
+        for(UINT i=0;i<w;++i)
+            result[i]=255*encode(static_cast<const float*>(m.pData)[4*i]);
+        f.ctx->Unmap(staging.Get(),0);
+        return result;
+    };
+    std::vector<uint32_t> ramp;
+    for(UINT i=0;i<n;++i) ramp.push_back(0xff000000u|i*0x010101u);
+    for(auto fmt:{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB}) {
+        auto input=f.input(fmt,ramp.data(),n,1);
+        auto linear=redCodes(input.Get(),n,n);
+        double worst=0;
+        for(UINT i=0;i<n-1;++i) worst=std::max(worst,std::abs(linear[i]-(i+.39)));
+        std::printf("sRGB format %u, maximum code error before final rounding %.5f.\n",unsigned(fmt),worst);
+        expect(worst<.01,"sRGB codes did not reach the fitted curve intact");
+        auto image=resolve(input.Get(),n,fmt,n);
+        auto read=f.texture(n,1,fmt,0);
+        const auto finished=f.readback(image.Get(),read.Get(),n,1);
+        for(UINT i=0;i<n;++i) {
+            expect((finished.rgb[i]>>24)==64,"Display response overwrote target alpha");
+            expect((finished.rgb[i]&0xffffff)==(ramp[i]&0xffffff),"A fractional change toggled an 8-bit display step");
+        }
+        const uint32_t pair[]{ramp[110],ramp[111]};
+        auto line=f.input(fmt,pair,2,1);
+        const auto scaled=redCodes(line.Get(),2,3);
+        expect(scaled[1]>scaled[0]+.15 && scaled[1]<scaled[2]-.15,"The resampled image lost a fractional colour");
+    }
+    const float noon=float(decode(152.44/255.));
+    float fine[]{noon,noon,noon,1};
+    auto source=f.input(floating,fine,1,1);
+    const auto where=redCodes(source.Get(),1,1)[0];
+    expect(std::abs(where-152.83)<.01,"Float colour was rounded in the display response");
+}
+
 void worldResolve(Fixture& f) {
     WorldSurface scratch;
     const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -5591,6 +5652,7 @@ int main(int argc,char** argv) try {
         expect(total.first>0 && total.second==0,"Off-screen material failed to survive opaque lighting");
         return 0;
     }
+    if(command=="--display-codes") {displayCodes(f);return 0;}
     if(command=="--lower-sky") {lowerSky(f);nearSky(f);return 0;}
     if(command=="--lens") {visibleLens(f);lensPasses(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
