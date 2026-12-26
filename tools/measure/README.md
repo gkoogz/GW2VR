@@ -22,11 +22,16 @@ The order comparison matches report serials even when lines land in different mi
 
 ```text
 python tools/measure/light/rec.py straight01 100 480 680 860 930
+python tools/measure/light/visibility.py straight01 --stride 12
 python tools/measure/hop/body.py straight01
 python tools/measure/hop/hop.py straight01
 ```
 
 Only the first command controls the local simulator. It centres the simulated head. Check the crop with a small sample before recording motion. Each pair costs 8 bytes per pixel. At this example size 100 pairs cost about 640 MB, in addition to GPU staging. Only record gameplay you have permission to inspect. Avoid chat, external windows, maps and changes of display size during a recording. The recorder refuses reused names. Never treat a missing pair or interrupted write as smooth motion.
+
+The default world alignment test groups by adopted scene number, including still-camera replacements. `hop/hop.py` reports usable unknown transitions separately. To reproduce the handover's historical selection of frames with more than 2 cm of game camera movement, use `python tools/measure/hop/judge.py straight01 --camera-step`. This selection measures movement of the source camera and can miss scene replacements during a standing turn.
+
+The visibility report follows a grid of stable surface interiors through two successive eye poses. It separates the central 40° by 40° from the rest of the recorded crop and checks coverage in the original game camera. It counts a loss only where even the nearest depth in the next neighbourhood is farther away than expected. A new foreground occluder is allowed. A return one pair later can indicate flicker. A moving object, an actual LOD change or a changing scene can also explain a loss. Inspect outliers. No samples beyond the game camera means peripheral culling remains untested.
 
 The body report unprojects the visible depth near the seat's avatar position. It compares median waist, chest and head positions along and across a straight route. A coherent jump needs a change greater than 10 cm in the same direction in all three bands on consecutive submissions. It excludes missing depth and gaps. It is a diagnostic for humanoids in a clear view. Turning in place, stepping, a nearby wall or an outfit shape can move a median. Check the eye images, coverage, body height and a standing control before accepting the result. Fix `--height` and `--radius` for comparisons and repeat the route in alternating order. The older `paths.py` measures a particular shirt colour. It cannot by itself identify a rigid pose fault.
 
@@ -34,7 +39,7 @@ The body report unprojects the visible depth near the seat's avatar position. It
 
 The .bin layout is [frame, colour or depth, height, width, 4 bytes]. The second plane holds little-endian float reversed depth. Camera-forward distance in metres is 0.08 divided by the positive sample. Each depth value corresponds to the nearest pixel centre in the source world for the submitted eye. There is no depth interpolation across silhouettes. Dynamic resolution can change the source depth extent between frames.
 
-Zero-based metadata columns in the text file are listed below. Earlier recordings can end after column 37 or 51.
+Zero-based metadata columns in the text file are listed below. Earlier recordings can end after column 37, 51, 60 or 72.
 
 | Columns | Data |
 | --- | --- |
@@ -47,6 +52,9 @@ Zero-based metadata columns in the text file are listed below. Earlier recording
 | 55–60 | Seat avatar and observer world positions |
 | 61–66 | Pose available, smoothing, shown and newest age in ms, step available, content speed |
 | 67–72 | Blended, seated and snapped parts, carry in metres, rejected carry, parts blocking the blend |
+| 73 | Format 2, scene and camera fit associated with this pair |
+
+An old rig read the previous scene number during the left eye, before the right eye reported the new pair. The reader preserves the raw values in `reported_scene` and recovers the true value from the next consecutive row only. A gap, a delay of at least 125 ms, a non-increasing clock or the last row can leave the scene unknown. `change` labels transitions as 1 for new, 0 for held and −1 for unknown. Format 2 uses the current row directly. The old camera fit sometimes belonged to a pending import and cannot reliably be recovered. Use `fit` only when available. The reader never modifies a recording.
 
 ## Offline lighting
 

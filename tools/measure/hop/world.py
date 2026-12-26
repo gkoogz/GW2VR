@@ -1,12 +1,38 @@
-import sys; sys.path.insert(0,'.')
-from hop import *
-for n in sys.argv[1:]:
-    t=Take(n); m=t.meta; cam=t.cam[:,:3]; u=(cam[-1]-cam[0])*[1,0,1]; u/=np.linalg.norm(u); off=0.; rows=[]
-    new=np.r_[False,np.linalg.norm(np.diff(cam,axis=0),axis=1)>.02]
+"""Estimate longitudinal error during a straight run. Gaps restart the sum."""
+import sys
+import numpy as np
+from hop import Take, fit
+
+
+def report(t,name):
+    direction=(t.cam[-1,:3]-t.cam[0,:3])*[1,0,1]
+    length=np.linalg.norm(direction)
+    if length<.5:
+        print(f'{name} has less than 0.5 m net horizontal camera movement. No reliable run axis.')
+        return
+    direction/=length
+    position=(t.cam[:,:3]-t.cam[0,:3])@direction
+    offset=0.
+    print(f'{name} longitudinal shift across new worlds. Missing fits and gaps reset the cumulative shift.')
     for i in range(1,t.n):
-        if new[i]:
-            r=fit(t,i,i-1); off+= (r[1]@u if r else 0.); st=m[i,38:]; s2=m[i+1,38:] if i+1<t.n else st*0
-            rows.append((i,m[i,1]-m[0,1],(cam[i]-cam[0])@u,(cam[i]-cam[i-1])@u,off,(r[1]@u if r else np.nan),int(m[i,2]),st,s2))
-    print(n,'world offset along the run after each new world (cm); * = the registration line of this or the next picture says corrected')
-    for r in rows: 
-        a,b=r[7],r[8]; print('  pair %3d t %4.0f scene %d cam %6.2f step %+5.2f | fit %+5.1f offset %+6.1f | this: in %2.0f corr %1.0f by %.3f | next: in %2.0f corr %1.0f by %.3f'%(r[0],r[1],r[6],r[2],r[3],100*r[5],100*r[4],a[4],a[5],a[8],b[4],b[5],b[8]))
+        if t.change[i-1]<0:
+            offset=0.
+            print(f'  Pair {t.frame[i]} unknown transition')
+            continue
+        if not t.change[i-1]:
+            continue
+        result=fit(t,i,i-1)
+        step=100*result[1]@direction if result is not None else np.nan
+        offset=offset+step if np.isfinite(step) else 0.
+        evidence=''
+        if t.fit is not None:
+            f=t.fit[i]
+            evidence=f' inliers {f[0]:.0f} corrected {f[1]:.0f} refusal {f[2]:.0f}'
+        print(f'  Pair {t.frame[i]} at {t.ms[i]-t.ms[0]:.1f} ms, scene {t.scene[i]}, '
+              f'camera {position[i]:.2f} m, step {position[i]-position[i-1]:+.2f} m, '
+              f'fit {step:+.1f} cm, sum {offset:+.1f} cm{evidence}')
+
+
+if __name__=='__main__':
+    for n in sys.argv[1:]:
+        report(Take(n),n)

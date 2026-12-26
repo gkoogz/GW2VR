@@ -26,6 +26,8 @@ def take_at(folder,cols):
     m[:,27:36]=[1,2,3,0,0,1,0,1,0]
     if cols>=61:
         m[:,52:61]=[6,3,1,4,2,0,8,1,1]
+    if cols==74:
+        m[:,73]=2
     np.savetxt(folder/'shot.txt',m)
     raw=np.zeros((2,2,2,4,4),dtype=np.uint8)
     raw[0,0,0,1]=[1,2,3,4]
@@ -52,6 +54,40 @@ def summarize(rows):
         return result.getvalue()
 
 class Measure(TestCase):
+    def test_surface_loss(self):
+        from types import SimpleNamespace
+        from visibility import compare
+        w,h=96,80
+        depths=np.full((3,h,w),.08/10,np.float32)
+        # The head turns and moves parallel to a plane 10 m away. Generate
+        # the correct eye depth analytically in each changing projection.
+        yaw=np.array([0,.16,-.07])
+        poses=[]
+        for i,a in enumerate(yaw):
+            c,s=np.cos(a),np.sin(a)
+            rotation=np.array([[c,0,-s],[0,1,0],[s,0,c]])
+            poses.append((rotation,np.array([.18*i,0,0])))
+            depths[i,:,:]=.08*(c-s*(2*(np.arange(w)+.5)/w-1))/10
+        t=SimpleNamespace(n=3,w=w,h=h,W=w,H=h,x=0,y=0,frame=np.arange(3),
+            ms=np.array([10,33,56]),cam=np.tile([0,0,0,0,0,1,0,1,0,.75,1.1],(3,1)),
+            tangents=lambda i:(-1,1,-1,1),world=lambda i:poses[i],z=lambda i:depths[i])
+        a=compare(t,0,2)
+        self.assertTrue(a['outside'].any() and a['centre'].any())
+        self.assertTrue(a['match'].all() and not a['absent'].any())
+        # An occluder is a legitimate change. A false hole behind the
+        # same visible surface must instead be detected on the next pair.
+        depths[1,28:54,22:44]=.08/3
+        self.assertFalse(compare(t,0,2)['absent'].any())
+        depths[1,28:54,22:44]=0
+        b=compare(t,0,2)
+        self.assertGreater(b['blink'].sum(),50)
+        self.assertEqual(b['blink'].sum(),b['absent'].sum())
+        self.assertEqual(b['blink'].sum(),b['sky'].sum())
+        t.frame[2]+=1
+        self.assertFalse(compare(t,0,2)['checked'].any())
+        with self.assertRaises(ValueError):
+            compare(t,1,2)
+
     def test_log_focus(self):
         def window(serial):
             return f'Stereo window {serial}. Intervals 210, fresh 56, period 11.11 ms, elapsed 5000.0 ms, p95 24 ms, peak 125.3 ms, World age mean 122.0 peak 210.3 ms.'
@@ -82,7 +118,7 @@ class Measure(TestCase):
         self.assertEqual(difference(reference,test),(5.25,25.,25.,21))
 
     def test_old_and_new(self):
-        for cols in (38,52,61,73):
+        for cols in (38,52,61,73,74):
             with self.subTest(cols=cols),TemporaryDirectory() as path:
                 t=take_at(Path(path),cols)
                 self.assertEqual(tuple(t.rgb(0)[0,1]),(3,2,1))
@@ -94,6 +130,63 @@ class Measure(TestCase):
                     np.testing.assert_equal(t.avatar[1],[4,2,0])
                     np.testing.assert_equal(t.depth_size[1],[6,3])
                 del t
+    def test_recorded_world_matches_left_eye(self):
+        # Equal camera poses need not mean equal worlds. The old scene
+        # number is usable only one row later and not across missing data.
+        for cols,sequence in ((52,[7,8,8,9,9,10,11,12]),(74,[8,8,9,9,10,11,12,13])):
+            with self.subTest(cols=cols),TemporaryDirectory() as path:
+                p=Path(path)
+                t=take_at(p,cols)
+                m=np.repeat(t.meta[:1],len(sequence),axis=0)
+                raw=t.raw[:1].copy()
+                del t
+                m[:,0]=[1,2,3,4,6,7,8,9]
+                m[:,1]=[5,15,25,35,45,200,190,210]
+                m[:,2]=sequence
+                np.savetxt(p/'shot.txt',m)
+                np.repeat(raw,len(m),axis=0).tofile(p/'shot.bin')
+                t=Take('shot',p)
+                np.testing.assert_equal(t.reported_scene,sequence)
+                if cols==52:
+                    np.testing.assert_equal(t.scene,[8,8,9,-1,-1,-1,12,-1])
+                    np.testing.assert_equal(t.change,[0,1,-1,-1,-1,-1,-1])
+                    self.assertIsNone(t.fit)
+                else:
+                    np.testing.assert_equal(t.scene,sequence)
+                    np.testing.assert_equal(t.change,[0,1,0,-1,-1,-1,1])
+                    self.assertEqual(t.fit.shape,(8,14))
+                del t
+
+    def test_world_decision_does_not_depend_on_camera_motion(self):
+        from types import SimpleNamespace
+        import judge
+        t=SimpleNamespace(n=4,cam=np.zeros((4,11)),ms=np.arange(4)*20,
+                          adjacent=np.ones(3,dtype=bool),fit=None,change=np.array([1,0,-1]))
+        t.cam[-1,0]=1
+        def fitted(t,i,j):
+            return 0,np.array([i*.1,0,0]),1200
+        with patch.object(judge,'fit',side_effect=fitted), redirect_stdout(StringIO()):
+            np.testing.assert_allclose(judge.report(t,'still'),[.1])
+            np.testing.assert_allclose(judge.report(t,'legacy',True),[.3])
+            t.change[:]=-1
+            self.assertEqual(judge.report(t,'gap').size,0)
+
+    def test_recording_integrity(self):
+        with TemporaryDirectory() as path:
+            p=Path(path)
+            t=take_at(p,74)
+            m=t.meta.copy()
+            del t
+            for col,value in [(0,.5),(2,3.5),(9,2),(54,3),(61,np.inf),(73,3)]:
+                bad=m.copy()
+                bad[0,col]=value
+                np.savetxt(p/'shot.txt',bad)
+                with self.assertRaises(ValueError):
+                    Take('shot',p)
+            np.savetxt(p/'shot.txt',m[:,:65])
+            with self.assertRaises(ValueError):
+                Take('shot',p)
+
     def test_independent_body_bands(self):
         # Five samples have the same player position relative to the eye
         # while the whole camera moves and rotates. Deliberately include

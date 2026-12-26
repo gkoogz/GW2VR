@@ -37,10 +37,11 @@ def pair(t,i,j):
     return ok,fine.astype(np.float16),coarse.astype(np.float16),float(np.hypot(x-np.arange(t.w)[None],y-np.arange(t.h)[:,None])[ok].mean() if ok.any() else 0)
 if __name__=='__main__':
     t=Take(sys.argv[1]); step=int(sys.argv[2]) if len(sys.argv)>2 else 1
-    idx=[i for i in range(0,t.n-1,step) if t.frame[i+1]==t.frame[i]+1]
+    idx=[i for i in range(0,t.n-1,step) if t.change[i]>=0]
     new=[i for i in idx if t.scene[i]!=t.scene[i+1]]; old=[i for i in idx if t.scene[i]==t.scene[i+1]]
     pick=lambda q,n:[q[int(k*len(q)/n)] for k in range(n)] if len(q)>n else q
     idx=sorted(pick(new,28)+pick(old,28))
+    if not idx: sys.exit('No adjacent pairs with known scene numbers')
     acc={k:[np.zeros((t.h,t.w)),np.zeros((t.h,t.w)),np.zeros((t.h,t.w)),0,[]] for k in('same','new')}
     rows=[]
     with ThreadPoolExecutor(8) as ex:
@@ -49,7 +50,7 @@ if __name__=='__main__':
             f=f.astype(np.float32);c=c.astype(np.float32)
             a[0]+=f*f;a[1]+=c*c;a[2]+=ok;a[3]+=1
             rows.append((i,k,mv,np.sqrt((f[ok]**2).mean()),np.sqrt((c[ok]**2).mean()),(np.abs(f[ok])>10).mean()*100,ok.mean()*100))
-    print(f'{sys.argv[1]}: {t.n} pairs of {t.frame[-1]-t.frame[0]+1}, {t.w}x{t.h} at {t.x},{t.y} of {t.W}, scenes {len(set(t.scene))} in {(t.ms[-1]-t.ms[0])/1000:.2f} s')
+    print(f'{sys.argv[1]}: {t.n} pairs of {t.frame[-1]-t.frame[0]+1}, {t.w}x{t.h} at {t.x},{t.y} of {t.W}, scenes {t.scene_count} in {(t.ms[-1]-t.ms[0])/1000:.2f} s')
     for k in acc:
         q=[r for r in rows if r[1]==k]
         if q: print(f'  {k:5s} {len(q):4d} steps  movement {np.mean([r[2] for r in q]):.2f} px  fine rms {np.mean([r[3] for r in q]):.2f}  coarse rms {np.mean([r[4] for r in q]):.2f}  jump>10 {np.mean([r[5] for r in q]):.2f}%  comparable {np.mean([r[6] for r in q]):.0f}%')
