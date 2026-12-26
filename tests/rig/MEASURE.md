@@ -176,3 +176,15 @@ python tools/measure/steering.py SESSION/steering.csv takes/a1.txt takes/b1.txt 
 The game can process a command on a repeated headset pose. Count each fresh steering decision only once. Among those decisions faster than the requested threshold, the tool measures signed yaw lag of the live game camera and the last known scene in degrees along the turn. Positive means behind. The last scene must be no more than 160 ms old. The control thread can see a different scene from the one submitted to the display. Use the paired eye measurements to decide whether a change actually helped.
 
 The `at` column shares the eye clock. The two counters `inputTime` and `packet` belong to the same coarse game clock and must only be differenced with each other. The `extended` column counts decisions that actually exceeded the baseline clip, excluding calibration. The `saturated` count covers the absolute count limit only. The adaptive movement and pending-command limits can bind earlier. The file includes angles and counts from the controller, never desktop keys or text.
+
+## Check changes in the mix of poses
+
+Compare coverage on the shared portion of two trajectories. Both groups need separate recordings aligned to one slow reference. Use the same speed profile, map, seat and fixed pitch. Run again with the other slow control.
+
+```sh
+python tools/measure/turn_match.py takes/slow1 --a takes/a1 takes/a2 --b takes/b1 takes/b2 --skip-ms 950 --duration-ms 11850
+```
+
+The default comparison uses 10-degree heading sectors. It separates the two directions and requires exactly matched internal depth dimensions. Each group contributes all observations in a common sector, weighted down to the smaller of the two counts. Report the shared weight and both original counts. Low overlap means most observations did not contribute. It does not establish an improvement over the full run.
+
+For a coverage-only analysis add `--lag 5` to compare 5-degree ranges of signed game-camera error. This removes part of the benefit of steering. Add `--speed 50` to separate ranges of 50 degrees per second if the sweep timings are less regular. Units for gap, farther and either are percent of the sampled eye area. Edge is the percentage of poses with an active view toward the missing edge. Above1 and above3 count the percentage of poses whose mean candidate gap across both eyes exceeds 1% and 3% respectively. The samples within a sweep are correlated. Keep individual trial results, check a second ordering, allow for changing weather and players, and verify candidate gaps against the actual eye images.

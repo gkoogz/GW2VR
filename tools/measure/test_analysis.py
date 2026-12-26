@@ -631,6 +631,34 @@ class TurnVisibility(TestCase):
         np.testing.assert_allclose(check[:, :, 1:], result[:, :, 1:])
         np.testing.assert_array_equal(b.window(10, 50), [1,2])
 
+    def test_matched_turn_mass(self):
+        from turn_match import summarize, balance
+        # Opposite directions, a sub-native grid, a missing sector and a
+        # lag-only mismatch must not bias the shared sample distribution.
+        a=np.array([[  9, 40,900,890, 1, 2.,.25,0],
+                    [  2, 47,900,890, 2, 0.,.50,1],
+                    [-51,-32,900,890,-4, 4.,.25,1],
+                    [  5,-42,900,890, 1,99., 0.,0],
+                    [  6, 40,700,690, 2,99., 0.,0],
+                    [ 43,-42,900,890, 1,99., 0.,0]])
+        b=np.array([[  1, 41,900,890, 3,1., 0.,0],
+                    [305,-31,900,890,-9,3., 0.,1]])
+        wa,wb,count,bins=balance(a,b,speed=20)
+        self.assertEqual((count,bins),(2,2))
+        np.testing.assert_allclose(wa,[.5,.5,1,0,0,0])
+        np.testing.assert_allclose(wb,[1,1])
+        self.assertAlmostEqual(summarize(a,wa)['gap'],2.5)
+        self.assertAlmostEqual(summarize(a,wa)['above3'],50)
+        wa,wb,count,bins=balance(b,a,lag=5.)
+        np.testing.assert_allclose(wa,[1,0])
+        np.testing.assert_allclose(wb,[.5,.5,0,0,0,0])
+        with self.assertRaises(ValueError):
+            balance(a[3:],b)
+        with self.assertRaises(ValueError):
+            balance(a,b,sector=11.)
+        with self.assertRaises(ValueError):
+            balance(a,b,speed=0.)
+
     def test_steering_turn_window(self):
         from steering import evaluate, wrap, load
         np.testing.assert_allclose(np.degrees(wrap(np.radians([358.,-358.]))), [-2.,2.])
