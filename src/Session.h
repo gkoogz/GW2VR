@@ -88,6 +88,9 @@ public:
     void recenter() { center_ = true; headSample.invalidate(); }
     void configure(const Settings&);
     void selectGeometry(bool wanted) { geometrySelected_ = wanted; }
+    // A new renderer needs a fresh capture on its own device. The producer
+    // consumes this once, at a game-frame boundary.
+    bool takeRendererChange() noexcept {return rendererChanged_.load() && rendererChanged_.exchange(false);}
     // The window whose process must have the Windows foreground. Without
     // one the headset never reports lost focus.
     void gameWindow(HWND window) { gameWindow_ = window; }
@@ -107,6 +110,7 @@ private:
     Status state_;
     std::atomic<bool> active_{false}, stop_{false}, center_{false}, capture_{false};
     std::atomic<bool> geometrySelected_{false};
+    std::atomic<bool> rendererChanged_{false};
     std::atomic<HWND> gameWindow_{};
     std::atomic<FocusWatch::State> focus_{FocusWatch::State{}}; // written by the worker
 };

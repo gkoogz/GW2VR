@@ -447,6 +447,9 @@ struct Host {
         settings.hud=settings.cursor=false;
         const auto id=adapterId(gpu);
         fake::reset(id);
+        // This offscreen fixture has no compositor to retire identical poses.
+        // Read back each submitted pair during map and worker handoffs too.
+        if(settings.headThread && !withActor) observeWorld();
         geometry();
         xr.start(id,settings);
         const auto start=GetTickCount64();
@@ -457,10 +460,14 @@ struct Host {
     }
     ~Host() {
         xr.requestStop();xr.join();
+        fake::observeProjection(nullptr);
         drawsurvey::stop();
         drawsurvey::batch.join();
         takeBatch();
         drawsurvey::batch.releaseExports();
+    }
+    void observeWorld() {
+        fake::observeProjection([](fake::EyeSample,fake::EyeSample,unsigned) noexcept {});
     }
     float mapOpen=1;
     void geometry() {control.selectGeometry();xr.selectGeometry(control.wantsGeometry());}
@@ -557,8 +564,10 @@ struct Host {
         }
         const auto display=xr.status();
         if(display.error) throw std::runtime_error(display.message);
+        if(settings.headThread && display.head.failed)
+            throw std::runtime_error(display.head.reason ? *display.head.reason : "The world worker stopped");
         const bool pending=control.pendingStart;
-        control.tick(&api,xr.capturing(),settings.immersive && display.worldReady);
+        control.tick(&api,xr.capturing(),settings.immersive && display.worldReady,xr.takeRendererChange());
         control.updateZoom(customZoom,display.projected,std::exchange(wheel,0ull));
         if(pending && control.walking()) ++visits;
         xr.selectGeometry(control.wantsGeometry());
@@ -1122,6 +1131,20 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
            c.sceneryDelay==lab::WorldArrival::settleMs && !lab::failed,
            "Lobby did not return to full Geometry automatically");
     std::puts("PASS: map 24 to 350, animated arrival lens and two incompatible refresh sequences. Stereo resumed automatically.");
+    const auto beforeChange=h.visits;
+    c.tick(&h.api,true,true,true);
+    expect(c.closed && c.pendingStart && !c.startup.recovered && !lab::basicGeometry && !c.canSteer(true),
+           "Renderer retirement disabled materials or retained stale steering");
+    h.play(3);
+    expect(h.visits==beforeChange+1 && c.currentPair() && !lab::basicGeometry,
+           "A new renderer did not acquire one fresh scene at full quality");
+    h.depth();
+    expect(c.parked,"No parked world for renderer retirement");
+    c.tick(&h.api,true,true,true);
+    expect(c.closed && !c.parked && !c.wantsGeometry(),"A retired renderer overrode the selected Depth Mode");
+    h.geometry();
+    h.play(3);
+    std::puts("PASS: renderer handoff retains full materials and respects a parked world.");
     // The offscreen runtime has no compositor to retire images. Sample
     // every pair during a resize so the simulated display cannot enqueue
     // unbounded work while the head is stationary. Require the measured
@@ -1160,7 +1183,8 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.xr.configure(h.settings);
     h.until(Frame::World,[&]{return h.xr.status().width==188 && measured(188,168) && c.currentPair();},
             "Returning from a custom size lost the selected scale");
-    fake::observeProjection(nullptr);
+    if(h.settings.headThread) h.observeWorld();
+    else fake::observeProjection(nullptr);
     std::puts("PASS: live geometry from 42% to 200% and an exact square, preserving the active scene.");
     h.customZoom=true;
     h.reach(2.8f);
@@ -1507,7 +1531,8 @@ int main(int argc,char** argv) try {
     }
     const bool actor=player || native;
     expect(!postHz || liveRun.refresh || visible.enabled || (player && strafe!=StrafeCase::Off),"Game pacing requires a software actor fixture");
-    const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,true);
+    const bool warp=!native && vr::test::software((soak || idle || player) ? 2 : argc,argv,
+        headThread ? vr::test::Devices::separateWorld : vr::test::Devices::paired);
     const auto sample=[](const char* phase) {
         char line[320];
         SessionResources::read(nullptr).report(line,sizeof line);

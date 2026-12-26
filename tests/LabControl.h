@@ -265,7 +265,7 @@ struct Control {
         }
         pauseWorld(gap);
     }
-    void tick(AddonAPI_t* api, bool running, bool sourceReady) {
+    void tick(AddonAPI_t* api, bool running, bool sourceReady, bool rendererChanged=false) {
         // Retire an unfinished interval at the producer's PostRender
         // boundary, never from a nested world/map callback in a GPU copy.
         const unsigned change=changes.exchange(0);
@@ -281,6 +281,13 @@ struct Control {
                 else if(!mapPaused) interruptWorld(!(change&overlayOpen));
             }
             if(change&overlayOpen) feedGap=false;
+        }
+        // A renderer change consumes the old device's private scene, not a
+        // material retry. Reuse the same retirement and recalibration path
+        // as a world change, including the explicit Depth Mode preference.
+        if(rendererChanged && !closed && !failed && (captures || request || parked)) {
+            if(api->Log) api->Log(LOGL_INFO,"GW2 VR","Renderer changed. Retiring the previous device's scene.");
+            leaveWorld("Restarting True VR Mode on the main renderer.");
         }
         drawsurvey::batch.setAutoLearn(autoLearn && walking() && !mapPaused && running && sourceReady);
         if(mountChanged) {

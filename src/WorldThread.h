@@ -12,6 +12,7 @@
 #include "host/SystemD3D.h"
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -155,7 +156,7 @@ public:
     bool ended() const noexcept {return ended_;}
     Pairs pairs;
 #ifdef GW2VR_TEST_HANDOFF
-    inline static std::atomic<unsigned> testDelayMs{},testFailAt{},testSkipped{};
+    inline static std::atomic<unsigned> testDelayMs{},testFailAt{},testSkipped{},testLongestDelayMs{};
 #endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
@@ -264,7 +265,7 @@ private:
             ~Finish(){StereoGpuTime::split(nullptr);c->ClearState();c->Flush();}
         } finish{ctx.Get()};
         int flying=-1;
-        double started=0,due=0;
+        double started=0,submitted=0,due=0;
         uint64_t used=0;
         float cost=0,latency=0,interval=0;
         unsigned drawn=0;
@@ -295,7 +296,13 @@ private:
                     latency=latency?latency*.8f+took*.2f:took;
                     pairs.ready(unsigned(flying));
                     flying=-1;
-                } else if(now-started>2000)throw std::runtime_error("The graphics card did not finish the world");
+                } else if(now-submitted>2000) {
+#if defined(GW2VR_TEST_DELAY) || defined(GW2VR_TEST_HANDOFF)
+                    std::fprintf(stderr,"World pair %u: %.1f ms through submission, %.1f ms waiting for GPU completion, retiring %d.\n",
+                                 drawn,submitted-started,now-submitted,int(lab::discard.load()));
+#endif
+                    throw std::runtime_error("The graphics card did not finish the world");
+                }
             }
             const bool wanted=q.tick && (q.prepare || q.hold);
             if(!wanted) {
@@ -309,10 +316,17 @@ private:
                     if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
 #ifdef GW2VR_TEST_HANDOFF
                         if(testFailAt && drawn+1>=testFailAt)throw std::runtime_error("Test failure");
-                        if(const unsigned ms=testDelayMs)std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                        if(const unsigned ms=testDelayMs) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                            testLongestDelayMs=std::max(testLongestDelayMs.load(),ms);
+                        }
 #endif
                         ctx->End(done.Get());
                         ctx->Flush();
+                        // The first pair in a zone can spend seconds compiling
+                        // materials. Keep that cost in the measured latency,
+                        // but the completion fence only exists from here on.
+                        submitted=CameraTrack::now();
                         pairs.sent(unsigned(index));
                         if(started>0 && now-started<500)interval=interval?interval*.8f+float(now-started)*.2f:float(now-started);
                         started=now;flying=index;++drawn;

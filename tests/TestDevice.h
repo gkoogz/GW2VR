@@ -9,19 +9,22 @@
 // the physical adapter. Bound the process as well as the WARP device since
 // a test can start a second device on the matching OpenXR adapter.
 namespace vr::test {
-inline bool software(int argc,char** argv,bool pairedDevices=false) {
+enum class Devices : unsigned {single=1, paired=2, separateWorld=3};
+inline bool software(int argc,char** argv,Devices devices=Devices::single) {
     if(argc==1) return false;
     if(argc!=2 || std::strcmp(argv[1],"--warp")!=0)
         throw std::runtime_error("Expected no arguments or --warp");
     DWORD_PTR process{},system{};
     if(!GetProcessAffinityMask(GetCurrentProcess(),&process,&system) || !process)
         throw std::runtime_error("Cannot read software test affinity");
-    // In the end-to-end test both WARP devices submit work continuously.
-    // Give the host and the XR worker one logical processor each where
-    // available. Never expand the process's original affinity mask.
-    DWORD_PTR mask=process&(~process+1);
-    const auto other=process^mask;
-    if(pairedDevices && other) mask|=other&(~other+1);
+    // The host, XR session and optional world worker each submit to a
+    // distinct WARP device. Leave a logical CPU for each active device.
+    // Stay inside the original mask, including on smaller test machines.
+    DWORD_PTR mask=0;
+    for(unsigned i=0;i<unsigned(devices) && process;++i) {
+        mask|=process&(~process+1);
+        process&=process-1;
+    }
     if(!SetProcessAffinityMask(GetCurrentProcess(),mask))
         throw std::runtime_error("Cannot limit the software test process");
     return true;

@@ -8,6 +8,7 @@
 #include "MapPause.h"
 #include "CameraDrive.h"
 #include "ShadowBridge.h"
+#include "VrStage.h"
 #ifdef GW2VR_TEST_HEAD
 #include "HeadView.h"
 #endif
@@ -1118,11 +1119,25 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
 }
 #ifdef GW2VR_TEST_HEAD
 #include "HeadThreadScene.inl"
+#else
+#include "OrderScene.inl"
 #endif
 } // namespace
 
 int main(int argc,char** argv) try {
-    const bool warp=vr::test::software(argc,argv);
+#ifndef GW2VR_TEST_HEAD
+    const bool order=argc>1 && !std::strcmp(argv[argc-1],"--lit-order");
+    if(order) --argc;
+#endif
+    // Both devices submit while a third thread prepares the scene. With a
+    // single processor the highest-priority XR loop can starve the builder
+    // until shutdown, even with a single four-vertex panel.
+#ifdef GW2VR_TEST_HEAD
+    const auto devices=vr::test::Devices::separateWorld;
+#else
+    const auto devices=vr::test::Devices::paired;
+#endif
+    const bool warp=vr::test::software(argc,argv,devices);
     mapIdentity();
     {
         using namespace vr;
@@ -1160,6 +1175,11 @@ int main(int argc,char** argv) try {
 #ifdef GW2VR_TEST_HEAD
     head::run(device.Get(),ctx.Get());
     return 0;
+#else
+    if(order) {
+        orderScene::run(device.Get(),ctx.Get());
+        return 0;
+    }
 #endif
     walkingPosition();
     shadowRenewal();
