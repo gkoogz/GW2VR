@@ -873,7 +873,7 @@ public:
                 double(h.sequence),double(r.tick),double(drive.samples),double(h.rateValid),double(gripping),double(r.moving),
                 h.yaw,h.pitch,h.yawRate,h.pitchRate,drive.origin,deskRate,r.yaw,r.pitch,r.body,footprint.yaw,footprint.pitch,
                 double(x.delay),x.period,x.smoothedDelay,seconds,drive.interval,double(packet.at),packet.yaw,packet.pitch,
-                double(age),drive.captureDelay,d.secant,d.lead,d.pan,d.horizon,d.bound,d.preparation,d.error,d.speed,
+                double(age),drive.captureDelay,d.secant,d.lead,d.pan,d.horizon,d.bound,d.preparation,d.error,d.speed,d.allowance,
                 x.gain,x.coasting,x.pending,double(x.responded),double(motion.dx),double(motion.dy),double(motion.foreign),
                 double(motion.failure!=nullptr)
             });

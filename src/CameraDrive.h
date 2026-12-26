@@ -102,7 +102,7 @@ struct CameraDrive {
     } panVelocity,tiltVelocity;
 #ifdef GW2VR_RIG
     struct Observation {
-        double secant{},lead{},pan{},horizon{},bound{},preparation{},error{},speed{};
+        double secant{},lead{},pan{},horizon{},bound{},preparation{},error{},speed{},allowance{};
     } observation;
 #endif
     bool filtered{};
@@ -569,6 +569,7 @@ struct CameraDrive {
                 lift=std::clamp(tiltVelocity.advance(rise,poseDt,h.pitchRate,horizon),-13*rad,13*rad);
                 panTime=std::max(0.,base-interval+preparation);
 #ifdef GW2VR_RIG
+                observation.allowance=allowance;
                 observation.bound=limit;observation.preparation=preparation;observation.horizon=horizon;
 #endif
             } else {panVelocity={};tiltVelocity={};reserve={};}

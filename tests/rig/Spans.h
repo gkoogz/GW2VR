@@ -74,7 +74,7 @@ struct Steering {
     double at{},inputTime{},stamp{},prediction{},seq{},tick{},sample{},validRate{},grip{},moving{};
     double yaw{},pitch{},rate{},lift{},desk{},deskRate{},camera{},tilt{},body{},sweep{},sweepTilt{};
     double delay{},period{},smooth{},elapsed{},interval{},packet{},packetYaw{},packetPitch{},age{},filteredAge{};
-    double secant{},lead{},pan{},horizon{},bound{},preparation{},error{},speed{};
+    double secant{},lead{},pan{},horizon{},bound{},preparation{},error{},speed{},allowance{};
     double gain{},coast{},pending{},confirmed{},dx{},dy{},foreign{},failed{};
 };
 inline Queue<Steering> steered;
@@ -188,12 +188,12 @@ inline void drain() noexcept {
     static unsigned a=0,b=0,c=0,d=0,e=0;
     static unsigned steeringCount=0;
     write(steered,steeringCount,"steering.csv",
-        "at,inputTime,stamp,prediction,seq,tick,sample,validRate,grip,moving,yaw,pitch,rate,lift,desk,deskRate,camera,tilt,body,sweep,sweepTilt,delay,period,smooth,elapsed,interval,packet,packetYaw,packetPitch,age,filteredAge,secant,lead,pan,horizon,bound,preparation,error,speed,gain,coast,pending,confirmed,dx,dy,foreign,failed,lost",
+        "at,inputTime,stamp,prediction,seq,tick,sample,validRate,grip,moving,yaw,pitch,rate,lift,desk,deskRate,camera,tilt,body,sweep,sweepTilt,delay,period,smooth,elapsed,interval,packet,packetYaw,packetPitch,age,filteredAge,secant,lead,pan,horizon,bound,preparation,error,speed,allowance,gain,coast,pending,confirmed,dx,dy,foreign,failed,lost",
         [](FILE* f,const Steering& r,unsigned lost) {
             for(double v:{r.at,r.inputTime,r.stamp,r.prediction,r.seq,r.tick,r.sample,r.validRate,r.grip,r.moving,
                 r.yaw,r.pitch,r.rate,r.lift,r.desk,r.deskRate,r.camera,r.tilt,r.body,r.sweep,r.sweepTilt,
                 r.delay,r.period,r.smooth,r.elapsed,r.interval,r.packet,r.packetYaw,r.packetPitch,r.age,r.filteredAge,
-                r.secant,r.lead,r.pan,r.horizon,r.bound,r.preparation,r.error,r.speed,
+                r.secant,r.lead,r.pan,r.horizon,r.bound,r.preparation,r.error,r.speed,r.allowance,
                 r.gain,r.coast,r.pending,r.confirmed,r.dx,r.dy,r.foreign,r.failed})
                 std::fprintf(f,"%.12g,",v);
             std::fprintf(f,"%u\n",lost);

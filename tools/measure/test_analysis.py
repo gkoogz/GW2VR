@@ -631,6 +631,33 @@ class TurnVisibility(TestCase):
         np.testing.assert_allclose(check[:, :, 1:], result[:, :, 1:])
         np.testing.assert_array_equal(b.window(10, 50), [1,2])
 
+    def test_steering_turn_window(self):
+        from steering import evaluate, wrap, load
+        np.testing.assert_allclose(np.degrees(wrap(np.radians([358.,-358.]))), [-2.,2.])
+        p = Path(self.tmp.name)/'steering.csv'
+        cols = 'at,inputTime,stamp,prediction,seq,tick,sample,validRate,grip,moving,yaw,pitch,rate,lift,desk,deskRate,camera,tilt,body,sweep,sweepTilt,delay,period,smooth,elapsed,interval,packet,packetYaw,packetPitch,age,filteredAge,secant,lead,pan,horizon,bound,preparation,error,speed,allowance,gain,coast,pending,confirmed,dx,dy,foreign,failed,lost'.split(',')
+        first = {k:0 for k in cols}
+        with p.open('w') as f:
+            print(*cols, file=f, sep=',')
+            for i in range(8):
+                row = first | dict(at=1000+i*11, inputTime=1000+i*11, validRate=1, yaw=3.11,
+                                   rate=-4, packetYaw=-3.11, camera=3.11, speed=(460 if i%2 else 0),
+                                   packet=927+i*11, lead=-.23, bound=.23, allowance=.1)
+                print(*(row[k] for k in cols),file=f,sep=',')
+        a=load(p)
+        result=evaluate(a,1000,1080)
+        self.assertEqual(result['rows'],8)
+        self.assertEqual(result['extended'],4)
+        # Calibration has its own lead. The extended limit is inactive.
+        a['bound'][1]=a['allowance'][1]=0
+        self.assertEqual(evaluate(a,1000,1080)['extended'],3)
+        self.assertAlmostEqual(result['source'],0)
+        self.assertAlmostEqual(result['shown'],np.degrees(2*np.pi-6.22))
+        a['packet']=0
+        self.assertIsNone(evaluate(a,1000,1080)['shown'])
+        with self.assertRaises(ValueError):
+            evaluate(a,2000,2080)
+
     def test_adoption_spans(self):
         from spans import adoptions, scene_cost
         path = Path(self.tmp.name)/'adoptions.csv'

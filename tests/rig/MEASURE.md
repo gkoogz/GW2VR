@@ -164,3 +164,15 @@ Pair rates and scene changes use all submissions in the requested window, includ
 The charged size refers to active plus held resources as accounted by the current policy. It is not a GPU memory reading. Replay draws count calls available after the first suppression pass. Each eye can still reject some later. Edge support is a count of angular opportunities among pairs with over 1% empty and among pairs with over 30 degrees of lag, separately. Record both numerators and denominators.
 
 When present, `adoptions.csv` splits foreground preparation on the same clock. `spans.py` reports the worst of the first 100 scene adoptions and summarizes the complete run. Compare launches separately. A long first use can disappear into the 99th percentile. The splits measure elapsed CPU time, including any waits. They do not measure exclusive GPU work.
+
+## Game camera response
+
+Add `flag steering-times 1` to a development session. Read the resulting file in the same launch as the sight data. Stop the recording with `flag steering-times 0`. A loss counter or a malformed record invalidates the comparison. Use the same windows as the eye analysis.
+
+```sh
+python tools/measure/steering.py SESSION/steering.csv takes/a1.txt takes/b1.txt takes/b2.txt takes/a2.txt --skip-ms 950 --duration-ms 11850 --speed 180
+```
+
+The game can process a command on a repeated headset pose. Count each fresh steering decision only once. Among those decisions faster than the requested threshold, the tool measures signed yaw lag of the live game camera and the last known scene in degrees along the turn. Positive means behind. The last scene must be no more than 160 ms old. The control thread can see a different scene from the one submitted to the display. Use the paired eye measurements to decide whether a change actually helped.
+
+The `at` column shares the eye clock. The two counters `inputTime` and `packet` belong to the same coarse game clock and must only be differenced with each other. The `extended` column counts decisions that actually exceeded the baseline clip, excluding calibration. The `saturated` count covers the absolute count limit only. The adaptive movement and pending-command limits can bind earlier. The file includes angles and counts from the controller, never desktop keys or text.
