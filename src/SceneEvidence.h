@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include "SceneryBudget.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -231,6 +232,7 @@ struct Evidence {
     MotionEvidence motion;
     PartsEvidence parts;
     KeptEvidence kept;
+    HistoryPressure pressure;
     Registration fit;
     TravelEvidence poses;
     PlayerEvidence actor;
@@ -239,6 +241,7 @@ struct Evidence {
     unsigned stationary{},absent{},replayed{};
     unsigned blockViews{},sharper{},fallback{},pressured{};
     void add(const Evidence& e) noexcept {
+        pressure.add(e.pressure);
         motion.add(e.motion);parts.add(e.parts);kept.add(e.kept);fit.travel.add(e.fit.travel);poses.add(e.poses);actor.add(e.actor);inputs.add(e.inputs);
         blockViews+=e.blockViews;sharper+=e.sharper;
         fallback+=e.fallback;pressured+=e.pressured;

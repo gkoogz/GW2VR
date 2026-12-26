@@ -12,7 +12,7 @@ namespace vr {
 // The adapter budget is for this process, not installed video memory.
 struct SessionResources {
     int64_t privateMiB=-1,residentMiB=-1,commitMiB=-1,limitMiB=-1;
-    int64_t localMiB=-1,budgetMiB=-1,handles=-1;
+    int64_t localMiB=-1,budgetMiB=-1,handles=-1,availableMiB=-1;
     HRESULT deviceStatus=E_NOINTERFACE;
 
     static SessionResources read(ID3D11Device* device) noexcept {
@@ -30,6 +30,7 @@ struct SessionResources {
         if(GetPerformanceInfo(&perf,sizeof(perf))) {
             r.commitMiB=int64_t(perf.CommitTotal*perf.PageSize>>20);
             r.limitMiB=int64_t(perf.CommitLimit*perf.PageSize>>20);
+            r.availableMiB=int64_t(perf.PhysicalAvailable*perf.PageSize>>20);
         }
         if(!device) return r;
         r.deviceStatus=device->GetDeviceRemovedReason();

@@ -12,7 +12,7 @@ import re
 import statistics
 
 BEGIN=re.compile(r'Stereo window (\d+)\. Intervals (\d+), fresh (\d+), .*?elapsed ([\d.]+) ms, p95 ([\d.]+) ms, peak ([\d.]+) ms,.*?World age mean ([\d.]+)')
-PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order|Card) (\d+)\. ')
+PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order|Card|Rolling scenery) (\d+)\. ')
 RATE=1000.
 def windows(lines):
     current=None
@@ -104,6 +104,10 @@ def windows(lines):
             read(r'the card waited for us ([\d.]+) / [\d.]+ ms, was busy elsewhere or held back ([\d.]+) / ',
                  'card_wait','card_busy')
             current['card_mix']='Order changed' in tail
+        elif key=='Rolling scenery':
+            read(r'Scenes (\d+), limit MiB (\d+) to (\d+), peak charged MiB (\d+), above 512 on (\d+)\. '
+                 r'Refused slots / records / memory only (\d+)/(\d+)/(\d+)\.',
+                 'scenes','cap_min','cap_max','charge','extended','slots','records','memory')
         elif key=='Image order':
             current['order']=tail.partition(',')[0]
     if current is not None:
@@ -138,6 +142,20 @@ def shared_card_clock(w):
             abs(w.get('card_count',0)-w['pairs'])<=max(2,.05*w['pairs']))
 
 
+def scenery_groups(rows):
+    # Split by actual limit, movement and both sizes. A transition window
+    # or a reader that missed one of the reports cannot count as evidence.
+    groups={}
+    for w in rows:
+        if (not w.get('scenes') or w['focus']!='foreground' or w['seconds']<4.
+                or w['cap_min']!=w['cap_max'] or w['cap_min'] not in (512,768,1024)
+                or w['extended']>w['scenes'] or not w.get('world') or not w.get('eye')):
+            continue
+        k=(w['session'],int(w['eye']),int(w['world']),int(w['adaptive']),movement(w),int(w['cap_min']))
+        groups.setdefault(k,[]).append(w)
+    return groups
+
+
 def report(rows):
     def med(data,key):
         sample=[w[key] for w in data if key in w]
@@ -152,6 +170,14 @@ def report(rows):
         if group:
             print(f'{category:<10} {len(group):4d} '+' '.join(med(group,k) for k in
                 ('game','stereo','fresh','pose','p95','age','pose_age','gpu','light','end')))
+    groups=scenery_groups(rows)
+    if groups:
+        print('Scenery in foreground, steady limit. Refusals count offers, not holes.')
+        print('run display world adaptive activity MiB windows scenes above512 peakMiB slot record memory stereo worlds/s p95 age')
+        for key,group in sorted(groups.items()):
+            totals=[int(sum(w[k] for w in group)) for k in ('scenes','extended','slots','records','memory')]
+            print(*key,len(group),*totals[:2],int(max(w['charge'] for w in group)),*totals[2:],
+                  *(med(group,k) for k in ('stereo','fresh','p95','age')))
     print('By focus state, excluding incomplete boundary windows from each side')
     for state in ('foreground','background','transition'):
         group=[w for w in rows if w['focus']==state]

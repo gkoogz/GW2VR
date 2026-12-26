@@ -28,6 +28,7 @@ struct MenuView {
     bool canRebuild{},canLearn{},learning{};
     bool mouseFilter{true};
     float drift{-1};
+    unsigned scenerySupply{scenery::SceneryBudget::base};
     bool saveError{};
     bool served{};
     bool watching{},surveying{};

@@ -549,6 +549,18 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         note("Fewer holes when you turn. Things that changed meanwhile can show their old state.");
     }
     if(v.trueVr && group("Picture details")) {
+        constexpr const char* capacities[]{"512 MiB","768 MiB","1,024 MiB"};
+        unsigned choice=s.sceneryMiB==1024?2u:s.sceneryMiB==768?1u:0u;
+        if(pick("Scenery limit",choice,capacities,3,"Covers the current scene and saved angles. A higher limit may help when turning quickly. More visible scenery can take longer to draw.")) {
+            s.sceneryMiB=512+256*choice;
+            out.changed=true;
+        }
+        if(v.running>0) {
+            const unsigned active=scenery::SceneryBudget::effective(s.sceneryMiB,v.scenerySupply);
+            if(active<s.sceneryMiB)
+                ImGui::TextWrapped("Using %u MiB until more memory is available.",active);
+            else ImGui::TextDisabled("Active limit %u MiB",active);
+        }
         constexpr const char* details[]{"Low","Adaptive","High"};
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
         out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");

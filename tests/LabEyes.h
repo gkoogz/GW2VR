@@ -50,6 +50,7 @@ inline std::atomic<bool> basicGeometry{};
 inline constexpr unsigned solidSurfaces=3;
 inline std::atomic<bool> recoverSurfaces{true};
 inline std::atomic<bool> smoothCharacters{true}; // fill the time between two poses
+inline std::atomic<unsigned> sceneryLimitMiB{scenery::SceneryBudget::base};
 inline std::atomic<bool> keepScenery{}; // still scenery beyond the game's picture
 #ifdef GW2VR_RIG
 // Rig only: "flag keep-scenery 1" keeps it whatever the setting says. Starts off.
@@ -963,10 +964,11 @@ public:
                         const bool tracking=followAvatar.load() &&
                             (leaving || (!panorama && continuous && rememberTurns));
                         const auto historyAvatar=tracking ? nextPlayer_ : WalkAvatar{};
+                        const unsigned limitMiB=sceneryLimitMiB.load(std::memory_order_relaxed);
                         if(leaving) {
                             // A valid new front is useful even when every side
                             // is over budget, too old or unsuitable for walking.
-                            result->seedWalking(*live_,anchor_,incoming_,nextTime_,historyAvatar);
+                            result->seedWalking(*live_,anchor_,incoming_,nextTime_,historyAvatar,limitMiB);
                             walkAdvance=std::clamp(orbitMetres.load()*closer.load()*.01f,0.f,12.f);
                             recenter();
                             rememberTurns=continuous=true;
@@ -976,12 +978,13 @@ public:
                             resetShadows();
                         } else if(live_ && !panorama && continuous && rememberTurns)
                             result->rollAngles(*live_,anchor_,liveTime_,incoming_,nextTime_,
-                                               tracking ? player_ : WalkAvatar{},historyAvatar,optics_,shading.load()==solidSurfaces);
+                                               tracking ? player_ : WalkAvatar{},historyAvatar,optics_,shading.load()==solidSurfaces,limitMiB);
                         stage(6);
 #ifdef GW2VR_RIG
                         timeline.split(&spans::Adoption::history);
 #endif
                         surveyViews=unsigned(result->rollingSeeds());
+                        lastImport_.evidence.pressure=result->historyAccounting();
                         historyViews=unsigned(result->rollingViews());
                         historyDraws=unsigned(result->rollingDraws());
                         lastImport_.evidence.held=result->heldObjects();

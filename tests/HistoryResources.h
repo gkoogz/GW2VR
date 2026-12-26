@@ -7,12 +7,12 @@
 #include <vector>
 
 namespace vr::switches {
-inline LiveSwitch compactHistory{"compact-history",false};
-inline LiveSwitch shareHistory{"share-history",false};
-inline LiveSwitch sharePages{"share-pages",false};
-inline LiveSwitch shareAngles{"share-angles",false};
+inline LiveSwitch compactHistory{"compact-history"};
+inline LiveSwitch shareHistory{"share-history"};
+inline LiveSwitch sharePages{"share-pages"};
+inline LiveSwitch shareAngles{"share-angles"};
 inline LiveSwitch releaseViewLights{"release-view-lights",false};
-inline LiveSwitch spanHistory{"span-history",false};
+inline LiveSwitch spanHistory{"span-history"};
 }
 
 namespace vr::scenery {

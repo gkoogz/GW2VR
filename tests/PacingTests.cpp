@@ -254,8 +254,13 @@ bool orderTrial() {
     const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
                                              L"-"+std::to_wstring(GetTickCount64()));
     if(!fs::create_directory(work)) return false;
-    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.6.once",used=work/"image-order-0.9.51.6.used";
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.7.once",used=work/"image-order-0.9.51.7.used";
+    // Never pick up an unclaimed marker for a previous version.
+    const auto old=work/"image-order-0.9.51.6.once";
+    std::ofstream(old,std::ios::trunc).close();
     vr::OrderTrial trial;
+    trial.prepare(file);
+    if(trial.claim(true) || !fs::remove(old)) return false;
     trial.prepare(file);
     if(trial.claim(true)) return false;
     std::ofstream(request)<<"not a marker";
