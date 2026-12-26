@@ -171,6 +171,7 @@ struct Target {
         return {read(output.Get(),DXGI_FORMAT_R8G8B8A8_UNORM),read(depth.Get(),DXGI_FORMAT_R32_FLOAT)};
     }
 };
+#include "PackingTests.inl"
 // A narrow source misses the red post after only 63 cm of camera travel.
 // An independent wider view can still see it. A blue live actor crosses
 // each eye, then the source looks back at the post after it was removed.
@@ -1197,6 +1198,11 @@ int main(int argc,char** argv) try {
     check(game.dev.As(&dxgi),"source DXGI device");
     check(dxgi->GetAdapter(&adapter),"source adapter");
     expect(eyes.create(adapter.Get()),"second device unavailable");
+    if(argc==2 && std::string_view(argv[1])=="--packing") {
+        Target output(eyes);
+        packingTrial(eyes,output);
+        return 0;
+    }
     if(argc==2 && std::string_view(argv[1])=="--history") {
         // These cases need no tiled resources.
         Scene scene;
