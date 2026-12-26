@@ -717,6 +717,14 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     set_target_properties(GW2VRDesk PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig")
+    # Separate, opt-in panel for attended recordings. Never part of a package.
+    add_library(GW2VRWalkPanel SHARED EXCLUDE_FROM_ALL tests/rig/WalkPanel.cpp)
+    target_compile_options(GW2VRWalkPanel PRIVATE /W4)
+    target_link_libraries(GW2VRWalkPanel PRIVATE imgui)
+    set_target_properties(GW2VRWalkPanel PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rig")
+    add_executable(RigWalkTests tests/rig/WalkGuardTests.cpp)
+    target_compile_options(RigWalkTests PRIVATE /W4)
+    add_test(NAME RigWalk COMMAND RigWalkTests)
     add_executable(RigBodyTests tests/rig/BodySampleTests.cpp src/Observer.cpp)
     target_include_directories(RigBodyTests PRIVATE src third_party/good_render)
     target_compile_definitions(RigBodyTests PRIVATE GW2VR_RIG)

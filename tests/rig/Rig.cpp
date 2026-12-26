@@ -904,6 +904,11 @@ void work() {
 }
 } // namespace
 
+// Read-only handshake for the optional, separately built Nexus walk panel.
+extern "C" __declspec(dllexport) int GW2VRRigRemainingPairs() noexcept {
+    return std::max(0,take.left.load());
+}
+
 void begin(Log log) {
     if(worker) return;
     logger=log;

@@ -27,6 +27,12 @@ python tools/measure/headset/boundary.py PATH_TO_OUT
 
 Review per-eye brightness changes and edge energy against adjacent pairs at the same size. A new scene is compared with other scene changes. The reader flags missing frames, head movement and mixed orders. Images are compressed and the scene keeps animating. Inspect captures around outliers and do not count a skipped crossing as a success. Disable both controls after testing. The headset add-on contains no such image recorder.
 
+## Optional attended movement check
+
+The standalone rig can use a separate Nexus panel for a short straight or sideways sample. Build the optional `GW2VRWalkPanel` target explicitly. Keep it outside the installer. With the game closed, save the Nexus add-on configuration, then place the panel DLL in the Nexus add-ons folder alongside a standalone test rig installation. Remove that DLL after the test and restore the saved configuration. A normal headset build has no handshake for this panel.
+
+The panel only accepts a click during an exact capture. Check the path first. A click invokes one existing Nexus movement binding for 0.5 or 1.2 seconds. A recording cannot request movement. The panel requires a recent, focused, stationary player on foot in Lion's Arch, outside combat and menus, and an available binding. A rejected or unbound control cannot be counted as walking. Verify displacement with the recorded avatar positions.
+
 ## Recording a motion sequence
 
 See the [measurement guide](../../tools/measure/README.md) for recording commands and analysis. The status file reports outstanding frames and the number saved. A short count means some submissions were lost. Exact takes wait for all issued copies to retire before the next take can start. Stopping a session ends its take. A completed text index appears only after the binary file and index have both closed successfully. Unfinished files are preserved for inspection. Always use a new base name.

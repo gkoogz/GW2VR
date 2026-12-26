@@ -10,6 +10,9 @@
 #include "DrawSurvey.h"
 #include "MumbleCamera.h"
 #include "ViewWatch.h"
+#ifdef GW2VR_SIM_WALK
+#include "rig/WalkGuard.h"
+#endif
 #include "ProbeEyes.h"
 #include "OrbitCapture.h"
 #if defined(GW2VR_SIM_PAN) || defined(GW2VR_SIM_WALK)
@@ -137,34 +140,12 @@ struct Run {
 #ifdef GW2VR_SIM_WALK
     bool panelReady{},haveStart{},armed{},invoked{};
     unsigned sampled{};
-    // Read only the movement and UI state used by this test, via the public
-    // Nexus Mumble link. Never record absolute coordinates or identity.
-    struct Avatar {
-        float xyz[3]{};
-        uint32_t map{},ui{},tick{},pid{};
-        uint8_t mount{};
-        bool read(AddonAPI_t* host) noexcept {
-            auto* m=host->DataLink_Get?static_cast<const std::byte*>(host->DataLink_Get(DL_MUMBLE_LINK)):nullptr;
-            if(!m) return false;
-            constexpr size_t context=1108; // Win64 Mumble::Data::Context
-            std::memcpy(&tick,m+4,4);
-            std::memcpy(xyz,m+8,12);
-            std::memcpy(&map,m+context+28,4);
-            std::memcpy(&ui,m+context+48,4);
-            std::memcpy(&pid,m+context+80,4);
-            std::memcpy(&mount,m+context+84,1);
-            return tick && pid==GetCurrentProcessId() && map==50 &&
-                std::isfinite(xyz[0]) && std::isfinite(xyz[1]) && std::isfinite(xyz[2]);
-        }
-        float moved(const Avatar& b) const noexcept {
-            return std::hypot(xyz[0]-b.xyz[0],xyz[1]-b.xyz[1],xyz[2]-b.xyz[2]);
-        }
-    } startAvatar;
+    using Avatar=trial::Avatar;
+    Avatar startAvatar;
     bool safe(Avatar& avatar) const {
         const auto* l=api->DataLink_Get?static_cast<const NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)):nullptr;
         const auto& io=ImGui::GetIO();
-        return l && l->IsGameplay && avatar.read(api) && !avatar.mount &&
-               (avatar.ui & (1u|8u|16u|32u|64u))==8u && // focused, no map/chat/competitive/combat
+        return l && l->IsGameplay && avatar.read(api) && avatar.onFoot() &&
                !io.WantTextInput && !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.KeySuper;
     }
     good_render::Camera current{},origin{};
