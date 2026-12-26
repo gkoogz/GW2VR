@@ -11,6 +11,9 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#ifdef GW2VR_FIXED_SHADERS
+#include "FixedStereoShaders.h"
+#endif
 
 namespace vr {
 namespace switches {
@@ -302,7 +305,23 @@ private:
                SUCCEEDED(device->CreateShaderResourceView(b.data.Get(),&r,&b.read)) &&
                SUCCEEDED(device->CreateUnorderedAccessView(b.data.Get(),&u,&b.write));
     }
+    // Creation happens on the eye thread the first time a scene has
+    // pose information. Never run the compiler there in a headset build.
+    static Ptr<ID3DBlob> program(const char* entry,const char* profile) noexcept {
+#ifdef GW2VR_FIXED_SHADERS
+        try {return baked::outline(entry,profile);}
+        catch(...) {return {};}
+#else
+        return compile(entry,profile);
+#endif
+    }
+#if defined(GW2VR_BAKE_SHADERS) || defined(GW2VR_TEST_OUTLINE)
+public:
+#endif
+#if !defined(GW2VR_FIXED_SHADERS) || defined(GW2VR_TEST_OUTLINE)
     static Ptr<ID3DBlob> compile(const char* entry,const char* profile) noexcept;
+#endif
+private:
     bool prepare(ID3D11Device* device) noexcept {
         if(!device || broken_==device) return false;
         if(device_.Get()==device) return true;
@@ -311,10 +330,10 @@ private:
         count_=counts;
         broken_=device; // until everything is there
         const auto make=[&](const char* name,Ptr<ID3D11ComputeShader>& cs) {
-            const auto code=compile(name,"cs_5_0");
+            const auto code=program(name,"cs_5_0");
             return code && SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs));
         };
-        const auto v=compile("corner","vs_5_0"),p=compile("draw","ps_5_0");
+        const auto v=program("corner","vs_5_0"),p=program("draw","ps_5_0");
         if(!v || !p || !make("peek",peek_) || !make("measure",measure_) || !make("choose",choose_) || !make("copy",copy_) || !make("spread",spread_) || !make("clear",clear_) || !make("find",find_) ||
            FAILED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&corner_)) ||
            FAILED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&draw_)) ||
@@ -334,6 +353,7 @@ private:
         return true;
     }
 };
+#if !defined(GW2VR_FIXED_SHADERS) || defined(GW2VR_TEST_OUTLINE)
 inline Microsoft::WRL::ComPtr<ID3DBlob> TargetOutline::compile(const char* entry,const char* profile) noexcept {
     static const char code[]=R"hlsl(
 cbuffer Constants:register(b0) {
@@ -628,4 +648,5 @@ float4 draw(float4 pixel:SV_Position):SV_Target {
     }
     return blob;
 }
+#endif
 } // namespace vr
