@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "GeometryPages.h"
 #include <d3d11_1.h>
 #include <map>
@@ -232,6 +233,7 @@ public:
             ++wide_.pageFailure;++rejected_; return;
         }
         c->CopyResource(p.constants.Get(),cb.Get());
+        vr::copies::add(vr::copies::constants,b.ByteWidth);
         auto& identity=ids_.emplace(id,Identity{uint64_t(ids_.size())+1,0}).first->second;
         p.draw.shadowId=identity.id;
         if(!copies) identity.tiles|=tile;

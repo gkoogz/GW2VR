@@ -52,6 +52,21 @@ def summarize(rows):
         return result.getvalue()
 
 class Measure(TestCase):
+    def test_transfer_summary(self):
+        with patch.object(sys,"path",[str(HERE)]+sys.path):
+            from copies import totals,parse
+        samples=['[INFO] Capture copies 1. captured x2, surface span 5.000 ms. geometry 4/20480/2/16384',
+                 'Other timings',
+                 'Capture copies 1. full x1, surface span 1.000 ms. constants 1/16/1/16',
+                 'Capture copies 2. captured x6, surface span 3.000 ms. geometry 6/6144/4/4096']
+        groups=totals(parse(samples))
+        self.assertEqual(groups['captured']['bins']['geometry'],[10,26624,6,20480])
+        self.assertEqual(groups['captured']['span']/groups['captured']['frames'],3.5)
+        self.assertEqual(groups['full']['frames'],1)
+        for bad in ('geometry 3/9/4/9','constants 1/4/1/5','geometry 5/10/0','colour'):
+            with self.assertRaises(ValueError):
+                totals(parse(['Capture copies 1. captured x2, surface span 1.000 ms. '+bad]))
+
     def test_log_focus(self):
         def window(serial):
             return f'Stereo window {serial}. Intervals 210, fresh 56, period 11.11 ms, elapsed 5000.0 ms, p95 24 ms, peak 125.3 ms, World age mean 122.0 peak 210.3 ms.'

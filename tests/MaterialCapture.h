@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "ConstantReadback.h"
 #include "Material.h"
 #include "SceneColorVersions.h"
@@ -340,6 +341,7 @@ private:
         UINT row=0;
         for(UINT face=0;face<6;++face) for(UINT l=0;l<mips;++l) {
             c->CopySubresourceRegion(p.staging.Get(),0,0,row,0,tex.Get(),face*levels+top+l,nullptr);
+            vr::copies::add(vr::copies::materials,uint64_t(cubes::pitch(srv.Format,std::max(1u,side>>l)))*cubes::rows(srv.Format,std::max(1u,side>>l)));
             row+=packed?4*cubes::rows(srv.Format,std::max(1u,side>>l)):std::max(1u,side>>l);
         }
         bytes_+=bytes;overlayBytes_+=bytes;
@@ -381,6 +383,8 @@ private:
             else comparisonUnavailable_=true;
         }
         if(!comparisonFallback_)c->CopyResource(p.staging.Get(),source);
+        // Either the snapshot or the immediate staging copy consumed the original.
+        vr::copies::add(vr::copies::lighting,bytes);
         planes_.push_back(std::move(p));
         comparisonView_=view;comparisonImage_=img;
         bytes_+=bytes;
@@ -511,6 +515,7 @@ private:
                 c->GetDevice(&dev);
                 if(!pool_.texture(dev.Get(),d,size,p.staging)) return {};
                 c->CopySubresourceRegion(p.staging.Get(),0,0,0,0,tex.Get(),level,nullptr);
+                vr::copies::add(vr::copies::materials,size);
             }
         }
         bytes_+=size;
@@ -851,6 +856,7 @@ public:
         }
         for(UINT i=0;i<count;++i) {
             c->CopySubresourceRegion(levels[i].staging.Get(),0,0,0,0,tex.Get(),first+i,nullptr);
+            vr::copies::add(vr::copies::materials,uint64_t(map->mips[i]->pitch)*levels[i].rows);
             planes_.push_back(std::move(levels[i]));
         }
         bytes_+=bytes;positionBytes_+=bytes;positionPlanes_+=count;
@@ -1020,6 +1026,7 @@ public:
             if(!pages || !pages->copy(dev.Get(),c,cb.Get(),d.ByteWidth,pending.ranges[i])) {
                 if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return;
                 c->CopyResource(pending.buffers[i].Get(),cb.Get());
+                vr::copies::add(vr::copies::constants,d.ByteWidth);
             }
         }
         for(UINT slotIndex=0;slotIndex<16;++slotIndex) {
@@ -1121,7 +1128,10 @@ public:
             // A busy keyed mutex only falls back for this capture. The
             // publisher remembers incompatible devices and failed imports.
         }
-        if(!image.light)c->CopyResource(fallback.Get(),comparisonDepth_.original());
+        if(!image.light) {
+            c->CopyResource(fallback.Get(),comparisonDepth_.original());
+            vr::copies::add(vr::copies::lighting,4ull*image.w*image.h);
+        }
     }
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { comparisonFallback_.Reset();blocks_.cancel();normals_.reset(); }

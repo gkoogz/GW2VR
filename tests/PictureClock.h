@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 // Test rig only: time stamps on the graphics card for whole pictures of the
 // game. A span also contains whatever else used the card meanwhile (our own
 // eyes above all) and gaps in which it waited for the game's processor. So the
@@ -36,23 +37,27 @@ private:
         unsigned set{},came{};int kind{};
         LONGLONG issued{};
         bool asked{};
+        copies::Picture transfers;
     };
     std::array<Set,8> sets_;
     Set* now_{};
     unsigned next_{};
     std::array<std::array<std::vector<float>,Marks>,kinds> times_; // [0] whole, then the four pieces
 public:
+    copies::Summary transfers;
     bool running() const noexcept {return now_!=nullptr;}
     bool has(Mark m) const noexcept {return now_ && (now_->set>>m)&1;}
     // A boundary that never came is set together with the next one.
     void stamp(ID3D11DeviceContext* c,Mark m) noexcept {
         if(!now_ || has(m)) return;
         now_->came|=1u<<m;
+        if(m>=Depth) copies::current.surface=m==Depth;
         if(!has(Start)) {LARGE_INTEGER t;QueryPerformanceCounter(&t);now_->issued=t.QuadPart;}
         for(unsigned k=0;k<=unsigned(m);++k) if(!((now_->set>>k)&1)) {c->End(now_->at[k].Get());now_->set|=1u<<k;}
     }
     void open(ID3D11DeviceContext* c,int kind) noexcept {
         auto& q=sets_[next_];
+        if(!now_) copies::current={};
         if(now_ || q.asked) return; // the card is far behind: leave this picture out
         if(!q.frame) {
             Ptr<ID3D11Device> device;c->GetDevice(&device);
@@ -66,11 +71,13 @@ public:
         q.set=q.came=0;q.kind=kind;
         c->Begin(q.frame.Get());
         now_=&q;
+        copies::begin();
     }
     void close(ID3D11DeviceContext* c) noexcept {
         if(!now_) return;
         stamp(c,End);
         c->End(now_->frame.Get());
+        now_->transfers=copies::close();
         now_->asked=true;now_=nullptr;
     }
     void collect(ID3D11DeviceContext* c) noexcept {
@@ -83,6 +90,9 @@ public:
             if(!all) continue;
             q.asked=false;
             if(d.Disjoint || !d.Frequency || t[End]<t[Start]) continue;
+            constexpr auto required=(1u<<Depth)|(1u<<Surface);
+            if((q.came&required)==required && t[Surface]>=t[Depth])
+                transfers.include(q.transfers,q.kind,1000.*double(t[Surface]-t[Depth])/double(d.Frequency));
             if(read) {
                 Result out;
                 std::copy(std::begin(t),std::end(t),out.ticks);

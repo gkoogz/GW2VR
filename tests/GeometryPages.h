@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "Snapshot.h"
 #include "DrawShape.h"
 #include "StagePool.h"
@@ -166,6 +167,7 @@ public:
         for(auto r:{ib,vb,instances}) if(r.bytes) {
             const D3D11_BOX box{r.first,0,0,r.first+r.bytes,1,1};
             ctx->CopySubresourceRegion(page.buffer.Get(),0,at,0,0,r.source,0,&box);
+            vr::copies::add(vr::copies::geometry,r.bytes);
             at+=r.bytes;
             ++stats.streams;
         }

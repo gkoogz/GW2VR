@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "AnimationFrame.h"
 #include "ConstantReadback.h"
 #include "CameraTrack.h"
@@ -317,7 +318,9 @@ class AnimationCapture {
         const D3D11_BOX verts{UINT(vx),0,0,UINT(vx)+row.vertexBytes,1,1};
         const D3D11_BOX indices{UINT(ix),0,0,UINT(ix)+row.indexBytes,1,1};
         c->CopySubresourceRegion(row.geometry.Get(),0,0,0,0,draw.vb,0,&verts);
+        vr::copies::add(vr::copies::geometry,row.vertexBytes);
         c->CopySubresourceRegion(row.geometry.Get(),0,row.vertexBytes,0,0,draw.ib,0,&indices);
+        vr::copies::add(vr::copies::geometry,row.indexBytes);
         p.vertexBytes+=row.vertexBytes;
         return true;
     }

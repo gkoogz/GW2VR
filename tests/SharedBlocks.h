@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "SharedLight.h"
 #include "BlockTicket.h"
 #include "Material.h"
@@ -140,6 +141,7 @@ class BlockPublisher {
             // A render target may be rewritten between consecutive draws
             // using the same SRV. Always issue the copy at this draw.
             ctx->CopySubresourceRegion(atlas.Get(),0,x,y,0,source,0,nullptr);
+            vr::copies::add(vr::copies::materials,uint64_t(t.pitch)*t.h);
             t.blocks=active;t.blockX=x;t.blockY=y;
             fieldX=x+t.w;fieldY=y;nextY=std::max(nextY,y+t.h);
             return true;
@@ -190,6 +192,7 @@ class BlockPublisher {
             // Source is a whole, aligned BC mip. Destination coordinates
             // count UINT texels, one for each source block.
             ctx->CopySubresourceRegion(atlas.Get(),0,row.x,row.y,0,source,level+mip,nullptr);
+            vr::copies::add(vr::copies::materials,uint64_t(w)*h*active->stride);
             row.x+=w;
             return true;
         }

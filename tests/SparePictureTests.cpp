@@ -127,6 +127,39 @@ void onRead(const vr::PictureClock::Result& r) {
     for(unsigned i=1;i<C::Marks;++i) rising&=r.ticks[i]>=r.ticks[i-1];
     ordered+=rising;
 }
+void testCopyCensus() {
+    namespace cc=vr::copies;
+    cc::Summary summary;
+    cc::begin();
+    cc::add(cc::constants,256);
+    summary.include(cc::close(),0,2.);
+    expect(summary.take(1,0).empty(),"Copy census must default off");
+    expect(vr::LiveSwitch::set("copy-census",true),"Copy census unavailable");
+    cc::begin();
+    cc::add(cc::geometry,2048);
+    cc::current.surface=true;
+    cc::add(cc::geometry,8192);
+    cc::add(cc::constants,128);
+    cc::current.surface=false;
+    cc::add(cc::colour,4ull*2560*1440);
+    const auto p=cc::close();
+    summary.include(p,0,4.);
+    summary.include(p,0,6.);
+    summary.include(p,1,1.25);
+    summary.include(p,2,600.);
+    const auto first=summary.take(17,0),second=summary.take(17,1);
+    expect(first.find("17. captured x2, surface span 5.000 ms.")!=std::string::npos &&
+           first.find("geometry 4/20480/2/16384")!=std::string::npos &&
+           first.find("constants 2/256/2/256")!=std::string::npos &&
+           first.find("colour 2/29491200/0/0")!=std::string::npos,
+           "Per-picture and surface copies did not reconcile");
+    expect(second.find("17. full x1, surface span 1.250 ms.")!=std::string::npos &&
+           second.find("constants 1/128/1/128")!=std::string::npos,
+           "Captured and ordinary frames were combined");
+    expect(summary.take(18,0).empty() && !cc::current.active,"Copy totals did not retire");
+    expect(vr::LiveSwitch::set("copy-census",false),"Copy census did not disable");
+    std::puts("PASS: capture transfer census");
+}
 void testParts() {
     Stage s;
     drawsurvey::spare.clock().read=onRead;
@@ -329,7 +362,7 @@ void cost() {
 }
 int main(int argc,char** argv) try {
     if(argc>1 && !std::strcmp(argv[1],"--cost")) {cost();return 0;}
-    testParts();testCover();testLight();testCap();
+    testCopyCensus();testParts();testCover();testLight();testCap();
     std::cout<<"PASS: spare pictures\n";
     return 0;
 } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}

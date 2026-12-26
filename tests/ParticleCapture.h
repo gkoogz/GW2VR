@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "ParticleFrame.h"
 #include "StagePool.h"
 #include "BetweenFrames.h"
@@ -143,10 +144,14 @@ class ParticleCapture {
         r.row={g.token,part,p.bytes,p.bytes+s.size,n,p.constants,p.constants+vc,g.count};
         D3D11_BOX box{s.vertex,0,0,s.vertex+s.size,1,1};
         s.ctx->CopySubresourceRegion(p.geometry.Get(),0,r.row.vertex,0,0,s.vb.Get(),0,&box);
+        vr::copies::add(vr::copies::particles,s.size);
         box.left=s.index;box.right=s.index+2*n;
         s.ctx->CopySubresourceRegion(p.geometry.Get(),0,r.row.index,0,0,s.ib.Get(),0,&box);
+        vr::copies::add(vr::copies::particles,2ull*n);
         s.ctx->CopyResource(r.vs.Get(),s.vs.Get());
+        vr::copies::add(vr::copies::constants,vc);
         s.ctx->CopyResource(r.ps.Get(),s.ps.Get());
+        vr::copies::add(vr::copies::constants,pc);
         p.copies.push_back(std::move(r));
         p.bytes+=total;p.constants+=vc+pc;
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "Bridge.h"
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
@@ -64,6 +65,7 @@ public:
                 ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&from);
                 ctx->CopySubresourceRegion(blocks_.Get(),0,0,0,0,words_.Get(),0,&words);
                 ctx->CopySubresourceRegion(dst,0,0,y,0,blocks_.Get(),0,&blocks);
+                for(int i=0;i<3;++i) vr::copies::add(vr::copies::lighting,8ull*width_*count);
             } else {
                 ctx->CopySubresourceRegion(blocks_.Get(),0,0,0,0,src,0,&from);
                 ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,blocks_.Get(),0,&blocks);
@@ -181,7 +183,10 @@ public:
         // A busy exporter falls back to the ordinary bounded staging path.
         if(mutex_->AcquireSync(key,0)!=S_OK) return {};
         if(requested==DXGI_FORMAT_R32G32_FLOAT) strips_.copy(ctx,surface_.Get(),input,true);
-        else ctx->CopyResource(surface_.Get(),input);
+        else {
+            ctx->CopyResource(surface_.Get(),input);
+            vr::copies::add(vr::copies::lighting,(requested==DXGI_FORMAT_R16_UNORM?2ull:4ull)*desc.Width*desc.Height);
+        }
         if(mutex_->ReleaseSync(1)!=S_OK) { disabled_=true; return {}; }
         active_=next;
         return next;

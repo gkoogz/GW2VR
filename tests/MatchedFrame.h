@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "Bridge.h"
 #include <array>
 
@@ -195,6 +196,7 @@ public:
         if(owner!=device || !color_.enter(device.Get(),d)) return false;
         if(!depth_.enter(device.Get(),d)) {color_.mutex->ReleaseSync(0);return false;}
         ctx->CopyResource(color_.target.Get(),first);
+        vr::copies::add(vr::copies::colour,4ull*d.Width*d.Height);
         return open_=true;
     }
     bool finish(ID3D11DeviceContext* ctx,ID3D11Texture2D* second,FrameInfo info,MatchedFrame& frame) {
@@ -209,6 +211,7 @@ public:
            z.Width!=d.Width || z.Height!=d.Height || z.ArraySize!=1 || z.MipLevels!=1 || z.SampleDesc.Count!=1 ||
            !plain(z.Format) || z.Format!=d.Format) {abandon();return false;}
         ctx->CopyResource(depth_.target.Get(),second);
+        vr::copies::add(vr::copies::colour,4ull*z.Width*z.Height);
         open_=false;
         auto a=color_.mutex->ReleaseSync(1);
         auto b=depth_.mutex->ReleaseSync(1);
@@ -244,7 +247,9 @@ public:
         if(!color_.enter(device.Get(),d)) return false;
         if(!depth_.enter(device.Get(),z)) {color_.mutex->ReleaseSync(0);return false;}
         ctx->CopyResource(color_.target.Get(),color);
+        vr::copies::add(vr::copies::colour,4ull*d.Width*d.Height);
         ctx->CopyResource(depth_.target.Get(),depth);
+        vr::copies::add(colors?vr::copies::colour:vr::copies::depth,4ull*z.Width*z.Height);
         auto a=color_.mutex->ReleaseSync(1);
         auto b=depth_.mutex->ReleaseSync(1);
         if(a!=S_OK || b!=S_OK) return false;

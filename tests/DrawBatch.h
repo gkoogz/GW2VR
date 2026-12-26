@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "GeometryStart.h"
 #include <cstring>
 #include "Snapshot.h"
@@ -605,6 +606,7 @@ class DrawBatch {
             if(!pool.buffer(device.Get(),cbBytes,p.cb) ||
                !pages.stage(ctx,pool,budget,ib,indexSize,vb,instances,p.slice,shape)) return;
             ctx->CopyResource(p.cb.Get(),cb);
+            vr::copies::add(vr::copies::constants,cbBytes);
             p.draw=d;
             pending.push_back(std::move(p));
             elements+=count;
@@ -628,6 +630,7 @@ class DrawBatch {
                 width=d.Width;height=d.Height;
             }
             ctx->CopyResource(staging.Get(),src);
+            vr::copies::add(vr::copies::depth,4ull*d.Width*d.Height);
             copied=true;
         }
         void map(ID3D11DeviceContext* ctx,StagePool& pool,const Calibration& c) {
@@ -1600,6 +1603,7 @@ public:
                 if(FAILED(layer_.result=dev->CreateTexture2D(&d,nullptr,&opaqueColor_))) return;
             }
             ctx->CopyResource(opaqueColor_.Get(),tex.Get());
+            vr::copies::add(vr::copies::colour,4ull*d.Width*d.Height);
             haveOpaque_=true;clearMarks();
             census_.begin(sequence_);
             background_.begin(reinterpret_cast<uintptr_t>(rt));
@@ -2165,6 +2169,7 @@ public:
         if(interval || !vertexReadback_.copy(device.Get(),c,cb.Get(),b.ByteWidth,p.vertex)) {
             if(!staging.buffer(device.Get(),b.ByteWidth,p.b))return;
             c->CopyResource(p.b.Get(),cb.Get());
+            vr::copies::add(vr::copies::constants,b.ByteWidth);
         }
 #ifdef GW2VR_EYE_AUDIT
         if(surfaceOnly) --charge.capacity;
@@ -2269,6 +2274,7 @@ public:
         m.context->GetDevice(&dev);
         if(FAILED(dev->CreateTexture2D(&d,nullptr,&depth_))) { camera_.reset();return; }
         m.context->CopyResource(depth_.Get(),depth.Get());
+        vr::copies::add(vr::copies::depth,4ull*d.Width*d.Height);
     }
     void world(const good_render::Moment& m,const DrawCamera::Ticket& view={}) {
         if(!enabled_ || sealed_ || !camera_ || matched_.color || !m.context || m.map || !m.linear_depth ||

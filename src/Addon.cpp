@@ -741,6 +741,10 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
 #ifdef GW2VR_RIG
             api->Log(LOGL_INFO,title,drawsurvey::spare.report(queryobserver::report()).c_str());
+            for(unsigned kind=0;kind<2;++kind) {
+                const auto copies=drawsurvey::spare.clock().transfers.take(windowStats.serial,kind);
+                if(!copies.empty())api->Log(LOGL_INFO,title,copies.c_str());
+            }
 #endif
             const auto flow=scenePipeline.take();
             std::snprintf(line,sizeof line,"Scene pipeline %u. Slots %u. Captures armed %u, sealed %u, published %u, replaced %u, picked up on signal %u. In flight mean %.2f peak %u. Mean/peak ms draw %.2f/%.2f, GPU %.2f/%.2f, pickup %.2f/%.2f over %u timed, decode %.2f/%.2f, queue %.2f/%.2f, upload %.2f/%.2f, adopt %.2f/%.2f over %u, of that the builder %.2f/%.2f.",

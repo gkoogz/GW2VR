@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "Bridge.h"
 #include <d3d11_2.h>
 #include <dxgi1_2.h>
@@ -193,6 +194,7 @@ private:
         if(owner!=device_) return false;
         const D3D11_BOX box{first,0,0,first+bytes,1,1};
         ctx->CopySubresourceRegion(linear_.Get(),0,at,0,0,source,0,&box);
+        vr::copies::add(vr::copies::streams,bytes);
 #ifdef GW2VR_TEST_STREAM_CANCEL
         if(afterCopy) afterCopy(*this);
 #endif

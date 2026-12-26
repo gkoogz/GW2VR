@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdint>
@@ -54,6 +55,7 @@ public:
         // Null source box copies the ENTIRE binding. Only the staging
         // destination has a byte offset. No shader or IA state changes.
         ctx->CopySubresourceRegion(out.page,0,used_,0,0,source,0,nullptr);
+        vr::copies::add(vr::copies::constants,bytes);
         used_+=(bytes+255u)&~255u;
         return true;
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "rig/CopyCensus.h"
 #include "SharedLight.h"
 #include "../src/ShadowDepth.h"
 #include "../src/LightMemory.h"
@@ -189,6 +190,7 @@ public:
             if(FAILED(device->CreateBuffer(&b,nullptr,staging_.ReleaseAndGetAddressOf()))) return;
         }
         c->CopyResource(staging_.Get(),cb.Get());
+        vr::copies::add(vr::copies::constants,b.ByteWidth);
         width_=w;height_=h;
         destination_=std::move(dst);input_=std::move(source);
         lamps_=others_=0;overflow_=false;
@@ -240,6 +242,7 @@ public:
         }
         if(lamps_>=NormalTicket::recordedLamps) {overflow_=true;return;}
         c->CopySubresourceRegion(lampStage_.Get(),0,lamps_*coneBytes,0,0,cb.Get(),0,nullptr);
+        vr::copies::add(vr::copies::constants,coneBytes);
         cone_[lamps_]=cone;
         sign_[lamps_++]=adds?1.f:-1.f;
     }
