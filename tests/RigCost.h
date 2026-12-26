@@ -1,6 +1,9 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 // Only in the test rig (GW2VR_RIG): what the light costs, written to gpulog.txt
-// and producerlog.txt in scratch/motion. Never waits for the graphics card.
+// and producerlog.txt in the session diagnostic directory. Never waits for the graphics card.
 #ifdef GW2VR_RIG
 #include "../src/LightMemory.h"
 #include "../src/LiveSwitch.h"
@@ -25,13 +28,14 @@ inline uint64_t state() {
 // Every eye pair, summed as long as no switch changes. The first pairs after a
 // change still belong to the state before and are left out.
 inline void pair(float ms) {
+    if(!rigfiles::detail.on()) return;
     static uint64_t key=0;
     static unsigned skip=0,n=0;
     static char off[1024]{};
     static double sum=0,square=0;
     const uint64_t now=state();
     if(now!=key || n>=400) {
-        if(n>=20) if(FILE* f=nullptr;!fopen_s(&f,"D:/GW2VR/Claude/swarm/scratch/motion/gpulog.txt","a") && f) {
+        if(n>=20) if(FILE* f=nullptr;rigfiles::detail.on() && !rigfiles::open(&f,"gpulog.txt",L"a") && f) {
             const double mean=sum/n;
             std::fprintf(f,"%llu pairs %u mean %.4f sd %.4f off %s\n",static_cast<unsigned long long>(GetTickCount64()),n,mean,
                          std::sqrt(std::max(0.,square/n-mean*mean)),off);
@@ -99,7 +103,7 @@ public:
     void frame(unsigned lamps) {
         for(int i=0;i<3;++i) {cpu_[i]+=now_[i];most_[i]=std::max(most_[i],now_[i]);now_[i]=0;}
         if(++frames_<100) return;
-        if(FILE* f=nullptr;!fopen_s(&f,"D:/GW2VR/Claude/swarm/scratch/motion/producerlog.txt","a") && f) {
+        if(FILE* f=nullptr;rigfiles::detail.on() && !rigfiles::open(&f,"producerlog.txt",L"a") && f) {
             std::fprintf(f,"%llu true-light %d lamps %u | microseconds per captured frame on the game's render thread, mean (most): lamp copies %.1f (%.1f), shadow maps %.1f (%.1f), reading back %.1f (%.1f) | on the card for the shadow maps %.1f (%.1f) of %u\n",
                 static_cast<unsigned long long>(GetTickCount64()),int(switches::trueLight.on()),lamps,cpu_[0]/frames_,most_[0],cpu_[1]/frames_,most_[1],cpu_[2]/frames_,most_[2],
                 measured_?gpu_/measured_:0.,gpuMost_,measured_);

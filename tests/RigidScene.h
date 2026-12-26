@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 #include <cstdio>
 #include <share.h>
 #include "../src/LiveSwitch.h"
@@ -260,9 +263,9 @@ struct ViewRegistration {
         }
 #ifdef GW2VR_RIG
         // Rig only: why the comparison with the last scene gives no answer.
-        if(!global) {
+        if(::vr::rigfiles::detail.on() && !global) {
             static FILE* log=nullptr;static unsigned lines=0;
-            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/relative.txt","w",_SH_DENYNO);
+            if(!log) log=::vr::rigfiles::append("relative.txt");
             if(log && ++lines<6000) {
                 std::fprintf(log,"%u votes, %u agree, %u places, programs differ %d, first places",n,agreed,origins,int(diverse));
                 unsigned shown=0;
@@ -406,9 +409,9 @@ struct ViewRegistration {
 #ifdef GW2VR_RIG
         // Rig only: every camera the draws disagree with, taken or refused, with
         // the two reports it should lie between. For scratch/motion/hops.py.
-        if(direct && calibrated && swept && !pose.agrees(reported,.0008f,.02f)) {
+        if(::vr::rigfiles::detail.on() && direct && calibrated && swept && !pose.agrees(reported,.0008f,.02f)) {
             static FILE* log=nullptr;static unsigned lines=0;
-            if(!log) log=_fsopen("D:/GW2VR/Claude/swarm/scratch/motion/hops.txt","w",_SH_DENYNO); // readable while the game runs
+            if(!log) log=::vr::rigfiles::append("hops.txt"); // readable while the game runs
             if(log && lines<20000) {
                 ++lines;
                 const bool sure=switches::longWay.on() && stats.inliers>=24 && radians>.0005f;

@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 // Only in the test rig (GW2VR_RIG). `flag reference-dump 0` writes the pictures
 // one light measurement starts from, once, for study on the desk.
 #ifdef GW2VR_RIG
@@ -14,7 +17,7 @@ namespace switches { inline LiveSwitch referenceDump{"reference-dump"}; } // off
 struct ReferenceDump {
     static void bytes(const char* name,const void* data,size_t size) {
         FILE* f=nullptr;
-        if(!fopen_s(&f,(std::string("D:/GW2VR/Claude/swarm/scratch/motion/light/ref-")+name).c_str(),"wb") && f) {
+        if(!::vr::rigfiles::open(&f,(std::string("light/ref-")+name).c_str(),L"wb") && f) {
             std::fwrite(data,1,size,f);std::fclose(f);
         }
     }
@@ -34,10 +37,10 @@ struct ReferenceDump {
             c->CopyResource(copy.Get(),t.Get());
             D3D11_MAPPED_SUBRESOURCE m{};
             if(FAILED(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m))) continue;
-            const auto file=std::string("D:/GW2VR/Claude/swarm/scratch/motion/light/ref-")+name+".f"+std::to_string(int(d.Format))+"."+
+            const auto file=std::string("light/ref-")+name+".f"+std::to_string(int(d.Format))+"."+
                 std::to_string(d.Width)+"x"+std::to_string(d.Height)+".p"+std::to_string(m.RowPitch)+".raw";
             FILE* f=nullptr;
-            if(!fopen_s(&f,file.c_str(),"wb") && f) {std::fwrite(m.pData,1,size_t(m.RowPitch)*d.Height,f);std::fclose(f);}
+            if(!::vr::rigfiles::open(&f,file.c_str(),L"wb") && f) {std::fwrite(m.pData,1,size_t(m.RowPitch)*d.Height,f);std::fclose(f);}
             c->Unmap(copy.Get(),0);
         }
     }
@@ -55,9 +58,9 @@ struct SkyDump {
         if(!left) left=40;
         using Microsoft::WRL::ComPtr;
         ComPtr<ID3D11Device> device;c->GetDevice(&device);
-        const std::string folder="D:/GW2VR/Claude/swarm/scratch/motion/skydump/"+std::to_string(40-left)+"-";
+        const std::string folder="skydump/"+std::to_string(40-left)+"-";
         FILE* list=nullptr;
-        if(!fopen_s(&list,"D:/GW2VR/Claude/swarm/scratch/motion/skydump/scenes.txt",left==40?"w":"a") && list) {
+        if(!::vr::rigfiles::open(&list,"skydump/scenes.txt",left==40?L"w":L"a") && list) {
             std::fprintf(list,"%d %llu %llu",40-left,static_cast<unsigned long long>(sequence),static_cast<unsigned long long>(ms));
             for(int i=0;i<9;++i) std::fprintf(list," %.5f",camera[i]);
             std::fputc('\n',list);std::fclose(list);
@@ -81,7 +84,7 @@ struct SkyDump {
             if(FAILED(c->Map(copy.Get(),0,D3D11_MAP_READ,0,&m))) continue;
             const auto file=folder+name+".f"+std::to_string(int(d.Format))+"."+std::to_string(d.Width)+"x"+std::to_string(rows)+".p"+std::to_string(m.RowPitch)+".raw";
             FILE* f=nullptr;
-            if(!fopen_s(&f,file.c_str(),"wb") && f) {std::fwrite(m.pData,1,size_t(m.RowPitch)*rows,f);std::fclose(f);}
+            if(!::vr::rigfiles::open(&f,file.c_str(),L"wb") && f) {std::fwrite(m.pData,1,size_t(m.RowPitch)*rows,f);std::fclose(f);}
             c->Unmap(copy.Get(),0);
         }
         if(!--left) LiveSwitch::set("sky-dump",true);

@@ -27,6 +27,14 @@ python tools/measure/headset/boundary.py PATH_TO_OUT
 
 Review per-eye brightness changes and edge energy against adjacent pairs at the same size. A new scene is compared with other scene changes. The reader flags missing frames, head movement and mixed orders. Images are compressed and the scene keeps animating. Inspect captures around outliers and do not count a skipped crossing as a success. Disable both controls after testing. The headset add-on contains no such image recorder.
 
+## Local diagnostics
+
+The rig creates a fresh \`diagnostics/<UTC time>-<pid>\` directory inside its own root per launch. Existing runs are never reopened for output. A collision creates a separate directory. A failed directory creation disables those files. Keep recordings, player data and game captures off the public repository.
+
+* \`flag rig-detail 1\` enables the old per-draw lighting, camera fit and producer logs. They can affect frame time. Leave them off in a comparison.
+* \`flag cast-trace 1\` enables the local position trace near a cast, off by default. The optional \`castframes.txt\` input now belongs in the rig root.
+* Explicit outline, reference, light and sky dumps use the session's \`outline\`, \`light\` and \`skydump\` subdirectories. Like exact recordings, they can use significant space.
+
 ## Optional attended movement check
 
 The standalone rig can use a separate Nexus panel for a short straight or sideways sample. Build the optional `GW2VRWalkPanel` target explicitly. Keep it outside the installer. With the game closed, save the Nexus add-on configuration, then place the panel DLL in the Nexus add-ons folder alongside a standalone test rig installation. Remove that DLL after the test and restore the saved configuration. A normal headset build has no handshake for this panel.

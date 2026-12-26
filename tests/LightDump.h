@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 // Rig only: writes down once how the game lights a frame. Every draw into the
 // light picture with its inputs, for tools outside the game to read.
 #ifdef GW2VR_RIG
@@ -16,7 +19,7 @@ namespace vr {
 namespace switches { inline LiveSwitch lightDump{"light-dump"}; } // off: one dump
 class LightDump {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    static constexpr const char* folder="D:/GW2VR/Claude/swarm/scratch/motion/light/";
+    static constexpr const char* folder="light/";
     FILE* out_{};
     Ptr<ID3D11Resource> target_;
     unsigned draws_{},others_{};
@@ -25,7 +28,7 @@ class LightDump {
     std::unordered_map<ID3D11DeviceChild*,std::vector<uint8_t>> code_;
     static bool save(const std::string& name,const void* data,size_t size) {
         FILE* f=nullptr;
-        if(fopen_s(&f,(folder+name).c_str(),"wb") || !f) return false;
+        if(::vr::rigfiles::open(&f,(folder+name).c_str(),L"wb") || !f) return false;
         std::fwrite(data,1,size,f);std::fclose(f);
         return true;
     }
@@ -99,7 +102,7 @@ public:
         D3D11_BUFFER_DESC bd{};if(ps0) ps0->GetDesc(&bd);
         if(!out_) {
             if(n!=3 || bd.ByteWidth!=896 || !to) return;
-            if(fopen_s(&out_,(std::string(folder)+"draws.txt").c_str(),"w") || !out_) {out_=nullptr;LiveSwitch::set("light-dump",true);return;}
+            if(::vr::rigfiles::open(&out_,(std::string(folder)+"draws.txt").c_str(),L"w") || !out_) {out_=nullptr;LiveSwitch::set("light-dump",true);return;}
             target_=to;draws_=others_=0;
             picture(c,to.Get(),"light-before");
         }

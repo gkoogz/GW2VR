@@ -7,6 +7,7 @@
 #include "BodySample.h"
 #include "DepthCrop.h"
 #include "TakeFiles.h"
+#include "LocalFiles.h"
 #include "host/SystemD3D.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
@@ -926,6 +927,7 @@ void begin(Log log) {
         folder=fs::path(custom)/"GW2VR"/"DeskRig";
     }
     outFolder=folder/"out";
+    (void)vr::rigfiles::session();
     quit=false;
     if(logger) logger("SIMULATED HEADSET (test rig). No OpenXR runtime is used. Control file, status and eye pairs under the rig folder.");
     worker=new std::thread(work);

@@ -1,7 +1,10 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 // Rig only: writes down once how the game makes the outline of the selected
 // target. "flag outline-census 0" records the next whole frame and switches
-// itself back on. Everything goes to D:/GW2VR/Claude/swarm/scratch/outline/<n>:
+// itself back on. Each run has its own outline/<n>:
 //   frame.txt   one line per draw and dispatch up to the finished world, with
 //               its targets, stencil, blending, inputs, and whether the same
 //               mesh was drawn before in this frame ("again=")
@@ -29,7 +32,7 @@ namespace vr {
 namespace switches { inline LiveSwitch outlineCensus{"outline-census"}; } // off: one frame
 class OutlineCensus {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    static constexpr const char* root="D:/GW2VR/Claude/swarm/scratch/outline/";
+    static constexpr const char* root="outline/";
     std::string folder_; // a new number for every record
     static constexpr unsigned mostPictures=32,mostDraws=6000;
     FILE* out_{};
@@ -56,7 +59,7 @@ class OutlineCensus {
     }
     bool save(const std::string& name,const void* data,size_t size) {
         FILE* f=nullptr;
-        if(fopen_s(&f,(folder_+name).c_str(),"wb") || !f) return false;
+        if(::vr::rigfiles::open(&f,(folder_+name).c_str(),L"wb") || !f) return false;
         std::fwrite(data,1,size,f);std::fclose(f);
         return true;
     }
@@ -115,13 +118,12 @@ public:
     void frame(ID3D11DeviceContext* c,LightDump& code) {
         if(out_) {std::fprintf(out_,"the world was not finished in this frame\n");finish(c);return;}
         if(switches::outlineCensus.on()) return;
-        CreateDirectoryA(root,nullptr);
         bool made=false;
         for(int i=1;i<100 && !made;++i) {
             folder_=std::string(root)+std::to_string(i)+"/";
-            made=CreateDirectoryA(folder_.c_str(),nullptr)!=FALSE;
+            made=::vr::rigfiles::directory(folder_);
         }
-        if(!made || fopen_s(&out_,(folder_+"frame.txt").c_str(),"w") || !out_) {
+        if(!made || ::vr::rigfiles::open(&out_,(folder_+"frame.txt").c_str(),L"w") || !out_) {
             out_=nullptr;LiveSwitch::set("outline-census",true);return;
         }
         code_=&code;draws_=moment_=pictures_=0;

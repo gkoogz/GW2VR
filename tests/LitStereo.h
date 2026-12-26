@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_RIG
+#include "rig/LocalFiles.h"
+#endif
 #include "SurfaceDepth.h"
 #include "Bridge.h"
 #include "EyeTiming.h"
@@ -4302,7 +4305,7 @@ private:
            !sample.light || !sample.field.fits(f.lens.tanX,f.lens.tanY) || !(sample.center[3]>0 && sample.center[3]<=1) || !planes_.valid ||
            format(sample.light,f.width,f.height)!=DXGI_FORMAT_B8G8R8A8_UNORM || !prepareTrueLight()) {
 #ifdef GW2VR_RIG
-            if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+            if(auto* log=::vr::rigfiles::append("truelight.txt")) {
                 std::fprintf(log,"%llu NONE: switch %d records %d sun %d lamps %d picture %d planes %d\n",
                     static_cast<unsigned long long>(f.sequence),int(switches::trueLight.on()),int(sample.lamps!=nullptr),
                     int(sample.lamps && sample.lamps->sunKnown),int(sample.lamps && sample.lamps->lampsKnown),int(sample.light!=nullptr),int(planes_.valid));
@@ -4379,7 +4382,7 @@ private:
         true_.used=c;true_.usedLamps=t.lamps;
 #endif
 #ifdef GW2VR_RIG
-        if(auto* log=std::fopen("D:/GW2VR/Claude/swarm/scratch/motion/truelight.txt","a")) {
+        if(auto* log=::vr::rigfiles::append("truelight.txt")) {
             std::fprintf(log,"%llu lamps %zu other %u shadow %d far %d cascades %g ray %.4f %.4f %.4f %.4f colour %.3f\n",
                 static_cast<unsigned long long>(f.sequence),t.lamps.size(),t.otherLamps,int(shadows),int(t.farShadow),cascades,s[55][0],s[55][1],s[55][2],s[55][3],s[54][0]);
             std::fclose(log);
