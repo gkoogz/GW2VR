@@ -1132,7 +1132,12 @@ int main(int argc,char** argv) try {
     // Both devices submit while a third thread prepares the scene. With a
     // single processor the highest-priority XR loop can starve the builder
     // until shutdown, even with a single four-vertex panel.
-    const bool warp=vr::test::software(argc,argv,true);
+#ifdef GW2VR_TEST_HEAD
+    const auto devices=vr::test::Devices::separateWorld;
+#else
+    const auto devices=vr::test::Devices::paired;
+#endif
+    const bool warp=vr::test::software(argc,argv,devices);
     mapIdentity();
     {
         using namespace vr;

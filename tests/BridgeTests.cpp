@@ -416,7 +416,7 @@ void settingsTest() {
 } // namespace
 
 int main(int argc,char** argv) try {
-    const bool warp=vr::test::software(argc,argv,true);
+    const bool warp=vr::test::software(argc,argv,vr::test::Devices::paired);
     {
         using vr::detail::transferPlanes;
         expect(transferPlanes(true,true,false,false).empty(),"Steering locked unchanged UI");

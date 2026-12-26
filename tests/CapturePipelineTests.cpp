@@ -508,7 +508,7 @@ void relayedPose() {
 }
 }
 int main(int argc,char** argv) try {
-    vr::test::software(2,argc>1?argv:new char*[2]{argv[0],const_cast<char*>("--warp")},true);
+    vr::test::software(2,argc>1?argv:new char*[2]{argv[0],const_cast<char*>("--warp")},vr::test::Devices::paired);
     earlyPickup();
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
     lateScene();

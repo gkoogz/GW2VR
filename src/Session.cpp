@@ -1196,6 +1196,7 @@ void Session::start(LUID adapter, const Settings& settings) {
     headSample.invalidate();
     bridge.reset();
     menus.reset();
+    rendererChanged_=false;
     configure(settings);
     {
         std::lock_guard guard(lock_);
@@ -1378,7 +1379,9 @@ void Session::run(LUID adapter) {
                     headFailed(why.c_str());
                     headPriority(5);
                     lab::shown=0;
-                    if(lab::show && !lab::discard)lab::failed=std::max(1u,consumedBatch.load());
+                    // The replacement device has no private scene. Retire
+                    // even a parked capture, without blaming its materials.
+                    if(!lab::discard) rendererChanged_=true;
                 } else try {
                     r.pair=r.world->failed()?nullptr:r.headView.newest(*r.world,r.freshPair);
                 } catch(const std::exception& e) {

@@ -152,18 +152,25 @@ void park(Session& session,World& world) {
 void age(Session& session,World& world) {
     const auto published=GetTickCount64();
     world.scene(session);
-    WorldThread::testDelayMs=700;
+    // Hold the CPU before it queues the completion fence, longer than the
+    // driver's entire timeout. This must not count as a hung graphics card.
+    WorldThread::testDelayMs=2150;
     unsigned most=0;
     waitFor(session,[&] {
         const unsigned started=lab::ageMs,now=lab::steeringAge();
         const auto real=unsigned(GetTickCount64()-published);
         expect(now<=real+50,"Steering uses an age before the scene was made");
         if(lab::ageMs==started && now>started)most=std::max(most,now-started);
+        // The age is only published while the pair is on display. At one
+        // second the headset switches to holding the room and stops steering.
         return most>=400;
     },"The age of the shown scene stood still with the world");
     WorldThread::testDelayMs=0;
     std::printf("A scene grew %u ms older on display within one world pair.\n",most);
     world.scene(session);
+    expect(WorldThread::testLongestDelayMs>=2150,"The intended CPU stall was not exercised");
+    expect(session.status().head.active && !session.status().head.failed,
+           "Slow CPU preparation was mistaken for GPU failure");
 }
 // Pairs overtaken by the next one while the headset thread is held up. The
 // scenes that came in with them must still be reported, each one once.
@@ -317,9 +324,10 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         Sleep(2);
     }
     WorldThread::testFailAt=0;
-    expect(lab::failed!=0 && session.status().head.reason && !session.status().head.active,"The producer was not told");
+    expect(session.takeRendererChange() && !session.takeRendererChange() && !lab::failed &&
+           session.status().head.reason && !session.status().head.active,
+           "Renderer retirement was lost, repeated, or reported as a material failure");
     step("The ordinary renderer takes over");
-    lab::failed=0;
     world.restart(session,true);
     world.scene(session);
     world.scene(session);

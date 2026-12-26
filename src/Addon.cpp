@@ -1018,7 +1018,8 @@ struct Addon {
         // The XR reader can have a valid depth source before it has a
         // native pair. Drive capture from readiness and input from display.
         axis::actions.frame(GetTickCount64());
-        labControl.tick(api,inWorld || (xr.capturing() && labControl.walking()),inWorld && display.worldReady);
+        labControl.tick(api,inWorld || (xr.capturing() && labControl.walking()),inWorld && display.worldReady,
+                        xr.takeRendererChange());
         xr.selectGeometry(labControl.wantsGeometry());
         auto& head=labControl.headInput;
         // Ending a capture must release the drag. On an automatic restart
