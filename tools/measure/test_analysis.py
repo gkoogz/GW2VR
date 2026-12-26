@@ -18,7 +18,7 @@ from body import cloud, compare, locate
 from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
-from session import windows
+from session import windows, report as session_report, shared_card_clock
 from sky_separation import steps, sky_pixels, owners, inspect
 from surface_line import changed as changed_line
 from material_coverage import candidate, read_bank, report as material_report
@@ -188,6 +188,23 @@ class Measure(TestCase):
         self.assertFalse(compare(t,0,2)['checked'].any())
         with self.assertRaises(ValueError):
             compare(t,1,2)
+
+    def test_card_clock(self):
+        w='Stereo window 9. Intervals 400, fresh 106, elapsed 5000 ms, p95 20 ms, peak 30 ms, World age mean 51.0'
+        card=('Card 9. Of each second the game 320 ms, eyes 600, neither 80, over 5.0 s. '
+              'Game pictures 200 at 8.00 ms, longest 12.22. Order early. '
+              'Not measured 0 game pictures, 0 of 400 eye pairs.')
+        rows=list(windows([w,card]))
+        self.assertTrue(shared_card_clock(rows[0]))
+        with redirect_stdout(StringIO()) as out:
+            session_report(rows)
+        self.assertIn('4.00 ms per pair',out.getvalue())
+        self.assertIn('7.50 ms per pair',out.getvalue())
+        for before,after in [('game 320','game 312'),('Card 9.','Card 7.'),('5.0 s','1.0 s'),
+                             ('0 of 400','1 of 400'),('0 of 400','0 of 15'),
+                             ('0 game pictures','3 game pictures'),('Order early','Order changed')]:
+            self.assertFalse(shared_card_clock(next(windows([w,card.replace(before,after)]))))
+        self.assertFalse(shared_card_clock(next(windows([w,'Card 9. No shares: the clocks differ.']))))
 
     def test_log_focus(self):
         def window(serial):

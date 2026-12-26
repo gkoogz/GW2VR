@@ -75,6 +75,19 @@ An attended in-game trial in Lion’s Arch used the same 14.8° simulated head s
 
 A forward outlier occurred when a 79.4 cm advance arrived after the body had already moved. Both the camera and the median joint displacement showed over 43 cm of correction. The original bound rejected both. The next revision allows a larger repayment only on an existing lead, with corroboration, and centres decay across the interval. The 35 cm absolute cap still holds. Test this revision separately from the earlier live table. These runs did not include a simultaneous physical mouse drag or a physical headset.
 
+## Where the GPU time went
+
+`tools/measure/headset/session.py` matches the Card report to the stereo interval by serial number. The report excludes mixed ordering, missing pictures, unmatched sample durations or pair counts, missing clocks and incomplete totals. The tool separates background and foreground windows. The two GPU brackets can overlap, and CardLedger gives the overlap to the eyes. Time outside the brackets is neither a utilization reading nor a direct measurement of streaming cost.
+
+| Plaza run | Comparable foreground windows | Game (ms/pair) | Eyes (ms/pair) | Outside both (ms/pair) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 261/270 | 3.59 | 7.68 | 0.19 |
+| 2 | 111/112 | 3.33 | 7.73 | 0.21 |
+| 3 | 56/57 | 3.70 | 7.21 | 0.29 |
+| 4 | 106/107 | 3.72 | 7.19 | 0.25 |
+
+These are medians of each share normalized by the submission rate in the corresponding five-second window. Each run includes movement and some intentional diagnostic captures. They do not represent a controlled comparison between builds. The original 10–13 ms question remains open for the physical headset. The same division of time can be read from its next session with this instrumentation. The discrepancy did not occur at the same scale in these 60% simulator runs.
+
 ## Loading and transfer costs
 
 The owner of a scene does not need to compile each material layout during play. Two initial scene builds spent 886 and 779 ms in layout preparation out of 988 and 839 ms overall. The builder runs asynchronously. Its duration alone does not measure the time the headset was stalled.
