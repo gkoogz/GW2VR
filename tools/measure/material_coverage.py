@@ -1,6 +1,6 @@
 """Match recorded material signatures against an actual generated program bank.
 
-The report shows the generic TEXCOORD widths that would be worth trying
+The report shows the generic vertex field widths that would be worth trying
 at build time. Only the complete key, including slot and mask, counts as a
 hit. Never copy recorded shader text or buffers into the project.
 """
@@ -17,6 +17,12 @@ def candidate(key):
     fields.pop()
     if not fields or not re.fullmatch(r'SV_Position:float4:\d+:15', fields.pop()):
         return None
+    color = ''
+    if fields:
+        tint = re.fullmatch(r'COLOR0:float([1-4]):0:(\d+)', fields[0])
+        if tint and int(tint[2]) == (1 << int(tint[1])) - 1:
+            color = 'c' + tint[1]
+            fields.pop(0)
     widths = {}
     for field in fields:
         match = re.fullmatch(r'TEXCOORD(\d+):float([1-4]):\d+:\d+', field)
@@ -25,7 +31,7 @@ def candidate(key):
         widths[int(match[1])] = match[2]
     if set(widths) != set(range(len(widths))):
         return None
-    return mode[0] + ''.join(widths[i] for i in range(len(widths)))
+    return mode[0] + color + ''.join(widths[i] for i in range(len(widths)))
 
 
 def read_bank(path):
@@ -50,7 +56,7 @@ def report(path, bank):
     shapes = [candidate(key) for key in misses]
     if misses:
         print(sum(s is None for s in shapes), 'not representable as simple vertex inputs')
-        print('Candidate widths:', ' '.join(sorted(set(filter(None, shapes)))))
+        print('Candidate widths for both modes:', ' '.join(sorted({k[1:] for k in shapes if k})))
     return misses
 
 

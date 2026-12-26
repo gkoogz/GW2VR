@@ -95,7 +95,11 @@ def inspect(path, minimum=12):
     def plane(name):
         return np.fromfile(path/f'00-0-{name}.f32', np.float32)
     depth, effect = (plane(name).reshape(shape) for name in ('depth', 'effect-depth'))
-    z = plane('native-depth').reshape(eye.shape[:2])
+    # Adaptive world detail changes the raster grid without changing the
+    # submitted eye. Project the original rays into each grid independently.
+    raster = path/'00-0-native.ppm'
+    grid = read_image(raster).shape[:2] if raster.exists() else eye.shape[:2]
+    z = plane('native-depth').reshape(grid)
     marks = owners(path, view, depth)
     total = count = aligned = span = 0
     peak = 0.
@@ -111,7 +115,9 @@ def inspect(path, minimum=12):
         span = max(span, np.diff(np.r_[0, np.flatnonzero(breaks)+1, len(x)]).max())
         a, b, m = sky_pixels(view, eye.shape, x+.5-dx, y+.5-dy)
         c, d, n = sky_pixels(view, eye.shape, x+.5+2*dx, y+.5+2*dy)
-        valid = m & n & (z[a, b] == 0) & (z[c, d] == 0)
+        i, j, first = sky_pixels(view, grid, x+.5-dx, y+.5-dy)
+        k, l, second = sky_pixels(view, grid, x+.5+2*dx, y+.5+2*dy)
+        valid = m & n & first & second & (z[i, j] == 0) & (z[k, l] == 0)
         contrast = np.abs(eye[a, b].astype(np.int16)-eye[c, d]).mean(axis=1)
         count += valid.sum()
         aligned += (valid & (contrast >= 6)).sum()

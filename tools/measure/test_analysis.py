@@ -464,6 +464,11 @@ class ReceiverComparison(TestCase):
                 z.tofile(p/f'00-0-{name}.f32')
             (p/'complete').touch()
             self.assertEqual(inspect(p), (12, 12, 10, 10))
+            (p/'00-0-native.ppm').write_bytes(b'P6\n8 6\n255\n'+bytes(8*6*3))
+            with self.assertRaises(ValueError):
+                inspect(p)  # depth and native raster disagree
+            z[::2, ::2].tofile(p/'00-0-native-depth.f32')
+            self.assertEqual(inspect(p), (12, 12, 10, 10))
 
 
 class LineReport(TestCase):
@@ -529,6 +534,10 @@ class MaterialCoverage(TestCase):
         key = 'TEXCOORD1:float3:1:7|TEXCOORD0:float2:0:3|'+end
         self.assertEqual(candidate('history|'+key), 'h23')
         self.assertEqual(candidate('live|'+key), 'l23')
+        tint = 'COLOR0:float3:0:7|TEXCOORD0:float4:1:15|'+end
+        self.assertEqual(candidate('history|'+tint), 'hc34')
+        self.assertIsNone(candidate('live|'+tint.replace(':0:7', ':0:3')))
+        self.assertIsNone(candidate('history|'+tint.replace('COLOR0', 'COLOR1')))
         for k in [key.replace('TEXCOORD1', 'TEXCOORD0'), key.replace('TEXCOORD1', 'TEXCOORD2'),
                   key.replace('TEXCOORD1', 'NORMAL'), key[:-1], key.replace('2:15', '2:3')]:
             self.assertIsNone(candidate('live|'+k))
