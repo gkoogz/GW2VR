@@ -55,6 +55,26 @@ These measurements used GW2 itself with the separate OpenXR simulator. The initi
 * A second 9½-minute run exposed the distinction between world stability and animation. On a straight run, 32 of 178 matched body samples moved together by more than 10 cm and 31 visible-depth changes crossed the threshold. With simulated head motion there were 28 of 181 and 19 respectively. The optional motion smoothing reduced this to 2 of 176 and 4, with the cost of raising mean pose age from about 30 ms to 51 ms. Leave this opt-in. The settings menu in these early movement runs prevented simultaneous native camera steering. Treat those samples as avatar evidence only.
 * The first joint-only experiment improved one straight run with head motion from 21 of 169 matched changes to 4 of 164. The depth measurement fell from 18 to 10. That missed the target of halving both counts. The two tests catch different problems and need separate reports.
 
+## Running while the game camera follows the headset
+
+The reported position can repeat while the pose moves, then jump ahead a second time. The player and the carried equipment have to move as one. Compare matched joint rows in several confirmed player draws and project the common translation on the horizontal direction of actual travel. Independently rotate the old camera arm into the new view and compare the remainder with the same pose change. Ignore zoom and wall motion without movement in the body. Apply one bounded offset to the body, including carried rows from the original game frame. The pose stays on its existing clock. No new frame is queued.
+
+An attended in-game trial in Lion’s Arch used the same 14.8° simulated head sweep for each short movement. The game camera turned 15.7°–20.4° according to the recorded view matrices. The settings panel closed when the click was accepted, so this time the camera really did move. These are independent runs, with other players nearby. The second forward segment was farther along the road. “Draw” counts are synchronous shifts over 10 cm along the path in matched player parts. “Depth” requires agreement across the visible waist, chest and head in the left eye. Reported p95 is of the matched draw shifts. The two counts have different denominators.
+
+| Input | Distance | Draws over 10 cm | Depth jumps over 10 cm | p95 | Mean pose age |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Forward, control | 11.92 m | 37/157 | 28/237 | 20.66 cm | 23.2 ms |
+| Forward, corrected | 11.52 m | 2/162 | 1/225 | 4.30 cm | 23.8 ms |
+| Right, control | 5.49 m | 8/163 | 1/244 | 10.74 cm | 22.9 ms |
+| Right, corrected | 5.49 m | 0/164 | 0/244 | 2.11 cm | 26.3 ms |
+| Left, control | 5.49 m | 6/155 | 0/217 | 10.05 cm | 22.0 ms |
+| Left, corrected | 5.49 m | 0/158 | 0/244 | 2.20 cm | 22.1 ms |
+| Back, control | 3.20 m | 0/162 | 0/244 | 6.32 cm | 23.5 ms |
+| Back, corrected | 3.20 m | 0/163 | 0/244 | 2.30 cm | 24.3 ms |
+| Standing, corrected, 31° sweep | 0.00 m | 0/159 | 0/244 | 0.11 cm | 22.9 ms |
+
+A forward outlier occurred when a 79.4 cm advance arrived after the body had already moved. Both the camera and the median joint displacement showed over 43 cm of correction. The original bound rejected both. The next revision allows a larger repayment only on an existing lead, with corroboration, and centres decay across the interval. The 35 cm absolute cap still holds. Test this revision separately from the earlier live table. These runs did not include a simultaneous physical mouse drag or a physical headset.
+
 ## Loading and transfer costs
 
 The owner of a scene does not need to compile each material layout during play. Two initial scene builds spent 886 and 779 ms in layout preparation out of 988 and 839 ms overall. The builder runs asynchronously. Its duration alone does not measure the time the headset was stalled.
@@ -64,6 +84,10 @@ The owner of a scene does not need to compile each material layout during play. 
 The 119 entries matched all unique layouts observed in one plaza session. `MaterialBankTests --repeat` alternates measurement order and compares each byte of every program to an independently populated dynamic cache, on batch and direct paths, with extra unknown layouts in both modes. Six runs with other checks active took 3.14–4.06 ms for 119 built-in entries and 1493–1922 ms for dynamic compilation. This is an isolated preparation test, not a frame-rate prediction. The table contains 816,232 bytes of programs. Keep it bounded and check real fallback counts before expanding it.
 
 The light transfer also has a smaller staging path. A BC1 block is already eight bytes. Carry those exact bits through a supported shared pair of 32-bit integers, preserving the old path when either device cannot share that format. At 2048 square this halves staging from 8 to 4 MiB. Software and hardware checks compare even non-finite bit patterns. A separate local transfer test measured about 350 to 271 µs. This does not change the original lighting compression or discard any pixels.
+
+In a subsequent 47,840-interval session the first 167-draw build found all 19 requested signatures in the library. Preparation took 1.87 ms and that whole build took 66.74 ms. Other sessions had different draw lists. Over the run, 91 of 110 cache additions were built in. The five most expensive builds after the first spent 158–182 ms on programs. The rig counted 101 intervals over 22.22 ms, including deliberate diagnostic readbacks. The mean interval was 11.22 ms and the mean world age 47.4 ms. A higher submission rate than world rate is normal.
+
+The 19 observed misses bring the next library to 138 synthetic signatures and 944,696 bytes of programs. Rechecking the full reflected keys of this run finds 113/113 in the new bank, versus 94/113 before expansion. Six alternating byte-equality checks took 3.62–5.20 ms for those 138 programs versus 1713–1823 ms when compiled dynamically. These figures cannot guarantee coverage of new content.
 
 ## HUD after a missed display deadline
 
