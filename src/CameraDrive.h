@@ -98,6 +98,11 @@ struct CameraDrive {
             return span*(velocity+.5*acceleration*span);
         }
     } panVelocity,tiltVelocity;
+#ifdef GW2VR_RIG
+    struct Observation {
+        double secant{},lead{},pan{},horizon{},bound{},preparation{},error{},speed{};
+    } observation;
+#endif
     bool filtered{};
     double captureDelay{},poseAge{},interval{};
     struct Axis {
@@ -460,6 +465,9 @@ struct CameraDrive {
     Motion update(const HeadPoseSample& h,uint64_t now,uint32_t tick,double yaw,double pitch,
                   double anchor,double ageMs,double deskRate=0.,double seconds=0.,
                   SceneClock::Sample packet={},StereoFraming::Offset footprint={}) {
+#ifdef GW2VR_RIG
+        observation={};
+#endif
         if(!ready || !h.valid || h.epoch!=epoch || now<h.stamp || now-h.stamp>85 ||
            now<lastAt || now-lastAt>125) return fail("Head tracking interrupted");
         if(!(std::abs(wrap(anchor-origin))<.002) || !(ageMs>=0 && ageMs<=250))
@@ -554,6 +562,9 @@ struct CameraDrive {
                 lead=std::clamp(panVelocity.advance(secant,poseDt,h.yawRate,horizon),-limit,limit);
                 lift=std::clamp(tiltVelocity.advance(rise,poseDt,h.pitchRate,horizon),-13*rad,13*rad);
                 panTime=std::max(0.,base-interval+preparation);
+#ifdef GW2VR_RIG
+                observation.bound=limit;observation.preparation=preparation;observation.horizon=horizon;
+#endif
             } else {panVelocity={};tiltVelocity={};}
             // Body motion changes the desk reference itself. Only aim the
             // game camera ahead of a confirmed turn. Preserve the measured
@@ -563,6 +574,9 @@ struct CameraDrive {
             const double pan=std::clamp(deskRate*std::max(0.,panTime-.5*interval),-20*rad,20*rad);
             target.yawError=wrap(h.yaw+lead+pan-(yaw-origin));
             target.pitch=h.pitch+lift;
+#ifdef GW2VR_RIG
+            observation.secant=secant;observation.lead=lead;observation.pan=pan;
+#endif
         }
         // Apply only to the game camera command. The XR pose, body
         // heading and velocity estimators all stay in their original axes.
@@ -586,6 +600,9 @@ struct CameraDrive {
         const double rate=filtered && std::abs(target.yawError)>6*rad &&
             (x.responded || (x.calibrated && advancing)) ?
             (aligned && std::abs(target.yawError)>15*rad ? 570.:460.):250.;
+#ifdef GW2VR_RIG
+        observation.error=target.yawError;observation.speed=rate;
+#endif
         const int mx=x.command(dx,target.yawError,dt*rate*rad,13.9*rad,filtered,sourceDt);
         const int my=y.command(dy,tilt,dt*150*rad,11.9*rad,filtered,sourceDt);
         if(stalled())

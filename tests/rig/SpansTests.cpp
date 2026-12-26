@@ -9,6 +9,14 @@ using namespace vr::spans;
 #define CHECK(e) do {if(!(e)){std::printf("Failed at line %d\n",__LINE__);return 1;}} while(false)
 int main(){
     CHECK(!enabled.on() && !active);
+    CHECK(!watchDrive.on());
+    Steering aDrive{},seen{};
+    aDrive.seq=935122;aDrive.sample=58;aDrive.camera=-.17;aDrive.lead=.4;aDrive.pending=-.1;
+    CHECK(!steered.pop(seen));
+    steered.push(aDrive);
+    CHECK(steered.pop(seen) && seen.seq==aDrive.seq && seen.sample==58 &&
+          seen.camera==aDrive.camera && seen.lead==aDrive.lead && seen.pending==aDrive.pending);
+    CHECK(!steered.pop(seen) && !steered.lost());
     for(auto side:{512u,1458u,1640u,1822u,3036u}) {
         const rig::Sight sight{side,side-7};
         const auto pitch=side+11; // padding must not enter the right eye

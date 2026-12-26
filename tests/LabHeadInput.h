@@ -5,6 +5,7 @@
 #include "SplitTurn.h"
 #ifdef GW2VR_RIG
 #include "rig/WalkPan.h"
+#include "rig/Spans.h"
 #endif
 #ifdef GW2VR_EYE_AUDIT
 #include "MotionAudit.h"
@@ -861,6 +862,23 @@ public:
         }
         if(facing.independent) checkingSeparation=false;
         const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
+#ifdef GW2VR_RIG
+        // Sample the response before recovery can clear it. Do not do file
+        // IO, acquire the keyboard state or ask the headset for another pose.
+        if(spans::enabled.on() && spans::watchDrive.on()) {
+            const auto& d=drive.observation;
+            const auto& x=drive.x;
+            spans::steered.push({
+                spans::now(),double(now),double(h.stamp),h.displayTimeNs*1.e-6,
+                double(h.sequence),double(r.tick),double(drive.samples),double(h.rateValid),double(gripping),double(r.moving),
+                h.yaw,h.pitch,h.yawRate,h.pitchRate,drive.origin,deskRate,r.yaw,r.pitch,r.body,footprint.yaw,footprint.pitch,
+                double(x.delay),x.period,x.smoothedDelay,seconds,drive.interval,double(packet.at),packet.yaw,packet.pitch,
+                double(age),drive.captureDelay,d.secant,d.lead,d.pan,d.horizon,d.bound,d.preparation,d.error,d.speed,
+                x.gain,x.coasting,x.pending,double(x.responded),double(motion.dx),double(motion.dy),double(motion.foreign),
+                double(motion.failure!=nullptr)
+            });
+        }
+#endif
         captures.foreign+=motion.foreign;
         if(motion.foreign) calibration.stray(stepYaw,stepPitch);
         if(!responding && sentAt && calibration.answered()) {
