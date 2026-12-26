@@ -52,6 +52,30 @@ def summarize(rows):
         return result.getvalue()
 
 class Measure(TestCase):
+    def test_rehearsal_boundaries(self):
+        from boundary import read,metric,eligible
+        from dataclasses import replace
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            lines=[]
+            for i in [1,0]:
+                name='pair-%06d.jpg'%(i+1)
+                (path/name).touch()
+                lines.append(f'{name}  12:00:00.000  frame {123+i}  projection  eye 1822 x 1822  saved 910 x 455  quality 0.85  24000 bytes  head yaw 0.00 pitch 0.00 roll 0.00 pos 0.000 0.000 0.000  clock {59980+i*25}.0 ms  block {i} at {5 if i else 59980}.0 late eyes {2*i} scene 4 world 1822 check 1')
+            (path/'pairs.txt').write_text(chr(10).join(lines))
+            a,b=read(path)
+            self.assertEqual((a.number,a.block,b.block,b.size),(123,0,1,1822))
+            self.assertFalse(eligible(a,b))
+            for changes in (dict(number=125),dict(eyes=1),dict(size=1600),dict(pose=(1,0,0,0,0,0))):
+                self.assertTrue(eligible(a,replace(b,**changes)))
+        x=np.zeros((2,8),np.uint8)
+        y=x.copy()
+        y[:,4:]=255
+        check=metric(x,y)
+        np.testing.assert_allclose(check,[[0,0,0],[255,100,0]])
+        with self.assertRaises(ValueError):
+            metric(x,y[:,1:])
+
     def test_transfer_summary(self):
         with patch.object(sys,"path",[str(HERE)]+sys.path):
             from copies import totals,parse

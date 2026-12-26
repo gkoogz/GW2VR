@@ -114,6 +114,7 @@ struct Meta {
     uint64_t frame{};
     double ms{};
     Drawn drawn;
+    Order order;
     bool exact{};
     double head[6]{};
     Layer layer{};
@@ -154,6 +155,8 @@ struct Capture {
 };
 Capture& capture=*new Capture; // never freed: the game may end at any moment
 std::atomic<int> want{},everyMs{},scalePercent{50};
+std::atomic<bool> watchOrder{};
+thread_local Order order;
 std::atomic<uint64_t> taken{},saved{},dropped{},failed{},busySkips{};
 char lastFile[64]{};
 
@@ -270,11 +273,14 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
         else --take.left;
         return;
     }
-    if(want.load()<=0 || !count || !eyes[0].texture || now<c.nextAt) return;
+    const bool boundary=watchOrder.load() && layer==Projection && count==2 && order.boundary();
+    if(!count || !eyes[0].texture || (!boundary && (want.load()<=0 || now<c.nextAt)))return;
     if(c.broken) {want=0;++failed;return;}
-    const int every=everyMs.load();
-    c.nextAt=every>0?now+every:0;
-    --want;
+    if(!boundary) {
+        const int every=everyMs.load();
+        c.nextAt=every>0?now+every:0;
+        --want;
+    }
     ++taken;
     count=std::min(count,2u);
     D3D11_TEXTURE2D_DESC source{};
@@ -317,7 +323,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     }
     c.context->End(slot->done.Get());
     auto& m=slot->meta;
-    m.exact=false;
+    m={};m.order=order;
     m.frame=frames[1].load()+frames[2].load()+frames[3].load();
     m.ms=now;m.layer=layer;m.eyes=count;m.level=level;
     m.sourceW=eyes[0].width;m.sourceH=eyes[0].height;
@@ -523,10 +529,11 @@ void drain() {
             static const char* layers[]{"empty","one flat screen","flat screen per eye","projection"};
             SYSTEMTIME t{};
             GetLocalTime(&t);
-            std::fprintf(out,"%s  %02u:%02u:%02u.%03u  frame %llu  %s  eye %u x %u  saved %u x %u  quality %.2f  %zu bytes  head yaw %.2f pitch %.2f roll %.2f pos %.3f %.3f %.3f  clock %.1f ms\n",
+            std::fprintf(out,"%s  %02u:%02u:%02u.%03u  frame %llu  %s  eye %u x %u  saved %u x %u  quality %.2f  %zu bytes  head yaw %.2f pitch %.2f roll %.2f pos %.3f %.3f %.3f  clock %.1f ms  block %u at %.1f late eyes %u scene %u world %u check %u\n",
                 name,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,static_cast<unsigned long long>(meta.frame),layers[meta.layer],
                 meta.sourceW,meta.sourceH,width,height,quality,file.size(),meta.head[0],meta.head[1],meta.head[2],
-                meta.head[3],meta.head[4],meta.head[5],meta.ms);
+                meta.head[3],meta.head[4],meta.head[5],meta.ms,meta.order.block,meta.order.ms,
+                meta.order.lateEyes,meta.order.scene,meta.order.worldWidth,unsigned(meta.order.eligible));
             std::fclose(out);
         }
         {std::lock_guard guard(stateLock);strcpy_s(lastFile,name);}
@@ -665,6 +672,11 @@ bool command(const std::vector<std::string>& t) {
         }
         everyMs=every;
         want=int(a);
+        return true;
+    }
+    if(word=="order-snaps") {
+        if(!number(t,i+1,a) || (a!=0 && a!=1)) return false;
+        watchOrder=(a==1);
         return true;
     }
     if(word=="scale") {
@@ -962,8 +974,10 @@ void endFrame(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count) {
     if(now>pace.wakeAt+pace.period) ++late;
     ++frames[layer];
     if(device) snapshot(device,layer,eyes,count,now);
+    order={};
     capture.fresh=false;
 }
+void presented(const Order& sample) {order=sample;}
 void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Drawn& drawn) {
     auto& c=capture;
     c.fresh=false;
@@ -989,6 +1003,7 @@ void eyeDrawn(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* depth,const Dra
     c.fresh=true;
 }
 void sessionClosed() {
+    order={};watchOrder=false;
     std::lock_guard guard(capture.gate);
     releaseSession();
 }

@@ -17,6 +17,16 @@ python tools/measure/copies.py PATH_TO_LOG
 - The measured paths include constants, geometry pages, streamed vertices, particle vertices and indices, materials and mip levels, shared colour, depth and lighting. Block compression is counted at block size. An atlas transfer through three intermediate copies counts three times. Counts exclude the original game's own operations, CPU reads, presentation, eye-side imports, texture allocations and unrelated add-ons.
 - A payload measures what was requested. The driver may compress, pad, cache, defer or stall. The time span also includes scheduling and other GPU work. Test one proposed change at a time under matching load, position, zoom, head motion and eye size. Check both eyes and the original game before claiming an improvement.
 
+## Checking an order change visually
+
+Use one local rig session per folder. With GW2 in front and external panes closed, set `scale 25`, `flag late-alternate 1` and `order-snaps 1`. Keep the head and movement still around a few minute boundaries. The desk rig saves stereo JPEGs within 175 ms on either side of each minute of visible gameplay. A HUD may be visible. It skips background and open external panes for these automatic samples. The file `out/pairs.txt` identifies the submitted frame, world, head pose, size, block time and how many eyes actually acquired late. For timings, run separately with `order-snaps 0`.
+
+```text
+python tools/measure/headset/boundary.py PATH_TO_OUT
+```
+
+Review per-eye brightness changes and edge energy against adjacent pairs at the same size. A new scene is compared with other scene changes. The reader flags missing frames, head movement and mixed orders. Images are compressed and the scene keeps animating. Inspect captures around outliers and do not count a skipped crossing as a success. Disable both controls after testing. The headset add-on contains no such image recorder.
+
 ## Recording a motion sequence
 
 See the [measurement guide](../../tools/measure/README.md) for recording commands and analysis. The status file reports outstanding frames and the number saved. A short count means some submissions were lost. Exact takes wait for all issued copies to retire before the next take can start. Stopping a session ends its take. A completed text index appears only after the binary file and index have both closed successfully. Unfinished files are preserved for inspection. Always use a new base name.

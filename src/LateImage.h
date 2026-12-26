@@ -137,6 +137,10 @@ public:
         late_=want;
         return now_=want;
     }
+#ifdef GW2VR_RIG
+    unsigned rigBlock() const noexcept {return block_;}
+    double rigElapsed() const noexcept {return spent_;}
+#endif
     // The size of the world stays while the new order is on trial.
     bool holdsSize() const noexcept {return now_ && alternating();}
     void size(unsigned width) noexcept {

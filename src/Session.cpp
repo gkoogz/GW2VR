@@ -1213,6 +1213,14 @@ struct Runtime {
         gpuTime.finish(ctx.Get());
         if(ownWorldShown) {
             lateImage.drawn(materialEyes.lateTakes-lateBefore==2);
+#ifdef GW2VR_RIG
+            bool safeOrderSample=switches::lateAlternate.on() && !lab::backgroundGame.load() && !LateImage::failed();
+#ifdef GW2VR_PANES
+            safeOrderSample=safeOrderSample && !paneRoom.drawn();
+#endif
+            rig::presented({lateImage.rigBlock(),unsigned(materialEyes.lateTakes-lateBefore),unsigned(lab::shown.load()),
+                            unsigned(worldSize.eye[0].width),lateImage.rigElapsed(),safeOrderSample});
+#endif
             lateImage.image(projected[0].taken,unsigned(projected[0].rt.size()));
         }
 #endif

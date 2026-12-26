@@ -41,6 +41,18 @@ void sessionClosed(); // before the device goes
 // The left eye of a pair as it was really drawn, on the thread that calls
 // OpenXR, right after the draw: its depth, its place in the frame of the
 // game camera of its scene, that camera, and the number of the scene.
+// Label the submitted result, independently of which order was requested.
+// An opt-in rehearsal can save both eyes on either side of a minute boundary.
+struct Order {
+    unsigned block{},lateEyes{},scene{},worldWidth{};
+    double ms{};
+    bool eligible{};
+    bool boundary() const noexcept {
+        return eligible && ((block && ms<175.) || ms>=59825.);
+    }
+};
+void presented(const Order& sample);
+
 struct Drawn {
     float eye[11]{},camera[11]{};
     unsigned scene{};

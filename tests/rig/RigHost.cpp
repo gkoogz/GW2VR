@@ -6,6 +6,7 @@
 #include "host/Entry.h"
 #include "DepthCrop.h"
 #include "TakeFiles.h"
+#include "Rig.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -19,6 +20,21 @@ namespace fs=std::filesystem;
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr UINT width=1280,height=720;
+bool testOrderBoundary() {
+    rig::Order sample{};
+    sample.ms=59990;
+    if(sample.boundary()) return false;
+    sample.eligible=true;
+    if(!sample.boundary()) return false;
+    sample.ms=5;
+    if(sample.boundary())return false;
+    ++sample.block;
+    if(!sample.boundary())return false;
+    sample.ms=175;
+    if(sample.boundary())return false;
+    sample.ms=59824;
+    return !sample.boundary();
+}
 bool testDepthCrop() {
     rig::CropAxis a;
     if(a.set(0,1,0,1) || a.set(4,0,1,1) || a.set(4,2,2,3) || a.set(4,4,4,1) || a.set(4,4,1,0)) return false;
@@ -79,6 +95,7 @@ size_t pairs(const fs::path& out) {
 
 int wmain(int argc,wchar_t** argv) {
     if(argc<3) {std::puts("RigHost <GW2VRDesk.dll> <work folder> [seconds]");return 2;}
+    if(!testOrderBoundary()) return 1;
     if(!testDepthCrop()) {std::puts("Depth did not follow the colour crop");return 1;}
     std::puts("PASS: off-centre adaptive depth crops with padded rows.");
     const fs::path dll=argv[1];
