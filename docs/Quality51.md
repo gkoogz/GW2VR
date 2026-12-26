@@ -75,6 +75,21 @@ An attended in-game trial in Lion’s Arch used the same 14.8° simulated head s
 
 A forward outlier occurred when a 79.4 cm advance arrived after the body had already moved. Both the camera and the median joint displacement showed over 43 cm of correction. The original bound rejected both. The next revision allows a larger repayment only on an existing lead, with corroboration, and centres decay across the interval. The 35 cm absolute cap still holds. Test this revision separately from the earlier live table. These runs did not include a simultaneous physical mouse drag or a physical headset.
 
+## Independent pan while moving
+
+The next test kept the 14.8° head swing and added a second, reversing movement of the seated view. The pan enters after the physical mouse is read. It goes through the view calculations and camera steering with a real moving character. It does not test grip engagement, button release or how the physical mouse feels. The game camera moved 17.0°–20.8°, and the independent pan measured from the player and observer spanned 32.5°–33.2°. One reference run without the pan reported 0.0° there. These trials used Fixed Mode, with the optional motion smoothing off.
+
+| Input | Distance | Draws over 10 cm | Depth jumps over 10 cm | p95 | Mean pose age |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Forward, control | 11.91 m | 29/154 | 37/226 | 19.10 cm | 21.3 ms |
+| Forward, corrected | 11.92 m | 0/169 | 0/215 | 4.23 cm | 25.1 ms |
+| Back, control | 3.20 m | 0/156 | 0/244 | 6.49 cm | 20.8 ms |
+| Back, corrected | 3.20 m | 0/159 | 0/244 | 2.32 cm | 22.2 ms |
+| Right, control | 5.49 m | 11/167 | 0/238 | 11.69 cm | 22.8 ms |
+| Left, corrected | 5.49 m | 1/166 | 0/220 | 4.49 cm | 23.1 ms |
+
+The strafe comparison here reverses direction. See the previous table for same-direction trials. The threshold counts measure changes between samples. They cannot measure a constant offset or prove an absence of small judder. The left-eye depth probe omits uncertain matches. In particular, 215 samples in the second run is fewer than 226 in the first. Keep both denominators and the independent draw measurements.
+
 ## Where the GPU time went
 
 `tools/measure/headset/session.py` matches the Card report to the stereo interval by serial number. The report excludes mixed ordering, missing pictures, unmatched sample durations or pair counts, missing clocks and incomplete totals. The tool separates background and foreground windows. The two GPU brackets can overlap, and CardLedger gives the overlap to the eyes. Time outside the brackets is neither a utilization reading nor a direct measurement of streaming cost.
@@ -85,6 +100,7 @@ A forward outlier occurred when a 79.4 cm advance arrived after the body had alr
 | 2 | 111/112 | 3.33 | 7.73 | 0.21 |
 | 3 | 56/57 | 3.70 | 7.21 | 0.29 |
 | 4 | 106/107 | 3.72 | 7.19 | 0.25 |
+| 5 | 116/117 | 3.85 | 7.03 | 0.26 |
 
 These are medians of each share normalized by the submission rate in the corresponding five-second window. Each run includes movement and some intentional diagnostic captures. They do not represent a controlled comparison between builds. The original 10–13 ms question remains open for the physical headset. The same division of time can be read from its next session with this instrumentation. The discrepancy did not occur at the same scale in these 60% simulator runs.
 
@@ -119,6 +135,8 @@ python -B tools/measure/team/check-shaders.py --same HEADSET_BUILD RIG_BUILD
 The three failures in the incoming report passed together in a full run after the corrections. That run still had a timeout in the sky tests and one missed player readback deadline. The player check passed on retry. The sky issue led to the color work above. Keep both the first run and retries in the record. Do not use concurrent workloads to estimate game frame rates.
 
 A subsequent complete run at `9b472c1` passed all **199 of 199** tests in 1843.56 seconds. This was before the built-in material library and the optional stride trials. Ten focused checks of the later desk build passed, including the material library, shader linker, pose interpolation, scene recorder, rig host and movement guards. The revised software sky checks retained all motion cases.
+
+At `579354f` the complete Release run passed **200 of 200** in 1769.84 seconds. This includes the 138-entry material bank, the revised stride calculation, the standalone tests and the installer. The fifth plaza run used matching shaders. Its 117 foreground windows gave median rates of 89.98 pairs, 71.75 game frames, 34.18 world updates and 57.59 active pose updates per second. In the six turning windows these were 86.33, 47.29, 24.46 and 45.43. The rig does not include headset transport. New material interfaces still caused long scene builds and the night test revealed a blurred square where a bright sky feature was previously visible.
 
 The normal headset build keeps the existing image order. A developer can request one comparison by putting an empty regular file named `image-order-0.9.51.6.once` beside the active settings **before startup**. The first eligible foreground world renames it to `image-order-0.9.51.6.used`. An existing used marker prevents another claim. The request does not enable screenshots. The rig uses its own control file and ignores this marker.
 
