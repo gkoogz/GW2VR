@@ -5,6 +5,7 @@
 // query without waiting. The game thread only hands over numbers.
 #include "Rig.h"
 #include "DepthCrop.h"
+#include "TakeFiles.h"
 #include "host/SystemD3D.h"
 #include "LiveSwitch.h"
 #include <d3d11.h>
@@ -161,10 +162,9 @@ char lastFile[64]{};
 struct Take {
     std::atomic<int> left{};          // pairs still to copy
     std::atomic<unsigned> x{},y{},w{},h{};
-    std::atomic<bool> done{};         // all copied, the worker writes the file
-    std::string name;                 // worker only from here
+    int requested{};                  // worker only from here
+    std::string name;
     std::vector<std::pair<Meta,std::vector<uint8_t>>> pairs;
-    double lastAt{};
 } take;
 
 unsigned levelFor(int percent) {return percent>=75?0u:percent>=37?1u:percent>=18?2u:3u;}
@@ -182,6 +182,7 @@ void releaseSession() { // gate held
         s.width[0]=s.width[1]=s.height[0]=s.height[1]=0;
     }
     for(int e=0;e<2;++e) {c.mip[e].Reset();c.mipView[e].Reset();c.mipW[e]=c.mipH[e]=0;}
+    if(c.device) take.left=0; // never join two sessions in one take
     c.context.Reset();
     c.adapter.Reset();
     c.device=nullptr;
@@ -231,6 +232,7 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
     if(ready) wake.notify_one();
     const bool fresh=c.fresh;
     c.fresh=false;
+    if(c.broken && take.left.load()>0) take.left=0;
     if(take.left.load()>0 && layer==Projection && count && eyes[0].texture && fresh && c.depth && !c.broken) {
         D3D11_TEXTURE2D_DESC source{},z{};
         eyes[0].texture->GetDesc(&source);
@@ -238,10 +240,10 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
         DepthCrop crop;
         if(!eyes[0].width || !eyes[0].height || eyes[0].x<0 || eyes[0].y<0 ||
            uint64_t(eyes[0].x)+eyes[0].width>source.Width || uint64_t(eyes[0].y)+eyes[0].height>source.Height ||
-           source.SampleDesc.Count!=1) {++failed;return;}
+           source.SampleDesc.Count!=1) {++failed;take.left=0;return;}
         const unsigned x=std::min(take.x.load(),eyes[0].width-1),y=std::min(take.y.load(),eyes[0].height-1);
         if(!crop.x.set(eyes[0].width,z.Width,x,std::min(take.w.load(),eyes[0].width-x)) ||
-           !crop.y.set(eyes[0].height,z.Height,y,std::min(take.h.load(),eyes[0].height-y))) {++failed;return;}
+           !crop.y.set(eyes[0].height,z.Height,y,std::min(take.h.load(),eyes[0].height-y))) {++failed;take.left=0;return;}
         const unsigned w[2]{crop.x.length,crop.x.size},h[2]{crop.y.length,crop.y.size};
         const auto cost=(size_t(w[0])*h[0]+size_t(w[1])*h[1])*4;
         const unsigned pool=unsigned(std::clamp<size_t>((768u<<20)/cost,4,poolLimit));
@@ -264,7 +266,8 @@ void snapshot(ID3D11Device* device,Layer layer,const Eye* eyes,unsigned count,do
             for(int i=0;i<6;++i) m.head[i]=shownHead[i].load();
             slot->state=1;
         }
-        if(--take.left==0) take.done=true;
+        if(c.broken) take.left=0;
+        else --take.left;
         return;
     }
     if(want.load()<=0 || !count || !eyes[0].texture || now<c.nextAt) return;
@@ -464,7 +467,6 @@ void drain() {
             meta.sourceW=meta.sourceW<<16|w[0];meta.sourceH=meta.sourceH<<16|h[0];
             meta.level=format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || format==DXGI_FORMAT_B8G8R8A8_UNORM;
             take.pairs.emplace_back(meta,std::move(raw));
-            take.lastAt=nowMs();
             continue;
         }
         unsigned width=0,height=0;
@@ -537,31 +539,17 @@ void drain() {
 // file with one line of numbers per pair.
 void writeTake() {
     auto& t=take;
-    if(!t.done.load() || t.pairs.empty() || nowMs()-t.lastAt<400) return;
-    t.done=false;
+    if(!t.requested || t.left.load()>0) return;
+    {
+        // A slow readback may still be in flight long after the last frame
+        // arrived. Never mix its data into the next recording.
+        std::lock_guard guard(capture.gate);
+        for(auto& s:capture.slots) if(s.state.load()!=0 && s.meta.exact) return;
+    }
     std::sort(t.pairs.begin(),t.pairs.end(),[](const auto& a,const auto& b){return a.first.frame<b.first.frame;});
-    const fs::path to=folder/"takes";
-    std::error_code ec;
-    fs::create_directories(to,ec);
-    FILE *pixels=nullptr,*text=nullptr;
-    const std::string part=t.name+".part";
-    // Windows holds every cached write while a large copy elsewhere fills
-    // its buffer. Written through, the pictures do not wait for that.
-    auto through=[](const fs::path& name)->FILE* {
-        const HANDLE h=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_FLAG_WRITE_THROUGH,nullptr);
-        if(h==INVALID_HANDLE_VALUE) return nullptr;
-        const int d=_open_osfhandle(reinterpret_cast<intptr_t>(h),0);
-        if(d<0) {CloseHandle(h);return nullptr;}
-        FILE* f=_fdopen(d,"wb");
-        if(!f) _close(d);
-        return f;
-    };
-    pixels=through(to/(t.name+".bin"));
-    text=pixels?through(to/part):nullptr;
-    if(pixels && text) {
-        std::setvbuf(text,nullptr,_IOFBF,1<<18);
+    const bool success=!t.pairs.empty() && saveTake(folder/"takes",t.name,[&](FILE* pixels,FILE* text) {
         for(const auto& [m,raw]:t.pairs) {
-            std::fwrite(raw.data(),1,raw.size(),pixels);
+            if(std::fwrite(raw.data(),1,raw.size(),pixels)!=raw.size())return false;
             std::fprintf(text,"%llu %.3f %u %u %u %u %u %u %u %u",static_cast<unsigned long long>(m.frame),m.ms,m.drawn.scene,
                 m.sourceW&65535,m.sourceH&65535,m.crop.x.first,m.crop.y.first,m.sourceW>>16,m.sourceH>>16,m.level);
             for(double v:m.head) std::fprintf(text," %.5f",v);
@@ -574,10 +562,14 @@ void writeTake() {
             for(float v:m.drawn.motion) std::fprintf(text," %.9g",v);
             std::fputc('\n',text);
         }
-    } else ++failed;
-    if(pixels) std::fclose(pixels);
-    if(text) {std::fclose(text);fs::rename(to/part,to/(t.name+".txt"),ec);}
-    {std::lock_guard guard(stateLock);std::snprintf(lastFile,sizeof lastFile,"%.40s (%zu exact)",t.name.c_str(),t.pairs.size());}
+        return true;
+    });
+    if(!success) ++failed;
+    {
+        std::lock_guard guard(stateLock);
+        std::snprintf(lastFile,sizeof lastFile,"%.30s (%zu/%d %s)",t.name.c_str(),t.pairs.size(),t.requested,success?"exact":"failed");
+    }
+    t.requested=0;
     std::vector<std::pair<Meta,std::vector<uint8_t>>>().swap(t.pairs);
 }
 
@@ -643,7 +635,7 @@ bool command(const std::vector<std::string>& t) {
     if(word=="record") { // record <name> <pairs> <x> <y> <width> <height>
         double n=0,x=0,y=0;
         if(t.size()<i+7 || !number(t,i+2,n) || !number(t,i+3,x) || !number(t,i+4,y) || !number(t,i+5,a) || !number(t,i+6,b)) return false;
-        if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.left.load()>0 || take.done.load()) return false;
+        if(n<1 || n>2400 || x<0 || y<0 || a<16 || b<16 || n*a*b*8>12e9 || take.requested || std::trunc(n)!=n) return false;
         for(const char ch:t[i+1]) if(!std::isalnum(static_cast<unsigned char>(ch)) && ch!='-' && ch!='_') return false;
         if(x>=16384 || y>=16384 || a>16384 || b>16384 || t[i+1].empty()) return false;
         std::error_code ec;
@@ -651,7 +643,8 @@ bool command(const std::vector<std::string>& t) {
             if(fs::exists(folder/"takes"/(t[i+1]+ext),ec) || ec) return false;
         take.name=t[i+1];take.pairs.clear();
         take.x=unsigned(x);take.y=unsigned(y);take.w=unsigned(a);take.h=unsigned(b);
-        take.left=int(n);
+        take.requested=int(n);
+        take.left=take.requested;
         return true;
     }
     if(word=="lean") {
@@ -832,6 +825,7 @@ void writeStatus(double now) {
     add("eye pairs saved %llu, dropped %llu, failed %llu, still wanted %d, in flight %d, scale %d%%, last %s",
         static_cast<unsigned long long>(saved.load()),static_cast<unsigned long long>(dropped.load()),
         static_cast<unsigned long long>(failed.load()),std::max(want.load(),0),flight,scalePercent.load(),*file?file:"none");
+    if(take.requested) add("exact capture %s, %zu received, %d pending of %d",take.name.c_str(),take.pairs.size(),take.left.load(),take.requested);
     add("frames on which the copy queue was busy and nothing was copied or polled: %llu",static_cast<unsigned long long>(busySkips.load()));
     add("control file: read at %s, %u commands applied, %u not understood%s%s",*c.at?c.at:"never",c.applied,c.errors,
         c.errors?": ":"",c.lastError);

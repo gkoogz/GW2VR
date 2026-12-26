@@ -5,6 +5,7 @@
 // With "manual" it only starts VR and runs for the given time, steered by hand through <work>/rig/control.txt.
 #include "host/Entry.h"
 #include "DepthCrop.h"
+#include "TakeFiles.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -48,6 +49,21 @@ std::string slurp(const fs::path& file) {
     text<<in.rdbuf();
     return text.str();
 }
+bool testTakeFiles(const fs::path& root) {
+    auto write=[](FILE* data,FILE* meta) {
+        const char bytes[]={0,'\n',0x1a,'\r','\n'};
+        return std::fwrite(bytes,1,sizeof bytes,data)==sizeof bytes && std::fprintf(meta,"ready\n")==6;
+    };
+    if(!rig::saveTake(root,"ok",write) || slurp(root/"ok.bin")!=std::string("\0\n\x1a\r\n",5) ||
+       slurp(root/"ok.txt")!="ready\n" || fs::exists(root/"ok.part")) return false;
+    if(rig::saveTake(root,"ok",write)) return false;
+    if(rig::saveTake(root,"partial",[](FILE*,FILE*) {return false;}) || fs::exists(root/"partial.txt")) return false;
+    if(rig::saveTake(root,"other",[&](FILE* data,FILE* meta) {
+        std::ofstream(root/"other.txt",std::ios::binary)<<"another writer";
+        return write(data,meta);
+    })) return false;
+    return slurp(root/"other.txt")=="another writer";
+}
 void control(const fs::path& rig,const char* text) {
     std::ofstream(rig/"control.tmp",std::ios::binary)<<text;
     std::error_code ec;
@@ -76,6 +92,8 @@ int wmain(int argc,wchar_t** argv) {
     const fs::path game=work/"game",files=game/"addons"/"GW2VR",rig=work/"rig";
     if(ec || !fs::create_directories(files,ec) || !fs::create_directories(rig,ec)) return 1;
     std::printf("RigHost working folder %s\n",work.u8string().c_str());
+    if(!testTakeFiles(work/"write-check")) return 1;
+    std::puts("PASS: binary takes without partial indexes or overwritten recordings.");
     SetEnvironmentVariableW(L"GW2VR_RIG_DIR",rig.c_str());
     // True VR with a simulated 1822-pixel recommendation at full render scale.
     std::ofstream(files/"settings.ini")<<"gw2vr 4\nmode=2\nautoStart=0\nimmersive=1\nrenderScale=1\nadaptiveWorld=0\nheadThread=0\n";
