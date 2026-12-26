@@ -1,5 +1,7 @@
 # Handover, 25 December 2026, evening
 
+> For work after this snapshot, see the [candidate review and validation steps](docs/Quality51.md).
+
 For the agent who takes over. This file gives the whole picture. The notes of the three helpers (`docs/handover/`) hold the details. Where a number was only calculated or guessed, it says so.
 
 ## 1. Where things stand
