@@ -1073,6 +1073,41 @@ void roughScale() {
 // scene stood beside its place for one picture. The same after a slow frame,
 // when the last report used to be forgotten. A camera beside that way or with
 // another view stays refused.
+// The source camera swept 1.54 m past a wall while the eye stayed within
+// 1 mm. A rigid fit to the two depth buffers found ~31 cm of false travel.
+// Reconstruct the relative poses only, with the game location removed.
+void wallTurn() {
+    const auto camera=orbit(1.33651f,-.05984f);
+    const auto report=Rigid::from(camera);
+    auto drawn=Rigid::from(orbit(1.33651f+.00942f,-.05984f));
+    drawn.p=report.p+Point{.28349f,.09084f,.06694f};
+    const auto from=Rigid::from(orbit(1.33651f+.05312f,-.05986f));
+    WalkAvatar::View last{};
+    (report.p+Point{1.39154f,.44278f,.48800f}).write(last.p);
+    from.z.write(last.forward);from.y.write(last.up);last.valid=true;
+    const OrbitSample arm{13.79f,7.08f,0,true};
+    expect(switches::longWay.on(),"Long camera sweeps disabled in the candidate");
+    for(bool enabled:{false,true}) {
+        LiveSwitch::set("long-way",enabled);
+        Registration evidence{};
+        evidence.inliers=91;
+        auto out=camera;
+        const bool accepted=ViewRegistration::apply(report,drawn,arm,true,true,evidence,out,{},&last);
+        if(!enabled) {
+            expect(!accepted && evidence.refusal==3 && Rigid::from(out).agrees(report,.00001f,.0001f),
+                   "Wall turn no longer reproduces the original no-step refusal");
+            continue;
+        }
+        expect(accepted && evidence.corrected && evidence.behind &&
+               evidence.displacement>.30f && evidence.displacement<.31f &&
+               Rigid::from(out).agrees(drawn,.00001f,.0001f),"31 cm wall-turn shift survived camera registration");
+        // A change in the camera arm alone must never pull the player.
+        expect(Point::read(evidence.pivot).norm2()==0,"Stationary player followed a camera collision");
+        expect(Rigid::from(camera).agrees(report,.00001f,.0001f),"Modified the native camera");
+        std::printf("Wall turn with no player step, 91 votes. Registered %.3f m and %.3f degrees, avatar unchanged.\n",
+                    evidence.displacement,evidence.degrees);
+    }
+}
 void longWay() {
     const auto old=avatar;
     unsigned taken[2]{},cases[2]{},wrong=0,wrongTaken=0;
@@ -1333,7 +1368,7 @@ void doubleReports() {
 }
 int main() try {
     roughScale();
-    testSavedMotion();precision();running();jumping();longWay();doubleReports();travelChecks();circles();conflictedSamples();layerRegistration();
+    testSavedMotion();precision();running();jumping();wallTurn();longWay();doubleReports();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");
 } catch(const std::exception& e) {
