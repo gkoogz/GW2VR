@@ -1,6 +1,6 @@
 #pragma once
 // Test rig only. Producers never write files or wait for a consumer. The
-// rig's disk worker owns both CSVs. All times share the steady clock.
+// rig's disk worker owns the CSVs. All times share the steady clock.
 #ifdef GW2VR_RIG
 #include "LiveSwitch.h"
 #include "LocalFiles.h"
@@ -9,6 +9,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+#include <string>
+#include <unordered_set>
 
 namespace vr::spans {
 inline LiveSwitch enabled{"scene-times",false};
@@ -49,7 +52,7 @@ struct Part {
     void add(double ms) noexcept {++count;total+=ms;longest=std::max(longest,ms);}
 };
 struct Builder {
-    unsigned scene{},draws{},links{};
+    unsigned scene{},draws{},links{},baked{};
     double begin{},end{},program{},buffer{},image{},block{};
     Part prepare,lookup,gs,vs,ps;
 };
@@ -62,6 +65,21 @@ struct Eye {
 inline Queue<Builder> built;
 inline Queue<Eye> shown;
 inline thread_local Builder* active{};
+// Interface only. Neither the program nor any game data is recorded.
+struct Layout {char name[1024]{};unsigned scene{};};
+inline Queue<Layout> interfaces;
+template<class Cache> void observe(const Cache& cache) noexcept {
+    if(!active)return;
+    try {
+        thread_local std::unordered_set<std::string> seen;
+        cache.layoutNames([&](const std::string& k){
+            if(seen.size()>=512 || k.size()>=sizeof(Layout::name) || !seen.emplace(k).second)return;
+            Layout l;l.scene=active->scene;
+            std::memcpy(l.name,k.data(),k.size());
+            interfaces.push(l);
+        });
+    } catch(...) {}
+}
 struct Scope {
     Builder row{};
     Scope(unsigned id,double begin) noexcept {
@@ -108,13 +126,16 @@ void write(Queue<T>& q,unsigned& n,const char* file,const char* heading,F print)
     if(out)std::fclose(out);
 }
 inline void drain() noexcept {
-    static unsigned a=0,b=0;
+    static unsigned a=0,b=0,c=0;
+    write(interfaces,c,"layouts.csv","scene,lost,layout",[](FILE* f,const Layout& l,unsigned lost){
+        std::fprintf(f,"%u,%u,%s\n",l.scene,lost,l.name);
+    });
     write(built,a,"builders.csv",
-        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,lost",
+        "scene,draws,links,begin,end,program,buffer,image,block,prepareN,prepare,preparePeak,lookupN,lookup,lookupPeak,gsN,gs,gsPeak,vsN,vs,vsPeak,psN,ps,psPeak,baked,lost",
         [](FILE* f,const Builder& r,unsigned lost){
             std::fprintf(f,"%u,%u,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",r.scene,r.draws,r.links,r.begin,r.end,r.program,r.buffer,r.image,r.block);
             for(auto& part:{r.prepare,r.lookup,r.gs,r.vs,r.ps})std::fprintf(f,",%u,%.4f,%.4f",part.count,part.total,part.longest);
-            std::fprintf(f,",%u\n",lost);
+            std::fprintf(f,",%u,%u\n",r.baked,lost);
         });
     write(shown,b,"pairs.csv",
         "frame,scene,generation,age,programs,width,end,prediction,wait,start,setup,eyes,submit,flush,acquire,launch,held,fence,decode,queue,upload,build,adopt,lost",

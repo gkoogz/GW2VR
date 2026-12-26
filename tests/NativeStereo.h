@@ -772,8 +772,13 @@ private:
             }
             if(sources.size()>1) {
 #ifdef GW2VR_RIG
+                const auto builtIn=links_->builtIn();
                 const auto added=spans::measure(&spans::Builder::prepare,[&] {return links_->prepare(sources);});
-                if(spans::active) spans::active->links+=unsigned(added);
+                if(spans::active) {
+                    spans::active->links+=unsigned(added);
+                    spans::active->baked+=unsigned(links_->builtIn()-builtIn);
+                }
+                if(added)spans::observe(*links_);
 #else
                 links_->prepare(sources);
 #endif
@@ -788,8 +793,14 @@ private:
             auto create=[&]{check(device_->CreateGeometryShader(link.bytecode->GetBufferPointer(),
                                                 link.bytecode->GetBufferSize(),nullptr,&stage));};
 #ifdef GW2VR_RIG
+            const auto initial=links_->layouts(),builtIn=links_->builtIn();
             if(spans::measure(&spans::Builder::lookup,acquire))
                 spans::measure(&spans::Builder::gs,create);
+            if(spans::active && links_->layouts()!=initial) {
+                spans::active->links+=unsigned(links_->layouts()-initial);
+                spans::active->baked+=unsigned(links_->builtIn()-builtIn);
+                spans::observe(*links_);
+            }
 #else
             if(acquire())create();
 #endif

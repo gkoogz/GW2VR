@@ -77,6 +77,12 @@ def report(path, threshold=22.22):
     print(f'{len(intervals)} comparable of {len(pairs)-1} intervals, {len(slow)} over {threshold:.2f} ms.')
     describe(intervals, 'step wait setup eyes flush acquire launch submit age')
     print(f"{len(jobs)} builds, {sum(b['links']>0 for b in jobs)} prepared new layouts.")
+    if 'baked' in jobs[0]:
+        baked = sum(b['baked'] for b in jobs)
+        total = sum(b['links'] for b in jobs)
+        if any(b['baked'] > b['links'] for b in jobs):
+            raise ValueError('Built-in count exceeds total layout additions')
+        print(f"{baked:.0f} built-in, {total-baked:.0f} dynamic additions to scene caches.")
     describe(jobs, 'length program prepare lookup gs vs ps buffer image block')
     common = list(groups(slow, jobs))
     print(f"Overlapping a build {sum(bool(g) for _,g in common)}, "

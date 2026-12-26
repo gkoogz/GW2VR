@@ -5289,6 +5289,11 @@ public:
     // Borrowed only immediately after finishEye succeeds, on the same
     // private context. There is no additional eye image allocation or copy.
     const LightArchive& lightObservations() const noexcept {return archive_;}
+#ifdef GW2VR_RIG
+    ID3D11ShaderResourceView* measuredSky(bool times) const noexcept {
+        return dome_.filtered ? (times ? dome_.moments.Get() : dome_.radiance.Get()) : nullptr;
+    }
+#endif
     ID3D11ShaderResourceView* preGradeEye() const noexcept {return materialSRV_.Get();}
     // The neutral material scratch is no longer needed after late shading.
     // Its sRGB SRV supplies this eye's linear image, including refraction.

@@ -1,3 +1,4 @@
+#define GW2VR_TEST_SKY_RECORDER 1
 #include "SceneRecord.h"
 #include <stdexcept>
 #include <cstdio>
@@ -65,6 +66,25 @@ int main() try {
     r.copy(ctx.Get(),left.Get(),"native",true);
     auto reduced=tex(DXGI_FORMAT_R8G8B8A8_UNORM,0xff00ff00u,9);
     r.copy(ctx.Get(),reduced.Get(),"composed");
+    // A different value per face and mip catches swapped faces and
+    // mismatched subresource indexing. No pixels may be uninitialised.
+    for(bool time:{true,false}) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=256;d.MipLevels=9;d.ArraySize=6;d.SampleDesc.Count=1;
+        d.Format=time?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT;
+        d.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> t;ComPtr<ID3D11ShaderResourceView> view;
+        expect(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&t)) &&
+               SUCCEEDED(dev->CreateShaderResourceView(t.Get(),nullptr,&view)),"Test sky");
+        for(unsigned level=3;level<=5;++level)for(unsigned face=0;face<6;++face) {
+            const auto w=256>>level;
+            const UINT pitch=w*(time?16:8);
+            std::vector<uint8_t> values(size_t(w)*pitch,uint8_t(level*8+face));
+            ctx->UpdateSubresource(t.Get(),D3D11CalcSubresource(level,face,d.MipLevels),nullptr,values.data(),pitch,0);
+        }
+        r.sky(ctx.Get(),view.Get(),!time); // reject wrong format
+        r.sky(ctx.Get(),view.Get(),time);
+    }
     r.end(ctx.Get(),left.Get(),0);
     begin(1,1010);r.end(ctx.Get(),right.Get(),1);
     ctx->Flush();
@@ -86,6 +106,14 @@ int main() try {
            matches("00-0-world.ppm",0x12,0x34,0x56) && matches("00-0-clean.ppm",0x45,0x67,0x89) &&
            matches("00-0-composed.ppm",0,255,0,9) &&
            matches("00-0-final.ppm",255,0,0) && matches("00-1-final.ppm",0,0,255),"Channel or surface mismatch");
+    for(bool time:{true,false})for(unsigned level=3;level<=5;++level) {
+        auto name=std::string(time?"sky-age-":"sky-light-")+std::to_string(level)+(time?".f32":".f16");
+        std::ifstream in(output/name,std::ios::binary);
+        const auto side=256u>>level;
+        for(unsigned face=0;face<6;++face)for(unsigned n=0;n<side*side*(time?16u:8u);++n)
+            expect(in.get()==int(level*8+face),"Sky subresource changed");
+        expect(in.get()==EOF,"Sky staging padding");
+    }
     arm("pair",4000);
     light.info.capturedMs=4001;
     begin(0,4010);r.end(ctx.Get(),left.Get(),0);

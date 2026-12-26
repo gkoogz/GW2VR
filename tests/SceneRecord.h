@@ -213,6 +213,44 @@ public:
                                               d.Width,d.Height,stride,color,bgr,{}});
         } catch(...) {abort();}
     }
+#if defined(GW2VR_RIG) || defined(GW2VR_TEST_SKY_RECORDER)
+    // Rig only. Pack the six real faces of each coarse level into one
+    // staging plane. These are the actual filtered weights, colour sums,
+    // and moments used by angularSky, before any headset overlays.
+    void sky(ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* view,bool times) noexcept {
+        if(!active() || index_ || !view || !ctx) return;
+        try {
+            ComPtr<ID3D11Resource> r;
+            ComPtr<ID3D11Texture2D> t;
+            view->GetResource(&r);
+            if(!r || FAILED(r.As(&t)))return;
+            D3D11_TEXTURE2D_DESC desc{};t->GetDesc(&desc);
+            const auto format=times?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R16G16B16A16_FLOAT;
+            if(desc.Format!=format || !(desc.MiscFlags&D3D11_RESOURCE_MISC_TEXTURECUBE) ||
+               desc.Width!=256 || desc.Height!=256 || desc.MipLevels<=5 ||
+               desc.ArraySize!=6 || desc.SampleDesc.Count!=1)return;
+            ComPtr<ID3D11Device> dev;ctx->GetDevice(&dev);
+            for(unsigned level:{3u,4u,5u}) {
+                const UINT side=desc.Width>>level;
+                const UINT stride=side*(times?16:8);
+                const size_t bytes=size_t(stride)*side*6;
+                if(bytes>Requests::limit-total_ || stage_.size()>=22) return;
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width=side;d.Height=side*6;d.Format=format;
+                d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+                d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+                ComPtr<ID3D11Texture2D> cpu;
+                if(!dev || FAILED(dev->CreateTexture2D(&d,nullptr,&cpu)))return;
+                for(unsigned face=0;face<6;++face)
+                    ctx->CopySubresourceRegion(cpu.Get(),0,0,face*side,0,t.Get(),
+                        D3D11CalcSubresource(level,face,desc.MipLevels),nullptr);
+                stage_.push_back(std::move(cpu));total_+=bytes;
+                auto name=std::string(times?"sky-age-":"sky-light-")+std::to_string(level)+(times?".f32":".f16");
+                owner_->packet.planes.push_back({name,d.Width,d.Height,stride,false,false,{}});
+            }
+        } catch(...) {abort();}
+    }
+#endif
     void begin(ID3D11DeviceContext* ctx,const std::shared_ptr<Requests>& requests,
                const Sample& light,const Eye& eye,unsigned i,bool eligible,unsigned path,uint64_t now) noexcept {
         if(!ctx || !requests || i>1) {abort();return;}
