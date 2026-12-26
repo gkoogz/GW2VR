@@ -943,7 +943,7 @@ public:
                             resetShadows();
                         } else if(live_ && !panorama && continuous && rememberTurns)
                             result->rollAngles(*live_,anchor_,liveTime_,incoming_,nextTime_,
-                                               tracking ? player_ : WalkAvatar{},historyAvatar,optics_);
+                                               tracking ? player_ : WalkAvatar{},historyAvatar,optics_,shading.load()==solidSurfaces);
                         stage(6);
                         surveyViews=unsigned(result->rollingSeeds());
                         historyViews=unsigned(result->rollingViews());

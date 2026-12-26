@@ -160,12 +160,12 @@ struct Target {
         return pixels;
     }
     Image render(NativeStereo& renderer,float offset,bool untextured=false,bool reuse=true,
-                 bool overlays=false,bool merged=true,bool rear=false,float tangent=0) {
+                 bool overlays=false,bool merged=true,bool rear=false,float tangent=0,NeutralLight* replacement=nullptr) {
         Eye pose;
         pose.position[0]=offset;
         if(rear) {pose.orientation[1]=1;pose.orientation[3]=0;}
         if(tangent>0) {pose.left=-tangent;pose.right=tangent;}
-        renderer.draw(eye.ctx.Get(),view.Get(),extent,extent,pose,untextured,reuse,overlays,merged);
+        renderer.draw(eye.ctx.Get(),view.Get(),extent,extent,pose,untextured,reuse,overlays,merged,replacement);
         ComPtr<ID3D11Resource> depth;
         renderer.depthView()->GetResource(&depth);
         return {read(output.Get(),DXGI_FORMAT_R8G8B8A8_UNORM),read(depth.Get(),DXGI_FORMAT_R32_FLOAT)};
@@ -713,6 +713,75 @@ void compareImageHistory(Device& eyes,Target& target,const Scene& pristine) {
     vr::LiveSwitch::set("share-pages",pages);
     std::puts("PASS: retained buffers and textures keep the wall, release the overlay and preserve both eyes.");
 }
+void compareReplacedLights(Device& eyes,Target& target,const Scene& pristine) {
+    auto camera=[](float z) {
+        good_render::Camera c{}; c.front[2]=c.up[1]=1; c.position[2]=z; return c;
+    };
+    const auto compact=switches::compactHistory.on(),release=switches::releaseViewLights.on();
+    constexpr unsigned bytes=512u*512*4;
+    Scene walls=pristine;
+    auto& m=walls.draws[0].material;
+    m=std::make_shared<Material>(*m);
+    m->program=std::make_shared<PixelProgram>(*m->program);
+    m->program->textures=1|(1u<<14)|(1u<<13);
+    m->program->code=compile(R"(
+        Texture2D<float4> palette:register(t0);
+        Texture2D<float4> light:register(t14);
+        Texture2D<float4> other:register(t13);
+        SamplerState pointFilter:register(s0);
+        float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            float a=light.Load(int3(16,10,0)).r, b=other.Load(int3(10,16,0)).r;
+            return a>.11 && a<.2 && b>.11 && b<.2 ? palette.Sample(pointFilter,uv):float4(0,0,0,1);
+        })","ps_5_0");
+    m->viewLight13=m->viewLight14=true;
+    for(unsigned i:{13u,14u}) {
+        auto& z=*(m->textures[i]=std::make_shared<TransientImage>());
+        z.w=z.h=512;z.pitch=4*z.w;z.format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        z.pixels.assign(bytes,i==13?255:4);
+    }
+    SurfaceMesh blue,wall;
+    blue.parts.push_back(pristine.mesh.parts[2]);
+    wall.parts.push_back(pristine.mesh.parts[0]);
+    std::array<Image,2> reference;
+    for(unsigned pass:{0u,1u,2u,3u}) {
+        const bool replaced=pass==1,shared=pass==3;
+        LiveSwitch::set("compact-history",true);
+        LiveSwitch::set("release-view-lights",pass!=0);
+        // A surface can also use a light through a normal image slot.
+        // Retire only a resource that is no longer read by any slot.
+        if(shared) {
+            m->program->textures|=1u<<7;
+            m->textures[7]=m->textures[14];
+        }
+        NativeStereo prior,live;
+        prior.init(eyes.dev.Get(),walls.draws,wall,{},false);
+        const auto gross=prior.primaryBytes();
+        expect(prior.count()==1 && gross>=bytes*2,"Light fixture");
+        live.init(eyes.dev.Get(),pristine.draws,blue,{},false);
+        expect(live.rollAngles(prior,camera(0),1000,camera(5.5f),1100,{},{},{},pass!=2),
+               "Historical light setup");
+        const auto freed=bytes*(shared ? 1u : (replaced?2u:0u));
+        expect(live.rollingBytes()==gross-freed,"Wrong replacement charge or aliased texture dropped");
+        NeutralLight neutral;
+        for(size_t eye=0;eye<2;++eye) {
+            auto img=target.render(live,eye?.032f:-.032f,false,true,true,true,true,0,&neutral);
+            expect(std::count(img.color.begin(),img.color.end(),colors[0])>100,"Neutral light bind missing");
+            if(!pass) reference[eye]=std::move(img);
+            else expect(img.color==reference[eye].color && img.depth==reference[eye].depth,
+                        "Releasing replaced lights changed pixels");
+        }
+        if(replaced) {
+            NativeStereo changed;
+            changed.init(eyes.dev.Get(),pristine.draws,blue,{},false);
+            changed.rollAngles(live,camera(5.5f),1100,camera(6),1200);
+            expect(!changed.rollingDraws(),"Released lighting reused in original shade mode");
+        }
+    }
+    LiveSwitch::set("compact-history",compact);
+    LiveSwitch::set("release-view-lights",release);
+    std::puts("PASS: only replaced lights retired, protected aliases, both eyes identical.");
+}
+
 void compareHistory(Device& source,Device& eyes,Target& target,Scene scene) {
     auto camera=[](float metres,float yaw=0.f) {
         good_render::Camera c{};
@@ -1306,6 +1375,7 @@ int main(int argc,char** argv) try {
         Scene scene;
         Target output(eyes);
         compareImageHistory(eyes,output,scene);
+        compareReplacedLights(eyes,output,scene);
         compareStill(eyes,output,scene);
         for(bool stall:{false,true}) compareCatalog(eyes,output,scene,stall);
         compareGearHistory(eyes,output,scene);
