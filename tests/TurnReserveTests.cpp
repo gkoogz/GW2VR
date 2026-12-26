@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
+#include <deque>
 
 namespace {
 using vr::CameraDrive;
@@ -20,6 +21,15 @@ void gates() {
     for(int i=0;i<100;++i)
         check(r.allowance(.015,5.,-4.,.075,true)==0,"Opposite rates created a lead");
     check(r.allowance(.015,5.,5.,.075,true)==0,"One sample extended a turn");
+    vr::TurnReserve observed;
+    for(unsigned i=0;i<10;++i) {
+        check(observed.correction(.016,5.,5.,.075,true,.7,false)==0,"Missing view earned a lead");
+        check(observed.correction(.016,5.,5.,.075,true,-.3,true)==0,"Camera ahead of gaze earned a lead");
+    }
+    for(unsigned i=0;i<10;++i) observed.correction(.016,5.,5.,.075,true,.7,true);
+    check(observed.correction(.016,5.,5.,.075,true,.7,true)>5*rad,"No response to observed shortfall");
+    check(observed.correction(.016,5.,5.,.075,true,0,true)==0,"Aligned camera aimed farther");
+    check(observed.correction(.016,5.,5.,.075,true,.7,false)==0,"Stale evidence survived");
     for(int i=0;i<10;++i) r.allowance(.015,5.,5.,.075,true);
     const auto held=r.allowance(.015,5.,5.,.075,true);
     check(held>5*rad && held<=6*rad,"Sustained lead missing or excessive");
@@ -76,6 +86,7 @@ Result oscillate(bool extra,double magnitude,double period,int game,int display,
     double cam=0,pending=0;
     unsigned tick=0;
     Result result;
+    std::deque<vr::SceneClock::Sample> delivered;
     for(double t=0;t<halt+.55;) {
         double step=1./game;
         if(cadence>1) step*=std::array<double,6>{.85,1.3,.75,.95,1.35,.8}[tick%6];
@@ -85,7 +96,11 @@ Result oscillate(bool extra,double magnitude,double period,int game,int display,
         const double delta=pending*std::min(1.,step/timeConstant);
         pending-=delta;
         cam+=delta;
-        auto out=drive.update(h,stamp(t),++tick,CameraDrive::wrap(home+cam),0.,home,age,0.,50.+t);
+        const auto now=stamp(t);
+        if(!(tick%cadence)) delivered.push_back({now,float(CameraDrive::wrap(home+cam)),0});
+        while(delivered.size()>1 && delivered[1].at+age<=now) delivered.pop_front();
+        const auto packet=delivered.front().at+age<=now?delivered.front():vr::SceneClock::Sample{};
+        auto out=drive.update(h,now,++tick,CameraDrive::wrap(home+cam),0.,home,age,0.,50.+t,packet);
         if(out.failure) {
             std::fprintf(stderr,"Lost camera at %.3f game=%d hz=%d age=%.1f tau=%.4f policy=%d: %s\n",
                          t,game,display,age,timeConstant,int(extra),out.failure);

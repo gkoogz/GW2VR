@@ -13,7 +13,23 @@ inline LiveSwitch turnReserve{"turn-reserve",false};
 // create a turn, predict past braking, change the gaze, or spend a larger
 // movement budget. Radians, seconds.
 struct TurnReserve {
-    double duration{},previous{},peak{};
+    double duration{},previous{},peak{},evidence{};
+    // Compare the requested direction to the yaw of the world actually
+    // delivered. A noisy rate, a pan opposed by the mouse or an unavailable
+    // packet must not add lead to an already aligned camera.
+    double correction(double dt,double rate,double filtered,double age,bool tracking,
+                      double gap,bool fresh) noexcept {
+        constexpr double rad=.017453292519943295;
+        if(!fresh || !std::isfinite(gap)) {*this={};return 0.;}
+        if(rate*previous<=0) evidence=0;
+        const double limit=allowance(dt,rate,filtered,age,tracking);
+        if(!previous) return 0.;
+        const double behind=std::copysign(1.,rate)*gap;
+        if(behind<=0) {evidence=0;return 0.;}
+        const double target=std::clamp((behind-2*rad)/(7*rad),0.,1.);
+        evidence+=(target-evidence)*dt/(.038+dt);
+        return evidence*limit;
+    }
     double allowance(double dt,double rate,double filtered,double age,bool tracking) noexcept {
         constexpr double rad=.017453292519943295;
         if(!tracking || !(dt>=.003 && dt<=.055) ||
