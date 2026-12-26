@@ -534,6 +534,50 @@ void saveSky(const Image& m,const char* name) {
     out<<"P6\n"<<m.w<<" "<<m.h<<"\n255\n";
     for(const uint32_t p:m.rgb) for(int i=0;i<3;++i) out.put(char(p>>(8*i)&255));
 }
+// A small high-contrast feature in an otherwise unobstructed sky. Compare
+// the same world directions after the native camera has moved away. Use
+// the immediate picture on this device as the reference.
+void skyBeyondTheLens(SteadySky& s) {
+    constexpr float pi=3.14159265f;
+    const SteadySky::Paint sky=[](const float* d,float* c) {
+        const float a=std::atan2(d[0],d[2])*.8f,b=std::asin(d[1])-.63f;
+        const float r=.066f;
+        const float w=std::clamp((r-std::hypot(a,b))/.007f,0.f,1.f)
+                     *std::clamp((std::hypot(a-.013f,b-.023f)-r)/.007f,0.f,1.f);
+        c[0]=14+201*w;c[1]=27+216*w;c[2]=48+207*w;
+    };
+    for(int edge=0;edge<2;++edge) {
+        s.restart();
+        s.look(0,.63f,&sky);
+        Image fresh;
+        for(int i=0;i<10;++i) fresh=s.draw(0,0,100);
+        saveSky(fresh,"raised");
+        // First look away entirely. Then lower the native view just
+        // enough to put the bright shape outside, so that only part of
+        // the surrounding dark sky gets a new timestamp.
+        if(edge) s.look(0,-.045f,&sky);
+        else s.look(pi,0,nullptr);
+        int worstMatch=100,worstSpill=0;
+        for(int i=0;i<64;++i) {
+            const auto other=s.draw(edge?0:-pi,edge?.675f:.63f,250);
+            if(i!=0 && i!=5 && i!=15 && i!=31 && i!=63) continue;
+            saveSky(other,(std::string(edge?"edge-":"lowered-")+std::to_string(i)).c_str());
+            int ref=0,match=0,noise=0;
+            for(unsigned y=H/2-55;y<H/2+55;++y)for(unsigned x=W/2-55;x<W/2+55;++x) {
+                const int original=SteadySky::green(fresh,x,y),shown=SteadySky::green(other,x,y);
+                ref+=original>164;
+                match+=original>164 && shown>125;
+                noise+=original<40 && shown>55;
+            }
+            expect(ref>90,"No resolved high-contrast shape in the native sky");
+            worstMatch=std::min(worstMatch,match*100/ref);
+            worstSpill=std::max(worstSpill,noise);
+        }
+        std::printf("Retained sky detail %s, at least %d %%, at most %d bright spill pixels.\n",
+                    edge?"at the edge":"after a half turn",worstMatch,worstSpill);
+        expect(worstMatch>=95 && worstSpill<20,"High-contrast sky detail blurred or cut by a camera boundary");
+    }
+}
 void skyLeftBehind(SteadySky& s) {
     float gain=1;
     const SteadySky::Paint smooth=[&](const float* d,float* c) {
@@ -970,6 +1014,7 @@ void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
     }
     if(group==SkyGroup::All || group==SkyGroup::Edges) {
         run([&]{rememberedPieces(s);});
+        run([&]{skyBeyondTheLens(s);});
         run([&]{skyLeftBehind(s);});
         run([&]{skySweptTwice(s);});
         run([&]{cloudsAtPictureEdge(s);});
