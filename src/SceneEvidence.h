@@ -200,7 +200,17 @@ struct MotionEvidence {
     // those left to themselves, and the poses in which one stopped the rest.
     unsigned why[8]{},alone{},stopped{};
     unsigned halt[8]{}; // the same reasons, of the part that stopped the rest
+    // pairs counts only movement. Pose setup also runs while standing still,
+    // and the renderer can hold an old pair without sampling a new pose.
+    unsigned sampled{},eyes{};
+    void noteEye(const PlayerSpread& eye) noexcept {
+        if(!sampled) return;
+        ++eyes;spread.add(eye);
+    }
+    float cpuPerPair() const noexcept {return sampled ? ms/sampled : 0.f;}
+    float perEye(unsigned count) const noexcept {return eyes ? float(count)/eyes : 0.f;}
     void add(const MotionEvidence& m) noexcept {
+        sampled+=m.sampled;eyes+=m.eyes;
         for(unsigned i=0;i<8;++i) {why[i]+=m.why[i];halt[i]+=m.halt[i];}
         alone+=m.alone;stopped+=m.stopped;
         pairs+=m.pairs;blended+=m.blended;seated+=m.seated;snapped+=m.snapped;
