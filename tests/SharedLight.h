@@ -80,6 +80,7 @@ public:
                 if(pack) {
                     ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&from);
                     ctx->CopySubresourceRegion(dst,0,0,y*4,0,words_.Get(),0,&words);
+                    for(int i=0;i<2;++i) vr::copies::add(vr::copies::lighting,8ull*width_*count);
                 } else {
                     const D3D11_BOX rows{0,y*4,0,width_*4,(y+count)*4,1};
                     ctx->CopySubresourceRegion(words_.Get(),0,0,0,0,src,0,&rows);
