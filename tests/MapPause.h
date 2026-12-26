@@ -12,7 +12,7 @@ struct MapIdentity {
     uint32_t map{},shard{},instance{},pid{};
     bool mapOpen{};
     uint8_t mount{};
-    bool gameInput{},focusPending{};
+    bool gameInput{},focusPending{},inCombat{};
 
     static MapIdentity read(const good_render::Moment& m) noexcept {
         if(!m.mumble_link) return {};
@@ -29,6 +29,7 @@ struct MapIdentity {
         std::memcpy(&id.mount,context+84,sizeof(id.mount));
         id.mapOpen=(ui&MumbleUi::mapOpen)!=0;
         id.gameInput=!MumbleUi::blocked(ui);
+        id.inCombat=(ui&MumbleUi::inCombat)!=0;
         id.focusPending=!(ui&(MumbleUi::mapOpen|MumbleUi::focused|MumbleUi::textEntry));
         return id;
     }

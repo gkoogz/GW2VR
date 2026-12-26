@@ -106,6 +106,7 @@ struct Settings {
     bool shareGpu = true;       // Pass vertex and texture data on without the processor.
     unsigned sceneryMiB=scenery::SceneryBudget::medium; // Maximum, subject to available memory.
     unsigned sceneryLighting=0; // Every frame, per scene, or automatic based on measured cost.
+    unsigned sceneryPace=0; // Full speed, balanced, or give more time to live poses.
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},

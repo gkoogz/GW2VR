@@ -55,6 +55,26 @@ class SteamReturnTests(TestCase):
         self.assertEqual(a['coverage'],75.7)
         self.assertNotIn('coverage',b)
 
+    def test_refresh_pacing(self):
+        lines=[
+            'Stereo window 4. Intervals 450, fresh 90, elapsed 5000 ms, p95 13 ms, peak 22 ms, World age mean 86.0',
+            'Stereo work 4. GPU eye spans 63, mean 7.25 peak 14.55 ms',
+            'GPU parts 4. Mean ms per pair over 63, priority 5. solid 2.42 light 1.69',
+            'Stereo targets 4. World 1821 x 1821, display 1821 x 1821, adaptive 0.',
+            'Game posts 4. Intervals 250 in 5000 ms.',
+            'Scenery light 4. Requested 0, active 0, first eyes recorded 0, reprojected 0, auto direct 0, '
+            'bypassed 0, accepted per mille -1 over 0 probes, resident 0 MiB.']
+        original,=windows(lines)
+        row,=windows(lines+['Quiet scenes 4. Rate 2, posts 250, settled 150, skips 100, interrupted 2, latest 50.'])
+        broken,=windows(lines+['Quiet scenes 4. Rate 1, posts 40, settled 40, skips 5'])
+        groups=lighting_groups([row,original,broken,dict(row,deferred=160),dict(row,observed=170),
+                                dict(row,pace=1,latest=64),dict(row,pace=1)])
+        self.assertEqual(sorted(k[-1] for k in groups),[0,1,2])
+        self.assertEqual(sum(map(len,groups.values())),3)
+        valid=next(g[0] for k,g in groups.items() if k[-1]==2)
+        self.assertEqual(valid['quiet_percent'],60)
+        self.assertEqual(valid['skip_percent'],40)
+
     def test_restart_and_shutdown(self):
         def state(second, old, new):
             return (f"Thu May  7 2026 12:00:{second:02}.400 [Info] - Transitioning XrSession "

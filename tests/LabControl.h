@@ -7,6 +7,7 @@
 #include "TravelScreen.h"
 #include "WheelZoom.h"
 #include "GeometryStart.h"
+#include "SceneryCadence.h"
 #include <utility>
 namespace vr::lab {
 // One producer, one queued capture at most. The display can build in parallel.
@@ -33,6 +34,26 @@ struct Control {
         } else captureFailed(why);
     }
     HeadInput headInput;
+    scenery::SceneryCadence pacing;
+    scenery::SceneryCadence::View pacingView{};
+    scenery::SceneryCadence::Rate pace{};
+    static unsigned activitySerial() noexcept {
+        return axis::worldClicks.load()+axis::grip.starts.load()+axis::actions.starts.load()+axis::keyTap.keys.load();
+    }
+    static float turnSpeed(const HeadPoseSample& h) noexcept {
+        return std::hypot(h.yawRate,h.pitchRate);
+    }
+    static bool manualTravel() noexcept {
+        return axis::held(VK_RBUTTON) || axis::held('W') || axis::held('A') || axis::held('S') || axis::held('D');
+    }
+    bool deferLate(uint64_t now) noexcept {
+        if(pace==scenery::SceneryCadence::Rate::Unrestricted || !pacing.settled()) return false;
+        const auto h=headSample.read();
+        if(!h.valid || manualTravel() || changes.load() || drawsurvey::graphics().batch.needsEffectFrame()) {
+            pacing.clear();return false;
+        }
+        return pacing.late(now,activitySerial(),h.stamp,h.epoch,h.yaw,h.pitch,turnSpeed(h));
+    }
     bool initialized{}, request{}, closed{}, waiting{}, merge{};
     ID3D11Device* source{}; // identity only, never dereferenced
     unsigned captures{};
@@ -269,6 +290,8 @@ struct Control {
         // Retire an unfinished interval at the producer's PostRender
         // boundary, never from a nested world/map callback in a GPU copy.
         const unsigned change=changes.exchange(0);
+        if(change || rendererChanged || !running || !sourceReady || mountChanged || !walking() || parked || mapPaused)
+            pacing.clear();
         overlayThisPost=(change&overlayOpen)!=0;
         worldThisPost=completeWorld || (change&changedWorld)!=0;
         if(change) {
@@ -457,7 +480,25 @@ struct Control {
         // a map, a learning scan or shadow recovery.
         const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
             !scanning() && now>=earliest && drawsurvey::graphics().batch.canOverlap();
-        if(captures && (!waiting || overlap) && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
+        bool skip=false;
+        if(pace!=scenery::SceneryCadence::Rate::Unrestricted) {
+            const auto h=headSample.read();
+            auto v=pacingView;
+            v.world=v.now;v.now=now;
+            v.epoch=h.epoch;v.pose=h.stamp;v.pitch=h.pitch;v.yaw=h.yaw;
+            v.speed=turnSpeed(h);
+            v.events=activitySerial();
+            v.ready=v.ready && h.valid && worldThisPost && walking() && captures>=8 && shown && sourceReady &&
+                worldId.gameInput && !worldId.inCombat && !parked && !mapPaused && !scanning() && !learnNext &&
+                !walkPacket && !merge && !liveFront && !request && drawsurvey::graphics().batch.animation().available() &&
+                !drawsurvey::graphics().batch.needsShadowFrame() && headInput.activity()==ConeOverlap::Activity::Still;
+            static_assert(scenery::SceneryCadence::maxPosts<=BetweenFrame::maxIntervals);
+            v.busy=!link || link->IsMoving || drawsurvey::graphics().batch.needsEffectFrame() ||
+                (v.ready && manualTravel());
+            pacing.observe(pace,v);
+            if((!waiting || overlap) && now>=earliest && !request) skip=pacing.defer(now);
+        } else pacing.clear();
+        if(!skip && captures && (!waiting || overlap) && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
            captures<5 && sweep.ready && now-sweep.last<180) request=true;
         if(request && (!waiting || overlap)) {
@@ -481,6 +522,7 @@ struct Control {
             }
             learnNext=false;
             ++captures;
+            pacing.started(now);
             drawsurvey::graphics().batch.allowEffects(startup.beginLayer(captures,surfaceReport.load().id));
             waiting=true;
             deadline=now+timeout();
@@ -501,8 +543,10 @@ struct Control {
                 auto& c=*static_cast<Control*>(owner);
                 const auto at=GetTickCount64();
                 if(at<c.earliest || c.request || !show || failed || !continuous || drawsurvey::graphics().batch.needsShadowFrame() ||
-                   !c.autoRefresh || (c.merge && !c.atStart) || c.closed || !canRecapture(c.captures) || !drawsurvey::refresh()) return false;
+                   !c.autoRefresh || (c.merge && !c.atStart) || c.closed || !canRecapture(c.captures) ||
+                   c.deferLate(at) || !drawsurvey::refresh()) return false;
                 ++c.captures;
+                c.pacing.started(at);
                 drawsurvey::graphics().batch.allowEffects(c.startup.beginLayer(c.captures,surfaceReport.load().id));
                 c.waiting=true;
                 c.deadline=at+c.timeout();
@@ -569,9 +613,18 @@ struct Control {
             }
             if(!closed && worldId.same(id) && id.mount!=worldId.mount) mountChanged=true;
             worldId=id;
+            pacingView.ready=false;
             if(walking() && !mapPaused && id.gameInput) {
                 const auto a=WalkAvatar::read(m);
                 if(a.valid) currentOrbit=OrbitSample::read(m.camera->position,m.camera->front,a.position);
+                if(a.valid && pace!=scenery::SceneryCadence::Rate::Unrestricted) {
+                    pacingView.now=GetTickCount64();pacingView.map=id.map;
+                    pacingView.fov=m.camera->fov;pacingView.aspect=m.camera->aspect;
+                    std::copy_n(a.position,3,pacingView.player.begin());
+                    std::copy_n(m.camera->position,3,pacingView.camera.begin());
+                    std::copy_n(m.camera->front,3,pacingView.forward.begin());
+                    pacingView.ready=true;
+                }
             }
             worldProjection={m.width,m.height,Lens::perspective(m.camera->fov,m.camera->aspect),m.z_far};
             completeWorld=true;

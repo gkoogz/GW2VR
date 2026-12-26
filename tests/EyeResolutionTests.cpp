@@ -563,11 +563,14 @@ void keyedSettings() {
     expect(Settings::read(old).mode==1,"the old profile was changed");
     expect(r.sceneryMiB==scenery::SceneryBudget::medium,"initial scenery budget");
     expect(r.sceneryLighting==0,"existing profiles use the original lighting path");
+    expect(r.sceneryPace==0,"existing profiles keep full speed scenery captures");
     for(unsigned rate:{1u,2u,3u,UINT_MAX,0u}) {
         s.sceneryLighting=rate;
+        s.sceneryPace=rate==1?2:rate==2?1:rate;
         expect(s.write(ini),"save lighting rate");
         r=Settings::load(folder);
         expect(r.sceneryLighting==(rate<=2?rate:0u) && r.unknown==s.unknown,"lighting rate round trip");
+        expect(r.sceneryPace==(rate<=2?s.sceneryPace:0u),"scenery timing is independent of lighting");
     }
     for(unsigned cap:{512u,768u,1024u,0u,UINT_MAX}) {
         s.sceneryMiB=cap;

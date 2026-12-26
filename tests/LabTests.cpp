@@ -177,6 +177,7 @@ void mapIdentity() {
     for(unsigned ui=0;ui<128;++ui) {
         put(1156,ui);
         const auto candidate=MapIdentity::read(moment);
+        expect(candidate.inCombat==bool(ui&64u),"Combat flag must break quiet scenery scheduling");
         expect(candidate.same(before) && candidate.gameInput==((ui&41u)==8u),
                "Map, focus, competitive or text flags changed world identity or wheel gating");
     }

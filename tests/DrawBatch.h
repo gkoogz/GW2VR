@@ -1532,6 +1532,9 @@ public:
         }
     }
     bool betweenActive() const noexcept {return historyGate_ && historyGate_->active() && sealed_;}
+    // A previously unseen effect needs its other bounding scene to
+    // distinguish a short pulse from a newly persistent emitter.
+    bool needsEffectFrame() const noexcept {return gap_ && !gap_->work.empty();}
     void captureBetween(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,UINT first,INT base,
                         UINT copies,UINT start,bool direct) {
         if(!betweenActive() || !n || n>BetweenFrame::maxElements) return;

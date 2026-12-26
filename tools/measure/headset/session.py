@@ -12,7 +12,7 @@ import re
 import statistics
 
 BEGIN=re.compile(r'Stereo window (\d+)\. Intervals (\d+), fresh (\d+), .*?elapsed ([\d.]+) ms, p95 ([\d.]+) ms, peak ([\d.]+) ms,.*?World age mean ([\d.]+)')
-PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order|Card|Rolling scenery|Scenery light) (\d+)\. ')
+PART=re.compile(r'\b(Stereo targets|Stereo work|Game posts|Player cadence|Player motion|Player frames|Actor|GPU parts|Rhythm|Frame steps|Image order|Card|Rolling scenery|Scenery light|Quiet scenes) (\d+)\. ')
 RATE=1000.
 def windows(lines):
     current=None
@@ -86,6 +86,10 @@ def windows(lines):
             read(r'Changes / backward / mixed / eye mismatch \d+/(\d+)/(\d+)/(\d+)','backward','mixed','mismatch')
         elif key=='Stereo work':
             read(r'GPU eye spans \d+, mean ([\d.]+) peak ([\d.]+) ms','gpu','gpu_peak')
+        elif key=='Quiet scenes':
+            current['pace']=-1  # do not silently classify an incomplete report as full speed
+            read(r'Rate (\d+), posts (\d+), settled (\d+), skips (\d+), interrupted (\d+), latest (\d+)\.',
+                 'pace','observed','settled','deferred','interrupts','latest')
         elif key=='Scenery light':
             read(r'Requested (\d+)','light_requested')
             # Early pilot recordings counted reads from an older scene
@@ -182,12 +186,21 @@ def lighting_groups(rows):
                 or (w['probes'] and not 0<=w['accepted']<=1000)):
             continue
         rate=int(w['light_rate'])
+        pace=int(w.get('pace',0))
+        if rate not in (0,1,2) or pace not in (0,1,2):
+            continue
+        if 'pace' in w:
+            if (not 0<=w['deferred']<=w['settled']<=w['observed'] or not w.get('posts') or
+                    abs(w['posts']-w['observed'])>max(4,.05*w['posts']) or
+                    w['latest']>=(54 if pace==1 else 72) or not pace and w['deferred']):
+                continue
+            w=dict(w,quiet_percent=100*w['settled']/w['posts'],skip_percent=100*w['deferred']/w['posts'])
         attempts=w['anchors']+w['reused']+w['bypassed']+w['paused']
         if (not rate and attempts) or (rate and abs(w['pairs']-attempts)>max(4,.05*w['pairs'])):
             continue
         if w['probes']:
             w=dict(w,coverage=w['accepted']/10)
-        k=(w['session'],int(w['eye']),int(w['world']),int(w['adaptive']),movement(w),rate)
+        k=(w['session'],int(w['eye']),int(w['world']),int(w['adaptive']),movement(w),rate,pace)
         groups.setdefault(k,[]).append(w)
     return groups
 
@@ -208,11 +221,11 @@ def report(rows):
                 ('game','stereo','fresh','pose','p95','age','pose_age','gpu','light','end')))
     lighting=lighting_groups(rows)
     if lighting:
-        print('session eye world scale_control movement lighting_mode windows game/s worlds/s shown_poses/s stereo/s '
-              'p95_ms age_ms pose_age_ms gpu_ms light_ms reuse_percent probes anchors reads other_scenes auto_direct bypassed')
+        print('session eye world scale_control movement lighting_mode scenery_mode windows game/s worlds/s shown_poses/s stereo/s '
+              'p95_ms age_ms pose_age_ms gpu_ms light_ms reuse_percent quiet_percent deferred_percent probes anchors reads other_scenes auto_direct bypassed')
         for key,group in sorted(lighting.items()):
             print(*key,len(group),*(med(group,k) for k in
-                  ('game','fresh','shown_rate','stereo','p95','age','pose_age','gpu','light','coverage')),
+                  ('game','fresh','shown_rate','stereo','p95','age','pose_age','gpu','light','coverage','quiet_percent','skip_percent')),
                   *(int(sum(w[k] for w in group)) for k in ('probes','anchors','reused','across','paused','bypassed')))
     groups=scenery_groups(rows)
     if groups:

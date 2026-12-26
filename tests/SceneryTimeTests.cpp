@@ -1,5 +1,6 @@
 #include "SceneryTime.h"
 #include "SceneryPacing.h"
+#include "SceneryCadence.h"
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -19,6 +20,91 @@ LightKey scene() {
     Eye eye;
     eye.left=-1.65f;eye.right=1.2f;eye.up=1.25f;eye.down=-1.7f;
     return LightKey::at(f,eye,1000,1);
+}
+void cadence() {
+    using Pace=SceneryCadence;
+    using Rate=Pace::Rate;
+    static_assert(Pace::rate(0)==Rate::Unrestricted && Pace::rate(1)==Rate::Balanced &&
+                  Pace::rate(2)==Rate::Quiet && Pace::rate(UINT_MAX)==Rate::Unrestricted);
+    Pace::View view{};
+    view.epoch=7;view.map=81;view.fov=1.2f;view.aspect=1.78f;view.forward[2]=1;view.ready=true;
+    auto sample=[](Pace& p,Pace::View v,uint64_t at,Rate r=Rate::Balanced) {
+        v.now=v.world=v.pose=at;
+        p.observe(r,v);
+    };
+    auto warm=[&](Rate mode=Rate::Balanced) {
+        Pace p;
+        for(unsigned t=1000;t<=1260;t+=20) {
+            sample(p,view,t,mode);p.started(t);
+            if(t<1250)expect(!p.defer(t+10),"pacing before stable");
+        }
+        return p;
+    };
+    auto p=warm();
+    expect(p.defer(1280) && p.defer(1300) && !p.defer(1304),"balanced admission");
+    auto counts=p.take();
+    expect(counts.settled==1 && counts.deferred==1 && counts.longestMs==40 &&
+           !p.take().observed && p.defer(1299),"telemetry independent of admission");
+    p=warm(Rate::Quiet);
+    sample(p,view,1300,Rate::Quiet);
+    expect(p.defer(1310) && !p.defer(1312) && !p.defer(1340),"quiet admission bounded");
+    p=warm(Rate::Unrestricted);
+    expect(!p.defer(1261) && !p.take().observed,"disabled cadence keeps the existing capture path");
+    p=warm();
+    expect(!p.defer(1270,true) && !p.defer(1280),"urgent work resumes immediately");
+    for(unsigned test=0;test<6;++test) {
+        p=warm();
+        expect(p.late(1272,view.events,1270,view.epoch,0,0,0),"current late view");
+        expect(!p.late(1280,view.events+(test==0),test==1?1120:1280,view.epoch+(test==2),
+                       test==3?.02f:0.f,test==4?.02f:0.f,test==5?.5f:0.f) &&
+               !p.settled(),"late input, pose, angle or speed ignored");
+    }
+    p=warm();
+    sample(p,view,1280,Rate::Quiet);
+    expect(!p.defer(1280),"changing rates restarts warmup");
+    auto wake=[&](auto change) {
+        auto interrupted=warm(); auto v=view;
+        v.now=v.pose=v.world=1280;
+        change(v); interrupted.observe(Rate::Balanced,v);
+        expect(!interrupted.defer(1280) && interrupted.take().interrupts==1,"resume at first change");
+    };
+    wake([](auto& v){v.player[0]=.01f;});
+    wake([](auto& v){v.camera[0]=.21f;});
+    wake([](auto& v){v.forward[1]=.02f;});
+    wake([](auto& v){v.pitch=-.02f;});
+    wake([](auto& v){v.yaw=.02f;});
+    wake([](auto& v){v.epoch++;});
+    wake([](auto& v){v.events++;});
+    wake([](auto& v){v.map++;});
+    wake([](auto& v){v.aspect=1;});
+    wake([](auto& v){v.fov=.65f;});
+    wake([](auto& v){v.busy=true;});
+    wake([](auto& v){v.speed=Pace::maxSpeed;});
+    wake([](auto& v){v.ready=false;});
+    wake([](auto& v){v.world-=76;});
+    wake([](auto& v){++v.pose;});
+    wake([](auto& v){v.speed=std::numeric_limits<float>::quiet_NaN();});
+    wake([](auto& v){v.camera[2]=std::numeric_limits<float>::infinity();});
+    p=warm();view.yaw=.009f;sample(p,view,1280);
+    expect(p.defer(1280),"quiet variation");
+    view.yaw+=.009f;sample(p,view,1300);
+    expect(!p.defer(1300),"slow accumulated turn");
+    p=warm();p.started(1300);
+    expect(!p.defer(1299) && !p.defer(1306),"backward timer and stale activity");
+    view.speed=.125f;
+    p=warm();
+    for(unsigned i=1;i<=12;++i) {
+        const auto at=1260+20*i;
+        view.yaw+=.0025f;view.forward[0]+=.0025f;view.camera[0]+=.02f;
+        sample(p,view,at);
+        if(i%3==0) p.started(at);
+        else expect(p.defer(at),"gentle look escaped even after refreshing the view");
+    }
+    p=warm(Rate::Quiet);
+    for(unsigned i=1;i<=Pace::maxPosts;++i) {
+        sample(p,view,1260+i*4,Rate::Quiet);
+        expect(p.defer(1260+i*4)==(i<Pace::maxPosts),"short effect history exceeded");
+    }
 }
 void schedule() {
     constexpr auto sceneOnly=LightingRate::Scene;
@@ -163,7 +249,7 @@ void alignment() {
 }
 }
 int main() try {
-    schedule();alignment();pacing();
+    schedule();alignment();pacing();cadence();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());return 1;

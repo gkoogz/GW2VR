@@ -828,10 +828,18 @@ struct Addon {
                 const unsigned records=use.recorded.exchange(0),reads=use.reprojected.exchange(0);
                 const unsigned paused=use.paused.exchange(0),blocked=use.bypassed.exchange(0);
                 const auto sample=use.probes.exchange(0);
-                if(records || reads || blocked || paused || settings.sceneryLighting) {
+                // Include an unmodified baseline for comparisons. A missing
+                // report is never proof of a window with zero cache traffic.
+                if(labControl.walking() || records || reads || blocked || paused || settings.sceneryLighting) {
                     std::snprintf(line,sizeof line,"Scenery light %u. Requested %u, active %u, first eyes recorded %u, reprojected %u, auto direct %u, bypassed %u, accepted per mille %d over %u probes, resident %u MiB.",
                         windowStats.serial,settings.sceneryLighting,unsigned(lab::lightingRate.load()),
                         records,reads,paused,blocked,use.coverage(sample),use.count(sample),use.residentMiB.load());
+                    api->Log(LOGL_INFO,title,line);
+                }
+                const auto c=labControl.pacing.take();
+                if(c.observed) {
+                    std::snprintf(line,sizeof line,"Quiet scenes %u. Rate %u, posts %u, settled %u, skips %u, interrupted %u, latest %u.",
+                        windowStats.serial,unsigned(labControl.pace),c.observed,c.settled,c.deferred,c.interrupts,c.longestMs);
                     api->Log(LOGL_INFO,title,line);
                 }
             }
@@ -1074,6 +1082,7 @@ struct Addon {
         // The XR reader can have a valid depth source before it has a
         // native pair. Drive capture from readiness and input from display.
         axis::actions.frame(GetTickCount64());
+        labControl.pace=scenery::SceneryCadence::rate(settings.sceneryPace);
         labControl.tick(api,inWorld || (xr.capturing() && labControl.walking()),inWorld && display.worldReady,
                         xr.takeRendererChange());
         xr.selectGeometry(labControl.wantsGeometry());

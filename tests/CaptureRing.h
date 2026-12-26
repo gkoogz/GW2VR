@@ -192,6 +192,7 @@ public:
     bool orderedSurfaces() const noexcept {return front_->orderedSurfaces();}
     bool canCopyEffect() const noexcept {return front_->canCopyEffect();}
     bool betweenActive() const noexcept {return front_->betweenActive();}
+    bool needsEffectFrame() const noexcept {return front_->needsEffectFrame();}
     void betweenMoment(const Moment& m,bool running,const DrawCamera::Ticket& view={}) noexcept {
         front_->betweenMoment(m,running,view);
     }
