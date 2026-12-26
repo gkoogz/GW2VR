@@ -15,19 +15,18 @@ int main(int argc,char** argv) {
     std::size_t bytes=0;
     for(auto shape:samples::shapes) {
         const auto v=samples::makeVertex(shape);
-        const auto use=shape.front()=='l' ? Cache::Use::CurrentOnly : Cache::Use::History;
-        Cache cache;
-        vr::ShaderLink link;
-        if(!v || !cache.get(v->GetBufferPointer(),v->GetBufferSize(),link,use) || cache.layouts()!=1) {
-            std::cerr<<"Cannot build layout "<<shape<<'\n';
-            return 2;
+        for(auto use:{Cache::Use::CurrentOnly,Cache::Use::History}) {
+            Cache cache;
+            vr::ShaderLink link;
+            if(!v || !cache.get(v->GetBufferPointer(),v->GetBufferSize(),link,use) || cache.layouts()!=1) {
+                std::cerr<<"Cannot build layout "<<shape<<'\n';
+                return 2;
+            }
+            cache.layoutNames([&](const std::string& key) { sorted.emplace(key,link); });
+            bytes+=link.bytecode->GetBufferSize();
         }
-        cache.layoutNames([&](const std::string& key) {
-            sorted.emplace(key,link);
-        });
-        bytes+=link.bytecode->GetBufferSize();
     }
-    if(sorted.size()!=std::size(samples::shapes)) {
+    if(sorted.size()!=2*std::size(samples::shapes)) {
         std::cerr<<"Material interface collision\n";
         return 3;
     }
