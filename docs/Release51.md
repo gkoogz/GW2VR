@@ -4,6 +4,7 @@ This preview is under test. The earlier team measured world placement and lighti
 
 - **Running and riding.** Three recorded tests started with 21 of 49, 11 of 47 and 21 of 39 world updates out of place. After the correction, the three runs had zero misplaced updates out of 47, 46 and 40. Movement of the character's body relative to the camera is a separate open issue.
 - **Lighting.** The earlier team measured about 1.8 ms less GPU time per stereo pair while standing in one location. The saving varied with motion.
+- **Sky.** The headset keeps more consistent colors when the brightness of the scene changes. A synthetic day and night check passed on the Radeon. In-game review is still pending.
 - **Edges.** The renderer reduces bright specks around figures against a bright background.
 - **Window switching.** When another window has keyboard focus, the add-on dims the area outside the game's view because the game stops drawing it. A notice explains how to return. Menus, the VR icon and the performance display stay behind other windows.
 - **Headset detection.** Messages identify the active OpenXR runtime.
