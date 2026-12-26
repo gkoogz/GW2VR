@@ -937,40 +937,63 @@ void skyBehindATower(SteadySky& s) {
     // is empty. The limit only keeps a line from forming along the outline.
     expect(step[1]<=8,"The outline of a tower in the game picture is a line in the sky behind it");
 }
-void steadySky(Fixture& f,bool full) {
+// Keep the full command for desk comparisons. CTest also exercises the
+// hardware in three bounded runs, each with its own D3D fixture.
+enum class SkyGroup { All, Motion, Edges, Occlusion };
+void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
     const auto saved=f.frame;
     SteadySky s(f);
     // Collect every failure, a single run then shows all of them.
     std::string failed;
-    auto run=[&](auto&& test) {try {test();} catch(const std::exception& e) {failed+=(failed.empty()?"":" | ")+std::string(e.what());}};
-    run([&]{agedSkyDetail(s,false,full?500:2100,full?190000:96000);});
-    run([&]{agedSkyDetail(s,true,full?500:2100,full?190000:96000);});
-    run([&]{skyWhileTurning(s,full?360:70);});
-    run([&]{skyBesideDriftingClouds(s,full?900:220);});
-    run([&]{guessedSky(s,full?300:40);});
-    run([&]{skyThroughLeaves(s,full?160:90);});
-    run([&]{skyThroughAGate(s,full?160:90);});
-    run([&]{skyUnderACurve(s,full?160:80,false);});
-    run([&]{skyUnderACurve(s,full?160:80,true);});
-    run([&]{rememberedPieces(s);});
-    run([&]{skyLeftBehind(s);});
-    run([&]{skySweptTwice(s);});
-    run([&]{cloudsAtPictureEdge(s);});
-    run([&]{skyBehindATower(s);});
-    run([&]{behindAfterTurn(s);});
-    run([&]{pastThePlayer(s);});
-    run([&]{nearThingsBeside(s,1);});
-    run([&]{nearThingsBeside(s,-1);});
-    run([&]{unseparatedCapture(s);});
-    if(full) run([&]{fadingSky(s);});
-    // Last, because it cannot be undone: a device that cannot filter ages.
-    run([&]{
-        expect(f.lit.withoutSkyAges(),"The ages were not in use before");
-        std::puts("Without the ages:");
-        if(full) agedSkyDetail(s,false,500,190000);
-        agedSkyDetail(s,true,full?500:2100,full?190000:40000);
-    });
+    unsigned stage=0;
+    auto run=[&](auto&& test) {
+        const auto begin=GetTickCount64();
+        try {test();}
+        catch(const std::exception& e) {failed+=(failed.empty()?"":" | ")+std::string(e.what());}
+        std::printf("Sky case %u took %llu ms.\n",++stage,GetTickCount64()-begin);
+        std::fflush(stdout);
+    };
+    if(group==SkyGroup::All || group==SkyGroup::Motion) {
+        run([&]{agedSkyDetail(s,false,full?500:2100,full?190000:96000);});
+        run([&]{agedSkyDetail(s,true,full?500:2100,full?190000:96000);});
+        run([&]{skyWhileTurning(s,full?360:70);});
+        run([&]{skyBesideDriftingClouds(s,full?900:220);});
+        run([&]{guessedSky(s,full?300:40);});
+    }
+    if(group==SkyGroup::All || group==SkyGroup::Edges) {
+        run([&]{skyThroughLeaves(s,full?160:90);});
+        run([&]{skyThroughAGate(s,full?160:90);});
+        run([&]{skyUnderACurve(s,full?160:80,false);});
+        run([&]{skyUnderACurve(s,full?160:80,true);});
+        run([&]{rememberedPieces(s);});
+        run([&]{skyLeftBehind(s);});
+        run([&]{skySweptTwice(s);});
+        run([&]{cloudsAtPictureEdge(s);});
+    }
+    if(group==SkyGroup::All || group==SkyGroup::Occlusion) {
+        run([&]{skyBehindATower(s);});
+        run([&]{behindAfterTurn(s);});
+        run([&]{pastThePlayer(s);});
+        run([&]{nearThingsBeside(s,1);});
+        run([&]{nearThingsBeside(s,-1);});
+        run([&]{unseparatedCapture(s);});
+        if(full) run([&]{fadingSky(s);});
+    }
+    if(group==SkyGroup::All || group==SkyGroup::Edges) {
+        // Last, because it cannot be undone: a device that cannot filter ages.
+        run([&]{
+            expect(f.lit.withoutSkyAges(),"The ages were not in use before");
+            std::puts("Without the ages:");
+            if(full) agedSkyDetail(s,false,500,190000);
+            agedSkyDetail(s,true,full?500:2100,full?190000:40000);
+        });
+    }
     f.frame=saved;
     expect(failed.empty(),failed.c_str());
-    std::puts("PASS: remembered, drifting, fading, guessed and borrowed sky stay steady.");
+    switch(group) {
+    case SkyGroup::All: std::puts("PASS: remembered, drifting, fading, guessed and borrowed sky stay steady.");break;
+    case SkyGroup::Motion: std::puts("PASS: sky age, motion and drift.");break;
+    case SkyGroup::Edges: std::puts("PASS: skyline, small openings and fallback without ages.");break;
+    case SkyGroup::Occlusion: std::puts("PASS: occlusion, disocclusion and fading.");break;
+    }
 }

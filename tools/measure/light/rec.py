@@ -1,16 +1,34 @@
 # rec.py name pairs x y w h -- control lines...   waits until the files are there
-import sys,time,os
+import sys,time,os,re
+from take import RIG
 a=sys.argv[1:7]; extra=sys.argv[7:]
-c='D:/GW2VR/Claude/swarm/scratch/rig/control.txt'; f='D:/GW2VR/Claude/swarm/scratch/motion/takes/'+a[0]+'.txt'
-if os.path.exists(f): os.remove(f)
+if len(a)!=6 or not re.fullmatch('[a-zA-Z0-9_-]+',a[0]):
+    sys.exit('rec.py name pairs x y width height [control lines...]')
+a[0]=a[0].lower()
+count,x,y,width,height=map(int,a[1:])
+if (not 1<=count<=2400 or min(x,y)<0 or max(x,y)>=16384 or min(width,height)<16 or
+    max(width,height)>16384 or count*width*height*8>12_000_000_000):
+    sys.exit('Invalid crop or capture size')
+status=RIG/'status.txt'
+if not status.is_file() or time.time()-status.stat().st_mtime>10:
+    sys.exit('No recent status from the simulator')
+base=RIG/'takes'/a[0]
+f=base.with_suffix('.txt')
+if any(base.with_suffix(ext).exists() for ext in ('.txt','.part','.bin')):
+    sys.exit('Recording name already used. Choose a new name')
+def send(commands):
+    (RIG/'rec.tmp').write_text('\n'.join(commands)+f'\n# {time.time()}\n',encoding='ascii')
+    os.replace(RIG/'rec.tmp',RIG/'control.txt')
 home=['center']+([f"head yaw {os.environ['BASE']} x 0"] if 'BASE' in os.environ else [])
 lines=home+extra+['record '+' '.join(a)]
-open(c,'w').write('\n'.join(home)+'\n# %f\n'%time.time()); time.sleep(1.5)
+send(home); time.sleep(1.5)
 d=float(os.environ.get('DELAY','0'))
 if d:
-    open(c,'w').write('\n'.join(lines[:-1])+'\n# %f\n'%time.time()); time.sleep(d); lines=lines[-1:]
-open(c,'w').write('\n'.join(lines)+'\n# %f\n'%time.time())
+    send(lines[:-1]); time.sleep(d); lines=lines[-1:]
+send(lines)
 for _ in range(110):
     time.sleep(.5)
-    if os.path.exists(f): print(a[0],'done',sum(1 for _ in open(f)),'pairs'); break
-else: print('no file; ',[l for l in open('D:/GW2VR/Claude/swarm/scratch/rig/status.txt') if 'control' in l or 'saved' in l])
+    if f.exists(): print(a[0],'done',len(f.read_text().splitlines()),'pairs'); break
+else:
+    print([l for l in status.read_text(errors='ignore').splitlines() if 'control' in l or 'saved' in l])
+    sys.exit('No complete take appeared before the deadline')

@@ -4,7 +4,6 @@ import sys, numpy as np
 from scipy.ndimage import map_coordinates, gaussian_filter
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw
-sys.path.insert(0,'D:/GW2VR/Claude/swarm/scratch/motion')
 from take import Take
 from detect import carry, metres, luma, OUT
 def follow(t,r,i):

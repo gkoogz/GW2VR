@@ -5,7 +5,8 @@ import sys,os,numpy as np
 from concurrent.futures import ProcessPoolExecutor
 from scipy.ndimage import map_coordinates,gaussian_filter,maximum_filter,minimum_filter,label
 from PIL import Image
-ST=3; S='<LOCAL-FOLDER>'
+from take import ROOT, result_dir
+ST=3; S=result_dir()
 def kinds(t):
     out=[];last=0
     for i in range(t.n):
@@ -44,7 +45,7 @@ def one(n):
         Image.fromarray(np.concatenate(im+[np.repeat(d[...,None],3,2)],1).astype(np.uint8)).save(f'{S}hf-{n}.png')
     return np.array(R,float)
 if __name__=='__main__':
-    tag=sys.argv[1]; T='D:/GW2VR/Claude/swarm/scratch/motion/takes/'
+    tag=sys.argv[1]; T=str(ROOT)+os.sep
     for mv in (sys.argv[2] if len(sys.argv)>2 else 'tlr'):
         N=[(v,r,f'{tag}{mv}{r}-{v}') for v in(0,1) for r in('','a','b') if os.path.exists(f'{T}{tag}{mv}{r}-{v}.txt')]
         if not N: print(mv,'no takes');continue

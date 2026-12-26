@@ -4,9 +4,8 @@ import sys, numpy as np, json
 from scipy.ndimage import map_coordinates, gaussian_filter, minimum_filter, maximum_filter
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
-sys.path.insert(0,'D:/GW2VR/Claude/swarm/scratch/motion')
-from take import Take
-OUT='D:/GW2VR/Claude/swarm/scratch/motion/'
+from take import Take, result_dir
+OUT=result_dir()
 def metres(z):
     with np.errstate(divide='ignore'): return np.where(z>1e-7,.08/np.maximum(z,1e-7),1e5)
 def carry(t,i,j,z=None):

@@ -1,0 +1,179 @@
+"""Checks against generated samples only, without a game or a running rig."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, main
+from unittest.mock import patch
+import runpy
+import sys
+import warnings
+import numpy as np
+
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE/'light'))
+from take import Take
+sys.path.insert(0,str(HERE/'hop'))
+from body import cloud, compare, locate
+from repeat import read_times, difference
+sys.path.insert(0,str(HERE/'headset'))
+from session import windows
+
+def take_at(folder,cols):
+    m=np.zeros((2,cols))
+    m[:,:10]=[[i,10*i,1,4,2,1,1,9,5,1] for i in range(2)]
+    m[:,19]=1
+    m[:,27:36]=[1,2,3,0,0,1,0,1,0]
+    if cols>=61:
+        m[:,52:61]=[6,3,1,4,2,0,8,1,1]
+    np.savetxt(folder/'shot.txt',m)
+    raw=np.zeros((2,2,2,4,4),dtype=np.uint8)
+    raw[0,0,0,1]=[1,2,3,4]
+    raw[:,1].view(np.float32)[:]=.25
+    raw.tofile(folder/'shot.bin')
+    return Take('shot',folder)
+
+def report(serial,order,block,size=1822,active=True):
+    # Deliberately split one report over multiple timestamps. A map can
+    # interrupt the sequence and a session restart can reuse the serial.
+    alt=', alternating' if active else ''
+    return '\n'.join(f'2026-12-19 15:00:00.{100+serial*3+i} [test] {line}' for i,line in enumerate([
+        f'Stereo window {serial}. World age mean 85.3 peak 146 ms.',
+        f'Image order {serial}. {order}, block {block}, pairs old {int(order=="old")} new {int(order=="new")}, changes 0{alt}, world {size}, blocks ended early 0. Pairs/s 45, period 22.22 ms, at the headset image 0.4 ms. Pictures of an eye 3, taken 1/0/0, the same one again after 0 at the earliest.',
+        f'Card {serial}. Of each second the game {420 if order=="new" else 432} ms, eyes 520 ms, neither 48 ms.']))
+
+def summarize(rows):
+    with TemporaryDirectory() as path:
+        file=Path(path)/'sample.log'
+        file.write_text('\n'.join(rows),encoding='utf-8')
+        result=StringIO()
+        with patch.object(sys,'argv',['order.py',str(file)]),redirect_stdout(result):
+            runpy.run_path(str(HERE/'headset'/'order.py'),run_name='__main__')
+        return result.getvalue()
+
+class Measure(TestCase):
+    def test_log_focus(self):
+        def window(serial):
+            return f'Stereo window {serial}. Intervals 210, fresh 56, period 11.11 ms, elapsed 5000.0 ms, p95 24 ms, peak 125.3 ms, World age mean 122.0 peak 210.3 ms.'
+        rows=['2026-12-19 15:00:'+ts+'.000 [test] '+line for ts,line in [
+            ('10',window(1)),('12','Guild Wars 2 is in the background.'),
+            ('15',window(2)),('20',window(3)),
+            ('20','Player cadence 3. Continuous intervals / changes 210/140. Holds reaching 100 / 200 ms 1/0. Longest 121.0 ms.'),
+            ('20','Frame steps 3. Mean/peak ms blocked in xrEndFrame 12.3/112.4.'),
+            ('21','Focus returned after 9.0 s.'),('25',window(4)),('30',window(5))]]
+        seen=list(windows(rows))
+        self.assertEqual([x['focus'] for x in seen],
+                         ['foreground','transition','background','transition','foreground'])
+        self.assertEqual(seen[2]['pose'],28)
+        self.assertEqual(seen[2]['stereo'],42)
+        self.assertAlmostEqual(seen[2]['end_peak'],112.4)
+
+    def test_pair_costs_and_image_errors(self):
+        result='pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms\n8,1822,1822,0,9.9,.4,.3\n'
+        self.assertAlmostEqual(read_times(result,1822,8,1)[0],.7)
+        with self.assertRaises(ValueError):
+            read_times(result,1822,8,3)
+        with self.assertRaises(ValueError):
+            read_times(result,3036,8,1)
+        reference=np.zeros((2,2,4),np.uint8)
+        test=reference.copy()
+        test[:,:,3]=255
+        test[0,0,:3]=[7,9,21]
+        self.assertEqual(difference(reference,test),(5.25,25.,25.,21))
+
+    def test_old_and_new(self):
+        for cols in (38,52,61,73):
+            with self.subTest(cols=cols),TemporaryDirectory() as path:
+                t=take_at(Path(path),cols)
+                self.assertEqual(tuple(t.rgb(0)[0,1]),(3,2,1))
+                self.assertEqual(t.z(0)[0,0],.25)
+                np.testing.assert_allclose(t.world(0)[1],[1,2,3])
+                self.assertEqual(t.tracked is not None,cols>=61)
+                self.assertEqual(t.pose is not None,cols>=73)
+                if cols>=61:
+                    np.testing.assert_equal(t.avatar[1],[4,2,0])
+                    np.testing.assert_equal(t.depth_size[1],[6,3])
+                del t
+    def test_independent_body_bands(self):
+        # Five samples have the same player position relative to the eye
+        # while the whole camera moves and rotates. Deliberately include
+        # an offset crop, asymmetric tangents and a far background plane.
+        class Runner:
+            W,H,x,y,w,h=864,800,275,248,264,315
+            frame=np.arange(5)
+            ms=frame*15.
+            tracked=np.ones(5,dtype=bool)
+            avatar=np.zeros((5,3))
+            avatar[:,2]=np.arange(5)*.35
+            def world(self,i):
+                a=.025*(i-2)
+                c,s=np.cos(a),np.sin(a)
+                return np.array([[c,0,-s],[0,1,0],[s,0,c]]),self.avatar[i]+[0,1,-4]
+            def tangents(self,i):
+                return -.9,1.1,-1,1
+            def z(self,i):
+                # Analytic intersection with a 2 m tall slab perpendicular
+                # to world Z. First shift the shirt only, then the whole body.
+                y,x=np.mgrid[:self.h,:self.w]
+                dx=(x+self.x+.5)/self.W*2-.9
+                dy=1-(y+self.y+.5)/self.H*2
+                a=.025*(i-2)
+                den=np.cos(a)-dx*np.sin(a)
+                distance=4.+(.16 if i>=3 else 0)
+                if i==1:
+                    distance=np.where(np.abs(dy*4/den)<.2,3.8,4.)
+                depth=distance/den
+                surface=(np.abs((dx*np.cos(a)+np.sin(a))*depth)<.23)&(np.abs(dy*depth)<1)
+                return .08/np.where(surface,depth,12)
+        t=Runner()
+        bands=np.array([locate(cloud(t,i,.62,2.2),2.) for i in range(5)])
+        axis=np.array([0.,0.,1.])
+        steps,valid,jump=compare(t,bands,axis)
+        self.assertTrue(valid.all())
+        self.assertAlmostEqual(steps[0,0],-.20,places=4)
+        np.testing.assert_allclose(steps[2],[.16]*3,atol=.0001)
+        np.testing.assert_equal(jump,[False,False,True,False])
+        t.frame[3:]+=1
+        self.assertFalse(compare(t,bands,axis)[2].any())
+
+    def test_reject_incomplete(self):
+        with TemporaryDirectory() as path:
+            p=Path(path)
+            t=take_at(p,52)
+            del t
+            raw=(p/'shot.bin').read_bytes()
+            (p/'shot.bin').write_bytes(raw[:-1])
+            with self.assertRaisesRegex(ValueError,'interrupted'):
+                Take('shot',p)
+            (p/'shot.bin').write_bytes(raw)
+            m=np.loadtxt(p/'shot.txt')
+            for col,val in [(0,0),(3,7),(7,3)]:
+                bad=m.copy()
+                bad[1,col]=val
+                np.savetxt(p/'shot.txt',bad)
+                with self.assertRaises(ValueError):
+                    Take('shot',p)
+            with self.assertRaises(ValueError):
+                Take('../shot',p)
+    def test_match_one_report(self):
+        rows=[report(i,'old',0) for i in range(3)]
+        rows+=[report(i,'new',1 if i<5 else 2) for i in range(3,7)]
+        rows+=[report(7,'old',3,active=False)]
+        rows+=[report(8,'old',3).replace(', alternating',', alternating, background')]
+        out=summarize(rows)
+        self.assertIn('new blocks compared: 2',out)
+        self.assertRegex(out,r'game, ms of card a second\s+432\.00\s+420\.00\s+-12\.00')
+        self.assertIn('9 windows, 2 left out',out)
+        self.assertIn('Fewer than 5',out)
+    def test_separate_sessions_and_sizes(self):
+        rows=[report(i,'old',0) for i in range(6,9)]
+        rows+=[report(i,'new',1) for i in (1,2)]
+        self.assertIn('new blocks compared: 0',summarize(rows))
+        rows=[report(i,'old',0) for i in range(3)]
+        rows+=[report(3,'new',1),report(4,'new',1,1440)]
+        self.assertIn('new blocks compared: 0',summarize(rows))
+
+if __name__=='__main__':
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',ResourceWarning)
+        main()

@@ -1,6 +1,7 @@
 # hop.py take...: does the whole still scene change its place in the world when a new game picture arrives? Rigid fit (point to plane, robust) of the depth of pair i onto pair i-1, with the recorded poses. 0 = perfect.
 import sys,numpy as np
-sys.path.insert(0,'D:/GW2VR/Claude/swarm/scratch/motion')
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'light'))
 from take import Take
 S=6
 def cloud(t,i):
