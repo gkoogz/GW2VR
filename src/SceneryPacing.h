@@ -40,7 +40,7 @@ private:
         }
     } recent_;
     Frame last_{};
-    uint64_t serial_{},since_{},retry_{};
+    uint64_t serial_{},since_{},windowStart_{},retry_{};
     Phase phase_=Phase::Measure;
     unsigned seen_{},repeats_{},slow_{},backoff_{};
     float reference_{};
@@ -48,7 +48,7 @@ private:
     void set(Phase phase,uint64_t now) noexcept {
         if(++serial_==0) ++serial_;
         phase_=phase;
-        since_=now;
+        since_=windowStart_=now;
         recent_={};
         seen_=repeats_=slow_=0;
         if(phase==Phase::Measure) reference_=0;
@@ -86,17 +86,20 @@ public:
                 set(Phase::Wait,f.clock);
                 return {};
             }
-            if(phase_==Phase::Measure && (recent_.count>=9 || f.clock-since_>=1800) && repeats_>=5) {
-                // A failed or aliased clock is not evidence of a win.
-                // A forced Per scene mode remains available without it.
-                if(recent_.count<5) {set(Phase::Wait,f.clock);return {};}
+            // The GPU timer can disappear after a successful trial. In
+            // either phase stop spending time on unmeasurable work. Never
+            // change the policy until both eyes of the old scene are done.
+            const bool timedOut=f.clock-windowStart_>=1800;
+            if(timedOut && recent_.count<5) {set(Phase::Wait,f.clock);return {};}
+            const bool ready=recent_.count>=9 || timedOut;
+            if(phase_==Phase::Measure && ready && repeats_>=5) {
                 reference_=recent_.median();
                 set(Phase::Reuse,f.clock);
             } else if(phase_==Phase::Reuse && f.clock-since_>=15000) {
                 // Lighting costs vary even on one map. Refresh the
                 // baseline after a long uninterrupted run.
                 set(Phase::Measure,f.clock);
-            } else if(phase_==Phase::Reuse && recent_.count>=9) {
+            } else if(phase_==Phase::Reuse && ready) {
                 // Allow for the extra copy when a new scene arrives.
                 // Demand more saving when there are fewer pairs to
                 // share its cost. A single slow block never switches.
@@ -108,7 +111,7 @@ public:
                     set(Phase::Wait,f.clock);
                     return {};
                 }
-                recent_={};
+                recent_={};windowStart_=f.clock;
             }
             if(seen_>=96) {seen_=0;repeats_=0;}
         }

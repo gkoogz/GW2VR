@@ -1428,6 +1428,13 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
 
 int main(int argc,char** argv) try {
     auto graphicsOwner=std::make_unique<drawsurvey::Graphics>();
+    const auto inputBefore=lab::Control::activitySerial();
+    const auto wheelBefore=axis::wheelAt.exchange(123);
+    expect(lab::Control::activitySerial()!=inputBefore,"Wheel zoom did not wake scenery");
+    axis::wheelAt=wheelBefore;
+    const bool beforeDrag=axis::manualDrag.exchange(true);
+    expect(lab::Control::manualTravel(),"Manual drag did not wake scenery");
+    axis::manualDrag=beforeDrag;
     // Any of the runs below with two scenes on their way at once.
     if(argc>1 && !std::strcmp(argv[argc-1],"--overlap")) {lab::sceneSlots=true;--argc;}
     struct Flow {

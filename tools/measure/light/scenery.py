@@ -17,7 +17,9 @@ from repeat import PATHS, read_times, difference
 
 # The median interval in a gentle turn in the game was a fraction of
 # one degree. A 3-degree benchmark alone misses sub-pixel shimmer.
-PATHS = {**PATHS, 'gentle': {'GW2VR_COST_TURN': '0.085'},
+PATHS = {**PATHS, 'micro': {'GW2VR_COST_TURN': '0.012'},
+         'sway': {'GW2VR_COST_MOVE': '0.0002'},
+         'gentle': {'GW2VR_COST_TURN': '0.085'},
          'lean': {'GW2VR_COST_MOVE': '0.012'}}
 
 

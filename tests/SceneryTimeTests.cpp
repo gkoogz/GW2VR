@@ -219,6 +219,14 @@ void pacing() {
     expect(pace.phase()==Phase::Wait,"failed timer never backed off");
     pace.reset();
     for(int i=0;i<6;++i) scene(3);
+    expect(pace.phase()==Phase::Reuse,"reuse before timer loss");
+    for(int i=0;i<55;++i) scene(0);
+    expect(pace.phase()==Phase::Wait,"stopped timer left reuse on without measurements");
+    for(int i=0;i<54 && pace.phase()!=Phase::Reuse;++i) scene(3);
+    expect(pace.phase()==Phase::Reuse,"timing did not recover");
+    for(int i=0;i<100;++i) expect(scene(2),"fresh sample blocks timed out");
+    pace.reset();
+    for(int i=0;i<6;++i) scene(3);
     // An expensive record cannot be justified by a one percent win on
     // the second pair of each scene.
     for(int i=0;i<29;++i) scene(2.97f,2);

@@ -38,13 +38,17 @@ struct Control {
     scenery::SceneryCadence::View pacingView{};
     scenery::SceneryCadence::Rate pace{};
     static unsigned activitySerial() noexcept {
-        return axis::worldClicks.load()+axis::grip.starts.load()+axis::actions.starts.load()+axis::keyTap.keys.load();
+        return axis::worldClicks.load()+axis::grip.starts.load()+axis::actions.starts.load()+axis::keyTap.keys.load()+
+               unsigned(axis::wheelAt.load());
     }
     static float turnSpeed(const HeadPoseSample& h) noexcept {
         return std::hypot(h.yawRate,h.pitchRate);
     }
     static bool manualTravel() noexcept {
-        return axis::held(VK_RBUTTON) || axis::held('W') || axis::held('A') || axis::held('S') || axis::held('D');
+        // A physical drag also counts while the game is draining queued
+        // input. Its free-look left button alone can be headset-driven.
+        return axis::manualDrag.load() || axis::held(VK_RBUTTON) || axis::held('W') ||
+               axis::held('A') || axis::held('S') || axis::held('D');
     }
     bool deferLate(uint64_t now) noexcept {
         if(pace==scenery::SceneryCadence::Rate::Unrestricted || !pacing.settled()) return false;
