@@ -1,5 +1,6 @@
 #pragma once
 #include "GeometryStart.h"
+#include "DeviceDirectory.h"
 #include <cstring>
 #include "Snapshot.h"
 #include "CapturedBatch.h"
@@ -42,6 +43,11 @@
 #include <future>
 
 namespace vr {
+#ifdef GW2VR_TEST_DELAY
+// Allow a second complete world capture to reach the pipeline before
+// the first worker discovers that the camera changed.
+namespace test { inline std::atomic<unsigned> beforeFitMs{}; }
+#endif
 #ifdef GW2VR_TEST_SIGNAL
 // Stands in for a worker that loses the processor right after it published.
 namespace test { inline std::atomic<unsigned> holdWorkerMs{}; inline std::atomic<bool> workerHeld{}; }
@@ -90,12 +96,23 @@ class DrawBatch {
 #endif
     friend struct IntervalTest; // offline staging and clock-boundary fixture
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
-    struct ProgramEntry { Ptr<ID3D11VertexShader> ref; std::shared_ptr<Program> program; };
+    struct ProgramEntry { std::shared_ptr<Program> program; };
     struct LayoutEntry {
-        Ptr<ID3D11InputLayout> ref;
         std::vector<Attribute> elements;
         PlacementInput placement;
+        bool same(const LayoutEntry& other) const noexcept {
+            if(placement.kind!=other.placement.kind || placement.extent!=other.placement.extent ||
+               elements.size()!=other.elements.size()) return false;
+            for(size_t i=0;i<elements.size();++i) {
+                const auto& a=elements[i];const auto& b=other.elements[i];
+                if(a.semantic!=b.semantic || a.index!=b.index || a.format!=b.format || a.offset!=b.offset ||
+                   a.slot!=b.slot || a.step!=b.step) return false;
+            }
+            return true;
+        }
     };
+    using VertexDirectory=DeviceDirectory<ID3D11VertexShader,ProgramEntry>;
+    using LayoutDirectory=DeviceDirectory<ID3D11InputLayout,LayoutEntry,512>;
     struct Pending {
         Snapshot draw;
         MaterialCapture::Pending material;
@@ -109,11 +126,11 @@ class DrawBatch {
     struct Common;
     std::shared_ptr<Common> common_=std::make_shared<Common>();
     std::mutex& registry_=common_->registry;
-    std::unordered_map<ID3D11VertexShader*,ProgramEntry>& programs_=common_->programs;
-    std::unordered_map<ID3D11VertexShader*,ProgramEntry>& exactOnly_=common_->exactOnly;
+    VertexDirectory& programs_=common_->programs;
+    VertexDirectory& exactOnly_=common_->exactOnly;
     UINT& exactBytes_=common_->exactBytes;
     UINT& registered_=common_->registered;
-    std::unordered_map<ID3D11InputLayout*,LayoutEntry>& layouts_=common_->layouts;
+    LayoutDirectory& layouts_=common_->layouts;
     size_t& layoutBytes_=common_->layoutBytes;
     std::vector<Pending> work_;
     MaterialCapture materials_{common_->materials};
@@ -269,7 +286,7 @@ class DrawBatch {
         c->VSGetShader(&vs,nullptr,nullptr);
         {
             std::lock_guard guard(registry_);
-            if(!programs_.count(vs.Get()) && !exactOnly_.count(vs.Get())) return refuse(GroundMarks::Vertex);
+            if(!programs_.find(vs.Get()) && !exactOnly_.find(vs.Get())) return refuse(GroundMarks::Vertex);
         }
         const auto depth=materials_.readsSceneDepth(c,w,h);
         if(depth!=MaterialCapture::DepthUse::Ready)
@@ -669,9 +686,9 @@ class DrawBatch {
     Probe& probe_=common_->probe;
     struct Common {
         std::mutex registry;
-        std::unordered_map<ID3D11VertexShader*,ProgramEntry> programs,exactOnly;
+        VertexDirectory programs,exactOnly;
         UINT exactBytes{},registered{};
-        std::unordered_map<ID3D11InputLayout*,LayoutEntry> layouts;
+        LayoutDirectory layouts;
         size_t layoutBytes{};
         std::shared_ptr<MaterialCapture::Directory> materials=std::make_shared<MaterialCapture::Directory>();
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -953,6 +970,9 @@ class DrawBatch {
                         " | layouts "+std::to_string(instancedLayouts_)+" | staged "+std::to_string(instancedCaptured_)+
                         " | instance elements "+std::to_string(expanded_);
                 } else {
+#ifdef GW2VR_TEST_DELAY
+                    if(const auto delay=test::beforeFitMs.load()) Sleep(delay);
+#endif
                     primaryCalibration_.apply(frame->draws,frame->mesh,&probe_.unfamiliar,&changedProjection_);
                     result_="Refresh "+std::to_string(sequence_)+" | fresh input draws "+std::to_string(frame->draws.size())
                         +" | projection reused "+std::to_string(frame->mesh.parts.size())
@@ -1192,6 +1212,7 @@ public:
         if(!probe_.ready()) return false;
         clearBatches();
         releaseExports();
+        materials_.resetTrials();
 #if defined(GW2VR_LAB)
         renewal_.invalidate();
         shadows_.clear();
@@ -1217,17 +1238,37 @@ public:
     void lamp(ID3D11DeviceContext* c) {materials_.observeLamp(c);}
     void pixel(ID3D11PixelShader* ps,const void* src,SIZE_T len) { materials_.program(ps,src,len); }
     ~DrawBatch(){ join(); }
+    DirectoryUsage directoryUsage() const {
+        DirectoryUsage status;
+        {
+            std::lock_guard guard(registry_);
+            status.vertex=programs_.size()+exactOnly_.size();
+            status.layout=layouts_.size();
+            status.bytes=registered_+exactBytes_+layoutBytes_;
+            status.aliases=programs_.aliases()+exactOnly_.aliases()+layouts_.aliases();
+            status.refused=programs_.misses()+exactOnly_.misses()+layouts_.misses();
+        }
+        materials_.usage(status);
+        return status;
+    }
     static constexpr bool programFits(size_t count,size_t used,size_t incoming) noexcept {
-        constexpr size_t limit=24u<<20;
-        return count<CalibrationCache::programCapacity && used<=limit && incoming<=limit-used;
+        return ProgramStorage::fits(count,used,incoming);
     }
     void program(ID3D11VertexShader* vs,const void* code,SIZE_T len) {
-        if(!vs) return;
+        if(!vs || !code || len<32 || len>256*1024) return;
+        const auto key=VertexDirectory::key(code,len);
+        const auto same=[&](const ProgramEntry& e){return VertexDirectory::same(e.program->code,code,len);};
+        {
+            std::lock_guard guard(registry_);
+#ifdef GW2VR_FRAME_AUDIT
+            inputs_.program(vs,code,len);
+#endif
+            if(programs_.reuse(vs,key,same) || exactOnly_.reuse(vs,key,same)) return;
+        }
+        // Disassembly can be expensive. Run it outside the registry lock,
+        // once per unseen program, and check for a concurrent insert below.
         VertexRead vertex;
         const auto use=classifyVertex(code,len,&vertex);
-#ifdef GW2VR_FRAME_AUDIT
-        {std::lock_guard lock(registry_);inputs_.program(vs,code,len);}
-#endif
         if(use==VertexUse::Unsupported) {
 #ifdef GW2VR_EYE_AUDIT
             std::lock_guard guard(registry_);
@@ -1238,12 +1279,13 @@ public:
         std::lock_guard guard(registry_);
         auto& registry=use==VertexUse::ExactOnly?exactOnly_:programs_;
         auto& used=use==VertexUse::ExactOnly?exactBytes_:registered_;
-        if(!programFits(registry.size(),used,len) || registry.count(vs)) return;
+        if(registry.reuse(vs,key,same)) return;
+        if(!programFits(registry.size(),used,len)) {registry.refused();return;}
         const auto bytes=static_cast<const uint8_t*>(code);
         auto item=std::make_shared<Program>();
         item->vertex=vertex;
         item->code.assign(bytes,bytes+len);
-        registry[vs]={vs,item};used+=UINT(len);
+        registry.add(vs,key,{item});used+=UINT(len);
     }
     // Layouts are created for multiple quality levels in one session. Budget
     // the retained descriptors and names as well as the device object count.
@@ -1258,9 +1300,9 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
         inputs_.layout(object,elements,count);
 #endif
-        if(!layoutFits(layouts_.size(),layoutBytes_,bytes) || layouts_.count(object)) return;
+        if(layouts_.find(object)) return;
         LayoutEntry item;
-        item.ref=object;
+        uint64_t key=count;
         item.elements.reserve(count);
         UINT next=0;
         bool vertex=false;
@@ -1269,11 +1311,13 @@ public:
             if(!a.SemanticName || !item.placement.add(a,next)) return;
             vertex|=!a.InputSlot;
             bytes+=std::strlen(a.SemanticName)+1;
-            if(!layoutFits(layouts_.size(),layoutBytes_,bytes)) return;
+            key=(key*16777619u)^a.Format^(uint64_t(a.InputSlot)<<16)^a.AlignedByteOffset;
             item.elements.push_back({a.SemanticName,a.SemanticIndex,a.Format,a.AlignedByteOffset,a.InputSlot,a.InputSlot});
         }
         if(!vertex) return;
-        layouts_.emplace(object,std::move(item));
+        if(layouts_.reuse(object,key,[&](const LayoutEntry& existing){return existing.same(item);})) return;
+        if(!layoutFits(layouts_.size(),layoutBytes_,bytes)) {layouts_.refused();return;}
+        layouts_.add(object,key,std::move(item));
         layoutBytes_+=bytes;
     }
     bool arm(ID3D11Device* dev,bool requireCalibration=false) {
@@ -1330,10 +1374,10 @@ public:
         shadows_.sample(c,n,first,base,[this](ID3D11VertexShader* vs,ID3D11InputLayout* il,Snapshot& s) {
             std::lock_guard guard(registry_);
             const auto p=programs_.find(vs);
-            if(p!=programs_.end() && !p->second.program->vertex.active()) s.vs=p->second.program;
+            if(p && !p->program->vertex.active()) s.vs=p->program;
             const auto layout=layouts_.find(il);
-            if(layout!=layouts_.end() && (layout->second.placement.kind==PlacementInput::Kind::None ||
-               layout->second.placement.kind==PlacementInput::Kind::Instance)) s.layout=layout->second.elements;
+            if(layout && (layout->placement.kind==PlacementInput::Kind::None ||
+               layout->placement.kind==PlacementInput::Kind::Instance)) s.layout=layout->elements;
         },copies,start);
     }
 #endif
@@ -1749,7 +1793,7 @@ public:
         if(sequence_%18==1) {
             std::lock_guard guard(registry_);
             audit_.record(c,overlays_.color,n,base,copies,coverage_.candidates>before.candidates,
-                coverage_.count>before.count,[this](auto* vs){return programs_.count(vs) || exactOnly_.count(vs);},
+                coverage_.count>before.count,[this](auto* vs){return programs_.find(vs) || exactOnly_.find(vs);},
                 sequence_,coverage_.count>before.count && !work_.empty() && work_.back().material.data &&
                 (work_.back().material.data->screenInputs&Material::background)!=0);
         }
@@ -1952,23 +1996,23 @@ public:
         c->IAGetInputLayout(&input);
         {
             std::lock_guard guard(registry_);
-            const auto& registry=surfaceOnly && exactOnly_.count(vs)?exactOnly_:programs_;
 #ifdef GW2VR_FRAME_AUDIT
             if(!interval && !surfaceOnly) inputs_.draw(sequence_,c,vs,input.Get(),copies,n);
 #endif
-            const auto a=registry.find(vs);
-            if(a==registry.end()) {
+            const auto* a=surfaceOnly?exactOnly_.find(vs):nullptr;
+            if(!a) a=programs_.find(vs);
+            if(!a) {
                 ledger::mark(ledger::Shader);
 #ifdef GW2VR_EYE_AUDIT
                 if(surfaceOnly) ++charge.invalidVs;
 #endif
                 return;
             }
-            unfamiliar=!surfaceOnly && !recalibrate_ && !primaryCalibration_.knows(a->second.program);
+            unfamiliar=!surfaceOnly && !recalibrate_ && !primaryCalibration_.knows(a->program);
             if(unfamiliar) {
                 ledger::mark(ledger::Learning);
                 ++unknownDraws_;
-                if(overlay==OverlayBlend::None) probe_.notice(a->second.program.get());
+                if(overlay==OverlayBlend::None) probe_.notice(a->program.get());
                 if(!probing_ || !probe_.collect || overlay!=OverlayBlend::None || probe_.pending.size()>=16 ||
                    probe_.attempts>=24) return;
             }
@@ -1976,14 +2020,14 @@ public:
             if(!interval) ++known_;
             ledger::mark(ledger::Layout);
             const auto b=layouts_.find(input.Get());
-            if(b==layouts_.end()) {
+            if(!b) {
                 if(!surfaceOnly) ++inputEvidence_.layouts;
 #ifdef GW2VR_EYE_AUDIT
                 if(surfaceOnly) ++charge.missingLayout;
 #endif
                 return;
             }
-            placement=b->second.placement;
+            placement=b->placement;
             const bool expectsInstance=placement.kind!=PlacementInput::Kind::None;
             // A single logical instance may be submitted through DrawInstanced
             // without binding per-instance data. Generated IDs were excluded.
@@ -2000,8 +2044,8 @@ public:
             }
             if(!interval && copies && explicitInstances) ++instancedLayouts_;
             if(!interval) ++knownLayout_;
-            p.draw.vs=a->second.program;
-            p.draw.layout=b->second.elements;
+            p.draw.vs=a->program;
+            p.draw.layout=b->elements;
         }
         ledger::mark(ledger::Streams);
         Ptr<ID3D11Buffer> cb, vb, ib;
@@ -2373,7 +2417,7 @@ public:
             << materials_.finish() << '\n' << history_ << (result_.empty()?"No completed private replay":result_);
         if(retired_) out<<" | game unmap ms "<<lastUnmapMs_;
         exactOnly_.clear();exactBytes_=0;
-        programs_.clear(); layouts_.clear(); layoutBytes_=0; pool_.clear(); pages_.reset(); pages_.clearGpu(); indices_={};
+        programs_.clear(); registered_=0; layouts_.clear(); layoutBytes_=0; pool_.clear(); pages_.reset(); pages_.clearGpu(); indices_={};
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
         shadows_.clear();
 #endif

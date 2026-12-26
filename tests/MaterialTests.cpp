@@ -113,6 +113,16 @@ struct NameCoverTest {
         };
         struct Cover {unsigned before=lab::nameCover.load();~Cover(){lab::nameCover=before;lab::hasLighting=false;}} restore;
         const auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        // The two independent D3D devices share the same adapter. Always
+        // creating a WARP reader makes hardware world images unreadable.
+        ComPtr<IDXGIDevice> dx;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIAdapter1> details;
+        DXGI_ADAPTER_DESC1 desc{};
+        expect(SUCCEEDED(world->QueryInterface(IID_PPV_ARGS(&dx))) &&
+               SUCCEEDED(dx->GetAdapter(&adapter)) && SUCCEEDED(adapter.As(&details)) &&
+               SUCCEEDED(details->GetDesc1(&desc)),"World adapter");
+        const bool warpDevice=(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=0;
         const EyeExtent sizes[2][2]{{{500,300},{500,300}},{{500,300},{400,240}}};
         for(const auto& size:sizes) {
             unsigned seen[2][2]{};
@@ -149,7 +159,7 @@ struct NameCoverTest {
                 expect(GetTickCount64()-start<10000,"Pair not finished");
             thread.pairs.sent(unsigned(slot));thread.pairs.ready(unsigned(slot));
             ComPtr<ID3D11Device> headset;ComPtr<ID3D11DeviceContext> c;
-            expect(test::create(true,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,&headset,&c),"Headset device");
+            expect(test::create(warpDevice,adapter.Get(),D3D11_CREATE_DEVICE_BGRA_SUPPORT,&headset,&c),"Headset device");
             HeadView head;
             HudDraw later;Sample again;
             expect(head.init(headset.Get()),"Headset thread");
@@ -266,9 +276,9 @@ struct NameCoverTest {
 namespace {
 using namespace vr;
 static_assert(MaterialCapture::programFits(1200,5u<<20,8192));
-static_assert(MaterialCapture::programFits(8191,(24u<<20)-256,256));
-static_assert(!MaterialCapture::programFits(8192,0,256));
-static_assert(!MaterialCapture::programFits(512,(24u<<20)-255,256));
+static_assert(MaterialCapture::programFits(32767,(96u<<20)-256,256));
+static_assert(!MaterialCapture::programFits(32768,0,256));
+static_assert(!MaterialCapture::programFits(512,(96u<<20)-255,256));
 static_assert(!MaterialCapture::programFits(0,SIZE_MAX,256));
 using Microsoft::WRL::ComPtr;
 constexpr UINT w=500,h=300;
@@ -950,7 +960,129 @@ void detailBudget() {
         expect(!budget.allow(2,stride,height,0,0,increase),"High transfer cap exceeded");
     }
 }
-void screenPane(const Snapshot& solid,const Snapshot& pane) {
+void stackedWater(Replay& xr,const Snapshot& solid,const Snapshot& pane,const Snapshot& sheet,
+                  const NativeStereo::Refraction& inputs) {
+    constexpr unsigned mask=Material::reflection|Material::softDepth|Material::background;
+    const auto clip=ClipSource::perspective(lens,1,n,f);
+    SurfaceMesh mesh;mesh.parts={{0,clip},{1,clip}};
+    Eye eye;eye.up=1;eye.down=-1;
+    auto* ctx=xr.ctx.Get();
+    D3D11_MAPPED_SUBRESOURCE data{};
+    // Replay the same water as an opaque, refractive surface with the
+    // half-alpha cyan material in front of it, behind it or both. Each
+    // rebuilt scene changes depth order, while both eyes move and the
+    // surface pass is switched off and back on without a rebuild.
+    const auto layerAt=[&](float scale) {
+        auto layer=pane;
+        for(unsigned i=0;i<4;++i) {
+            float pos[3]{};
+            auto* vertex=layer.vb.data()+i*layer.stride;
+            std::memcpy(pos,vertex,sizeof pos);
+            for(auto& v:pos) v*=scale;
+            std::memcpy(vertex,pos,sizeof pos);
+        }
+        return layer;
+    };
+    const auto matches=[](Pixel p,int count) {
+        if(!count) return p.r==255 && p.g==64 && p.b==180;
+        // Each cyan layer halves the red and halves the distance of
+        // green and blue to 255. Allow one UNORM rounding step.
+        const int div=1<<count;
+        return std::abs(int(p.r)-255/div)<=1 && std::abs(int(p.g)-(255-191/div))<=1 &&
+               std::abs(int(p.b)-(255-75/div))<=1;
+    };
+    unsigned checked=0,exact=0;
+    for(unsigned scene=0;scene<4;++scene) {
+        std::vector<Snapshot> layers;
+        if(scene==1 || scene==2) layers.push_back(layerAt(2.f));
+        if(scene==3) layers.push_back(layerAt(.75f));
+        if(scene!=1) layers.push_back(layerAt(.5f));
+        xr.native.init(xr.gpu.Get(),{solid,sheet},mesh,{},true,&layers,clip);
+        expect(xr.native.refractiveInputs()==mask && xr.native.surfaceMask()==std::vector<uint8_t>(layers.size(),1),
+               "Layered view lost water or its foreground during rebuild");
+        for(unsigned step=0;step<12;++step) {
+            const bool enabled=step<4 || step>=8;
+            xr.native.enableSurfaces(enabled);
+            const int active=!enabled || scene==1 ? 0 : scene==3 ? 2 : 1;
+            // The centre of the finite patch stays inside each surface.
+            // Their outer edges move independently with distance and eye.
+            const float angle=step*.523598776f;
+            for(int side:{-1,1}) {
+                auto v=eye;
+                v.position[0]=side*.032f;
+                v.orientation[0]=.011f*std::sin(angle);
+                v.orientation[1]=.011f*std::cos(angle);
+                v.orientation[3]=std::sqrt(1.f-.011f*.011f);
+                xr.native.draw(ctx,xr.target.Get(),w,h,v);
+                xr.native.draw(ctx,xr.target.Get(),w,h,v,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
+                const auto pixels=[&](auto inspect) {
+                    ctx->CopyResource(xr.stage.Get(),xr.out.Get());
+                    expect(SUCCEEDED(ctx->Map(xr.stage.Get(),0,D3D11_MAP_READ,0,&data)),"Read stacked layers");
+                    for(UINT y=0;y<h;++y) {
+                        const auto* row=reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(data.pData)+y*data.RowPitch);
+                        for(UINT x=0;x<w;++x) inspect(y*w+x,row[x]);
+                    }
+                    ctx->Unmap(xr.stage.Get(),0);
+                };
+                // Independent reference. Intersect a ray through each
+                // pixel with the test rectangles in metres. Inspect the
+                // patch even when the water draw itself has a hole.
+                using namespace DirectX;
+                const auto q=XMVectorSet(v.orientation[0],v.orientation[1],v.orientation[2],v.orientation[3]);
+                constexpr uint8_t edge=254,outside=255;
+                std::vector<uint8_t> expected(w*h,outside);
+                for(UINT y=0;y<h;++y) for(UINT x=0;x<w;++x) {
+                    const auto direction=XMVector3Rotate(
+                        XMVectorSet(2.f*(x+.5f)/w-1.f,1.f-2.f*(y+.5f)/h,-1.f,0),q);
+                    XMFLOAT3 r;
+                    XMStoreFloat3(&r,direction);
+                    const float tx=-r.x/r.z,ty=-r.y/r.z;
+                    const auto margin=[&](float z) {
+                        return std::min({.16f-std::abs(tx+v.position[0]/z),ty-.63f,.95f-ty});
+                    };
+                    // Accept either coverage along the subpixel raster edge.
+                    constexpr float epsilon=.00005f;
+                    const float water=margin(2.f);
+                    if(water< -epsilon) continue;
+                    const float nearPane=active>=1 ? margin(1.f) : -1.f;
+                    const float farPane=active>=2 ? margin(1.5f) : -1.f;
+                    expected[y*w+x]=water<epsilon || std::abs(nearPane)<epsilon || std::abs(farPane)<epsilon
+                        ? edge : uint8_t((nearPane>0)+(farPane>0));
+                }
+                unsigned missing=0;
+                pixels([&](UINT at,Pixel p){
+                    const bool drawn=matches(p,0);
+                    if(expected[at]==edge && !drawn) expected[at]=outside;
+                    else if(drawn!=(expected[at]!=outside)) ++missing;
+                });
+                xr.native.draw(ctx,xr.target.Get(),w,h,v,false,true,true,false,nullptr,true);
+                unsigned probes=0,failed=0;
+                bool center=false;
+                pixels([&](UINT at,Pixel p) {
+                    if(expected[at]==outside) return;
+                    ++probes;
+                    if(at==30*w+w/2) center=matches(p,active);
+                    if(expected[at]!=edge) {
+                        ++exact;
+                        if(!matches(p,expected[at])) ++failed;
+                        return;
+                    }
+                    for(int i=0;i<=active;++i) if(matches(p,i)) return;
+                    ++failed;
+                });
+                if(!center || missing || failed || probes<1000) std::fprintf(stderr,
+                    "Water scene %u, step %u, eye %d, centre %d, %u coverage errors, %u bad of %u.\n",
+                    scene,step,side,int(center),missing,failed,probes);
+                expect(center && !missing && !failed && probes>=1000,"Transparency erased water or leaked through it");
+                checked+=probes;
+            }
+        }
+    }
+    expect(exact*100>=checked*99,"Too few exact water layer checks");
+    std::printf("PASS: %u water samples (%u exact) in 96 eye images, depth order, transparency switches and rebuilds.\n",
+                checked,exact);
+}
+void screenPane(const Snapshot& solid,const Snapshot& pane,ID3D11Device* rendering) {
     Device game;
     MaterialCapture capture;
     auto code=compile(R"(
@@ -1001,7 +1133,7 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
     auto invalid=glass;
     invalid.material=std::make_shared<Material>(*glass.material);
     invalid.material->sourceH/=2;
-    Replay xr({solid});
+    Replay xr({solid},rendering);
     std::vector<Snapshot> surfaces{glass,invalid};
     xr.native.init(xr.gpu.Get(),{solid},mesh,{},true,&surfaces,clip);
     expect(xr.native.surfaceMask()==std::vector<uint8_t>{1,0},"Unknown scale claimed coverage");
@@ -1267,6 +1399,13 @@ void screenPane(const Snapshot& solid,const Snapshot& pane) {
     ctx->Unmap(xr.stage.Get(),0);
     expect(water.r==255 && water.g==64 && water.b==180,"Opaque refraction did not use the eye-specific inputs");
     std::puts("PASS: opaque refraction reads distinct eye colour, linear depth and mirror attachments.");
+    // Give the entire sheet, including the sky above the older depth
+    // edge fixture, the same three independent source channel values.
+    std::fill(z.begin(),z.end(),.25f);
+    std::fill(red.begin(),red.end(),255u);
+    auto fullColor=make(xr,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,red.data());
+    auto fullDepth=make(xr,w,h,DXGI_FORMAT_R32_FLOAT,z.data());
+    stackedWater(xr,solid,pane,sheet,{fullColor.Get(),fullDepth.Get(),reflected.Get()});
 }
 void orderedEmission(const Snapshot& solid,const Snapshot& pane) {
     Device game;
@@ -1648,7 +1787,7 @@ void polishedPart(const Snapshot& solid) {
     std::puts("PASS: solid polished part keeps its shader and compressed cube, and a mask never reads as red.");
 }
 
-void transparentPane(const Snapshot& solid) {
+void transparentPane(const Snapshot& solid,ID3D11Device* rendering=nullptr) {
     // All vertices are outside the desktop projection, above its top
     // plane. A wider headset must still see the correct reflection mip.
     Device game;
@@ -1723,7 +1862,7 @@ void transparentPane(const Snapshot& solid) {
         centres[i]/=count;
     }
     expect(std::abs(centres[0]-centres[1]-8)<.05,"Offscreen pane has wrong stereo disparity");
-    screenPane(solid,pane);
+    screenPane(solid,pane,rendering);
     orderedEmission(solid,pane);
     std::puts("PASS: offscreen glass, original cube mip, alpha, missing-resource fallback and 64 mm eye spacing.");
 }
@@ -2733,6 +2872,12 @@ int main(int argc,char** argv) try {
             if(vr::test::create(false,nullptr,0,&other,nullptr) && vr::test::hardware(other.Get()))
                 lightDepth(fixture(),gpu.Get(),other.Get());
         }
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--water-hardware")) {
+        ComPtr<ID3D11Device> gpu;
+        if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        transparentPane(fixture(),gpu.Get());
         return 0;
     }
     if(argc==2 && !std::strcmp(argv[1],"--polished")) {polishedPart(fixture());betweenPoses(fixture());ridingParts(fixture());return 0;}

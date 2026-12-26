@@ -95,6 +95,11 @@ inline void* createAddress{};
 inline std::atomic<ID3D11Device*> watching{};
 inline std::atomic<ID3D11DeviceContext*> arming{};
 inline std::atomic<ULONG> inspected{};
+#if defined(GW2VR_LAB) && (!defined(GW2VR_EYE_AUDIT) || defined(GW2VR_BOUNDED_STUDY))
+inline constexpr bool surveyDescriptors=false;
+#else
+inline constexpr bool surveyDescriptors=true;
+#endif
 inline std::atomic<DWORD> renderThread{};
 // D3D context calls may themselves invoke other callbacks. Report a map
 // change during a draw, but never run a second capture on that stack.
@@ -221,12 +226,20 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
     overlay=gate.inspect(c,rt.Get(),z.Get(),state,width,height);
     return overlay!=vr::OverlayBlend::None;
 }
+// Waiting for the next depth marker is not yet recording any draws.
+// A sealed older lane still owns its two chances to check its fence.
+// DrawBatch::afterBridge/nextDraw accept only sealed packets and never
+// start a new one. Keep the opaque and active colour pass off limits.
+inline bool pickupWindow() {
+    return !afterOpaque && (phase==Phase::Off ||
+        (phase==Phase::WaitingForDepth && graphics().batch.slots()>1));
+}
 inline void afterBridge() {
     auto* ctx=arming.load();
     if(!ctx || GetCurrentThreadId()!=renderThread || inDraw) return;
     Drawing scope;
     if(graphics().batch.ready()) graphics().batch.pickup(ctx);
-    if(phase!=Phase::Off || afterOpaque) return;
+    if(!pickupWindow()) return;
     graphics().batch.afterBridge(ctx);
 }
 inline void surfaceEnd() noexcept {
@@ -260,17 +273,21 @@ inline HRESULT STDMETHODCALLTYPE create(ID3D11Device* device,const void* src,SIZ
                                         ID3D11ClassLinkage* linkage,ID3D11VertexShader** vs) {
     auto hr = originalCreate(device,src,len,linkage,vs);
     if (device==watching.load() && SUCCEEDED(hr) && vs && *vs && !linkage) try {
+        // Register first. No diagnostic limit or journal failure can
+        // exclude later maps from the renderer.
+        const auto ordinal=++inspected;
+        graphics().batch.program(*vs,src,len);
 #ifdef GW2VR_LAB
         if(vr::ledger::observer) vr::ledger::observer->program(*vs,src,len);
 #endif
 #ifdef GW2VR_RIG
         graphics().lightDump.program(*vs,src,len);
 #endif
-        if(++inspected>4096) return hr;
-        graphics().batch.program(*vs,src,len);
-        if(reflect(src,len)) {
-            std::lock_guard guard(graphics().shadersLock);
-            if (watching.load()==device && graphics().used<graphics().accepted.size()) graphics().accepted[graphics().used++]=*vs;
+        if constexpr(surveyDescriptors) {
+            if(ordinal<=4096 && reflect(src,len)) {
+                std::lock_guard guard(graphics().shadersLock);
+                if(watching.load()==device && graphics().used<graphics().accepted.size()) graphics().accepted[graphics().used++]=*vs;
+            }
         }
     } catch(...) { ++captureErrors; }
     return hr;
@@ -279,13 +296,13 @@ inline HRESULT STDMETHODCALLTYPE pixel(ID3D11Device* device,const void* src,SIZE
                                        ID3D11ClassLinkage* link,ID3D11PixelShader** ps) {
     const auto hr=originalPixel(device,src,bytes,link,ps);
     if(device==watching.load() && SUCCEEDED(hr) && ps && *ps && !link) try {
+        graphics().batch.pixel(*ps,src,bytes);
 #ifdef GW2VR_LAB
         if(vr::ledger::observer) vr::ledger::observer->program(*ps,src,bytes);
 #endif
 #ifdef GW2VR_RIG
         graphics().lightDump.program(*ps,src,bytes);
 #endif
-        graphics().batch.pixel(*ps,src,bytes);
     } catch(...) { ++captureErrors; }
     return hr;
 }
@@ -313,7 +330,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
 #ifdef GW2VR_RIG
         try {graphics().lightDump.draw(c,n,first,base,copies);} catch(...) {++captureErrors;}
 #endif
-        if(phase==Phase::Off && !afterOpaque) graphics().batch.nextDraw(c);
+        if(pickupWindow()) graphics().batch.nextDraw(c);
         if(retry && phase==Phase::Off && !afterOpaque && !copies && n==4 && linearDepth(c)) {
             const auto attempt=retry;
             retry=nullptr;
@@ -371,11 +388,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         }
 #endif
         bool strip=false;
-#if defined(GW2VR_LAB) && (!defined(GW2VR_EYE_AUDIT) || defined(GW2VR_BOUNDED_STUDY))
-        constexpr bool descriptors=false; // The short study uses the shipping capture path.
-#else
-        constexpr bool descriptors=true;
-#endif
+        constexpr bool descriptors=surveyDescriptors;
         graphics().probe.inspect(c,n,first,base,[&](ID3D11VertexShader* vs){
             vr::OverlayBlend overlay{};
             if(!eligibleSceneDraw(c,overlay)) { ++rejectedState; return false; }

@@ -14,6 +14,8 @@
 #include <string>
 #include "good_render.h"
 #include "ProgramTraits.h"
+#include <objbase.h>
+#include <unordered_set>
 
 // Development instrumentation. Observe only the owner thread's world pass,
 // including frames between stereo scene captures. Never read back pixels or
@@ -21,63 +23,53 @@
 namespace vr::ledger {
 namespace fs=std::filesystem;
 class Programs {
+    // Only the numeric family hash lives on the D3D object. In particular
+    // the optional journal must not keep every game shader alive, or stop
+    // recognizing draws once a session has created 8192 D3D objects.
+    GUID id_{};
+    bool valid_=SUCCEEDED(CoCreateGuid(&id_));
     struct Item {
-        std::atomic<ID3D11DeviceChild*> key{};
         uint64_t hash{};
         unsigned size{};
         bool pixel{};
         std::unique_ptr<uint8_t[]> pending;
-        Microsoft::WRL::ComPtr<ID3D11DeviceChild> keep;
     };
-    static constexpr size_t capacity=8192;
-    Item items_[capacity]{};
     std::mutex lock_;
-    size_t bytes_{};
-    // Creation may occur on several threads. Publish each slot once under
-    // the existing creation lock. Only the writer consumes the copy.
-    Item* ordered_[capacity]{};
-    std::atomic<unsigned> count_{},missed_{};
-    unsigned through_{};
-    static size_t first(ID3D11DeviceChild* object) noexcept {
-        return ((reinterpret_cast<uintptr_t>(object)>>4)*0x9e3779b97f4a7c15ull)>>51;
-    }
+    std::unordered_set<uint64_t> described_;
+    std::vector<Item> queue_;
+    size_t pendingBytes_{};
+    std::atomic<unsigned> missed_{};
 public:
     void learn(ID3D11DeviceChild* object,const void* data,size_t len,bool pixel) {
-        if(!object || !data || !len || len>1u<<20) {++missed_;return;}
+        if(!valid_ || !object || !data || !len || len>1u<<20) {++missed_;return;}
         uint64_t h=14695981039346656037ull;
         auto src=static_cast<const uint8_t*>(data);
         for(size_t i=0;i<len;++i) {h^=src[i];h*=1099511628211ull;}
+        if(!h) h=1;
+        if(FAILED(object->SetPrivateData(id_,sizeof h,&h))) {++missed_;return;}
         std::lock_guard guard(lock_);
-        if(bytes_+len>32u<<20) {++missed_;return;}
-        auto slot=first(object);
-        for(unsigned i=0;i<64;++i) {
-            auto& r=items_[(slot+i)%capacity];
-            auto k=r.key.load(std::memory_order_relaxed);
-            if(k==object) return;
-            if(k) continue;
-            // The same address must never be attributed to a later object.
-            r.keep=object; r.hash=h?h:1;
-            r.size=unsigned(len);
-            r.pixel=pixel;
-            r.pending.reset(new(std::nothrow) uint8_t[len]);
-            if(r.pending) std::memcpy(r.pending.get(),data,len);
-            r.key.store(object,std::memory_order_release);
-            bytes_+=len;
-            unsigned n=count_.load(std::memory_order_relaxed);
-            ordered_[n]=&r;
-            count_.store(n+1,std::memory_order_release);
-            return;
+        if(described_.count(h)) return;
+        // Bound disassembly separately. A busy writer can lose traits but
+        // the current and subsequent draws still have the correct family.
+        if(described_.size()>=65536 || queue_.size()>=8192 || pendingBytes_+len>32u<<20) {
+            ++missed_;return;
         }
-        ++missed_;
+        auto bytes=std::unique_ptr<uint8_t[]>(new(std::nothrow) uint8_t[len]);
+        if(!bytes) {++missed_;return;}
+        std::memcpy(bytes.get(),data,len);
+        queue_.push_back({h,unsigned(len),pixel,std::move(bytes)});
+        pendingBytes_+=len;described_.insert(h);
     }
     unsigned write(std::ostream& out) {
+        std::vector<Item> taken;
+        {
+            std::lock_guard guard(lock_);
+            taken.swap(queue_);pendingBytes_=0;
+        }
         unsigned emitted=0;
-        const auto until=count_.load(std::memory_order_acquire);
-        while(through_<until) {
-            auto& r=*ordered_[through_++];
-            auto bytes=std::move(r.pending);
+        for(auto& r:taken) {
             ProgramTraits traits;
-            try {traits.read(bytes.get(),r.size,r.pixel);}
+            try {traits.read(r.pending.get(),r.size,r.pixel);}
             catch(...) {traits.flags|=ProgramTraits::Missing;}
             traits.write(out,r.hash,r.pixel,r.size);
             ++emitted;
@@ -86,15 +78,9 @@ public:
         return emitted;
     }
     uint64_t find(ID3D11DeviceChild* object) const noexcept {
-        if(!object) return 0;
-        auto slot=first(object);
-        for(unsigned i=0;i<64;++i) {
-            const auto& r=items_[(slot+i)%capacity];
-            auto k=r.key.load(std::memory_order_acquire);
-            if(!k) break;
-            if(k==object) return r.hash;
-        }
-        return 0;
+        uint64_t h{};
+        UINT n=sizeof h;
+        return valid_ && object && SUCCEEDED(object->GetPrivateData(id_,&n,&h)) && n==sizeof h ? h : 0;
     }
 };
 class Journal {

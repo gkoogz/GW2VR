@@ -370,7 +370,7 @@ struct Host {
 
     std::unique_ptr<TestActor> actor;
     std::unique_ptr<PlayerHud> playerHud;
-    explicit Host(ID3D11Device* gpu,Outfit outfit={}):scene(gpu) {
+    explicit Host(ID3D11Device* gpu,Outfit outfit={},bool latePrograms=false):scene(gpu) {
         const bool withActor=outfit.parts()!=0;
         ComPtr<IDXGIDevice> dev;
         ComPtr<IDXGIAdapter> adapter;
@@ -443,7 +443,36 @@ struct Host {
         control.initialized=true;
         drawsurvey::watching=gpu;
         drawsurvey::installed=true;
-        scene.registerInputs(drawsurvey::graphics().batch);
+        if(latePrograms) {
+            // Replay the real late-map creation path. No installed hooks.
+            // The new map's first world program is created *after* the
+            // old survey would have stopped accepting vertex shaders.
+            drawsurvey::originalCreate=[](ID3D11Device* dev,const void* code,SIZE_T length,
+                                           ID3D11ClassLinkage* link,ID3D11VertexShader** shader) {
+                return dev->CreateVertexShader(code,length,link,shader);
+            };
+            auto earlier=drawfixture::compile("cbuffer V : register(b0) { row_major float4x4 projection; };"
+                "float4 main(float3 p : POSITION) : SV_Position { return mul(float4(p*2,1),projection); }","vs_5_0");
+            for(unsigned i=0;i<4201;++i) {
+                ComPtr<ID3D11VertexShader> shared;
+                check(drawsurvey::create(gpu,earlier->GetBufferPointer(),earlier->GetBufferSize(),nullptr,&shared),
+                      "Previous map's shader");
+            }
+            auto& batch=drawsurvey::graphics().batch;
+            const auto early=batch.directoryUsage();
+            expect(drawsurvey::inspected==4201 && early.vertex==1 && !early.refused,
+                   "Repeated shader creation used up the registry");
+            ComPtr<ID3D11VertexShader> vs;
+            check(drawsurvey::create(gpu,scene.code->GetBufferPointer(),scene.code->GetBufferSize(),
+                                     nullptr,&vs),"Late map shader");
+            drawsurvey::originalCreate=nullptr;
+            scene.vs=std::move(vs);
+            c->VSSetShader(scene.vs.Get(),nullptr,0);
+            batch.layout(scene.layout.Get(),&drawfixture::element,1);
+            const auto usage=batch.directoryUsage();
+            expect(usage.vertex==early.vertex+1 && usage.layout && usage.pixel && !usage.refused,
+                   "Late map lost its shaders or layouts");
+        } else scene.registerInputs(drawsurvey::graphics().batch);
         if(withActor) actor=std::make_unique<TestActor>(scene,outfit);
         lab::wheelOrbit=OrbitSample{};
         settings.immersive=settings.lockHeading=settings.desk=true;
@@ -598,7 +627,12 @@ struct Host {
         // A nested call or a second overlay must not get another turn
         // at the same event. Advance the driver exactly as a host would.
         if(control.walking() && !control.mapPaused) {
-            expect(!drawsurvey::graphics().batch.afterBridge(ctx),"One scene scheduled twice at the bridge");
+            if(drawsurvey::graphics().batch.afterBridge(ctx)) {
+                std::fprintf(stderr,"Bridge pickup still pending. Scene %u, post %u, phase %d, opaque %d, waiting %d, change %u, withheld %d\n",
+                    control.captures,serial,int(drawsurvey::phase),int(drawsurvey::afterOpaque),int(control.waiting),
+                    control.changes.load(),int(control.withholdWorld(linkData.IsGameplay)));
+                throw std::runtime_error("One scene scheduled twice at the bridge");
+            }
             if(drawsurvey::phase==drawsurvey::Phase::Off && !drawsurvey::afterOpaque) {
                 drawsurvey::Drawing scope;
                 drawsurvey::graphics().batch.nextDraw(ctx);
@@ -753,6 +787,140 @@ struct Host {
         }
     }
 };
+// Short, deterministic version of a session with an animated event
+// camera, lost gameplay, respawn, mode changes and an instance change.
+// No actual inputs or external game. The source is the small panel scene.
+void exerciseRecovery(ID3D11Device* gpu) {
+    const bool character=headThread && lab::sceneSlots.load();
+    Host h(gpu,character ? Outfit{3,2} : Outfit{},true);
+    auto& c=h.control;
+    h.play(8);
+    const float ordinary=h.scene.camera.fov;
+    const auto first=h.visits;
+    const auto cut=[&](float lens) {
+        // Deliberately start with just one capture. Otherwise the new
+        // lens might first be observed by a replacement already in flight.
+        const bool overlap=lab::sceneSlots.exchange(false);
+        if(overlap) {
+            const auto before=c.captures;
+            h.until(Frame::World,[&] {
+                return c.captures>=before+3 && drawsurvey::graphics().batch.slots()==1;
+            },"Could not drain the old camera");
+        }
+        const unsigned begin=c.captures;
+        const auto visit=h.visits;
+        bool both=false;
+        h.scene.camera.fov=lens;
+        vr::test::beforeFitMs=overlap?140:0;
+        lab::sceneSlots=overlap;
+        h.until(Frame::World,[&] {
+            both|=drawsurvey::graphics().batch.inFlight()==2;
+            expect(c.captures<=begin+8,"Newer scenes kept bypassing a failed camera fit");
+            return c.pendingStart;
+        },"No recovery after a live camera takeover");
+        vr::test::beforeFitMs=0;
+        expect(!overlap || both,"Did not exercise simultaneous camera failures");
+        expect(c.closed && !c.canSteer(true) && !lab::basicGeometry && !lab::failed,
+               "An incompatible camera entered steering or disabled materials");
+        h.play(6);
+        expect(h.visits==visit+1 && c.currentPair() && !c.pendingStart && !lab::basicGeometry,
+               "Stable lens did not recover once at full quality");
+    };
+    cut(.87f*ordinary);
+    cut(ordinary);
+    std::puts("PASS: event camera and ordinary lens each recovered once.");
+    h.depth();
+    h.until(Frame::World,[&]{return c.parked && !c.canSteer(true);},"Depth Mode retained steering",false);
+    h.settings.cameraOrigin=2;h.xr.configure(h.settings);
+    h.geometry();h.play(5);
+    expect(h.visits==first+2,"Switching to Orbit caused another calibration");
+    // The game suspends the camera, sometimes without a map ID change.
+    h.post(Frame::NoCamera);
+    expect(!c.canSteer(true),"Camera takeover left steering enabled");
+    h.post(Frame::NoDepth);
+    h.post(Frame::Loading);
+    const auto settings=[&](bool alternative) {
+        // Include the producer switches set by Addon::configure. Passing
+        // Settings to the headset alone does not exercise these paths.
+        h.settings.smoothMotion=!alternative;
+        lab::smoothCharacters=h.settings.smoothMotion;
+        lab::keepScenery=alternative;
+        h.control.pace=scenery::SceneryCadence::rate(alternative?2:0);
+        lab::lightingRate=scenery::lightingRate(alternative?2:0);
+        captureOverlays=!alternative;
+        streamTransferEnabled=blockTransferEnabled=!alternative;
+        h.xr.configure(h.settings);
+    };
+    h.settings.cameraOrigin=0;settings(true);
+    h.play(6);
+    expect(!c.mapPaused && c.walking(),"Stuck after camera and gameplay came back");
+    h.depth();
+    h.post(Frame::Loading);
+    h.map=53;++h.instance;
+    h.post(Frame::World);
+    expect(!c.wantsGeometry() && !c.parked,"Parked geometry leaked into a second world");
+    h.geometry();h.play(6);
+    expect(c.worldId.map==53 && !lab::basicGeometry && !c.parked,"Arrival retained an old world");
+    settings(false);
+    lab::sceneSlots=!lab::sceneSlots.load();
+    h.play(lab::shown.load()+5);
+    expect(!c.pendingStart && c.currentPair() && c.canSteer(true),"Switching capture and pose timing broke steering");
+    if(character) {
+        const auto poses=h.actor->calibrated;
+        vr::test::sceneDelayMs=68;
+        for(unsigned i=0;i<4;++i) {
+            lab::smoothCharacters=h.settings.smoothMotion=(i%2)!=0;
+            h.xr.configure(h.settings);
+            h.play(lab::shown.load()+4);
+        }
+        vr::test::sceneDelayMs=0;
+        expect(h.actor->calibrated>poses,"No animated actor in the smoothing switch test");
+        std::puts("PASS: smoothing switched during delivery of multi-part character poses.");
+    }
+    std::puts("PASS: depth, orbit, lost camera, loading, fixed, parked travel, live timing changes.");
+
+    // No death flag in the camera feed. Exercise what a death, waypoint
+    // and remount can actually present, including a jump on the same map.
+    for(unsigned cycle=0;cycle<2;++cycle) {
+        h.data[1108+84]=8;
+        h.play(lab::shown.load()+3);
+        expect(c.worldId.mount==8,"Missed a mount change");
+        h.data[1108+84]=0;
+        h.post(Frame::NoCamera);
+        h.post(Frame::Loading);
+        expect(!c.canSteer(true),"Camera gap allowed an old-world drag");
+        const float x=34.f+140.f*cycle;
+        std::memcpy(h.data+8,&x,sizeof(x));
+        h.scene.camera.position[0]=x;
+        h.play(4);
+        expect(c.worldId.mount==0 && !c.mapPaused && c.worldId.map==53,"Same-map arrival did not recover");
+        if(!cycle) h.depth();
+        h.xr.requestStop();h.xr.join();
+        c.pendingStart=false;
+        c.tick(&h.api,false,false);
+        h.xr.bridge.reset();
+        expect(!c.wantsGeometry() && !c.canSteer(true),"A stopped session left a live view");
+        // Keep the device and the original shader and layout objects. The
+        // operator may change the head worker and timing between launches.
+        h.settings.headThread=!h.settings.headThread;
+        fake::reset(adapterId(gpu));
+        if(h.settings.headThread) {fake::refreshEvery(12);h.observeWorld();}
+        else fake::observeProjection(nullptr);
+        settings(cycle==0);
+        lab::sceneSlots=cycle!=0;
+        h.geometry();
+        h.xr.start(adapterId(gpu),h.settings);
+        const auto start=GetTickCount64();
+        while(!h.xr.capturing()) {
+            expect(h.xr.active() && GetTickCount64()-start<5000,"VR did not restart");
+            Sleep(2);
+        }
+        h.play(5);
+        expect(c.worldId.map==53 && !c.parked && !lab::failed && !lab::basicGeometry &&
+               h.xr.status().head.active==h.settings.headThread,"Restart reused the last VR mode or an old failure");
+    }
+    std::puts("PASS: two same-map respawns, mounts, VR restarts, head worker changes on the original device.");
+}
 void travelSoak(ID3D11Device* gpu) {
     // Explicit opt-in, WARP only. Same process, scene, fake runtime and
     // headset throughout. Repeatedly change instance and calibrated inputs.
@@ -1446,6 +1614,9 @@ int main(int argc,char** argv) try {
     } flow;
     // Last argument of any scenario.
     if(argc>1 && !std::strcmp(argv[argc-1],"--head-thread")) {headThread=true;--argc;}
+    const bool recovery=(argc==2 || (argc==3 && !std::strcmp(argv[1],"--warp"))) &&
+                        !std::strcmp(argv[argc-1],"--recovery");
+    if(recovery)--argc;
     // Hardware only: --player-live <scene ms> <pose ms> <game Hz> <refresh ms> [raw]
     bool raw=false;
     if(argc==7 && !std::strcmp(argv[1],"--player-live") && !std::strcmp(argv[6],"raw")) {raw=true;--argc;}
@@ -1557,12 +1728,13 @@ int main(int argc,char** argv) try {
     if(soak || idle) sample("Before WARP");
     vr::ComPtr<ID3D11Device> gpu;
     UINT flags=D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if(journal || actor) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
+    if(journal || actor || recovery) flags|=D3D11_CREATE_DEVICE_SINGLETHREADED;
     if(!vr::test::create(warp,nullptr,flags,&gpu,nullptr) ||
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
     if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit,postHz);
+    else if(recovery) exerciseRecovery(gpu.Get());
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());
     else exerciseWorldTransitions(gpu.Get());

@@ -35,6 +35,7 @@ class CaptureRing : public DrawBatch {
     std::unique_ptr<DrawBatch> second_;
     DrawBatch* front_=this;       // the newest scene, recording or sent
     unsigned age_{},checked_{};   // game frames since it was started
+    unsigned retrying_{}; // do not replace a camera retry before its outcome
     bool tight_{};
     // Game frames per scene. Two lanes at two frames can never beat one
     // lane that is free again after a frame (the real game on 24 December:
@@ -49,7 +50,7 @@ class CaptureRing : public DrawBatch {
     bool settled() const noexcept {const auto* lane=older();return !lane || lane->idle();}
     // Back to the lane that owns nothing extra. Both must have finished.
     void single() noexcept {
-        front_=this;age_=0;
+        front_=this;age_=retrying_=0;
         closeLane(*this,second_);
     }
     bool wanted(ID3D11Device* device) noexcept {
@@ -73,8 +74,16 @@ public:
     // The first scenes compile shaders and prove the calibration. Leave
     // them alone, as well as a view that is not yet on the headset.
     bool canOverlap() const noexcept {
-        return lab::sceneSlots.load() && !tight_ && age_>=spacing() && consumedBatch.load()>=4 &&
-               front_->sealedLive() && !front_->idle() && !front_->emptyResult() && settled();
+        if(!lab::sceneSlots.load() || tight_ || age_<spacing() || consumedBatch.load()<4 ||
+           !front_->sealedLive() || front_->idle() || front_->emptyResult() || !settled()) return false;
+        // If the former lens stopped fitting, an already queued partner
+        // can still deliver the new view. Give it a chance to finish. If
+        // it fails too, keep the retry at the front until Control sees
+        // its result. Otherwise each empty lane can silently be reused
+        // while the other is being processed, starving recalibration.
+        const auto* prior=older();
+        return front_->sequence()!=retrying_ &&
+            !(prior && prior->sequence()+1==front_->sequence() && prior->emptyResult());
     }
     // An older scene that has not reached the headset yet.
     bool backlog() const noexcept {return !settled();}
@@ -84,10 +93,20 @@ public:
         // joins that last moment. A refusal here would end True VR.
         if(canRecapture(front_->sequence())) {
             if(!settled() || !next) return false;
-            // Nothing is under way. Once the headset has shown the last scene
-            // this is the moment to give the second lane's memory back.
-            if(!wanted(dev) && second_ && consumedBatch.load()>=front_->sequence()) {
+            if(!wanted(dev) && second_) {
                 const bool moved=front_!=this;
+                // With separate head and world workers the latest import
+                // can stay one ahead of the displayed pair indefinitely.
+                // If that import still belongs to the second lane, retain
+                // its exports for one more cycle and use the primary lane.
+                // Its next acknowledgement supersedes the older import,
+                // including an imported scene rejected for display.
+                if(moved && consumedBatch.load()<front_->sequence()) {
+                    front_->join();
+                    if(!capture(dev,next,recalibrate,learn)) return false;
+                    front_=this;age_=0;
+                    return true;
+                }
                 single();
                 if(moved) return capture(dev,next,recalibrate,learn);
             }
@@ -101,7 +120,11 @@ public:
         front_=lane;age_=0;
         return true;
     }
-    bool retryEmpty(ID3D11Device* dev) {return settled() && front_->retryEmpty(dev);}
+    bool retryEmpty(ID3D11Device* dev) {
+        if(!settled() || !front_->retryEmpty(dev)) return false;
+        retrying_=front_->sequence();
+        return true;
+    }
     bool resumeRefresh(ID3D11Device* dev) {return front_->resumeRefresh(dev);}
     bool interruptRefresh() {return front_->interruptRefresh();}
     void cancelCapture() {

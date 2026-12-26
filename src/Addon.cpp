@@ -44,6 +44,7 @@
 #endif
 #endif
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -372,6 +373,7 @@ struct Addon {
     unsigned laidKeyboards{};
     ULONGLONG reportedKeysAt{};
     unsigned reportedHeadThread{};
+    std::array<unsigned,16> reportedRenderState{};
     GamePostTiming gamePostTiming;
     FocusReport focusReport;
     unsigned reportedClicks{},reportedXrLosses{};
@@ -746,6 +748,30 @@ struct Addon {
         }
         const auto& apart=display.head;
         const unsigned headState=apart.failed?2u:apart.active?1u:0u;
+        // The saved preference can differ from the active worker until
+        // the next VR start. Keep transitions, not a trace of user input.
+        if(api->Log) {
+            const unsigned lanes=drawsurvey::installed?drawsurvey::graphics().batch.slots():0;
+            const unsigned view=!xr.capturing()?0:labControl.pendingStart?1:labControl.parked?2:
+                !labControl.wantsGeometry()?3:settings.cameraOrigin?4:5;
+            const std::array<unsigned,16> state{view,settings.mode,settings.headThread,headState,
+                settings.sceneSlots,lanes,settings.shareGpu,settings.keepScenery,settings.smoothMotion,
+                settings.smoothEdges,settings.sceneryPace,settings.sceneryLighting,settings.effects,
+                settings.detail,settings.sceneryMiB,labControl.mapPaused};
+            if(state!=reportedRenderState) {
+                reportedRenderState=state;
+                constexpr const char* views[]{"off","preparing","depth (parked)","depth","orbit","fixed"};
+                char line[480]{};
+                std::snprintf(line,sizeof line,
+                    "Render state %s, selected %s, paused %u. Head requested %u, active %u, failed %u. Early %u, lanes %u. GPU %u, scenery %u (%u MiB), poses %u, edges %u, pace %u, light %u, effects %u, detail %u.",
+                    views[view],modeName(Mode(settings.mode)),unsigned(labControl.mapPaused),
+                    unsigned(settings.headThread),unsigned(apart.active),unsigned(apart.failed),
+                    unsigned(settings.sceneSlots),lanes,unsigned(settings.shareGpu),unsigned(settings.keepScenery),
+                    settings.sceneryMiB,unsigned(settings.smoothMotion),unsigned(settings.smoothEdges),
+                    settings.sceneryPace,settings.sceneryLighting,unsigned(settings.effects),unsigned(settings.detail));
+                api->Log(LOGL_INFO,title,line);
+            }
+        }
         if(api->Log && headState!=reportedHeadThread) {
             reportedHeadThread=headState;
             if(headState==1) api->Log(LOGL_INFO,title,"Head thread on for this VR session.");
@@ -995,6 +1021,13 @@ struct Addon {
                 std::snprintf(line,sizeof line,"GPU readback %u. Deferred vertex / pixel / depth / mesh / texture %u/%u/%u/%u/%u. Recovered poses shown %u.",
                     windowStats.serial,i.vertexWait,i.pixelWait,i.depthWait,i.pageWait,i.textureWait,e.poses.recovered);
                 api->Log(LOGL_INFO,title,line);
+            }
+            if(drawsurvey::Graphics::active()) {
+                const auto directory=drawsurvey::graphics().batch.directoryUsage();
+                std::snprintf(line,sizeof line,"Programs %u. VS creation calls %lu, distinct vertex / pixel / layout %zu/%zu/%zu, shared bindings %u, storage %.1f MiB, refused %u.",
+                    windowStats.serial,drawsurvey::inspected.load(),directory.vertex,directory.pixel,directory.layout,
+                    directory.aliases,double(directory.bytes)/1048576.,directory.refused);
+                api->Log(directory.refused?LOGL_WARNING:LOGL_INFO,title,line);
             }
             if(const auto &l=e.inputs.eye[0],&r=e.inputs.eye[1];windowStats.intervals && (l.draws || r.draws)) {
                 // Per pair. Direct draws have no geometry shader between the

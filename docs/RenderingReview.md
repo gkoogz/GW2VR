@@ -279,7 +279,7 @@ For a repeatable draw report, run `python tools/MeasureRender.py DIRECTORY --req
 
 ## Changes in graphics quality
 
-The device can create hundreds of vertex shaders and input layouts during a single change of settings, even if the number of draws per frame stays similar. A recorder that has filled its registry will lose later draws before the calibration step can see them. The layout registry now accepts up to 8,192 entries with 8 MiB for descriptor metadata and names. Each vertex program registry accepts up to 8,192 entries with 24 MiB of bytecode. These bounds exclude driver allocations. The per-frame copy limits are independent. Retaining the original device objects prevents a reused address from identifying a different shader.
+The device can create hundreds of vertex shaders and input layouts during a single change of settings, even if the number of draws per frame stays similar. A recorder that has filled its registry will lose later draws before calibration can see them. The layout registry accepts up to 8,192 distinct descriptions with 8 MiB for descriptor metadata and names. [Session recovery](SessionRecovery.md) describes the program budgets and object lifetime rules from 0.9.51.11 onward. Per-frame copy limits are independent.
 
 With automatic learning enabled, three distinct scene captures with at least 48 unfamiliar draws and roughly a quarter of the eligible draws unfamiliar trigger one depth fit. Existing projection fits remain fixed. Four healthy captures rearm this path. Small changes still use the incremental probes. A persistent unsupported pass can remain missing, and the larger fit can stall a scene update.
 
@@ -349,7 +349,7 @@ The lighting grid can cover valid eye geometry past the desktop lens. The shader
 
 The main and transparent passes use separate per-capture tables for compressed, shader-only material views. A request for a sharper primary mip has its own key. Each table releases its keys before the next capture. This assumes that a compressed, shader-only view keeps the same contents within one pass. Mutable render targets are excluded. The scene keeps the 160 MiB limit and the 2,048 staged-image limit.
 
-The registry budgets 24 MiB of pixel program code with a separate limit of 8,192 retained references. The private renderer reuses a compiled geometry shader only after matching the ordered reflected output fields, including slot, mask, type and semantic. The original vertex program, layout and material remain specific to the draw. The compiled link cache is private to a renderer and limited to 256 successful signatures.
+The [program directory](SessionRecovery.md) budgets pixel program code by content. The private renderer reuses a compiled geometry shader only after matching the ordered reflected output fields, including slot, mask, type and semantic. The original vertex program, layout and material remain specific to the draw. The compiled link cache is private to a renderer and limited to 256 successful signatures.
 
 Run `python tools/MeasureRender.py DIRECTORY --require-turn --require-effects` for the live stationary sweep. The command checks submitted eye pairs and rejects a sequence restart or poses without effect inputs and late submissions. These counters distinguish missing materials, incompatible states and preparation failures. A submitted draw can still fail to produce the correct pixels. The audit records pipeline stage durations on sampled or slow packets in `latency.tsv`. Its distribution overrepresents slow packets.
 

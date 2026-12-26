@@ -121,9 +121,9 @@ static_assert([]{
     return !input.reserve(n,whole,UINT_MAX);
 }(),"Failed to bound the additional per-scene copy for sparse vertex streams");
 static_assert(vr::DrawBatch::programFits(2048,16u<<20,256));
-static_assert(vr::DrawBatch::programFits(8191,(24u<<20)-256,256));
-static_assert(!vr::DrawBatch::programFits(8192,0,256));
-static_assert(!vr::DrawBatch::programFits(512,(24u<<20)-255,256));
+static_assert(vr::DrawBatch::programFits(32767,(96u<<20)-256,256));
+static_assert(!vr::DrawBatch::programFits(32768,0,256));
+static_assert(!vr::DrawBatch::programFits(512,(96u<<20)-255,256));
 static_assert(!vr::DrawBatch::programFits(0,SIZE_MAX,256));
 static_assert(vr::DrawBatch::layoutFits(1024,512u<<10,512));
 static_assert(vr::DrawBatch::layoutFits(8191,(8u<<20)-512,512));

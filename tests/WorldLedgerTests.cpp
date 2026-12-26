@@ -1,4 +1,5 @@
 #include "WorldObserver.h"
+#include "DeviceDirectory.h"
 #include "WorldParity.h"
 #include "SurfaceReplay.h"
 #include "TestDevice.h"
@@ -400,6 +401,55 @@ static void burstFormats() {
             !desktopBurst(first+key+"0\t1\t1\t1\t1\t1\nS\t1\t1\t1\t1\t1\t1\nE\t9\t1\t2\n"),
             "duplicate, miscounted, incomplete or wrong desktop data accepted");
 }
+// Real D3D child identities and private data, without compiling thousands
+// of shaders. Deliberately reuse the same key for *unequal* programs.
+static void longSession(ID3D11Device* device,ID3DBlob* shader) {
+    using Object=Microsoft::WRL::ComPtr<ID3D11Buffer>;
+    using Code=std::vector<uint8_t>;
+    using Directory=vr::DeviceDirectory<ID3D11Buffer,Code,8>;
+    Directory loaded;
+    Programs log;
+    constexpr unsigned unique=8903,total=3*unique;
+    std::vector<Object> objects(total);
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth=16;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    auto source=[](unsigned i) {
+        Code bytes(24);
+        const auto id=i%unique;
+        std::memcpy(bytes.data()+16,&id,sizeof id);
+        return bytes;
+    };
+    for(unsigned i=0;i<total;++i) {
+        require(SUCCEEDED(device->CreateBuffer(&desc,nullptr,&objects[i])),"distinct D3D handles");
+        auto* object=objects[i].Get();
+        auto bytes=source(i);
+        const uint64_t key=(i%unique)/2;
+        const bool shared=loaded.reuse(object,key,[&](const auto& v) {
+            return Directory::same(v,bytes.data(),bytes.size());
+        });
+        require(shared==(i>=unique),"content equality, not the key, determines reuse");
+        if(!shared)loaded.add(object,key,std::move(bytes));
+        log.learn(object,shader->GetBufferPointer(),shader->GetBufferSize(),true);
+    }
+    require(loaded.size()==unique && loaded.aliases()==total-unique && !loaded.misses(),
+            "D3D handles spent unique content capacity");
+    const auto hash=log.find(objects.front().Get());
+    require(hash!=0,"lost first journal identity");
+    for(unsigned i=total;i-->0;) {
+        auto* object=objects[i].Get();
+        auto* found=loaded.find(object);
+        require(found && *found==source(i),"revisiting prior area lost a program");
+        require(log.find(object)==hash,"journal stopped learning later D3D objects");
+    }
+    std::ostringstream records;
+    require(log.write(records)==1 && log.write(records)==0,"journal re-described identical code");
+    loaded.clear();
+    loaded.add(objects.front().Get(),0,source(7));
+    for(unsigned i=1;i<32;++i)loaded.add(objects[i].Get(),i,source(i));
+    require(!loaded.find(objects.back().Get()),"old directory index reused by a new renderer");
+    require(*loaded.find(objects.front().Get())==source(7),"old GPU tag overrode new identity");
+    std::puts("PASS: 26709 D3D objects, 8903 programs, collisions, cold revisits and fresh renderer.");
+}
 static void worker(const fs::path& dir) {
     using Microsoft::WRL::ComPtr;
     ComPtr<ID3D11Device> dev;
@@ -449,6 +499,7 @@ static void worker(const fs::path& dir) {
         require((desc.flags&ProgramTraits::Discard) && (desc.flags&ProgramTraits::Position)
             && desc.scales==1 && desc.positionMask==3,"screen input semantics");
     }
+    longSession(dev.Get(),compiled.Get());
     journal->program(ps.Get(),compiled->GetBufferPointer(),compiled->GetBufferSize());
     journal->program(ps.Get(),compiled->GetBufferPointer(),compiled->GetBufferSize());
     ctx->PSSetShader(ps.Get(),nullptr,0);

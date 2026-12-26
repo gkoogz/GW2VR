@@ -1,5 +1,6 @@
 #pragma once
 #include "ConstantReadback.h"
+#include "DeviceDirectory.h"
 #include "Material.h"
 #include "SceneColorVersions.h"
 #include "SharedLight.h"
@@ -38,8 +39,18 @@ inline std::atomic<unsigned> textureQuality{1};
 class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     struct Entry {
-        Ptr<ID3D11PixelShader> ps; std::shared_ptr<PixelProgram> program, surface;
-        uint8_t missed{}; unsigned tried{}; // see polished()
+        std::shared_ptr<PixelProgram> program, surface;
+        // Keep the original for the few programs changed by SceneMark.
+        std::vector<uint8_t> original;
+        const std::vector<uint8_t>& source() const noexcept {
+            if(!original.empty()) return original;
+            return program->needsDiffuse?program->diffuseSource:program->code;
+        }
+    };
+    using PixelDirectory=DeviceDirectory<ID3D11PixelShader,Entry>;
+    struct Attempts {
+        Ptr<ID3D11PixelShader> shader;
+        uint8_t missed{}; unsigned tried{};
     };
     struct Plane {
         Ptr<ID3D11ShaderResourceView> source;
@@ -61,7 +72,14 @@ public:
     // lane reads the same directory, and one worker at a time adds pairs.
     struct Directory {
         std::mutex guard;
-        std::unordered_map<ID3D11PixelShader*,Entry> programs;
+        PixelDirectory programs;
+        // Per D3D object, never shared just because bytecode matches.
+        std::array<Attempts,256> trials{};
+        Attempts& trial(ID3D11PixelShader* ps) noexcept {
+            auto& t=trials[((reinterpret_cast<uintptr_t>(ps)>>4)*0x9e3779b97f4a7c15ull)>>56];
+            if(t.shader.Get()!=ps) {t={};t.shader=ps;}
+            return t;
+        }
         std::vector<DiffusePair> pairs;
         size_t codeBytes{},diffuse{};
         unsigned registered{},unsupported{},unmarked{};
@@ -70,7 +88,7 @@ public:
 private:
     std::shared_ptr<Directory> directory_=std::make_shared<Directory>();
     std::mutex& guard_=directory_->guard;
-    std::unordered_map<ID3D11PixelShader*,Entry>& programs_=directory_->programs;
+    PixelDirectory& programs_=directory_->programs;
     std::vector<DiffusePair>& diffusePairs_=directory_->pairs;
     size_t& codeBytes_=directory_->codeBytes;
     size_t& diffusePrograms_=directory_->diffuse;
@@ -528,12 +546,18 @@ private:
 public:
     MaterialCapture()=default;
     explicit MaterialCapture(std::shared_ptr<Directory> programs):directory_(std::move(programs)) {}
+    void usage(DirectoryUsage& status) const {
+        std::lock_guard guard(guard_);
+        status.pixel=programs_.size();
+        status.bytes+=codeBytes_;
+        status.aliases+=programs_.aliases();
+        status.refused+=programs_.misses();
+    }
     // A high-detail map can introduce over a thousand small PS variants
     // before the first camera revolution. Budget the actual code, with
     // a separate bound on retained COM references for tiny programs.
     static constexpr bool programFits(size_t entries,size_t used,size_t incoming) noexcept {
-        constexpr size_t limit=24u<<20;
-        return entries<8192 && used<=limit && incoming<=limit-used;
+        return ProgramStorage::fits(entries,used,incoming);
     }
 #ifdef GW2VR_EYE_AUDIT
 #ifdef GW2VR_FRAME_AUDIT
@@ -621,36 +645,48 @@ public:
         std::array<ConstantReadback::Range,4> ranges{};
     };
     void program(ID3D11PixelShader* ps,const void* bytes,SIZE_T len) {
-        if(!ps) return;
+        if(!ps || !bytes || len<32 || len>256*1024 || std::memcmp(bytes,"DXBC",4)) return;
+        const auto key=PixelDirectory::key(bytes,len);
+        const auto same=[&](const Entry& e){return PixelDirectory::same(e.source(),bytes,len);};
+        [[maybe_unused]] unsigned serial;
+        {
+            std::lock_guard guard(guard_);
+            serial=++registered_;
+            if(programs_.reuse(ps,key,same)) return;
+        }
         auto item=std::make_shared<PixelProgram>();
         bool good=describe(bytes,len,*item);
         std::lock_guard guard(guard_);
-        ++registered_;
+        // Creation callbacks can run on several game threads.
+        if(programs_.reuse(ps,key,same)) return;
 #ifdef GW2VR_EYE_AUDIT
-        item->serial=unsigned(registered_);
+        item->serial=serial;
 #endif
         if(!good) {
             ++unsupported_;
-            if(!bytes || len<32 || len>256*1024 || std::memcmp(bytes,"DXBC",4)) return;
             item->needsDiffuse=true;
             item->textures=item->samplers=1;
             item->constants=0;
         }
-        if(!programFits(programs_.size(),codeBytes_,len) || programs_.count(ps)) return;
+        if(!programFits(programs_.size(),codeBytes_,len)) {programs_.refused();return;}
         const auto* code=static_cast<const uint8_t*>(bytes);
         auto& data=good?item->code:item->diffuseSource;
         data.assign(code,code+len);
-        if(good && (item->screenSamples&Material::background) && SceneMark::ignore(data))++unmarked_;
-        codeBytes_+=len;
+        size_t charge=len;
+        Entry entry{item,{}};
+        if(good && (item->screenSamples&Material::background) && SceneMark::ignore(data)) {
+            entry.original.assign(code,code+len);
+            charge+=len;++unmarked_;
+        }
         std::shared_ptr<PixelProgram> surface;
         if(!good) {
             auto exact=std::make_shared<PixelProgram>();
             uint8_t why=Budget;
-            if(describe(bytes,len,*exact,true,&why) && exact->cubes && programFits(programs_.size(),codeBytes_,len)) {
+            if(describe(bytes,len,*exact,true,&why) && exact->cubes) {
                 why=exact->screenSamples&Material::softDepth ? SceneDepth : Accepted;
                 exact->code.assign(code,code+len);
                 if((exact->screenSamples&Material::background) && SceneMark::ignore(exact->code))++unmarked_;
-                codeBytes_+=len;
+                charge+=len;
 #ifdef GW2VR_EYE_AUDIT
                 exact->serial=item->serial;
 #endif
@@ -658,7 +694,9 @@ public:
             }
             item->refusal=why;
         }
-        programs_[ps]={ps,item,surface};
+        if(!programFits(programs_.size(),codeBytes_,charge)) {programs_.refused();return;}
+        entry.surface=std::move(surface);
+        programs_.add(ps,key,std::move(entry));codeBytes_+=charge;
         if(!good) ++diffusePrograms_;
     }
     // A mark on the ground looks up the scene depth under its own pixel.
@@ -669,9 +707,9 @@ public:
         {
             std::lock_guard guard(guard_);
             const auto it=programs_.find(ps.Get());
-            if(it==programs_.end()) return DepthUse::NoProgram;
-            const auto samples=it->second.program->screenSamples |
-                (it->second.surface?it->second.surface->screenSamples:0u);
+            if(!it) return DepthUse::NoProgram;
+            const auto samples=it->program->screenSamples |
+                (it->surface?it->surface->screenSamples:0u);
             if(!(samples&Material::softDepth)) return DepthUse::NoProgram;
         }
         Ptr<ID3D11ShaderResourceView> v;
@@ -691,8 +729,8 @@ public:
     bool overlayProgram(ID3D11PixelShader* ps) {
         std::lock_guard guard(guard_);
         const auto it=programs_.find(ps);
-        if(it==programs_.end()) return false;
-        const auto& p=*it->second.program;
+        if(!it) return false;
+        const auto& p=*it->program;
         return !p.needsDiffuse && p.textures && !(p.textures&~255u) && p.samplers;
     }
 #ifdef GW2VR_EYE_AUDIT
@@ -890,13 +928,13 @@ public:
         // Nearly every solid material of the game reads the light of its view
         // at t14 by the pixel's place, a polished one too. That input is
         // frozen like for any other solid draw. Only the scene's depth is not.
-        if(it==programs_.end() || !it->second.program->needsDiffuse || !it->second.surface ||
-           (it->second.surface->screenSamples&Material::softDepth)) return false;
+        if(!it || !it->program->needsDiffuse || !it->surface ||
+           (it->surface->screenSamples&Material::softDepth)) return false;
         // A try that fails costs the game's thread every copy made up to the
         // missing input. After three in a row one draw per capture tries
         // again, so the part has its own look back in the capture after its
         // inputs are.
-        auto& e=it->second;
+        auto& e=directory_->trial(ps.Get());
         if(e.missed<3) return true;
         if(e.tried==capture_) return false;
         e.tried=capture_;
@@ -906,8 +944,8 @@ public:
         Ptr<ID3D11PixelShader> ps;
         c->PSGetShader(&ps,nullptr,nullptr);
         std::lock_guard guard(guard_);
-        if(const auto it=programs_.find(ps.Get());it!=programs_.end()) {
-            auto& e=it->second;
+        if(programs_.find(ps.Get())) {
+            auto& e=directory_->trial(ps.Get());
             e.missed=kept ? 0 : uint8_t(std::min(3,e.missed+1));
             if(e.missed==3) e.tried=capture_;
         }
@@ -968,13 +1006,13 @@ public:
             std::lock_guard guard(owner.guard_);
             auto it=owner.programs_.find(ps.Get());
 #ifdef GW2VR_EYE_AUDIT
-            if(surface && it==owner.programs_.end()) ++audit_.missing;
+            if(surface && !it) ++audit_.missing;
 #endif
-            if(it==owner.programs_.end()) {++missingProgram_;return;}
-            program=(surface || exact) && it->second.surface ? it->second.surface : it->second.program;
-            if(!overlay && !surface) opaque=it->second.surface ? it->second.surface : program;
+            if(!it) {++missingProgram_;return;}
+            program=(surface || exact) && it->surface ? it->surface : it->program;
+            if(!overlay && !surface) opaque=it->surface ? it->surface : program;
 #ifdef GW2VR_EYE_AUDIT
-            if(!overlay && program->needsDiffuse) inspectBindings(c,*program,it->second.surface.get());
+            if(!overlay && program->needsDiffuse) inspectBindings(c,*program,it->surface.get());
 #endif
         }
 #ifdef GW2VR_EYE_AUDIT
@@ -1125,6 +1163,12 @@ public:
     }
     void sealGpu() { blocks_.seal(); }
     void cancelGpu() noexcept { comparisonFallback_.Reset();blocks_.cancel();normals_.reset(); }
+    // A map's unavailable inputs say nothing about the next camera.
+    // Call only after both lanes and the XR reader have retired.
+    void resetTrials() {
+        std::lock_guard guard(guard_);
+        directory_->trials={};
+    }
     void detailEvidence(scenery::Evidence& e) const noexcept {
         e.inputs.kiB=unsigned((positionBytes_+blocks_.fieldBytes()+1023)/1024);
         e.inputs.position.shared=unsigned(blocks_.fieldCount());
@@ -1364,7 +1408,7 @@ public:
         out<<"\n"<<immutable_.report();
         immutable_={};
         diffusePairs_.clear(); diffusePrograms_=codeBytes_=0;
-        programs_.clear();planes_.clear();pool_.clear();
+        programs_.clear();directory_->trials={};planes_.clear();pool_.clear();
         return out.str();
     }
 };

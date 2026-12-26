@@ -261,6 +261,32 @@ struct Loop {
         }
     }
 };
+void overlapPickup() {
+    Game g;
+    g.calibrate();
+    Loop loop(g);
+    while(loop.next<5) loop.frame();
+    loop.drain();
+    vr::lab::sceneSlots=true;
+    vr::test::sceneDelayMs=4000;
+    loop.frame();
+    // The next scene gets armed while the previous one is still on
+    // the GPU. Reproduce PostRender before the next game's world draws.
+    drawsurvey::poll();drawsurvey::poll();
+    expect(g.batch.canOverlap() && g.batch.refresh(g.gpu.Get()),"No second lane while waiting on the GPU");
+    drawsurvey::phase=drawsurvey::Phase::Pending;
+    drawsurvey::poll();
+    expect(drawsurvey::phase==drawsurvey::Phase::WaitingForDepth,"No next depth pass");
+    drawsurvey::afterBridge();
+    expect(!g.batch.afterBridge(g.scene->ctx.Get()),"Waiting for depth skipped the old scene's bridge pickup");
+    g.draw();
+    expect(!g.batch.nextDraw(g.scene->ctx.Get()),"Waiting for depth skipped the old scene's draw pickup");
+    expect(drawsurvey::phase==drawsurvey::Phase::WaitingForDepth,"Pickup consumed the next depth marker");
+    loop.cameras[loop.next++]=.32f;
+    g.record(.32f);
+    vr::test::sceneDelayMs=0;
+    loop.drain();loop.ordered();
+}
 void compare(const vr::CapturedBatch& a,const vr::CapturedBatch& b) {
     expect(a.draws.size()==b.draws.size() && a.mesh.parts.size()==b.mesh.parts.size() &&
            a.mesh.vertices.size()==b.mesh.vertices.size(),"A static scene changed its contents with overlap");
@@ -352,8 +378,8 @@ void everyFrame() {
 void workerTail() {
     // The headset can import a scene before its worker has ended. The next
     // capture still has to start, or the control ends True VR. One slot, two
-    // slots, and two slots that are turned off at just that moment.
-    for(unsigned mode=0;mode<3;++mode) {
+    // slots, and two slots turned off with and without display acknowledgement.
+    for(unsigned mode=0;mode<4;++mode) {
         Game g;
         g.calibrate();
         vr::lab::sceneSlots=mode!=0;
@@ -380,10 +406,13 @@ void workerTail() {
             expect(got->sequence==id,"Wrong scene from a held worker");
             vr::importedBatch=id;
             if(mode==2 && i==1) {vr::consumedBatch=id;vr::lab::sceneSlots=false;}
+            // A separate world worker can keep importing a scene ahead of
+            // both eyes. No frame in this mode will be acknowledged twice.
+            if(mode==3 && i==1) vr::lab::sceneSlots=false;
             const bool held=vr::test::workerHeld;
             expect(g.batch.refresh(g.gpu.Get()),"A worker that had not quite ended refused the next capture");
             expect(held && !vr::test::workerHeld,"The next capture did not wait for the end of the worker");
-            vr::consumedBatch=id;
+            if(mode!=3) vr::consumedBatch=id;
         }
         expect(g.batch.slots()==(mode==1?2u:1u),"Wrong number of slots after the test");
         vr::test::holdWorkerMs=0;
@@ -526,6 +555,8 @@ int main(int argc,char** argv) try {
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
     lateScene();
     std::puts("PASS: a scene that finishes after the opaque world waits for the bridge or PostRender.");
+    overlapPickup();
+    std::puts("PASS: an armed second lane lets the sealed first lane finish between passes.");
     workerTail();
     std::puts("PASS: the next capture starts while the worker of an imported scene is still ending.");
     withoutSignal();

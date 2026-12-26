@@ -1,5 +1,6 @@
 #pragma once
 #include "Snapshot.h"
+#include "DeviceDirectory.h"
 #include "CaptureProjection.h"
 #include "SurfaceMesh.h"
 #include <algorithm>
@@ -7,7 +8,7 @@
 #include <unordered_map>
 
 namespace vr {
-// Reuse the initial depth fit only while the original VS object and source
+// Reuse the initial depth fit only while the original VS code and source
 // camera settings still match. No frame, geometry or depth image is retained.
 class CalibrationCache {
     // The same program can be bound with different input declarations and
@@ -54,7 +55,7 @@ class CalibrationCache {
 public:
     // The recorder and the depth-fit cache must accept the same population
     // of vertex programs across graphics preset changes.
-    static constexpr size_t programCapacity=8192;
+    static constexpr size_t programCapacity=ProgramStorage::count;
     // Instance count may vary between frames. A valid declaration always
     // addresses the full set of rebased, densely packed instance records.
     static bool validStreams(const Snapshot& d) {

@@ -1,6 +1,8 @@
 # GW2VR
 
-**0.9.51.10 test build.** In **True VR Mode → Advanced**, choose [Favor character animation](docs/SceneryTiming.md) if characters move in steps while you stand still. Pick **Original timing** if new scenery appears late. In [Depth Mode](docs/Interface.md#depth-mode-theater), the gold ring now follows the depth of the game picture and comes forward for controls. The installer linked below is the previous public release.
+**0.9.51.11 test build.** [Session recovery](docs/SessionRecovery.md) keeps loading newly encountered materials after long play sessions and restores the camera when two overlapping captures lose their projection. It works automatically. The installer linked below is the previous public release.
+
+In **True VR Mode → Advanced**, choose [Favor character animation](docs/SceneryTiming.md) if characters move in steps while you stand still. Pick **Original timing** if new scenery appears late. In [Depth Mode](docs/Interface.md#depth-mode-theater), the gold ring follows the depth of the game picture and comes forward for controls.
 
 **0.9.51.8** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release518.md) · [Download 0.9.51.8](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.8)
 
