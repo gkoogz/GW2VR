@@ -1,6 +1,7 @@
 #include "SceneryTime.h"
 #include "SceneryPacing.h"
 #include "SceneryCadence.h"
+#include <DirectXMath.h>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
@@ -281,6 +282,62 @@ void pacing() {
     for(int i=0;i<29;++i) scene(2.97f,2);
     expect(pace.phase()==Phase::Wait,"ignored cost of recording");
 }
+// Independent end-to-end check of the transform sent to readScenery.
+// Construct the two world poses in row-vector form, rather than deriving
+// a camera delta or using the scheduler's eye basis. Exercise different
+// headings, roll, canted eyes, unequal tangents, near points and open sky.
+void stereoProjection() {
+    using namespace DirectX;
+    const auto flip=XMMatrixScaling(1,1,-1);
+    float worst=0;
+    unsigned count=0;
+    for(float yaw:{-3.12f,-1.5f,.76f,3.13f})
+    for(float pitch:{-1.05f,.0f,1.15f})
+    for(float side:{-1.f,1.f}) for(float direction:{-1.f,1.f}) {
+        auto place=[&](LightKey& k,float step) {
+            auto copy=[](float* p,FXMVECTOR v) {
+                p[0]=XMVectorGetX(v);p[1]=XMVectorGetY(v);p[2]=XMVectorGetZ(v);
+            };
+            auto& e=k.eye;
+            e.left=-1.35f+.19f*side;e.right=1.35f+.19f*side;
+            const auto rotation=XMQuaternionRotationRollPitchYaw(.32f+.017f*step,
+                -.15f+.045f*side-.031f*step,.21f+.023f*step);
+            copy(e.orientation,rotation);e.orientation[3]=XMVectorGetW(rotation);
+            const auto eye=XMVectorAdd(XMVector3Rotate(XMVectorSet(.032f*side,0,0,0),rotation),
+                                        XMVectorSet(.019f*step,.11f-.015f*step,.09f,0));
+            copy(e.position,eye);
+            const auto camera=XMMatrixRotationRollPitchYaw(pitch+.025f*step,yaw+.046f*step,.04f);
+            copy(k.camera.front,camera.r[2]);copy(k.camera.up,camera.r[1]);
+            const auto center=XMVectorSet(1+.02f*step,2,-3+.014f*step,0);
+            copy(k.camera.position,center);
+            return flip*XMMatrixRotationQuaternion(rotation)*XMMatrixTranslationFromVector(eye)*
+                flip*camera*XMMatrixTranslationFromVector(center);
+        };
+        auto old=scene(),current=old;
+        const auto a=place(old,0),b=place(current,direction);
+        current.clock+=16;
+        const auto plan=LightSchedule::plan(LightingRate::Adaptive,old,current);
+        expect(plan.read() && !plan.identical,"canted stereo movement was not measured");
+        const auto change=b*XMMatrixInverse(nullptr,a);
+        for(float inv:{0.f,1.f/300.f,1.f/12.f,1.f/2.f})
+        for(int i=-2;i<=2;++i) for(int j=-2;j<=2;++j) {
+            const float x=.6f*i,y=.56f*j;
+            // A direction at infinity has zero inverse depth.
+            const auto v=XMVector4Transform(XMVectorSet(x,y,1,inv),change);
+            const auto project=[&](int axis) {
+                const auto& r=plan.axes[axis];
+                return x*r[0]+y*r[1]+r[2]+inv*r[3];
+            };
+            const float za=XMVectorGetZ(v),zb=project(2);
+            expect(za>.1f && std::abs(za-zb)<.00001f,"reprojected range changed");
+            const float dx=(XMVectorGetX(v)/za-project(0)/zb)/(old.eye.right-old.eye.left);
+            const float dy=(XMVectorGetY(v)/za-project(1)/zb)/(old.eye.up-old.eye.down);
+            worst=std::max(worst,3036*std::hypot(dx,dy));++count;
+        }
+    }
+    std::printf("Scenery reprojection: %u probes, worst %.5f pixel at 3036 square.\n",count,worst);
+    expect(worst<.02f,"eye projection disagreed with independent world transforms");
+}
 void alignment() {
     // Turn and move the underlying camera, with an equal and opposite
     // headset movement. The same place in the world must stay put.
@@ -306,7 +363,7 @@ void alignment() {
 }
 }
 int main() try {
-    schedule();alignment();pacing();cadence();cadenceRuns();
+    schedule();alignment();stereoProjection();pacing();cadence();cadenceRuns();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());return 1;
