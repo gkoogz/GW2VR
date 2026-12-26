@@ -988,6 +988,7 @@ class DrawBatch {
                             if(view)view->publish(frame->camera,true);
                             frame->matched.info.camera=frame->fx.info.camera=frame->camera;
                             if(frame->supplementTime==frame->time) frame->supplementCamera=frame->camera;
+                            if(switches::worldFeet.on()) scenery::seatWithDraws(frame->avatar,frame->evidence.fit);
                         }
                         frame->fringe=catalog_.update(frame->camera,frame->avatar,frame->draws,
                             cameraFit_.landmarks(),frame->sequence,frame->time,frame->evidence,cameraFit_.actors());

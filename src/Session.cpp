@@ -366,12 +366,13 @@ struct Runtime {
     // Everything after the world and the HUD while there are windows, for one
     // eye. They stay whole above the opening for the keyboard, and in front of
     // the add-on sheet with the VR menus, the icon and the performance display.
-    // Only the row of cards and the pointers come in front of them.
+    // Only the row of cards and the pointers come in front of them. A notice
+    // about the focus lies behind them too, whichever program has it.
     template<class Point> void drawRoom(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s,
                                         VrStage::View stage,bool menus,float eyeOffset,Point point) {
         foreground(rt,w,h,seat,s,stage,menus);
         openDesk(rt,w,h,seat,s);
-        if(notice.picture().hung) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
+        if(notice.visible()) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
         const pane::PaneRoom::Target target{&paneTools->painter,ctx.Get(),rt,w,h,&seat,s.worldScale};
         paneRoom.windows(target);
@@ -1097,7 +1098,8 @@ struct Runtime {
         float early=0;(void)early;
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         const bool ownWorldShown=inspecting && geometrySelected;
-        const bool lateOrder=ownWorldShown && lateImage.next(CameraTrack::now());
+        const bool lateOrder=ownWorldShown?lateImage.next(CameraTrack::now(),adaptive):LateImage::usual();
+        if(ownWorldShown) lateImage.size(worldSize.eye[0].width);
         const unsigned lateBefore=materialEyes.lateTakes;
 #endif
         for (unsigned i = 0; i < 2; ++i) {
@@ -1449,7 +1451,7 @@ void Session::run(LUID adapter) {
             // How far ahead the display time lies that the headset software gave.
             if(LARGE_INTEGER counted;r.toDisplayClock && QueryPerformanceCounter(&counted))
                 if(XrTime at=0;r.toDisplayClock(r.instance,&counted,&at)==XR_SUCCESS)
-                    cardLedger.display(double(time.predictedDisplayTime-at)*1.e-6,double(time.predictedDisplayPeriod)*1.e-6);
+                    cardLedger.display(int64_t(time.predictedDisplayTime),int64_t(at),int64_t(time.predictedDisplayPeriod));
             work.wait=float(woken-asked);
 #endif
             XrFrameBeginInfo begin{XR_TYPE_FRAME_BEGIN_INFO};
@@ -1823,6 +1825,7 @@ void Session::run(LUID adapter) {
                 }
             }
 #endif
+            r.budget.hold(!threaded && r.lateImage.holdsSize(),GetTickCount64());
             if(!threaded && projected && geometrySelected && ownLoad && r.worldSize.sameSize(r.budget.world()))
                 r.budget.sample(GetTickCount64(),float(time.predictedDisplayPeriod)*1.e-6f,work.gpu,r.gpuTime.tag(),r.gpuTime.pixels());
 #endif

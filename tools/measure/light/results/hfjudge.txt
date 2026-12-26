@@ -1,0 +1,49 @@
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+turning
+   world half 0a:  37 pairs, turned 0.9 deg each | light moves over 6 steps at 0.47% of places (worst pair 2.7), mean 0.43 | largest patch 261 px, worst 10881 | flash 0.02% (worst 0.16) | stuck 0.52%
+   world half 0b:  38 pairs, turned 0.9 deg each | light moves over 6 steps at 0.08% of places (worst pair 0.4), mean 0.35 | largest patch 256 px, worst 1197 | flash 0.01% (worst 0.05) | stuck 0.41%
+   world half 1a:  42 pairs, turned 0.9 deg each | light moves over 6 steps at 0.26% of places (worst pair 2.2), mean 0.40 | largest patch 171 px, worst 5175 | flash 0.02% (worst 0.10) | stuck 0.58%
+   world half 1b:  41 pairs, turned 1.0 deg each | light moves over 6 steps at 0.14% of places (worst pair 2.4), mean 0.40 | largest patch 198 px, worst 9603 | flash 0.01% (worst 0.07) | stuck 0.32%
+   again half 0a:  31 pairs, turned 2.2 deg each | light moves over 6 steps at 3.30% of places (worst pair 16.8), mean 1.31 | largest patch 5706 px, worst 52272 | flash 0.09% (worst 0.50) | stuck 0.74%
+   again half 0b:  36 pairs, turned 1.2 deg each | light moves over 6 steps at 1.31% of places (worst pair 9.8), mean 0.93 | largest patch 1670 px, worst 14463 | flash 0.01% (worst 0.06) | stuck 0.53%
+   again half 1a:  29 pairs, turned 1.7 deg each | light moves over 6 steps at 1.76% of places (worst pair 17.2), mean 1.02 | largest patch 1512 px, worst 25272 | flash 0.02% (worst 0.13) | stuck 0.48%
+   again half 1b:  26 pairs, turned 1.4 deg each | light moves over 6 steps at 1.97% of places (worst pair 15.6), mean 1.05 | largest patch 2196 px, worst 34479 | flash 0.01% (worst 0.18) | stuck 0.44%
+   read  half 0a:  23 pairs, turned 1.1 deg each | light moves over 6 steps at 0.18% of places (worst pair 1.6), mean 0.41 | largest patch 99 px, worst 11727 | flash 0.05% (worst 0.59) | stuck 0.51%
+   read  half 0b:  17 pairs, turned 1.2 deg each | light moves over 6 steps at 0.04% of places (worst pair 0.3), mean 0.36 | largest patch 45 px, worst 864 | flash 0.01% (worst 0.06) | stuck 0.23%
+   read  half 1a:  20 pairs, turned 0.8 deg each | light moves over 6 steps at 0.35% of places (worst pair 1.2), mean 0.43 | largest patch 270 px, worst 4842 | flash 0.03% (worst 0.14) | stuck 0.45%
+   read  half 1b:  24 pairs, turned 0.9 deg each | light moves over 6 steps at 0.09% of places (worst pair 0.3), mean 0.41 | largest patch 171 px, worst 1818 | flash 0.00% (worst 0.01) | stuck 0.56%
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+leaning
+   world half 0a:  38 pairs, turned 0.0 deg each | light moves over 6 steps at 0.04% of places (worst pair 0.2), mean 0.22 | largest patch 94 px, worst 882 | flash 0.01% (worst 0.05) | stuck 0.00%
+   world half 0b:  36 pairs, turned 0.0 deg each | light moves over 6 steps at 0.04% of places (worst pair 0.2), mean 0.22 | largest patch 140 px, worst 1359 | flash 0.00% (worst 0.00) | stuck 0.00%
+   world half 1a:  41 pairs, turned 0.0 deg each | light moves over 6 steps at 0.03% of places (worst pair 0.1), mean 0.23 | largest patch 99 px, worst 819 | flash 0.00% (worst 0.01) | stuck 0.00%
+   world half 1b:  41 pairs, turned 0.0 deg each | light moves over 6 steps at 0.01% of places (worst pair 0.1), mean 0.22 | largest patch 63 px, worst 342 | flash 0.00% (worst 0.04) | stuck 0.00%
+   read  half 0a:  53 pairs, turned 0.0 deg each | light moves over 6 steps at 0.13% of places (worst pair 0.4), mean 0.28 | largest patch 342 px, worst 1296 | flash 0.00% (worst 0.03) | stuck 0.00%
+   read  half 0b:  55 pairs, turned 0.0 deg each | light moves over 6 steps at 0.11% of places (worst pair 0.3), mean 0.27 | largest patch 531 px, worst 1692 | flash 0.00% (worst 0.01) | stuck 0.00%
+   read  half 1a:  50 pairs, turned 0.0 deg each | light moves over 6 steps at 0.10% of places (worst pair 0.3), mean 0.29 | largest patch 446 px, worst 1530 | flash 0.00% (worst 0.01) | stuck 0.00%
+   read  half 1b:  50 pairs, turned 0.0 deg each | light moves over 6 steps at 0.11% of places (worst pair 0.4), mean 0.32 | largest patch 292 px, worst 2538 | flash 0.00% (worst 0.02) | stuck 0.00%
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+D:\GW2VR\Claude\swarm\scratch\motion\hfjudge.py:35: RuntimeWarning: All-NaN slice encountered
+  D,far,stuck=step(t,i,i-1); v=np.nanmax(np.abs(D),2) if np.isfinite(D).any() else np.zeros(D.shape[:2]); ok=np.isfinite(D[...,0]); v=np.where(ok,v,0); lab,k=label(v>6); blob=np.bincount(lab.ravel())[1:].max() if k else 0
+running
+   world half 0:  42 pairs, turned 0.0 deg each | light moves over 6 steps at 1.77% of places (worst pair 27.8), mean 0.73 | largest patch 382 px, worst 21357 | flash 0.01% (worst 0.06) | stuck 4.29%
+   world half 1:  46 pairs, turned 0.0 deg each | light moves over 6 steps at 2.85% of places (worst pair 25.9), mean 1.03 | largest patch 450 px, worst 9846 | flash 0.01% (worst 0.06) | stuck 1.89%
+   again half 0:  46 pairs, turned 0.0 deg each | light moves over 6 steps at 3.78% of places (worst pair 28.4), mean 1.30 | largest patch 1746 px, worst 18918 | flash 0.05% (worst 0.95) | stuck 3.61%
+   again half 1:  44 pairs, turned 0.0 deg each | light moves over 6 steps at 6.09% of places (worst pair 26.0), mean 1.67 | largest patch 1886 px, worst 23553 | flash 1.92% (worst 20.59) | stuck 8.19%
+   read  half 0:   3 pairs, turned 0.0 deg each | light moves over 6 steps at 26.07% of places (worst pair 28.2), mean 4.83 | largest patch 12933 px, worst 18171 | flash 0.12% (worst 0.37) | stuck 2.45%
+   read  half 1:   1 pairs, turned 0.0 deg each | light moves over 6 steps at 24.84% of places (worst pair 24.8), mean 4.49 | largest patch 8892 px, worst 8892 | flash 0.22% (worst 0.22) | stuck 2.99%

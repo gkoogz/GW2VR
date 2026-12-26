@@ -1,0 +1,12 @@
+lea-0: near ground is 95% of the window; shifted by over 5 cm: 0 of 90 pairs
+   within a world: 43 pairs | change mean 0.16 | over 4 at 0.10% (worst pair 1.8), over 8 at 0.00% (0.1) | whole ground brighter/darker by 0.01 | largest patch 0 px, worst 873 | there and back 0.003%
+   at a new world: 47 pairs | change mean 0.41 | over 4 at 1.19% (worst pair 8.8), over 8 at 0.29% (2.8) | whole ground brighter/darker by 0.04 | largest patch 234 px, worst 7209 | there and back 0.058%
+leb-0: near ground is 95% of the window; shifted by over 5 cm: 0 of 90 pairs
+   within a world: 43 pairs | change mean 0.17 | over 4 at 0.07% (worst pair 1.4), over 8 at 0.00% (0.1) | whole ground brighter/darker by 0.01 | largest patch 0 px, worst 801 | there and back 0.003%
+   at a new world: 47 pairs | change mean 0.39 | over 4 at 0.97% (worst pair 7.0), over 8 at 0.20% (1.9) | whole ground brighter/darker by 0.03 | largest patch 198 px, worst 3969 | there and back 0.090%
+lea-1: near ground is 95% of the window; shifted by over 5 cm: 0 of 90 pairs
+   within a world: 43 pairs | change mean 0.18 | over 4 at 0.11% (worst pair 1.8), over 8 at 0.00% (0.0) | whole ground brighter/darker by 0.01 | largest patch 0 px, worst 585 | there and back 0.009%
+   at a new world: 47 pairs | change mean 0.43 | over 4 at 1.28% (worst pair 9.0), over 8 at 0.30% (2.9) | whole ground brighter/darker by 0.04 | largest patch 234 px, worst 11475 | there and back 0.084%
+leb-1: near ground is 94% of the window; shifted by over 5 cm: 1 of 90 pairs
+   within a world: 41 pairs | change mean 0.29 | over 4 at 0.93% (worst pair 10.1), over 8 at 0.36% (4.5) | whole ground brighter/darker by 0.04 | largest patch 81 px, worst 14607 | there and back 0.206%
+   at a new world: 49 pairs | change mean 0.76 | over 4 at 3.04% (worst pair 32.4), over 8 at 1.38% (16.3) | whole ground brighter/darker by 0.07 | largest patch 1143 px, worst 29673 | there and back 0.272%

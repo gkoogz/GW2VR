@@ -245,6 +245,30 @@ void severeLoad() {
     }
     std::printf("World load. 2 through 5 stereo pairs per second, slow responses missed %u of 16.\n",missed);
     expect(!missed,"Repeated GPU overload ignored at low rates");
+    {   // Held (LateImage.h): whatever the timings say, the size stays, also over a
+        // change of the world. Released: only what was drawn since then counts.
+        WorldBudget b;
+        const auto output=limits.resolve(1.f);
+        b.configure(output,limits,true,11,0);
+        uint64_t now=0;
+        const auto feed=[&](unsigned pairs,float ms,uint64_t tag) {for(unsigned i=0;i<pairs;++i)b.sample(now+=100,12.f,ms,tag);};
+        feed(12,20.f,b.revision());
+        const auto before=b.percent();
+        expect(before<100,"The load did not lower the size, the test is void");
+        const auto tag=b.revision();
+        b.hold(true,now);
+        feed(60,120.f,b.revision());feed(60,120.f,tag);feed(200,1.f,b.revision());
+        b.configure(output,limits,true,12,now);
+        feed(60,120.f,b.revision());
+        expect(b.percent()==before,"A held size changed");
+        const auto during=b.revision();
+        b.hold(false,now);
+        feed(60,120.f,during);
+        expect(b.percent()==before,"Pairs from the held time changed the size afterwards");
+        feed(60,120.f,b.revision());
+        expect(b.percent()<before,"The size did not follow the load again");
+        std::puts("PASS: a held world size stays, and follows the load again afterwards.");
+    }
     // The three levels of the menu, under a load that never fits.
     for(unsigned level=1;level<=3;++level) {
         Settings s;s.dynamicLevel=level;

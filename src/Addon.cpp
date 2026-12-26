@@ -746,6 +746,13 @@ struct Addon {
                 w.acquire.mean,w.acquire.peak,w.flush.mean,w.flush.peak,w.submit.mean,w.submit.peak,w.heldPairs,w.maxHeld,
                 w.firstUse.pairs,w.firstUse.programs,w.firstUse.mean(),w.firstUse.peak,w.firstUse.other);
             api->Log(LOGL_INFO,title,line);
+            {
+                const auto& b=w.beat;
+                std::snprintf(line,sizeof line,"Rhythm %u. From pair to pair in ms, mean / slow tenth, by place after a new world: first %.1f/%.1f (%u), second %.1f/%.1f (%u), third %.1f/%.1f (%u), later %.1f/%.1f (%u). The last one before a new world %.1f/%.1f (%u).",
+                    w.serial,b[0].mean,b[0].slow,b[0].count,b[1].mean,b[1].slow,b[1].count,b[2].mean,b[2].slow,b[2].count,
+                    b[3].mean,b[3].slow,b[3].count,b[4].mean,b[4].slow,b[4].count);
+                api->Log(LOGL_INFO,title,line);
+            }
             if(w.calls.draws) {
                 DriverCalls::text(line,sizeof line,w.serial,w.calls,w.intervals);
                 api->Log(LOGL_INFO,title,line);
@@ -758,9 +765,9 @@ struct Addon {
             }
             // Only the order and its times (LateImage.h, for one session of 0.9.51.6).
             if(const auto& o=display.imageOrder;o.oldPairs || o.newPairs) {
-                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
+                std::snprintf(line,sizeof line,"Image order %u. %s, block %u, pairs old %u new %u, changes %u%s%s, world %u, blocks ended early %u. Pairs/s %.2f, period %.2f ms, at the headset image %.2f ms.",
                     windowStats.serial,o.order(),o.block,o.oldPairs,o.newPairs,o.changes,o.alternates?", alternating":"",
-                    o.failed?", the new order failed and is off":"",
+                    o.failed?", the new order failed and is off":"",o.width,o.ended,
                     windowStats.elapsedMs>0?1000.*windowStats.intervals/windowStats.elapsedMs:0.,
                     windowStats.intervals?windowStats.elapsedMs/windowStats.intervals:0.,display.gpuParts.ms[GpuParts::headsetImage]);
                 int n=int(std::strlen(line));

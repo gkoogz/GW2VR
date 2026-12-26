@@ -71,6 +71,10 @@ unsigned imagesTaken();
 // Which picture of a chain comes next is the headset software's own business.
 // On: always the same one, as from a chain of a single picture.
 void repeatImage(bool on);
+// The processor's clock in the headset software's time, an optional extension.
+// Absent is the default. Seven: the picture is shown seven refreshes from now.
+enum class Clock { Absent, Seven, Error, Zero, Over, NoFunction };
+void displayClock(Clock kind);
 // Milliseconds per refresh, 0 for the usual fast display of the tests.
 void refreshEvery(unsigned ms);
 int stereoFrames();

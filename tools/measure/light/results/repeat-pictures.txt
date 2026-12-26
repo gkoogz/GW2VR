@@ -1,0 +1,32 @@
+lionsarch-turn
+   20 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.25, >8 0.63%, >20 0.16% | kept picture off 1.11, >8 1.85%, >20 0.41%
+   40 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.26, >8 0.66%, >20 0.17% | kept picture off 1.09, >8 1.80%, >20 0.40%
+   80 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.26, >8 0.65%, >20 0.16% | kept picture off 1.13, >8 1.87%, >20 0.44%
+   1 deg: now off 0.26, >8 0.66%, >20 0.17% | lasting off 0.26, >8 0.66%, >20 0.17% | kept picture off 1.07, >8 1.72%, >20 0.37%
+   3 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.27, >8 0.70%, >20 0.18% | kept picture off 1.06, >8 1.72%, >20 0.36%
+   6 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.28, >8 0.72%, >20 0.18% | kept picture off 1.06, >8 1.75%, >20 0.36%
+   the old worst place at 3 deg, x 0 y 1550: over 8 at 14.6% before, 2.2% with exact pictures
+jungle
+   20 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.24, >8 0.39%, >20 0.07% | kept picture off 1.32, >8 1.84%, >20 0.37%
+   40 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.24, >8 0.40%, >20 0.07% | kept picture off 1.35, >8 1.91%, >20 0.40%
+   80 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.26, >8 0.45%, >20 0.08% | kept picture off 1.41, >8 2.08%, >20 0.43%
+   1 deg: now off 0.23, >8 0.38%, >20 0.06% | lasting off 0.23, >8 0.38%, >20 0.06% | kept picture off 1.25, >8 1.66%, >20 0.29%
+   3 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.24, >8 0.38%, >20 0.06% | kept picture off 1.21, >8 1.58%, >20 0.27%
+   6 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.25, >8 0.37%, >20 0.06% | kept picture off 1.21, >8 1.61%, >20 0.28%
+   the old worst place at 3 deg, x 50 y 2450: over 8 at 45.5% before, 0.8% with exact pictures
+gate-night
+   20 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.13, >8 0.22%, >20 0.10% | kept picture off 0.72, >8 1.02%, >20 0.27%
+   40 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.21, >8 0.31%, >20 0.16% | kept picture off 0.79, >8 1.08%, >20 0.34%
+   80 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.13, >8 0.19%, >20 0.05% | kept picture off 0.75, >8 1.05%, >20 0.24%
+   1 deg: now off 0.10, >8 0.15%, >20 0.03% | lasting off 0.10, >8 0.15%, >20 0.03% | kept picture off 0.64, >8 0.77%, >20 0.14%
+   3 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.10, >8 0.15%, >20 0.03% | kept picture off 0.63, >8 0.75%, >20 0.13%
+   6 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.10, >8 0.15%, >20 0.04% | kept picture off 0.64, >8 0.79%, >20 0.13%
+   the old worst place at 3 deg, x 150 y 2636: over 8 at 30.2% before, 0.2% with exact pictures
+lionsarch-dragon
+   20 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.12, >8 0.32%, >20 0.08% | kept picture off 1.55, >8 3.09%, >20 0.71%
+   40 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.13, >8 0.34%, >20 0.09% | kept picture off 1.60, >8 3.28%, >20 0.78%
+   80 cm: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.14, >8 0.37%, >20 0.10% | kept picture off 1.65, >8 3.35%, >20 0.81%
+   1 deg: now off 0.13, >8 0.35%, >20 0.09% | lasting off 0.13, >8 0.35%, >20 0.09% | kept picture off 1.43, >8 2.79%, >20 0.61%
+   3 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.13, >8 0.35%, >20 0.09% | kept picture off 1.42, >8 2.79%, >20 0.60%
+   6 deg: now off 0.00, >8 0.00%, >20 0.00% | lasting off 0.13, >8 0.34%, >20 0.08% | kept picture off 1.38, >8 2.68%, >20 0.59%
+   the old worst place at 3 deg, x 950 y 850: over 8 at 11.5% before, 11.6% with exact pictures

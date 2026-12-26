@@ -460,12 +460,25 @@ struct ViewRegistration {
         // the head turns it a little in every frame.
         stats.behind=between || (last && !walked) || (certain && previous && previous->valid);
         (stats.behind ? Point::read(previous->travel)*(part-1.f) : translated ? other-pivot-shift : Point{}).write(stats.pivot);
+        (other-pivot).write(stats.slip);
         stats.displacement=std::sqrt((pose.p-reported.p).norm2());
         stats.degrees=2*std::asin(.5f*radians)*57.29578f;
         pose.write(camera);
         return true;
     }
 };
+
+// A world drawn at the moment of an earlier report shows him where he was then.
+// Its camera is set back to that moment, and so must be the feet its parts are
+// put on the seat by, or they stand behind the body by that way. He was carried
+// with the pivot of the camera, unless a wall or the wheel moved it as well:
+// further than he can have come. Then it is his own way back to that report.
+inline void seatWithDraws(WalkAvatar& avatar,const Registration& fit) noexcept {
+    if(!fit.corrected || !avatar.valid) return;
+    const auto slip=Point::read(fit.slip);
+    const auto back=slip.norm2()<=avatar.room*avatar.room ? slip : fit.behind ? Point::read(fit.pivot) : Point{};
+    (Point::read(avatar.position)+back).write(avatar.position);
+}
 
 class CameraFit : private ViewRegistration {
     using Entry=Landmark;

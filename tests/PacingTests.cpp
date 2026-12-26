@@ -281,6 +281,39 @@ bool imageOrder() {
     for(int i=0;i<9000;++i)if(fixed.next(now+=25))return false;
     vr::LiveSwitch::set("late-image",true);
     if(!fixed.next(now+=25) || fixed.take().changes!=1)return false;
+    // Fixed, the old one stays wherever the resolution follows the load.
+    if(fixed.next(now+=25,true) || !fixed.next(now+=25))return false;
+    vr::LiveSwitch::set("late-image",false);
+    // Alternating: the size is held in the new blocks and only there. A block that
+    // makes the eyes clearly slower ends within seconds, its round stays old, and
+    // the next round tries again. A tenth slower, or one long stall, is no reason.
+    vr::LiveSwitch::set("late-alternate",true);
+    struct Trial {unsigned late{},ended{};double longest{};bool held{true};};
+    const auto trial=[](double old,double late,double stall) {
+        LateImage order;
+        Trial r;
+        double at=1000,since=0;
+        bool is=false;
+        while(at<1000+9*60000) {
+            const bool was=is;
+            is=order.next(at,true);
+            r.held&=order.holdsSize()==is;
+            if(is && !was)since=at;
+            if(is)r.longest=std::max(r.longest,at-since);
+            r.late+=is;
+            order.drawn(is);
+            at+=is?(stall>0 && int((at-since)/10000)>int((at-since-late)/10000)?stall:late):old;
+        }
+        r.ended=order.take().ended;
+        return r;
+    };
+    const auto same=trial(24,24,0),tenth=trial(24,26.5,0),jerk=trial(24,24,450),fifth=trial(24,31,0),half=trial(24,48,0);
+    std::printf("New blocks: as fast %.0f s, a tenth slower %.0f s, a stall every 10 s %.0f s, a fifth slower ended after %.1f s (%u times), half as fast after %.1f s (%u times).\n",
+                same.longest/1000,tenth.longest/1000,jerk.longest/1000,fifth.longest/1000,fifth.ended,half.longest/1000,half.ended);
+    if(same.ended || tenth.ended || jerk.ended || same.longest<119000 || tenth.longest<119000 || jerk.longest<119000 ||
+       fifth.ended!=2 || fifth.longest>8000 || half.ended!=2 || half.longest>5000)return false;
+    for(const auto& t:{same,tenth,jerk,fifth,half})if(!t.held || !t.late)return false;
+    vr::LiveSwitch::set("late-alternate",false);vr::LiveSwitch::set("late-image",true);
     // Once failed, always the old one, whatever the switches say.
     LateImage::fail();
     if(fixed.next(now+=25) || LateImage{}.next(now) || !fixed.take().failed)return false;
@@ -333,8 +366,10 @@ bool steadyBlock() {
 bool liveSwitches() {
     std::string names;
     bool allOn=true;
-    // Two start off: the order of taking the headset's picture, and the feet.
-    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';if(!on && std::strcmp(name,"late-image") && std::strcmp(name,"feet-from-body")) {allOn=false;std::printf("Switch %s starts off.\n",name);}});
+    // Everything ships switched on, but for what the game has not shown yet. A new
+    // name here is a decision, not a way around this test.
+    const auto unproven=[](const char* name){return !std::strcmp(name,"late-image") || !std::strcmp(name,"double-report-poses");};
+    vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';if(!on && !unproven(name)) {allOn=false;std::printf("Switch %s starts off.\n",name);}});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
     // The cheap light of the far corners is a switch of its own header and starts as before: full.
     if(names.find("corner-light ")==std::string::npos || !vr::switches::cornerLight.on()) return false;
@@ -382,6 +417,38 @@ bool driverCalls() {
     return r.calls.draws==2400*r.intervals && n>0 && n<int(sizeof line) &&
         std::strstr(line,"passes 2.0, draws 2400, of them with a program change 1800, texture sets 1400 (5600 slots), constant sets 3000, matrix uploads 1200, other state 600, blend changes 100. By the price list about 1.74 ms.") &&
         std::strstr(line,"about 1.74 ms");
+}
+// Worlds of three and four pairs by turns. The first pair of each takes 24 ms,
+// the second 33, the third 21, a fourth 20. Every tenth world its second takes
+// 60. A menu in between forgets the place until the next world comes up.
+bool rhythm() {
+    using Report=vr::StereoPacing::Report;
+    vr::StereoPacing p;
+    Report r;
+    double ms=1000;
+    unsigned scene=1,worlds=0,windows=0;
+    for(unsigned world=0;world<420;++world) {
+        const unsigned pairs=world%2?4:3;
+        if(world==200) {p.cut();ms+=3000;}
+        else ++scene;
+        for(unsigned i=0;i<pairs;++i) {
+            const double took[]{24,world%10==3?60.:33.,21,20};
+            ms+=took[i];
+            if(!p.pair(r,ms,11.1f,1,scene,0,0,false,0,{})) continue;
+            ++windows;
+            const auto near2=[](float a,float b,float by) {return std::abs(a-b)<=by;};
+            const auto& b=r.beat;
+            worlds+=b[Report::First].count;
+            if(!near2(b[Report::First].mean,24,.01f) || !near2(b[Report::Third].mean,21,.01f) || !near2(b[Report::Later].mean,20,.01f)) return false;
+            // One in ten of 60 ms moves the mean, the slow tenth begins with it.
+            if(!near2(b[Report::Second].mean,35.7f,1.2f) || !near2(b[Report::First].slow,24.5f,.01f)) return false;
+            // The last pair of a world is its third or its fourth by turns.
+            if(!near2(b[Report::Before].mean,20.5f,.1f) || b[Report::Before].slow>21.5f) return false;
+            const unsigned all=b[0].count+b[1].count+b[2].count+b[3].count;
+            if(all>r.intervals || r.intervals-all>4 || b[Report::Later].count>b[Report::Third].count) return false;
+        }
+    }
+    return windows>4 && worlds>300;
 }
 bool stepTimes() {
     vr::StereoPacing p;
@@ -459,7 +526,7 @@ int main() {
     if(!boundedWait())return 35;
     if(!steadyBlock())return 48;
     if(!imageOrder())return 49;
-    if(!stepTimes())return 36;
+    if(!rhythm() || !stepTimes())return 36;
     if(!liveSwitches())return 46;
     if(!firstUseStart())return 47;
     if(!driverCalls())return 52;

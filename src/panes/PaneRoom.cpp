@@ -83,12 +83,12 @@ PaneRoom::Report PaneRoom::report() const noexcept {
 void PaneRoom::words(FocusNotice::Input& in) const noexcept {
     if(!awake_)return;
     in.eligible=in.eligible && !row_.visible();              // never both
-    // A window of ours has the keyboard: a quiet line on the HUD, which the
-    // windows may cover. Everything else is said in front of them.
+    // A window of ours has the keyboard: a quiet line on the HUD. Everything
+    // else is said before his eyes. The windows may cover both.
     in.hung=using_();
     if(in.hung)return;
     in.why=homeWhy_;in.quick=homeWhy_!=Refusal::None;
-    for(const auto& w:shelf_.all())in.window=in.window>0?std::min(in.window,w.place.distance):w.place.distance;
+    for(const auto& w:shelf_.all())in.window=std::max(in.window,w.place.distance);
 }
 
 void PaneRoom::beat(const Beat& b) noexcept {

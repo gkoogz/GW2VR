@@ -185,9 +185,15 @@ public:
     }
     // From OpenXR alone, so it says the same of every headset.
     void display(double ahead,double period) noexcept {
-        if(!(std::abs(ahead)<2000) || !(period>0 && period<200)) return;
+        if(!(ahead>0 && ahead<2000) || !(period>0 && period<200)) return;
         const std::lock_guard hold(lock_);
         try {if(ahead_.size()<most) ahead_.push_back(float(ahead));period_=float(period);} catch(...) {}
+    }
+    // The same from OpenXR's own times in nanoseconds: when the picture is to be
+    // shown, and the moment now. A headset software that gives no time, a zero
+    // or one that is over gives no value.
+    void display(int64_t shown,int64_t now,int64_t period) noexcept {
+        if(shown>0 && now>0 && shown>now) display(double(shown-now)*1.e-6,double(period)*1.e-6);
     }
     void miss(bool eyes=false) noexcept {const std::lock_guard hold(lock_);++missed_[eyes];}
     void clear() noexcept {
