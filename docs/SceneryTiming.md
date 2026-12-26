@@ -1,17 +1,53 @@
-# Scenery timing in 0.9.51.9
+# Choosing True VR performance settings
 
-This is an opt-in Windows test build. In **True VR Mode**, press **Ctrl+Alt+V** and open **Advanced → Experimental**. Start with **Scenery updates → Favor characters** and **Scenery lighting → Automatic**. Leave resolution and every other option unchanged while comparing. Both controls take effect in the running session. Close the menu before taking measurements.
+Open **Ctrl+Alt+V → Advanced → True VR performance**. The two choices take effect while you play. They leave your resolution, head tracking and GW2 graphics settings alone.
+
+| What you notice | What to try | What you give up |
+| --- | --- | --- |
+| Characters move in steps while you stand still | **Favor character animation** | New scenery and some brief effects can appear a little later. |
+| New objects appear late, or you want the old behavior | **Original timing** | More work on scenery can leave less time for animation. This is the default. |
+| Leaves or highlights shimmer, but character motion looks good | Open **Adjust scenery and lighting separately** and choose **Every frame** under lighting. | The graphics card calculates the light again on every frame. The character preference stays put. |
+
+Imagine watching a player run past the same stone wall. GW2VR can get a new pose for that player without collecting the entire wall again. It can also reuse light on parts of the wall that are still visible. **Favor character animation** tries both. Running, fighting or turning quickly brings back the normal scenery update schedule. The lighting check runs independently. Expect the biggest difference when you stand still.
+
+The two tasks are separate because a graphics card can take longer to check the old light than to light a surface again. Automatic lighting measures that cost and backs off. You can still spend less time collecting the wall even when lighting reuse is slower.
+
+**Last check** tells you what happened in the last complete sample, usually about five seconds. You may see normal updates even with **Favor character animation** selected. If you are turning or fighting, or the game is already slow enough, there is no reason to wait. Lighting can still be reused in that same period. The report waits for a clean sample after you switch options. Reuse by itself does not prove that the frame rate improved.
+
+In one short test in Arborstone, **Favor character animation** showed 54 different player poses per second instead of 36 while still. With wide head turns both choices showed about 34. The game was live with a simulated headset at 60% resolution. A pose is a visible update to the character. The headset can display several views of one pose.
+
+## If you used 0.9.51.9
+
+Your previous choices are kept. **Favor characters + Automatic** appears as **Favor character animation**. **Full speed + Every frame** appears as **Original timing**. All other pairs show **Custom timing** until you choose something else. Opening the menu or expanding a section leaves the pair alone.
+
+The old dropdowns are now together under **Adjust scenery and lighting separately**. Leave that section closed for normal play.
 
 | Setting | What it does |
 | --- | --- |
-| Full speed | Original scene collection schedule. The default. |
-| Balanced | Aim for a new complete scene about every 54 ms while settled. |
-| Favor characters | Allow about 72 ms between complete scenes while settled. New objects can take longer to appear. |
-| Every frame | Compute all lighting every time. The default. |
-| Per scene | Try reusing safe lighting on later stereo pairs from the same scene, even if slower. Useful for comparisons. |
-| Automatic | Time the two eyes and back off if reuse costs too much or the timing stops working. |
+| Scenery · Full speed | Collect each new view of the whole world as soon as the existing schedule allows. |
+| Scenery · Balanced | Aim for a new full view about every 54 ms while settled. A shorter wait if objects appear late. |
+| Scenery · Favor characters | Allow about 72 ms between full views while settled. Leave more time for poses. |
+| Lighting · Every frame | Recalculate the lighting for each eye image. |
+| Lighting · Automatic | Reuse light on matching surfaces and stop if the work gets slower. Requires extra graphics memory. |
+| Lighting · Per scene (test only) | Try reuse even if it is slower. This is useful for measuring costs. |
 
-Return to **Full speed** and **Every frame** to restore the old behavior. If fine detail shimmers, try **Every frame** first. If something new takes too long to appear, change **Scenery updates** first. Neither option changes the graphics settings in GW2, the OpenXR target size, tracking frequency or the older **Keep scenery outside the view** option.
+## Other experiments
+
+Leave these off unless you see a specific problem. They remain independent of the two timing choices.
+
+| Option | When it can help | What to watch for |
+| --- | --- | --- |
+| Smooth head motion | Head turns feel choppy. The headset can move the last picture while the next one renders. | Fine edges can shimmer or reveal gaps. Stop and start VR after changing this switch. |
+| Prepare the next scene early | Scenery lags while moving. Allows the next view to start before the last one is finished. Called **Faster world updates** in 0.9.51.9. | Needs more graphics memory and can make no difference. |
+| Keep scenery outside the view | You see gaps when you turn. Remember recently seen terrain and buildings. | A changed object can briefly look out of date. It cannot recover an area you have never seen. |
+
+**Prepare the next scene early** and **Favor character animation** can work together. One allows two updates to overlap when a new scene is needed. The other decides when a new scene is needed in the first place.
+
+**Turn off all performance experiments** resets the two timing choices and the three switches above. It preserves **Picture → Smooth character motion**, which estimates intermediate poses and can cause occasional distortion. The **Scenery limit** under **Picture details** is a separate ceiling on memory used for geometry. You do not have to raise it to try these options.
+
+## Measurements from the 0.9.51.9 experiments
+
+For a comparison, leave the rest of the settings alone and close the menu before taking measurements.
 
 ## What changes between frames
 

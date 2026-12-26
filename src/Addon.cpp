@@ -359,6 +359,7 @@ struct Addon {
     unsigned learnedReport{};
     ULONGLONG lastCoverage{},lastResources{};
     unsigned scenerySupply=scenery::SceneryBudget::base;
+    SceneryFeedback sceneryFeedback;
     unsigned lastStereoWindow{};
     bool lensReported{};
     std::shared_ptr<const std::string> reportedExtensions;
@@ -511,6 +512,7 @@ struct Addon {
         lab::smoothEdges=settings.smoothEdges && settings.level().smoothEdges;
         keptSmallest=settings.level().leastKept;
         lab::keepScenery=settings.keepScenery;
+        sceneryFeedback.select(settings.sceneryPace,settings.sceneryLighting);
         lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
         lab::lightingRate=scenery::lightingRate(scenerySupply>=scenery::SceneryBudget::medium?settings.sceneryLighting:0);
         lab::sceneSlots=settings.sceneSlots;
@@ -749,7 +751,7 @@ struct Addon {
         const auto& windowStats=display.pacing;
         const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
                                                 projected?CameraTrack::now():0.);
-        if(!projected || !windowStats.serial) {lastStereoWindow=0;cardLedger.clear();}
+        if(!projected || !windowStats.serial) {lastStereoWindow=0;cardLedger.clear();sceneryFeedback={};}
         else if(api->Log && windowStats.serial!=lastStereoWindow) {
             lastStereoWindow=windowStats.serial;
             char line[640];
@@ -837,6 +839,10 @@ struct Addon {
                     api->Log(LOGL_INFO,title,line);
                 }
                 const auto c=labControl.pacing.take();
+                if(labControl.walking() && !labControl.mapPaused && display.worldReady) {
+                    sceneryFeedback.select(settings.sceneryPace,settings.sceneryLighting);
+                    sceneryFeedback.sample(GetTickCount64(),c.observed,c.deferred,reads,use.coverage(sample));
+                } else sceneryFeedback={};
                 if(c.observed) {
                     std::snprintf(line,sizeof line,"Quiet scenes %u. Rate %u, posts %u, settled %u, skips %u, interrupted %u, latest %u.",
                         windowStats.serial,unsigned(labControl.pace),c.observed,c.settled,c.deferred,c.interrupts,c.longestMs);
@@ -1711,6 +1717,7 @@ struct Addon {
         v.copied=xr.bridge.copied.load();v.skipped=xr.bridge.skipped.load();
 #ifdef GW2VR_LAB
         v.scenerySupply=scenerySupply;
+        v.scenery=sceneryFeedback.recent(GetTickCount64());
         if(v.busy && settings.immersive) v.running=!labControl.wantsGeometry() ? 0 : settings.cameraOrigin==2 ? 1 : 2;
         const bool live=v.running>0 && v.served && current.worldReady && !labControl.mapPaused && !labControl.pendingStart;
         v.canRebuild=live && (labControl.captures || labControl.closed);

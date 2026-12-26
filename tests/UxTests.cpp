@@ -427,6 +427,91 @@ struct Desk {
     }
     void tab(const char* name) {click("GW2 VR",{"##Tabs",name});frame();}
 };
+void sceneryReports() {
+    SceneryFeedback f;
+    using Light=SceneryFeedback::Light;
+    f.select(2,2);
+    f.sample(5000,40,10,8,630);
+    require(!f.recent(5010).ready,"A partial first interval must not count");
+    f.sample(10000,100,0,0,0);
+    auto a=f.recent(10000);
+    require(a.ready && !a.delayed && a.light==Light::Fresh,"A preference does not imply it did work");
+    f.sample(15000,100,18,2,-1);a=f.recent(16000);
+    require(a.ready && a.delayed && a.light==Light::Checking,"Missing coverage must not count as reuse");
+    f.sample(20000,100,0,5,620);a=f.recent(20500);
+    require(a.ready && !a.delayed && a.light==Light::Reused,"Independent lighting use missing");
+    f.select(2,2);require(f.recent(21000).ready,"Unrelated changes lost the summary");
+    f.select(2,1);require(!f.recent(21001).ready,"Old lighting mode leaked");
+    f.sample(25000,10,1,1,800);
+    require(!f.recent(25001).ready,"Mixed modes were reported as one");
+    f.sample(30000,12,0,2,0);
+    require(f.recent(30001).light==Light::Fresh && !f.recent(38001).ready,"Empty match or stale feedback");
+    f.sample(60000,4,2,2,700);
+    require(!f.recent(60000).ready && !f.recent(50000).ready,"Long pause or clock jump lost");
+    f.sample(65000,0,0,1,30);
+    require(!f.recent(65001).ready,"An absent timing sample was called a normal update");
+}
+void experimentMenu() {
+    Desk d;
+    d.v.busy=d.v.state.worldReady=true;d.v.running=2;
+    d.v.scenerySupply=768;
+    d.s.sceneryPace=2;d.s.sceneryLighting=1;
+    d.s.sceneryMiB=1024;d.s.smoothMotion=true;d.s.keepScenery=true;
+    d.s.renderScale=.85f;
+    auto& io=ImGui::GetIO();
+    io.DisplaySize={1920,1600};
+    d.tab("Advanced");
+    pane::Menus boxes{};
+    VrMenu::boxes(boxes);
+    auto* menu=ImGui::FindWindowByName("GW2 VR");
+    require(boxes.holds((menu->Pos.x+menu->Size.x*.5f)/io.DisplaySize.x,
+                        (menu->Pos.y+menu->Size.y*.5f)/io.DisplaySize.y) && !boxes.holds(.95f,.45f),
+            "Settings must cover their window without covering the game");
+    const auto click=[&](const char* label) {
+        return d.click("GW2 VR",{"##Tabs","Advanced",label}).changed;
+    };
+    require(!d.wish.changed && d.s.sceneryPace==2 && d.s.sceneryLighting==1 && d.s.keepScenery,
+            "Looking at the menu changed an old custom combination");
+    for(unsigned pace=0;pace<=2;++pace)for(unsigned light=0;light<=2;++light) {
+        d.s.sceneryPace=pace;d.s.sceneryLighting=light;
+        for(int i=0;i<4;++i)d.frame();
+        require(!d.wish.changed && d.s.sceneryPace==pace && d.s.sceneryLighting==light,
+                "Menu must represent every saved timing without migration");
+    }
+    d.s.sceneryLighting=1;d.frame();
+    require(click("Favor character animation") && d.s.sceneryPace==2 && d.s.sceneryLighting==2 && d.s.keepScenery,
+            "Animation choice must update just the two timing settings");
+    require(!click("Favor character animation"),"Reselecting the active timing rewrites the settings");
+    require(click("Original timing") && !d.s.sceneryPace && !d.s.sceneryLighting && d.s.keepScenery,
+            "Original timing must restore the previous cadence and lighting");
+    constexpr const char* adjust="Adjust scenery and lighting separately";
+    require(!click(adjust),"Expanding timing controls changed a setting");
+    const auto detail=[&](const char* name) {return d.click("GW2 VR",{"##Tabs","Advanced",adjust,name}).changed;};
+    require(detail("Balanced") && d.s.sceneryPace==1 && !d.s.sceneryLighting,"Pacing changed lighting");
+    require(detail("Automatic") && d.s.sceneryPace==1 && d.s.sceneryLighting==2,"Automatic changed timing");
+    require(detail("Favor characters") && d.s.sceneryPace==2 && d.s.sceneryLighting==2,"Cannot recreate preset manually");
+    require(detail("Per scene (test only)") && d.s.sceneryPace==2 && d.s.sceneryLighting==1,"Lost test mode");
+    require(detail("Full speed") && !d.s.sceneryPace && d.s.sceneryLighting==1,"Lost original capture rate");
+    require(detail("Every frame") && !d.s.sceneryLighting,"Lost original lighting");
+    click(adjust);
+    constexpr const char* more="Other experiments";
+    require(!click(more),"Other experiments opened with changes");
+    for(int i=0;i<4;++i)d.frame();
+    auto* root=ImGui::FindWindowByName("GW2 VR");
+    const ImGuiID page=ImHashStr("Advanced",0,ImHashStr("##Tabs",0,root->ID));
+    require(!root->DC.StateStorage->GetInt(ImHashStr(adjust,0,page)),"Separate adjustments did not close");
+    require(root->DC.StateStorage->GetInt(ImHashStr(more,0,page)),"Second group did not open");
+    const auto toggle=[&](const char* name) {return d.click("GW2 VR",{"##Tabs","Advanced",more,name}).changed;};
+    require(toggle("Smooth head motion") && d.s.headThread && !d.s.sceneSlots,"Head motion toggled the wrong setting");
+    require(toggle("Prepare the next scene early") && d.s.sceneSlots,"Second capture toggle is lost");
+    require(toggle("Keep scenery outside the view") && !d.s.keepScenery,"Scenery toggle is lost");
+    toggle("Keep scenery outside the view");
+    click(more);
+    click("Favor character animation");
+    require(click("Turn off all performance experiments") && !d.s.headThread && !d.s.sceneSlots && !d.s.keepScenery &&
+            !d.s.sceneryPace && !d.s.sceneryLighting,"Reset left some experiments on");
+    require(d.s.sceneryMiB==1024 && d.s.smoothMotion && d.s.renderScale==.85f,"Reset changed picture settings");
+}
 void menuBounds() {
     Desk d;
     d.v.busy=d.v.served=d.v.state.projected=d.v.state.passthrough=true;
@@ -581,10 +666,12 @@ void menu() {
     d.click("GW2 VR",{"##Tabs","Mouse","Settle the camera before a skill"});
     require(!d.s.menuGuard && d.s.aimSettle,"Click options");
     d.tab("Advanced");
-    d.click("GW2 VR",{"##Tabs","Advanced","Smooth head motion"});
-    d.click("GW2 VR",{"##Tabs","Advanced","Faster world updates"});
-    d.click("GW2 VR",{"##Tabs","Advanced","Keep scenery outside the view"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Smooth head motion"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Prepare the next scene early"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Keep scenery outside the view"});
     require(d.s.headThread && d.s.sceneSlots && d.s.keepScenery,"Experimental switches");
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments"});
     d.click("GW2 VR",{"##Tabs","Advanced","Restore defaults"});
     require(!d.s.headThread && d.s.autoStart,"Restore defaults");
 
@@ -689,6 +776,8 @@ int main() {
     monitor();
     defaults();
     menu();
+    sceneryReports();
+    experimentMenu();
     menuBounds();
     dragNumbers();
     card();

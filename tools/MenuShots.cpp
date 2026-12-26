@@ -236,6 +236,7 @@ int wmain(int argc,wchar_t** argv) try {
             auto* bar=ImGui::GetCurrentContext()->TabBars.GetByKey(ImHashStr("##Tabs",0,w->ID));
             if(!bar) throw std::runtime_error("No tabs");
             bar->NextSelectedTabId=ImHashStr(tab,0,bar->ID);
+            w->DC.StateStorage->Clear();
             if(before) before();
             shoot(x,name,"GW2 VR",1,false);
         };
@@ -262,6 +263,20 @@ int wmain(int argc,wchar_t** argv) try {
         page("Mouse",L"4-mouse",playing);
         page("Keys",L"5-keys",[](Scene& x){x.s.keys[2]={0x31,0};x.s.keys[4]={KeyChord::mouse|4,KeyChord::shift};});
         page("Advanced",L"6-advanced",playing);
+        page("Advanced",L"6-animated",[&](Scene& x){
+            playing(x); x.s.sceneryPace=x.s.sceneryLighting=2;
+            x.v.scenerySupply=768;x.s.keepScenery=true;
+            x.v.scenery={true,true,SceneryFeedback::Light::Reused};
+        });
+        page("Advanced",L"6-custom",[&](Scene& x){
+            playing(x); x.s.sceneryPace=2;x.s.sceneryLighting=1;x.v.scenerySupply=768;
+        });
+        page("Advanced",L"6-trial",[&](Scene& x){
+            playing(x); x.s.sceneryPace=2;x.s.sceneryLighting=1;x.v.scenerySupply=768;
+        },[&]{unfold("Adjust scenery and lighting separately");});
+        page("Advanced",L"6-other",[&](Scene& x){
+            playing(x); x.s.headThread=x.s.sceneSlots=true;
+        },[&]{unfold("Other experiments");});
         page("Advanced",L"6-advanced-open",playing,[&]{unfold("Picture details");unfold("Flat game screen");unfold("Help with problems");});
         {
             Scene x;

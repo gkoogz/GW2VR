@@ -4,6 +4,7 @@
 #include "Hotkeys.h"
 #include "IconPlace.h"
 #include "PerfMonitor.h"
+#include "SceneryFeedback.h"
 #include "Session.h"
 #include <string>
 
@@ -29,6 +30,7 @@ struct MenuView {
     bool mouseFilter{true};
     float drift{-1};
     unsigned scenerySupply{scenery::SceneryBudget::base};
+    SceneryFeedback::Report scenery{};
     bool saveError{};
     bool served{};
     bool watching{},surveying{};

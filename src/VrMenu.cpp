@@ -134,6 +134,97 @@ void dynamic(Settings& s,unsigned level) {
     s.adaptiveWorld=level!=0;
     if(level) s.dynamicLevel=level;
 }
+
+// The saved pair is authoritative. No third "preset" setting, no conversion
+// of older profiles, and no side effects when the user just opens the page.
+struct Timing {
+    unsigned pace,light;
+    bool selected(const Settings& s) const {
+        return s.sceneryPace==pace && s.sceneryLighting==light;
+    }
+    bool apply(Settings& s) const {
+        if(selected(s)) return false;
+        s.sceneryPace=pace;
+        s.sceneryLighting=light;
+        return true;
+    }
+};
+constexpr Timing original{0,0},animation{2,2};
+struct Choice {const char* label; const char* detail;};
+bool option(const Choice& choice,bool selected) {
+    const bool clicked=ImGui::RadioButton(choice.label,selected);
+    const float indent=ImGui::GetFrameHeight()+ImGui::GetStyle().ItemInnerSpacing.x;
+    ImGui::Indent(indent);
+    note(choice.detail);
+    ImGui::Unindent(indent);
+    return clicked && !selected;
+}
+void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
+    note(v.running>0 ? "These choices apply immediately. Both keep tracking your head." :
+                       "These choices apply when you enter True VR.");
+    if(option({"Original timing","Show new scenery as soon as possible. Recalculate lighting every frame. This leaves less time for animation."},original.selected(s)))
+        out.changed|=original.apply(s);
+    if(option({"Favor character animation","Refresh scenery less often while still and reuse lighting when it helps. Characters can move more smoothly, but new objects may appear a little later."},animation.selected(s)))
+        out.changed|=animation.apply(s);
+
+    const bool custom=!original.selected(s) && !animation.selected(s);
+    if(custom) {
+        constexpr const char* pace[]{"Collect scenery at full speed.","Wait a little between scenery updates when still.","Allow longer gaps between scenery updates when still."};
+        constexpr const char* light[]{"Recalculate lighting every frame.","Try reusing lighting even if it slows the game.","Reuse lighting when it helps."};
+        ImGui::TextColored(mint,"Custom timing");
+        ImGui::TextWrapped("%s %s",pace[std::min(2u,s.sceneryPace)],light[std::min(2u,s.sceneryLighting)]);
+    }
+    if(s.sceneryPace)note("Moving, fighting or turning quickly restores full scenery updates.");
+    if(s.sceneryLighting && v.running>0 && v.scenerySupply<scenery::SceneryBudget::medium)
+        note("Low memory. Lighting is being calculated every frame.",amber);
+    else if(v.running>0 && v.state.worldReady && !original.selected(s)) {
+        if(!v.scenery.ready || out.changed)note("Checking how the game uses these settings...",mint);
+        else {
+            const auto light=v.scenery.light;
+            const char* updates=s.sceneryPace ? (v.scenery.delayed ?
+                "some scenery updates waited" : "scenery updated normally") : "scenery ran at full speed";
+            const char* action=light==SceneryFeedback::Light::Reused ? "lighting was reused" :
+                light==SceneryFeedback::Light::Checking ? "lighting reuse was tested" : "lighting was recalculated";
+            ImGui::PushStyleColor(ImGuiCol_Text,mint);
+            ImGui::TextWrapped("Last check - %s and %s.",updates,action);
+            ImGui::PopStyleColor();
+        }
+    }
+    if(!ImGui::TreeNodeEx("Adjust scenery and lighting separately",ImGuiTreeNodeFlags_SpanAvailWidth)) return;
+    section("When to collect new scenery",true);
+    note("The game can send new character poses between full views of the world.");
+    constexpr Choice refresh[]{
+        {"Full speed","Get the next view as soon as possible. Use this if objects appear late."},
+        {"Balanced","Wait a little while still. A smaller gain for animations with less delay for scenery."},
+        {"Favor characters","Wait longer while still. New objects or brief effects can arrive late."}};
+    for(unsigned n:{0u,1u,2u}) if(option(refresh[n],s.sceneryPace==n))
+        out.changed|=Timing{n,s.sceneryLighting}.apply(s);
+    section("How to light the same scenery");
+    note("Between updates your eyes still get a new view. Reusing light on unchanged surfaces can save work but uses more graphics memory.");
+    constexpr Choice lighting[]{
+        {"Every frame","Recalculate light for every view. Try this if leaves or highlights shimmer."},
+        {"Per scene (test only)","Try reusing light even when slower. Use only to compare performance."},
+        {"Automatic","Measure the cost and stop reusing light if it slows things down."}};
+    for(unsigned n:{0u,2u,1u}) if(option(lighting[n],s.sceneryLighting==n))
+        out.changed|=Timing{s.sceneryPace,n}.apply(s);
+    ImGui::TreePop();
+}
+void otherExperiments(Settings& s,const MenuView& v,MenuWish& out) {
+    const auto& head=v.state.head;
+    const bool pending=v.busy && !head.failed && head.active!=s.headThread;
+    out.changed|=check("Smooth head motion",s.headThread,nullptr);
+    note("If turning feels choppy, move the last picture with your head while the next one renders. Edges can shimmer or show gaps.");
+    if(head.failed)
+        note(("Off for this session. "+(head.reason?*head.reason:std::string())).c_str(),amber);
+    else if(!pending && head.active && head.serial)
+        ImGui::TextDisabled("Headset %.0f per second, world %.0f per second",head.shown,head.world);
+    note("Changing this requires stopping and starting VR.");
+    out.changed|=check("Prepare the next scene early",s.sceneSlots,nullptr);
+    note("If scenery lags as you move, start collecting the next view while the last one finishes. Uses more graphics memory and may have no benefit.");
+    out.changed|=check("Keep scenery outside the view",s.keepScenery,nullptr);
+    note("If you see gaps when you turn, keep buildings and terrain you just saw. Changed objects can briefly look out of date.");
+    note("These last two switches apply during play. Leave them off unless you see the problem.");
+}
 } // namespace
 
 const char* modeName(Mode m) {
@@ -587,35 +678,24 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
     const auto group=[](const char* name,bool open=false) {
         return ImGui::CollapsingHeader(name,open?ImGuiTreeNodeFlags_DefaultOpen:0);
     };
-    if(v.trueVr && group("Experimental",true)) {
-        note("New and not yet proven in the headset. Switch one on at a time, and off again if something looks wrong.");
-        constexpr const char* restart="If nothing changes, stop VR and start it again.";
-        out.changed|=check("Smooth head motion",s.headThread,restart);
-        note("Turning your head can stay smooth when the world is slow. Edges may shimmer or show gaps.");
-        if(const auto& head=v.state.head;head.failed)
-            note(("Turned off until VR starts again. "+(head.reason?*head.reason:std::string())).c_str());
-        else if(head.active && head.serial)
-            ImGui::TextDisabled("Headset %.0f per second, world %.0f per second",head.shown,head.world);
-        out.changed|=check("Faster world updates",s.sceneSlots,restart);
-        note("Starts the next world before the last one is shown. Needs more video memory.");
-        constexpr const char* timing[]{"Full speed","Balanced","Favor characters"};
-        out.changed|=pick("Scenery updates",s.sceneryPace,timing,3,
-                           "While you are still, spend less time collecting the whole world. Movement and combat take priority.");
-        if(s.sceneryPace)
-            note(s.sceneryPace==1 ? "While settled, aim for a fresh scene every 54 ms. Poses keep updating." :
-                "Allow about 72 ms between scenes. New objects can take longer to appear.");
-        constexpr const char* rates[]{"Every frame","Per scene","Automatic"};
-        out.changed|=pick("Scenery lighting",s.sceneryLighting,rates,3,
-                           "Reuse lighting where the same surface is still visible. Characters, effects and the pointer stay live.");
-        if(s.sceneryLighting) {
-            if(v.running>0 && v.scenerySupply<scenery::SceneryBudget::medium)
-                note("Drawing every frame until more memory is available.");
-            else if(s.sceneryLighting==1)
-                note("Refresh when GW2 sends a new scene or you turn quickly.");
-            else note("Measures GPU time and uses normal lighting when reuse costs more.");
+    if(v.trueVr) {
+        if(group("True VR performance (experimental)",true)) {
+            sceneryOptions(s,v,out);
+            ImGui::Spacing();
+            const unsigned enabled=unsigned(s.headThread)+unsigned(s.sceneSlots)+unsigned(s.keepScenery);
+            if(ImGui::TreeNodeEx("Other experiments",ImGuiTreeNodeFlags_SpanAvailWidth,"Other experiments (%u on)",enabled)) {
+                otherExperiments(s,v,out);
+                ImGui::TreePop();
+            }
+            if((enabled || !original.selected(s)) && ImGui::Button("Turn off all performance experiments")) {
+                original.apply(s);
+                s.headThread=s.sceneSlots=s.keepScenery=false;
+                out.changed=true;
+            }
         }
-        out.changed|=check("Keep scenery outside the view",s.keepScenery,restart);
-        note("Fewer holes when you turn. Things that changed meanwhile can show their old state.");
+        if(v.busy && !v.state.head.failed && v.state.head.active!=s.headThread)
+            note(s.headThread ? "Stop and start VR to turn on Smooth head motion." :
+                               "Stop and start VR to turn off Smooth head motion.",amber);
     }
     if(v.trueVr && group("Picture details")) {
         constexpr const char* capacities[]{"512 MiB","768 MiB","1,024 MiB"};
@@ -630,6 +710,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
                 ImGui::TextWrapped("Using %u MiB until more memory is available.",active);
             else ImGui::TextDisabled("Active limit %u MiB",active);
         }
+        note("How much graphics memory scenery may use. A larger limit can fill gaps when turning, but drawing more can slow the game. Lighting has its own limit.");
         constexpr const char* details[]{"Low","Adaptive","High"};
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
         out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");

@@ -106,7 +106,13 @@ struct Real{                               // the used window on the desktop, ph
     RECT covers[maxCovers]{};uint8_t coverCount{};
 };
 
-struct Menus{Box boxes[maxMenus]{};uint8_t count{};uint64_t time{};};
+struct Menus {
+    Box boxes[maxMenus]{};uint8_t count{};uint64_t time{};
+    bool holds(float u,float v) const noexcept {
+        for(unsigned i=0;i<count && i<maxMenus;++i)if(boxes[i].holds(u,v))return true;
+        return false;
+    }
+};
 
 struct Request{enum class Kind:uint8_t{None,Restore,Forget,Use,Home,Cancel} kind{};
                Id id{};HWND window{};DWORD pid{},tid{};float u{.5f},v{.5f};};
