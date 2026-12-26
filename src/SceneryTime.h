@@ -16,6 +16,17 @@ struct SurfaceLife {
     }
 };
 
+// The eye material is cleared with A=1. GW2's shaders can put any value
+// in alpha (often zero even on opaque terrain). Scenery preserves the
+// clear value. Surviving live fragments set A=0. A later static fragment
+// in front of one of these also gets fresh lighting, conservatively.
+struct SurfaceMask {
+    ID3D11BlendState* preserve{};
+    ID3D11BlendState* exclude{};
+    explicit operator bool() const noexcept {return preserve && exclude;}
+    ID3D11BlendState* opaque(bool stable) const noexcept {return stable?preserve:exclude;}
+};
+
 enum class LightingRate : unsigned { EveryFrame, Scene, Adaptive };
 constexpr LightingRate lightingRate(unsigned value) noexcept {
     return value<=unsigned(LightingRate::Adaptive)?LightingRate(value):LightingRate::EveryFrame;
@@ -30,8 +41,11 @@ struct LightKey {
     unsigned map{},width{},height{},path{};
     Lens lens{};
     float farZ{};
-    static LightKey at(const FrameInfo& f,const Eye& eye,uint64_t now,unsigned path) noexcept {
-        return {f.camera,eye,now,f.capturedMs,f.sequence,f.generation,
+    static LightKey at(const FrameInfo& f,const Eye& eye,uint64_t now,unsigned path,
+                       uint64_t presentationGeneration=0) noexcept {
+        // Matched colour/depth packets have a map and capture clock, but
+        // no generation. Their matching bridge packet owns that counter.
+        return {f.camera,eye,now,f.capturedMs,f.sequence,f.generation?f.generation:presentationGeneration,
                 f.map,f.width,f.height,path,f.lens,f.zFar};
     }
 };

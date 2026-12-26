@@ -33,6 +33,11 @@ void schedule() {
                   !SurfaceLife{true,false,false,false,true}.stable() &&
                   !SurfaceLife{true,false,false,false,false,true}.stable());
     const auto a=scene();
+    FrameInfo packet{};
+    expect(!LightKey::at(packet,a.eye,1,0).generation,"missing bridge generation invented");
+    expect(LightKey::at(packet,a.eye,1,0,13).generation==13,"bridge generation lost");
+    packet.generation=15;
+    expect(LightKey::at(packet,a.eye,1,0,13).generation==15,"explicit scene generation replaced");
     auto b=a;
     auto test=[&](LightingRate rate=LightingRate::Adaptive){return LightSchedule::plan(rate,a,b);};
     expect(LightSchedule::plan(adaptive,{},a).action==A::Record,"cold start");

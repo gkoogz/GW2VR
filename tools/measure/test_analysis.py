@@ -18,10 +18,27 @@ from body import cloud, compare, locate
 from patches import positions as patches, measure as coherent_step
 from repeat import read_times, difference
 sys.path.insert(0,str(HERE/'headset'))
-from session import windows, report as session_report, shared_card_clock, scenery_groups
+from session import windows, report as session_report, shared_card_clock, scenery_groups, lighting_groups
 from returns import summarize as focus_returns
 
 class SteamReturnTests(TestCase):
+    def test_scenery_sampling(self):
+        rows=list(windows([
+            'Stereo window 2. Intervals 450, fresh 90, elapsed 5000 ms, p95 13 ms, peak 22 ms, World age mean 86.0',
+            'Stereo work 2. GPU eye spans 63, mean 7.25 peak 14.55 ms',
+            'GPU parts 2. Mean ms per pair over 63, priority 5. solid 2.42 light setup 0.1 light 1.69',
+            'Stereo targets 2. World 1821 x 1821, display 1821 x 1821, adaptive 0.',
+            'Scenery light 2. Requested 1, active 1, first eyes recorded 90, reprojected 360, across scenes 0, '
+            'bypassed 0, accepted per mille 925 over 9 probes, resident 75 MiB.']))
+        w=rows[0]
+        groups=lighting_groups([w,dict(w,anchors=0),dict(w,across=400),dict(w,focus='background'),
+                                dict(w,probes=0,accepted=-1),dict(w,light_rate=0)])
+        self.assertEqual(len(groups),1)
+        first,second=next(iter(groups.values()))
+        self.assertEqual(first['light'],1.69)
+        self.assertEqual(first['coverage'],92.5)
+        self.assertNotIn('coverage',second)
+
     def test_restart_and_shutdown(self):
         def state(second, old, new):
             return (f"Thu May  7 2026 12:00:{second:02}.400 [Info] - Transitioning XrSession "

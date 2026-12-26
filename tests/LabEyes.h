@@ -281,6 +281,7 @@ class Eyes {
     std::shared_ptr<CapturedBatch> pendingShadow_;
     ULONGLONG pairTime_{};
     scenery::SceneryLight::Request lightingRequest_{};
+    uint64_t lightingGeneration_{};
     PlayerPresentation playerPresentation_;
     unsigned shadowPair_{};
     // The complete decision behind the last displayed pair. While the map
@@ -990,6 +991,10 @@ public:
         // Resource adoption can stall for a frame. Read the hand, heading
         // and walking position together AFTER that work, once per pair.
         const auto tracked=bridge.latest(fresh);
+        if(fresh.generation!=lightingGeneration_) {
+            lit_.forgetScenery();
+            lightingGeneration_=fresh.generation;
+        }
         const auto now=GetTickCount64();
         const auto age=now-liveTime_;
         if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
@@ -1354,9 +1359,9 @@ public:
             lightingRequest_={};
             if(solid && hasLighting && lighting_.separated && !menuActive_ &&
                switches::lightTwoPass.on() && !switches::lightMemory.on())
-                lightingRequest_={lightingRate.load(std::memory_order_relaxed),GetTickCount64()};
+                lightingRequest_={lightingRate.load(std::memory_order_relaxed),GetTickCount64(),lightingGeneration_};
         }
-        auto* liveMask=lit_.sceneryMask(lightingRequest_,w,h);
+        const auto liveMask=lit_.sceneryMask(lightingRequest_,w,h);
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask);
 #ifdef GW2VR_RIG
         solidCount.end(ctx);

@@ -43,7 +43,7 @@ struct Test {
     std::vector<unsigned> recovery=std::vector<unsigned>(w*h);
     const float up[3]{0,1,0};
     SceneryLight::Request cadence{LightingRate::Adaptive,1000};
-    ComPtr<ID3D11PixelShader> paint;
+    ComPtr<ID3D11PixelShader> paint,terrain;
     void init() {
         frame.sequence=1;frame.capturedMs=1000;frame.generation=4;frame.map=7;
         frame.lens={1,1};frame.zFar=100;frame.width=w;frame.height=h;
@@ -65,6 +65,9 @@ struct Test {
                 if(p.x<16 || p.x>=24) discard;
                 return float4(1,0,0,1);
             }
+            float4 groundPS(float4 p:SV_Position):SV_Target {
+                return float4(0,1,0,0);
+            }
         )";
         ComPtr<ID3DBlob> bytes;
         auto compile=[&](const char* name,const char* profile) {
@@ -79,6 +82,9 @@ struct Test {
         bytes.Reset();
         compile("actorPS","ps_5_0");
         check(device->CreatePixelShader(bytes->GetBufferPointer(),bytes->GetBufferSize(),nullptr,&paint),"actor");
+        bytes.Reset();
+        compile("groundPS","ps_5_0");
+        check(device->CreatePixelShader(bytes->GetBufferPointer(),bytes->GetBufferSize(),nullptr,&terrain),"ground");
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};
         ctx->RSSetViewports(1,&viewport);
@@ -101,17 +107,22 @@ struct Test {
         return out;
     }
     void live() {
-        auto* state=cache.begin(device.Get(),cadence,w,h);
-        expect(state,"no cache programs");
-        ctx->UpdateSubresource(raw.image.Get(),0,nullptr,plain.data(),w*4,0);
+        auto state=cache.begin(device.Get(),cadence,w,h);
+        expect(bool(state),"no cache programs");
+        // Replay the real zero-alpha terrain shader, not a pre-tagged image.
+        const float clear[4]{0,0,0,1};
+        ctx->ClearRenderTargetView(raw.output.Get(),clear);
         ctx->OMSetRenderTargets(1,raw.output.GetAddressOf(),nullptr);
-        ctx->OMSetBlendState(state,nullptr,~0u);
+        ctx->OMSetBlendState(state.opaque(true),nullptr,~0u);
+        ctx->PSSetShader(terrain.Get(),nullptr,0);
+        ctx->Draw(3,0);
+        ctx->OMSetBlendState(state.opaque(false),nullptr,~0u);
         ctx->PSSetShader(paint.Get(),nullptr,0);
         ctx->Draw(3,0);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
         auto mask=read(raw.image.Get());
         for(UINT x=0;x<w;++x)
-            expect(mask[at(x)]==(x>=16 && x<24?0xff:surface),"actor tag modified RGB or covered other fragments");
+            expect(mask[at(x)]==(x>=16 && x<24?0xff:green),"false exclusion of zero-alpha terrain or missed actor");
     }
     void inputs() {
         ctx->UpdateSubresource(raw.image.Get(),0,nullptr,plain.data(),w*4,0);
@@ -141,6 +152,8 @@ struct Test {
     }
     void checkScene() {
         live();
+        frame.generation=0;
+        cadence.generation=4;
         // The first eye sees a live figure, a restored patch, sky and a
         // nearer post. The other eye sees a different illumination.
         for(unsigned y=0;y<h;++y) {

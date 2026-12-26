@@ -5567,7 +5567,7 @@ public:
         return true;
     }
     void forgetScenery() noexcept {sceneryLight_.invalidate();}
-    ID3D11BlendState* sceneryMask(scenery::SceneryLight::Request request,UINT w,UINT h) noexcept {
+    scenery::SurfaceMask sceneryMask(scenery::SceneryLight::Request request,UINT w,UINT h) noexcept {
         return sceneryLight_.begin(device_.Get(),request,w,h);
     }
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,

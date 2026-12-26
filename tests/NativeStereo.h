@@ -2472,7 +2472,7 @@ public:
         return sourcePose_.depth();
     }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
-                 bool supplemental,bool history,NeutralLight* stable,ID3D11BlendState* markLive=nullptr) {
+                 bool supplemental,bool history,NeutralLight* stable,scenery::SurfaceMask markLive={}) {
         poses_.begin(false);
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
              nullptr,nullptr,nullptr,false,true,false,nullptr,markLive);
@@ -2483,7 +2483,7 @@ public:
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
-              bool tagSource=false,const DrawLabels* labelled=nullptr,ID3D11BlendState* markLive=nullptr) {
+              bool tagSource=false,const DrawLabels* labelled=nullptr,scenery::SurfaceMask markLive={}) {
         // The scene itself and everything checked against the game's own
         // image stay in place. In the eyes the player is at the seat.
         const auto* ride=(refreshPose || effectsOnly || transmission) && !privateDepth && !reflected && !tagSource ?
@@ -2827,7 +2827,7 @@ public:
                     ++calls.uploads;
                 }
                 auto* nextBlend=call.capturedBlend?call.capturedBlend.Get():blend_[unsigned(call.overlay)].Get();
-                if(markLive && call.overlay==OverlayBlend::None && !call.lendsLight()) nextBlend=markLive;
+                if(markLive && call.overlay==OverlayBlend::None) nextBlend=markLive.opaque(call.lendsLight());
                 if(call.overlay!=overlay || nextBlend!=activeBlend) {
                     overlay=call.overlay;
                     activeBlend=nextBlend;

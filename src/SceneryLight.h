@@ -18,7 +18,7 @@ class SceneryLight {
 public:
     struct Request {
         LightingRate rate=LightingRate::EveryFrame;
-        uint64_t clock{};
+        uint64_t clock{},generation{};
     };
     struct Work {
         LightPlan plan{};
@@ -70,7 +70,7 @@ private:
         bool pending{};
     } sample_;
     ComPtr<ID3D11PixelShader> record_,read_;
-    ComPtr<ID3D11BlendState> live_;
+    ComPtr<ID3D11BlendState> live_,static_;
     ComPtr<ID3D11Buffer> constants_;
     UINT width_{},height_{};
     DXGI_FORMAT format_=DXGI_FORMAT_UNKNOWN;
@@ -90,6 +90,9 @@ private:
             // the private material's spare alpha, irrespective of pose ID.
             D3D11_BLEND_DESC blend{};
             auto& b=blend.RenderTarget[0];
+            b.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED|D3D11_COLOR_WRITE_ENABLE_GREEN|
+                                    D3D11_COLOR_WRITE_ENABLE_BLUE;
+            if(FAILED(device->CreateBlendState(&blend,static_.ReleaseAndGetAddressOf()))) return false;
             b.BlendEnable=TRUE;b.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
             b.SrcBlend=D3D11_BLEND_ONE;b.DestBlend=D3D11_BLEND_ZERO;
             b.SrcBlendAlpha=b.DestBlendAlpha=D3D11_BLEND_ZERO;
@@ -150,14 +153,14 @@ public:
         width_=height_=0;format_=DXGI_FORMAT_UNKNOWN;
         lightCounts.residentMiB.store(0,std::memory_order_relaxed);
     }
-    ID3D11BlendState* begin(ID3D11Device* device,Request r,UINT w,UINT h) noexcept {
+    SurfaceMask begin(ID3D11Device* device,Request r,UINT w,UINT h) noexcept {
         if(r.rate!=rate_) {invalidate();rate_=r.rate;}
         if(!device || r.rate==LightingRate::EveryFrame || !LightSchedule::fits(w,h)) {
-            release();return nullptr;
+            release();return {};
         }
-        if(r.clock<retry_) return nullptr;
-        if(!programs(device)) {retry_=r.clock+10000;return nullptr;}
-        return live_.Get();
+        if(r.clock<retry_) return {};
+        if(!programs(device)) {retry_=r.clock+10000;return {};}
+        return {static_.Get(),live_.Get()};
     }
     Work plan(ID3D11Device* device,ID3D11DeviceContext* ctx,const FrameInfo& f,const Eye& eye,
               unsigned side,Request r,UINT w,UINT h,DXGI_FORMAT format,unsigned path,
@@ -168,7 +171,7 @@ public:
             return {};
         }
         auto& old=sides_[side].key;
-        const auto key=LightKey::at(f,eye,r.clock,path);
+        const auto key=LightKey::at(f,eye,r.clock,path,r.generation);
         const auto decision=LightSchedule::plan(r.rate,old,key);
         if(decision.action==LightPlan::Action::Direct) {
             old={};
