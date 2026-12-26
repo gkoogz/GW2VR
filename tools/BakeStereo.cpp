@@ -5,11 +5,14 @@
 #include "HistoryBounds.h"
 #include "WorldParity.h"
 #include "PanoramaStereo.h"
+#include "TargetOutline.h"
 #include <cstdio>
 #include <fstream>
 #include <future>
 #include <initializer_list>
 #include <vector>
+#include <stdexcept>
+#include <string>
 
 int main(int argc,char** argv) try {
     if(argc!=2) return 2;
@@ -31,6 +34,8 @@ int main(int argc,char** argv) try {
         for(const auto& stage:stages) for(const auto entry:stage.entries) {
             const auto profile=stage.profile;
             auto blob=blobs[next++].get();
+            if(!blob || !blob->GetBufferSize())
+                throw std::runtime_error(std::string("No bytecode for ")+group+"."+entry);
             out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
                   "static constexpr unsigned char bytes[]={\n";
             auto bytes=static_cast<const unsigned char*>(blob->GetBufferPointer());
@@ -44,6 +49,10 @@ int main(int argc,char** argv) try {
         }
         out<<"throw std::runtime_error(\"Missing fixed stereo shader\");}\n";
     };
+    pass("outline",vr::TargetOutline::compile,{
+        {"vs_5_0",{"corner"}},{"ps_5_0",{"draw"}},
+        {"cs_5_0",{"peek","measure","choose","copy","spread","clear","find"}}
+    });
     pass("parity",vr::ledger::WorldParity::compile,{{"vs_5_0",{"seedVS"}},{"ps_5_0",{"seedPS","labelPS"}},{"cs_5_0",{"parity"}}});
     pass("bounds",vr::scenery::HistoryBounds::compile,{{"cs_5_0",{"reduce"}}});
     pass("lighting",vr::LitStereo::compile,{

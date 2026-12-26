@@ -302,6 +302,20 @@ struct TargetOutlineTest {
         expect(bool(file),"Outline picture not written");
     }
     static void run(ID3D11Device* device,ID3D11DeviceContext* ctx,const Snapshot& base,const std::string& folder={}) {
+#if defined(GW2VR_FIXED_SHADERS) && defined(GW2VR_TEST_OUTLINE)
+        auto checkCode=[](const char* entry,const char* profile) {
+            const auto compiled=TargetOutline::compile(entry,profile);
+            const auto stored=baked::outline(entry,profile);
+            expect(compiled && stored && compiled->GetBufferSize()==stored->GetBufferSize() &&
+                   !std::memcmp(compiled->GetBufferPointer(),stored->GetBufferPointer(),stored->GetBufferSize()),
+                   "Baked outline program differs from fresh compilation");
+        };
+        checkCode("corner","vs_5_0");
+        checkCode("draw","ps_5_0");
+        for(auto entry:{"peek","measure","choose","copy","spread","clear","find"})
+            checkCode(entry,"cs_5_0");
+        std::puts("PASS: all nine outline programs match fresh compilation byte for byte.");
+#endif
         // Colour and strengths as recorded in the game, and one that covers all.
         const Style pointed{{.314f,.878f,.314f},.559f,64},other_{{.95f,.72f,.10f},1.f,128},plain{{},0,0};
         struct Restore {~Restore(){LiveSwitch::set("flat-outline",true);lab::hasLighting=false;}} restore;
