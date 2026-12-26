@@ -77,7 +77,7 @@ int wmain(int argc,wchar_t** argv) {
     if(ec || !fs::create_directories(files,ec) || !fs::create_directories(rig,ec)) return 1;
     std::printf("RigHost working folder %s\n",work.u8string().c_str());
     SetEnvironmentVariableW(L"GW2VR_RIG_DIR",rig.c_str());
-    // The owner's kind of session: True VR, full size.
+    // True VR with a simulated 1822-pixel recommendation at full render scale.
     std::ofstream(files/"settings.ini")<<"gw2vr 4\nmode=2\nautoStart=0\nimmersive=1\nrenderScale=1\nadaptiveWorld=0\nheadThread=0\n";
 
     WNDCLASSW wc{};

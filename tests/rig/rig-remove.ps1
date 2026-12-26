@@ -1,8 +1,8 @@
 # Puts the saved GW2VR.dll back in place of the test rig and checks its hash.
 # Only the coordinator runs this. It touches addons\GW2VR\GW2VR.dll and nothing else in the game folder.
-#   powershell -NoProfile -ExecutionPolicy Bypass -File rig-remove.ps1
+#   .\rig-remove.ps1
 param([string]$Game='C:\Program Files (x86)\Steam\steamapps\common\Guild Wars 2',
-      [string]$Backup='D:\GW2VR\Claude\backup-0.9.50.26\rig')
+      [string]$Backup=(Join-Path $env:LOCALAPPDATA 'GW2VR\DeskRig\backup'))
 $ErrorActionPreference='Stop'
 function Hash($file){ (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower() }
 function IsRig($file){ (Get-Item -LiteralPath $file).VersionInfo.FileDescription -like '*test rig*' }
